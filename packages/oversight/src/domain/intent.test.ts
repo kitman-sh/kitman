@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import * as Result from 'effect/Result'
-import { amendIntent, describeAmendment, parseConstraint, seedIntent, type Intent } from './intent'
+import { amendIntent, describeAmendment, followCriteria, parseConstraint, seedIntent, type Intent } from './intent'
 
 const launched = (text: string) => {
   const parsed = parseConstraint(text)
@@ -388,5 +388,28 @@ describe('parseConstraint', () => {
     expect(parseConstraint('  Do not change the public API  ')).toEqual(
       Result.succeed({ text: 'Do not change the public API', kind: 'semantic', severity: 'block' })
     )
+  })
+})
+
+describe('followCriteria', () => {
+  const amended: Intent = {
+    version: 3,
+    goal: 'Amended goal',
+    doneWhen: ['Login works', 'Logout works'],
+    constraints: [{ id: 'c1', text: 'Keep the API', kind: 'semantic', severity: 'block', source: 'human' }],
+    corrections: false,
+    removedConstraintIds: ['plan:1']
+  }
+
+  it("changes only the done-when list, to the Task's trimmed criteria without blank ones, in its order", () => {
+    expect(followCriteria(amended, ['  Logout works ', '', '   ', 'SSO works'])).toEqual({
+      ...amended,
+      version: 4,
+      doneWhen: ['Logout works', 'SSO works']
+    })
+  })
+
+  it('makes no version when only whitespace or blank items changed', () => {
+    expect(followCriteria(amended, [' Login works', '', 'Logout works  '])).toBeUndefined()
   })
 })

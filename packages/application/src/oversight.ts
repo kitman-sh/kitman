@@ -49,7 +49,7 @@ import {
   type IntentSeedRequest,
   type Queryable
 } from '@kitman/oversight'
-import { and, countDistinct, desc, eq, like } from 'drizzle-orm'
+import { and, asc, countDistinct, desc, eq, inArray, isNull, like } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { KitmanDb } from './db'
@@ -161,6 +161,7 @@ const runFactsOn = (db: Queryable) =>
           privateTeam: yield* isPrivate(db, run.teamId),
           ...(run.repoBindingId === null ? undefined : { repoBindingId: run.repoBindingId }),
           loop: run.loopId,
+          ...(run.taskId === null ? undefined : { taskId: run.taskId }),
           ...(run.parentRunId === null ? undefined : { parentRunId: run.parentRunId }),
           ...(intent === undefined ? undefined : { intent }),
           ...(deliveryOwnerUserId === undefined ? undefined : { deliveryOwnerUserId }),
@@ -184,7 +185,22 @@ const runFactsOn = (db: Queryable) =>
                 }
               })
         }
-      })
+      }),
+    goingOnTask: taskId =>
+      Effect.map(
+        db
+          .select({ id: runs.id })
+          .from(runs)
+          .where(
+            and(
+              eq(runs.taskId, taskId),
+              isNull(runs.parentRunId),
+              inArray(runs.status, ['pending', 'running', 'blocked'])
+            )
+          )
+          .orderBy(asc(runs.id)),
+        rows => rows.map(row => row.id)
+      )
   })
 
 /** Oversight's Intents, reading and writing through `db`, which may be the transaction recording the cause. */

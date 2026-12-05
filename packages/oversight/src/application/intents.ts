@@ -4,7 +4,9 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import {
   amendIntent,
+  criteriaChanged,
   describeAmendment,
+  followCriteria as followedCriteria,
   parseConstraint,
   seedIntent,
   type ConstraintSpellingInvalid,
@@ -95,34 +97,70 @@ const makeIntents = Effect.gen(function* () {
     /** The person asking, or the person a delegated agent acts for. */
     readonly userId: string
   }) {
-    const run = yield* facts.run(input.runId)
-
-    if (run.closed) return yield* new IntentNotAmendable({ message: 'The Run is closed; start a new Run instead' })
-
-    if (run.settled) return yield* new IntentNotAmendable({ message: 'The Run has settled; start a new Run instead' })
-
-    if (run.deliveryOwnerUserId !== input.userId)
-      return yield* new NotDeliveryOwner({ message: "Only the Run's Delivery Owner amends its Intent" })
-    const latest = yield* store.latest(run.id)
-
-    if (latest === undefined)
-      return yield* new IntentNotAmendable({ message: 'The Run started before Runs had an Intent' })
     const amendment = yield* amendmentOf(input.amendment)
 
-    const record: IntentRecord = {
-      runId: run.id,
-      intent: yield* Effect.fromResult(amendIntent(latest.intent, amendment)),
-      change: describeAmendment(amendment),
-      author: input.author,
-      at: yield* now
-    }
+    const appended = yield* store.appendNext(input.runId, latest =>
+      Effect.gen(function* () {
+        const run = yield* facts.run(input.runId)
 
-    yield* store.append(record)
+        if (run.closed) return yield* new IntentNotAmendable({ message: 'The Run is closed; start a new Run instead' })
 
-    return record
+        if (run.settled)
+          return yield* new IntentNotAmendable({ message: 'The Run has settled; start a new Run instead' })
+
+        if (run.deliveryOwnerUserId !== input.userId)
+          return yield* new NotDeliveryOwner({ message: "Only the Run's Delivery Owner amends its Intent" })
+
+        if (latest === undefined)
+          return yield* new IntentNotAmendable({ message: 'The Run started before Runs had an Intent' })
+
+        return {
+          runId: run.id,
+          intent: yield* Effect.fromResult(amendIntent(latest.intent, amendment)),
+          change: describeAmendment(amendment),
+          author: input.author,
+          at: yield* now
+        } satisfies IntentRecord
+      })
+    )
+
+    // SAFETY: `next` above returns a record or fails.
+    return appended as IntentRecord
   })
 
-  return { seed, amend, history: store.history, current: store.latest }
+  /** Each going Run that takes its Intent from the Task gets a version holding the Task's current criteria. */
+  const followCriteria = Effect.fn('Intents.followCriteria')(function* (input: {
+    readonly taskId: string
+    readonly acceptanceCriteria: readonly string[]
+    readonly author: IntentAuthor
+  }) {
+    const candidates = [...(yield* facts.goingOnTask(input.taskId))].sort()
+
+    // A candidate can end while this waits for its lock, so each is judged again under it.
+    return yield* Effect.forEach(candidates, runId =>
+      store.appendNext(runId, latest =>
+        Effect.gen(function* () {
+          const run = yield* facts.run(runId)
+
+          const eligible =
+            run.parentRunId === undefined &&
+            run.taskId === input.taskId &&
+            !run.settled &&
+            !run.closed &&
+            run.intent === 'task'
+
+          const intent =
+            !eligible || latest === undefined ? undefined : followedCriteria(latest.intent, input.acceptanceCriteria)
+
+          if (intent === undefined) return undefined
+
+          return { runId, intent, change: criteriaChanged, author: input.author, at: yield* now } satisfies IntentRecord
+        })
+      )
+    ).pipe(Effect.map(appended => appended.filter(record => record !== undefined)))
+  })
+
+  return { seed, amend, followCriteria, history: store.history, current: store.latest }
 })
 
 export class Intents extends Context.Service<Intents, Effect.Success<typeof makeIntents>>()('oversight/Intents') {}

@@ -112,6 +112,14 @@ export type IntentSeed = {
   readonly parentGoalPrivate?: boolean
 }
 
+/** A Task's acceptance criteria as a done-when list: trimmed, without blank ones, in the Task's order. */
+const doneWhenOf = (criteria: readonly string[]) =>
+  criteria.flatMap(criterion => {
+    const trimmed = criterion.trim()
+
+    return trimmed === '' ? [] : [trimmed]
+  })
+
 /** What a Loop's manifest says its Runs are held to. */
 export type LoopIntent = 'task' | { readonly goal: string; readonly doneWhen: readonly string[] }
 
@@ -172,7 +180,7 @@ export const seedIntent = (seed: IntentSeed): Intent => {
       ? []
       : declared !== undefined
         ? declared.doneWhen
-        : (task?.acceptanceCriteria ?? []).map(criterion => criterion.trim()).filter(criterion => criterion !== '')
+        : doneWhenOf(task?.acceptanceCriteria ?? [])
 
   return {
     version: 1,
@@ -236,6 +244,17 @@ export const amendIntent = (intent: Intent, amendment: IntentAmendment): Result.
     case 'set_corrections':
       return Result.succeed({ ...next, corrections: amendment.on })
   }
+}
+
+export const criteriaChanged = 'Acceptance criteria changed on the Task'
+
+/** The next version holding the Task's current acceptance criteria; undefined when the Intent already holds them. */
+export const followCriteria = (intent: Intent, acceptanceCriteria: readonly string[]): Intent | undefined => {
+  const doneWhen = doneWhenOf(acceptanceCriteria)
+
+  return doneWhen.length === intent.doneWhen.length && doneWhen.every((item, index) => item === intent.doneWhen[index])
+    ? undefined
+    : { ...intent, version: intent.version + 1, doneWhen }
 }
 
 /** One line saying what an amendment changed, for an Intent version's history. */

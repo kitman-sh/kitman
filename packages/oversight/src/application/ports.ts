@@ -16,6 +16,7 @@ export type RunFact = {
   readonly privateTeam?: boolean
   readonly repoBindingId?: string
   readonly loop: string
+  readonly taskId?: string
   readonly parentRunId?: string
   readonly deliveryOwnerUserId?: string
   /** Completed, failed, stopped or expired. */
@@ -44,7 +45,11 @@ export type RunFact = {
 
 export class RunFacts extends Context.Service<
   RunFacts,
-  { readonly run: (runId: string) => Effect.Effect<RunFact, RunNotFound | Error> }
+  {
+    readonly run: (runId: string) => Effect.Effect<RunFact, RunNotFound | Error>
+    /** The top-level Runs on the Task that have not settled, by id. */
+    readonly goingOnTask: (taskId: string) => Effect.Effect<readonly string[], Error>
+  }
 >()('oversight/RunFacts') {}
 
 export type IntentAuthor = { readonly actorType: string; readonly actorId: string }
@@ -65,6 +70,16 @@ export class IntentStore extends Context.Service<
     readonly history: (runId: string) => Effect.Effect<readonly IntentRecord[], Error>
     /** Fails when the version is already taken: someone amended the Intent first. */
     readonly append: (record: IntentRecord) => Effect.Effect<void, IntentChanged | Error>
+    /** Holds the Run's Intent until the transaction ends, so no other writer appends meanwhile. */
+    readonly lock: (runId: string) => Effect.Effect<void, Error>
+    /**
+     * In one transaction, under the Run's Intent lock: hands `next` the latest version and appends what it returns,
+     * if anything. On a transaction the lock is held until it ends.
+     */
+    readonly appendNext: <E, R>(
+      runId: string,
+      next: (latest: IntentRecord | undefined) => Effect.Effect<IntentRecord | undefined, E, R>
+    ) => Effect.Effect<IntentRecord | undefined, E | Error, R>
   }
 >()('oversight/IntentStore') {}
 

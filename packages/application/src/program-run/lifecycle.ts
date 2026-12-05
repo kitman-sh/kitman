@@ -641,7 +641,6 @@ const stopIn = (
       .where(and(eq(runs.parentRunId, runId), inArray(runs.status, unsettledStatuses)))
 
     yield* Effect.forEach(children, child => stopIn(tx, child.id, 'Its parent Run was stopped'), { discard: true })
-    yield* runSettledIn(tx, runId)
     yield* discardUploads(tx, { runId })
 
     if (stopped !== undefined) {
@@ -650,6 +649,9 @@ const stopIn = (
       yield* notifySettled(tx, stopped, byUserId)
       yield* readyAfterRunIn(tx, stopped, now)
     }
+
+    // Last: it takes the Run's Intent lock, after every Task row this transaction locks.
+    yield* runSettledIn(tx, runId)
   })
 
 /**

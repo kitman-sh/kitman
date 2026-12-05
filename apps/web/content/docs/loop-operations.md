@@ -31,7 +31,7 @@ kitman run intent <run> --remove-constraint <id>
 kitman run intent <run> --corrections off
 ```
 
-Each amendment is a new version with its author, and `kitman run intent <run>` lists them all. On the Run page's Intent tab, edit the goal or a constraint in place: each save is one new version. An edited constraint takes the old one's place under a new id, so Drift Reports against the old wording stay with it. A constraint a person removed or reworded never comes back. A settled or closed Run refuses amendments.
+Each amendment is a new version with its author, and `kitman run intent <run>` lists them all. On the Run page's Intent tab, edit the goal or a constraint in place: each save is one new version. An edited constraint takes the old one's place under a new id, so Drift Reports against the old wording stay with it. A constraint a person removed or reworded never comes back. A settled or closed Run refuses amendments. While a Build or Hillclimb Run is going, an edit to its Task's acceptance criteria adds a version whose done-when list is the Task's new list, keeping any amended goal or constraint.
 
 ## Steering, pausing and resuming
 

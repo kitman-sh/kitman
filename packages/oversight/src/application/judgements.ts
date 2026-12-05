@@ -271,6 +271,7 @@ const makeJudgements = Effect.gen(function* () {
 
   /** A completed Run: the rules on its last change, then one final Judgement, or the rules alone. */
   const runFinished = Effect.fn('Judgements.runFinished')(function* (runId: string) {
+    yield* intents.lock(runId)
     const reads = yield* readsOf(runId)
     const intent = yield* reads.intent
 
@@ -296,6 +297,7 @@ const makeJudgements = Effect.gen(function* () {
 
   /** A Run that failed or was stopped gets no Alignment; what waits on a Runner is skipped. */
   const runSettled = Effect.fn('Judgements.runSettled')(function* (runId: string) {
+    yield* intents.lock(runId)
     const reads = yield* readsOf(runId)
 
     if (!(yield* withdrawRunning(runId, reads))) return

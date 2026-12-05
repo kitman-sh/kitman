@@ -312,10 +312,11 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
                             discardUploads(tx, { runId: settled.id }),
                             notifySettled(tx, settled),
                             claimsSettledIn(tx, settled, now, outcome.status !== 'completed' && outcome.died === true),
+                            readyAfterRunIn(tx, settled, now),
+                            // Last: it takes the Run's Intent lock, after every Task row this transaction locks.
                             settled.status === 'completed'
                               ? runFinishedIn(tx, settled.id)
-                              : runSettledIn(tx, settled.id),
-                            readyAfterRunIn(tx, settled, now)
+                              : runSettledIn(tx, settled.id)
                           ],
                           { discard: true }
                         )

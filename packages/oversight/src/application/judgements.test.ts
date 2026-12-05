@@ -131,7 +131,9 @@ const harness = (input: {
           latest: () =>
             Effect.succeed({ runId, intent, change: 'seeded', author: { actorType: 'user', actorId: 'u' }, at }),
           history: () => Effect.succeed([]),
-          append: () => Effect.void
+          append: () => Effect.void,
+          lock: () => Effect.void,
+          appendNext: () => Effect.die('not appended')
         }),
         Layer.succeed(JudgeLauncher)({
           eligibleRunnerOnline: () => Effect.succeed(input.runnerOnline ?? true),
@@ -144,7 +146,10 @@ const harness = (input: {
         Layer.succeed(OwnerNotifications)({
           driftUnresolved: ({ cause }) => Effect.sync(() => void notified.push(cause))
         }),
-        Layer.succeed(RunFacts)({ run: () => Effect.succeed({ ...fact, ...input.fact }) }),
+        Layer.succeed(RunFacts)({
+          run: () => Effect.succeed({ ...fact, ...input.fact }),
+          goingOnTask: () => Effect.succeed([])
+        }),
         Layer.succeed(RunSteering)({ steer: () => Effect.succeed(true) })
       )
     )

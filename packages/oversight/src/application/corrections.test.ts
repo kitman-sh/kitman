@@ -80,7 +80,9 @@ const harness = (input: {
               at
             }),
           history: () => Effect.succeed([]),
-          append: () => Effect.void
+          append: () => Effect.void,
+          lock: () => Effect.void,
+          appendNext: () => Effect.die('not appended')
         }),
         Layer.succeed(JudgementStore)({
           list: () => Effect.succeed([]),
@@ -91,7 +93,10 @@ const harness = (input: {
         Layer.succeed(OwnerNotifications)({
           driftUnresolved: ({ cause, shown }) => Effect.sync(() => void notified.push(`${cause}: ${shown}`))
         }),
-        Layer.succeed(RunFacts)({ run: () => Effect.succeed({ ...fact, ...input.fact }) }),
+        Layer.succeed(RunFacts)({
+          run: () => Effect.succeed({ ...fact, ...input.fact }),
+          goingOnTask: () => Effect.succeed([])
+        }),
         Layer.succeed(RunSteering)({
           steer: steer => Effect.sync(() => (input.steerable === false ? false : (steers.push(steer), true)))
         })

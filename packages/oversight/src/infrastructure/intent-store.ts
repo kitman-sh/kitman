@@ -1,6 +1,6 @@
 import { runIntents } from '@kitman/db'
 import type { JsonValue } from '@kitman/core/runtime-type'
-import { asc, desc, eq } from 'drizzle-orm'
+import { asc, desc, eq, sql } from 'drizzle-orm'
 import type * as PgDrizzle from 'drizzle-orm/effect-postgres'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -27,42 +27,61 @@ const recordOf = (row: typeof runIntents.$inferSelect) =>
     at: row.createdAt
   }))
 
+const latestOn = (db: Queryable, runId: string) =>
+  Effect.map(
+    Effect.flatMap(
+      db.select().from(runIntents).where(eq(runIntents.runId, runId)).orderBy(desc(runIntents.version)).limit(1),
+      rows => Effect.forEach(rows, recordOf)
+    ),
+    ([record]) => record
+  )
+
+const appendOn = (db: Queryable, record: IntentRecord) =>
+  Effect.flatMap(
+    Effect.flatMap(Effect.orDie(encodeIntent(record.intent)), (intentJson: JsonValue) =>
+      db
+        .insert(runIntents)
+        .values({
+          runId: record.runId,
+          version: record.intent.version,
+          intentJson,
+          change: record.change,
+          authorActorType: record.author.actorType,
+          authorActorId: record.author.actorId,
+          createdAt: record.at
+        })
+        .onConflictDoNothing()
+        .returning({ version: runIntents.version })
+    ),
+    inserted =>
+      inserted.length === 1
+        ? Effect.void
+        : Effect.fail(new IntentChanged({ message: 'Someone amended the Intent first; read it again' }))
+  )
+
+const lockOn = (db: Queryable, runId: string) =>
+  Effect.asVoid(db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`intent:${runId}`}, 0))`))
+
 /** Intent versions in Postgres, through `db`, which may be the transaction that records the cause. */
 export const intentStoreOn = (db: Queryable) =>
   Layer.succeed(IntentStore)({
-    latest: runId =>
-      Effect.map(
-        Effect.flatMap(
-          db.select().from(runIntents).where(eq(runIntents.runId, runId)).orderBy(desc(runIntents.version)).limit(1),
-          rows => Effect.forEach(rows, recordOf)
-        ),
-        ([record]) => record
-      ),
+    latest: runId => latestOn(db, runId),
     history: runId =>
       Effect.flatMap(
         db.select().from(runIntents).where(eq(runIntents.runId, runId)).orderBy(asc(runIntents.version)),
         rows => Effect.forEach(rows, recordOf)
       ),
-    append: record =>
-      Effect.flatMap(
-        Effect.flatMap(Effect.orDie(encodeIntent(record.intent)), (intentJson: JsonValue) =>
-          db
-            .insert(runIntents)
-            .values({
-              runId: record.runId,
-              version: record.intent.version,
-              intentJson,
-              change: record.change,
-              authorActorType: record.author.actorType,
-              authorActorId: record.author.actorId,
-              createdAt: record.at
-            })
-            .onConflictDoNothing()
-            .returning({ version: runIntents.version })
-        ),
-        inserted =>
-          inserted.length === 1
-            ? Effect.void
-            : Effect.fail(new IntentChanged({ message: 'Someone amended the Intent first; read it again' }))
+    append: record => appendOn(db, record),
+    lock: runId => lockOn(db, runId),
+    appendNext: (runId, next) =>
+      db.transaction(tx =>
+        Effect.gen(function* () {
+          yield* lockOn(tx, runId)
+          const record = yield* next(yield* latestOn(tx, runId))
+
+          if (record !== undefined) yield* appendOn(tx, record)
+
+          return record
+        })
       )
   })

@@ -15,6 +15,8 @@ import { intakeIn, type ListingsRead } from './program-events'
 import { type Closing, releaseDueIn } from './release-trigger'
 import { epicReadyIn } from './delivery-target'
 import type { Transaction } from './program-journal'
+import { Intents } from '@kitman/oversight'
+import { intentsOn } from './oversight'
 
 type Occurrence = {
   readonly id: string
@@ -133,33 +135,51 @@ export const TaskEventAdmissionLive = Layer.effect(
         }).pipe(Effect.provideService(Notifications, notifications), Effect.orDie)
     }
 
-    return {
-      admit: recorded =>
-        // Label names only fill an occurrence in, so a change with none, such as a title edit, needs no transaction.
-        recorded.every(entry => occurrencesOf(entry, new Map()).length === 0)
-          ? Effect.void
-          : Effect.gen(function* () {
-              const labelNames = yield* labelNamesOf(db, recorded)
-              const read: ListingsRead = new Map()
+    // A Run that takes its Intent from the Task follows its criteria, in the transaction that edits them.
+    const followCriteria = (recorded: readonly RecordedTaskEvent[]) =>
+      Effect.forEach(
+        recorded,
+        ({ event }) =>
+          Predicate.isTagged(event, 'TaskEdited') && event.acceptanceCriteria !== undefined
+            ? Effect.flatMap(Intents, intents =>
+                intents.followCriteria({
+                  taskId: event.task.id,
+                  acceptanceCriteria: event.acceptanceCriteria ?? [],
+                  author: { actorType: event.actor.type, actorId: event.actor.id }
+                })
+              ).pipe(Effect.provide(intentsOn(db)), Effect.orDie)
+            : Effect.void,
+        { discard: true }
+      )
 
-              for (const entry of recorded) {
-                for (const occurrence of occurrencesOf(entry, labelNames))
-                  yield* intakeIn(
-                    db,
-                    yield* storeEventIn(db, kitmanEvent(entry.event.task, entry.event.at, occurrence)),
-                    read
-                  )
+    const intake = (recorded: readonly RecordedTaskEvent[]) =>
+      // Label names only fill an occurrence in, so a change with none, such as a title edit, needs no transaction.
+      recorded.every(entry => occurrencesOf(entry, new Map()).length === 0)
+        ? Effect.void
+        : Effect.gen(function* () {
+            const labelNames = yield* labelNamesOf(db, recorded)
+            const read: ListingsRead = new Map()
 
-                if (Predicate.isTagged(entry.event, 'TaskStateChanged')) {
-                  const byRelease = entry.event.cause.kind === 'release'
+            for (const entry of recorded) {
+              for (const occurrence of occurrencesOf(entry, labelNames))
+                yield* intakeIn(
+                  db,
+                  yield* storeEventIn(db, kitmanEvent(entry.event.task, entry.event.at, occurrence)),
+                  read
+                )
 
-                  if (byRelease && entry.event.fromCategory === 'completed') continue
+              if (Predicate.isTagged(entry.event, 'TaskStateChanged')) {
+                const byRelease = entry.event.cause.kind === 'release'
 
-                  // After every Task write in the transaction, and before its live events commit lock.
-                  yield* gatherBeforeCommit(closings, { task: entry.event.task, at: entry.event.at, byRelease })
-                }
+                if (byRelease && entry.event.fromCategory === 'completed') continue
+
+                // After every Task write in the transaction, and before its live events commit lock.
+                yield* gatherBeforeCommit(closings, { task: entry.event.task, at: entry.event.at, byRelease })
               }
-            }).pipe(Effect.provideService(Notifications, notifications), Effect.orDie)
-    }
+            }
+          }).pipe(Effect.provideService(Notifications, notifications), Effect.orDie)
+
+    // Last: it takes Intent locks, after every Run and Task row the intake locks.
+    return { admit: recorded => Effect.andThen(intake(recorded), followCriteria(recorded)) }
   })
 )
