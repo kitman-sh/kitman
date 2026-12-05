@@ -264,6 +264,7 @@ const answered = computed(() => {
             />
             <template v-else>
               <QuestionsPromptMarkdown :text="question.prompt" />
+              <QuestionsSplitProposal v-if="question.split" :split="question.split" />
               <p v-if="answered !== undefined"><strong>Answered:</strong> {{ answered }}</p>
             </template>
           </div>

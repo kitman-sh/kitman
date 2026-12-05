@@ -1,0 +1,1 @@
+ALTER TABLE "questions" ADD COLUMN "split_json" jsonb;

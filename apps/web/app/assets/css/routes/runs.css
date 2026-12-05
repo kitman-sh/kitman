@@ -1871,6 +1871,74 @@ button.kitman-run-outline-item:hover {
   font-weight: 400;
 }
 
+.kitman-split-proposal {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.kitman-split-proposal-heading {
+  color: var(--kitman-ink);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.kitman-split-proposal-entries,
+.kitman-split-proposal-criteria {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kitman-split-proposal-entry {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border: 1px solid var(--kitman-border);
+  border-radius: var(--kitman-radius-control);
+  background: var(--kitman-surface);
+}
+
+.kitman-split-proposal-entry-heading {
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.kitman-split-proposal-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.375rem 0.75rem;
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.kitman-split-proposal-fields dt {
+  color: var(--kitman-ink-muted);
+}
+
+.kitman-split-proposal-fields dd {
+  min-width: 0;
+  margin: 0;
+}
+
+.kitman-split-proposal-criteria li {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.5rem;
+}
+
+.kitman-split-proposal-number {
+  color: var(--kitman-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.kitman-split-proposal-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .kitman-question-options {
   display: grid;
   gap: 0.5rem;

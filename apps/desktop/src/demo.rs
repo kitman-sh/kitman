@@ -3,12 +3,19 @@
 
 use std::collections::HashSet;
 
-use crate::api::{InboxItem, Notification, Question, RunDisplay, RunHeader, RunOverview, Subject};
+use crate::api::{
+    InboxItem, Notification, Question, QuestionSplit, RunDisplay, RunHeader, RunOverview, SplitEntry, Subject,
+};
 use crate::ui::Ui;
 
 type Scene = (&'static str, fn(&mut Ui));
 
-pub const SCENES: &[Scene] = &[("inbox", inbox), ("question", question), ("free-text", free_text)];
+pub const SCENES: &[Scene] = &[
+    ("inbox", inbox),
+    ("question", question),
+    ("free-text", free_text),
+    ("split", split),
+];
 
 fn item(run_id: &str, action: &str, kind: &str, title: &str, body: &str, unread: u32) -> InboxItem {
     let subject = Subject {
@@ -72,6 +79,7 @@ pub fn sso_question() -> Question {
         free_text: Some(true),
         recommended: Some("Okta".into()),
         recommendation_reason: Some("The Team already signs in to GitLab with it.".into()),
+        split: None,
     }
 }
 
@@ -108,4 +116,35 @@ pub fn free_text(ui: &mut Ui) {
     question.recommended = Some("staging".into());
     question.recommendation_reason = Some("Production has no recent backup.".into());
     ui.run_loaded(&sso.id, Ok((sso_overview(), vec![question])));
+}
+
+pub fn split_question() -> Question {
+    Question {
+        id: "q_split".into(),
+        run_id: "run_sso".into(),
+        prompt: "# Split this Task?\n\n- It serves two promises".into(),
+        status: "open".into(),
+        options: Some(vec!["Split".into(), "Build it whole".into()]),
+        free_text: Some(false),
+        recommended: Some("Split".into()),
+        recommendation_reason: Some("The sign-in and the audit log are separate promises.".into()),
+        split: Some(Box::new(QuestionSplit {
+            task_id: "task_sso".into(),
+            entries: vec![SplitEntry {
+                title: "# Record sign-ins".into(),
+                promise: "- The audit log *records* each sign-in.".into(),
+                criteria: vec![
+                    "A sign-in is logged.\nIts time is kept.".into(),
+                    "[Export](https://example.com) it.".into(),
+                ],
+            }],
+        })),
+    }
+}
+
+pub fn split(ui: &mut Ui) {
+    inbox(ui);
+    let sso = items().remove(0).subject;
+    ui.select(&sso);
+    ui.run_loaded(&sso.id, Ok((sso_overview(), vec![split_question()])));
 }

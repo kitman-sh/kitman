@@ -122,6 +122,8 @@ export * from './loop'
 
 export * from './question-recommendation'
 
+export * from './question-split'
+
 export * from './question-answer'
 
 export * from './run-file'

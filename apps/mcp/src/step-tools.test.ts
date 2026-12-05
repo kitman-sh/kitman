@@ -99,6 +99,108 @@ describe('StepAttempt MCP tools', () => {
     })
   )
 
+  const splitAsk = (split: JsonObject[], options: readonly string[] = ['Split', 'Build it whole']) => ({
+    prompt: 'Split this Task?',
+    options: [...options],
+    recommended: options[0] ?? '',
+    recommendationReason: 'Two promises.',
+    split
+  })
+
+  it.effect('ask sends a split with each entry as the agent gave it', () =>
+    Effect.gen(function* () {
+      const { call, requests } = tools(() => Response.json(question('answered', 'Build it whole')))
+
+      const entries = [
+        { title: ' Show it ', promise: 'A person sees it.', criteria: ['The form shows it.'] },
+        { title: 'Check it', promise: 'Kitman checks it.', criteria: ['Kitman checks it.', 'It is refused.'] }
+      ]
+
+      const result = yield* call('ask', splitAsk(entries))
+
+      expect(result.structuredContent).toEqual({ answer: 'Build it whole', questionId: 'question-1' })
+      expect(yield* Effect.promise(() => requests[0]?.text() ?? Promise.resolve(''))).toContain(
+        `"split":${jsonText(entries)}`
+      )
+    })
+  )
+
+  it.effect('ask refuses an entry with a malformed field, saying which, and asks nothing', () =>
+    Effect.gen(function* () {
+      const { call, requests } = tools(() => Response.json(question('open')))
+
+      const result = yield* call(
+        'ask',
+        splitAsk([
+          { title: 'Show it', promise: 'A person sees it.', criteria: ['The form shows it.'] },
+          { title: 'Odd', promise: 7, criteria: ['A criterion.'] }
+        ])
+      )
+
+      expect(result.isError).toBe(true)
+      expect(result.content).toEqual([
+        expect.objectContaining({ text: expect.stringContaining('Entry 2 of `split` has no Promise') })
+      ])
+      expect(requests).toEqual([])
+    })
+  )
+
+  it.effect('ask refuses a Promise of two sentences, and asks nothing', () =>
+    Effect.gen(function* () {
+      const { call, requests } = tools(() => Response.json(question('open')))
+
+      const result = yield* call(
+        'ask',
+        splitAsk([
+          {
+            title: 'Show it',
+            promise: 'The form shows the proposal. The CLI prints the proposal.',
+            criteria: ['The form shows it.']
+          }
+        ])
+      )
+
+      expect(result.isError).toBe(true)
+      expect(result.content).toEqual([
+        expect.objectContaining({ text: expect.stringContaining('its Promise is more than one sentence') })
+      ])
+      expect(requests).toEqual([])
+    })
+  )
+
+  it.effect("ask shows the agent Kitman's refusal of a split against the Task", () =>
+    Effect.gen(function* () {
+      const refusal = "Question not asked. Entry 1 of `split`, criterion 1: not one of the Task's acceptance criteria."
+
+      const { call } = tools(() => Response.json({ code: 'question_split_invalid', message: refusal }, { status: 400 }))
+
+      const result = yield* call(
+        'ask',
+        splitAsk([{ title: 'Show it', promise: 'A person sees it.', criteria: ['c'.repeat(4_000)] }])
+      )
+
+      expect(result.isError).toBe(true)
+      expect(result.content).toEqual([expect.objectContaining({ text: expect.stringContaining(refusal) })])
+    })
+  )
+
+  it.effect('ask refuses a split whose options are not Split and Build it whole, and asks nothing', () =>
+    Effect.gen(function* () {
+      const { call, requests } = tools(() => Response.json(question('open')))
+
+      const result = yield* call(
+        'ask',
+        splitAsk([{ title: 'Show it', promise: 'A person sees it.', criteria: ['The form shows it.'] }], ['Yes', 'No'])
+      )
+
+      expect(result.isError).toBe(true)
+      expect(result.content).toEqual([
+        expect.objectContaining({ text: expect.stringContaining('exactly the options') })
+      ])
+      expect(requests).toEqual([])
+    })
+  )
+
   it.effect('ask reports a Question cancelled with its Run as a tool error', () =>
     Effect.gen(function* () {
       const { call } = tools(request =>

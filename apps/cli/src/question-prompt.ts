@@ -12,6 +12,7 @@ type Asked = Pick<
   | 'recommended'
   | 'recommendationReason'
   | 'informationOnly'
+  | 'split'
 >
 
 const indent = (text: string, by: string) =>
@@ -19,6 +20,29 @@ const indent = (text: string, by: string) =>
     .split('\n')
     .map(line => (line === '' ? '' : `${by}${line}`))
     .join('\n')
+
+const terminalControl = /[\p{Cc}\u2028\u2029\u202A-\u202E\u2066-\u2069]/gu
+
+const visible = (control: string) => `\\u{${control.codePointAt(0)?.toString(16)}}`
+
+/** Every line of a value indented, its other controls shown as escapes, so none can move to or pass for a label. */
+const valueLines = (value: string, by: string) =>
+  value.split(/\r\n|\r|\n/).map(line => `${by}${line.replaceAll(terminalControl, visible)}`)
+
+const splitLines = (split: NonNullable<Asked['split']>) => [
+  '  Split would move these acceptance criteria to new Tasks',
+  ...split.entries.flatMap((entry, index) => [
+    `  New Task ${index + 1} of ${split.entries.length}`,
+    '    Title:',
+    ...valueLines(entry.title, '        '),
+    '    Promise:',
+    ...valueLines(entry.promise, '        '),
+    ...entry.criteria.flatMap((criterion, at) => [
+      `    Criterion ${at + 1} of ${entry.criteria.length}:`,
+      ...valueLines(criterion, '        ')
+    ])
+  ])
+]
 
 const takesWords = (question: Asked) => question.freeText === true || !question.options?.length
 
@@ -40,6 +64,7 @@ export const questionLines = (question: Asked): readonly string[] => {
   return [
     `Question ${question.stepKey}:`,
     indent(question.prompt, '  '),
+    ...(question.split === undefined ? [] : splitLines(question.split)),
     ...options.flatMap((option, index) => {
       const description = question.optionDescriptions?.[option]
       const isRecommended = option === recommended

@@ -96,6 +96,7 @@ import type {
   TaskMemberCapability,
   TaskMemberRole,
   ApprovedCheck,
+  QuestionSplit,
   AgentSandboxNetwork,
   LoopLayer,
   SkippedChoice,
@@ -2090,6 +2091,8 @@ export const questions = pgTable(
     options: text('options').array(),
     /** Approving this Question approves the verification an agent suggested. */
     suggestedVerificationJson: jsonb('suggested_verification_json').$type<ApprovedCheck>(),
+    /** Answering `Split` approves this split of the Task it was checked against. */
+    splitJson: jsonb('split_json').$type<QuestionSplit>(),
     freeText: boolean('free_text').default(false).notNull(),
     /** The JSON Schema a program's structured answer decodes against. */
     answerSchemaJson: jsonb('answer_schema_json').$type<AnswerSchema>(),

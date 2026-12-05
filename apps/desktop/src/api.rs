@@ -60,6 +60,23 @@ pub struct Question {
     pub recommended: Option<String>,
     #[serde(default)]
     pub recommendation_reason: Option<String>,
+    #[serde(default)]
+    pub split: Option<Box<QuestionSplit>>,
+}
+
+/// The split of a Run's Task that answering `Split` approves, as Kitman recorded it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionSplit {
+    pub task_id: String,
+    pub entries: Vec<SplitEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SplitEntry {
+    pub title: String,
+    pub promise: String,
+    pub criteria: Vec<String>,
 }
 
 impl Question {

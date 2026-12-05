@@ -80,6 +80,7 @@ const hint = computed(() => {
 <template>
   <div ref="root" class="kitman-question" @keydown="onKey">
     <QuestionsPromptMarkdown :text="view.prompt" class="kitman-question-prompt" />
+    <QuestionsSplitProposal v-if="view.split" :split="view.split" />
 
     <div v-if="view.options.length" role="radiogroup" aria-label="Answers" class="kitman-question-options">
       <CommonShortcutTip

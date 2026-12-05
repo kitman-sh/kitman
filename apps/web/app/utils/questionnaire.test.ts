@@ -29,6 +29,25 @@ const question = (extra: Partial<Question> = {}): Question => ({
 })
 
 describe('questionView', () => {
+  test('carries the split a Question records to the form', () => {
+    const split = {
+      taskId: 'task-1',
+      entries: [
+        {
+          title: '# Heading title',
+          promise: '- A listed *Promise* with a [link](https://example.com).',
+          criteria: ['First line.\nSecond line.', 'Run ```sh\necho hi\n``` in **bold**.']
+        },
+        { title: 'Plain', promise: 'Plain promise.', criteria: ['One more.'] }
+      ]
+    }
+
+    expect(questionView(question({ options: ['Split', 'Build it whole'], recommended: 'Split', split })).split).toEqual(
+      split
+    )
+    expect(questionView(question())).not.toHaveProperty('split')
+  })
+
   test('makes each option a card, numbered, with the recommended one marked and pre-selected', () => {
     expect(questionView(question())).toEqual({
       id: 'q-1',

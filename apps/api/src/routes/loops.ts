@@ -38,6 +38,7 @@ import {
   RunSteerSent,
   RunWaitResult,
   RunWaitUntils,
+  buildWholeAnswer,
   type Question as QuestionModel,
   type Run as RunModel,
   Question,
@@ -262,13 +263,23 @@ function runDriftOf(
   }
 }
 
-function requireResponder(actor: ActorContext, run: RunModel, question: QuestionModel, answeredByUserId: string) {
+function requireResponder(
+  actor: ActorContext,
+  run: RunModel,
+  question: QuestionModel,
+  answer: { readonly userId: string; readonly value: string }
+) {
   return Effect.gen(function* () {
     if (question.runId !== run.id) return yield* new ForbiddenError('Question does not belong to this Run')
+
+    if (question.split !== undefined && actor.actorType !== 'human' && answer.value.trim() !== buildWholeAnswer)
+      return yield* new ForbiddenError(
+        `Only a person approves a split: an agent acting for one may answer "${buildWholeAnswer}"`
+      )
     const membership = yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, run.workspaceId)
 
     const allowed =
-      question.responderPolicy.eligibleMemberIds.includes(answeredByUserId) ||
+      question.responderPolicy.eligibleMemberIds.includes(answer.userId) ||
       (question.responderPolicy.allowWorkspaceAdmins &&
         (membership.workspaceRole === 'owner' || membership.workspaceRole === 'admin'))
 
@@ -920,7 +931,9 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
                 answeredByUserId,
                 idempotencyKey: body.idempotencyKey,
                 authorize: question =>
-                  requireResponder(actor, currentRun, question, answeredByUserId).pipe(Effect.provideContext(services))
+                  requireResponder(actor, currentRun, question, { userId: answeredByUserId, value: body.value }).pipe(
+                    Effect.provideContext(services)
+                  )
               })) as never
             })
           )
@@ -1146,7 +1159,7 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
           return yield* authorizedRun(actor, params.runId, (service, currentRun) =>
             Effect.gen(function* () {
               const question = yield* service.getQuestion(params.questionId)
-              yield* requireResponder(actor, currentRun, question, answeredByUserId)
+              yield* requireResponder(actor, currentRun, question, { userId: answeredByUserId, value: body.value })
 
               // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
               return (yield* (yield* ProgramRunStore).answerQuestion({

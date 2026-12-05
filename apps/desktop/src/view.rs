@@ -4,6 +4,7 @@
 use rune::tok::{self, radius, space, type_, Theme};
 use rune::{col, el, row, text, text_input, Cx, El, ScrollSpec, Tx};
 
+use crate::api::QuestionSplit;
 use crate::ui::{run_state_label, Detail, QuestionForm, Row, RunPane, Ui};
 
 pub const SIZE: (f32, f32) = (880.0, 600.0);
@@ -135,6 +136,56 @@ fn choice(form: &QuestionForm, index: usize, t: Theme) -> El {
         .child(line)
 }
 
+/// One value of a split, a text per line, so its line breaks show and none of it reads as markup.
+fn split_value(key: String, value: &str, t: Theme) -> El {
+    let mut lines = col().key(key).pl(space::S3);
+    for line in value.split("\r\n").flat_map(|line| line.split(['\r', '\n'])) {
+        lines = lines.child(text(line).font(type_::BODY).color(t.text).wrap());
+    }
+    lines
+}
+
+fn split_label(words: String, t: Theme) -> El {
+    text(words).font(type_::LABEL).color(t.text_secondary)
+}
+
+/// What answering `Split` approves, drawn from the recorded proposal outside the prompt.
+fn split_proposal(id: &str, split: &QuestionSplit, t: Theme) -> El {
+    let mut block = col().key(format!("split:{id}")).w_full().gap(space::S2).child(
+        text("Split would move these acceptance criteria to new Tasks")
+            .font(type_::LABEL)
+            .color(t.text),
+    );
+    let count = split.entries.len();
+    for (n, entry) in split.entries.iter().enumerate() {
+        let mut item = col()
+            .key(format!("split:{id}:{n}"))
+            .w_full()
+            .padding(space::S2)
+            .gap(space::S1)
+            .radius(radius::MD)
+            .border(1.0, t.card_border)
+            .child(
+                text(format!("New Task {} of {count}", n + 1))
+                    .font(type_::LABEL)
+                    .color(t.text),
+            )
+            .child(split_label("Title".into(), t))
+            .child(split_value(format!("split:{id}:{n}:title"), &entry.title, t))
+            .child(split_label("Promise".into(), t))
+            .child(split_value(format!("split:{id}:{n}:promise"), &entry.promise, t))
+            .child(split_label("Criteria".into(), t));
+        let criteria = entry.criteria.len();
+        for (m, criterion) in entry.criteria.iter().enumerate() {
+            item = item
+                .child(split_label(format!("{} of {criteria}", m + 1), t))
+                .child(split_value(format!("split:{id}:{n}:criterion:{m}"), criterion, t));
+        }
+        block = block.child(item);
+    }
+    block
+}
+
 fn question(form: &QuestionForm, index: usize, t: Theme) -> El {
     let id = form.question.id.clone();
     let mut card = col()
@@ -146,6 +197,9 @@ fn question(form: &QuestionForm, index: usize, t: Theme) -> El {
         .fill(t.card)
         .border(1.0, t.card_border)
         .child(text(&form.question.prompt).font(type_::TITLE).color(t.text).wrap());
+    if let Some(split) = &form.question.split {
+        card = card.child(split_proposal(&form.question.id, split, t));
+    }
     if let Some((recommended, reason)) = form.recommendation() {
         let why = match reason {
             Some(reason) => format!("Recommended: {recommended}. {reason}"),
@@ -427,6 +481,33 @@ mod tests {
             ["Recommended: Okta. The Team already signs in to GitLab with it."]
         );
         assert_eq!(rt.state.forms()[0].chosen.as_deref(), Some("Okta"));
+    }
+
+    #[test]
+    fn a_split_question_shows_the_recorded_proposal_under_labels_before_its_choices() {
+        let (rt, _) = runtime(demo::split);
+        assert_eq!(
+            texts(&rt, "split:q_split"),
+            [
+                "Split would move these acceptance criteria to new Tasks",
+                "New Task 1 of 1",
+                "Title",
+                "# Record sign-ins",
+                "Promise",
+                "- The audit log *records* each sign-in.",
+                "Criteria",
+                "1 of 2",
+                "A sign-in is logged.",
+                "Its time is kept.",
+                "2 of 2",
+                "[Export](https://example.com) it.",
+            ]
+        );
+        assert_eq!(
+            texts(&rt, "split:q_split:0:criterion:0"),
+            ["A sign-in is logged.", "Its time is kept."]
+        );
+        assert!(rt.find("choice:q_split:0").is_some());
     }
 
     #[test]

@@ -1301,6 +1301,18 @@ export const QuestionAnswer = Schema.Struct({
   idempotencyKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
 })
 
+export const QuestionSplitEntry = Schema.Struct({
+  title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
+  promise: QuestionText,
+  criteria: Schema.Array(QuestionText).check(Schema.isMinLength(1))
+})
+
+export const QuestionSplit = Schema.Struct({
+  /** The Task whose acceptance criteria the entries were checked against. */
+  taskId: Id,
+  entries: Schema.Array(QuestionSplitEntry).check(Schema.isMinLength(1))
+})
+
 export const Question = Schema.Struct({
   id: Id,
   workspaceId: Id,
@@ -1325,6 +1337,8 @@ export const Question = Schema.Struct({
   recommendationReason: Schema.optionalKey(QuestionText),
   /** It only asks for something the asker cannot guess, such as a secret's name, so it recommends nothing. */
   informationOnly: Schema.optionalKey(Schema.Boolean),
+  /** The split of the Run's Task that answering `Split` approves, as Kitman checked it. */
+  split: Schema.optionalKey(QuestionSplit),
   /** What the Run takes when nobody answers: at once when it is unattended, else at `defaultAt`. */
   default: Schema.optionalKey(LoopSafeText),
   defaultAt: Schema.optionalKey(Timestamp),
@@ -1996,6 +2010,8 @@ export type QuestionResponderPolicy = (typeof QuestionResponderPolicy)['Type']
 export type QuestionAnswer = (typeof QuestionAnswer)['Type']
 
 export type Question = (typeof Question)['Type']
+
+export type QuestionSplit = (typeof QuestionSplit)['Type']
 
 export type QuestionAnswerCreate = (typeof QuestionAnswerCreate)['Type']
 

@@ -1,6 +1,8 @@
 import {
   type QuestionOption,
   recommendationProblem,
+  splitEntriesProblem,
+  type SplitEntry,
   runFileContentType,
   stepCredentialAttemptId,
   type Question,
@@ -150,6 +152,28 @@ const AskArguments: JsonObject = {
       type: 'boolean',
       description:
         'Set only when the Question purely asks for information you cannot guess, such as a secret name, so it recommends nothing.'
+    },
+    split: {
+      type: 'array',
+      minItems: 1,
+      items: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: "The new Task's title, at most 240 characters." },
+          promise: { type: 'string', description: "The new Task's Promise, in one sentence." },
+          criteria: {
+            type: 'array',
+            minItems: 1,
+            items: { type: 'string' },
+            description:
+              "The Run's Task's acceptance criteria that would move to the new Task, in the Task's exact words."
+          }
+        },
+        required: ['title', 'promise', 'criteria'],
+        additionalProperties: false
+      },
+      description:
+        "Asks the person to approve splitting the Run's Task: each entry is one promise that would move to a new Task. Kitman checks it against the Task and shows it to the person. The options must be exactly Split and Build it whole; nobody answering takes Build it whole."
     }
   },
   required: ['prompt'],
@@ -182,9 +206,24 @@ const askBody = (args: JsonObject) => {
     ...(RuntimeType.isString(args.recommendationReason)
       ? { recommendationReason: args.recommendationReason }
       : undefined),
-    ...(args.informationOnly === true ? { informationOnly: true } : undefined)
+    ...(args.informationOnly === true ? { informationOnly: true } : undefined),
+    ...(args.split === undefined ? undefined : { split: splitEntries(args.split) })
   }
 }
+
+/** A split's entries, a malformed field left blank, for Kitman to refuse rather than to ask a smaller split. */
+const splitEntries = (split: JsonValue): SplitEntry[] =>
+  Array.isArray(split)
+    ? split.map(entry =>
+        RuntimeType.isJsonObject(entry)
+          ? {
+              title: RuntimeType.isString(entry.title) ? entry.title : '',
+              promise: RuntimeType.isString(entry.promise) ? entry.promise : '',
+              criteria: Array.isArray(entry.criteria) ? entry.criteria.filter(RuntimeType.isString) : []
+            }
+          : { title: '', promise: '', criteria: [] }
+      )
+    : []
 
 const AttachFileArguments: JsonObject = {
   type: 'object',
@@ -452,7 +491,10 @@ export function registerStepTools(
     },
     args => {
       const body = askBody(args)
-      const refused = recommendationProblem(body)
+
+      const refused =
+        recommendationProblem(body) ??
+        (body.split === undefined ? undefined : splitEntriesProblem(body.split, body.options))
 
       return refused === undefined
         ? run(Effect.flatMap(request<Question>('/questions', body), answerOf))

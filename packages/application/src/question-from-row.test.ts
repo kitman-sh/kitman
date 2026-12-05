@@ -19,6 +19,7 @@ const row: typeof questions.$inferSelect = {
   stepAttemptId: null,
   options: ['Keep glpat-abcdefghijklmnop', 'Replace it'],
   suggestedVerificationJson: null,
+  splitJson: null,
   freeText: false,
   answerSchemaJson: null,
   optionDescriptionsJson: { 'Replace it': 'Rotate glpat-abcdefghijklmnop today.' },

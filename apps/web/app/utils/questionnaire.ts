@@ -1,4 +1,4 @@
-import type { Question, RunShow } from '@kitman/core'
+import type { Question, QuestionSplit, RunShow } from '@kitman/core'
 import { answerAccepts } from '@kitman/core/question-answer'
 import { taskPath } from '~~/shared/types/canonical-routes'
 
@@ -35,6 +35,7 @@ export type QuestionView = {
   readonly preselected?: string
   /** A recommended answer in the person's own words, for a Question without options. */
   readonly suggestion?: string
+  readonly split?: QuestionSplit
   readonly source?: QuestionSource
 }
 
@@ -66,6 +67,7 @@ export const questionView = (question: Question, source?: QuestionSource): Quest
     ...(recommended === undefined && freeText && question.recommended !== undefined
       ? { suggestion: question.recommended }
       : undefined),
+    ...(question.split === undefined ? undefined : { split: question.split }),
     ...(source === undefined ? undefined : { source })
   }
 }

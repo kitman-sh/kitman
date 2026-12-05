@@ -223,3 +223,16 @@ fn reads_a_runs_status() {
     assert_eq!(overview.display.state, "needs_you");
     assert_eq!(overview.display.summary.as_deref(), Some("Which provider?"));
 }
+
+#[test]
+fn reads_the_split_a_question_records() {
+    let question = r#"{"id":"q 1","runId":"run_1","prompt":"Split?","status":"open","options":["Split","Build it whole"],
+      "split":{"taskId":"task_1","entries":[{"title":"Audit","promise":"It logs.","criteria":["One.\nTwo."]}]}}"#;
+    let (url, _seen) = stub(vec![format!(r#"{{"items":[{question}]}}"#)]);
+    let questions = api(url).run_questions("run_1").unwrap();
+    let split = questions[0].split.as_deref().unwrap();
+    assert_eq!(split.task_id, "task_1");
+    assert_eq!(split.entries[0].title, "Audit");
+    assert_eq!(split.entries[0].promise, "It logs.");
+    assert_eq!(split.entries[0].criteria, ["One.\nTwo."]);
+}

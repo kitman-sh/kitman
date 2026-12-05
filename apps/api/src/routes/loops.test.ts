@@ -81,7 +81,17 @@ function baseContext() {
   )
 }
 
-function routeApp(context: Context.Context<never>) {
+const delegatedAgentSession = {
+  user: { id: 'user-1' },
+  agent: {
+    id: 'agent-1',
+    name: 'OpenCode',
+    mode: 'delegated',
+    capabilityGrants: [{ capability: 'kitman_api', status: 'active' }]
+  }
+}
+
+function routeApp(context: Context.Context<never>, agentSession: typeof delegatedAgentSession | null = null) {
   return createApp({
     context,
     config: {
@@ -99,7 +109,7 @@ function routeApp(context: Context.Context<never>) {
       handler: () => new Response('auth'),
       api: {
         getSession: () => Promise.resolve({ user: { id: 'user-1' }, session: { activeOrganizationId: 'workspace-1' } }),
-        getAgentSession: () => Promise.resolve(null)
+        getAgentSession: () => Promise.resolve(agentSession)
       }
     } as never
   })
@@ -538,6 +548,103 @@ describe('Run Question routes', () => {
       expect(yield* Effect.promise(() => listed.json())).toEqual({ items: [question] })
       expect(answeredResponse.status).toBe(200)
       expect(answered).toMatchObject({ questionId: question.id, answeredByUserId: 'user-1' })
+    })
+  )
+})
+
+describe('Answering a split Question', () => {
+  const run: Run = {
+    id: 'run-1',
+    workspaceId: 'workspace-1',
+    loopId: 'build',
+    resourceVersion: 1,
+    status: 'running',
+    trigger: { event: 'manual.requested', eventId: 'event-1', occurredAt: ingress.event.occurredAt, metadata: {} },
+    state: { stepStates: [], resultMetadata: {} },
+    createdAt: '2026-08-23T00:00:00.000Z',
+    updatedAt: '2026-08-23T00:00:00.000Z'
+  }
+
+  const question: Question = {
+    id: 'question-1',
+    workspaceId: run.workspaceId,
+    runId: run.id,
+    stepKey: 'implement:1',
+    waitId: 'wait-1',
+    prompt: 'Split this Task?',
+    options: ['Split', 'Build it whole'],
+    split: {
+      taskId: 'task-1',
+      entries: [{ title: 'Audit', promise: 'Sign-ins are logged.', criteria: ['A sign-in is logged.'] }]
+    },
+    responderPolicy: { eligibleMemberIds: ['user-1'], allowWorkspaceAdmins: false },
+    status: 'open',
+    createdAt: run.createdAt,
+    updatedAt: run.updatedAt
+  }
+
+  const answerAs = (route: 'run' | 'question', value: string, agent: boolean) =>
+    Effect.gen(function* () {
+      const answered: unknown[] = []
+
+      const context = baseContext().pipe(
+        Context.add(
+          RunService,
+          // SAFETY: test double; only the members this test exercises are provided.
+          RunService.of({ get: () => Effect.succeed(run), getQuestion: () => Effect.succeed(question) } as never)
+        ),
+        Context.add(
+          ProgramRunStore,
+          // SAFETY: test double; only the members this test exercises are provided.
+          ProgramRunStore.of({
+            answerQuestion: (input: Parameters<ProgramRunStoreValue['answerQuestion']>[0]) =>
+              Effect.sync(() => (answered.push(input), question))
+          } as never)
+        ),
+        Context.add(
+          RunOperations,
+          // SAFETY: test double; only the members this test exercises are provided.
+          RunOperations.of({
+            answer: (input: Parameters<RunOperationsValue['answer']>[0]) =>
+              Effect.as(
+                Effect.tap(input.authorize(question), () => Effect.sync(() => answered.push(input))),
+                question
+              )
+          } as never)
+        )
+      )
+
+      const app = yield* routeApp(context, agent ? delegatedAgentSession : null)
+      const path = route === 'run' ? `/runs/${run.id}/answer` : `/runs/${run.id}/questions/${question.id}/answer`
+
+      const response = yield* Effect.promise(() =>
+        app.handle(
+          new Request(`http://localhost/v1${path}`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              ...(agent ? { authorization: 'Bearer agent-token' } : undefined)
+            },
+            body: encodeJsonStringSync({ value, idempotencyKey: 'answer-1' })
+          })
+        )
+      )
+
+      return { status: response.status, answered: answered.length }
+    })
+
+  it.effect.each(['run', 'question'] as const)(
+    'on the %s route, refuses Split from an agent acting for a person, and takes Build it whole from it',
+    route =>
+      Effect.gen(function* () {
+        expect(yield* answerAs(route, 'Split', true)).toEqual({ status: 403, answered: 0 })
+        expect(yield* answerAs(route, 'Build it whole', true)).toEqual({ status: 200, answered: 1 })
+      })
+  )
+
+  it.effect.each(['run', 'question'] as const)('on the %s route, takes Split from the person', route =>
+    Effect.gen(function* () {
+      expect(yield* answerAs(route, 'Split', false)).toEqual({ status: 200, answered: 1 })
     })
   )
 })

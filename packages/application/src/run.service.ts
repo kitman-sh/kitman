@@ -13,6 +13,12 @@ import {
   recommendedDefault,
   runFileReferences,
   splitQuestionOptions,
+  splitCriteriaProblem,
+  splitEntriesProblem,
+  trimmedSplitEntries,
+  buildWholeAnswer,
+  type QuestionSplit,
+  type SplitEntry,
   unansweredQuestionReason,
   stepCredentialMatches,
   validateAgentOutput,
@@ -35,6 +41,8 @@ import {
   runFiles,
   runs,
   stepAttempts,
+  tasks,
+  teams,
   workSessionUpdates,
   workUnits
 } from '@kitman/db'
@@ -58,7 +66,10 @@ import { SecretStore } from './secret.store'
 import { stepFailedCheck, stepFailedChecks, type StepFailedCheckOutput } from './step-checks'
 import { Notifications } from '@kitman/tasks/application'
 
-export type StepQuestion = QuestionRecommendation & { readonly prompt: string }
+export type StepQuestion = QuestionRecommendation & {
+  readonly prompt: string
+  readonly split?: readonly SplitEntry[]
+}
 
 interface StepCredentialInput {
   readonly attemptId: string
@@ -278,6 +289,11 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
       ? undefined
       : { recommendationReason: redactCredentials(row.recommendationReason) }),
     ...(row.informationOnly ? { informationOnly: true } : undefined),
+    ...(row.splitJson === null
+      ? undefined
+      : {
+          split: row.splitJson
+        }),
     responderPolicy: row.responderPolicyJson,
     status: row.status,
     ...(row.defaultValue === null ? undefined : { default: row.defaultValue }),
@@ -290,7 +306,7 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
   }
 }
 
-const refusedOutputQuestion = (refusal: string): StepQuestion => ({
+const refusedOutputQuestion = (refusal: string): Omit<StepQuestion, 'split'> => ({
   prompt: `Kitman refused the agent's Output twice, so its Step waits for you instead of failing. ${refusal} Tell the agent how to correct it; your answer gives it another submission and one repair.`,
   recommended: 'Correct the fields the refusal names and submit again.',
   recommendationReason:
@@ -366,6 +382,58 @@ export const RunServiceLive = Layer.effect(
         () => new ApplicationError('stale_lease', 'StepAttempt is no longer running')
       )
 
+    /** The Task of the Run or of the nearest Run above it. */
+    const runTaskId = (tx: Transaction, run: typeof runs.$inferSelect) =>
+      Effect.gen(function* () {
+        let current = run
+
+        for (let depth = 0; current.taskId === null && current.parentRunId !== null && depth < 32; depth++) {
+          const [parent] = yield* tx.select().from(runs).where(eq(runs.id, current.parentRunId)).limit(1)
+
+          if (parent === undefined) break
+          current = parent
+        }
+
+        return current.taskId ?? undefined
+      })
+
+    const splitRefused = (problem: string) =>
+      new ApplicationError('question_split_invalid', `Question not asked. ${problem}`)
+
+    /** The split as the Question records it, for the Task of the Run or of the Runs above it. */
+    const proposedSplit = (tx: Transaction, run: typeof runs.$inferSelect, entries: readonly SplitEntry[]) =>
+      Effect.gen(function* () {
+        const taskId = yield* runTaskId(tx, run)
+
+        if (taskId === undefined)
+          return yield* splitRefused('This Run has no Task, so there is nothing to split: ask without `split`.')
+
+        return { taskId, entries: trimmedSplitEntries(entries) } satisfies QuestionSplit
+      })
+
+    /** Refuses a split its Task does not allow, holding the Task and its Team until the Question is committed. */
+    const confirmSplit = (tx: Transaction, run: typeof runs.$inferSelect, split: QuestionSplit) =>
+      Effect.gen(function* () {
+        const [task] = yield* tx
+          .select({ criteria: tasks.acceptanceCriteriaJson, visibility: teams.visibility })
+          .from(tasks)
+          .innerJoin(teams, eq(teams.id, tasks.teamId))
+          .where(and(eq(tasks.id, split.taskId), eq(tasks.workspaceId, run.workspaceId)))
+          .for('share', { of: [tasks, teams] })
+          .limit(1)
+
+        if (task === undefined) return yield* splitRefused("The Run's Task is not found: ask without `split`.")
+
+        if (task.visibility !== 'workspace')
+          return yield* splitRefused(
+            "The Run's Task is in a private Team, and a Task of a private Team cannot be split from a Run: ask without `split`."
+          )
+
+        const problem = splitCriteriaProblem(split.entries, task.criteria)
+
+        if (problem !== undefined) return yield* splitRefused(problem)
+      })
+
     /**
      * Puts an agent's Question on its Run; in an unattended full-auto Run, one with no default to take ends its Step.
      * One that `waitsForPerson` takes no default and ends nothing: it waits until a person answers, in any Run.
@@ -382,7 +450,13 @@ export const RunServiceLive = Layer.effect(
       Effect.gen(function* () {
         const requestedBy = run.triggerJson.metadata.requestedByUserId
         const offered = input.options === undefined ? undefined : splitQuestionOptions(input.options)
-        const defaultValue = waitsForPerson ? undefined : recommendedDefault(input.recommended)
+
+        // Only a person approves a split, so nobody answering builds the Task whole.
+        const defaultValue = waitsForPerson
+          ? undefined
+          : input.split === undefined
+            ? recommendedDefault(input.recommended)
+            : buildWholeAnswer
 
         // Nobody answers an unattended full-auto Run, so a Question with no default to take ends its Step.
         const endsStep =
@@ -411,6 +485,7 @@ export const RunServiceLive = Layer.effect(
             .where(and(eq(questions.stepAttemptId, row.id), eq(questions.status, 'open')))
 
         const defaultAt = defaultValue === undefined ? undefined : yield* defaultDueAt(tx, run, now, undefined)
+        const split = input.split === undefined ? undefined : yield* proposedSplit(tx, run, input.split)
 
         const [stored] = yield* tx
           .insert(questions)
@@ -425,6 +500,7 @@ export const RunServiceLive = Layer.effect(
             options: offered === undefined ? null : offered.options,
             freeText: offered === undefined,
             ...questionRow({ ...input, ...offered }),
+            ...(split === undefined ? undefined : { splitJson: split }),
             ...(defaultValue === undefined ? undefined : { defaultValue }),
             ...(defaultAt === undefined ? undefined : { defaultAt }),
             ...(endsStep ? { status: 'cancelled' as const, resolvedAt: now } : undefined),
@@ -440,10 +516,13 @@ export const RunServiceLive = Layer.effect(
         if (endsStep) return questionFromRow(stored)
         const taken = yield* takeDueDefault(tx, stored, now)
 
-        if (taken !== undefined) return taken
-        yield* notify(tx, { run, kind: 'question_waiting', cause: asked.waitId, shown: row.stepKey })
+        if (taken === undefined)
+          yield* notify(tx, { run, kind: 'question_waiting', cause: asked.waitId, shown: row.stepKey })
 
-        return questionFromRow(stored)
+        // Last, as the Task's row comes after the Run's rows that taking a default locks.
+        if (split !== undefined) yield* confirmSplit(tx, run, split)
+
+        return taken ?? questionFromRow(stored)
       })
 
     /**
@@ -726,6 +805,11 @@ export const RunServiceLive = Layer.effect(
 
           if (refused !== undefined)
             return yield* new ApplicationError('question_needs_recommendation', `Question not asked. ${refused}`)
+
+          const splitRefusal = input.split === undefined ? undefined : splitEntriesProblem(input.split, input.options)
+
+          if (splitRefusal !== undefined)
+            return yield* new ApplicationError('question_split_invalid', `Question not asked. ${splitRefusal}`)
 
           const [run] = yield* db.select().from(runs).where(eq(runs.id, row.runId)).limit(1)
 
