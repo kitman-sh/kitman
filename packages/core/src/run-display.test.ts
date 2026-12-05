@@ -417,17 +417,30 @@ describe('runDisplay', () => {
     )
   })
 
-  test('a completed Run judged not aligned is partial, with every missing part', () => {
+  test('a completed Run judged not aligned with nothing missing is succeeded', () => {
     expect(
       runDisplay(
         input(
           run('completed', {
             alignment: { verdict: 'not_aligned', reasons: [], intentVersion: 1, judgedAt: '2026-10-09T12:00:00.000Z' }
+          })
+        )
+      )
+    ).toEqual({ state: 'succeeded', retried: false })
+  })
+
+  test('a completed Run judged not aligned is partial only for what it is missing', () => {
+    expect(
+      runDisplay(
+        input(
+          run('completed', {
+            alignment: { verdict: 'not_aligned', reasons: [], intentVersion: 1, judgedAt: '2026-10-09T12:00:00.000Z' },
+            output: { unsettled: ['f1'] }
           }),
           { children: [child('docs', 'canceled')] }
         )
       )
-    ).toEqual({ state: 'partial', retried: false, summary: 'docs canceled; not aligned with its Intent' })
+    ).toEqual({ state: 'partial', retried: false, summary: 'f1; docs canceled' })
   })
 
   test('a completed Run is otherwise succeeded', () => {

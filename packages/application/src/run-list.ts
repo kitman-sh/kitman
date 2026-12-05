@@ -112,14 +112,7 @@ const displayFacts = (online: readonly OnlineRunner[], reader: TeamReaderValue |
 
   const unsettledBelow = sql`exists (with recursive below as (select child_runs.id, child_runs.output_json from ${runs} as child_runs where child_runs.parent_run_id = ${runs.id} and ${current('child_runs')} union all select deeper_runs.id, deeper_runs.output_json from ${runs} as deeper_runs join below on deeper_runs.parent_run_id = below.id where ${current('deeper_runs')}) select 1 from below where below.output_json @? ${reportsUnsettled})`
 
-  const missing = or(
-    reportedUnsettled,
-    unsettledBelow,
-    childUnfinished,
-    stepFailed,
-    checkFailed,
-    sql`coalesce(${runs.alignmentJson}->>'verdict' = 'not_aligned', false)`
-  )
+  const missing = or(reportedUnsettled, unsettledBelow, childUnfinished, stepFailed, checkFailed)
 
   const paused = and(unsettled, isNotNull(runs.pausedAt))
 

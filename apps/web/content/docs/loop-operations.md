@@ -78,9 +78,9 @@ When a Run completes, Kitman checks its rules on the last change and runs one fi
 - `not_aligned`: a `block` report is open or something is not met.
 - `unverified`: anything else.
 
-A top-level Run that is not aligned goes to Needs you and tells its owner once. `kitman run show`, the Run page and its card in My Teams show the Alignment.
+A top-level Run that is not aligned goes to Needs you and tells its owner once. `kitman run show`, the Run page and its card in My Teams show the Alignment beside the Run's display state; the verdict never changes that state, so a completed Run with nothing missing shows as succeeded whatever its Alignment.
 
-The final Judgement runs after the Run completes, so its Step does not change whether the Run shows as succeeded or partial. Only the Alignment it sets counts. When the Runner running it is full and another Run's work waits for it, the Judgement gives up its slot, is skipped, and the Run's Alignment is `unverified`.
+The final Judgement runs after the Run completes, so neither its Step nor the Alignment it sets changes whether the Run shows as succeeded or partial. When the Runner running it is full and another Run's work waits for it, the Judgement gives up its slot, is skipped, and the Run's Alignment is `unverified`.
 
 ## Tokens
 

@@ -110,8 +110,7 @@ const missingParts = ({ run, steps, children, failedChecks }: RunDisplayInput) =
   ...unsettledItems({ run, children }),
   ...children.filter(child => child.status !== 'completed').map(child => `${child.name} ${child.status}`),
   ...steps.filter(step => step.status === 'failed').map(step => `${step.name} failed`),
-  ...failedChecks.map(check => `${check} failed`),
-  ...(run.alignment?.verdict === 'not_aligned' ? ['not aligned with its Intent'] : [])
+  ...failedChecks.map(check => `${check} failed`)
 ]
 
 /** The one display state every surface shows for a Run (ADR-0072). */

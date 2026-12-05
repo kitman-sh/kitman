@@ -1,5 +1,12 @@
 import { describe, expect, test } from 'vitest'
-import { changeRequestNumbersIn, inferLaunch, pastChangeRequestReferences, type LaunchCandidates } from './run-launch'
+import {
+  changeRequestNumbersIn,
+  declaresInputField,
+  inferLaunch,
+  pastChangeRequestReferences,
+  requiresInputField,
+  type LaunchCandidates
+} from './run-launch'
 
 const helloInput = {
   type: 'object',
@@ -114,6 +121,22 @@ describe('inferLaunch', () => {
     expect(launch).toMatchObject({ changeRequestId: 'cr-9', trackerKeys: [] })
     expect(launch).not.toHaveProperty('task')
     expect(launch.missing).toContain('taskId')
+  })
+
+  test('a required taskCriteria is not missing: Kitman sets it at admission', () => {
+    const launch = inferLaunch({
+      context: { remoteUrl: 'https://gitlab.com/acme/web', words: 'PLAT-3' },
+      loop: {
+        input: {
+          type: 'object',
+          properties: { taskId: { type: 'string' }, taskCriteria: { type: 'array', items: { type: 'string' } } },
+          required: ['taskId', 'taskCriteria']
+        }
+      },
+      candidates
+    })
+
+    expect(launch.missing).toEqual([])
   })
 
   test('plain words name no Task: a key in them is text, and they make the Task', () => {
@@ -378,5 +401,36 @@ describe('ChangeRequest references in words', () => {
   ])('%j names %j and says %j past them', (words, numbers, rest) => {
     expect(changeRequestNumbersIn(words)).toEqual(numbers)
     expect(pastChangeRequestReferences(words)).toBe(rest)
+  })
+})
+
+describe('declaresInputField and requiresInputField', () => {
+  const criteria = { type: 'array', items: { type: 'string' } }
+
+  const tagged = (tag: string, required: readonly string[]) => ({
+    type: 'object',
+    properties: { _tag: { type: 'string', enum: [tag] }, words: { type: 'string' }, taskCriteria: criteria },
+    required: ['_tag', ...required]
+  })
+
+  test('reads a union of structs, one of them behind a $ref', () => {
+    const union = {
+      anyOf: [{ $ref: '#/$defs/Input' }, tagged('B', ['taskCriteria'])],
+      $defs: { Input: tagged('A', []) }
+    }
+
+    expect(declaresInputField(union, 'taskCriteria')).toBe(true)
+    expect(declaresInputField(union, 'deliveredBy')).toBe(false)
+    expect(requiresInputField(union, 'taskCriteria')).toBe(false)
+    expect(requiresInputField({ ...union, $defs: { Input: tagged('A', ['taskCriteria']) } }, 'taskCriteria')).toBe(true)
+  })
+
+  test('reads a struct inline, behind a $ref and within allOf', () => {
+    expect(requiresInputField(tagged('A', ['taskCriteria']), 'taskCriteria')).toBe(true)
+    expect(requiresInputField({ $ref: '#/$defs/Input', $defs: { Input: tagged('A', []) } }, 'taskCriteria')).toBe(false)
+    expect(declaresInputField({ allOf: [tagged('A', [])] }, 'taskCriteria')).toBe(true)
+    expect(declaresInputField({ $ref: '#/$defs/Input', $defs: { Input: { $ref: '#/$defs/Input' } } }, 'words')).toBe(
+      false
+    )
   })
 })

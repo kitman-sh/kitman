@@ -6,41 +6,34 @@ import * as Effect from 'effect/Effect'
 import { declares } from './delivery-target'
 import type { Transaction } from './program-journal'
 
-const changeRequestOf = (input: { readonly [field: string]: JsonValue }) =>
-  [input.changeRequestId, input.deliveredBy].find(
-    (value): value is string => RuntimeType.isString(value) && value !== ''
+/** The ChangeRequests the Input names, `changeRequestId` first. */
+export const namedChangeRequests = (input: { readonly [field: string]: JsonValue }) => [
+  ...new Set(
+    [input.changeRequestId, input.deliveredBy].filter(
+      (value): value is string => RuntimeType.isString(value) && value !== ''
+    )
   )
+]
 
-/** Only a workspace-visible Team's Task gives its list, as reviews and forge reports show it to every reader. */
-export const withTaskOutOfScope = (
+/** The Run's Task when its Team is workspace-visible and each of these ChangeRequests delivers it. */
+export const deliveredVisibleTask = (
   tx: Pick<Transaction, 'select'>,
-  run: { readonly workspaceId: string; readonly taskId?: string | undefined; readonly manifest: JsonValue },
-  input: JsonValue | undefined
+  run: { readonly workspaceId: string; readonly taskId?: string | undefined },
+  changeRequestIds: readonly string[]
 ) =>
   Effect.gen(function* () {
-    if (!declares(run.manifest, 'taskOutOfScope') || !RuntimeType.isJsonObject(input)) return input
+    if (run.taskId === undefined) return undefined
 
-    // Kitman sets it; a caller's own never stands.
-    const { taskOutOfScope: _, ...requested } = input
-    const changeRequestId = changeRequestOf(input)
+    const [task] = yield* tx
+      .select({ id: tasks.id, outOfScope: tasks.outOfScopeJson, criteria: tasks.acceptanceCriteriaJson })
+      .from(tasks)
+      .innerJoin(teams, eq(teams.id, tasks.teamId))
+      .where(and(eq(tasks.id, run.taskId), eq(tasks.workspaceId, run.workspaceId), eq(teams.visibility, 'workspace')))
+      .limit(1)
 
-    const [task] =
-      run.taskId === undefined
-        ? []
-        : yield* tx
-            .select({ id: tasks.id, outOfScope: tasks.outOfScopeJson })
-            .from(tasks)
-            .innerJoin(teams, eq(teams.id, tasks.teamId))
-            .where(
-              and(eq(tasks.id, run.taskId), eq(tasks.workspaceId, run.workspaceId), eq(teams.visibility, 'workspace'))
-            )
-            .limit(1)
+    if (task === undefined) return undefined
 
-    const cases = (task?.outOfScope ?? []).filter(item => item.trim() !== '')
-
-    if (task === undefined || cases.length === 0) return requested
-
-    if (changeRequestId !== undefined) {
+    for (const changeRequestId of changeRequestIds) {
       const [delivered] = yield* tx
         .select({ taskId: changeRequestTasks.taskId })
         .from(changeRequestTasks)
@@ -54,8 +47,32 @@ export const withTaskOutOfScope = (
         )
         .limit(1)
 
-      if (delivered === undefined) return requested
+      if (delivered === undefined) return undefined
     }
 
-    return { ...requested, taskOutOfScope: cases }
+    return task
+  })
+
+export const nonBlank = (items: readonly string[]) =>
+  items.flatMap(item => {
+    const trimmed = item.trim()
+
+    return trimmed === '' ? [] : [trimmed]
+  })
+
+/** Only a workspace-visible Team's Task gives its list, as reviews and forge reports show it to every reader. */
+export const withTaskOutOfScope = (
+  tx: Pick<Transaction, 'select'>,
+  run: { readonly workspaceId: string; readonly taskId?: string | undefined; readonly manifest: JsonValue },
+  input: JsonValue | undefined
+) =>
+  Effect.gen(function* () {
+    if (!declares(run.manifest, 'taskOutOfScope') || !RuntimeType.isJsonObject(input)) return input
+
+    // Kitman sets it; a caller's own never stands.
+    const { taskOutOfScope: _, ...requested } = input
+    const task = yield* deliveredVisibleTask(tx, run, namedChangeRequests(input).slice(0, 1))
+    const cases = (task?.outOfScope ?? []).filter(item => item.trim() !== '')
+
+    return cases.length === 0 ? requested : { ...requested, taskOutOfScope: cases }
   })

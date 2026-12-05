@@ -44,6 +44,7 @@ import { runContextIn } from '../run-context'
 import { landsEpic, reverts, withDelivery } from '../delivery-target'
 import { branchDeliversInto, taskBranchLayers } from '../target-branch'
 import { withPlanReviewed } from '../plan-reviewed'
+import { withTaskCriteria } from '../task-criteria'
 import { withTaskOutOfScope } from '../task-out-of-scope'
 import { ApplicationError } from '../errors'
 import { notifyIfNoRunner, resolveTask } from '../notifications'
@@ -727,7 +728,14 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
       event: scoped.automatic?.event ?? releaseSetChild?.event
     })
 
-    const input = { ...scoped, input: defaulted.input }
+    const input = {
+      ...scoped,
+      input: yield* withTaskCriteria(
+        tx,
+        { workspaceId: scoped.workspaceId, taskId: scoped.taskId, loop: scoped.loop, manifest: bundle.manifest },
+        defaulted.input
+      )
+    }
 
     if (input.automatic !== undefined || input.parent?.byId === true) {
       const problem = loopInputProblem(bundle.manifest, input.input)

@@ -298,8 +298,6 @@ export const runBanner = (shown: RunShow, questionId?: string): RunBanner | unde
     }
 
     case 'partial': {
-      const { alignment } = shown.run
-
       return {
         kind: 'partial',
         title: 'Finished with parts missing',
@@ -307,10 +305,7 @@ export const runBanner = (shown: RunShow, questionId?: string): RunBanner | unde
           ...unsettledItems(shown),
           ...nodesOf(shown.graph)
             .filter(node => node.status === 'failed' || node.status === 'stopped')
-            .map(node => `${stepLabel(node.name)} ${runStatus(node.status).label.toLowerCase()}`),
-          ...(alignment?.verdict === 'not_aligned'
-            ? [['Not aligned with its Intent', ...alignment.reasons].join(': ')]
-            : [])
+            .map(node => `${stepLabel(node.name)} ${runStatus(node.status).label.toLowerCase()}`)
         ]
       }
     }

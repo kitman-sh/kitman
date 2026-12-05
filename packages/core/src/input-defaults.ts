@@ -1,5 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { LoopInputField, loopInputFields } from './loop-input-fields'
+import { kitmanSuppliedInputFields } from './run-launch'
 import type { JsonObject, JsonValue } from './runtime-type'
 
 /** Where an Input Default is set, most specific first. */
@@ -67,7 +68,8 @@ const rank = (set: InputDefaultSet) => InputDefaultLayers.indexOf(set.layer) * 2
 
 /**
  * A Run's Input, one field at a time: its own, then the Project's default for its When Clause and for the Loop, the
- * Team's, the Workspace's, the Kit's `values`; a field none sets is named as the schema's default when it has one.
+ * Team's, the Workspace's, the Kit's `values`; a field none sets is named as the schema's default when it has one. A
+ * field Kitman sets at admission takes none of them.
  */
 export const resolveInputDefaults = (input: {
   readonly schema: JsonObject
@@ -90,7 +92,7 @@ export const resolveInputDefaults = (input: {
       ...layers.flatMap(set => Object.keys(set.values)),
       ...Object.keys(input.kitValues ?? {})
     ])
-  ]
+  ].filter(field => !kitmanSuppliedInputFields.includes(field))
 
   const resolved: Record<string, JsonValue> = {}
   const sources: InputSource[] = []

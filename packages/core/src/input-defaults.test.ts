@@ -88,6 +88,26 @@ describe('resolveInputDefaults', () => {
   })
 })
 
+test('resolveInputDefaults takes no value for a field Kitman sets itself, from any layer', () => {
+  const declaring = { ...schema, properties: { ...schema.properties, taskCriteria: { type: 'array' } } }
+
+  expect(
+    resolveInputDefaults({
+      schema: declaring,
+      own: { tag: 'v1', taskCriteria: ['Given'] },
+      defaults: [{ layer: 'team', values: { taskCriteria: ['Defaulted'] } }],
+      kitValues: { taskCriteria: ['Kit'] }
+    })
+  ).toEqual({
+    input: { tag: 'v1' },
+    sources: [
+      { field: 'rounds', layer: 'schema' },
+      { field: 'tag', layer: 'run' }
+    ],
+    used: []
+  })
+})
+
 describe('withFormerWhenClause', () => {
   test('gives each layer its own former-name set only where it has none under the new name', () => {
     const sets = [
@@ -116,6 +136,12 @@ describe('inputDefaultProblems', () => {
       { field: 'rounds', problem: expect.stringContaining('1') },
       { field: 'channel', problem: expect.any(String) },
       { field: 'target', problem: "the Loop's Input declares no field target" }
+    ])
+  })
+
+  test('refuses a default for a field Kitman sets itself', () => {
+    expect(inputDefaultProblems(schema, { taskCriteria: ['Signs in'] })).toEqual([
+      { field: 'taskCriteria', problem: 'Kitman sets taskCriteria for each Run, so a default for it is never used' }
     ])
   })
 

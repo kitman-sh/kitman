@@ -109,6 +109,64 @@ const outcomeWords: readonly (readonly [RegExp, LaunchOutcome])[] = [
 const outcomeOf = (text: string | undefined) =>
   outcomeWords.find(([pattern]) => pattern.test((text ?? '').trim().toLowerCase()))?.[1]
 
+/** Input fields Kitman sets at admission, so neither a caller nor an Input Default gives them. */
+export const kitmanSuppliedInputFields: readonly string[] = ['taskCriteria']
+
+const referenced = (schema: JsonObject, defs: JsonValue | undefined, seen: ReadonlySet<string>) => {
+  const ref = schema.$ref
+
+  if (RuntimeType.isString(ref) && ref.startsWith('#/$defs/')) {
+    const target = RuntimeType.isJsonObject(defs) ? defs[ref.slice('#/$defs/'.length)] : undefined
+
+    return { refs: seen.has(ref) || !RuntimeType.isJsonObject(target) ? [] : [target], seen: new Set([...seen, ref]) }
+  }
+
+  return { refs: [], seen }
+}
+
+const membersOf = (schema: JsonObject, keyword: 'anyOf' | 'oneOf' | 'allOf') =>
+  Array.isArray(schema[keyword]) ? schema[keyword].filter(RuntimeType.isJsonObject) : []
+
+const declaresIn = (
+  schema: JsonObject,
+  field: string,
+  defs: JsonValue | undefined,
+  seen: ReadonlySet<string>
+): boolean => {
+  const { refs, seen: next } = referenced(schema, defs, seen)
+
+  return (
+    (RuntimeType.isJsonObject(schema.properties) && schema.properties[field] !== undefined) ||
+    [...refs, ...membersOf(schema, 'anyOf'), ...membersOf(schema, 'oneOf'), ...membersOf(schema, 'allOf')].some(
+      member => declaresIn(member, field, defs, next)
+    )
+  )
+}
+
+const requiresIn = (
+  schema: JsonObject,
+  field: string,
+  defs: JsonValue | undefined,
+  seen: ReadonlySet<string>
+): boolean => {
+  const { refs, seen: next } = referenced(schema, defs, seen)
+  const alternatives = [membersOf(schema, 'anyOf'), membersOf(schema, 'oneOf')].filter(members => members.length > 0)
+
+  return (
+    (Array.isArray(schema.required) && schema.required.includes(field)) ||
+    [...refs, ...membersOf(schema, 'allOf')].some(member => requiresIn(member, field, defs, next)) ||
+    alternatives.some(members => members.every(member => requiresIn(member, field, defs, next)))
+  )
+}
+
+/** Whether any form a Loop Input JSON Schema accepts declares this top-level field, through `$ref` and unions. */
+export const declaresInputField = (schema: JsonObject, field: string) =>
+  declaresIn(schema, field, schema.$defs, new Set())
+
+/** Whether every form a Loop Input JSON Schema accepts requires this top-level field. */
+export const requiresInputField = (schema: JsonObject, field: string) =>
+  requiresIn(schema, field, schema.$defs, new Set())
+
 /** A Loop Input JSON Schema's top-level fields, behind a `$ref` if it has one. */
 export const launchInputSchema = (schema: JsonObject) => {
   const ref = schema.$ref
@@ -258,6 +316,9 @@ export const inferLaunch = (launch: {
     ...(task === undefined ? undefined : { task }),
     ...(outcome === undefined ? undefined : { outcome }),
     input: filled,
-    missing: schema.required.filter(field => !(field in filled) && !(field === 'taskId' && task !== undefined))
+    missing: schema.required.filter(
+      field =>
+        !(field in filled) && !(field === 'taskId' && task !== undefined) && !kitmanSuppliedInputFields.includes(field)
+    )
   }
 }

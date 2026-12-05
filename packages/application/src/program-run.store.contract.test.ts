@@ -8905,7 +8905,7 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
-  it.live('serves a Task’s Run that completed out of line with its Intent as partial, listed and as the latest', () =>
+  it.live('serves a Task’s Run that completed out of line with its Intent as succeeded, keeping its verdict', () =>
     Effect.gen(function* () {
       const taskId = `${id}-not-aligned`
 
@@ -8934,16 +8934,21 @@ contract('ProgramRunStore journal against Postgres', () => {
         )
       )
 
-      const partial = { state: 'partial', retried: false, summary: 'not aligned with its Intent' }
+      const succeeded = { state: 'succeeded', retried: false }
 
       expect(
         (yield* run(withOperations(operations => operations.forTask({ workspaceId, task: taskId })))).items.map(
           item => item.display
         )
-      ).toEqual([partial])
+      ).toEqual([succeeded])
       expect(
         yield* run(withOperations(operations => operations.latestForTasks({ workspaceId, taskIds: [taskId] })))
-      ).toEqual({ items: [{ taskId, runId: started.run.id, status: 'completed', display: partial }] })
+      ).toEqual({ items: [{ taskId, runId: started.run.id, status: 'completed', display: succeeded }] })
+      expect(
+        (yield* run(
+          withDb(db => db.select({ alignment: runs.alignmentJson }).from(runs).where(eq(runs.id, started.run.id)))
+        ))[0]?.alignment
+      ).toMatchObject({ verdict: 'not_aligned', reasons: ['Skipped the tests'] })
     })
   )
 

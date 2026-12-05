@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-10-24
-- Amended by: [ADR-0096](0096-keep-a-completed-runs-judgement-out-of-its-outcome-and-live-work.md) (a Step started after the Run settled leaves its display alone) and by [ADR-0102](0102-keep-a-loop-as-code-built-of-steps-it-defines-and-read-its-outline-from-the-source.md) (the Run page lays the journal over the Loop's outline)
+- Amended by: [ADR-0096](0096-keep-a-completed-runs-judgement-out-of-its-outcome-and-live-work.md) (a Step started after the Run settled leaves its display alone) and by [ADR-0102](0102-keep-a-loop-as-code-built-of-steps-it-defines-and-read-its-outline-from-the-source.md) (the Run page lays the journal over the Loop's outline) and by [ADR-0108](0108-show-a-runs-alignment-beside-its-display-state.md) (the Alignment no longer makes a Run partial)
 
 ## Context
 
@@ -27,7 +27,7 @@ Today the Run page shows one flat timeline that mixes RunEvents, Activities, age
   - failed, including expired;
   - stopped: can be resumed;
   - succeeded;
-  - partial: completed, but a Child Run failed or was skipped, an agent Step or check failed and was caught, the alignment verdict is not aligned, or the output of the Run or a Run below it lists `unsettled` items. A Child Run that a later Child Run of the same parent and Loop on the same ChangeRequest supersedes lists nothing, nor do the Runs below it.
+  - partial: completed, but a Child Run failed or was skipped, an agent Step or check failed and was caught, or the output of the Run or a Run below it lists `unsettled` items. A Child Run that a later Child Run of the same parent and Loop on the same ChangeRequest supersedes lists nothing, nor do the Runs below it.
 
   A Step with more than one attempt shows it was retried.
 

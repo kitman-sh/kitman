@@ -93,14 +93,27 @@ const outputsLoop = `${id}-outputs`
 
 const parentsLoop = `${id}-parents`
 
-const unsettledOutputs: readonly { readonly output: JsonValue; readonly state: RunDisplayState }[] = [
+const notAligned = {
+  verdict: 'not_aligned',
+  reasons: ['Skipped the tests'],
+  intentVersion: 1,
+  judgedAt: '2026-10-09T12:00:00.000Z'
+} as const
+
+const unsettledOutputs: readonly {
+  readonly output: JsonValue
+  readonly state: RunDisplayState
+  readonly alignment?: typeof notAligned
+}[] = [
   { output: { settled: false, unsettled: ['f1: still open'] }, state: 'partial' },
   { output: { unsettled: [1, 'f2: still open'] }, state: 'partial' },
   { output: { settled: true, unsettled: [] }, state: 'succeeded' },
   { output: { unsettled: 'none' }, state: 'succeeded' },
   { output: { unsettled: [1] }, state: 'succeeded' },
   { output: 'done', state: 'succeeded' },
-  { output: { revision: 'abc' }, state: 'succeeded' }
+  { output: { revision: 'abc' }, state: 'succeeded' },
+  { output: 'done', alignment: notAligned, state: 'succeeded' },
+  { output: { unsettled: ['f3: still open'] }, alignment: notAligned, state: 'partial' }
 ]
 
 const runIdOf = (state: RunDisplayState) => `${id}-${state}`
@@ -132,6 +145,7 @@ const runRow = (input: {
   readonly requestedBy?: string | undefined
   readonly input?: JsonValue
   readonly output?: JsonValue
+  readonly alignment?: typeof notAligned
   readonly paused?: boolean
   readonly kitBundleDigest?: string
   readonly kitVersionId?: string
@@ -155,6 +169,7 @@ const runRow = (input: {
   stateJson: { stepStates: [], resultMetadata: {} },
   ...(input.input === undefined ? undefined : { inputJson: input.input }),
   outputJson: input.output ?? null,
+  ...(input.alignment === undefined ? undefined : { alignmentJson: input.alignment }),
   pausedAt: input.paused === true ? input.createdAt : null,
   kitBundleDigest: input.kitBundleDigest ?? null,
   kitVersionId: input.kitVersionId ?? null,
@@ -245,6 +260,7 @@ const seed = Effect.gen(function* () {
         status: 'completed',
         loopId: outputsLoop,
         output: entry.output,
+        ...(entry.alignment === undefined ? undefined : { alignment: entry.alignment }),
         createdAt: createdAtOf(seeded.length + 1 + index)
       })
     ),
@@ -561,7 +577,7 @@ contract('The Workspace Runs read against Postgres', () => {
 
   const newestFirst = seeded.map(entry => runIdOf(entry.state)).toReversed()
 
-  it.live('filters on what a Run reports unsettled exactly as its display does', () =>
+  it.live('filters on what a Run reports unsettled exactly as its display does, whatever its Alignment', () =>
     Effect.gen(function* () {
       const scope = { workspaceId: otherWorkspaceId, loop: outputsLoop, limit: 100 }
       const shown = yield* list(scope)

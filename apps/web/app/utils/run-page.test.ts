@@ -471,7 +471,7 @@ describe('runBanner', () => {
     })
   })
 
-  test('lists what a partial Run is missing: Child Runs and Steps that did not succeed, and a not-aligned verdict', () => {
+  test('lists what a partial Run is missing: Child Runs and Steps that did not succeed, but no not-aligned verdict', () => {
     const shown = shownAs('partial', {
       run: {
         ...run,
@@ -499,11 +499,7 @@ describe('runBanner', () => {
     expect(runBanner(shown)).toEqual({
       kind: 'partial',
       title: 'Finished with parts missing',
-      items: [
-        'Build KIT 2 stopped',
-        'Docs failed',
-        'Not aligned with its Intent: A delivery that gives up is not visible'
-      ]
+      items: ['Build KIT 2 stopped', 'Docs failed']
     })
   })
 

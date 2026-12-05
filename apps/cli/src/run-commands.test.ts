@@ -1348,7 +1348,7 @@ describe('kitman run show', () => {
                   judgedAt: '2026-10-09T01:00:00.000Z'
                 }
               },
-              display: { state: 'partial', retried: false, summary: 'not aligned with its Intent' },
+              display: { state: 'succeeded', retried: false },
               header: { loopTitle: 'Build' },
               graph: { columns: [], needs: [] },
               steps: [],
@@ -1368,12 +1368,7 @@ describe('kitman run show', () => {
         yield* kitman(['run', 'show', 'run-1'], api.fetch)
 
         expect(yield* logged).toContain(
-          [
-            'Run run-1: Partial',
-            'Now: not aligned with its Intent',
-            'Alignment: not aligned (Intent v2)',
-            '  Not done: It says hello'
-          ].join('\n')
+          ['Run run-1: Succeeded', 'Alignment: not aligned (Intent v2)', '  Not done: It says hello'].join('\n')
         )
       })
     )
