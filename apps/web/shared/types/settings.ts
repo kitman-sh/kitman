@@ -8,6 +8,10 @@ export function isWorkspaceAdmin(me?: Me) {
   return role === 'admin' || role === 'owner'
 }
 
+export function canSetAgentFeedback(me?: Me) {
+  return me?.actorType === 'human' && isWorkspaceAdmin(me)
+}
+
 export function settingsRoleLabel(me?: Me) {
   if (!me) return 'Unknown'
 

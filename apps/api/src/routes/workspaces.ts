@@ -3,6 +3,8 @@ import { standard, standardResponse } from '@kitman/core/schema'
 import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
 import {
   Workspace,
+  WorkspaceAgentFeedback,
+  WorkspaceAgentFeedbackSet,
   WorkspaceCreate,
   WorkspaceDelete,
   WorkspaceDeleteResult,
@@ -140,6 +142,45 @@ export const WorkspaceRoutes = new Elysia({ prefix: '/workspaces', tags: ['Works
       body: standard(WorkspaceUpdate),
       params: standard(Schema.Struct({ workspaceId: Schema.String })),
       response: { 200: standardResponse(Workspace) }
+    }
+  )
+  .get(
+    '/:workspaceId/feedback/agents',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          return yield* service.agentFeedback(actor, params.workspaceId)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(WorkspaceAgentFeedback) }
+    }
+  )
+  .put(
+    '/:workspaceId/feedback/agents',
+    ({ body, params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          return yield* service.setAgentFeedback(actor, params.workspaceId, body)
+        })
+      )
+    },
+    {
+      body: standard(WorkspaceAgentFeedbackSet),
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(WorkspaceAgentFeedback) }
     }
   )
   .delete(

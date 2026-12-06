@@ -352,6 +352,8 @@ import type {
   WorkspaceStorageUpdate,
   WorkspaceCreate,
   WorkspaceUpdate,
+  WorkspaceAgentFeedback,
+  WorkspaceAgentFeedbackSet,
   WorkspaceList
 } from '@kitman/core'
 
@@ -534,6 +536,14 @@ export class KitmanClient {
 
   updateWorkspace(workspaceId: string, input: WorkspaceUpdate): Promise<Workspace> {
     return this.run(this.effectClient.updateWorkspace(workspaceId, input))
+  }
+
+  getAgentFeedback(workspaceId: string): Promise<WorkspaceAgentFeedback> {
+    return this.run(this.effectClient.getAgentFeedback(workspaceId))
+  }
+
+  setAgentFeedback(workspaceId: string, input: WorkspaceAgentFeedbackSet): Promise<WorkspaceAgentFeedback> {
+    return this.run(this.effectClient.setAgentFeedback(workspaceId, input))
   }
 
   getWorkspaceSetup(workspaceId: string): Promise<WorkspaceSetup> {

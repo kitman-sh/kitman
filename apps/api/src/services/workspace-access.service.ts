@@ -77,6 +77,10 @@ export function agentWorkspaceSnapshot(actor: ActorContext, workspaceId: string)
   return {} satisfies WorkspaceAccessSnapshot
 }
 
+/** `agentWorkspaceSnapshot` with a Workspace mismatch as an Effect failure, not a defect. */
+export const agentWorkspaceAccess = (actor: ActorContext, workspaceId: string) =>
+  Effect.try({ try: () => agentWorkspaceSnapshot(actor, workspaceId), catch: toApiError })
+
 export interface WorkspaceAccessServiceValue {
   readonly requireWorkspaceMember: (
     actor: ActorContext,
@@ -108,7 +112,7 @@ export const WorkspaceAccessServiceLive = Layer.effect(
 
     const requireWorkspaceMember: WorkspaceAccessServiceValue['requireWorkspaceMember'] = (actor, workspaceId) =>
       Effect.gen(function* () {
-        const agentSnapshot = agentWorkspaceSnapshot(actor, workspaceId)
+        const agentSnapshot = yield* agentWorkspaceAccess(actor, workspaceId)
 
         if (agentSnapshot !== undefined)
           return { ...agentSnapshot, hiddenTeamIds: yield* hiddenTeams(actor, workspaceId) }

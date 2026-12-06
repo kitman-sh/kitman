@@ -1,6 +1,6 @@
 import type { Me, RepoBinding } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
-import { repoBindingSummary, settingsMetrics, settingsRoleLabel } from './settings'
+import { canSetAgentFeedback, repoBindingSummary, settingsMetrics, settingsRoleLabel } from './settings'
 
 const admin = {
   actorType: 'human',
@@ -11,6 +11,34 @@ const admin = {
 } satisfies Me
 
 const member = { ...admin, workspaceRole: 'member' } satisfies Me
+
+describe('agent Kitman Feedback setting', () => {
+  test('an owner or admin person changes it; a member, an agent and an agent acting for an owner do not', () => {
+    expect(canSetAgentFeedback(admin)).toBe(true)
+    expect(canSetAgentFeedback({ ...admin, workspaceRole: 'owner' })).toBe(true)
+    expect(canSetAgentFeedback(member)).toBe(false)
+    expect(
+      canSetAgentFeedback({
+        actorType: 'agent',
+        actorId: 'agent-1',
+        agentId: 'agent-1',
+        credentialType: 'agent_auth',
+        workspaceRole: 'admin'
+      })
+    ).toBe(false)
+    expect(
+      canSetAgentFeedback({
+        actorType: 'delegated_agent',
+        actorId: 'tool-1',
+        delegatedByUserId: 'user-1',
+        toolName: 'mcp',
+        credentialType: 'agent_auth',
+        workspaceRole: 'owner'
+      })
+    ).toBe(false)
+    expect(canSetAgentFeedback(undefined)).toBe(false)
+  })
+})
 
 describe('settings helpers', () => {
   test('presents workspace access roles', () => {

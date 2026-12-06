@@ -5,8 +5,15 @@ import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import {
   createId,
+  DefaultKitmanHosting,
   ImageUrl,
+  type AgentFeedbackBugs,
+  type KitmanHosting,
+  resolveAgentFeedback,
   type Workspace,
+  type WorkspaceAgentFeedback,
+  type WorkspaceAgentFeedbackSet,
+  type WorkspaceFeedbackPolicy,
   type WorkspaceCreate,
   type WorkspaceDelete,
   type WorkspaceDeleteResult,
@@ -19,10 +26,10 @@ import {
   workspaceNotificationPreferences,
   workspaceReleaseChannel
 } from '@kitman/application'
-import { organizations } from '@kitman/db'
+import { organizations, workspaceFeedbackSettings } from '@kitman/db'
 import { TeamCommands } from '@kitman/tasks/application'
 import { UserId } from '@kitman/tasks/domain'
-import { eq } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -31,8 +38,14 @@ import { BetterAuthService } from '../auth/auth'
 import { organizationCall } from '../auth/organization'
 import { taskActor, type ActorContext } from '../auth/actor-context'
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, toApiError } from '../http-error'
+import { AppConfig } from '../infra/config'
 import { Db, isUniqueConstraintError, type DbValue } from '../infra/db'
-import { humanUserIdForSelfJoin } from './workspace-access.service'
+import {
+  humanUserIdForSelfJoin,
+  requireWorkspaceOwnerOrAdminForActor,
+  WorkspaceAccessService,
+  type WorkspaceAccessServiceValue
+} from './workspace-access.service'
 
 interface WorkspaceServiceValue {
   readonly list: (actor: ActorContext) => Effect.Effect<WorkspaceList, Error>
@@ -44,6 +57,12 @@ interface WorkspaceServiceValue {
     input: WorkspaceUpdate
   ) => Effect.Effect<Workspace, Error>
   readonly setActive: (actor: ActorContext, workspaceId: string, headers: Headers) => Effect.Effect<void, Error>
+  readonly agentFeedback: (actor: ActorContext, workspaceId: string) => Effect.Effect<WorkspaceAgentFeedback, Error>
+  readonly setAgentFeedback: (
+    actor: ActorContext,
+    workspaceId: string,
+    input: WorkspaceAgentFeedbackSet
+  ) => Effect.Effect<WorkspaceAgentFeedback, Error>
   readonly delete: (
     actor: ActorContext,
     workspaceIdOrSlug: string,
@@ -306,6 +325,42 @@ export function updateWorkspaceForActor(
   })
 }
 
+type AgentFeedbackDeps = Pick<WorkspaceAccessServiceValue, 'requireWorkspaceMember'> & {
+  readonly hosting: KitmanHosting
+  readonly stored: (workspaceId: string) => Effect.Effect<AgentFeedbackBugs | undefined, Error>
+  readonly store: (workspaceId: string, agentFeedbackBugs: AgentFeedbackBugs) => Effect.Effect<void, Error>
+}
+
+const feedbackPolicy = (hosting: KitmanHosting, stored: AgentFeedbackBugs | undefined): WorkspaceFeedbackPolicy => ({
+  hosting,
+  ...(stored === undefined ? undefined : { agentFeedbackBugs: stored })
+})
+
+export function agentFeedbackForActor(deps: AgentFeedbackDeps, actor: ActorContext, workspaceId: string) {
+  return Effect.gen(function* () {
+    yield* deps.requireWorkspaceMember(actor, workspaceId)
+
+    return resolveAgentFeedback(feedbackPolicy(deps.hosting, yield* deps.stored(workspaceId)))
+  })
+}
+
+export function setAgentFeedbackForActor(
+  deps: AgentFeedbackDeps,
+  actor: ActorContext,
+  workspaceId: string,
+  input: WorkspaceAgentFeedbackSet
+) {
+  return Effect.gen(function* () {
+    if (actor.actorType !== 'human')
+      return yield* new ForbiddenError('Only a person decides whether agents send Kitman Feedback bugs')
+
+    yield* requireWorkspaceOwnerOrAdminForActor(deps, actor, workspaceId)
+    yield* deps.store(workspaceId, input.agentFeedbackBugs)
+
+    return resolveAgentFeedback({ hosting: deps.hosting, agentFeedbackBugs: input.agentFeedbackBugs })
+  })
+}
+
 type DeleteWorkspaceDeps = WorkspaceLookupDeps & {
   readonly erase: (workspaceId: string, actor: ActorContext) => Effect.Effect<{ readonly caseId: string }, Error>
 }
@@ -384,6 +439,56 @@ export const WorkspaceServiceLive = Layer.effect(
     const db = yield* Db
     const teams = yield* TeamCommands
     const packages = yield* KitStore
+    const access = yield* WorkspaceAccessService
+
+    const hosting = (yield* AppConfig).hosting ?? DefaultKitmanHosting
+
+    const storedFeedback = (workspaceIds: readonly string[]) =>
+      workspaceIds.length === 0
+        ? Effect.succeed(new Map<string, AgentFeedbackBugs>())
+        : db
+            .select({
+              workspaceId: workspaceFeedbackSettings.workspaceId,
+              agentFeedbackBugs: workspaceFeedbackSettings.agentFeedbackBugs
+            })
+            .from(workspaceFeedbackSettings)
+            .where(inArray(workspaceFeedbackSettings.workspaceId, [...workspaceIds]))
+            .pipe(
+              Effect.map(rows => new Map(rows.map(row => [row.workspaceId, row.agentFeedbackBugs]))),
+              Effect.mapError(toError)
+            )
+
+    const withFeedbackPolicies = (workspaces: readonly Workspace[]) =>
+      Effect.map(storedFeedback(workspaces.map(workspace => workspace.id)), stored =>
+        workspaces.map(workspace => ({ ...workspace, ...feedbackPolicy(hosting, stored.get(workspace.id)) }))
+      )
+
+    const withFeedbackPolicyOf = (workspace: Workspace) =>
+      Effect.map(withFeedbackPolicies([workspace]), ([withPolicy]) => withPolicy ?? workspace)
+
+    const agentFeedback: AgentFeedbackDeps = {
+      requireWorkspaceMember: access.requireWorkspaceMember,
+      hosting,
+      stored: workspaceId =>
+        db
+          .select({ agentFeedbackBugs: workspaceFeedbackSettings.agentFeedbackBugs })
+          .from(workspaceFeedbackSettings)
+          .where(eq(workspaceFeedbackSettings.workspaceId, workspaceId))
+          .pipe(
+            Effect.map(rows => rows[0]?.agentFeedbackBugs),
+            Effect.mapError(toError)
+          ),
+      store: (workspaceId, agentFeedbackBugs) =>
+        Effect.flatMap(currentDate, updatedAt =>
+          db
+            .insert(workspaceFeedbackSettings)
+            .values({ workspaceId, agentFeedbackBugs, updatedAt })
+            .onConflictDoUpdate({
+              target: workspaceFeedbackSettings.workspaceId,
+              set: { agentFeedbackBugs, updatedAt }
+            })
+        ).pipe(Effect.asVoid, Effect.mapError(toError))
+    }
 
     // Only the caller's membership is read, so a lookup does not grow with the Workspace.
     const withMembership = (organization: OrganizationRecord | null | undefined, userId: string) =>
@@ -408,7 +513,8 @@ export const WorkspaceServiceLive = Layer.effect(
     return WorkspaceService.of({
       list: actor =>
         organizationCall(auth, adapter => adapter.listOrganizations(humanUserIdForSelfJoin(actor))).pipe(
-          Effect.map(organizations => ({ items: organizations.map(organizationToWorkspace) }))
+          Effect.flatMap(organizations => withFeedbackPolicies(organizations.map(organizationToWorkspace))),
+          Effect.map(items => ({ items }))
         ),
       create: (actor, input, headers) =>
         createWorkspaceForActor(
@@ -439,9 +545,12 @@ export const WorkspaceServiceLive = Layer.effect(
           actor,
           input,
           headers
-        ),
+        ).pipe(Effect.flatMap(withFeedbackPolicyOf)),
       get: (actor, workspaceIdOrSlug) =>
-        findWorkspaceForActor(workspaceLookup, actor, workspaceIdOrSlug).pipe(Effect.map(organizationToWorkspace)),
+        findWorkspaceForActor(workspaceLookup, actor, workspaceIdOrSlug).pipe(
+          Effect.map(organizationToWorkspace),
+          Effect.flatMap(withFeedbackPolicyOf)
+        ),
       update: (actor, workspaceIdOrSlug, input) =>
         updateWorkspaceForActor(
           {
@@ -451,7 +560,7 @@ export const WorkspaceServiceLive = Layer.effect(
           actor,
           workspaceIdOrSlug,
           input
-        ),
+        ).pipe(Effect.flatMap(withFeedbackPolicyOf)),
       delete: (actor, workspaceIdOrSlug, input) =>
         deleteWorkspaceForActor(
           {
@@ -474,6 +583,9 @@ export const WorkspaceServiceLive = Layer.effect(
           workspaceIdOrSlug,
           input
         ),
+      agentFeedback: (actor, workspaceId) => agentFeedbackForActor(agentFeedback, actor, workspaceId),
+      setAgentFeedback: (actor, workspaceId, input) =>
+        setAgentFeedbackForActor(agentFeedback, actor, workspaceId, input),
       setActive: (actor, workspaceId, headers) =>
         setActiveWorkspaceForActor(
           {

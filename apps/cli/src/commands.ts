@@ -450,6 +450,8 @@ export function runEffect(args: readonly string[]) {
 
     if (command === 'workspace') return yield* workspaceCommand(args)
 
+    if (command === 'feedback') return yield* feedbackCommand(args)
+
     if (command === 'team') return yield* teamCommand(args)
 
     if (command === 'repo') return yield* repoCommand(args)
@@ -1041,6 +1043,78 @@ function configCommand(args: readonly string[]) {
 
     if (text) yield* Console.log(text)
   })
+}
+
+const feedbackAgentsOptions = new Set(['--workspace', '--api-url', '--json'])
+
+function feedbackCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const command = parseCommand(args)
+
+    if (command.action !== 'agents') return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
+
+    const options = args.slice(2).filter(arg => arg.startsWith('-'))
+    const unsupported = options.find(option => !feedbackAgentsOptions.has(option))
+    const repeated = options.find((option, index) => options.indexOf(option) !== index)
+
+    if (unsupported !== undefined)
+      return yield* new CliError({ message: `kitman feedback agents does not take ${unsupported}` })
+
+    if (repeated !== undefined) return yield* new CliError({ message: `kitman feedback agents takes ${repeated} once` })
+
+    const { workspace, apiUrl: apiUrlFlag } = command.flags
+
+    if (workspace?.startsWith('-')) return yield* new CliError({ message: '--workspace requires a value' })
+
+    if (apiUrlFlag?.startsWith('-')) return yield* new CliError({ message: '--api-url requires a value' })
+
+    if (apiUrlFlag !== undefined && !isHttpUrl(apiUrlFlag))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${apiUrlFlag}` })
+
+    if (command.args.length > 1)
+      return yield* new CliError({ message: 'Usage: kitman feedback agents [on|off] [--workspace <id>]' })
+
+    const chosen = command.args[0]
+    const agentFeedbackBugs = chosen === 'on' || chosen === 'off' ? chosen : undefined
+
+    if (chosen !== undefined && agentFeedbackBugs === undefined)
+      return yield* new CliError({ message: `Agents' Kitman Feedback bugs are on or off, not ${chosen}` })
+
+    if (agentFeedbackBugs !== undefined && (yield* stepCredentialFromEnv) !== undefined)
+      return yield* new CliError({
+        message: 'An agent in a Run cannot change whether agents send Kitman Feedback bugs; an owner or admin can.'
+      })
+
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+
+    const setting =
+      agentFeedbackBugs === undefined
+        ? yield* client.getAgentFeedback(workspaceId)
+        : yield* client.setAgentFeedback(workspaceId, { agentFeedbackBugs })
+
+    if (command.flags.json)
+      return yield* printRows([{ id: workspaceId, ...setting, stored: setting.stored ?? 'unset' }], true)
+
+    const state = setting.agentFeedbackBugs === 'on' ? 'send' : 'do not send'
+
+    const source =
+      setting.stored === null
+        ? `, the default when ${setting.hosting === 'cloud' ? "on Kitman's cloud" : 'self-hosted'}`
+        : ''
+
+    return yield* Console.log(`Agents in this Workspace ${state} Kitman Feedback bugs${source}`)
+  })
+}
+
+function isHttpUrl(value: string) {
+  if (!URL.canParse(value)) return false
+
+  const { protocol, hostname } = new URL(value)
+
+  return (protocol === 'http:' || protocol === 'https:') && hostname !== ''
 }
 
 function workspaceCommand(args: readonly string[]) {

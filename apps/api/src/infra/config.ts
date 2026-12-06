@@ -1,4 +1,5 @@
 import { defaultRunFileLimits, defaultStorageQuotaBytes } from '@kitman/application'
+import { DefaultKitmanHosting, KitmanHosting } from '@kitman/core'
 import { InternalError } from '../http-error'
 import * as Config from 'effect/Config'
 import * as Context from 'effect/Context'
@@ -6,6 +7,7 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Redacted from 'effect/Redacted'
+import * as Schema from 'effect/Schema'
 
 export interface AppConfigValue {
   readonly postgresUrl: Redacted.Redacted<string>
@@ -20,6 +22,7 @@ export interface AppConfigValue {
   readonly cliOauthClientId: string
   readonly corsOrigins: readonly string[]
   readonly port: number
+  readonly hosting?: KitmanHosting
   readonly authCookieDomain?: string
   readonly credentialEncryptionKey?: Redacted.Redacted<string>
   readonly assetS3?: {
@@ -92,6 +95,7 @@ export const AppConfigLive = Layer.effect(AppConfig)(
 
     const corsOriginsRaw = yield* Config.String('CORS_ORIGINS').pipe(Config.withDefault(''))
     const port = yield* Config.Int('KITMAN_API_PORT').pipe(Config.withDefault(3000))
+    const hosting = yield* Config.String('KITMAN_HOSTING').pipe(Config.withDefault(DefaultKitmanHosting))
     const authCookieDomain = yield* Config.String('KITMAN_AUTH_COOKIE_DOMAIN').pipe(Config.withDefault(''))
 
     const githubAppKeys = [
@@ -246,6 +250,9 @@ export const AppConfigLive = Layer.effect(AppConfig)(
     if (runFileMaxBytes < 1)
       return yield* new InternalError({ message: 'KITMAN_RUN_FILE_MAX_BYTES must be at least 1' })
 
+    if (!Schema.is(KitmanHosting)(hosting))
+      return yield* new InternalError({ message: 'KITMAN_HOSTING must be cloud or self_hosted' })
+
     if (runFileMaxPerRun < 1)
       return yield* new InternalError({ message: 'KITMAN_RUN_FILE_MAX_PER_RUN must be at least 1' })
 
@@ -294,6 +301,7 @@ export const AppConfigLive = Layer.effect(AppConfig)(
         .map(origin => origin.trim())
         .filter(Boolean),
       port,
+      hosting,
       ...(authCookieDomain.trim() ? { authCookieDomain: authCookieDomain.trim() } : undefined),
       ...(githubApp ? { githubApp } : undefined),
       assetMaxBytes,

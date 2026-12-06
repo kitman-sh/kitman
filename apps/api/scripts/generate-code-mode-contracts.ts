@@ -2,7 +2,7 @@ import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toOpenAPISchema } from '@elysia/openapi'
 import { digestSha256 } from '@kitman/core/crypto'
-import { hoistDefinitions } from '@kitman/core/schema'
+import { hoistDefinitions, withNullableEnums } from '@kitman/core/schema'
 import { parseSync, Visitor, type Argument } from 'oxc-parser'
 import { publicOperationDescriptors } from '../../../packages/sdk/src/operations'
 import { kitmanApiContract } from '../src/contract'
@@ -466,7 +466,7 @@ function schemaProperty(schema: OpenApiObject, name: string) {
 }
 
 function registerSchema(composed: OpenApiObject) {
-  const schema = withRootDefinitions(composed)
+  const schema = withRootDefinitions(withNullableEnums(composed))
   const json = JSON.stringify(schema)
   const id = digestSha256(json, 'hex').slice(0, 16)
   schemas[id] ??= schema

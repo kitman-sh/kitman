@@ -1,5 +1,5 @@
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { hoistDefinitions } from '@kitman/core/schema'
+import { hoistDefinitions, withNullableEnums } from '@kitman/core/schema'
 import { cors } from '@elysia/cors'
 import { openapi } from '@elysia/openapi'
 import { oauthProviderAuthServerMetadata, oauthProviderOpenIdConfigMetadata } from '@better-auth/oauth-provider'
@@ -155,7 +155,7 @@ function withResolvableDefinitions<Response>(response: Response) {
   const schemas = RuntimeType.isJsonObject(components.schemas) ? components.schemas : {}
 
   const { value, definitions } = hoistDefinitions(
-    { ...document, components: { ...components, schemas: {} } },
+    withNullableEnums({ ...document, components: { ...components, schemas: {} } }),
     '#/components/schemas/',
     schemas
   )

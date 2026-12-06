@@ -285,6 +285,23 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['workspaces']
   },
   {
+    name: 'getAgentFeedback',
+    parameters: ['workspaceId'],
+    namespacePath: ['workspaces', 'feedback', 'agents', 'get'],
+    tags: ['workspaces'],
+    summary:
+      "Whether the Workspace's agents send Kitman Feedback bugs: `stored` is an owner's or admin's choice, null while unset; unset is on in Kitman's cloud and off when self-hosted."
+  },
+  {
+    name: 'setAgentFeedback',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['workspaces', 'feedback', 'agents', 'set'],
+    tags: ['workspaces'],
+    idempotent: true,
+    summary:
+      'Turn `agentFeedbackBugs` `on` or `off`; only an owner or admin acting as a person, never an agent. Agents never send ideas.'
+  },
+  {
     name: 'getTranscriptRetention',
     parameters: ['workspaceId'],
     namespacePath: ['workspaces', 'transcriptRetention', 'get'],

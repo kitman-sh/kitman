@@ -650,6 +650,197 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live("feedback agents shows whether the Workspace's agents send Kitman Feedback bugs, and sets it", () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ route: string; body?: unknown }> = []
+        let stored: string | null = null
+
+        const fetch = fakeFetch((input, init) => {
+          const method = init?.method ?? 'GET'
+          const route = `${method} ${new URL(input.toString()).pathname}`
+          requests.push({ route, ...withBody(init) })
+
+          if (route === 'GET /v1/workspaces/ws-2/feedback/agents')
+            return Response.json({ hosting: 'cloud', stored, agentFeedbackBugs: stored ?? 'on' })
+
+          if (route === 'PUT /v1/workspaces/ws-2/feedback/agents') {
+            stored = 'off'
+
+            return Response.json({ hosting: 'cloud', stored, agentFeedbackBugs: stored })
+          }
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['feedback', 'agents'], fetch)
+        yield* run(['feedback', 'agents', 'off'], fetch)
+
+        expect(yield* Effect.flip(run(['feedback', 'agents', 'ideas'], fetch))).toMatchObject({
+          message: "Agents' Kitman Feedback bugs are on or off, not ideas"
+        })
+        expect(requests.filter(request => request.route.startsWith('PUT'))).toEqual([
+          { route: 'PUT /v1/workspaces/ws-2/feedback/agents', body: { agentFeedbackBugs: 'off' } }
+        ])
+
+        const output = yield* logged
+
+        expect(output).toContain(
+          "Agents in this Workspace send Kitman Feedback bugs, the default when on Kitman's cloud"
+        )
+        expect(output).toContain('Agents in this Workspace do not send Kitman Feedback bugs')
+      })
+    )
+  )
+
+  it.live('feedback agents refuses surplus arguments before it writes', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          requests.push(`${init?.method ?? 'GET'} ${new URL(input.toString()).pathname}`)
+
+          return Response.json({ hosting: 'cloud', stored: 'on', agentFeedbackBugs: 'on' })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        for (const surplus of [
+          ['on', 'other-workspace'],
+          ['on', 'off']
+        ])
+          expect(yield* Effect.flip(run(['feedback', 'agents', ...surplus], fetch))).toMatchObject({
+            message: 'Usage: kitman feedback agents [on|off] [--workspace <id>]'
+          })
+        expect(requests).toEqual([])
+      })
+    )
+  )
+
+  it.live('feedback agents refuses a scope or dry-run option and a repeated target before it writes', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          requests.push(`${init?.method ?? 'GET'} ${new URL(input.toString()).pathname}`)
+
+          return Response.json({ hosting: 'cloud', stored: 'off', agentFeedbackBugs: 'off' })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        for (const [options, message] of [
+          [['--team', 'team-1'], 'kitman feedback agents does not take --team'],
+          [['--plan'], 'kitman feedback agents does not take --plan'],
+          [['--workspace', 'ws-1', '--workspace', 'ws-2'], 'kitman feedback agents takes --workspace once'],
+          [
+            ['--api-url', 'https://api.kitman.test', '--api-url', 'https://other.kitman.test'],
+            'kitman feedback agents takes --api-url once'
+          ]
+        ] as const)
+          expect(yield* Effect.flip(run(['feedback', 'agents', 'off', ...options], fetch))).toMatchObject({ message })
+        expect(requests).toEqual([])
+      })
+    )
+  )
+
+  it.live('feedback agents refuses a selector without a value, or a malformed API URL, before it writes', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          requests.push(`${init?.method ?? 'GET'} ${new URL(input.toString()).href}`)
+
+          return Response.json({ hosting: 'cloud', stored: 'off', agentFeedbackBugs: 'off' })
+        })
+
+        yield* writeAuthStore({
+          sessions: {
+            'https://api.kitman.test': { accessToken: 'token' },
+            'https://api.kitman.sh': { accessToken: 'cloud' }
+          }
+        })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        for (const [options, message] of [
+          [['--workspace', '--json'], '--workspace requires a value'],
+          [['--workspace', '--api-url', 'https://api.kitman.test'], '--workspace requires a value'],
+          [['--api-url', '--workspace', 'ws-2'], '--api-url requires a value'],
+          [['--api-url', '--json'], '--api-url requires a value'],
+          [['--api-url', '/'], '--api-url takes an http or https URL, not /'],
+          [['--api-url', '///'], '--api-url takes an http or https URL, not ///'],
+          [['--api-url', 'api.kitman.test'], '--api-url takes an http or https URL, not api.kitman.test'],
+          [['--api-url', 'ftp://api.kitman.test'], '--api-url takes an http or https URL, not ftp://api.kitman.test']
+        ] as const)
+          expect(yield* Effect.flip(run(['feedback', 'agents', 'off', ...options], fetch))).toMatchObject({ message })
+        expect(requests).toEqual([])
+      })
+    )
+  )
+
+  it.live("feedback agents refuses an agent in a Run even where the owner's login is stored", () =>
+    cliTest(
+      () =>
+        Effect.gen(function* () {
+          const requests: string[] = []
+
+          const fetch = fakeFetch((input, init) => {
+            requests.push(`${init?.method ?? 'GET'} ${new URL(input.toString()).pathname}`)
+
+            return Response.json({ hosting: 'cloud', stored: 'off', agentFeedbackBugs: 'off' })
+          })
+
+          yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'owner-token' } } })
+          yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+          expect(yield* Effect.flip(run(['feedback', 'agents', 'off'], fetch))).toMatchObject({
+            message: 'An agent in a Run cannot change whether agents send Kitman Feedback bugs; an owner or admin can.'
+          })
+          expect(requests).toEqual([])
+        }),
+      { KITMAN_STEP_CREDENTIAL: 'ksa1.step' }
+    )
+  )
+
+  it.live('feedback agents changes nothing for a member, whom the API refuses', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const puts: string[] = []
+
+        const fetch = fakeFetch((_input, init) => {
+          const token = new Headers(init?.headers).get('authorization')
+
+          if (init?.method === 'PUT' && token === 'Bearer member-token')
+            return Response.json(
+              { error: { code: 'forbidden', message: 'Workspace owner/admin approval required' } },
+              { status: 403 }
+            )
+
+          if (init?.method === 'PUT') puts.push(String(token))
+
+          return Response.json({ hosting: 'cloud', stored: 'on', agentFeedbackBugs: 'on' })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'member-token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const failure = yield* Effect.flip(run(['feedback', 'agents', 'on'], fetch))
+
+        expect(String(failure.message)).toContain('Workspace owner/admin approval required')
+        expect(puts).toEqual([])
+        expect(yield* logged).not.toContain('Agents in this Workspace send')
+      })
+    )
+  )
+
   it.live('workspace and team commands call the SDK and update active config', () =>
     cliTest(() =>
       Effect.gen(function* () {

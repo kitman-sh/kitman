@@ -715,6 +715,8 @@ describe('Kitman API app shell', () => {
       expect(refs).toContain('#/components/schemas/LoopStepOutputDataValue')
       expect(text).not.toContain('"$defs"')
       expect(refs.filter(ref => !names.has(ref.replace('#/components/schemas/', '')))).toEqual([])
+      expect(text).not.toMatch(/"type":\["string","null"\],"enum":\[[^\]]*"\]/)
+      expect(text).toContain('"stored":{"type":["string","null"],"enum":["on","off",null]}')
       expect(yield* read()).toBe(text)
     })
   )
@@ -977,6 +979,8 @@ describe('Kitman API app shell', () => {
           get: () => Effect.fail(new NotFoundError('Workspace not found')),
           update: () => Effect.fail(new TestFailure({ message: 'not used' })),
           setActive: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          agentFeedback: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          setAgentFeedback: () => Effect.fail(new TestFailure({ message: 'not used' })),
           delete: () => Effect.fail(new TestFailure({ message: 'not used' }))
         })
       )
@@ -1000,6 +1004,8 @@ describe('Kitman API app shell', () => {
           get: () => Effect.fail(new ForbiddenError('Workspace membership required')),
           update: () => Effect.fail(new TestFailure({ message: 'not used' })),
           setActive: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          agentFeedback: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          setAgentFeedback: () => Effect.fail(new TestFailure({ message: 'not used' })),
           delete: () => Effect.fail(new TestFailure({ message: 'not used' }))
         })
       )
@@ -1093,6 +1099,8 @@ describe('Kitman API app shell', () => {
           get: () => Effect.fail(new TestFailure({ message: 'not used' })),
           update: () => Effect.fail(new TestFailure({ message: 'not used' })),
           setActive: () => Effect.undefined,
+          agentFeedback: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          setAgentFeedback: () => Effect.fail(new TestFailure({ message: 'not used' })),
           delete: () => Effect.fail(new TestFailure({ message: 'not used' }))
         })
       )
@@ -1133,6 +1141,8 @@ describe('Kitman API app shell', () => {
           get: () => Effect.fail(new TestFailure({ message: 'not used' })),
           update: () => Effect.fail(new TestFailure({ message: 'not used' })),
           setActive: () => Effect.undefined,
+          agentFeedback: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          setAgentFeedback: () => Effect.fail(new TestFailure({ message: 'not used' })),
           delete: () => Effect.fail(new TestFailure({ message: 'not used' }))
         })
       )
@@ -1179,6 +1189,8 @@ describe('Kitman API app shell', () => {
           },
           update: () => Effect.fail(new TestFailure({ message: 'not used' })),
           setActive: () => Effect.undefined,
+          agentFeedback: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          setAgentFeedback: () => Effect.fail(new TestFailure({ message: 'not used' })),
           delete: () => Effect.fail(new TestFailure({ message: 'not used' }))
         })
       )
@@ -1211,6 +1223,8 @@ describe('Kitman API app shell', () => {
 
             return Effect.undefined
           },
+          agentFeedback: () => Effect.fail(new TestFailure({ message: 'not used' })),
+          setAgentFeedback: () => Effect.fail(new TestFailure({ message: 'not used' })),
           delete: () => Effect.fail(new TestFailure({ message: 'not used' }))
         })
       )

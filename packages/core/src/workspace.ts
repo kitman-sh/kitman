@@ -13,6 +13,12 @@ export const WorkspaceNotificationPreferences = Schema.Struct({
 /** An http(s) address of an image; Kitman stores the address, not the image. */
 export const ImageUrl = Schema.String.check(Schema.isMaxLength(2_048), Schema.isPattern(/^https?:\/\/\S+$/))
 
+export const KitmanHosting = Schema.Literals(['cloud', 'self_hosted'])
+
+export const DefaultKitmanHosting: KitmanHosting = 'self_hosted'
+
+export const AgentFeedbackBugs = Schema.Literals(['on', 'off'])
+
 export const Workspace = Schema.Struct({
   id: Id,
   name: Schema.String.check(Schema.isMinLength(1)),
@@ -22,6 +28,10 @@ export const Workspace = Schema.Struct({
   notificationPreferences: Schema.optionalKey(WorkspaceNotificationPreferences),
   /** The releases its Runners and unpinned npm Kits follow; `stable` until an admin chooses `next`. */
   releaseChannel: Schema.optionalKey(ReleaseChannel),
+  /** Where its control plane runs; the API always sends it, and one that leaves it out is self-hosted. */
+  hosting: Schema.optionalKey(KitmanHosting),
+  /** An owner's or admin's choice whether its agents send Kitman Feedback bugs; left out while unset. */
+  agentFeedbackBugs: Schema.optionalKey(AgentFeedbackBugs),
   createdByUserId: Schema.optionalKey(Id),
   createdAt: Timestamp,
   updatedAt: Timestamp
@@ -39,6 +49,31 @@ export const WorkspaceUpdate = Schema.Struct({
   logo: Schema.optionalKey(Schema.NullOr(ImageUrl)),
   notificationPreferences: Schema.optionalKey(WorkspaceNotificationPreferences),
   releaseChannel: Schema.optionalKey(ReleaseChannel)
+})
+
+/** Whether a Workspace's agents send Kitman Feedback bugs: `stored` is what an owner or admin chose, null while unset. */
+export const WorkspaceAgentFeedback = Schema.Struct({
+  hosting: KitmanHosting,
+  stored: Schema.NullOr(AgentFeedbackBugs),
+  agentFeedbackBugs: AgentFeedbackBugs
+})
+
+export const WorkspaceAgentFeedbackSet = Schema.Struct({ agentFeedbackBugs: AgentFeedbackBugs })
+
+/** The parts of a Workspace that decide whether its agents send Kitman Feedback bugs. */
+export type WorkspaceFeedbackPolicy = Pick<Workspace, 'hosting' | 'agentFeedbackBugs'>
+
+export const defaultAgentFeedbackBugs = (hosting: KitmanHosting): AgentFeedbackBugs =>
+  hosting === 'cloud' ? 'on' : 'off'
+
+/** Whether the Workspace's agents may send a Kitman Feedback bug. Agents never send ideas, so there is no idea counterpart. */
+export const agentMaySendBug = (workspace: WorkspaceFeedbackPolicy) =>
+  (workspace.agentFeedbackBugs ?? defaultAgentFeedbackBugs(workspace.hosting ?? DefaultKitmanHosting)) === 'on'
+
+export const resolveAgentFeedback = (workspace: WorkspaceFeedbackPolicy): WorkspaceAgentFeedback => ({
+  hosting: workspace.hosting ?? DefaultKitmanHosting,
+  stored: workspace.agentFeedbackBugs ?? null,
+  agentFeedbackBugs: agentMaySendBug(workspace) ? 'on' : 'off'
 })
 
 /** Deleting a Workspace asks for its name, typed again. */
@@ -126,6 +161,14 @@ export const PairedRunner = Schema.Struct({
 export const PairingRedemption = Schema.Union([PairingCredentials, PairedRunner])
 
 export type Workspace = (typeof Workspace)['Type']
+
+export type KitmanHosting = (typeof KitmanHosting)['Type']
+
+export type AgentFeedbackBugs = (typeof AgentFeedbackBugs)['Type']
+
+export type WorkspaceAgentFeedback = (typeof WorkspaceAgentFeedback)['Type']
+
+export type WorkspaceAgentFeedbackSet = (typeof WorkspaceAgentFeedbackSet)['Type']
 
 export type PairingCode = (typeof PairingCode)['Type']
 

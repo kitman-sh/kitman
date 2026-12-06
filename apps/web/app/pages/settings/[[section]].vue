@@ -10,6 +10,7 @@ import { ownerMoveAtom } from "~/utils/owner-atoms";
 import { BrowserRequestError, browserFetchJson } from "~/utils/browser-request";
 import {
   isWorkspaceAdmin,
+  canSetAgentFeedback,
   repoBindingSummary,
   settingsRoleLabel,
 } from "~~/shared/types/settings";
@@ -674,6 +675,11 @@ async function submitAction() {
                 :role-label="roleLabel"
                 :load-failed="workspaceSettings.isError.value"
                 @retry="workspaceSettings.refetch()"
+              />
+              <SettingsAgentFeedback
+                v-if="selectedWorkspaceId"
+                :workspace-id="selectedWorkspaceId"
+                :can-change="canSetAgentFeedback(authSession.data.value)"
               />
               <section id="release-channel" class="kitman-settings-section" aria-labelledby="release-channel-heading">
                 <div class="kitman-settings-section-heading">

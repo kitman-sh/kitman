@@ -311,6 +311,8 @@ import type {
   WorkspaceStorageUpdate,
   WorkspaceCreate,
   WorkspaceUpdate,
+  WorkspaceAgentFeedback,
+  WorkspaceAgentFeedbackSet,
   WorkspaceList,
   ReleaseComparison,
   ReleaseDetail,
@@ -831,6 +833,23 @@ export class KitmanEffectClient {
   updateWorkspace(workspaceId: string, input: WorkspaceUpdate): Effect.Effect<Workspace, KitmanClientError> {
     return this.request('updateWorkspace', `/workspaces/${segment(workspaceId)}`, {
       method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  getAgentFeedback(workspaceId: string): Effect.Effect<WorkspaceAgentFeedback, KitmanClientError> {
+    return this.request('getAgentFeedback', `/workspaces/${segment(workspaceId)}/feedback/agents`, {
+      headers: this.headers()
+    })
+  }
+
+  setAgentFeedback(
+    workspaceId: string,
+    input: WorkspaceAgentFeedbackSet
+  ): Effect.Effect<WorkspaceAgentFeedback, KitmanClientError> {
+    return this.request('setAgentFeedback', `/workspaces/${segment(workspaceId)}/feedback/agents`, {
+      method: 'PUT',
       headers: this.headers(true),
       body: JSON.stringify(input)
     })

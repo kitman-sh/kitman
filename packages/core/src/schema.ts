@@ -261,6 +261,24 @@ export function hoistDefinitions(value: JsonValue, prefix: string, known: JsonOb
 }
 
 /**
+ * `value` with null listed in every enum whose `type` allows null. Elysia's OpenAPI folds `anyOf: [enum, null]`
+ * into `type: [type, 'null']` and keeps the enum without null, which then refuses null.
+ */
+export function withNullableEnums(value: JsonObject): JsonObject {
+  const node = Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, nullableEnumsIn(entry)]))
+
+  return Array.isArray(node.type) && node.type.includes('null') && Array.isArray(node.enum) && !node.enum.includes(null)
+    ? { ...node, enum: [...node.enum, null] }
+    : node
+}
+
+function nullableEnumsIn(value: JsonValue): JsonValue {
+  if (Array.isArray(value)) return value.map(nullableEnumsIn)
+
+  return isJsonObject(value) ? withNullableEnums(value) : value
+}
+
+/**
  * `schema` as a Standard Schema validator with its JSON Schema, for Elysia routes and their OpenAPI. Validation strips
  * properties the schema does not model; the JSON Schema closes objects, as the TypeBox contracts did. An invalid value
  * answers `status`, 400 as TypeBox routes did, with `refused` in place of the message, which otherwise quotes the

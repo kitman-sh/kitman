@@ -345,6 +345,23 @@ export const workspaceReleaseSettings = pgTable(
   ]
 )
 
+export type AgentFeedbackBugsColumn = 'on' | 'off'
+
+/** An owner's or admin's choice whether the Workspace's agents send Kitman Feedback bugs; unset without a row. */
+export const workspaceFeedbackSettings = pgTable(
+  'workspace_feedback_settings',
+  {
+    workspaceId: text('workspace_id')
+      .primaryKey()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    agentFeedbackBugs: text('agent_feedback_bugs').$type<AgentFeedbackBugsColumn>().notNull(),
+    ...timestamps
+  },
+  table => [
+    check('workspace_feedback_settings_agent_feedback_bugs_check', sql`${table.agentFeedbackBugs} IN ('on', 'off')`)
+  ]
+)
+
 export type StateCategoryColumn =
   | 'triage'
   | 'backlog'

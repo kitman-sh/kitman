@@ -125,7 +125,8 @@ const DataLifecycleServiceAppLive = DataLifecycleServiceLive.pipe(
 )
 
 const WorkspaceServiceAppLive = WorkspaceServiceLive.pipe(
-  Layer.provide(Layer.mergeAll(BetterAuthLive, InfraLive, TasksAppLive, KitStoreAppLive))
+  Layer.provide(Layer.mergeAll(BetterAuthLive, InfraLive, TasksAppLive, KitStoreAppLive, WorkspaceAccessAppLive)),
+  Layer.provide(AppConfigLive)
 )
 
 const WorkspaceSetupServiceAppLive = WorkspaceSetupServiceLive.pipe(

@@ -543,6 +543,8 @@ function createService(
         get: () => Effect.fail(new TestFailure({ message: 'not used' })),
         update: () => Effect.fail(new TestFailure({ message: 'not used' })),
         setActive: () => Effect.fail(new TestFailure({ message: 'not used' })),
+        agentFeedback: () => Effect.fail(new TestFailure({ message: 'not used' })),
+        setAgentFeedback: () => Effect.fail(new TestFailure({ message: 'not used' })),
         delete: () => Effect.fail(new TestFailure({ message: 'not used' }))
       })
     ),

@@ -1,6 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { describe, expect, test } from 'vitest'
-import { guard, hoistDefinitions, isDateTime, Numeric, standard, standardResponse } from './schema'
+import { guard, hoistDefinitions, isDateTime, Numeric, standard, standardResponse, withNullableEnums } from './schema'
 
 const Item = Schema.Struct({ name: Schema.String, note: Schema.optionalKey(Schema.String) })
 
@@ -24,6 +24,24 @@ describe('schema helpers', () => {
     expect(definitions).toEqual({
       Json: { anyOf: [{ type: 'string' }, { type: 'array', items: { $ref: '#/components/schemas/Json' } }] },
       Json_1: { anyOf: [{ type: 'number' }, { type: 'array', items: { $ref: '#/components/schemas/Json_1' } }] }
+    })
+  })
+
+  test('lists null in each enum whose type allows null, as Elysia leaves it out when it folds the union', () => {
+    expect(
+      withNullableEnums({
+        properties: {
+          stored: { type: ['string', 'null'], enum: ['on', 'off'] },
+          chosen: { type: 'string', enum: ['on', 'off'] },
+          listed: { type: ['string', 'null'], enum: ['on', null] }
+        }
+      })
+    ).toEqual({
+      properties: {
+        stored: { type: ['string', 'null'], enum: ['on', 'off', null] },
+        chosen: { type: 'string', enum: ['on', 'off'] },
+        listed: { type: ['string', 'null'], enum: ['on', null] }
+      }
     })
   })
 

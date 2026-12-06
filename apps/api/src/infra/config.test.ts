@@ -23,6 +23,20 @@ function loadConfig(config: Record<string, string>) {
 }
 
 describe('AppConfig', () => {
+  it.effect('is self-hosted unless KITMAN_HOSTING says cloud, and refuses any other hosting', () =>
+    Effect.gen(function* () {
+      expect((yield* Effect.promise(() => loadConfig(baseConfig))).hosting).toBe('self_hosted')
+      expect((yield* Effect.promise(() => loadConfig({ ...baseConfig, KITMAN_HOSTING: 'cloud' }))).hosting).toBe(
+        'cloud'
+      )
+      yield* Effect.promise(() =>
+        expect(loadConfig({ ...baseConfig, KITMAN_HOSTING: 'saas' })).rejects.toThrow(
+          'KITMAN_HOSTING must be cloud or self_hosted'
+        )
+      )
+    })
+  )
+
   it.effect('fails when only GitHub client ID is configured', () =>
     Effect.asVoid(
       Effect.promise(() =>

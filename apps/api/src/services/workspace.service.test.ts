@@ -5,11 +5,16 @@ import { toDate } from '@kitman/core/time'
 import * as Cause from 'effect/Cause'
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
+import type { AgentFeedbackBugs, KitmanHosting } from '@kitman/core'
 import type { ActorContext } from '../auth/actor-context'
+import { ForbiddenError } from '../http-error'
+import { agentWorkspaceAccess, humanUserIdForSelfJoin } from './workspace-access.service'
 import {
+  agentFeedbackForActor,
   createWorkspaceForActor,
   findWorkspaceForActor,
   setActiveWorkspaceForActor,
+  setAgentFeedbackForActor,
   updateWorkspaceForActor
 } from './workspace.service'
 
@@ -536,6 +541,115 @@ describe('workspace update', () => {
           )
         )
       ).toMatchObject({ message: expect.stringContaining('Workspace owner or admin role required') })
+    })
+  )
+})
+
+describe('agent Kitman Feedback bugs', () => {
+  const roleOf = (userId: string) => ['owner', 'admin', 'member'].find(role => role === userId)
+
+  const person = (userId: string): ActorContext => ({ actorType: 'human', actorId: userId, userId })
+
+  const workspace = (hosting: KitmanHosting, initial?: AgentFeedbackBugs) => {
+    const stored = new Map<string, AgentFeedbackBugs>(initial === undefined ? [] : [['workspace-1', initial]])
+
+    return {
+      stored,
+      deps: {
+        hosting,
+        requireWorkspaceMember: (memberActor: ActorContext, workspaceId: string) =>
+          Effect.gen(function* () {
+            const agent = yield* agentWorkspaceAccess(memberActor, workspaceId)
+
+            if (agent !== undefined) return agent
+
+            const role = roleOf(humanUserIdForSelfJoin(memberActor))
+
+            if (workspaceId !== 'workspace-1' || role === undefined)
+              return yield* new ForbiddenError('Workspace membership required')
+
+            return { workspaceRole: role }
+          }),
+        stored: (workspaceId: string) => Effect.succeed(stored.get(workspaceId)),
+        store: (workspaceId: string, value: AgentFeedbackBugs) => Effect.sync(() => void stored.set(workspaceId, value))
+      }
+    }
+  }
+
+  const boundAgent: ActorContext = {
+    actorType: 'agent',
+    actorId: 'agent-1',
+    agentId: 'agent-1',
+    workspaceId: 'workspace-1'
+  }
+
+  it.effect('resolves an unset Workspace by hosting, and a set one by its stored value', () =>
+    Effect.gen(function* () {
+      expect(yield* agentFeedbackForActor(workspace('cloud').deps, person('member'), 'workspace-1')).toEqual({
+        hosting: 'cloud',
+        stored: null,
+        agentFeedbackBugs: 'on'
+      })
+      expect(yield* agentFeedbackForActor(workspace('self_hosted').deps, person('member'), 'workspace-1')).toEqual({
+        hosting: 'self_hosted',
+        stored: null,
+        agentFeedbackBugs: 'off'
+      })
+      expect(yield* agentFeedbackForActor(workspace('cloud', 'off').deps, person('member'), 'workspace-1')).toEqual({
+        hosting: 'cloud',
+        stored: 'off',
+        agentFeedbackBugs: 'off'
+      })
+      expect(
+        yield* agentFeedbackForActor(workspace('self_hosted', 'on').deps, person('member'), 'workspace-1')
+      ).toEqual({ hosting: 'self_hosted', stored: 'on', agentFeedbackBugs: 'on' })
+    })
+  )
+
+  it.effect('an agent of the Workspace reads it; an agent of another Workspace or a nonmember is refused', () =>
+    Effect.gen(function* () {
+      const { deps } = workspace('cloud')
+
+      expect((yield* agentFeedbackForActor(deps, boundAgent, 'workspace-1')).agentFeedbackBugs).toBe('on')
+
+      for (const refused of [{ ...boundAgent, workspaceId: 'workspace-2' }, person('outsider')])
+        expect(yield* Effect.flip(agentFeedbackForActor(deps, refused, 'workspace-1'))).toBeInstanceOf(ForbiddenError)
+    })
+  )
+
+  it.effect.each(['owner', 'admin'])('an %s person turns it off', role =>
+    Effect.gen(function* () {
+      const { deps, stored } = workspace('cloud')
+
+      expect(yield* setAgentFeedbackForActor(deps, person(role), 'workspace-1', { agentFeedbackBugs: 'off' })).toEqual({
+        hosting: 'cloud',
+        stored: 'off',
+        agentFeedbackBugs: 'off'
+      })
+      expect(stored.get('workspace-1')).toBe('off')
+    })
+  )
+
+  const refused: readonly (readonly [string, ActorContext])[] = [
+    ['a member', person('member')],
+    ['a nonmember', person('outsider')],
+    ['an agent of the Workspace', boundAgent],
+    [
+      'an agent acting for an owner',
+      { actorType: 'delegated_agent', actorId: 'tool-1', delegatedByUserId: 'owner', toolName: 'mcp' }
+    ]
+  ]
+
+  it.effect.each(refused)('refuses %s', ([, refusedActor]) =>
+    Effect.gen(function* () {
+      const { deps, stored } = workspace('self_hosted')
+
+      const error = yield* Effect.flip(
+        setAgentFeedbackForActor(deps, refusedActor, 'workspace-1', { agentFeedbackBugs: 'on' })
+      )
+
+      expect(error).toBeInstanceOf(ForbiddenError)
+      expect(stored.size).toBe(0)
     })
   )
 })

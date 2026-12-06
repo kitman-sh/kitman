@@ -3,6 +3,7 @@ import * as Effect from 'effect/Effect'
 import type { ActorContext } from '../auth/actor-context'
 import { ForbiddenError } from '../http-error'
 import {
+  agentWorkspaceAccess,
   agentWorkspaceSnapshot,
   humanUserIdForSelfJoin,
   requireTeamContentAccessForActor,
@@ -82,6 +83,20 @@ describe('agent workspace access policy', () => {
 
     expect(() => agentWorkspaceSnapshot(actor, 'workspace-1')).toThrow('Workspace membership required')
   })
+
+  it.effect('refuses an agent of another Workspace as a typed failure', () =>
+    Effect.gen(function* () {
+      const actor: ActorContext = {
+        actorType: 'agent',
+        actorId: 'agent-1',
+        agentId: 'agent-1',
+        workspaceId: 'workspace-2'
+      }
+
+      expect(yield* Effect.flip(agentWorkspaceAccess(actor, 'workspace-1'))).toBeInstanceOf(ForbiddenError)
+      expect(yield* agentWorkspaceAccess(boundAgent, 'workspace-1')).toEqual({})
+    })
+  )
 
   test('rejects autonomous agents outside the requested workspace', () => {
     const actor: ActorContext = {

@@ -1,0 +1,171 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "0a3262e6-d3c6-4939-9d3d-4d7231c0533a",
+  "prevIds": [
+    "4a377ade-668f-4074-894e-30ef270bb005"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_feedback_settings"
+      ],
+      "writes": [
+        "s|tbl|public.workspace_feedback_settings",
+        "n|tbl|public.workspace_feedback_settings",
+        "e|tbl|public.workspace_feedback_settings",
+        "n|rel|public.workspace_feedback_settings",
+        "n|type|public.workspace_feedback_settings",
+        "n|rel|public.workspace_feedback_settings_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_feedback_settings"
+      ],
+      "writes": [
+        "s|fk|public.workspace_feedback_settings.workspace_feedback_settings_workspace_id_organizations_id_fkey",
+        "n|fk|public.workspace_feedback_settings.workspace_feedback_settings_workspace_id_organizations_id_fkey",
+        "e|fk|public.workspace_feedback_settings.workspace_feedback_settings_workspace_id_organizations_id_fkey",
+        "n|con|public.workspace_feedback_settings.workspace_feedback_settings_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_feedback_settings",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.workspace_feedback_settings.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "workspace_feedback_settings",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_feedback_settings",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_feedback_settings",
+        "name": "agent_feedback_bugs",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_feedback_settings",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_feedback_settings",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_feedback_settings",
+        "name": "workspace_feedback_settings_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_feedback_settings",
+        "name": "workspace_feedback_settings_pkey",
+        "columns": [
+          "workspace_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "workspace_feedback_settings",
+        "name": "workspace_feedback_settings_agent_feedback_bugs_check",
+        "value": "\"agent_feedback_bugs\" IN ('on', 'off')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}
