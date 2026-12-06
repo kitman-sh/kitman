@@ -461,6 +461,13 @@ const credentialUrlRule: ValueRule = {
   pattern: /\b(?:https?|ftp):\/\/(?:[^\s/?#]*@|[^\s?#]*\?)[^\s]*/iu
 }
 
+/** A URL whose userinfo carries a credential; unlike a query string, never an ordinary link. */
+const userinfoUrlRule: ValueRule = {
+  classification: 'url',
+  name: 'credential-url',
+  pattern: /\b(?:https?|ftp):\/\/[^\s/?#]*@[^\s]*/iu
+}
+
 const uuidPattern = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/giu
 
 /** What a value was classified as and, for one its text gave away, the rule and where its match sits. */
@@ -970,4 +977,20 @@ export function redactedOutputTail(output: string, maxChars = 4_000): string {
   const redacted = redactCredentials(output)
 
   return redacted.length <= maxChars ? redacted : redacted.slice(-maxChars)
+}
+
+/** 1-based; never the values. */
+export function credentialLines(text: string): readonly number[] {
+  const lines = new Set<number>()
+
+  for (const rule of [...CREDENTIAL_RULES, userinfoUrlRule])
+    for (const match of text.matchAll(globalPattern(rule))) {
+      const value = match.groups?.value ?? match[0]
+      const start = match.index + (match.groups?.value === undefined ? 0 : match[0].lastIndexOf(value))
+
+      if (rule.holds === undefined || rule.holds(value, match[0], text, start))
+        lines.add(text.slice(0, start).split('\n').length)
+    }
+
+  return [...lines].toSorted((left, right) => left - right)
 }

@@ -156,6 +156,7 @@ const moreUsage: readonly (readonly [heading: string, lines: readonly string[]])
       '  kitman workspace create <name>',
       '  kitman workspace use <workspace> [--local]   (--local writes it to this directory’s .kitman/config.json)',
       '  kitman workspace channel [stable|next]   (the releases its Runners and unpinned npm Kits follow; admins set it)',
+      '  kitman feedback send bug|idea "<text>" [--run <run>...]   (shows exactly what is sent, and sends it once you confirm)',
       "  kitman feedback agents [on|off]   (whether the Workspace's agents send Kitman Feedback bugs; an owner or admin sets it)",
       '  kitman team list',
       '  kitman team use <team> [--local]'
@@ -404,6 +405,7 @@ const examples: readonly string[] = [
   'kitman workspace create Acme',
   'kitman workspace use acme --local',
   'kitman workspace channel next',
+  'kitman feedback send bug "Sync hangs after login" --run 01a24bdb-0dcb-7686-9a3a-1326da9e0995',
   'kitman feedback agents off',
   'kitman mcp',
   'kitman mcp setup --name codex',

@@ -63,7 +63,8 @@ const shared = {
   oauth_client_assertions: 'OAuth client assertions.',
   kit_bundles: 'Content-addressed Kit bundles, shared by every Workspace that installs one.',
   npm_kit_versions: 'Kit versions published to npm, shared by every Workspace.',
-  shipped_kits: 'The Kits Kitman ships, shared by every Workspace.'
+  shipped_kits: 'The Kits Kitman ships, shared by every Workspace.',
+  kitman_feedback: "Feedback sent to Kitman is Kitman's, filed as a Task in its own Workspace."
 } as const satisfies Record<string, string>
 
 /** Foreign keys from kept rows to erased ones that the deletion clears first, as `table.column`. */

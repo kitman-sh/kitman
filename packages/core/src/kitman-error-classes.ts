@@ -58,6 +58,7 @@ export const kitmanErrorClasses = [
   'DurableSurfaceScanError',
   'ExampleValidationFailed',
   'ExternalEffectInvariantError',
+  'FeedbackRefused',
   'ForgeProviderError',
   'FreeTextCompared',
   'GateFailed',

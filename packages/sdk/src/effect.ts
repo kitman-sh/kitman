@@ -314,6 +314,11 @@ import type {
   WorkspaceAgentFeedback,
   WorkspaceAgentFeedbackSet,
   WorkspaceList,
+  FeedbackBugSend,
+  FeedbackPreview,
+  FeedbackPreviewRequest,
+  FeedbackReceipt,
+  FeedbackSend,
   ReleaseComparison,
   ReleaseDetail,
   ReleaseList,
@@ -850,6 +855,33 @@ export class KitmanEffectClient {
   ): Effect.Effect<WorkspaceAgentFeedback, KitmanClientError> {
     return this.request('setAgentFeedback', `/workspaces/${segment(workspaceId)}/feedback/agents`, {
       method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  previewFeedback(
+    workspaceId: string,
+    input: FeedbackPreviewRequest
+  ): Effect.Effect<FeedbackPreview, KitmanClientError> {
+    return this.request('previewFeedback', `/workspaces/${segment(workspaceId)}/feedback/preview`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  sendFeedback(workspaceId: string, input: FeedbackSend): Effect.Effect<FeedbackReceipt, KitmanClientError> {
+    return this.request('sendFeedback', `/workspaces/${segment(workspaceId)}/feedback`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  sendFeedbackBug(workspaceId: string, input: FeedbackBugSend): Effect.Effect<FeedbackReceipt, KitmanClientError> {
+    return this.request('sendFeedbackBug', `/workspaces/${segment(workspaceId)}/feedback/bugs`, {
+      method: 'POST',
       headers: this.headers(true),
       body: JSON.stringify(input)
     })

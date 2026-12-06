@@ -85,6 +85,7 @@ import { TaskLinkServiceLive } from './services/task-link.service'
 import { TaskThreadServiceLive } from './services/task-thread.service'
 import { WorkspaceAccessServiceLive } from './services/workspace-access.service'
 import { WorkspaceServiceLive } from './services/workspace.service'
+import { KitmanFeedbackServiceLive } from './services/kitman-feedback.service'
 import { WorkspaceSetupServiceLive } from './services/workspace-setup.service'
 import { PairingServiceLive } from './services/pairing.service'
 import { SignInOnboardingLive } from './services/sign-in-onboarding'
@@ -126,6 +127,11 @@ const DataLifecycleServiceAppLive = DataLifecycleServiceLive.pipe(
 
 const WorkspaceServiceAppLive = WorkspaceServiceLive.pipe(
   Layer.provide(Layer.mergeAll(BetterAuthLive, InfraLive, TasksAppLive, KitStoreAppLive, WorkspaceAccessAppLive)),
+  Layer.provide(AppConfigLive)
+)
+
+const KitmanFeedbackServiceAppLive = KitmanFeedbackServiceLive.pipe(
+  Layer.provide(Layer.mergeAll(ApplicationDbLive, TasksAppLive, WorkspaceAccessAppLive)),
   Layer.provide(AppConfigLive)
 )
 
@@ -494,6 +500,7 @@ const AppServices = Layer.mergeAll(
   TaskServiceAppLive,
   AgentToolServiceAppLive,
   WorkspaceServiceAppLive,
+  KitmanFeedbackServiceAppLive,
   WorkspaceSetupServiceAppLive,
   PairingServiceAppLive,
   SignInOnboardingAppLive,

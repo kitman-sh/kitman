@@ -8,6 +8,8 @@ export * from './me'
 
 export * from './workspace'
 
+export * from './kitman-feedback'
+
 export * from './team-context'
 
 export * from './owner'

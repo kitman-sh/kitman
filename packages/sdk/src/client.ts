@@ -354,7 +354,12 @@ import type {
   WorkspaceUpdate,
   WorkspaceAgentFeedback,
   WorkspaceAgentFeedbackSet,
-  WorkspaceList
+  WorkspaceList,
+  FeedbackBugSend,
+  FeedbackPreview,
+  FeedbackPreviewRequest,
+  FeedbackReceipt,
+  FeedbackSend
 } from '@kitman/core'
 
 export type {
@@ -544,6 +549,18 @@ export class KitmanClient {
 
   setAgentFeedback(workspaceId: string, input: WorkspaceAgentFeedbackSet): Promise<WorkspaceAgentFeedback> {
     return this.run(this.effectClient.setAgentFeedback(workspaceId, input))
+  }
+
+  previewFeedback(workspaceId: string, input: FeedbackPreviewRequest): Promise<FeedbackPreview> {
+    return this.run(this.effectClient.previewFeedback(workspaceId, input))
+  }
+
+  sendFeedback(workspaceId: string, input: FeedbackSend): Promise<FeedbackReceipt> {
+    return this.run(this.effectClient.sendFeedback(workspaceId, input))
+  }
+
+  sendFeedbackBug(workspaceId: string, input: FeedbackBugSend): Promise<FeedbackReceipt> {
+    return this.run(this.effectClient.sendFeedbackBug(workspaceId, input))
   }
 
   getWorkspaceSetup(workspaceId: string): Promise<WorkspaceSetup> {

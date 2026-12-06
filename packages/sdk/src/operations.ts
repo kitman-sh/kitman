@@ -302,6 +302,30 @@ const operationSpecs: readonly OperationSpec[] = [
       'Turn `agentFeedbackBugs` `on` or `off`; only an owner or admin acting as a person, never an agent. Agents never send ideas.'
   },
   {
+    name: 'previewFeedback',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['feedback', 'preview'],
+    tags: ['workspaces'],
+    summary:
+      "A person's Kitman Feedback (bug or idea) exactly as it would be sent, with a previewToken that send takes; evidence only for the runIds given. A text holding a credential-shaped string is refused."
+  },
+  {
+    name: 'sendFeedback',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['feedback', 'send'],
+    tags: ['workspaces'],
+    summary:
+      'Send the previewed Kitman Feedback by its previewToken, unchanged; only a person sends it, and agents never send ideas.'
+  },
+  {
+    name: 'sendFeedbackBug',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['feedback', 'sendBug'],
+    tags: ['workspaces'],
+    summary:
+      "An agent's Kitman Feedback bug: structured evidence of the given failed Runs only, no text; refused while the Workspace does not let agents send Kitman Feedback."
+  },
+  {
     name: 'getTranscriptRetention',
     parameters: ['workspaceId'],
     namespacePath: ['workspaces', 'transcriptRetention', 'get'],

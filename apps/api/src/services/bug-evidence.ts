@@ -7,6 +7,11 @@ import { HttpError } from '../http-error'
 import { AppConfig } from '../infra/config'
 import { requireTeamContentAccessForActor, WorkspaceAccessService } from './workspace-access.service'
 
+export const releasedKitmanVersion = (version: string | undefined) =>
+  Schema.is(KitmanVersion)(version)
+    ? Effect.succeed(version)
+    : Effect.fail(new ApplicationError('kitman_version_unknown', 'This deployment names no released Kitman version'))
+
 const isRefusal = (error: Error) => error instanceof HttpError && (error.status === 403 || error.status === 404)
 
 export const senderBugEvidence = (
@@ -16,10 +21,7 @@ export const senderBugEvidence = (
   Effect.gen(function* () {
     const db = yield* KitmanDb
     const access = yield* WorkspaceAccessService
-    const version = (yield* AppConfig).build?.version
-
-    if (!Schema.is(KitmanVersion)(version))
-      return yield* new ApplicationError('kitman_version_unknown', 'This deployment names no released Kitman version')
+    const version = yield* releasedKitmanVersion((yield* AppConfig).build?.version)
 
     return yield* buildBugEvidence(
       { kitmanVersion: version, ...input },

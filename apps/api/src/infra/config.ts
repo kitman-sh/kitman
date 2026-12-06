@@ -23,6 +23,8 @@ export interface AppConfigValue {
   readonly corsOrigins: readonly string[]
   readonly port: number
   readonly hosting?: KitmanHosting
+  /** Kitman's own Workspace and Team that file every Kitman Feedback as a Task; absent, sending is refused. */
+  readonly feedback?: { readonly workspaceId: string; readonly teamId: string }
   readonly authCookieDomain?: string
   readonly credentialEncryptionKey?: Redacted.Redacted<string>
   readonly assetS3?: {
@@ -96,6 +98,13 @@ export const AppConfigLive = Layer.effect(AppConfig)(
     const corsOriginsRaw = yield* Config.String('CORS_ORIGINS').pipe(Config.withDefault(''))
     const port = yield* Config.Int('KITMAN_API_PORT').pipe(Config.withDefault(3000))
     const hosting = yield* Config.String('KITMAN_HOSTING').pipe(Config.withDefault(DefaultKitmanHosting))
+
+    const feedbackWorkspaceId = (yield* Config.String('KITMAN_FEEDBACK_WORKSPACE_ID').pipe(
+      Config.withDefault('')
+    )).trim()
+
+    const feedbackTeamId = (yield* Config.String('KITMAN_FEEDBACK_TEAM_ID').pipe(Config.withDefault(''))).trim()
+
     const authCookieDomain = yield* Config.String('KITMAN_AUTH_COOKIE_DOMAIN').pipe(Config.withDefault(''))
 
     const githubAppKeys = [
@@ -250,6 +259,11 @@ export const AppConfigLive = Layer.effect(AppConfig)(
     if (runFileMaxBytes < 1)
       return yield* new InternalError({ message: 'KITMAN_RUN_FILE_MAX_BYTES must be at least 1' })
 
+    if (Boolean(feedbackWorkspaceId) !== Boolean(feedbackTeamId))
+      return yield* new InternalError({
+        message: 'KITMAN_FEEDBACK_WORKSPACE_ID and KITMAN_FEEDBACK_TEAM_ID are set together'
+      })
+
     if (!Schema.is(KitmanHosting)(hosting))
       return yield* new InternalError({ message: 'KITMAN_HOSTING must be cloud or self_hosted' })
 
@@ -302,6 +316,7 @@ export const AppConfigLive = Layer.effect(AppConfig)(
         .filter(Boolean),
       port,
       hosting,
+      ...(feedbackWorkspaceId ? { feedback: { workspaceId: feedbackWorkspaceId, teamId: feedbackTeamId } } : undefined),
       ...(authCookieDomain.trim() ? { authCookieDomain: authCookieDomain.trim() } : undefined),
       ...(githubApp ? { githubApp } : undefined),
       assetMaxBytes,

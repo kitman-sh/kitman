@@ -12,6 +12,13 @@ import {
   WorkspaceSetup,
   WorkspaceUpdate
 } from '@kitman/core'
+import {
+  FeedbackBugSend,
+  FeedbackPreview,
+  FeedbackPreviewRequest,
+  FeedbackReceipt,
+  FeedbackSend
+} from '@kitman/core/kitman-feedback'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import { Elysia } from 'elysia'
@@ -20,12 +27,13 @@ import type { RunEffect } from '../plugins/effect'
 import { loggedFailure } from '../logged-failure'
 import { RunnerService } from '../services/runner.service'
 import { WorkspaceService } from '../services/workspace.service'
+import { KitmanFeedbackService } from '../services/kitman-feedback.service'
 import type { WorkspaceAccessService } from '../services/workspace-access.service'
 import { WorkspaceSetupService } from '../services/workspace-setup.service'
 
 type WorkspaceRouteContext = {
   readonly actor: ActorContext
-  readonly run: RunEffect<WorkspaceService | WorkspaceAccessService | WorkspaceSetupService>
+  readonly run: RunEffect<WorkspaceService | WorkspaceAccessService | WorkspaceSetupService | KitmanFeedbackService>
 }
 
 const parseWorkspaceRouteContext = createAuthenticatedRouteContextParser<WorkspaceRouteContext>()
@@ -161,6 +169,66 @@ export const WorkspaceRoutes = new Elysia({ prefix: '/workspaces', tags: ['Works
     {
       params: standard(Schema.Struct({ workspaceId: Schema.String })),
       response: { 200: standardResponse(WorkspaceAgentFeedback) }
+    }
+  )
+  .post(
+    '/:workspaceId/feedback/preview',
+    ({ body, params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const feedback = yield* KitmanFeedbackService
+
+          return yield* feedback.preview(actor, params.workspaceId, body)
+        })
+      )
+    },
+    {
+      body: standard(FeedbackPreviewRequest),
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(FeedbackPreview) }
+    }
+  )
+  .post(
+    '/:workspaceId/feedback',
+    ({ body, params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const feedback = yield* KitmanFeedbackService
+
+          return yield* feedback.send(actor, params.workspaceId, body)
+        })
+      )
+    },
+    {
+      body: standard(FeedbackSend),
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(FeedbackReceipt) }
+    }
+  )
+  .post(
+    '/:workspaceId/feedback/bugs',
+    ({ body, params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const feedback = yield* KitmanFeedbackService
+
+          return yield* feedback.sendBug(actor, params.workspaceId, body)
+        })
+      )
+    },
+    {
+      body: standard(FeedbackBugSend),
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(FeedbackReceipt) }
     }
   )
   .put(

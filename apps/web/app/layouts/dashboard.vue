@@ -296,6 +296,8 @@ const setup = useWorkspaceSetupQuery(selectedWorkspaceId);
 
 const setUp = computed(() => (setup.data.value ? setUpOffer(setup.data.value) : undefined));
 
+const sendFeedbackOpen = ref(false);
+
 const accountMenuItems = computed(() => [
   [
     {
@@ -309,6 +311,13 @@ const accountMenuItems = computed(() => [
     ...(setUp.value ? [{ ...setUp.value, icon: "i-lucide-rocket" }] : []),
     { label: "Profile", icon: "i-lucide-user-round", to: "/settings/profile" },
     { label: "Notification preferences", icon: "i-lucide-bell", to: "/settings/notifications" },
+    {
+      label: "Send feedback",
+      icon: "i-lucide-message-square-heart",
+      onSelect: () => {
+        sendFeedbackOpen.value = true;
+      },
+    },
     {
       label: "Keyboard shortcuts",
       icon: "i-lucide-keyboard",
@@ -884,6 +893,16 @@ onBeforeUnmount(() => {
     >
       <template #body>
         <CreateWorkspace @created="createWorkspaceOpen = false" />
+      </template>
+    </UModal>
+
+    <UModal
+      v-model:open="sendFeedbackOpen"
+      title="Send feedback to Kitman"
+      description="You see exactly what is sent before it is sent."
+    >
+      <template #body>
+        <SendFeedback v-if="selectedWorkspaceId" :workspace-id="selectedWorkspaceId" />
       </template>
     </UModal>
 

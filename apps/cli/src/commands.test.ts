@@ -1,7 +1,7 @@
 import { decodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { describe, expect, it, test } from '@effect/vitest'
-import { KitmanAgentCapabilityNames, type RepoBinding } from '@kitman/core'
+import { KitmanAgentCapabilityNames, feedbackPayloadText, type RepoBinding } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { agentCredentialForApi, readAuthStore, writeAuthStore } from './auth'
 import { readUserConfig, writeUserConfig } from './config'
@@ -25,6 +25,7 @@ import { McpServerStarter } from './mcp'
 import { Git } from './repo-binding-setup'
 import type { LoadedMcpConfig } from '@kitman/mcp'
 import * as Stdio from 'effect/Stdio'
+import * as Terminal from 'effect/Terminal'
 import {
   chdirScoped,
   cliTest,
@@ -692,6 +693,64 @@ describe('CLI commands', () => {
           "Agents in this Workspace send Kitman Feedback bugs, the default when on Kitman's cloud"
         )
         expect(output).toContain('Agents in this Workspace do not send Kitman Feedback bugs')
+      })
+    )
+  )
+
+  it.live('feedback send shows the exact preview and sends only after confirmation', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ route: string; body?: unknown }> = []
+        const payload = { kind: 'bug', text: 'Sync hangs', kitmanVersion: '0.12.3', hosting: 'cloud' } as const
+
+        const fetch = fakeFetch((input, init) => {
+          const route = `${init?.method ?? 'GET'} ${new URL(input.toString()).pathname}`
+          requests.push({ route, ...withBody(init) })
+
+          if (route === 'POST /v1/workspaces/ws-2/feedback/preview')
+            return Response.json({ payload, previewToken: 'tok' })
+
+          if (route === 'POST /v1/workspaces/ws-2/feedback')
+            return Response.json({ id: 'fb-1', kind: 'bug', status: 'received' })
+
+          return new Response(null, { status: 404 })
+        })
+
+        const replies = ['n', 'y']
+        const prompts: string[] = []
+
+        const terminal = Terminal.make({
+          columns: Effect.succeed(80),
+          rows: Effect.succeed(24),
+          size: Effect.die('not interactive'),
+          readInput: Effect.die('not interactive'),
+          readLine: Effect.sync(() => replies.shift() ?? ''),
+          display: text => Effect.sync(() => void prompts.push(text))
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const send = run(['feedback', 'send', 'bug', 'Sync hangs', '--run', 'run-1'], fetch).pipe(
+          Effect.provideService(Terminal.Terminal, terminal)
+        )
+
+        yield* send
+
+        expect(requests).toEqual([
+          {
+            route: 'POST /v1/workspaces/ws-2/feedback/preview',
+            body: { kind: 'bug', text: 'Sync hangs', runIds: ['run-1'] }
+          }
+        ])
+        expect(yield* logged).toContain(feedbackPayloadText(payload))
+        expect(yield* logged).toContain('Nothing sent')
+
+        yield* send
+
+        expect(requests.at(-1)).toEqual({ route: 'POST /v1/workspaces/ws-2/feedback', body: { previewToken: 'tok' } })
+        expect(prompts).toEqual(['Send it to Kitman? [y/N] ', 'Send it to Kitman? [y/N] '])
+        expect(yield* logged).toContain('Sent your bug to Kitman (fb-1)')
       })
     )
   )

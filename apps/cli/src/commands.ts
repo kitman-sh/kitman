@@ -236,6 +236,7 @@ import * as Cause from 'effect/Cause'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
 import * as Terminal from 'effect/Terminal'
+import { feedbackPayloadText } from '@kitman/core/kitman-feedback'
 import * as Stdio from 'effect/Stdio'
 import * as Stream from 'effect/Stream'
 import * as FileSystem from 'effect/FileSystem'
@@ -1054,6 +1055,8 @@ function feedbackCommand(args: readonly string[]) {
   return Effect.gen(function* () {
     const command = parseCommand(args)
 
+    if (command.action === 'send') return yield* feedbackSend(args.slice(2))
+
     if (command.action !== 'agents') return yield* new CliError({ message: `Unknown command: ${args.join(' ')}` })
 
     const options = args.slice(2).filter(arg => arg.startsWith('-'))
@@ -1109,6 +1112,62 @@ function feedbackCommand(args: readonly string[]) {
         : ''
 
     return yield* Console.log(`Agents in this Workspace ${state} Kitman Feedback bugs${source}`)
+  })
+}
+
+const feedbackSendUsage = 'Usage: kitman feedback send bug|idea "<text>" [--run <run>...] [--workspace <id>]'
+
+function feedbackSend(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const positional: string[] = []
+    const runIds: string[] = []
+    const flags: CommandFlags = {}
+
+    for (let index = 0; index < args.length; index += 1) {
+      const arg = args[index] ?? ''
+      const value = args[index + 1]
+
+      if (arg === '--run' || arg === '--workspace' || arg === '--api-url') {
+        if (value === undefined || value.startsWith('-'))
+          return yield* new CliError({ message: `${arg} requires a value` })
+        index += 1
+
+        if (arg === '--run') runIds.push(value)
+        else if (arg === '--workspace') flags.workspace = value
+        else flags.apiUrl = value
+      } else if (arg.startsWith('-'))
+        return yield* new CliError({ message: `kitman feedback send does not take ${arg}` })
+      else positional.push(arg)
+    }
+
+    const [kind, text, ...surplus] = positional
+
+    if ((kind !== 'bug' && kind !== 'idea') || text === undefined || text.trim() === '' || surplus.length > 0)
+      return yield* new CliError({ message: feedbackSendUsage })
+
+    if (flags.apiUrl !== undefined && !isHttpUrl(flags.apiUrl))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${flags.apiUrl}` })
+
+    const apiUrl = yield* resolveApiUrl(flags.apiUrl)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+    const workspaceId = yield* activeWorkspaceId(flags)
+
+    const preview = yield* client.previewFeedback(workspaceId, {
+      kind,
+      text,
+      ...(runIds.length === 0 ? undefined : { runIds })
+    })
+
+    yield* Console.log(`Kitman Feedback will send exactly this:\n${feedbackPayloadText(preview.payload)}`)
+
+    const answer = (yield* promptLine('Send it to Kitman? [y/N] ')).trim().toLowerCase()
+
+    if (answer !== 'y' && answer !== 'yes') return yield* Console.log('Nothing sent')
+
+    const receipt = yield* client.sendFeedback(workspaceId, { previewToken: preview.previewToken })
+
+    return yield* Console.log(`Sent your ${receipt.kind} to Kitman (${receipt.id})`)
   })
 }
 

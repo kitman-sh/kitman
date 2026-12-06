@@ -362,6 +362,31 @@ export const workspaceFeedbackSettings = pgTable(
   ]
 )
 
+/** Kitman Feedback the control plane received, and the Task it filed it as in Kitman's own Workspace. */
+export const kitmanFeedback = pgTable(
+  'kitman_feedback',
+  {
+    id: text('id').primaryKey(),
+    submissionId: text('submission_id').notNull(),
+    kind: text('kind').$type<'bug' | 'idea'>().notNull(),
+    payload: jsonb('payload').$type<JsonValue>().notNull(),
+    // No reference: Kitman keeps its Feedback when the sending Workspace is deleted.
+    senderWorkspaceId: text('sender_workspace_id').notNull(),
+    senderType: text('sender_type').$type<'person' | 'agent'>().notNull(),
+    senderId: text('sender_id').notNull(),
+    senderRunId: text('sender_run_id'),
+    taskId: text('task_id'),
+    status: text('status').$type<'received'>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  table => [
+    uniqueIndex('kitman_feedback_submission_id_unique').on(table.submissionId),
+    check('kitman_feedback_kind_check', sql`${table.kind} IN ('bug', 'idea')`),
+    check('kitman_feedback_sender_type_check', sql`${table.senderType} IN ('person', 'agent')`),
+    check('kitman_feedback_status_check', sql`${table.status} IN ('received')`)
+  ]
+)
+
 export type StateCategoryColumn =
   | 'triage'
   | 'backlog'
