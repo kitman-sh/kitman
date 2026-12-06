@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from '@effect/vitest'
 // The CLI loads it on first use, which would run while the test clock moves.
-import { runCommand, runnerSliceName } from '@kitman/agent-runtime'
+import { runnerSliceName, type StepScopes } from '@kitman/agent-runtime'
 import {
   HerdrCore,
   HerdrCoreIncompatible,
@@ -10,10 +10,9 @@ import {
 } from '@kitman/agent-runtime/herdr-core-connection'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
 import { makeRealWork } from '@kitman/agent-runtime/real-work.test-support'
-import type { AgentStepWorkUnit } from '@kitman/core'
+import type { AgentStepWorkUnit, RunnerPriority } from '@kitman/core'
 import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
-import * as BunServices from '@effect/platform-bun/BunServices'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
@@ -28,6 +27,8 @@ import {
   ContainerMarkers,
   OpenRunnerRpc,
   RunnerProcCgroupFile,
+  RunnerMachine,
+  type RunnerMachineValue,
   RunningKitmanVersion,
   runEffect,
   SandboxHostProbe
@@ -42,6 +43,7 @@ import {
   fakeFetch,
   loggedErrors,
   makeDir,
+  plainMachine,
   readText,
   runnerRelease,
   unconnectable,
@@ -50,16 +52,6 @@ import {
 } from './test-support'
 
 const apiUrl = 'https://api.kitman.test'
-
-const systemdScopesRun =
-  process.platform === 'linux' &&
-  (await Effect.runPromise(
-    runCommand('systemd-run', ['--user', '--scope', '--quiet', '--collect', '--', 'true']).pipe(
-      Effect.as(true),
-      Effect.orElseSucceed(() => false),
-      Effect.provide(BunServices.layer)
-    )
-  ))
 
 const at = '2026-10-25T00:00:00.000Z'
 
@@ -96,6 +88,17 @@ const withSettings = (settings: (nth: number) => Partial<typeof defaultSettings>
     : undefined
 
 const ReplicaHeartbeatBody = Schema.Struct({ capacity: Schema.Struct({ maxConcurrentRuns: Schema.Finite }) })
+
+/** The capacity each replica heartbeat in `calls` reported. */
+const replicaCapacities = (calls: readonly Call[]) =>
+  calls
+    .filter(call => call.route === 'POST /v1/runners/runner-1/replicas/replica-1/heartbeat')
+    .flatMap(call =>
+      Option.match(Schema.decodeUnknownOption(ReplicaHeartbeatBody)(call.body), {
+        onNone: () => [],
+        onSome: body => [body.capacity.maxConcurrentRuns]
+      })
+    )
 
 const AppliedConcurrency = Schema.Struct({ appliedSettings: Schema.Struct({ concurrency: Schema.Finite }) })
 
@@ -175,6 +178,18 @@ vi.spyOn(crypto.subtle, 'importKey').mockImplementation((...args: Parameters<typ
 )
 
 vi.spyOn(crypto.subtle, 'sign').mockImplementation((...args) => work.during(sign(...args)))
+
+const noScopedProcesses: StepScopes = {
+  contain: (_runnerId, _attemptId, argv) => Effect.succeed(argv),
+  processes: () => Effect.succeed([])
+}
+
+/** A machine with a systemd user manager, whose Runner slice takes each Priority, recorded in `priorities`. */
+const scopedMachine = (priorities: RunnerPriority[] = []): RunnerMachineValue => ({
+  ...plainMachine,
+  scopes: noScopedProcesses,
+  applyPriority: (_runnerId, priority) => Effect.sync(() => (priorities.push(priority), { priority }))
+})
 
 /** `kitman runner start runner-1` where `openRpc` opens the Runner RPC and `probe` answers for the host. */
 const start = (
@@ -1368,15 +1383,7 @@ describe('kitman runner start on herdr-core', () => {
         const kitman = fakeKitman(withSettings(nth => ({ concurrency: nth <= 2 ? 1 : 3 })))
         const runner = yield* Effect.forkChild(start(kitman.fetch, rpc.open).pipe(onCore(core)))
 
-        const capacities = () =>
-          kitman.calls
-            .filter(call => call.route === 'POST /v1/runners/runner-1/replicas/replica-1/heartbeat')
-            .flatMap(call =>
-              Option.match(Schema.decodeUnknownOption(ReplicaHeartbeatBody)(call.body), {
-                onNone: () => [],
-                onSome: body => [body.capacity.maxConcurrentRuns]
-              })
-            )
+        const capacities = () => replicaCapacities(kitman.calls)
 
         // Up to 40 seconds, well inside the test's timeout, so a busy machine's late heartbeats still arrive.
         yield* Effect.sleep('100 millis').pipe(Effect.repeat({ until: () => capacities().includes(3), times: 400 }))
@@ -1401,19 +1408,20 @@ describe('kitman runner start on herdr-core', () => {
   it.live('takes a Priority change from a heartbeat at once, and reports the Priority its slice carries', () =>
     cliTest(() =>
       Effect.gen(function* () {
-        const slice = runnerSliceName('runner-1')
-
-        yield* Effect.addFinalizer(() =>
-          Effect.ignore(runCommand('systemctl', ['--user', 'set-property', '--runtime', slice, 'CPUWeight=']))
-        )
-
+        const priorities: RunnerPriority[] = []
         const core = makeFakeHerdrCore()
         yield* storeRunnerCredential
 
         const rpc = yield* fakeRunnerRpc(undefined)
         // Its startup heartbeats read normal; each later one reads background.
         const kitman = fakeKitman(withSettings(nth => ({ priority: nth <= 2 ? 'normal' : 'background' })))
-        const runner = yield* Effect.forkChild(start(kitman.fetch, rpc.open).pipe(onCore(core)))
+
+        const runner = yield* Effect.forkChild(
+          start(kitman.fetch, rpc.open).pipe(
+            onCore(core),
+            Effect.provideService(RunnerMachine, Effect.succeed(scopedMachine(priorities)))
+          )
+        )
 
         const applied = () =>
           kitman.calls.flatMap(call =>
@@ -1425,22 +1433,45 @@ describe('kitman runner start on herdr-core', () => {
 
         const background = () => applied().find(settings => settings.priority === 'background')
 
-        const notApplied = () => applied().find(settings => settings.priorityNotApplied !== undefined)
-
-        yield* Effect.sleep('100 millis').pipe(
-          Effect.repeat({ until: () => background() !== undefined || notApplied() !== undefined, times: 400 })
-        )
+        yield* Effect.sleep('100 millis').pipe(Effect.repeat({ until: () => background() !== undefined, times: 400 }))
 
         yield* Fiber.interrupt(runner)
 
         expect(applied()[0]?.priority).toBe('normal')
+        expect(background()).toBeDefined()
+        expect(priorities).toEqual(['normal', 'background'])
+      })
+    )
+  )
 
-        // Where it can apply it, its slice runs on idle CPU weight; elsewhere it says why not.
-        if (background() !== undefined)
-          expect(
-            (yield* runCommand('systemctl', ['--user', 'show', '--property=CPUWeight', '--value', slice])).trim()
-          ).toBe('idle')
-        else expect(notApplied()).toMatchObject({ priority: 'normal', priorityNotApplied: expect.any(String) })
+  it.live('takes a heartbeat setting at once on a machine whose systemd and Docker answer slowly', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        // Each answers only after the wait below; the Runner's startup there must not depend on them.
+        yield* makeDir(`${home}/bin`)
+
+        for (const command of ['systemd-run', 'systemctl', 'docker'])
+          yield* writeText(`${home}/bin/${command}`, '#!/bin/sh\nexec sleep 60\n', { mode: 0o755 })
+
+        yield* Effect.acquireRelease(
+          Effect.sync(() => prependToPath(`${home}/bin`)),
+          previous => Effect.sync(() => setPath(previous))
+        )
+
+        const core = makeFakeHerdrCore()
+        yield* storeRunnerCredential
+
+        const rpc = yield* fakeRunnerRpc(undefined)
+        const kitman = fakeKitman(withSettings(nth => ({ concurrency: nth <= 2 ? 1 : 3 })))
+        const runner = yield* Effect.forkChild(start(kitman.fetch, rpc.open).pipe(onCore(core)))
+
+        const capacities = () => replicaCapacities(kitman.calls)
+
+        yield* Effect.sleep('100 millis').pipe(Effect.repeat({ until: () => capacities().includes(3), times: 400 }))
+
+        yield* Fiber.interrupt(runner)
+
+        expect(capacities()).toContain(3)
       })
     )
   )
@@ -1469,7 +1500,7 @@ describe('kitman runner start on herdr-core', () => {
   ]
 
   // It reads where it runs only where it can put its Steps in its slice.
-  describe.skipIf(!systemdScopesRun)('with a systemd user manager', () => {
+  describe('with a systemd user manager', () => {
     for (const { runs, cgroup, problem, outsideSlice } of placements)
       it.live(
         `started ${runs}, it reports ${problem ? 'service_outside_slice' : 'no Problem'}${outsideSlice ? ', and that it runs outside its slice' : ''}`,
@@ -1485,7 +1516,11 @@ describe('kitman runner start on herdr-core', () => {
               const kitman = fakeKitman(withSettings(() => ({})))
 
               const runner = yield* Effect.forkChild(
-                start(kitman.fetch, rpc.open).pipe(onCore(core), Effect.provideService(RunnerProcCgroupFile, file))
+                start(kitman.fetch, rpc.open).pipe(
+                  onCore(core),
+                  Effect.provideService(RunnerMachine, Effect.succeed(scopedMachine())),
+                  Effect.provideService(RunnerProcCgroupFile, file)
+                )
               )
 
               const reported = () =>

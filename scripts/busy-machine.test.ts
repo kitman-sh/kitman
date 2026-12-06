@@ -106,16 +106,16 @@ test("the agent-backend renewal tests pass when the renewal's processes start la
 
 const runnerStart = vitest(
   'apps/cli/src/runner-start.test.ts',
-  'gives up on a Runner RPC that never opens within its bound|when the Runner RPC refuses it with 403 as it opens'
+  'gives up on a Runner RPC that never opens within its bound|when the Runner RPC refuses it with 403 as it opens|from a heartbeat at once'
 )
 
-// A late systemd-run would outlast its probe's timeout, and the Runner would start without systemd and never call systemctl.
-test('the runner-start tests pass when systemctl answers late', () => {
-  expectPasses(runnerStart, vitestPassed, 2, {
+// Later than the heartbeat tests wait, so a Runner start test that asked this machine's systemd or Docker would fail.
+test('the runner-start tests pass when systemd and Docker answer late', () => {
+  expectPasses(runnerStart, vitestPassed, 4, {
     BUN_OPTIONS: '--no-env-file',
-    ...withSlow(['systemctl'], 1)
+    ...withSlow(['systemd-run', 'systemctl', 'docker'], 45)
   })
-}, 120_000)
+}, 240_000)
 
 test('the runner-start tests pass when the thread pool answers Web Crypto and file calls late', () => {
   const preload = `${dir}/slow-thread-pool.ts`
@@ -147,5 +147,5 @@ for (const name of ['access', 'mkdir', 'readFile', 'readdir', 'realpath', 'stat'
 `
   )
 
-  expectPasses(runnerStart, vitestPassed, 2, { BUN_OPTIONS: `--no-env-file --preload=${preload}` })
+  expectPasses(runnerStart, vitestPassed, 4, { BUN_OPTIONS: `--no-env-file --preload=${preload}` })
 }, 120_000)

@@ -1,4 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
+import { applyRunnerPriority } from '@kitman/agent-runtime'
 import { CommandFailed } from '@kitman/agent-runtime/command'
 import {
   HerdrCore,
@@ -20,13 +21,15 @@ import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import type * as Scope from 'effect/Scope'
 import * as Stream from 'effect/Stream'
 import * as TestConsole from 'effect/testing/TestConsole'
+import { RunnerMachine, type RunnerMachineValue } from './commands'
 import { OpenHerdrCore, UpdateHerdrCore } from './runner-startup'
 
 type CliTestServices = BunServices.BunServices | Scope.Scope
 
 /**
  * Runs a CLI test in a fresh temp directory that is both HOME and XDG_CONFIG_HOME. `env` is the whole
- * environment, console output is captured by TestConsole, and herdr-core is an in-memory fake that never updates.
+ * environment, console output is captured by TestConsole, herdr-core is an in-memory fake that never updates, and the
+ * machine is `plainMachine`.
  */
 export function cliTest<A, E>(
   body: (root: string) => Effect.Effect<A, E, CliTestServices>,
@@ -39,12 +42,21 @@ export function cliTest<A, E>(
     return yield* body(root).pipe(
       Effect.provideService(OpenHerdrCore, () => Effect.provide(Effect.service(HerdrCore), core.layer)),
       Effect.provideService(UpdateHerdrCore, () => Effect.undefined),
+      Effect.provideService(RunnerMachine, Effect.succeed(plainMachine)),
       Effect.provideService(
         ConfigProvider.ConfigProvider,
         ConfigProvider.fromEnvRecord({ HOME: root, XDG_CONFIG_HOME: root, ...env })
       )
     )
   }).pipe(Effect.scoped, Effect.provide([BunServices.layer, TestConsole.layer]))
+}
+
+/** A machine with no systemd user manager and no Docker. */
+export const plainMachine: RunnerMachineValue = {
+  scopes: undefined,
+  containers: undefined,
+  dockerRoot: undefined,
+  applyPriority: applyRunnerPriority
 }
 
 /** A herdr-core whose `connect` fails as `error` does. */

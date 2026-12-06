@@ -130,12 +130,15 @@ import { repositoryKey } from '@kitman/core/run-launch'
 import { defaultRunnerCapabilities } from '@kitman/core/runner'
 import type {
   AppliedPriority,
+  applyRunnerPriority,
   HarnessSpend,
   HerdrLoopStepExecutionResult,
   HostProbe,
   KitmanMcpLaunch,
   RepositoryReached,
-  RunnerReplicaControl
+  RunnerReplicaControl,
+  StepContainers,
+  StepScopes
 } from '@kitman/agent-runtime'
 import {
   KitmanClientError,
@@ -2672,6 +2675,32 @@ export const SandboxHostProbe = Context.Reference<
   defaultValue: () => Effect.flatMap(agentRuntime, runtime => runtime.commandHostProbe)
 })
 
+/** How this machine contains a Runner's Steps and gives its slice a Priority. */
+export type RunnerMachineValue = {
+  readonly scopes: StepScopes | undefined
+  readonly containers: StepContainers | undefined
+  readonly dockerRoot: string | undefined
+  readonly applyPriority: typeof applyRunnerPriority
+}
+
+/** Asks this machine's systemd and Docker, which can each take seconds to answer; tests substitute a machine. */
+export const RunnerMachine = Context.Reference<
+  Effect.Effect<RunnerMachineValue, never, FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner>
+>('kitman/cli/RunnerMachine', {
+  defaultValue: () =>
+    Effect.flatMap(agentRuntime, runtime =>
+      Effect.all(
+        {
+          scopes: runtime.systemdScopes,
+          containers: runtime.dockerStepContainers,
+          dockerRoot: runtime.dockerRootDirectory,
+          applyPriority: Effect.succeed(runtime.applyRunnerPriority)
+        },
+        { concurrency: 'unbounded' }
+      )
+    )
+})
+
 /** Opens the Runner RPC for the caller's scope; tests substitute a connection. */
 export const OpenRunnerRpc = Context.Reference<
   (options: {
@@ -2868,7 +2897,6 @@ function startCanonicalHerdrRunnerCommand(input: {
       homeDirectories,
       checkThreadBudget,
       runnerVerificationCap,
-      applyRunnerPriority,
       readBytes,
       runnerServiceOutsideSlice,
       runnerSlicePlacement,
@@ -2882,14 +2910,11 @@ function startCanonicalHerdrRunnerCommand(input: {
       programProcessExecutor,
       removeRunnerTerminals,
       makeStepProcesses,
-      dockerStepContainers,
-      dockerRootDirectory,
       diskSpaceProblem,
       diskSpaceMeter,
       StepProcesses,
       stepProcessesUncontained,
       systemProcessTable,
-      systemdScopes,
       rpcKnownEvidence,
       rpcStepCheckpoints,
       runCheckouts,
@@ -3013,9 +3038,11 @@ function startCanonicalHerdrRunnerCommand(input: {
     // herdr-core runs a session's core as a user service, which would outlive the Runner; connecting starts it.
     if (!personal) yield* Effect.addFinalizer(() => core.stopServer.pipe(Effect.timeout('10 seconds'), Effect.ignore))
 
+    const machine = yield* yield* RunnerMachine
+
     const stepProcesses = makeStepProcesses(yield* systemProcessTable, {
-      scopes: yield* systemdScopes,
-      containers: yield* dockerStepContainers
+      scopes: machine.scopes,
+      containers: machine.containers
     })
 
     // Where its own process and Verifications run: its service is in its slice once `kitman runner install` wrote it so.
@@ -3077,7 +3104,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       toolchain: homeDirectories([...searchPath.split(':'), ...kitmanInstall], homedir())
     }
 
-    const dockerRoot = yield* dockerRootDirectory
+    const { dockerRoot } = machine
     const measureDiskSpace = yield* diskSpaceMeter
 
     // What checks and Steps fill: their checkouts, temp files, and Docker's images and volumes.
@@ -3199,17 +3226,19 @@ function startCanonicalHerdrRunnerCommand(input: {
 
       if (priority?.priority === wanted && priority.notApplied === undefined) return Effect.void
 
-      return applyRunnerPriority(input.runnerId, wanted, {
-        scoped: stepProcesses.scoped,
-        ...(priority?.priority === undefined ? undefined : { inEffect: priority.priority })
-      }).pipe(
-        Effect.tap(applied =>
-          applied.notApplied !== undefined && applied.notApplied !== priority?.notApplied
-            ? Effect.logWarning('runner_priority_not_applied', { wanted, reason: applied.notApplied })
-            : Effect.void
-        ),
-        Effect.flatMap(applied => Effect.sync(() => (priority = applied)))
-      )
+      return machine
+        .applyPriority(input.runnerId, wanted, {
+          scoped: stepProcesses.scoped,
+          ...(priority?.priority === undefined ? undefined : { inEffect: priority.priority })
+        })
+        .pipe(
+          Effect.tap(applied =>
+            applied.notApplied !== undefined && applied.notApplied !== priority?.notApplied
+              ? Effect.logWarning('runner_priority_not_applied', { wanted, reason: applied.notApplied })
+              : Effect.void
+          ),
+          Effect.flatMap(applied => Effect.sync(() => (priority = applied)))
+        )
     })
 
     /** The settings it applies now; images apply when it starts. */
