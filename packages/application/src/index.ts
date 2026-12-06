@@ -18,6 +18,8 @@ export * from './run.store'
 
 export * from './run.service'
 
+export * from './run-failure'
+
 export * from './external-effect-ledger'
 
 export * from './delivery-policy.store'

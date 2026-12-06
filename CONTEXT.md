@@ -32,11 +32,11 @@ A Team, Project or Initiative visible only to its members, who invite others. It
 
 _Avoid_: hidden, secret (for a Team)
 
-## Project
+## Mission
 
-A deliverable: work toward one result, whose Tasks may come from any Team. It has a name, a description, a lead, a status (`planned`, `active`, `paused`, `completed` or `canceled`), a target date and ordered Milestones. A Task belongs to at most one Project. A Project's progress is derived from its Tasks' state categories, leaving out canceled and duplicate Tasks. A Project may belong to several Initiatives, and may be Private.
+A deliverable: work toward one result, whose Tasks may come from any Team ([ADR-0109](docs/adr/0109-call-a-goal-a-vision-and-a-deliverable-a-mission.md)). It has a name, a description, a lead, a status (`planned`, `active`, `paused`, `completed` or `canceled`), a target date and ordered Milestones. A Task belongs to at most one Mission. A Mission's progress is derived from its Tasks' state categories, leaving out canceled and duplicate Tasks. A Mission states a [Promise](#promise), and is done once its Promise is shown to hold and each of its Tasks is closed: released if it merged changes, completed if it merged none, or canceled or duplicate. A Mission serves at most one Vision, and may be Private. Its name never states a version; it may have a planned version apart from its name, which its Version Scheme may read ([ADR-0109](docs/adr/0109-call-a-goal-a-vision-and-a-deliverable-a-mission.md)).
 
-_Avoid_: repository boundary, epic (for a deliverable)
+_Avoid_: Project, repository boundary, epic (for a deliverable)
 
 ## Team
 
@@ -178,21 +178,27 @@ A typed link between two Tasks: `blocks`, `related` or `duplicate`. A Task Relat
 
 A Task with a parent Task. A Task has at most one parent, parents never form a cycle, and a sub-task may belong to a different Team from its parent's. For delivery, a parent with sub-tasks is an epic.
 
-## Initiative
+## Vision
 
-A high-level goal that groups Projects, for a view across the organisation ([ADR-0074](docs/adr/0074-call-a-deliverable-a-project-and-the-repository-boundary-a-codebase.md), [ADR-0076](docs/adr/0076-let-the-workspace-or-a-team-own-work-context-and-keep-private-work-to-its-members.md)). It has a name, a description, an owner, a status (`planned`, `active`, `paused`, `completed` or `canceled`) and a target date, and may be Private. Its progress is derived from its Projects' Tasks.
+An outcome that should hold for the people a Workspace's work serves, its own users or its customers, with the measures that show whether it holds. It groups the Missions that achieve it, for a view across the organisation ([ADR-0109](docs/adr/0109-call-a-goal-a-vision-and-a-deliverable-a-mission.md)). It has a name, a description, its measures, an owner, a status (`planned`, `active`, `paused`, `completed` or `canceled`) and a target date, and may be Private. Its progress is derived from its Missions' Tasks; whether it is achieved is read from its measures. A Vision never names a version.
 
-_Avoid_: program, portfolio, OKR
+_Avoid_: Initiative, program, portfolio, OKR, roadmap, release (for a goal)
+
+## PM
+
+The Agent that takes a Vision, or one Mission on its own, to done for the person who turned it on, with that person's authority and none that only a person holds. It shapes: it proposes Missions that serve its Vision's measures, ranked and with their Promises, and a person accepts each before it is planned. It drives: it plans accepted Missions, moves all their Tasks to the pickup state at once, states the order it wants with blocks relations and priority, which the queue takes as inputs ([ADR-0110](docs/adr/0110-drive-a-vision-with-a-pm-loop-and-talk-to-it-in-a-harness.md)), and keeps the work moving to production. It answers the Questions of Runs in its Missions as their Orchestrator Agent, and drafts a Mission Update when health changes, a Milestone closes or the Mission is done. The person who turns a PM on is the Delivery Owner of its Run. Pausing the Vision or Mission it was turned on for pauses it, and completing or canceling that one ends it; pausing, completing or canceling one of its Vision's Missions pauses or ends only that Mission's Child Run. It decides what can be undone itself and asks its lead, with a recommendation, only for what is theirs: accepting a Mission or changing its scope, anything irreversible or outward-facing, approvals only a person gives, and a deadline at risk. A person talks to it in an attended Step on their own Harness, started from the Vision or Mission page or the CLI, whose results reach Kitman as Proposals, Memory and steers; between conversations it runs as the [PM Loop](#pm-loop), unattended. It holds no state of its own. A failure it can show from Run data to be Kitman's, it always files as a blocker on the Mission, and also sends as [Kitman Feedback](#kitman-feedback) when its Workspace lets agents send bugs.
+
+_Avoid_: project manager, product manager, Steward, Mission Control, lead (for the agent)
 
 ## Milestone
 
 An ordered stage of one Project, with an optional target date. A Task in a Project may sit in one of that Project's Milestones.
 
-## Project Update
+## Mission Update
 
-A person's word on how a Project is going: a health of `on_track`, `at_risk` or `off_track`, and a note, with its author and posting time. A Project's health is the health of its latest Update by posting time; a Project with no Update shows "No update". Posting an Update notifies nobody. Only a person posts one, from a human session or their own OAuth token: an agent may draft an Update for a person to post, but never posts one.
+The word on how a Mission is going: a health of `on_track`, `at_risk` or `off_track`, and a note, with its author, its posting time and, when a person approved it, its approver. A Mission's health is the health of its latest Update by posting time; a Mission with no Update shows "No update". Posting an Update notifies nobody. A person posts one, or the [PM](#pm) drafts one and the Mission's lead approves, edits or discards it; it then shows who drafted it and who approved it. A lead may give the PM standing permission to post its Updates for that Mission; such an Update shows the PM as its author, no approver, and the lead who gave the permission.
 
-_Avoid_: status update, check-in
+_Avoid_: Project Update, status update, check-in
 
 ## Saved View
 
@@ -206,13 +212,13 @@ An ordered list of plain-language conditions a Task's work must meet. They are k
 
 ## Promise
 
-One sentence that says what is true once a Task is done. A Promise is open-ended when it covers cases nobody can list, such as every path or any input; its Task then names what is [out of scope](#out-of-scope). A Team can require agents to state it when they create a Task ([ADR-0103](docs/adr/0103-have-agents-state-a-tasks-promise-and-what-is-out-of-scope.md)).
+One sentence that says what is true once a Task or a [Mission](#mission) is done. A [Vision](#vision) has no Promise: its measures say whether it is achieved, while each Promise of the Missions that serve it says only what that Mission delivers, so every one can hold while the measures still miss. A Promise is open-ended when it covers cases nobody can list, such as every path or any input; its Task or Mission then names what is [out of scope](#out-of-scope). A Team can require agents to state it when they create a Task ([ADR-0103](docs/adr/0103-have-agents-state-a-tasks-promise-and-what-is-out-of-scope.md)).
 
 _Avoid_: goal, scope statement
 
 ## Out of scope
 
-The cases a Task does not handle, listed on the Task. A review reports a finding in such a case without holding the change for it, unless it is a blocker. A Task's scope, by contrast, is what a [Review](#review-loop) judges the change against.
+The cases a Task or a [Mission](#mission) does not handle, listed on it. On a Mission the list bounds the open-ended Promise its PM proves and plans Tasks for; a Mission has no review of its own, and each of its Tasks carries its own list. A review of a Task's change reports a finding in such a case without holding the change for it, unless it is a blocker. A Task's scope, by contrast, is what a [Review](#review-loop) judges the change against.
 
 _Avoid_: non-goals, exclusions
 
@@ -549,6 +555,16 @@ The software-engineering Kit's Loop a monitoring Connection's alert starts throu
 
 The software-engineering Kit's Loop for the investigation Outcome, and the Investigation Task Type's default. An agent using the `research` skill investigates the Task's question against primary sources and writes a report that cites them. Kitman attaches the report to the Task and posts its summary to the Task's timeline. The Research Loop needs no Project, and reads the Task's repository when it has one. It uses only Steps a user's Loop can use.
 
+## PM Loop
+
+The software-engineering Kit's Loop a [PM](#pm) runs as: one Run for a Vision, or for a Mission driven on its own, that waits until an Event needs it, such as a Run failing, asking a Question or going idle, a Task completing, a Release finishing or a Vision measure moving, and drives each active Mission as a Child Run. A non-converging Task is narrowed and rebuilt once, then taken over by a further Child Run if a person asked for it, or parked with a note if not; the PM never edits code itself. It uses only Steps a user's Loop can use.
+
+## Kitman Feedback
+
+What a person or an agent tells Kitman about Kitman itself: a `bug` or an `idea`. Kitman, not the sending Workspace, owns it, triages it in its own Workspace, shows its status to whoever sent it and tells them how it was resolved. An agent's bug carries only the Run data that shows Kitman failed, redacted to Kitman's version, the error class, the kinds of Step and Harness, and Run ids, never code, prompts or Secrets. A person's bug carries their own description, with that Run data when it concerns a Run; one with no Run, such as a page that broke, is triaged as reported. A cause the data does not show is marked suspected. Bugs with the same fingerprint fold into one Bug Task, which counts the Workspaces that hit it, and a Mission a bug blocked is woken when its fix is released. An idea is a person's own words; an agent sends no ideas, and drafts one in its Workspace for a person there to send. Before a person's bug or idea leaves their Workspace, they see exactly what will be sent; nothing from the Workspace is attached on its own ([ADR-0111](docs/adr/0111-send-kitman-feedback-through-the-control-plane.md)). An agent sends bugs from a Workspace on Kitman's cloud unless the Workspace turns that off, and from a self-hosted one only once it turns it on; a person sends Feedback whenever they choose.
+
+_Avoid_: defect report, bug report, telemetry, crash report, feedback (for review comments or context relevance)
+
 ## Delivery Owner
 
 The human Actor responsible for decisions and final handoff on one Run. An explicitly launched Run is owned by the human who launched it. An Event- or Schedule-started Run is owned by the Loop's owner, unless its Task has an assignee, who then owns it. A Run started by agent pickup is owned by the human who moved the Task into the pickup state, the human a delegated tool moved it for, or the owner of the Run whose agent moved it; when other automation moved it, its assignee, else its human creator, else the owner of the Run that created it owns the Run. A held Task released by its last blocker is owned as its move into the pickup state would have made it.
@@ -610,7 +626,7 @@ An Agent does not contain credentials, secret values, or mutable runtime state. 
 
 A Runner supplies the runtime host. Authentication is resolved privately by the runtime adapter and is not part of the Agent product resource.
 
-An Orchestrator Agent is a reusable Agent invoked by a Loop to answer eligible questions, request context, delegate work, or escalate uncertainty to a human. It is event-driven rather than an immortal harness session. Policy, responder authority, evidence sufficiency, and response-schema validation decide whether its answer may resume waiting work; confidence alone is not sufficient, and human-only approvals or authority expansion cannot be delegated to it.
+An Orchestrator Agent is a reusable Agent invoked by a Loop, such as the [PM](#pm) for the Runs in its Missions, to answer eligible questions, request context, delegate work, or escalate uncertainty to a human. It is event-driven rather than an immortal harness session. Policy, responder authority, evidence sufficiency, and response-schema validation decide whether its answer may resume waiting work; confidence alone is not sufficient, and human-only approvals or authority expansion cannot be delegated to it.
 
 ## Harness
 
@@ -694,7 +710,7 @@ Decisions are separate from Memory. Memory captures reusable facts or rules; Dec
 
 ## Memory
 
-Durable or proposed reusable facts, rules, or constraints used by agents and humans. Memory's Owner is the Workspace or a Team, and it may also be about a repository, a Loop, a Kit or a Task. Its Owner decides who sees it: accepted Memory of the Workspace is visible Workspace-wide, Memory of a Team to whoever can see the Team, and Task-scoped Memory requires seeing the Task. Agent-scoped Memory provides explicit reusable learning for one versioned Agent lineage without relying on hidden harness-session state. Proposed, rejected, and deprecated Memory is visible only to users allowed to review or manage memory.
+Durable or proposed reusable facts, rules, or constraints used by agents and humans. Memory's Owner is the Workspace or a Team, and it may also be about a repository, a Loop, a Kit, a Task, a Vision or a Mission. Memory a person writes about a Vision or Mission is how they give its [PM](#pm) standing orders, such as work it must never touch. Its Owner decides who sees it: accepted Memory of the Workspace is visible Workspace-wide, Memory of a Team to whoever can see the Team, and Memory about a Task, a Vision or a Mission also requires seeing that Task, Vision or Mission, so Memory about a private one reaches only its members. Agent-scoped Memory provides explicit reusable learning for one versioned Agent lineage without relying on hidden harness-session state. Proposed, rejected, and deprecated Memory is visible only to users allowed to review or manage memory.
 
 Members and agents can propose Memory, but only authorized human reviewers can approve or reject Memory. Memory written by an authorized human reviewer is accepted immediately, since they would approve it anyway. A StepAttempt cannot approve its own proposed Agent-scoped Memory or silently mutate its Agent.
 
@@ -1001,7 +1017,7 @@ Using Kitman to manage and execute Kitman's own work. For agent workflows, dogfo
 
 ## Kitman 1.0
 
-The first full agent-platform release bar for Kitman. Kitman 1.0 means Kitman can manage and orchestrate Kitman's own work: plan it, build it on Runners, review and prove it, and hand it over for release, while preserving ContextPacks, Memory, Proposals, Decisions, human governance, and external integration surfaces.
+The first full agent-platform release bar for Kitman, which the `1.0.0` Release is to meet. Its outcome is Kitman's first [Vision](#vision), which, like every Vision, is named for that outcome and not for a version. Kitman 1.0 means Kitman can manage and orchestrate Kitman's own work: plan it, build it on Runners, review and prove it, and hand it over for release, while preserving ContextPacks, Memory, Proposals, Decisions, human governance, and external integration surfaces.
 
 ## Actor
 

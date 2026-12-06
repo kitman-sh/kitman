@@ -1632,10 +1632,17 @@ const nodesOf = (outline: readonly OutlineNode[]): readonly OutlineNode[] =>
 /** Whether a lent Step of `steps` can be named `key` in `outline`, or in a visit there that `key` names it under. */
 const asksFor = (outline: readonly OutlineNode[], steps: readonly string[], key: string): boolean =>
   nodesOf(outline).some(node => {
+    const named = (names: readonly string[]) => names.some(name => filledIn(writtenParts(name), key, 1) !== undefined)
+
+    if (node.kind === 'call') return steps.includes('call') && named(node.names)
+
     if (node.kind !== 'step') return false
 
     if (node.defined !== true)
-      return steps.includes(node.step) && node.names.some(name => filledIn(writtenParts(name), key, 1) !== undefined)
+      return (
+        steps.includes(node.step) &&
+        named(asksAgain(node) ? [...node.names, ...node.names.map(name => `${name}:again`)] : node.names)
+      )
     const visit = visitPattern(node.step).exec(key)?.[0]
 
     return (
@@ -1647,15 +1654,28 @@ const asksFor = (outline: readonly OutlineNode[], steps: readonly string[], key:
 
 /** An Activity's name under the visit it ran in, where `deploy/count` can also be one of an author's own in `deploy`. */
 const activityKey = (outline: LoopOutline, name: string) => {
-  const prefix = name.slice(0, Math.max(0, name.indexOf('/')))
-  const steps = launchPrefixes.get(prefix)
-  const key = name.slice(prefix.length + 1)
+  const launch = launchOf(name)
 
-  if (steps === undefined) return name
+  if (launch === undefined) return name
+  const { prefix, steps, key } = launch
 
   return nodesOf(outline).some(node => isDefined(node) && node.step === prefix) && !asksFor(outline, steps, key)
     ? name
     : key
+}
+
+const launchOf = (name: string) => {
+  const prefix = name.slice(0, Math.max(0, name.indexOf('/')))
+  const steps = launchPrefixes.get(prefix)
+
+  return steps === undefined ? undefined : { prefix, steps, key: name.slice(prefix.length + 1) }
+}
+
+/** Whether a journal name is a lent Step's launch or deferred that `outline` takes, not an author's Activity named like one. */
+export const takesLentStep = (outline: LoopOutline, name: string) => {
+  const launch = launchOf(name)
+
+  return launch !== undefined && asksFor(outline, launch.steps, launch.key)
 }
 
 const settledStatuses: readonly Run['status'][] = ['completed', 'failed', 'expired', 'canceled']

@@ -11,7 +11,8 @@
   "scripts": {
     "build": "tsc --noEmit",
     "typecheck": "bun ../../scripts/with-threads.ts bun check --no-script",
-    "test": "vitest run"
+    "test": "vitest run",
+    "generate:error-classes": "bun scripts/generate-error-classes.ts"
   },
   "dependencies": {
     "@babel/parser": "^8.1.0",
