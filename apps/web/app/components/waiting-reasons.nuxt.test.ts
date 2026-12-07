@@ -8,8 +8,8 @@ import type { Component } from 'vue'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
 import InboxProposal from './inbox/InboxProposal.vue'
 import VisionCreateModal from './visions/VisionCreateModal.vue'
-import ProjectCreateModal from './projects/ProjectCreateModal.vue'
-import ProjectUpdateModal from './projects/ProjectUpdateModal.vue'
+import MissionCreateModal from './missions/MissionCreateModal.vue'
+import MissionUpdateModal from './missions/MissionUpdateModal.vue'
 import NewRunDialog from './runs/NewRunDialog.vue'
 import MyTasks from './tasks/MyTasks.vue'
 import SavedViewTasks from './tasks/SavedViewTasks.vue'
@@ -161,7 +161,7 @@ describe('a dialog’s Cancel while its request is sent', () => {
 
   test('Cancel on New project says it waits for the creation, in the neutral disabled style', async () => {
     expect(
-      await cancelWhileCreating(ProjectCreateModal, 'project-name', 'create-project-form', 'Create project')
+      await cancelWhileCreating(MissionCreateModal, 'project-name', 'create-project-form', 'Create project')
     ).toEqual(waitsWith('Wait until the Project is created'))
   })
 
@@ -199,7 +199,7 @@ const projectDraft = {
 
 describe('Write update’s buttons while one request is sent', () => {
   test('Post asks for the update first', async () => {
-    await mountOpen(ProjectUpdateModal, { workspaceId: 'ws-1', projectId: 'project-1' })
+    await mountOpen(MissionUpdateModal, { workspaceId: 'ws-1', projectId: 'project-1' })
 
     expect(reason('Post update')).toBe('Write the update first')
 
@@ -210,7 +210,7 @@ describe('Write update’s buttons while one request is sent', () => {
 
   test('while a draft is posted, Discard and Cancel say they wait for the post, in the neutral disabled style', async () => {
     await mountOpen(
-      ProjectUpdateModal,
+      MissionUpdateModal,
       { workspaceId: 'ws-1', projectId: 'project-1', draft: projectDraft },
       holdWrites()
     )
@@ -231,7 +231,7 @@ describe('Write update’s buttons while one request is sent', () => {
 
   test('while a draft is discarded, Post and Cancel say they wait for the discard', async () => {
     await mountOpen(
-      ProjectUpdateModal,
+      MissionUpdateModal,
       { workspaceId: 'ws-1', projectId: 'project-1', draft: projectDraft },
       holdWrites()
     )

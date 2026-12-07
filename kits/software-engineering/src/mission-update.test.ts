@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { testLoop, type DraftUpdateRequest, type ProjectActivityResult } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
-import projectUpdate from './project-update'
+import missionUpdate from './mission-update'
 
 const since = '2026-10-20T08:00:00.000Z'
 
@@ -76,7 +76,7 @@ describe('project-update', () => {
       Effect.gen(function* () {
         const { reads, drafts, activities } = host()
 
-        const run = yield* testLoop(projectUpdate, {
+        const run = yield* testLoop(missionUpdate, {
           input: { projectId: 'project-1' },
           outputs: { 'written/write': written },
           activities
@@ -99,14 +99,14 @@ describe('project-update', () => {
   it('makes no call that posts an Update: it reads, asks its agent and drafts, and holds no other capability', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const run = yield* testLoop(projectUpdate, {
+        const run = yield* testLoop(missionUpdate, {
           input: { projectId: 'project-1' },
           outputs: { 'written/write': written },
           activities: host().activities
         })
 
         expect(run.steps.map(step => step.kind)).toEqual(['project_activity', 'agent_work', 'draft_update'])
-        expect([...projectUpdate.capabilities].toSorted()).toEqual(['agent_work', 'draft_update', 'read_project'])
+        expect([...missionUpdate.capabilities].toSorted()).toEqual(['agent_work', 'draft_update', 'read_project'])
       })
     ))
 
@@ -115,7 +115,7 @@ describe('project-update', () => {
       Effect.gen(function* () {
         const { drafts, activities } = host(quiet)
 
-        const run = yield* testLoop(projectUpdate, { input: { projectId: 'project-1' }, activities })
+        const run = yield* testLoop(missionUpdate, { input: { projectId: 'project-1' }, activities })
 
         expect(run.agentLaunches).toEqual([])
         expect(drafts).toEqual([])
@@ -128,7 +128,7 @@ describe('project-update', () => {
       Effect.gen(function* () {
         const { drafts, activities } = host()
 
-        const run = yield* testLoop(projectUpdate, {
+        const run = yield* testLoop(missionUpdate, {
           input: { projectId: 'project-1' },
           outputs: { 'written/write': { ...written, healthReason: 'ENG-1 failed verify twice on staging.' } },
           activities
@@ -147,12 +147,12 @@ describe('project-update', () => {
         const moved = host()
         const held = host()
 
-        yield* testLoop(projectUpdate, {
+        yield* testLoop(missionUpdate, {
           input: { projectId: 'project-1' },
           outputs: { 'written/write': written },
           activities: moved.activities
         })
-        yield* testLoop(projectUpdate, {
+        yield* testLoop(missionUpdate, {
           input: { projectId: 'project-1' },
           outputs: { 'written/write': { ...written, health: 'on_track' } },
           activities: held.activities

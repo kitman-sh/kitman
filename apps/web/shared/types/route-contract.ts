@@ -1,4 +1,5 @@
 import * as RuntimeType from '@kitman/core/runtime-type'
+import { missionCopy, missionsPath } from './mission-copy'
 
 export const appDefaultPath = '/inbox'
 
@@ -52,7 +53,7 @@ const topNavigation: readonly NavigationItem[] = [
 
 const workspaceNavigation: readonly NavigationItem[] = [
   { label: 'Visions', icon: 'i-lucide-flag', to: '/visions' },
-  { label: 'Projects', icon: 'i-lucide-box', to: '/projects' },
+  { label: missionCopy.plural, icon: 'i-lucide-box', to: missionsPath },
   { label: 'Releases', icon: 'i-lucide-tag', to: '/releases', paths: ['/deploy-targets'] },
   { label: 'Views', icon: 'i-lucide-layout-list', to: '/work/views' },
   { label: 'Loops', icon: 'i-lucide-repeat', to: '/loops', paths: ['/schedules'] },

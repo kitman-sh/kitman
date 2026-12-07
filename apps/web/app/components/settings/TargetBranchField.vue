@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { missionCopy } from '~~/shared/types/mission-copy'
 import { injectRegistry, useAtomSet, useAtomValue } from '@effect/atom-vue'
 import * as Exit from 'effect/Exit'
 import { failureMessage, readValue, readView } from '~/utils/kitman-atoms'
@@ -24,8 +25,8 @@ const placeholder = computed(
   () =>
     ({
       project: "Each repository's default branch",
-      milestone: "Its Project's, else the default branch",
-      task: "Its Milestone's or Project's, else the default branch"
+      milestone: `Its ${missionCopy.noun}'s, else the default branch`,
+      task: `Its Milestone's or ${missionCopy.noun}'s, else the default branch`
     })[props.scope.kind]
 )
 

@@ -1,3 +1,4 @@
+import { missionPath } from '~~/shared/types/mission-copy'
 import { Atom } from '@effect/atom-vue'
 import { LiveEventTypes, writtenFromText, type ProjectReleaseRequest } from '@kitman/core/browser'
 import type {
@@ -18,7 +19,7 @@ import { taskKeys } from './task-atoms'
 
 type Milestone = Project['milestones'][number]
 
-export const projectStatuses = [
+export const missionStatuses = [
   { value: 'planned', label: 'Planned', icon: 'i-lucide-circle-dashed' },
   { value: 'active', label: 'Active', icon: 'i-lucide-circle-play' },
   { value: 'paused', label: 'Paused', icon: 'i-lucide-circle-pause' },
@@ -27,7 +28,7 @@ export const projectStatuses = [
 ] as const
 
 export const statusLabel = (status: Project['status']) =>
-  projectStatuses.find(candidate => candidate.value === status)?.label ?? status
+  missionStatuses.find(candidate => candidate.value === status)?.label ?? status
 
 export const progressPercent = (progress: { readonly completed: number; readonly total: number }) =>
   progress.total === 0 ? 0 : Math.round((progress.completed / progress.total) * 100)
@@ -42,7 +43,7 @@ export const meter = (progress: { readonly completed: number; readonly total: nu
 export const tasksDone = (progress: { readonly completed: number; readonly total: number }) =>
   `${progress.completed} of ${progress.total} ${progress.total === 1 ? 'Task' : 'Tasks'} done`
 
-export const projectHealths = [
+export const missionHealths = [
   { health: 'off_track', label: 'Off track', color: 'error' },
   { health: 'at_risk', label: 'At risk', color: 'warning' },
   { health: 'on_track', label: 'On track', color: 'success' }
@@ -54,39 +55,39 @@ export const projectHealths = [
 
 /** A health in words, so it never rests on colour alone. */
 export const healthChip = (health: ProjectUpdate['health'] | undefined) => {
-  const found = projectHealths.find(candidate => candidate.health === health)
+  const found = missionHealths.find(candidate => candidate.health === health)
 
   return found === undefined
     ? { label: 'No update', color: 'neutral' as const }
     : { label: found.label, color: found.color }
 }
 
-export const projectFilters = [
+export const missionFilters = [
   { value: 'active', label: 'Active' },
   { value: 'planned', label: 'Planned' },
   { value: 'mine', label: 'I lead' },
   { value: 'all', label: 'All' }
 ] as const
 
-export type ProjectFilter = (typeof projectFilters)[number]['value']
+export type MissionFilter = (typeof missionFilters)[number]['value']
 
 type VisionName = { readonly id: string; readonly name: string }
 
-const kept = (project: Project, filter: ProjectFilter, me: string | undefined) =>
+const kept = (project: Project, filter: MissionFilter, me: string | undefined) =>
   filter === 'all' ? true : filter === 'mine' ? me !== undefined && project.leadId === me : project.status === filter
 
 /** The filters with how many Projects each shows, so a filter that hides some still says they are there. */
-export const projectFilterChips = (projects: readonly Project[], me: string | undefined) =>
-  projectFilters.map(filter => ({
+export const missionFilterChips = (projects: readonly Project[], me: string | undefined) =>
+  missionFilters.map(filter => ({
     ...filter,
     count: projects.filter(project => kept(project, filter.value, me)).length
   }))
 
 /** The Projects table: those the filter keeps, "I lead" meaning `me` is the lead, each with its Vision. */
-export const projectRows = (
+export const missionRows = (
   projects: readonly Project[],
   visions: readonly VisionName[],
-  filter: ProjectFilter,
+  filter: MissionFilter,
   me: string | undefined
 ) =>
   projects.flatMap(project =>
@@ -95,7 +96,7 @@ export const projectRows = (
           {
             id: project.id,
             name: project.name,
-            to: `/projects/${encodeURIComponent(project.id)}`,
+            to: missionPath(project.id),
             vision: visions.find(vision => vision.id === project.visionId)?.name,
             health: healthChip(project.health),
             teams: project.teams.map(team => team.key),
@@ -178,20 +179,20 @@ export const moveMilestone = (milestones: readonly Pick<Milestone, 'id'>[], mile
 }
 
 /** Project reads change with any Task in the Workspace, since Task states make their progress. */
-export const projectsKey = (workspaceId: string) => `workspace:${workspaceId}:projects`
+export const missionsKey = (workspaceId: string) => `workspace:${workspaceId}:projects`
 
 const reactive = (workspaceId: string) => [
-  projectsKey(workspaceId),
+  missionsKey(workspaceId),
   taskKeys.anyTask(workspaceId),
   taskKeys.workspace(workspaceId)
 ]
 
-export const projectsAtom = Atom.family((workspaceId: string) =>
+export const missionsAtom = Atom.family((workspaceId: string) =>
   kitmanRuntime.atom(withApi(api => api.listProjects(workspaceId))).pipe(Atom.withReactivity(reactive(workspaceId)))
 )
 
-/** Run changes carry no keys, so the page reads it again on `isProjectReleaseRunChange` too. */
-export const projectAtom = Atom.family((workspaceId: string) =>
+/** Run changes carry no keys, so the page reads it again on `isMissionReleaseRunChange` too. */
+export const missionAtom = Atom.family((workspaceId: string) =>
   Atom.family((projectId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.getProject(workspaceId, projectId)))
@@ -203,7 +204,7 @@ export const projectAtom = Atom.family((workspaceId: string) =>
  * Whether a live event can move a Project's Release Runs: a change to one of `runIds`, or the status of a Run of no Task,
  * as Release Runs are, since a new one names no Project.
  */
-export const isProjectReleaseRunChange = (
+export const isMissionReleaseRunChange = (
   event: { readonly type: string; readonly data: unknown; readonly taskid?: string | undefined },
   runIds: readonly string[]
 ) => {
@@ -215,7 +216,7 @@ export const isProjectReleaseRunChange = (
   return RuntimeType.isString(runId) && (runIds.includes(runId) || event.taskid === undefined)
 }
 
-export const projectProgressAtom = Atom.family((workspaceId: string) =>
+export const missionProgressAtom = Atom.family((workspaceId: string) =>
   Atom.family((projectId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.getProjectProgress(workspaceId, projectId)))
@@ -223,7 +224,7 @@ export const projectProgressAtom = Atom.family((workspaceId: string) =>
   )
 )
 
-export const projectTasksAtom = Atom.family((workspaceId: string) =>
+export const missionTasksAtom = Atom.family((workspaceId: string) =>
   Atom.family((projectId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listProjectTasks(workspaceId, projectId)))
@@ -231,118 +232,118 @@ export const projectTasksAtom = Atom.family((workspaceId: string) =>
   )
 )
 
-export const projectUpdatesAtom = Atom.family((workspaceId: string) =>
+export const missionUpdatesAtom = Atom.family((workspaceId: string) =>
   Atom.family((projectId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listProjectUpdates(workspaceId, projectId)))
-      .pipe(Atom.withReactivity([projectsKey(workspaceId)]))
+      .pipe(Atom.withReactivity([missionsKey(workspaceId)]))
   )
 )
 
 /** The viewer's own drafts on the Project. */
-export const projectDraftsAtom = Atom.family((workspaceId: string) =>
+export const missionDraftsAtom = Atom.family((workspaceId: string) =>
   Atom.family((projectId: string) =>
     kitmanRuntime
       .atom(withApi(api => api.listProjectDrafts(workspaceId, projectId)))
-      .pipe(Atom.withReactivity([projectsKey(workspaceId)]))
+      .pipe(Atom.withReactivity([missionsKey(workspaceId)]))
   )
 )
 
-type OfProject = { readonly workspaceId: string; readonly projectId: string }
+type OfMission = { readonly workspaceId: string; readonly projectId: string }
 
 /** Starts the Project update Loop for the viewer; its draft arrives in their Inbox and on the Project. */
-export const draftProjectUpdateAtom = kitmanRuntime.fn((input: OfProject) =>
+export const draftMissionUpdateAtom = kitmanRuntime.fn((input: OfMission) =>
   withApi(api =>
     api.startRun({ workspaceId: input.workspaceId, loop: 'project-update', input: { projectId: input.projectId } })
   )
 )
 
-export const postProjectDraftAtom = kitmanRuntime.fn(
-  (input: OfProject & { readonly draftId: string; readonly update: ProjectUpdatePost }) =>
+export const postMissionDraftAtom = kitmanRuntime.fn(
+  (input: OfMission & { readonly draftId: string; readonly update: ProjectUpdatePost }) =>
     withApi(api => api.postProjectDraft(input.workspaceId, input.projectId, input.draftId, input.update)).pipe(
-      Reactivity.mutation([projectsKey(input.workspaceId), `workspace:${input.workspaceId}:visions`])
+      Reactivity.mutation([missionsKey(input.workspaceId), `workspace:${input.workspaceId}:visions`])
     )
 )
 
-export const discardProjectDraftAtom = kitmanRuntime.fn((input: OfProject & { readonly draftId: string }) =>
+export const discardMissionDraftAtom = kitmanRuntime.fn((input: OfMission & { readonly draftId: string }) =>
   withApi(api => api.discardProjectDraft(input.workspaceId, input.projectId, input.draftId)).pipe(
-    changesProjects(input.workspaceId)
+    changesMissions(input.workspaceId)
   )
 )
 
-const changesProjects = (workspaceId: string) => Reactivity.mutation([projectsKey(workspaceId)])
+const changesMissions = (workspaceId: string) => Reactivity.mutation([missionsKey(workspaceId)])
 
-export const createProjectAtom = kitmanRuntime.fn(
+export const createMissionAtom = kitmanRuntime.fn(
   (input: { readonly workspaceId: string; readonly project: ProjectCreate }) =>
-    withApi(api => api.createProject(input.workspaceId, input.project)).pipe(changesProjects(input.workspaceId))
+    withApi(api => api.createProject(input.workspaceId, input.project)).pipe(changesMissions(input.workspaceId))
 )
 
-export const updateProjectAtom = kitmanRuntime.fn((input: OfProject & { readonly project: ProjectEdit }) =>
+export const updateMissionAtom = kitmanRuntime.fn((input: OfMission & { readonly project: ProjectEdit }) =>
   withApi(api => api.updateProject(input.workspaceId, input.projectId, input.project)).pipe(
-    changesProjects(input.workspaceId)
+    changesMissions(input.workspaceId)
   )
 )
 
-export const addProjectMemberAtom = kitmanRuntime.fn((input: OfProject & { readonly userId: string }) =>
+export const addMissionMemberAtom = kitmanRuntime.fn((input: OfMission & { readonly userId: string }) =>
   withApi(api => api.addProjectMember(input.workspaceId, input.projectId, { userId: input.userId })).pipe(
-    changesProjects(input.workspaceId)
+    changesMissions(input.workspaceId)
   )
 )
 
-export const removeProjectMemberAtom = kitmanRuntime.fn((input: OfProject & { readonly userId: string }) =>
+export const removeMissionMemberAtom = kitmanRuntime.fn((input: OfMission & { readonly userId: string }) =>
   withApi(api => api.removeProjectMember(input.workspaceId, input.projectId, input.userId)).pipe(
-    changesProjects(input.workspaceId)
+    changesMissions(input.workspaceId)
   )
 )
 
 /** Its Project and the Visions grouping it show the new health. */
-export const postProjectUpdateAtom = kitmanRuntime.fn((input: OfProject & { readonly update: ProjectUpdatePost }) =>
+export const postMissionUpdateAtom = kitmanRuntime.fn((input: OfMission & { readonly update: ProjectUpdatePost }) =>
   withApi(api => api.postProjectUpdate(input.workspaceId, input.projectId, input.update)).pipe(
-    Reactivity.mutation([projectsKey(input.workspaceId), `workspace:${input.workspaceId}:visions`])
+    Reactivity.mutation([missionsKey(input.workspaceId), `workspace:${input.workspaceId}:visions`])
   )
 )
 
 /** Deletes a Project; its Tasks are read again out of it. */
-export const deleteProjectAtom = kitmanRuntime.fn((input: OfProject) =>
+export const deleteMissionAtom = kitmanRuntime.fn((input: OfMission) =>
   withApi(api => api.deleteProject(input.workspaceId, input.projectId)).pipe(
-    Reactivity.mutation([projectsKey(input.workspaceId), taskKeys.workspace(input.workspaceId)])
+    Reactivity.mutation([missionsKey(input.workspaceId), taskKeys.workspace(input.workspaceId)])
   )
 )
 
-export const addMilestoneAtom = kitmanRuntime.fn((input: OfProject & { readonly milestone: MilestoneCreate }) =>
+export const addMilestoneAtom = kitmanRuntime.fn((input: OfMission & { readonly milestone: MilestoneCreate }) =>
   withApi(api => api.createMilestone(input.workspaceId, input.projectId, input.milestone)).pipe(
-    changesProjects(input.workspaceId)
+    changesMissions(input.workspaceId)
   )
 )
 
 export const updateMilestoneAtom = kitmanRuntime.fn(
-  (input: OfProject & { readonly milestoneId: string; readonly milestone: MilestoneUpdate }) =>
+  (input: OfMission & { readonly milestoneId: string; readonly milestone: MilestoneUpdate }) =>
     withApi(api => api.updateMilestone(input.workspaceId, input.projectId, input.milestoneId, input.milestone)).pipe(
-      changesProjects(input.workspaceId)
+      changesMissions(input.workspaceId)
     )
 )
 
 export const reorderMilestonesAtom = kitmanRuntime.fn(
-  (input: OfProject & { readonly milestoneIds: readonly string[] }) =>
+  (input: OfMission & { readonly milestoneIds: readonly string[] }) =>
     withApi(api =>
       api.reorderMilestones(input.workspaceId, input.projectId, { milestoneIds: [...input.milestoneIds] })
-    ).pipe(changesProjects(input.workspaceId))
+    ).pipe(changesMissions(input.workspaceId))
 )
 
 /** Deletes a Milestone; its Tasks are read again out of it. */
-export const deleteMilestoneAtom = kitmanRuntime.fn((input: OfProject & { readonly milestoneId: string }) =>
+export const deleteMilestoneAtom = kitmanRuntime.fn((input: OfMission & { readonly milestoneId: string }) =>
   withApi(api => api.deleteMilestone(input.workspaceId, input.projectId, input.milestoneId)).pipe(
-    Reactivity.mutation([projectsKey(input.workspaceId), taskKeys.workspace(input.workspaceId)])
+    Reactivity.mutation([missionsKey(input.workspaceId), taskKeys.workspace(input.workspaceId)])
   )
 )
 
 /** Release now, or with `preview` what it would do; a start changes the Project's Releases and Runs. */
-export const releaseProjectAtom = kitmanRuntime.fn((input: OfProject & { readonly request: ProjectReleaseRequest }) =>
+export const releaseMissionAtom = kitmanRuntime.fn((input: OfMission & { readonly request: ProjectReleaseRequest }) =>
   withApi(api => api.releaseProject(input.workspaceId, input.projectId, input.request)).pipe(
     Reactivity.mutation(
       input.request.preview === true
         ? []
-        : [projectsKey(input.workspaceId), releasesKey(input.workspaceId), taskKeys.latestRuns(input.workspaceId)]
+        : [missionsKey(input.workspaceId), releasesKey(input.workspaceId), taskKeys.latestRuns(input.workspaceId)]
     )
   )
 )

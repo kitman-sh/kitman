@@ -14,7 +14,7 @@ import {
 } from '~/utils/command-palette'
 import { visionsAtom } from '~/utils/visions'
 import { readValue, readView } from '~/utils/kitman-atoms'
-import { projectsAtom } from '~/utils/projects'
+import { missionsAtom } from '~/utils/missions'
 
 const props = defineProps<{
   readonly setupGuidance: AuthSessionSetupGuidance | null
@@ -55,7 +55,7 @@ const paletteTask = usePaletteTask()
 
 const taskCommand = useTaskCommand()
 
-const projects = useAtomValue(() => projectsAtom(selectedWorkspaceId.value))
+const projects = useAtomValue(() => missionsAtom(selectedWorkspaceId.value))
 
 const visions = useAtomValue(() => visionsAtom(selectedWorkspaceId.value))
 

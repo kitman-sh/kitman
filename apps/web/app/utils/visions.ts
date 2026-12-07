@@ -1,8 +1,9 @@
+import { missionPath } from '~~/shared/types/mission-copy'
 import { Atom } from '@effect/atom-vue'
 import type { Vision, VisionCreate, VisionUpdate } from '@kitman-sh/sdk/effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { kitmanRuntime, withApi } from './kitman-atoms'
-import { healthChip, meter, projectHealths, projectsKey, tasksDone } from './projects'
+import { healthChip, meter, missionHealths, missionsKey, tasksDone } from './missions'
 import { taskKeys } from './task-atoms'
 
 export const visionPath = (visionId: string) => `/visions/${encodeURIComponent(visionId)}`
@@ -11,7 +12,7 @@ export const visionPath = (visionId: string) => `/visions/${encodeURIComponent(v
 export const visionCard = (vision: Vision) => ({
   to: visionPath(vision.id),
   meter: vision.projects.length === 0 ? undefined : { ...meter(vision.progress), counts: tasksDone(vision.progress) },
-  health: projectHealths.flatMap(({ health, label, color }) => {
+  health: missionHealths.flatMap(({ health, label, color }) => {
     const count = vision.health[health]
 
     return count === 0 ? [] : [{ health, label: `${count} ${label.toLowerCase()}`, color }]
@@ -19,7 +20,7 @@ export const visionCard = (vision: Vision) => ({
   projects: vision.projects.map(project => ({
     id: project.id,
     name: project.name,
-    to: `/projects/${encodeURIComponent(project.id)}`,
+    to: missionPath(project.id),
     health: healthChip(project.health),
     meter: meter(project.progress),
     ...(project.targetDate === undefined ? undefined : { targetDate: project.targetDate })
@@ -31,7 +32,7 @@ export const visionsKey = (workspaceId: string) => `workspace:${workspaceId}:vis
 /** Visions roll up their Projects' Tasks, so a change to either is read again. */
 const rollsUp = (workspaceId: string) => [
   visionsKey(workspaceId),
-  projectsKey(workspaceId),
+  missionsKey(workspaceId),
   taskKeys.anyTask(workspaceId),
   taskKeys.workspace(workspaceId)
 ]
@@ -51,8 +52,8 @@ export const visionAtom = Atom.family((workspaceId: string) =>
 const changesVisions = (workspaceId: string) => Reactivity.mutation([visionsKey(workspaceId)])
 
 /** Project reads name their Vision, and show its removed links only to its readers. */
-const changesVisionsAndProjects = (workspaceId: string) =>
-  Reactivity.mutation([visionsKey(workspaceId), projectsKey(workspaceId)])
+const changesVisionsAndMissions = (workspaceId: string) =>
+  Reactivity.mutation([visionsKey(workspaceId), missionsKey(workspaceId)])
 
 export const createVisionAtom = kitmanRuntime.fn(
   (input: { readonly workspaceId: string; readonly vision: VisionCreate }) =>
@@ -62,20 +63,20 @@ export const createVisionAtom = kitmanRuntime.fn(
 export const updateVisionAtom = kitmanRuntime.fn(
   (input: { readonly workspaceId: string; readonly visionId: string; readonly vision: VisionUpdate }) =>
     withApi(api => api.updateVision(input.workspaceId, input.visionId, input.vision)).pipe(
-      changesVisionsAndProjects(input.workspaceId)
+      changesVisionsAndMissions(input.workspaceId)
     )
 )
 
 type OfLink = { readonly workspaceId: string; readonly visionId: string; readonly projectId: string }
 
-export const linkVisionProjectAtom = kitmanRuntime.fn((input: OfLink) =>
+export const linkVisionMissionAtom = kitmanRuntime.fn((input: OfLink) =>
   withApi(api => api.linkVisionProject(input.workspaceId, input.visionId, input.projectId)).pipe(
-    changesVisionsAndProjects(input.workspaceId)
+    changesVisionsAndMissions(input.workspaceId)
   )
 )
 
-export const unlinkVisionProjectAtom = kitmanRuntime.fn((input: OfLink) =>
+export const unlinkVisionMissionAtom = kitmanRuntime.fn((input: OfLink) =>
   withApi(api => api.unlinkVisionProject(input.workspaceId, input.visionId, input.projectId)).pipe(
-    changesVisionsAndProjects(input.workspaceId)
+    changesVisionsAndMissions(input.workspaceId)
   )
 )

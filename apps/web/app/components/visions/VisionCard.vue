@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { missionCopy } from '~~/shared/types/mission-copy'
 import type { Vision } from '@kitman-sh/sdk/effect'
 import { visionCard } from '~/utils/visions'
-import { statusLabel } from '~/utils/projects'
+import { statusLabel } from '~/utils/missions'
 import { useMarkdownRendered } from '~/composables/use-markdown-rendered'
 
 const props = defineProps<{ vision: Vision; nameOf: (userId: string | undefined) => string | undefined }>()
@@ -85,14 +86,14 @@ watch(expanded, measureRendered)
           />
           <span class="text-sm tabular-nums">{{ card.meter.label }} · {{ card.meter.counts }}</span>
         </div>
-        <ul v-if="card.health.length > 0" class="kitman-vision-health" aria-label="Project health">
+        <ul v-if="card.health.length > 0" class="kitman-vision-health" :aria-label="`${missionCopy.noun} health`">
           <li v-for="chip in card.health" :key="chip.health">
             <UBadge :label="chip.label" :color="chip.color" variant="soft" />
           </li>
         </ul>
       </div>
     </div>
-    <ul v-if="card.projects.length > 0" class="kitman-vision-projects" :aria-label="`${vision.name} Projects`">
+    <ul v-if="card.projects.length > 0" class="kitman-vision-projects" :aria-label="`${vision.name} ${missionCopy.plural}`">
       <li v-for="project in card.projects" :key="project.id">
         <NuxtLink :to="project.to" class="kitman-vision-project">
           <UIcon name="i-lucide-box" class="size-4 shrink-0 text-muted" />
@@ -106,6 +107,6 @@ watch(expanded, measureRendered)
         </NuxtLink>
       </li>
     </ul>
-    <p v-else class="kitman-vision-none">No Projects yet. <NuxtLink :to="card.to" class="underline">Add one</NuxtLink> to follow its progress here.</p>
+    <p v-else class="kitman-vision-none">No {{ missionCopy.plural }} yet. <NuxtLink :to="card.to" class="underline">Add one</NuxtLink> to follow its progress here.</p>
   </section>
 </template>

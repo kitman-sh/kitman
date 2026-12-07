@@ -85,7 +85,7 @@ import plan, {
   Stopped,
   ticketBuilt
 } from './plan'
-import projectUpdate, { posted, written } from './project-update'
+import missionUpdate, { posted, written } from './mission-update'
 import {
   BaseUnpinned,
   DisputeStands,
@@ -236,7 +236,7 @@ export const loops = {
   hillclimb,
   firewatch,
   plan,
-  'project-update': projectUpdate,
+  'project-update': missionUpdate,
   release,
   'release-set': releaseSet,
   research,
@@ -543,7 +543,7 @@ export {
   hillclimb,
   firewatch,
   plan,
-  projectUpdate,
+  missionUpdate as projectUpdate,
   release,
   releaseSet,
   research,

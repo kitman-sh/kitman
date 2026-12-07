@@ -1,15 +1,16 @@
 <script setup lang="ts">
+import { missionCopy } from '~~/shared/types/mission-copy'
 import { injectRegistry, useAtomValue } from '@effect/atom-vue'
 import { visionsAtom } from '~/utils/visions'
 import { readValue, readView } from '~/utils/kitman-atoms'
-import { projectFilterChips, projectFilters, projectRows, projectsAtom, type ProjectFilter } from '~/utils/projects'
-import ProjectProgressBar from './ProjectProgressBar.vue'
+import { missionFilterChips, missionFilters, missionRows, missionsAtom, type MissionFilter } from '~/utils/missions'
+import MissionProgressBar from './MissionProgressBar.vue'
 
 const props = defineProps<{ workspaceId: string }>()
 
 const emit = defineEmits<{ create: [] }>()
 
-const projects = useAtomValue(() => projectsAtom(props.workspaceId))
+const projects = useAtomValue(() => missionsAtom(props.workspaceId))
 
 const view = computed(() => readView(projects.value))
 
@@ -17,7 +18,7 @@ const visions = useAtomValue(() => visionsAtom(props.workspaceId))
 
 const registry = injectRegistry()
 
-const reload = () => registry.refresh(projectsAtom(props.workspaceId))
+const reload = () => registry.refresh(missionsAtom(props.workspaceId))
 
 const people = useWorkspacePeople(() => props.workspaceId)
 
@@ -25,13 +26,13 @@ const me = useSignedInPersonId(toRef(props, 'workspaceId'))
 
 const route = useRoute()
 
-const filter = computed<ProjectFilter>({
-  get: () => projectFilters.find(item => item.value === route.query.f)?.value ?? 'active',
+const filter = computed<MissionFilter>({
+  get: () => missionFilters.find(item => item.value === route.query.f)?.value ?? 'active',
   set: value => navigateTo({ query: { ...route.query, f: value } }, { replace: true })
 })
 
 const rows = computed(() =>
-  projectRows(
+  missionRows(
     readValue(view.value)?.items ?? [],
     readValue(readView(visions.value))?.items ?? [],
     filter.value,
@@ -39,7 +40,7 @@ const rows = computed(() =>
   )
 )
 
-const filterChips = computed(() => projectFilterChips(readValue(view.value)?.items ?? [], me.value))
+const filterChips = computed(() => missionFilterChips(readValue(view.value)?.items ?? [], me.value))
 
 const leadName = (leadId?: string) =>
   leadId === undefined ? 'No lead' : (people.value.find(person => person.id === leadId)?.name ?? 'Someone')
@@ -47,7 +48,7 @@ const leadName = (leadId?: string) =>
 
 <template>
   <div class="space-y-3">
-    <div v-if="view.state === 'loading'" class="space-y-2" aria-busy="true" aria-label="Loading Projects">
+    <div v-if="view.state === 'loading'" class="space-y-2" aria-busy="true" :aria-label="`Loading ${missionCopy.plural}`">
       <USkeleton v-for="index in 3" :key="index" class="h-12" />
     </div>
     <UAlert
@@ -55,7 +56,7 @@ const leadName = (leadId?: string) =>
       color="error"
       variant="soft"
       icon="i-lucide-circle-alert"
-      title="Projects could not be read"
+      :title="`${missionCopy.plural} could not be read`"
       :description="view.message"
       :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: reload }]"
       role="alert"
@@ -63,9 +64,9 @@ const leadName = (leadId?: string) =>
     <UEmpty
       v-else-if="view.value.items.length === 0"
       icon="i-lucide-box"
-      title="No Projects yet"
-      description="A Project collects Tasks from any Team toward one result, with Milestones and a target date."
-      :actions="[{ label: 'New project', icon: 'i-lucide-plus', variant: 'soft', onClick: () => emit('create') }]"
+      :title="`No ${missionCopy.plural} yet`"
+      :description="`A ${missionCopy.noun} collects Tasks from any Team toward one result, with Milestones and a target date.`"
+      :actions="[{ label: `New ${missionCopy.nounLower}`, icon: 'i-lucide-plus', variant: 'soft', onClick: () => emit('create') }]"
     />
     <template v-else>
       <UAlert
@@ -73,20 +74,20 @@ const leadName = (leadId?: string) =>
         color="warning"
         variant="soft"
         icon="i-lucide-cloud-off"
-        title="Showing Projects as last read"
+        :title="`Showing ${missionCopy.plural} as last read`"
         :description="view.message"
         :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: reload }]"
       />
-      <CommonFilterChips v-model="filter" label="Show Projects" :items="filterChips" />
-      <p v-if="rows.length === 0" class="text-sm text-muted">No Projects here. Choose All to see every Project.</p>
+      <CommonFilterChips v-model="filter" :label="`Show ${missionCopy.plural}`" :items="filterChips" />
+      <p v-if="rows.length === 0" class="text-sm text-muted">No {{ missionCopy.plural }} here. Choose All to see every {{ missionCopy.noun }}.</p>
       <div v-else class="kitman-plan-table-wrap">
         <table class="kitman-plan-table">
           <caption class="sr-only">
-            Projects
+            {{ missionCopy.plural }}
           </caption>
           <thead>
             <tr>
-              <th scope="col">Project</th>
+              <th scope="col">{{ missionCopy.noun }}</th>
               <th scope="col">Health</th>
               <th scope="col" class="kitman-plan-wide">Teams</th>
               <th scope="col">Progress</th>
@@ -104,7 +105,7 @@ const leadName = (leadId?: string) =>
               <td class="kitman-plan-wide">
                 <span class="kitman-plan-keys">{{ row.teams.join(' ') || '—' }}</span>
               </td>
-              <td><ProjectProgressBar :progress="row.progress" :label="row.name" /></td>
+              <td><MissionProgressBar :progress="row.progress" :label="row.name" /></td>
               <td class="kitman-plan-wide">{{ leadName(row.leadId) }}</td>
               <td class="tabular-nums">{{ row.targetDate ?? '—' }}</td>
             </tr>

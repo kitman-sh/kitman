@@ -1,3 +1,4 @@
+import { missionCopy } from '~~/shared/types/mission-copy'
 import type { InboxItem, MyTeamsCard, Notification, Question, Runner } from '@kitman/core'
 import type { InboxChange } from './inbox-atoms'
 import { runStatus, type RunStatusRole } from './run-status'
@@ -232,7 +233,7 @@ export const inboxSubjectOf = (item: InboxItem): InboxSubject => {
       return {
         kind: 'project_update',
         projectId: payload?.projectId ?? '',
-        projectName: payload?.projectName ?? 'Project'
+        projectName: payload?.projectName ?? missionCopy.noun
       }
     }
 

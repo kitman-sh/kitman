@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import ProjectPage from '~/components/projects/ProjectPage.vue'
+import { missionCopy } from '~~/shared/types/mission-copy'
+import MissionPage from '~/components/missions/MissionPage.vue'
 
 definePageMeta({ layout: 'dashboard' })
 
-useSeoMeta({ title: 'Project' })
+useSeoMeta({ title: missionCopy.noun })
 
 const route = useRoute()
 
@@ -22,10 +23,10 @@ const projectId = computed(() => String(route.params.id))
           variant="soft"
           icon="i-lucide-folder-search"
           title="Select a workspace"
-          description="Projects belong to a workspace."
+          :description="`${missionCopy.plural} belong to a workspace.`"
         />
         <ClientOnly v-else>
-          <ProjectPage :key="projectId" :workspace-id="workspaceId" :project-id="projectId" />
+          <MissionPage :key="projectId" :workspace-id="workspaceId" :project-id="projectId" />
           <template #fallback>
             <USkeleton class="h-40" />
           </template>

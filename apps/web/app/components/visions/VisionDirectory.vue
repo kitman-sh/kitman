@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { missionCopy } from '~~/shared/types/mission-copy'
 import { injectRegistry, useAtomValue } from '@effect/atom-vue'
 import { visionsAtom } from '~/utils/visions'
 import { readView } from '~/utils/kitman-atoms'
@@ -41,7 +42,7 @@ const nameOf = (userId: string | undefined) =>
       v-else-if="view.value.items.length === 0"
       icon="i-lucide-flag"
       title="No Visions yet"
-      description="A Vision groups Projects under one goal, so leadership can follow progress without opening a Task."
+      :description="`A Vision groups ${missionCopy.plural} under one goal, so leadership can follow progress without opening a Task.`"
       :actions="[{ label: 'New vision', icon: 'i-lucide-plus', variant: 'soft', onClick: () => emit('create') }]"
     />
     <template v-else>

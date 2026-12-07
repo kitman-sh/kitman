@@ -1,12 +1,13 @@
 <script setup lang="ts">
+import { missionCopy, missionPath } from '~~/shared/types/mission-copy'
 import type { Project } from '@kitman-sh/sdk/effect'
-import { createProjectAtom, projectStatuses } from '~/utils/projects'
+import { createMissionAtom, missionStatuses } from '~/utils/missions'
 
 const props = defineProps<{ workspaceId: string }>()
 
 const open = defineModel<boolean>('open', { required: true })
 
-const create = useAtomAction(createProjectAtom)
+const create = useAtomAction(createMissionAtom)
 
 const name = ref('')
 
@@ -16,7 +17,7 @@ const status = ref<Project['status']>('planned')
 
 const targetDate = ref('')
 
-const statusItems = projectStatuses.map(item => ({ label: item.label, value: item.value, icon: item.icon }))
+const statusItems = missionStatuses.map(item => ({ label: item.label, value: item.value, icon: item.icon }))
 
 const canCreate = computed(() => name.value.trim().length > 0)
 
@@ -44,13 +45,13 @@ const submit = () => {
       targetDate.value = ''
       open.value = false
 
-      void navigateTo(`/projects/${encodeURIComponent(id)}`)
+      void navigateTo(missionPath(id))
     })
 }
 </script>
 
 <template>
-  <UModal v-model:open="open" title="New project" :dismissible="!create.pending.value">
+  <UModal v-model:open="open" :title="`New ${missionCopy.nounLower}`" :dismissible="!create.pending.value">
     <template #body>
       <form id="create-project-form" class="space-y-5" @submit.prevent="submit">
         <UAlert
@@ -58,7 +59,7 @@ const submit = () => {
           color="error"
           variant="soft"
           icon="i-lucide-circle-alert"
-          title="The Project was not created"
+          :title="`The ${missionCopy.noun} was not created`"
           :description="create.failure.value"
           role="alert"
         />
@@ -80,14 +81,14 @@ const submit = () => {
       </form>
     </template>
     <template #footer>
-      <UButton label="Cancel" color="neutral" variant="ghost" :disabled="create.pending.value" :title="create.pending.value ? 'Wait until the Project is created' : undefined" @click="open = false" />
+      <UButton label="Cancel" color="neutral" variant="ghost" :disabled="create.pending.value" :title="create.pending.value ? `Wait until the ${missionCopy.noun} is created` : undefined" @click="open = false" />
       <UButton
         type="submit"
         form="create-project-form"
-        label="Create project"
+        :label="`Create ${missionCopy.nounLower}`"
         :loading="create.pending.value"
         :disabled="!canCreate"
-        :title="canCreate ? undefined : 'Name the Project first'"
+        :title="canCreate ? undefined : `Name the ${missionCopy.noun} first`"
       />
     </template>
   </UModal>

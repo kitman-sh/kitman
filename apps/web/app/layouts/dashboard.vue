@@ -857,7 +857,7 @@ onBeforeUnmount(() => {
     <TaskShortcuts v-if="shortcutsOpen" v-model:open="shortcutsOpen" shell />
 
     <template v-if="selectedWorkspaceId">
-      <LazyProjectsProjectCreateModal
+      <LazyMissionsMissionCreateModal
         v-if="creating === 'project'"
         :open="true"
         :workspace-id="selectedWorkspaceId"

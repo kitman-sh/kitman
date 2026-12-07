@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { missionCopy } from '~~/shared/types/mission-copy'
 import { injectRegistry, useAtomValue } from '@effect/atom-vue'
 import type { TaskThreadEntry } from '@kitman/core'
 import type { TeamTask, TeamTaskHistory } from '@kitman-sh/sdk/effect'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { repositoriesAtom, runTitlesAtom, taskTimelineAtom } from '~/utils/task-atoms'
-import { projectsAtom } from '~/utils/projects'
+import { missionsAtom } from '~/utils/missions'
 import { labelsAtom } from '~/utils/labels'
 import { subTasksAtom, taskRelationsAtom } from '~/utils/task-relations'
 import { taskTypesAtom } from '~/utils/task-types'
@@ -40,7 +41,7 @@ const repositories = useAtomValue(() => repositoriesAtom(props.workspaceId))
 
 const labels = useAtomValue(() => labelsAtom(props.workspaceId))
 
-const projects = useAtomValue(() => projectsAtom(props.workspaceId))
+const projects = useAtomValue(() => missionsAtom(props.workspaceId))
 
 const types = useAtomValue(() => taskTypesAtom(props.workspaceId))
 
@@ -75,7 +76,7 @@ const names = {
   repository: (id: string) =>
     readValue(readView(repositories.value))?.items.find(repository => repository.id === id)?.name ?? 'a repository',
   label: (id: string) => readValue(readView(labels.value))?.items.find(label => label.id === id)?.name ?? 'a deleted Label',
-  project: (id: string) => projectItems.value.find(item => item.id === id)?.name ?? 'a deleted Project',
+  project: (id: string) => projectItems.value.find(item => item.id === id)?.name ?? `a deleted ${missionCopy.noun}`,
   milestone: (id: string) =>
     projectItems.value.flatMap(item => item.milestones).find(milestone => milestone.id === id)?.name ??
     'a deleted Milestone',

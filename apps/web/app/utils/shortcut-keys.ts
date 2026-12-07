@@ -1,3 +1,5 @@
+import { missionCopy, missionsPath } from '~~/shared/types/mission-copy'
+
 /** How long G waits for the key that says where to go, in milliseconds. */
 export const sequenceTimeout = 1200
 
@@ -33,7 +35,7 @@ export const goShortcuts = [
   { key: 'i', label: 'Inbox', to: '/inbox' },
   { key: 'm', label: 'My work', to: '/work/my-tasks' },
   { key: 'r', label: 'Runs', to: '/runs' },
-  { key: 'p', label: 'Projects', to: '/projects' },
+  { key: 'p', label: missionCopy.plural, to: missionsPath },
   { key: 'n', label: 'Visions', to: '/visions' },
   { key: 't', label: "the current Team's Tasks", to: undefined }
 ] as const

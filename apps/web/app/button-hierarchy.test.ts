@@ -58,7 +58,7 @@ describe('one filled button per screen', () => {
     ['components/runs/RunReviewView.vue', 'Send to the agent'],
     ['components/runs/ChangeRequestApproval.vue', 'Request changes'],
     ['components/runs/ChangeRequestDiffFile.vue', 'Add to review'],
-    ['components/projects/ProjectPage.vue', 'Save'],
+    ['components/missions/MissionPage.vue', 'Save'],
     ['components/settings/ApprovedVerifications.vue', 'Approve'],
     ['components/settings/StandingConstraints.vue', 'Add'],
     ['components/settings/NetworkHosts.vue', 'Allow']

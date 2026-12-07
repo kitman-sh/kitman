@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { meter, tasksDone } from '~/utils/projects'
+import { meter, tasksDone } from '~/utils/missions'
 
 const props = defineProps<{
   progress: { readonly completed: number; readonly total: number }

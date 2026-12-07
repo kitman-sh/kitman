@@ -1,3 +1,4 @@
+import { missionCopy, missionPath } from '~~/shared/types/mission-copy'
 import type { Me } from '@kitman/core'
 import {
   navigationFor,
@@ -76,7 +77,7 @@ const taskActions: readonly {
   { action: 'state', label: 'Change state…', icon: 'i-lucide-circle-dot', keys: ['S'], edits: true },
   { action: 'priority', label: 'Change priority…', icon: 'i-lucide-signal', keys: ['P'], edits: true },
   { action: 'labels', label: 'Change Labels…', icon: 'i-lucide-tag', keys: ['L'], edits: true },
-  { action: 'project', label: 'Move to Project…', icon: 'i-lucide-box', keys: [], edits: true },
+  { action: 'project', label: `Move to ${missionCopy.noun}…`, icon: 'i-lucide-box', keys: [], edits: true },
   { action: 'copy-link', label: 'Copy link', icon: 'i-lucide-link', keys: [], edits: false }
 ]
 
@@ -136,7 +137,9 @@ export function paletteCommands(input: {
           { what: 'run' as const, label: 'New run', icon: 'i-lucide-play', keywords: ['start'] }
         ]
       : []),
-    ...(permissions.createProjects ? [{ what: 'project' as const, label: 'New project', icon: 'i-lucide-plus' }] : []),
+    ...(permissions.createProjects
+      ? [{ what: 'project' as const, label: `New ${missionCopy.nounLower}`, icon: 'i-lucide-plus' }]
+      : []),
     ...(permissions.createVisions ? [{ what: 'vision' as const, label: 'New vision', icon: 'i-lucide-plus' }] : [])
   ].map(item => ({
     id: `create:${item.what}`,
@@ -184,7 +187,7 @@ export function paletteCommands(input: {
   return [
     ...commands,
     ...named('Visions', 'i-lucide-flag', input.visions, id => `/visions/${encodeURIComponent(id)}`),
-    ...named('Projects', 'i-lucide-box', input.projects, id => `/projects/${encodeURIComponent(id)}`)
+    ...named(missionCopy.plural, 'i-lucide-box', input.projects, id => missionPath(id))
   ].filter(command => matches(command, search))
 }
 

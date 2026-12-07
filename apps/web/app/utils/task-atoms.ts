@@ -15,7 +15,7 @@ import type {
 import * as Effect from 'effect/Effect'
 import type * as Exit from 'effect/Exit'
 import * as Reactivity from 'effect/reactivity/Reactivity'
-import { projectsKey } from './projects'
+import { missionsKey } from './missions'
 import { kitmanRuntime, withApi } from './kitman-atoms'
 import { labelsChange } from './labels'
 import { scopeKey } from './live-invalidation'
@@ -58,7 +58,7 @@ const changesTask = (task: Pick<TeamTask, 'id' | 'team' | 'workspaceId'>) =>
     taskKeys.task(task.id),
     taskKeys.teamTasks(task.team.id),
     taskKeys.timeline(task.id),
-    projectsKey(task.workspaceId)
+    missionsKey(task.workspaceId)
   ])
 
 type Page<T> = { readonly items: readonly T[]; readonly nextCursor?: string }
@@ -581,7 +581,7 @@ export const previewTaskMoveAtom = kitmanRuntime.fn((input: { readonly task: Tea
 
 /** Moving or batching can change any Task read, its Team's lists and Triage, so every Task read is read again. */
 const changesWorkspaceTasks = (workspaceId: string) =>
-  Reactivity.mutation([taskKeys.workspace(workspaceId), taskKeys.triage(workspaceId), projectsKey(workspaceId)])
+  Reactivity.mutation([taskKeys.workspace(workspaceId), taskKeys.triage(workspaceId), missionsKey(workspaceId)])
 
 export const moveTaskAtom = kitmanRuntime.fn((input: { readonly task: TeamTask; readonly teamId: string }) =>
   withApi(api => api.moveTeamTask(input.task.workspaceId, input.task.id, { teamId: input.teamId })).pipe(

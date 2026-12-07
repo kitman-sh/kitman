@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { missionCopy } from '~~/shared/types/mission-copy'
 import type { ProjectUpdate, ProjectUpdateDraftList } from '@kitman-sh/sdk/effect'
 import {
-  discardProjectDraftAtom,
-  postProjectDraftAtom,
-  postProjectUpdateAtom,
-  projectHealths
-} from '~/utils/projects'
+  discardMissionDraftAtom,
+  postMissionDraftAtom,
+  postMissionUpdateAtom,
+  missionHealths
+} from '~/utils/missions'
 
 const props = defineProps<{
   workspaceId: string
@@ -16,11 +17,11 @@ const props = defineProps<{
 
 const open = defineModel<boolean>('open', { required: true })
 
-const post = useAtomAction(postProjectUpdateAtom)
+const post = useAtomAction(postMissionUpdateAtom)
 
-const postDraft = useAtomAction(postProjectDraftAtom)
+const postDraft = useAtomAction(postMissionDraftAtom)
 
-const discard = useAtomAction(discardProjectDraftAtom)
+const discard = useAtomAction(discardMissionDraftAtom)
 
 const pending = computed(() => post.pending.value || postDraft.pending.value || discard.pending.value)
 
@@ -45,7 +46,7 @@ watch(
   { immediate: true }
 )
 
-const healthItems = projectHealths.toReversed().map(item => ({ label: item.label, value: item.health }))
+const healthItems = missionHealths.toReversed().map(item => ({ label: item.label, value: item.health }))
 
 const canPost = computed(() => note.value.trim().length > 0)
 
@@ -90,7 +91,7 @@ const discardDraft = () => {
           :description="failure"
           role="alert"
         />
-        <p v-if="draft" class="text-sm text-muted">An agent wrote this from the Project's Runs and Task changes. Check it before you post.</p>
+        <p v-if="draft" class="text-sm text-muted">An agent wrote this from the {{ missionCopy.noun }}'s Runs and Task changes. Check it before you post.</p>
         <URadioGroup v-model="health" legend="Health" aria-label="Health" :items="healthItems" orientation="horizontal" />
         <UFormField label="Note" name="project-update-note" required>
           <UTextarea
@@ -102,7 +103,7 @@ const discardDraft = () => {
             placeholder="What moved this week, and what is in the way"
           />
         </UFormField>
-        <p class="text-sm text-muted">Its health becomes the Project's. Nobody is notified.</p>
+        <p class="text-sm text-muted">Its health becomes the {{ missionCopy.noun }}'s. Nobody is notified.</p>
       </form>
     </template>
     <template #footer>

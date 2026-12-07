@@ -1,33 +1,34 @@
 <script setup lang="ts">
+import { missionCopy, missionsPath } from '~~/shared/types/mission-copy'
 import { injectRegistry, useAtomValue } from '@effect/atom-vue'
 import type { Project, ProjectEdit } from '@kitman-sh/sdk/effect'
 import { readValue, readView, revalidatedValue } from '~/utils/kitman-atoms'
 import {
   addMilestoneAtom,
-  addProjectMemberAtom,
-  deleteProjectAtom,
+  addMissionMemberAtom,
+  deleteMissionAtom,
   deleteMilestoneAtom,
   healthChip,
   meter,
-  projectAtom,
-  projectProgressAtom,
-  projectStatuses,
-  projectTasksAtom,
+  missionAtom,
+  missionProgressAtom,
+  missionStatuses,
+  missionTasksAtom,
   moveMilestone,
-  removeProjectMemberAtom,
+  removeMissionMemberAtom,
   reorderMilestonesAtom,
   tasksByMilestone,
-  updateProjectAtom,
+  updateMissionAtom,
   updateMilestoneAtom
-} from '~/utils/projects'
+} from '~/utils/missions'
 import TaskDeliveryChips from '../tasks/TaskDeliveryChips.vue'
 import { priorityLabel } from '~/utils/task-view'
 import TaskPriorityIcon from '../tasks/TaskPriorityIcon.vue'
 import TaskStateIcon from '../tasks/TaskStateIcon.vue'
-import ProjectVisions from './ProjectVisions.vue'
-import ProjectLatestUpdate from './ProjectLatestUpdate.vue'
-import ProjectProgressBar from './ProjectProgressBar.vue'
-import ProjectReleases from './ProjectReleases.vue'
+import MissionVisions from './MissionVisions.vue'
+import MissionLatestUpdate from './MissionLatestUpdate.vue'
+import MissionProgressBar from './MissionProgressBar.vue'
+import MissionReleases from './MissionReleases.vue'
 
 type Milestone = Project['milestones'][number]
 
@@ -42,22 +43,22 @@ const registry = injectRegistry()
 // A Release the viewer previews leads the Project's update for its filled button.
 provideMainActionGroup()
 
-const project = useAtomValue(() => projectAtom(props.workspaceId)(props.projectId))
+const project = useAtomValue(() => missionAtom(props.workspaceId)(props.projectId))
 
 const view = useReadViewForgettingRefused(() => project.value)
 
-const progress = useAtomValue(() => projectProgressAtom(props.workspaceId)(props.projectId))
+const progress = useAtomValue(() => missionProgressAtom(props.workspaceId)(props.projectId))
 
 const progressView = computed(() => readView(progress.value))
 
-const tasks = useAtomValue(() => projectTasksAtom(props.workspaceId)(props.projectId))
+const tasks = useAtomValue(() => missionTasksAtom(props.workspaceId)(props.projectId))
 
 const tasksView = computed(() => readView(tasks.value))
 
 const reload = () => {
-  registry.refresh(projectAtom(props.workspaceId)(props.projectId))
-  registry.refresh(projectProgressAtom(props.workspaceId)(props.projectId))
-  registry.refresh(projectTasksAtom(props.workspaceId)(props.projectId))
+  registry.refresh(missionAtom(props.workspaceId)(props.projectId))
+  registry.refresh(missionProgressAtom(props.workspaceId)(props.projectId))
+  registry.refresh(missionTasksAtom(props.workspaceId)(props.projectId))
 }
 
 const people = useWorkspacePeople(() => props.workspaceId)
@@ -67,9 +68,9 @@ const leadItems = computed(() => [
   ...people.value.map(person => ({ label: person.name, value: person.id }))
 ])
 
-const statusItems = projectStatuses.map(item => ({ label: item.label, value: item.value, icon: item.icon }))
+const statusItems = missionStatuses.map(item => ({ label: item.label, value: item.value, icon: item.icon }))
 
-const update = useAtomAction(updateProjectAtom)
+const update = useAtomAction(updateMissionAtom)
 
 const addMilestone = useAtomAction(addMilestoneAtom)
 
@@ -79,11 +80,11 @@ const reorder = useAtomAction(reorderMilestonesAtom)
 
 const removeMilestone = useAtomAction(deleteMilestoneAtom)
 
-const removeProject = useAtomAction(deleteProjectAtom)
+const removeProject = useAtomAction(deleteMissionAtom)
 
-const invite = useAtomAction(addProjectMemberAtom)
+const invite = useAtomAction(addMissionMemberAtom)
 
-const uninvite = useAtomAction(removeProjectMemberAtom)
+const uninvite = useAtomAction(removeMissionMemberAtom)
 
 const failure = computed(
   () =>
@@ -285,7 +286,7 @@ const deleteMilestone = (milestones: readonly Milestone[], milestone: Milestone)
 const confirmingDelete = ref(false)
 
 const projectMenu = [
-  [{ label: 'Delete project', icon: 'i-lucide-trash-2', color: 'error' as const, onSelect: () => (confirmingDelete.value = true) }]
+  [{ label: `Delete ${missionCopy.nounLower}`, icon: 'i-lucide-trash-2', color: 'error' as const, onSelect: () => (confirmingDelete.value = true) }]
 ]
 
 const keepProject = () => {
@@ -298,7 +299,7 @@ const destroy = () =>
   removeProject.run(target()).then(deleted => {
     confirmingDelete.value = false
 
-    if (deleted) void navigateTo('/projects')
+    if (deleted) void navigateTo(missionsPath)
     else return nextTick(() => document.getElementById('project-actions')?.focus())
   })
 
@@ -355,7 +356,7 @@ const groups = computed(() =>
 </script>
 
 <template>
-  <div v-if="view.state === 'loading'" class="space-y-4" aria-busy="true" aria-label="Loading the Project">
+  <div v-if="view.state === 'loading'" class="space-y-4" aria-busy="true" :aria-label="`Loading the ${missionCopy.noun}`">
     <USkeleton class="h-5 w-24" />
     <USkeleton class="h-9 w-2/3" />
     <USkeleton class="h-40" />
@@ -363,11 +364,11 @@ const groups = computed(() =>
   <UEmpty
     v-else-if="view.state === 'failed'"
     icon="i-lucide-circle-alert"
-    title="The Project could not be read"
+    :title="`The ${missionCopy.noun} could not be read`"
     :description="view.message"
     :actions="[
       { label: 'Try again', color: 'neutral', variant: 'outline', onClick: reload },
-      { label: 'Projects', color: 'neutral', variant: 'ghost', to: '/projects' }
+      { label: missionCopy.plural, color: 'neutral', variant: 'ghost', to: missionsPath }
     ]"
   />
   <article v-else class="kitman-project-page space-y-8">
@@ -376,7 +377,7 @@ const groups = computed(() =>
       color="warning"
       variant="soft"
       icon="i-lucide-cloud-off"
-      title="Showing the Project as last read"
+      :title="`Showing the ${missionCopy.noun} as last read`"
       :description="view.message"
       :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: reload }]"
     />
@@ -384,7 +385,7 @@ const groups = computed(() =>
 
     <header class="space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <CommonBreadcrumbs :items="[{ label: 'Projects', to: '/projects' }, { label: view.value.name }]" />
+        <CommonBreadcrumbs :items="[{ label: missionCopy.plural, to: missionsPath }, { label: view.value.name }]" />
         <CommonConfirmPrompt
           v-if="confirmingDelete"
           confirm-label="Delete, taking its Tasks out of it"
@@ -393,7 +394,7 @@ const groups = computed(() =>
           @keep="keepProject"
         />
         <UDropdownMenu v-else :items="projectMenu">
-          <UButton id="project-actions" icon="i-lucide-ellipsis" size="sm" color="neutral" variant="ghost" aria-label="Project actions" />
+          <UButton id="project-actions" icon="i-lucide-ellipsis" size="sm" color="neutral" variant="ghost" :aria-label="`${missionCopy.noun} actions`" />
         </UDropdownMenu>
       </div>
       <UAlert
@@ -467,7 +468,7 @@ const groups = computed(() =>
         </div>
       </div>
       <div v-if="view.value.visibility === 'private'" class="kitman-plan-meta">
-        <ul class="kitman-plan-teams" aria-label="Members, who alone see the Project">
+        <ul class="kitman-plan-teams" :aria-label="`Members, who alone see the ${missionCopy.noun}`">
           <li v-for="person in members.in" :key="person.id">
             <UBadge color="neutral" variant="soft" :label="person.name">
               <template #trailing>
@@ -478,7 +479,7 @@ const groups = computed(() =>
                   icon="i-lucide-x"
                   :aria-label="`Remove ${person.name}`"
                   :disabled="members.in.length === 1"
-                  :title="members.in.length === 1 ? 'A Project keeps at least one member' : undefined"
+                  :title="members.in.length === 1 ? `A ${missionCopy.noun} keeps at least one member` : undefined"
                   @click="uninvite.run({ ...target(), userId: person.id })"
                 />
               </template>
@@ -490,7 +491,7 @@ const groups = computed(() =>
           :items="members.invitable"
           placeholder="Invite"
           size="sm"
-          aria-label="Invite to the Project"
+          :aria-label="`Invite to the ${missionCopy.noun}`"
           class="w-44"
           @update:model-value="invite.run({ ...target(), userId: String($event) })"
         />
@@ -505,7 +506,7 @@ const groups = computed(() =>
           variant="ghost"
           class="w-full"
           :ui="{ base: 'px-0 text-muted' }"
-          placeholder="What this Project delivers"
+          :placeholder="`What this ${missionCopy.noun} delivers`"
           :autofocus="editingDescription"
           @blur="describe(view.value)"
         />
@@ -521,32 +522,32 @@ const groups = computed(() =>
           @click="editDescription(view.value)"
         />
       </div>
-      <ProjectVisions
+      <MissionVisions
         :workspace-id="workspaceId"
         :project-id="projectId"
         :vision-id="view.value.visionId"
         :removed-vision-links="revalidatedValue(view)?.removedVisionLinks ?? []"
       />
       <div class="kitman-plan-overall">
-        <ProjectProgressBar :progress="view.value.progress" label="Overall progress" with-counts />
+        <MissionProgressBar :progress="view.value.progress" label="Overall progress" with-counts />
       </div>
       <p v-if="view.value.progress.total === 0" class="text-sm text-muted">
-        No Tasks yet. Choose this Project in a Task's properties to count it here.
+        No Tasks yet. Choose this {{ missionCopy.noun }} in a Task's properties to count it here.
       </p>
     </header>
 
     <CommonMainActionRank :position="1">
-      <ProjectLatestUpdate :workspace-id="workspaceId" :project-id="projectId" :project-name="view.value.name" />
+      <MissionLatestUpdate :workspace-id="workspaceId" :project-id="projectId" :project-name="view.value.name" />
     </CommonMainActionRank>
 
     <section class="space-y-2" aria-labelledby="project-release">
       <h2 id="project-release" class="kitman-section-title">Release</h2>
       <p class="text-sm text-muted">
-        Name the Project by its version, such as 0.11.0: per Milestone, each Milestone before the last cuts the next
-        release candidate and the last cuts the version; per Project, the version is cut once its Tasks are done.
+        Name the {{ missionCopy.noun }} by its version, such as 0.11.0: per Milestone, each Milestone before the last cuts the next
+        release candidate and the last cuts the version; per {{ missionCopy.noun }}, the version is cut once its Tasks are done.
         On each merge, whether set here or inherited, Release ships each merge under the next version tag and never
-        cuts this Project’s version: choose a Milestone or the Project to cut it. When a person, a Schedule or a Loop
-        starts it, no merge, Milestone or Project releases by itself.
+        cuts this {{ missionCopy.noun }}’s version: choose a Milestone or the {{ missionCopy.noun }} to cut it. When a person, a Schedule or a Loop
+        starts it, no merge, Milestone or {{ missionCopy.noun }} releases by itself.
       </p>
       <SettingsReleaseTriggerSelect
         layer="project"
@@ -559,18 +560,18 @@ const groups = computed(() =>
       <h3 class="kitman-section-title">Where its work is</h3>
       <p class="text-sm text-muted">
         Per repository, as the forge's Events last told Kitman: the branch its Releases tag, what waits on it, and what
-        it released. Release now releases what has merged so far, as the Project's or a Milestone's close would, with
+        it released. Release now releases what has merged so far, as the {{ missionCopy.noun }}'s or a Milestone's close would, with
         that When Clause's Input Defaults; after a Release that published its tag and failed, it deploys that tag again.
       </p>
       <CommonMainActionRank :position="0">
-        <ProjectReleases :workspace-id="workspaceId" :project-id="projectId" :project="view.value" />
+        <MissionReleases :workspace-id="workspaceId" :project-id="projectId" :project="view.value" />
       </CommonMainActionRank>
     </section>
 
     <section class="space-y-2" aria-labelledby="project-input-defaults">
       <h2 id="project-input-defaults" class="kitman-section-title">Input Defaults</h2>
       <p class="text-sm text-muted">
-        Values a Loop's Runs for this Project's Tasks take, for every Run or only those one When Clause starts, such as
+        Values a Loop's Runs for this {{ missionCopy.noun }}'s Tasks take, for every Run or only those one When Clause starts, such as
         a prerelease for Release when a Milestone is done. A Run's own Input wins; a field left empty here inherits its
         Team's, then the Workspace's, then the Kit's.
       </p>
@@ -645,7 +646,7 @@ const groups = computed(() =>
             />
             <CommonConfirmPrompt
               v-if="confirming === milestone.id"
-              :confirm-label="`Delete ${milestone.name}, keeping its Tasks in the Project`"
+              :confirm-label="`Delete ${milestone.name}, keeping its Tasks in the ${missionCopy.noun}`"
               :loading="removeMilestone.pending.value"
               @confirm="deleteMilestone(view.value.milestones, milestone)"
               @keep="keepMilestone(milestone)"
@@ -690,7 +691,7 @@ const groups = computed(() =>
         :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: reload }]"
       />
       <p v-else-if="tasksView.value.items.length === 0" class="text-sm text-muted">
-        No Tasks in this Project yet. Open a Task and choose this Project in its properties.
+        No Tasks in this {{ missionCopy.noun }} yet. Open a Task and choose this {{ missionCopy.noun }} in its properties.
       </p>
       <div v-else class="space-y-4">
         <section

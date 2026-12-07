@@ -1,8 +1,9 @@
+import { missionCopy } from '~~/shared/types/mission-copy'
 import { Atom } from '@effect/atom-vue'
 import { isBranchName } from '@kitman/core/browser'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { kitmanRuntime, withApi } from './kitman-atoms'
-import { projectsKey } from './projects'
+import { missionsKey } from './missions'
 
 /** What a typed target branch saves as: a branch name, null when cleared, or why it cannot be saved. */
 export const targetBranchDraft = (
@@ -32,13 +33,13 @@ export const targetBranchWords = (layer: TargetBranchScope['kind'], targetBranch
   targetBranch === null
     ? {
         project: "Its work merges into each repository's default branch.",
-        milestone: "Its work merges into its Project's target branch, else each repository's default branch.",
-        task: "Its work merges into its Milestone's or Project's target branch, else each repository's default branch."
+        milestone: `Its work merges into its ${missionCopy.noun}'s target branch, else each repository's default branch.`,
+        task: `Its work merges into its Milestone's or ${missionCopy.noun}'s target branch, else each repository's default branch.`
       }[layer]
     : {
         project: `Its work merges into ${targetBranch}, made from each repository's default branch when missing.`,
-        milestone: `Its work merges into ${targetBranch}, made from and delivering into its Project's target branch, else the default branch.`,
-        task: `Its work merges into ${targetBranch}, whatever its Milestone and Project say.`
+        milestone: `Its work merges into ${targetBranch}, made from and delivering into its ${missionCopy.noun}'s target branch, else the default branch.`,
+        task: `Its work merges into ${targetBranch}, whatever its Milestone and ${missionCopy.noun} say.`
       }[layer]
 
 export const targetBranchScopeKey = (scope: TargetBranchScope) =>
@@ -80,5 +81,5 @@ export const setTargetBranchAtom = kitmanRuntime.fn(
         : scope.kind === 'milestone'
           ? api.setMilestoneTargetBranch(scope.workspaceId, scope.projectId, scope.milestoneId, { targetBranch })
           : api.setProjectTargetBranch(scope.workspaceId, scope.projectId, { targetBranch })
-    ).pipe(Reactivity.mutation(scope.kind === 'task' ? [] : [projectsKey(scope.workspaceId)]))
+    ).pipe(Reactivity.mutation(scope.kind === 'task' ? [] : [missionsKey(scope.workspaceId)]))
 )

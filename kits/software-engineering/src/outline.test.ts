@@ -387,7 +387,7 @@ describe('the shipped Loops read for their outlines', () => {
     { id: 'firewatch', own: /^src\/firewatch\.ts:/u },
     { id: 'research', own: /^src\/research\.ts:/u },
     { id: 'hindsight', own: /^src\/hindsight\.ts:/u },
-    { id: 'project-update', own: /^src\/project-update\.ts:/u }
+    { id: 'project-update', own: /^src\/mission-update\.ts:/u }
   ])('suffixes no Step name by hand in $id or the Steps it defines', async ({ id, own }) => {
     const names = nodesIn((await outlines).get(id) ?? []).flatMap(node =>
       (node.kind === 'step' || node.kind === 'call') && own.test(node.at) ? node.names : []

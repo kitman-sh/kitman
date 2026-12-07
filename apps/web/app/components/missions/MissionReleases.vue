@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { missionCopy } from '~~/shared/types/mission-copy'
 import { injectRegistry, useAtomSet } from '@effect/atom-vue'
 import {
   changeRequestReference,
@@ -17,7 +18,7 @@ import type { ProjectDetail } from '@kitman-sh/sdk/effect'
 import * as Exit from 'effect/Exit'
 import { formatKitmanDate } from '~~/shared/types/date-format'
 import { failureMessage } from '~/utils/kitman-atoms'
-import { isProjectReleaseRunChange, projectAtom, releaseProjectAtom } from '~/utils/projects'
+import { isMissionReleaseRunChange, missionAtom, releaseMissionAtom } from '~/utils/missions'
 
 const props = defineProps<{
   workspaceId: string
@@ -27,7 +28,7 @@ const props = defineProps<{
 
 const registry = injectRegistry()
 
-const release = useAtomSet(() => releaseProjectAtom, { mode: 'promiseExit' })
+const release = useAtomSet(() => releaseMissionAtom, { mode: 'promiseExit' })
 
 const toast = useToast()
 
@@ -39,8 +40,8 @@ const shownRunIds = computed(() => [
 useRunScopeLive({
   workspaceId: computed(() => props.workspaceId),
   teamId: computed(() => undefined),
-  changed: event => isProjectReleaseRunChange(event, shownRunIds.value),
-  refresh: () => registry.refresh(projectAtom(props.workspaceId)(props.projectId))
+  changed: event => isMissionReleaseRunChange(event, shownRunIds.value),
+  refresh: () => registry.refresh(missionAtom(props.workspaceId)(props.projectId))
 })
 
 const projectScope = 'project'
@@ -48,7 +49,7 @@ const projectScope = 'project'
 const scope = ref(projectScope)
 
 const scopes = computed(() => [
-  { label: "The Project's close", value: projectScope },
+  { label: `The ${missionCopy.noun}'s close`, value: projectScope },
   ...props.project.milestones.map(milestone => ({ label: `Milestone ${milestone.name}'s close`, value: milestone.id }))
 ])
 
@@ -182,7 +183,7 @@ watch([scope, when], () => {
 
 <template>
   <div class="space-y-4">
-    <p v-if="project.repositories.length === 0" class="text-sm text-muted">No repository has work of this Project yet.</p>
+    <p v-if="project.repositories.length === 0" class="text-sm text-muted">No repository has work of this {{ missionCopy.noun }} yet.</p>
     <div v-for="repository in project.repositories" :key="repository.repoBindingId" class="space-y-2" data-project-repository>
       <h3 class="text-sm font-semibold">
         <NuxtLink :to="`/releases/${encodeURIComponent(repository.repoBindingId)}`">{{ repository.repository }}</NuxtLink>

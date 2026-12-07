@@ -12,7 +12,7 @@ import MainActionRank from '~/components/common/MainActionRank.vue'
 import InboxMcpApproval from '~/components/inbox/InboxMcpApproval.vue'
 import InboxNewRun from '~/components/inbox/InboxNewRun.vue'
 import OnboardingFlow from '~/components/onboarding/Flow.vue'
-import ProjectLatestUpdate from '~/components/projects/ProjectLatestUpdate.vue'
+import MissionLatestUpdate from '~/components/missions/MissionLatestUpdate.vue'
 import TaskPage from '~/components/tasks/TaskPage.vue'
 import TaskStartRun from '~/components/tasks/TaskStartRun.vue'
 import TeamTaskView from '~/components/tasks/TeamTaskView.vue'
@@ -205,7 +205,7 @@ describe('a screen shows one filled button', () => {
     const update = await mountScreen(() =>
       h(MainActionGroup, () => [
         h(MainActionRank, { position: 0 }, () =>
-          h(ProjectLatestUpdate, { workspaceId: 'ws-1', projectId: 'project-1', projectName: 'Launch' })
+          h(MissionLatestUpdate, { workspaceId: 'ws-1', projectId: 'project-1', projectName: 'Launch' })
         ),
         h(InboxNewRun)
       ])

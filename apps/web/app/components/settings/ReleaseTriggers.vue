@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { missionCopy } from '~~/shared/types/mission-copy'
+
 /** When Release runs: the Workspace's default and the selected Team's own; a Project sets its own on its page. */
 defineProps<{ workspaceId: string; teamId?: string; workspaceAdmin: boolean }>()
 </script>
@@ -9,9 +11,9 @@ defineProps<{ workspaceId: string; teamId?: string; workspaceAdmin: boolean }>()
       <div>
         <h2 id="release-trigger-heading">When Release runs</h2>
         <p>
-          On each merge, once a Milestone's Tasks are all done, once a Project's are, or only when a person, a Schedule
-          or a Loop starts it. A Project inherits its Team's choice, and a Team the Workspace's; a Shepherd or Release Run can still override it for itself, as for a
-          hotfix. Canceled and duplicate Tasks do not hold a Milestone or Project open.
+          On each merge, once a Milestone's Tasks are all done, once a {{ missionCopy.noun }}'s are, or only when a person, a Schedule
+          or a Loop starts it. A {{ missionCopy.noun }} inherits its Team's choice, and a Team the Workspace's; a Shepherd or Release Run can still override it for itself, as for a
+          hotfix. Canceled and duplicate Tasks do not hold a Milestone or {{ missionCopy.noun }} open.
         </p>
       </div>
     </div>

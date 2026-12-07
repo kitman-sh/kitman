@@ -1,3 +1,4 @@
+import { missionCopy } from '~~/shared/types/mission-copy'
 import { baseBranchLayerWords, inputSourceWords } from '@kitman/core/browser'
 import { releaseWhenWords } from './release-trigger'
 import { deliveryLayerLabels, deliversToWords } from './delivery-target'
@@ -153,11 +154,11 @@ const deliveryFact = (header: RunShow['header']) => {
 }
 
 export const releaseScopeWords = (scope: NonNullable<RunShow['header']['releaseScope']>) => {
-  const project = scope.projectName === undefined ? 'a Project' : `Project ${scope.projectName}`
+  const project = scope.projectName === undefined ? `a ${missionCopy.noun}` : `${missionCopy.noun} ${scope.projectName}`
 
   const shipped =
     scope.kind === 'milestone'
-      ? `${scope.milestoneName === undefined ? 'a Milestone' : `Milestone ${scope.milestoneName}`} of ${scope.projectName ?? 'a Project'}`
+      ? `${scope.milestoneName === undefined ? 'a Milestone' : `Milestone ${scope.milestoneName}`} of ${scope.projectName ?? `a ${missionCopy.noun}`}`
       : project
 
   return `Ships ${shipped}${scope.tasks.length === 0 ? '' : `: ${scope.tasks.map(task => task.key).join(', ')}`}`

@@ -1,3 +1,4 @@
+import { missionCopy } from '~~/shared/types/mission-copy'
 import type { SavedView, TeamTask, TeamTaskQuery } from '@kitman-sh/sdk/effect'
 import { presetQuery, validateTaskQuery, type TaskListTab } from '@kitman/tasks/domain'
 import * as Result from 'effect/Result'
@@ -46,7 +47,7 @@ export const filterFields: Record<FilterField, { readonly label: string; readonl
     ]
   },
   repository: { label: 'Repository', ops: [is] },
-  project: { label: 'Project', ops: [is] },
+  project: { label: missionCopy.noun, ops: [is] },
   milestone: { label: 'Milestone', ops: [is] },
   parent: {
     label: 'Parent',
@@ -177,7 +178,7 @@ export const groupings: readonly { readonly value: Grouping; readonly label: str
   { value: 'assignee', label: 'Assignee' },
   { value: 'priority', label: 'Priority' },
   { value: 'repository', label: 'Repository' },
-  { value: 'project', label: 'Project' },
+  { value: 'project', label: missionCopy.noun },
   { value: 'milestone', label: 'Milestone' },
   { value: 'delivery', label: 'Release' },
   { value: 'none', label: 'No grouping' }

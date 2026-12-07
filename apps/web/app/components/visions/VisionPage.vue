@@ -1,15 +1,16 @@
 <script setup lang="ts">
+import { missionCopy, missionPath } from '~~/shared/types/mission-copy'
 import { injectRegistry, useAtomValue } from '@effect/atom-vue'
 import type { Vision, VisionUpdate } from '@kitman-sh/sdk/effect'
 import {
   visionAtom,
   visionCard,
-  linkVisionProjectAtom,
-  unlinkVisionProjectAtom,
+  linkVisionMissionAtom,
+  unlinkVisionMissionAtom,
   updateVisionAtom
 } from '~/utils/visions'
 import { readValue, readView, revalidatedValue } from '~/utils/kitman-atoms'
-import { projectStatuses, projectsAtom } from '~/utils/projects'
+import { missionStatuses, missionsAtom } from '~/utils/missions'
 
 const props = defineProps<{ workspaceId: string; visionId: string }>()
 
@@ -23,7 +24,7 @@ const view = useReadViewForgettingRefused(() => vision.value)
 
 const removedVisionLinks = computed(() => revalidatedValue(view.value)?.removedVisionLinks ?? [])
 
-const projects = useAtomValue(() => projectsAtom(props.workspaceId))
+const projects = useAtomValue(() => missionsAtom(props.workspaceId))
 
 const reload = () => registry.refresh(visionAtom(props.workspaceId)(props.visionId))
 
@@ -40,7 +41,7 @@ const ownerItems = computed(() => [
   ...people.value.map(person => ({ label: person.name, value: person.id }))
 ])
 
-const statusItems = projectStatuses.map(item => ({ label: item.label, value: item.value, icon: item.icon }))
+const statusItems = missionStatuses.map(item => ({ label: item.label, value: item.value, icon: item.icon }))
 
 const linkable = computed(() => {
   const linked = readValue(view.value)?.projects ?? []
@@ -56,9 +57,9 @@ const linkable = computed(() => {
 
 const update = useAtomAction(updateVisionAtom)
 
-const link = useAtomAction(linkVisionProjectAtom)
+const link = useAtomAction(linkVisionMissionAtom)
 
-const unlink = useAtomAction(unlinkVisionProjectAtom)
+const unlink = useAtomAction(unlinkVisionMissionAtom)
 
 const failure = computed(() => update.failure.value || link.failure.value || unlink.failure.value)
 
@@ -186,7 +187,7 @@ async function describe(current: Vision) {
           variant="ghost"
           class="w-full"
           :ui="{ base: 'px-0 text-muted' }"
-          placeholder="The goal this Vision's Projects serve"
+          :placeholder="`The goal this Vision's ${missionCopy.plural} serve`"
           :autofocus="editingDescription"
           @blur="describe(view.value)"
         />
@@ -215,28 +216,28 @@ async function describe(current: Vision) {
 
     <section class="space-y-3" aria-labelledby="vision-projects">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="vision-projects" class="kitman-section-title">Projects</h2>
+        <h2 id="vision-projects" class="kitman-section-title">{{ missionCopy.plural }}</h2>
         <USelectMenu
           v-if="linkable.length > 0"
           :items="linkable"
           value-key="value"
-          :search-input="{ placeholder: 'Find a Project…' }"
-          aria-label="Add a Project"
+          :search-input="{ placeholder: `Find a ${missionCopy.noun}…` }"
+          :aria-label="`Add a ${missionCopy.noun}`"
           @update:model-value="link.run(of(String($event)))"
         >
-          <UButton size="xs" color="neutral" variant="outline" icon="i-lucide-plus" label="Add a Project" />
+          <UButton size="xs" color="neutral" variant="outline" icon="i-lucide-plus" :label="`Add a ${missionCopy.noun}`" />
         </USelectMenu>
       </div>
       <p v-if="linkable.length > 0" id="vision-add-replaces" class="text-xs text-muted">
-        A Project serves one Vision, so adding one here takes it out of any other.
+        A {{ missionCopy.noun }} serves one Vision, so adding one here takes it out of any other.
       </p>
       <UEmpty
         v-if="card === undefined || card.projects.length === 0"
         icon="i-lucide-box"
-        title="No Projects in this Vision yet"
-        description="Add a Project to follow its progress and health here."
+        :title="`No ${missionCopy.plural} in this Vision yet`"
+        :description="`Add a ${missionCopy.noun} to follow its progress and health here.`"
       />
-      <ul v-else class="kitman-vision-card" :aria-label="`Projects in ${view.value.name}`">
+      <ul v-else class="kitman-vision-card" :aria-label="`${missionCopy.plural} in ${view.value.name}`">
         <li v-for="project in card.projects" :key="project.id" class="flex items-center">
           <NuxtLink :to="project.to" class="kitman-vision-project flex-1">
             <UIcon name="i-lucide-box" class="size-4 shrink-0 text-muted" />
@@ -253,7 +254,7 @@ async function describe(current: Vision) {
             class="me-2"
             :aria-label="`Take ${project.name} out of ${view.value.name}`"
             :disabled="unlink.pending.value"
-            :title="unlink.pending.value ? 'Wait until the Project is taken out' : undefined"
+            :title="unlink.pending.value ? `Wait until the ${missionCopy.noun} is taken out` : undefined"
             @click="unlink.run(of(project.id))"
           />
         </li>
@@ -261,11 +262,11 @@ async function describe(current: Vision) {
     </section>
 
     <section v-if="removedVisionLinks.length > 0" class="space-y-2" aria-labelledby="vision-removed-links">
-      <h2 id="vision-removed-links" class="kitman-section-title">Removed when a Project came to serve one Vision</h2>
+      <h2 id="vision-removed-links" class="kitman-section-title">Removed when a {{ missionCopy.noun }} came to serve one Vision</h2>
       <ul class="flex flex-wrap gap-2" aria-labelledby="vision-removed-links">
         <li v-for="removed in removedVisionLinks" :key="removed.projectId">
           <UBadge color="neutral" variant="outline" icon="i-lucide-unlink">
-            <NuxtLink :to="`/projects/${encodeURIComponent(removed.projectId)}`" class="hover:underline">{{ removed.projectName }}</NuxtLink>
+            <NuxtLink :to="missionPath(removed.projectId)" class="hover:underline">{{ removed.projectName }}</NuxtLink>
           </UBadge>
         </li>
       </ul>

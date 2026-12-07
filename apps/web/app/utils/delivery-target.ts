@@ -1,3 +1,4 @@
+import { missionCopy } from '~~/shared/types/mission-copy'
 import { Atom } from '@effect/atom-vue'
 import type { DeliveryTarget, DeliveryTargetLayer, DeliveryTargetSetting } from '@kitman/core'
 import { kitmanRuntime, withApi } from './kitman-atoms'
@@ -9,7 +10,7 @@ export const deliveryTargetLabels = {
 
 export const deliveryLayerLabels = {
   run: 'this Run',
-  project: 'its Project',
+  project: `its ${missionCopy.noun}`,
   team: 'its Team',
   workspace: 'the Workspace'
 } as const satisfies { readonly [layer in DeliveryTargetLayer]: string }

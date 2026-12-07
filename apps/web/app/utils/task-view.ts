@@ -1,3 +1,4 @@
+import { missionCopy } from '~~/shared/types/mission-copy'
 import type { TaskThreadEntry, TaskThreadReaction } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { TeamTask, TeamTaskHistory, TeamTaskList, TeamTaskRelations } from '@kitman-sh/sdk/effect'
@@ -128,7 +129,7 @@ export const planProperties = (
   projects: readonly (Named & { readonly milestones: readonly Named[] })[],
   repositories: readonly Named[]
 ) => ({
-  project: { label: 'Project', ...choice('No project', projects, task.projectId) },
+  project: { label: missionCopy.noun, ...choice(`No ${missionCopy.nounLower}`, projects, task.projectId) },
   milestone: {
     label: 'Milestone',
     disabled: task.projectId === undefined,
@@ -417,14 +418,14 @@ export const describeCause = (cause: TeamTaskHistory['items'][number]['cause']) 
 
 const describePlan = (change: Extract<Change, { event: 'TaskPlanned' }>, names: Names) => {
   if (change.projectId === undefined)
-    return `took it out of the Project ${names.project(change.previousProjectId ?? '')}`
+    return `took it out of the ${missionCopy.noun} ${names.project(change.previousProjectId ?? '')}`
 
   if (change.milestoneId !== undefined)
-    return `put it in the Project ${names.project(change.projectId)}, Milestone ${names.milestone(change.milestoneId)}`
+    return `put it in the ${missionCopy.noun} ${names.project(change.projectId)}, Milestone ${names.milestone(change.milestoneId)}`
 
   return change.projectId === change.previousProjectId && change.previousMilestoneId !== undefined
     ? `took it out of the Milestone ${names.milestone(change.previousMilestoneId)}`
-    : `put it in the Project ${names.project(change.projectId)}`
+    : `put it in the ${missionCopy.noun} ${names.project(change.projectId)}`
 }
 
 const labelsPhrase = (ids: readonly string[], names: Names) => {

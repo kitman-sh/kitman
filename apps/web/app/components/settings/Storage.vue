@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { missionCopy } from '~~/shared/types/mission-copy'
 import { useAtomValue } from '@effect/atom-vue'
 import { formatBytes, storageLimitWords } from '@kitman/core/browser'
 import { readValue, readView } from '~/utils/kitman-atoms'
@@ -131,7 +132,7 @@ const fieldError = computed(() => {
         <dd>{{ storageLimitWords.run(read.limits.filesPerRun) }}</dd>
       </dl>
       <p class="text-sm text-muted">
-        Set by whoever runs this Kitman. Deleting a Run, a Project or the Workspace deletes its files.
+        Set by whoever runs this Kitman. Deleting a Run, a {{ missionCopy.noun }} or the Workspace deletes its files.
       </p>
     </section>
   </div>

@@ -17,7 +17,7 @@ import {
   teamTasksAtom,
   teamTasksPagesAtom
 } from './task-atoms'
-import { projectsAtom } from './projects'
+import { missionsAtom } from './missions'
 import { savedViewTasksAtom } from './saved-view-atoms'
 import { triageAtom } from './triage-atoms'
 
@@ -405,7 +405,7 @@ describe('Task atoms', () => {
 
       const settled = Effect.all([
         follow(triageAtom('ws-1')('')(false)),
-        follow(projectsAtom('ws-1')),
+        follow(missionsAtom('ws-1')),
         follow(savedViewTasksAtom('ws-1')('view-1')('')),
         follow(myTasksAtom('ws-1')('user-1')('subscribed')),
         follow(myTasksAtom('ws-1')('user-1')('assigned'))

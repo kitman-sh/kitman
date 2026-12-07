@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { missionCopy } from '~~/shared/types/mission-copy'
 import { injectRegistry, useAtomSet, useAtomValue } from '@effect/atom-vue'
 import * as Exit from 'effect/Exit'
 import type { LoopDetail } from '@kitman/core'
@@ -20,7 +21,7 @@ import {
 import { programCatalogPath } from '~/utils/program-catalog'
 import { linkKeepingRouteTeam } from '~/utils/route-team'
 import { isRunListChange, runListRow } from '~/utils/run-list'
-import { projectsAtom } from '~/utils/projects'
+import { missionsAtom } from '~/utils/missions'
 import { taskLoopsAtom } from '~/utils/task-atoms'
 import { agentPath, agentsPath, formerAgentsSlug } from '~~/shared/types/route-contract'
 import { isWorkspaceAdmin } from '~~/shared/types/settings'
@@ -131,14 +132,14 @@ const switching = ref('')
 
 const switchFailure = ref('')
 
-const projects = useAtomValue(() => projectsAtom(props.workspaceId))
+const projects = useAtomValue(() => missionsAtom(props.workspaceId))
 
 /** The layers whose Input Defaults the page sets: the Workspace, the picked Team, and each Project. */
 const defaultLayers = computed(() => [
   { label: 'The Workspace', value: 'workspace' },
   ...(props.teamId ? [{ label: 'This Team', value: 'team' }] : []),
   ...(readValue(readView(projects.value))?.items ?? []).map(project => ({
-    label: `Project ${project.name}`,
+    label: `${missionCopy.noun} ${project.name}`,
     value: `project:${project.id}`
   }))
 ])
@@ -315,7 +316,7 @@ const toggleWhen = async (event: string, on: boolean) => {
         <section aria-labelledby="loop-input-defaults">
           <h2 id="loop-input-defaults">Input Defaults</h2>
           <p class="text-sm text-muted">
-            Values its Runs take where their own Input leaves a field out: a Project's first, then its Team's, the
+            Values its Runs take where their own Input leaves a field out: a {{ missionCopy.noun }}'s first, then its Team's, the
             Workspace's and the Kit's. Each layer sets them for every Run or for one When Clause, and can turn a When
             Clause off for itself.
           </p>

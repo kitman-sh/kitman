@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { missionCopy } from '~~/shared/types/mission-copy'
 import type { Vision } from '@kitman-sh/sdk/effect'
 import { createVisionAtom } from '~/utils/visions'
-import { projectStatuses } from '~/utils/projects'
+import { missionStatuses } from '~/utils/missions'
 
 const props = defineProps<{ workspaceId: string }>()
 
@@ -17,7 +18,7 @@ const status = ref<Vision['status']>('planned')
 
 const targetDate = ref('')
 
-const statusItems = projectStatuses.map(item => ({ label: item.label, value: item.value, icon: item.icon }))
+const statusItems = missionStatuses.map(item => ({ label: item.label, value: item.value, icon: item.icon }))
 
 const canCreate = computed(() => name.value.trim().length > 0)
 
@@ -50,7 +51,7 @@ const submit = () => {
   <UModal
     v-model:open="open"
     title="New vision"
-    description="A goal that groups Projects. Add Projects from its page or link it from theirs."
+    :description="`A goal that groups ${missionCopy.plural}. Add ${missionCopy.plural} from its page or link it from theirs.`"
     :dismissible="!create.pending.value"
   >
     <template #body>

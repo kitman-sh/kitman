@@ -1,6 +1,7 @@
+import { missionCopy } from '~~/shared/types/mission-copy'
 import { useAtomValue } from '@effect/atom-vue'
 import type { TeamTask } from '@kitman-sh/sdk/effect'
-import { projectsAtom } from '~/utils/projects'
+import { missionsAtom } from '~/utils/missions'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { repositoriesAtom } from '~/utils/task-atoms'
 import { deliveryStatusLabels } from '~/utils/task-delivery'
@@ -16,7 +17,7 @@ export function useGroupLabel(workspaceId: () => string) {
 
   const repositories = useAtomValue(() => repositoriesAtom(workspaceId()))
 
-  const projects = useAtomValue(() => projectsAtom(workspaceId()))
+  const projects = useAtomValue(() => missionsAtom(workspaceId()))
 
   return (grouping: Grouping, key: string, task: TeamTask) => {
     const projectList = readValue(readView(projects.value))?.items
@@ -37,7 +38,9 @@ export function useGroupLabel(workspaceId: () => string) {
           ? 'No repository'
           : (named(readValue(readView(repositories.value))?.items, key) ?? 'A repository')
       case 'project':
-        return key === 'none' ? 'No project' : (named(projectList, key) ?? 'An project')
+        return key === 'none'
+          ? `No ${missionCopy.nounLower}`
+          : (named(projectList, key) ?? `An ${missionCopy.nounLower}`)
       case 'milestone':
         return key === 'none'
           ? 'No milestone'

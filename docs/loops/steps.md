@@ -1413,7 +1413,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 
 ### `written`
 
-`steps.written` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/project-update.ts`](../../kits/software-engineering/src/project-update.ts). Called by Project update.
+`steps.written` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/mission-update.ts`](../../kits/software-engineering/src/mission-update.ts). Called by Project update.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -1425,7 +1425,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 
 ### `posted`
 
-`steps.posted` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/project-update.ts`](../../kits/software-engineering/src/project-update.ts). Called by Project update.
+`steps.posted` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/mission-update.ts`](../../kits/software-engineering/src/mission-update.ts). Called by Project update.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |

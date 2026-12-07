@@ -2,7 +2,7 @@
 import { useAtomValue } from '@effect/atom-vue'
 import type { TeamTask } from '@kitman-sh/sdk/effect'
 import { keyIsTaken } from '~/composables/use-task-list-keys'
-import { projectsAtom } from '~/utils/projects'
+import { missionsAtom } from '~/utils/missions'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { repositoriesAtom, type TaskChange, type TaskChangeOutcome } from '~/utils/task-atoms'
 import { assigneeShown, planProperties, priorities, stateItem } from '~/utils/task-view'
@@ -22,7 +22,7 @@ const team = useAtomValue(() => teamAtom(props.workspaceId)(props.task.team.id))
 
 const repositories = useAtomValue(() => repositoriesAtom(props.workspaceId))
 
-const projects = useAtomValue(() => projectsAtom(props.workspaceId))
+const projects = useAtomValue(() => missionsAtom(props.workspaceId))
 
 const projectList = computed(() => readValue(readView(projects.value))?.items ?? [])
 

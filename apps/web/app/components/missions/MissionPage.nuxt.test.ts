@@ -4,8 +4,8 @@ import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
-import { projectAtom } from '~/utils/projects'
-import ProjectPage from './ProjectPage.vue'
+import { missionAtom } from '~/utils/missions'
+import MissionPage from './MissionPage.vue'
 
 const team = { id: 'team-1', key: 'KIT', name: 'Kitman' }
 
@@ -164,7 +164,7 @@ const mountProject = async () => {
     initialValues: [[kitmanRuntime.layer, kitmanRuntimeLayer(kitmanApiLayer('http://api.test', respond))]]
   })
 
-  const wrapper = await mountSuspended(ProjectPage, {
+  const wrapper = await mountSuspended(MissionPage, {
     props: { workspaceId: 'ws-1', projectId: 'project-1' },
     attachTo: document.body,
     // SAFETY: an InjectionKey is the symbol Vue provides the value under.
@@ -180,7 +180,7 @@ const mountProject = async () => {
 
 const readAgainAnswering = async (status: number) => {
   projectStatus = status
-  mountedRegistry?.refresh(projectAtom('ws-1')('project-1'))
+  mountedRegistry?.refresh(missionAtom('ws-1')('project-1'))
   await flushPromises()
 }
 
@@ -298,7 +298,7 @@ describe('the Milestones of a Project page', () => {
       ]
     })
 
-    const wrapper = await mountSuspended(ProjectPage, {
+    const wrapper = await mountSuspended(MissionPage, {
       props: { workspaceId: 'ws-1', projectId: 'project-1' },
       attachTo: document.body,
       // SAFETY: an InjectionKey is the symbol Vue provides the value under.
@@ -489,7 +489,7 @@ describe('the Release section of a Project page', () => {
   })
 })
 
-describe('ProjectPage markdown description', () => {
+describe('MissionPage markdown description', () => {
   test('renders headings, lists, bold, code and tables in the description', async () => {
     vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
       const path = new URL(input instanceof Request ? input.url : input.toString(), 'http://kitman.test').pathname
@@ -501,7 +501,7 @@ describe('ProjectPage markdown description', () => {
       return Response.json({ items: [] })
     })
 
-    const wrapper = await mountSuspended(ProjectPage, { props: { workspaceId: 'ws-1', projectId: 'launch' } })
+    const wrapper = await mountSuspended(MissionPage, { props: { workspaceId: 'ws-1', projectId: 'launch' } })
     await flushPromises()
 
     expect(wrapper.text()).toContain('Launch')
@@ -515,7 +515,7 @@ describe('ProjectPage markdown description', () => {
   })
 })
 
-describe('ProjectPage markdown description editing', () => {
+describe('MissionPage markdown description editing', () => {
   const serve = (projectId: string, saved: (body: { description?: string }) => Response) => {
     let current = { ...markdownProject, id: projectId }
 
@@ -543,7 +543,7 @@ describe('ProjectPage markdown description editing', () => {
   }
 
   const editTo = async (projectId: string, text: string) => {
-    const wrapper = await mountSuspended(ProjectPage, { props: { workspaceId: 'ws-1', projectId } })
+    const wrapper = await mountSuspended(MissionPage, { props: { workspaceId: 'ws-1', projectId } })
     await flushPromises()
 
     expect(wrapper.find('#project-description').exists()).toBe(false)

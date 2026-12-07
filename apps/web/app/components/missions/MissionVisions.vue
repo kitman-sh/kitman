@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { missionCopy } from '~~/shared/types/mission-copy'
 import { useAtomValue } from '@effect/atom-vue'
 import type { Project } from '@kitman-sh/sdk/effect'
-import { visionPath, visionsAtom, linkVisionProjectAtom, unlinkVisionProjectAtom } from '~/utils/visions'
+import { visionPath, visionsAtom, linkVisionMissionAtom, unlinkVisionMissionAtom } from '~/utils/visions'
 import { readValue, readView } from '~/utils/kitman-atoms'
 
 const props = defineProps<{
@@ -21,9 +22,9 @@ const choices = computed(() =>
   all.value.filter(vision => vision.id !== props.visionId).map(vision => ({ label: vision.name, value: vision.id }))
 )
 
-const link = useAtomAction(linkVisionProjectAtom)
+const link = useAtomAction(linkVisionMissionAtom)
 
-const unlink = useAtomAction(unlinkVisionProjectAtom)
+const unlink = useAtomAction(unlinkVisionMissionAtom)
 
 const failure = computed(() => link.failure.value || unlink.failure.value)
 
@@ -66,14 +67,14 @@ const of = (visionId: string) => ({ workspaceId: props.workspaceId, visionId, pr
         />
       </USelectMenu>
       <p v-if="choices.length > 0 && !served" id="project-vision-replaces" class="text-xs text-muted">
-        A Project serves one Vision; choosing one replaces any it serves.
+        A {{ missionCopy.noun }} serves one Vision; choosing one replaces any it serves.
       </p>
       <p v-else-if="!served" class="text-sm text-muted">
-        No Visions yet. <NuxtLink to="/visions" class="underline">Make one</NuxtLink> for this Project to serve.
+        No Visions yet. <NuxtLink to="/visions" class="underline">Make one</NuxtLink> for this {{ missionCopy.noun }} to serve.
       </p>
     </div>
     <div v-if="removedVisionLinks.length > 0" class="space-y-1">
-      <h3 id="project-removed-visions" class="text-xs text-muted">Removed when a Project came to serve one Vision</h3>
+      <h3 id="project-removed-visions" class="text-xs text-muted">Removed when a {{ missionCopy.noun }} came to serve one Vision</h3>
       <ul class="flex flex-wrap gap-2" aria-labelledby="project-removed-visions">
         <li v-for="removed in removedVisionLinks" :key="removed.visionId">
           <UBadge color="neutral" variant="outline" icon="i-lucide-unlink">

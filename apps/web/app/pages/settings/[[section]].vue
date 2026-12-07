@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { missionCopy } from "~~/shared/types/mission-copy";
 import type { ChangeRequest, ForgeKind, ReleaseChannel, RepoBindingCreate, TeamDeliverySettings, WorkspaceNotificationPreferences } from "@kitman/core";
 import { DefaultReleaseChannel, ForgeLabels, gitlabTokenPageUrl } from "@kitman/core/browser";
 import { DefaultHoursPerPriorityLevel } from "@kitman/core/run-queue";
@@ -1098,14 +1099,14 @@ async function submitAction() {
                     <h2 id="input-defaults-heading">Input Defaults</h2>
                     <p>
                       Values this Team's Runs of a Loop take, for every Run or only those one When Clause starts, and the
-                      When Clauses this Team turns off. A Run's own Input and its Project's defaults win; a field left
+                      When Clauses this Team turns off. A Run's own Input and its {{ missionCopy.noun }}'s defaults win; a field left
                       empty inherits the Workspace's, then the Kit's.
                     </p>
                   </div>
                 </div>
                 <LoopsInputDefaultsSection :key="selectedTeamId" :workspace-id="selectedWorkspaceId" :team-id="selectedTeamId" :can-change="true" />
               </section>
-              <SettingsProjectTargetBranches v-if="selectedWorkspaceId" :workspace-id="selectedWorkspaceId" />
+              <SettingsMissionTargetBranches v-if="selectedWorkspaceId" :workspace-id="selectedWorkspaceId" />
               <SettingsDeployTargets
                 v-if="selectedWorkspaceId"
                 :workspace-id="selectedWorkspaceId"

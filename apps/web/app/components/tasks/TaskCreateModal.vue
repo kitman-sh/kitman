@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { missionCopy } from '~~/shared/types/mission-copy'
 import { useAtomValue } from '@effect/atom-vue'
 import type { TeamTask } from '@kitman-sh/sdk/effect'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { labelsAtom } from '~/utils/labels'
 import { firstTeam } from '~/utils/new-run'
 import { applyTemplate, editField, newTaskForm, newTaskSubmission, type NewTaskForm } from '~/utils/new-task-form'
-import { projectsAtom } from '~/utils/projects'
+import { missionsAtom } from '~/utils/missions'
 import { assignTaskLoopAtom, createTaskAtom, createTaskForLoopAtom, repositoriesAtom, taskLoopsAtom } from '~/utils/task-atoms'
 import { taskTemplatesAtom } from '~/utils/task-templates'
 import { taskTypesAtom } from '~/utils/task-types'
@@ -134,7 +135,7 @@ const types = useAtomValue(() => taskTypesAtom(props.workspaceId))
 
 const labels = useAtomValue(() => labelsAtom(props.workspaceId))
 
-const projects = useAtomValue(() => projectsAtom(props.workspaceId))
+const projects = useAtomValue(() => missionsAtom(props.workspaceId))
 
 const loops = useAtomValue(() => taskLoopsAtom(props.workspaceId)(form.value.teamId))
 
@@ -205,7 +206,7 @@ const repositoryItems = computed(() => [
 ])
 
 const projectItems = computed(() => [
-  { label: 'No project', value: none },
+  { label: `No ${missionCopy.nounLower}`, value: none },
   ...(readValue(readView(projects.value))?.items ?? []).map(project => ({ label: project.name, value: project.id }))
 ])
 
@@ -408,7 +409,7 @@ const retry = async () => {
               <UFormField label="State" name="task-state">
                 <USelect v-model="stateId" :items="stateItems" class="w-full" />
               </UFormField>
-              <UFormField label="Project" name="task-project">
+              <UFormField :label="missionCopy.noun" name="task-project">
                 <USelect v-model="projectId" :items="projectItems" class="w-full" />
               </UFormField>
               <UFormField label="Repository" name="task-repository">

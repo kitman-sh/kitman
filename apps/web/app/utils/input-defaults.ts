@@ -6,7 +6,7 @@ import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { kitmanRuntime, withApi } from './kitman-atoms'
-import { projectsKey } from './projects'
+import { missionsKey } from './missions'
 import { launchFormFields, launchFormInput, type LaunchFormField } from './run-launch-form'
 
 /** Which layer's Input Defaults: the Workspace's, a Team's or a Project's. */
@@ -54,7 +54,7 @@ export const setInputDefaultsAtom = kitmanRuntime.fn(
             ...(input.clear.when === undefined ? undefined : { when: input.clear.when })
           })
         : api.setLoopInputDefaults(input.workspaceId, input.loopId, { ...scopeOptions(input), ...input.change })
-    ).pipe(Reactivity.mutation([projectsKey(input.workspaceId)]))
+    ).pipe(Reactivity.mutation([missionsKey(input.workspaceId)]))
 )
 
 /** A form field for one Input field of an entry, with what it inherits and why its own value is refused. */

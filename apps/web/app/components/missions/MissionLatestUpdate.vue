@@ -3,22 +3,22 @@ import { injectRegistry, useAtomValue } from '@effect/atom-vue'
 import { readView } from '~/utils/kitman-atoms'
 import {
   draftCard,
-  draftProjectUpdateAtom,
+  draftMissionUpdateAtom,
   latestUpdateCard,
-  projectDraftsAtom,
-  projectUpdatesAtom
-} from '~/utils/projects'
-import ProjectUpdateModal from './ProjectUpdateModal.vue'
+  missionDraftsAtom,
+  missionUpdatesAtom
+} from '~/utils/missions'
+import MissionUpdateModal from './MissionUpdateModal.vue'
 
 const props = defineProps<{ workspaceId: string; projectId: string; projectName: string }>()
 
-const updates = useAtomValue(() => projectUpdatesAtom(props.workspaceId)(props.projectId))
+const updates = useAtomValue(() => missionUpdatesAtom(props.workspaceId)(props.projectId))
 
 const view = computed(() => readView(updates.value))
 
 const registry = injectRegistry()
 
-const reload = () => registry.refresh(projectUpdatesAtom(props.workspaceId)(props.projectId))
+const reload = () => registry.refresh(missionUpdatesAtom(props.workspaceId)(props.projectId))
 
 const people = useWorkspacePeople(() => props.workspaceId)
 
@@ -32,9 +32,9 @@ const card = computed(() =>
 
 const writing = ref(false)
 
-const drafts = useAtomValue(() => projectDraftsAtom(props.workspaceId)(props.projectId))
+const drafts = useAtomValue(() => missionDraftsAtom(props.workspaceId)(props.projectId))
 
-const start = useAtomAction(draftProjectUpdateAtom)
+const start = useAtomAction(draftMissionUpdateAtom)
 
 const drafting = computed(() => {
   const read = readView(drafts.value)
@@ -122,8 +122,8 @@ const draftWithAgent = () =>
       <p class="kitman-plan-update-note">{{ card.latest.note }}</p>
     </template>
     <p v-else-if="card?.empty" class="text-sm text-muted">{{ card.empty }}</p>
-    <ProjectUpdateModal v-model:open="writing" :workspace-id="workspaceId" :project-id="projectId" />
-    <ProjectUpdateModal
+    <MissionUpdateModal v-model:open="writing" :workspace-id="workspaceId" :project-id="projectId" />
+    <MissionUpdateModal
       v-if="drafting.ready"
       v-model:open="reviewing"
       :workspace-id="workspaceId"

@@ -1,3 +1,4 @@
+import { missionCopy } from '~~/shared/types/mission-copy'
 import { Atom } from '@effect/atom-vue'
 import type {
   ReleaseFallback,
@@ -11,13 +12,13 @@ import { kitmanRuntime, withApi } from './kitman-atoms'
 export const releaseTriggerLabels = {
   merge: 'On each merge',
   milestone: 'When a Milestone is done',
-  project: 'When the Project is done',
+  project: `When the ${missionCopy.noun} is done`,
   manual: 'When a person, a Schedule or a Loop starts it'
 } as const satisfies { readonly [trigger in ReleaseTrigger]: string }
 
 const layerLabels = {
   run: 'this Run',
-  project: 'its Project',
+  project: `its ${missionCopy.noun}`,
   team: 'its Team',
   workspace: 'the Workspace'
 } as const satisfies { readonly [layer in ReleaseTriggerLayer]: string }
@@ -38,7 +39,7 @@ export const releaseTriggerChoice = (setting: ReleaseTriggerSetting): ReleaseTri
 export const releaseTriggerFromChoice = (choice: ReleaseTriggerChoice): ReleaseTrigger | null =>
   choice === 'inherit' ? null : choice
 
-const fallbackWords = { no_project: 'its Task is in no Project' } as const satisfies {
+const fallbackWords = { no_project: `its Task is in no ${missionCopy.noun}` } as const satisfies {
   readonly [reason in ReleaseFallback['reason']]: string
 }
 

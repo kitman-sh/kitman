@@ -3,7 +3,7 @@ import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test } from 'vitest'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
-import ProjectReleases from './ProjectReleases.vue'
+import MissionReleases from './MissionReleases.vue'
 
 const repositories = [
   {
@@ -141,7 +141,7 @@ const mount = async () => {
     initialValues: [[kitmanRuntime.layer, kitmanRuntimeLayer(kitmanApiLayer('http://api.test', respond))]]
   })
 
-  const wrapper = await mountSuspended(ProjectReleases, {
+  const wrapper = await mountSuspended(MissionReleases, {
     // SAFETY: the fixture is a ProjectDetail's milestones and repositories, typed by their literals.
     props: { workspaceId: 'ws-1', projectId: 'project-1', project: project as never },
     attachTo: document.body,

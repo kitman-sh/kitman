@@ -18,7 +18,7 @@ describe('example placeholders', () => {
     ['components/teams/TeamCreateModal.vue', ['e.g. Platform']],
     ['components/teams/TriageRuleEditor.vue', ['e.g. Assign security reports', 'e.g. security']],
     ['components/visions/VisionCreateModal.vue', ['e.g. Grow self-serve revenue']],
-    ['components/projects/ProjectCreateModal.vue', ['e.g. Self-serve onboarding']],
+    ['components/missions/MissionCreateModal.vue', ['e.g. Self-serve onboarding']],
     [
       'components/runs/RunReviewView.vue',
       [

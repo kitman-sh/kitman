@@ -490,7 +490,7 @@ const policyOf = (input: Input) =>
   })
 
 /** The Project a Milestone's or Project's completion releases; a Milestone is a candidate unless it closes the Project. */
-const projectOf = (input: Input): VersionRequest['project'] => {
+const missionOf = (input: Input): VersionRequest['project'] => {
   const scope = input.releaseScope
 
   if (scope === undefined) return undefined
@@ -645,7 +645,7 @@ export const cut = step('cut', {
   run: ({ input, revision, on }) =>
     Effect.gen(function* () {
       const scheme = yield* schemeOf(input)
-      const project = projectOf(input)
+      const mission = missionOf(input)
       const at = on === undefined ? revision : `origin/${on}`
 
       const request = {
@@ -657,7 +657,7 @@ export const cut = step('cut', {
       const read = yield* scheme.versions({
         step: 'version',
         ...request,
-        ...(project === undefined ? undefined : { project })
+        ...(mission === undefined ? undefined : { project: mission })
       })
 
       const previous = read?.previous
@@ -1530,14 +1530,14 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
 
           if (bump === undefined || round > 20) return versionTaken(taken)
 
-          const project = projectOf(input)
+          const mission = missionOf(input)
 
           const again = yield* (yield* schemeOf(input)).versions({
             step: `version:tag:${round}`,
             revision,
             ...(input.prerelease === undefined ? undefined : { prerelease: input.prerelease }),
             ...(input.prefix === undefined ? undefined : { prefix: input.prefix }),
-            ...(project === undefined ? undefined : { project })
+            ...(mission === undefined ? undefined : { project: mission })
           })
 
           // The notes were approved for the range since the previous version, and nothing newer may already hold it.

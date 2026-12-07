@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { missionCopy } from '~~/shared/types/mission-copy'
 import { useAtomValue } from '@effect/atom-vue'
-import { projectsAtom } from '~/utils/projects'
+import { missionsAtom } from '~/utils/missions'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { labelsAtom } from '~/utils/labels'
 import { repositoriesAtom } from '~/utils/task-atoms'
@@ -43,7 +44,7 @@ const types = useAtomValue(() => taskTypesAtom(props.workspaceId))
 
 const repositories = useAtomValue(() => repositoriesAtom(props.workspaceId))
 
-const projects = useAtomValue(() => projectsAtom(props.workspaceId))
+const projects = useAtomValue(() => missionsAtom(props.workspaceId))
 
 const people = useWorkspacePeople(() => props.workspaceId)
 
@@ -69,7 +70,7 @@ const options = computed((): Partial<Record<FilterField, Option[]>> => {
     priority: priorities.map(({ label, value }) => ({ label, value })),
     labels: named(readValue(readView(labels.value))?.items),
     repository: [{ label: 'No repository', value: 'none' }, ...named(readValue(readView(repositories.value))?.items)],
-    project: [{ label: 'No project', value: 'none' }, ...named(projectList.value)],
+    project: [{ label: `No ${missionCopy.nounLower}`, value: 'none' }, ...named(projectList.value)],
     milestone: [
       { label: 'No milestone', value: 'none' },
       ...projectList.value.flatMap(project =>

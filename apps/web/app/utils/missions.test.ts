@@ -1,16 +1,16 @@
 import { describe, expect, test } from 'vitest'
 import {
   draftCard,
-  isProjectReleaseRunChange,
+  isMissionReleaseRunChange,
   latestUpdateCard,
-  projectFilterChips,
-  projectRows,
-  projectStatuses,
+  missionFilterChips,
+  missionRows,
+  missionStatuses,
   tasksDone,
   moveMilestone,
   progressPercent,
   tasksByMilestone
-} from './projects'
+} from './missions'
 
 const alpha = { id: 'alpha', name: 'Alpha', position: 0 }
 
@@ -69,7 +69,7 @@ describe('Projects', () => {
   })
 
   test('names every status', () => {
-    expect(projectStatuses.map(status => status.value)).toEqual([
+    expect(missionStatuses.map(status => status.value)).toEqual([
       'planned',
       'active',
       'paused',
@@ -108,7 +108,7 @@ const visions = [
 describe('Projects list', () => {
   test('filters to Active, Planned, the Projects the person leads, or All', () => {
     const shown = (filter: 'active' | 'planned' | 'mine' | 'all', me?: string) =>
-      projectRows(projects, visions, filter, me).map(row => row.id)
+      missionRows(projects, visions, filter, me).map(row => row.id)
 
     expect(shown('active', 'ada')).toEqual(['launch', 'docs'])
     expect(shown('planned', 'ada')).toEqual(['billing'])
@@ -119,17 +119,17 @@ describe('Projects list', () => {
   })
 
   test('counts the Projects each filter shows, so planned ones are seen from Active', () => {
-    expect(projectFilterChips(projects, 'ada')).toEqual([
+    expect(missionFilterChips(projects, 'ada')).toEqual([
       { value: 'active', label: 'Active', count: 2 },
       { value: 'planned', label: 'Planned', count: 1 },
       { value: 'mine', label: 'I lead', count: 2 },
       { value: 'all', label: 'All', count: 4 }
     ])
-    expect(projectFilterChips(projects, undefined).find(chip => chip.value === 'mine')?.count).toBe(0)
+    expect(missionFilterChips(projects, undefined).find(chip => chip.value === 'mine')?.count).toBe(0)
   })
 
   test('gives each row its Vision, health in words, Teams and meter', () => {
-    const [launch, docs] = projectRows(projects, visions, 'active', 'ada')
+    const [launch, docs] = missionRows(projects, visions, 'active', 'ada')
 
     expect(launch).toMatchObject({
       to: '/projects/launch',
@@ -219,7 +219,7 @@ describe('Draft with an agent', () => {
   })
 })
 
-describe('isProjectReleaseRunChange', () => {
+describe('isMissionReleaseRunChange', () => {
   const status = 'dev.kitman.run.status.changed.v1'
 
   test.each([
@@ -228,6 +228,6 @@ describe('isProjectReleaseRunChange', () => {
     ["another Task's Run changing", { type: status, data: { runId: 'run-9' }, taskid: 'task-1' }, false],
     ['a step of a shown Run', { type: 'dev.kitman.run.step.changed.v1', data: { runId: 'run-7' } }, false]
   ])('%s: %s', (_, event, changes) => {
-    expect(isProjectReleaseRunChange(event, ['run-7'])).toBe(changes)
+    expect(isMissionReleaseRunChange(event, ['run-7'])).toBe(changes)
   })
 })

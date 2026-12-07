@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { missionPath } from '~~/shared/types/mission-copy'
 import type { InboxItem } from '@kitman/core'
 import { inboxHeadline, inboxSubjectOf, inboxTask, snoozeMenu, whatChanged } from '~/utils/inbox-view'
 import InboxMcpApproval from './InboxMcpApproval.vue'
@@ -44,11 +45,11 @@ const fullPage = computed(() => {
 
   if (value.kind === 'proposal') return '/knowledge?tab=proposals'
 
-  if (value.kind === 'project_update') return `/projects/${encodeURIComponent(value.projectId)}`
+  if (value.kind === 'project_update') return missionPath(value.projectId)
 
   if (value.kind === 'runner') return `/runners?runner=${encodeURIComponent(value.runnerId)}`
 
-  if (value.kind === 'project') return `/projects/${encodeURIComponent(value.projectId)}`
+  if (value.kind === 'project') return missionPath(value.projectId)
 
   return undefined
 })
@@ -209,7 +210,7 @@ const snoozeItems = computed(() =>
         :execution-id="subject.executionId"
         :item="item"
       />
-      <ProjectsProjectLatestUpdate
+      <MissionsMissionLatestUpdate
         v-else-if="subject.kind === 'project_update'"
         :key="subject.projectId"
         :workspace-id="workspaceId"
