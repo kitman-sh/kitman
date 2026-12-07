@@ -1,15 +1,17 @@
-import { deliversInto, type TargetBranchLayers } from '@kitman/core'
-import { milestones, projects, tasks, teamDeliverySettings } from '@kitman/db'
+import { deliversInto, SettingLayerProjectValue, type TargetBranchLayers } from '@kitman/core'
+import { milestones, missions, tasks, teamDeliverySettings } from '@kitman/db'
 import { and, eq, inArray, notInArray, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
 
 type Reader = Pick<Transaction, 'select'>
 
+const missionLayer = SettingLayerProjectValue.literal
+
 const layerColumns = {
   task: tasks.targetBranch,
   milestone: milestones.targetBranch,
-  project: projects.targetBranch
+  [missionLayer]: missions.targetBranch
 }
 
 /** The target branch a Task names, and its Milestone's and Project's. */
@@ -19,7 +21,7 @@ export const taskBranchLayers = (tx: Reader, workspaceId: string, taskId: string
       .select(layerColumns)
       .from(tasks)
       .leftJoin(milestones, eq(milestones.id, tasks.milestoneId))
-      .leftJoin(projects, eq(projects.id, tasks.projectId))
+      .leftJoin(missions, eq(missions.id, tasks.missionId))
       .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, workspaceId)))
       .limit(1),
     ([row]): TargetBranchLayers => row ?? {}
@@ -34,12 +36,12 @@ export const tasksTargeting = (tx: Reader, workspaceId: string, taskIds: readonl
           .select({ id: tasks.id })
           .from(tasks)
           .leftJoin(milestones, eq(milestones.id, tasks.milestoneId))
-          .leftJoin(projects, eq(projects.id, tasks.projectId))
+          .leftJoin(missions, eq(missions.id, tasks.missionId))
           .where(
             and(
               inArray(tasks.id, [...taskIds]),
               eq(tasks.workspaceId, workspaceId),
-              or(eq(tasks.targetBranch, branch), eq(milestones.targetBranch, branch), eq(projects.targetBranch, branch))
+              or(eq(tasks.targetBranch, branch), eq(milestones.targetBranch, branch), eq(missions.targetBranch, branch))
             )
           ),
         rows => new Set(rows.map(row => row.id))
@@ -68,7 +70,7 @@ export const branchDeliversInto = (
 
     if (own.milestone === branch) return unlessItself(deliversInto(own, defaultBranch, 'milestone'))
 
-    if (own.project === branch) return unlessItself(deliversInto(own, defaultBranch, 'project'))
+    if (own[missionLayer] === branch) return unlessItself(deliversInto(own, defaultBranch, missionLayer))
 
     const taskRepository = sql`coalesce(${tasks.repoBindingId}, ${teamDeliverySettings.defaultRepoBindingId})`
 
@@ -79,25 +81,25 @@ export const branchDeliversInto = (
     )
 
     const candidates = yield* tx
-      .select({ milestone: milestones.targetBranch, project: projects.targetBranch })
-      .from(projects)
-      .innerJoin(tasks, eq(tasks.projectId, projects.id))
+      .select({ milestone: milestones.targetBranch, [missionLayer]: missions.targetBranch })
+      .from(missions)
+      .innerJoin(tasks, eq(tasks.missionId, missions.id))
       .leftJoin(teamDeliverySettings, eq(teamDeliverySettings.teamId, tasks.teamId))
-      .leftJoin(milestones, and(eq(milestones.projectId, projects.id), eq(milestones.targetBranch, branch)))
+      .leftJoin(milestones, and(eq(milestones.missionId, missions.id), eq(milestones.targetBranch, branch)))
       .where(
         and(
-          eq(projects.workspaceId, workspaceId),
+          eq(missions.workspaceId, workspaceId),
           eq(tasks.workspaceId, workspaceId),
-          eq(projects.visibility, 'workspace'),
-          notInArray(projects.status, ['completed', 'canceled']),
-          or(eq(milestones.targetBranch, branch), eq(projects.targetBranch, branch)),
+          eq(missions.visibility, 'workspace'),
+          notInArray(missions.status, ['completed', 'canceled']),
+          or(eq(milestones.targetBranch, branch), eq(missions.targetBranch, branch)),
           inRepository
         )
       )
 
     const answers = new Set(
       candidates.map(layers =>
-        deliversInto(layers, defaultBranch, layers.milestone === branch ? 'milestone' : 'project')
+        deliversInto(layers, defaultBranch, layers.milestone === branch ? 'milestone' : missionLayer)
       )
     )
 

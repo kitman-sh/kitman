@@ -155,7 +155,7 @@ export const announceTaskDelivery = (db: LiveWriter, workspaceId: string) =>
   })
 
 /** Announces that an open ChangeRequest's delivery state changed, as a Project's page shows of the one delivering it. */
-export const announceProjectDelivery = (db: LiveWriter, workspaceId: string) =>
+export const announceMissionDelivery = (db: LiveWriter, workspaceId: string) =>
   announceChange(db, {
     workspaceId,
     type: LiveEventTypes.TaskSettingsChanged,

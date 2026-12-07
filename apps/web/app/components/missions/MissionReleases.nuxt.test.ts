@@ -53,7 +53,7 @@ const repositories = [
       status: 'completed',
       outcome: 'deploy_failed',
       failed: true,
-      kind: 'project',
+      kind: 'mission',
       published: { runId: 'run-7', tag: '0.15.0', revision: 'abc' },
       createdAt: '2026-11-27T11:00:00.000Z'
     },
@@ -61,7 +61,7 @@ const repositories = [
     inputDefaults: [
       {
         when: 'release-due',
-        defaults: [{ field: 'deployTarget', value: 'staging', layer: 'project', when: 'release-due' }]
+        defaults: [{ field: 'deployTarget', value: 'staging', layer: 'mission', when: 'release-due' }]
       }
     ]
   },
@@ -96,7 +96,7 @@ const plan = {
   tasks: [{ id: 'task-2', key: 'KIT-2', title: 'Faster totals' }],
   deployTarget: 'staging',
   input: { deployTarget: 'staging' },
-  inputSources: [{ field: 'deployTarget', layer: 'project', when: 'release-due' }]
+  inputSources: [{ field: 'deployTarget', layer: 'mission', when: 'release-due' }]
 }
 
 const docsPlan = { ...plan, repoBindingId: 'repo-2', repository: 'acme/docs' }
@@ -113,7 +113,7 @@ const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
   const request = new Request(input, init)
   const path = new URL(request.url).pathname
 
-  if (request.method === 'POST' && path.endsWith('/projects/project-1/release')) {
+  if (request.method === 'POST' && path.endsWith('/missions/project-1/release')) {
     const text = await request.text()
 
     sent.push(JSON.parse(text))
@@ -131,7 +131,7 @@ const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
     })
   }
 
-  if (path.endsWith('/projects/project-1')) return Response.json({ id: 'project-1', ...project })
+  if (path.endsWith('/missions/project-1')) return Response.json({ id: 'project-1', ...project })
 
   return Response.json({ items: [] })
 }
@@ -163,7 +163,7 @@ afterEach(() => {
 
 enableAutoUnmount(afterEach)
 
-describe('a Project page’s repositories', () => {
+describe('a Mission page’s repositories', () => {
   test('say where its work is, what waits, what it released and the Input its Releases take', async () => {
     const wrapper = await mount()
     const [platform, docs] = wrapper.findAll('[data-project-repository]')
@@ -180,7 +180,7 @@ describe('a Project page’s repositories', () => {
       'deploy failed; Release now deploys 0.15.0 again, cutting nothing'
     )
     expect(platform?.find('[data-release-defaults]').text()).toContain('deployTarget = "staging"')
-    expect(platform?.find('[data-release-defaults]').text()).toContain('from its Project, for release-due')
+    expect(platform?.find('[data-release-defaults]').text()).toContain('from its Mission, for release-due')
     expect(docs?.find('[data-target-branch]').text()).toBe(
       'Its work merges into main, the default branch, so nothing needs to deliver it.'
     )

@@ -25,12 +25,12 @@ import {
   defaultWorkflow,
   evolveTask,
   formatTaskKey,
-  Project,
-  ProjectId,
-  ProjectNotFound,
+  Mission,
+  MissionId,
+  MissionNotFound,
   Milestone,
   MilestoneId,
-  MilestoneNotInProject,
+  MilestoneNotInMission,
   PlanTask,
   ParentCycle,
   parseTaskKey,
@@ -461,8 +461,8 @@ describe('Labels', () => {
 describe('planning a Task', () => {
   const alpha = MilestoneId.make('alpha')
 
-  const project = new Project({
-    id: ProjectId.make('launch'),
+  const project = new Mission({
+    id: MissionId.make('launch'),
     workspaceId: 'ws-1',
     name: 'Launch',
     status: 'active',
@@ -490,15 +490,15 @@ describe('planning a Task', () => {
     const elsewhere = MilestoneId.make('elsewhere')
 
     expect(plan({ projectId: project.id, milestoneId: elsewhere })).toEqual(
-      Result.fail(new MilestoneNotInProject({ milestoneId: elsewhere, projectId: project.id }))
+      Result.fail(new MilestoneNotInMission({ milestoneId: elsewhere, projectId: project.id }))
     )
-    expect(plan({ milestoneId: alpha })).toEqual(Result.fail(new MilestoneNotInProject({ milestoneId: alpha })))
+    expect(plan({ milestoneId: alpha })).toEqual(Result.fail(new MilestoneNotInMission({ milestoneId: alpha })))
   })
 
   test('refuses a Project the facts do not hold', () => {
-    const other = ProjectId.make('other')
+    const other = MissionId.make('other')
 
-    expect(plan({ projectId: other })).toEqual(Result.fail(new ProjectNotFound({ projectId: other })))
+    expect(plan({ projectId: other })).toEqual(Result.fail(new MissionNotFound({ projectId: other })))
   })
 
   test('clearing the Project clears the Milestone, recording what it was', () => {

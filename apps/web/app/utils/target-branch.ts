@@ -68,7 +68,7 @@ export const targetBranchAtom = Atom.family((key: string) => {
         ? api.getTaskTargetBranch(scope.taskId)
         : scope.kind === 'milestone'
           ? api.getMilestoneTargetBranch(scope.workspaceId, scope.projectId, scope.milestoneId)
-          : api.getProjectTargetBranch(scope.workspaceId, scope.projectId)
+          : api.getMissionTargetBranch(scope.workspaceId, scope.projectId)
     )
   )
 })
@@ -80,6 +80,6 @@ export const setTargetBranchAtom = kitmanRuntime.fn(
         ? api.setTaskTargetBranch(scope.taskId, { targetBranch })
         : scope.kind === 'milestone'
           ? api.setMilestoneTargetBranch(scope.workspaceId, scope.projectId, scope.milestoneId, { targetBranch })
-          : api.setProjectTargetBranch(scope.workspaceId, scope.projectId, { targetBranch })
+          : api.setMissionTargetBranch(scope.workspaceId, scope.projectId, { targetBranch })
     ).pipe(Reactivity.mutation(scope.kind === 'task' ? [] : [missionsKey(scope.workspaceId)]))
 )

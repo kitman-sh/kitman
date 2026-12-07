@@ -42,7 +42,7 @@ describe('file-tasks', () => {
     Effect.runPromise(
       Effect.gen(function* () {
         const { run, requests } = yield* filing({
-          input: { tickets, projectId: 'project-1' },
+          input: { tickets, missionId: 'project-1' },
           outputs: { 'plan-review': { concerns: [] } }
         })
 
@@ -55,7 +55,7 @@ describe('file-tasks', () => {
             concerns: []
           })
         )
-        expect(requests).toEqual([{ tickets, projectId: 'project-1', planReviewed: true }])
+        expect(requests).toEqual([{ tickets, missionId: 'project-1', planReviewed: true }])
         expect(run.agentLaunches.map(({ step, agent }) => [step, agent])).toEqual([['plan-review', 'plan-reviewer']])
 
         const prompt = run.agentLaunches[0]?.prompt ?? ''

@@ -5,8 +5,8 @@ import type { JsonValue } from '@kitman/core/runtime-type'
 import {
   VisionCommands,
   VisionQueries,
-  ProjectCommands,
-  ProjectQueries,
+  MissionCommands,
+  MissionQueries,
   LabelCommands,
   LabelQueries,
   SavedViewCommands,
@@ -18,7 +18,7 @@ import {
   TaskTypeCommands,
   TaskTypeQueries,
   type VisionView,
-  type ProjectView,
+  type MissionView,
   type SavedViewView,
   type TaskTypeView,
   type TaskView
@@ -26,14 +26,14 @@ import {
 import {
   VisionId,
   VisionNotFound,
-  ProjectId,
-  ProjectNotFound,
+  MissionId,
+  MissionNotFound,
   LabelId,
   LabelNameTaken,
   LabelNotFound,
   MemberNotInWorkspace,
   MilestoneId,
-  MilestoneNotInProject,
+  MilestoneNotInMission,
   presetQuery,
   RepositoryNotFound,
   SavedViewId,
@@ -60,7 +60,7 @@ import {
   WorkflowStateId,
   TaskBatchFailed
 } from '@kitman/tasks/domain'
-import { ApplicationError, ProjectReleases, RunOperations } from '@kitman/application'
+import { ApplicationError, MissionReleases, RunOperations } from '@kitman/application'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import { describe, expect, it } from '@effect/vitest'
@@ -130,8 +130,8 @@ const unused = () => Effect.die('not used')
 
 const snoozeEnd = toDate('2026-10-16T09:00:00.000Z')
 
-const launch: ProjectView = {
-  id: ProjectId.make('launch'),
+const launch: MissionView = {
+  id: MissionId.make('launch'),
   name: 'Launch',
   leadId: UserId.make('user_1'),
   status: 'active',
@@ -151,7 +151,7 @@ const growth: VisionView = {
   status: 'active',
   progress: { completed: 1, total: 2 },
   health: { off_track: 0, at_risk: 0, on_track: 0, no_update: 1 },
-  projects: [{ id: ProjectId.make('launch'), name: 'Launch', status: 'active', progress: { completed: 1, total: 2 } }],
+  projects: [{ id: MissionId.make('launch'), name: 'Launch', status: 'active', progress: { completed: 1, total: 2 } }],
   removedVisionLinks: [],
   visibility: 'workspace',
   memberIds: [UserId.make('user_1')],
@@ -188,7 +188,7 @@ const savedView: SavedViewView = {
 function testApp(
   commands: Partial<typeof TaskCommands.Service> = {},
   labelCommands: Partial<typeof LabelCommands.Service> = {},
-  projectCommands: Partial<typeof ProjectCommands.Service> = {},
+  projectCommands: Partial<typeof MissionCommands.Service> = {},
   typeCommands: Partial<typeof TaskTypeCommands.Service> = {},
   options: {
     readonly visionCommands?: Partial<typeof VisionCommands.Service>
@@ -300,13 +300,13 @@ function testApp(
       TaskTypeCommands.of({ create: unused, update: unused, setDefault: unused, remove: unused, ...typeCommands })
     ),
     Context.add(
-      ProjectQueries,
-      ProjectQueries.of({
+      MissionQueries,
+      MissionQueries.of({
         list: () => Effect.succeed({ items: [launch] }),
         get: input =>
           input.projectId === launch.id
             ? Effect.succeed(launch)
-            : Effect.fail(new ProjectNotFound({ projectId: input.projectId })),
+            : Effect.fail(new MissionNotFound({ projectId: input.projectId })),
         progress: () => Effect.succeed(launchProgress),
         tasks: () => Effect.succeed({ items: [task] }),
         updates: unused,
@@ -314,8 +314,8 @@ function testApp(
       })
     ),
     Context.add(
-      ProjectCommands,
-      ProjectCommands.of({
+      MissionCommands,
+      MissionCommands.of({
         create: unused,
         update: unused,
         delete: unused,
@@ -414,7 +414,7 @@ function testApp(
       } as never
     ),
     Context.add(
-      ProjectReleases,
+      MissionReleases,
       // SAFETY: test double; only the members this test exercises are provided.
       { delivery: () => Effect.succeed({ repositories: [] }) } as never
     ),
@@ -1124,11 +1124,11 @@ describe('Task routes', () => {
     Effect.gen(function* () {
       const { call } = testApp()
 
-      expect(yield* call('GET', '/projects')).toEqual({ status: 200, json: { items: [launch] } })
-      expect(yield* call('GET', '/projects/launch')).toEqual({ status: 200, json: { ...launch, repositories: [] } })
-      expect(yield* call('GET', '/projects/launch/progress')).toEqual({ status: 200, json: launchProgress })
-      expect(yield* call('GET', '/projects/launch/tasks')).toEqual({ status: 200, json: { items: [task] } })
-      expect((yield* call('GET', '/projects/nope')).status).toBe(404)
+      expect(yield* call('GET', '/missions')).toEqual({ status: 200, json: { items: [launch] } })
+      expect(yield* call('GET', '/missions/launch')).toEqual({ status: 200, json: { ...launch, repositories: [] } })
+      expect(yield* call('GET', '/missions/launch/progress')).toEqual({ status: 200, json: launchProgress })
+      expect(yield* call('GET', '/missions/launch/tasks')).toEqual({ status: 200, json: { items: [task] } })
+      expect((yield* call('GET', '/missions/nope')).status).toBe(404)
     })
   )
 
@@ -1177,13 +1177,13 @@ describe('Task routes', () => {
       )
 
       const responses = [
-        yield* call('POST', '/projects', { name: 'Launch', targetDate: '2026-12-01' }),
-        yield* call('PATCH', '/projects/launch', { status: 'active', targetDate: null }),
-        yield* call('POST', '/projects/launch/milestones', { name: 'Alpha' }),
-        yield* call('PATCH', '/projects/launch/milestones/alpha', { name: 'Alpha one' }),
-        yield* call('POST', '/projects/launch/milestones/reorder', { milestoneIds: ['alpha'] }),
-        yield* call('DELETE', '/projects/launch/milestones/alpha'),
-        yield* call('DELETE', '/projects/launch')
+        yield* call('POST', '/missions', { name: 'Launch', targetDate: '2026-12-01' }),
+        yield* call('PATCH', '/missions/launch', { status: 'active', targetDate: null }),
+        yield* call('POST', '/missions/launch/milestones', { name: 'Alpha' }),
+        yield* call('PATCH', '/missions/launch/milestones/alpha', { name: 'Alpha one' }),
+        yield* call('POST', '/missions/launch/milestones/reorder', { milestoneIds: ['alpha'] }),
+        yield* call('DELETE', '/missions/launch/milestones/alpha'),
+        yield* call('DELETE', '/missions/launch')
       ]
 
       expect(responses.map(response => response.status)).toEqual([200, 200, 200, 200, 200, 200, 200])
@@ -1241,8 +1241,8 @@ describe('Task routes', () => {
       const responses = [
         yield* call('POST', '/visions', { name: 'Growth', targetDate: '2026-12-31' }),
         yield* call('PATCH', '/visions/growth', { status: 'active', ownerId: null }),
-        yield* call('PUT', '/visions/growth/projects/launch'),
-        yield* call('DELETE', '/visions/growth/projects/launch'),
+        yield* call('PUT', '/visions/growth/missions/launch'),
+        yield* call('DELETE', '/visions/growth/missions/launch'),
         yield* call('DELETE', '/visions/growth')
       ]
 
@@ -1284,7 +1284,7 @@ describe('Task routes', () => {
       const { call } = testApp({
         plan: input =>
           input.milestoneId === 'elsewhere'
-            ? Effect.fail(new MilestoneNotInProject({ milestoneId: input.milestoneId }))
+            ? Effect.fail(new MilestoneNotInMission({ milestoneId: input.milestoneId }))
             : Effect.sync(() => {
                 received.push([input.projectId, input.milestoneId])
 

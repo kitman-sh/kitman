@@ -250,7 +250,7 @@ describe('build', () => {
 
         const run = yield* testLoop(build, {
           context: buildContext,
-          input: { ...words, taskId: 'task-2', deliversTo: { target: 'epic_branch', layer: 'project' }, epic },
+          input: { ...words, taskId: 'task-2', deliversTo: { target: 'epic_branch', layer: 'mission' }, epic },
           outputs: { ...synced, 'implemented/implement': { ...implemented, criteria: [] } },
           verifications: { 'rallied/reviewed/verify': passing('r1') },
           children: { 'rallied/reviewed/review': review([]) },
@@ -274,11 +274,11 @@ describe('build', () => {
         expect(run.agentLaunches.find(launch => launch.step === 'rallied/reviewed/sync')?.prompt).toContain(
           'origin/feature/KIT-1'
         )
-        expect(run.result).toMatchObject(Exit.succeed({ deliversTo: { target: 'epic_branch', layer: 'project' } }))
+        expect(run.result).toMatchObject(Exit.succeed({ deliversTo: { target: 'epic_branch', layer: 'mission' } }))
       })
     ))
 
-  it("starts on its Project's target branch, which Kitman makes first, and merges that branch in", () =>
+  it("starts on its Mission's target branch, which Kitman makes first, and merges that branch in", () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const { activities } = host()
@@ -316,7 +316,7 @@ describe('build', () => {
           },
           input: {
             ...words,
-            deliversTo: { target: 'epic_branch', layer: 'project' },
+            deliversTo: { target: 'epic_branch', layer: 'mission' },
             epic: {
               taskId: 'task-epic',
               key: 'KIT-1',

@@ -140,7 +140,7 @@ const Input = Schema.Struct({
   }),
   releaseTrigger: Schema.optional(ReleaseTrigger).annotate({
     description:
-      "This Run's own release trigger, over its Project's, Team's and Workspace's; `merge` releases this merge, as for a hotfix."
+      "This Run's own release trigger, over its Mission's, Team's and Workspace's; `merge` releases this merge, as for a hotfix."
   }),
   backportTo: Schema.optional(Schema.Array(Schema.String)).annotate({
     description:
@@ -152,11 +152,11 @@ const Input = Schema.Struct({
   ...DeliveryFields
 })
 
-const layerWords = { run: 'this Run', project: 'its Project', team: 'its Team', workspace: 'the Workspace' } as const
+const layerWords = { run: 'this Run', mission: 'its Mission', team: 'its Team', workspace: 'the Workspace' } as const
 
 const releaseWhenWords = {
   milestone: 'when its Milestone is done',
-  project: 'when its Project is done',
+  mission: 'when its Mission is done',
   manual: 'when a person, a Schedule or a Loop starts it'
 } as const
 
@@ -2497,7 +2497,7 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Shepherding => {
  * of spinning; past its third ci-fix, whatever each found, it stops as handed back without asking. Left for a person to
  * merge, it watches the target for up to a week, runs the repository's checks that read the target again at the head each time the target moves, and catches up when they fail, as when the target
  * gained a migration the head's own does not build on. After merging it starts Release only when its release trigger is
- * `merge`; under a Milestone or Project trigger that completion starts Release instead, and under `manual` a person, a
+ * `merge`; under a Milestone or Mission trigger that completion starts Release instead, and under `manual` a person, a
  * Schedule or a Loop does. Then it offers a Backport for each other live branch of the repository, and starts one for
  * each its `backportTo` names. A Team can turn on starting it when the forge fails the pipeline of a ChangeRequest that
  * delivers a Task. With `hold` it does all of this but merge: it catches up a ChangeRequest that is only behind too,
@@ -2718,7 +2718,7 @@ export default defineLoop({
           )
         }
 
-      // A Milestone's or Project's completion starts its Release; this merge does not, unless the Run says so.
+      // A Milestone's or Mission's completion starts its Release; this merge does not, unless the Run says so.
       const releases = releasesOn(releaseWhen)
 
       if (releases !== 'merge')

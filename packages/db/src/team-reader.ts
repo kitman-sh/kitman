@@ -1,7 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm'
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core'
 import * as Context from 'effect/Context'
-import { visionMembers, visions, projectMembers, projects, teamMembers, teams } from './schema'
+import { visionMembers, visions, missionMembers, missions, teamMembers, teams } from './schema'
 
 /** The person a read is for; none when an agent acts for nobody. */
 export type TeamReaderValue = { readonly person: string | undefined }
@@ -21,6 +21,6 @@ const privateTo =
 
 export const readableTeam = privateTo(teams, teamMembers, 'team_id')
 
-export const readableProject = privateTo(projects, projectMembers, 'project_id')
+export const readableMission = privateTo(missions, missionMembers, 'mission_id')
 
 export const readableVision = privateTo(visions, visionMembers, 'vision_id')

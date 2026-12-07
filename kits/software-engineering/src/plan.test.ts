@@ -126,7 +126,7 @@ const host = (
         run: (request: typeof CreateTasksRequest.Type) =>
           Effect.sync(() => {
             created.push(request.tickets.map(entry => entry.key))
-            projects.push(request.projectId)
+            projects.push(request.missionId)
             planReviewed.push(request.planReviewed === true)
             building.push(request.builds === true ? 'builds' : request.releases === true ? 'releases' : undefined)
 
@@ -1010,13 +1010,13 @@ describe('plan', () => {
       })
     ))
 
-  it('files the plan as Tasks in its Project when nobody answers, or implements it when started to', () =>
+  it('files the plan as Tasks in its Mission when nobody answers, or implements it when started to', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const filing = host()
 
         const filed = yield* planLoop({
-          input: { words: 'add SSO', projectId: 'project-1' },
+          input: { words: 'add SSO', missionId: 'project-1' },
           outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
           activities: filing.activities
         })

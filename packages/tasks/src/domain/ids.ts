@@ -21,17 +21,17 @@ export const LabelId = Schema.String.pipe(Schema.brand('LabelId'))
 
 export type LabelId = typeof LabelId.Type
 
-export const ProjectId = Schema.String.pipe(Schema.brand('ProjectId'))
+export const MissionId = Schema.String.pipe(Schema.brand('ProjectId'))
 
-export type ProjectId = typeof ProjectId.Type
+export type MissionId = typeof MissionId.Type
 
 export const VisionId = Schema.String.pipe(Schema.brand('VisionId'))
 
 export type VisionId = typeof VisionId.Type
 
-export const ProjectUpdateId = Schema.String.pipe(Schema.brand('ProjectUpdateId'))
+export const MissionUpdateId = Schema.String.pipe(Schema.brand('ProjectUpdateId'))
 
-export type ProjectUpdateId = typeof ProjectUpdateId.Type
+export type MissionUpdateId = typeof MissionUpdateId.Type
 
 export const MilestoneId = Schema.String.pipe(Schema.brand('MilestoneId'))
 

@@ -163,7 +163,7 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
           ...(kind === undefined ? undefined : { kind })
         })
       ),
-    createTasks: ({ tickets, projectId, ...pickup }, { lease, options }) =>
+    createTasks: ({ tickets, missionId, ...pickup }, { lease, options }) =>
       Effect.map(
         journal(options.clientId, lease, store =>
           store.createPlanTasks(
@@ -173,7 +173,7 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
               ...(outcome === undefined ? undefined : { outcome }),
               ...(repoBindingId === undefined ? undefined : { repoBindingId })
             })),
-            projectId,
+            missionId,
             pickup
           )
         ),
@@ -216,12 +216,19 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       withHostEffects(options, lease, effects => effects.openChangeRequests(lease, { authors })),
     ownChangeRequests: (_request, { lease, options }) =>
       withHostEffects(options, lease, effects => effects.ownChangeRequests(lease)),
-    transcripts: (request, { lease, step, options }) =>
+    transcripts: ({ missionId, fileIntoMissionId, ...request }, { lease, step, options }) =>
       Effect.gen(function* () {
         const program = yield* programCaller(options.clientId)
         const readTranscripts = yield* required(runners.readTranscripts)
 
-        return yield* call(readTranscripts(program.as, program.runnerId, lease, { step, ...request }))
+        return yield* call(
+          readTranscripts(program.as, program.runnerId, lease, {
+            step,
+            ...request,
+            ...(missionId === undefined ? undefined : { projectId: missionId }),
+            ...(fileIntoMissionId === undefined ? undefined : { fileIntoProjectId: fileIntoMissionId })
+          })
+        )
       }),
     propose: (proposal, { lease, step, options }) =>
       Effect.gen(function* () {
@@ -239,7 +246,7 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
                     title: proposal.title,
                     description: proposal.description,
                     ...(proposal.teamId === undefined ? undefined : { teamId: proposal.teamId }),
-                    ...(proposal.projectId === undefined ? undefined : { projectId: proposal.projectId }),
+                    ...(proposal.missionId === undefined ? undefined : { projectId: proposal.missionId }),
                     ...(proposal.key === undefined ? undefined : { key: proposal.key }),
                     citations: proposal.citations
                   }
@@ -253,14 +260,14 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
           ...(made.task === undefined ? undefined : { task: made.task })
         }
       }),
-    projectActivity: ({ projectId }, { lease, options }) =>
+    projectActivity: ({ missionId }, { lease, options }) =>
       Effect.gen(function* () {
         const program = yield* programCaller(options.clientId)
         const readProject = yield* required(runners.readProject)
 
-        return yield* call(readProject(program.as, program.runnerId, lease, projectId))
+        return yield* call(readProject(program.as, program.runnerId, lease, missionId))
       }),
-    draftUpdate: ({ writtenFrom: { since, ...writtenFrom }, ...request }, { lease, options }) =>
+    draftUpdate: ({ writtenFrom: { since, ...writtenFrom }, missionId, ...request }, { lease, options }) =>
       Effect.gen(function* () {
         const program = yield* programCaller(options.clientId)
         const draftUpdate = yield* required(runners.draftUpdate)
@@ -268,6 +275,7 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
         return yield* call(
           draftUpdate(program.as, program.runnerId, lease, {
             ...request,
+            projectId: missionId,
             writtenFrom: { ...writtenFrom, ...(since === undefined ? undefined : { since }) }
           })
         )

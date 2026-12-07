@@ -23,6 +23,9 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 
 const migration = '20261025234351_checkpoint_sessions_as_run_files'
 
+// Its Run is still running, so it cannot cross the Mission rename, which refuses unsettled Runs.
+const missionRename = '20261207104805_mission_rename'
+
 const sessionKey = 'step-checkpoints/workspace/attempt-1/session.gz'
 
 const countedSessionKey = 'step-checkpoints/workspace/review-1/session.gz'
@@ -127,7 +130,7 @@ contract('keeping checkpoint sessions as Run Files', () => {
             yield* (yield* ObjectStorage).put(sessionKey, session, 'application/gzip')
             yield* (yield* ObjectStorage).put(countedSessionKey, session, 'application/gzip')
 
-            yield* (yield* Migrations).applyFrom(migration)
+            yield* (yield* Migrations).applyFrom(migration, missionRename)
 
             for (const _ of [1, 2]) yield* measureLegacyCheckpoints(db, yield* ObjectStorage)
 

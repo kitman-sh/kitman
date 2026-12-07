@@ -9,28 +9,28 @@ Kitman picks no release flow for you. A Team composes its own from three setting
 
 - **Where work merges**: the repository's default branch, or the [target branch](/docs/projects-and-views#the-branch-a-projects-a-milestones-or-a-tasks-work-merges-into) a Project, a Milestone or a Task names.
 - **When Release runs**: the [Release Trigger](/docs/projects-and-views#when-a-project-releases): on each merge (`merge`), when a Milestone is done (`milestone`), when the Project is done (`project`), or only when a person, a Schedule or a Loop starts it (`manual`). It holds no work back and picks no branch or version.
-- **What a Release does**: its Inputs, which a Workspace, Team or Project sets as [Input Defaults](/docs/loop-operations#input-defaults), for every Release or for one When Clause: `milestone` for a Milestone that does not finish its Project, `project` for the Project's close. The ones the flows below use are `scheme`, the Version Scheme (`auto`, `project-name`, `semver-tags` or `calver`); `bumpPolicy` (`outcome`, `conventional-commits`, `labels` or `fixed`); `prerelease`, such as `rc`; `land`, the branch to merge into before tagging; and `deploy` and `deployTarget`.
+- **What a Release does**: its Inputs, which a Workspace, Team or Project sets as [Input Defaults](/docs/loop-operations#input-defaults), for every Release or for one When Clause: `milestone` for a Milestone that does not finish its Project, `project` for the Project's close. The ones the flows below use are `scheme`, the Version Scheme (`auto`, `mission-version`, `semver-tags` or `calver`); `bumpPolicy` (`outcome`, `conventional-commits`, `labels` or `fixed`); `prerelease`, such as `rc`; `land`, the branch to merge into before tagging; and `deploy` and `deployTarget`.
 
 Each flow below shows the settings first, then the Kit code that does the same. The trigger and target branches are settings in both: Kit code replaces the Input Defaults, with a fork of Release whose When Clauses carry `values`, a Layer, or a Schedule. A When Clause's `values` sit below every Input Default, so a Project's own default still wins. Deploy a Team's Kit with `kitman deploy --team <team>`: its Release replaces the Workspace's for that Team, and its Agents and every other Loop still come from the Workspace's Kits. `kitman loop show release` lists every Input with its description and default.
 
 Two things hold in every flow:
 
-- **Several repositories.** Each repository releases by itself. A finished Milestone or Project records one `release.due` for each repository its Tasks are in, and each starts its own Release, which gates, versions and tags that repository alone. A version read from the Project's name is the same in each; one read from tags is each repository's own. Kitman has no release that spans repositories.
+- **Several repositories.** Each repository releases by itself. A finished Milestone or Project records one `release.due` for each repository its Tasks are in, and each starts its own Release, which gates, versions and tags that repository alone. A version read from the Project's planned version is the same in each; one read from tags is each repository's own. Kitman has no release that spans repositories.
 - **A Project that gets a target branch after its work merged.** Nothing moves. Work already merged into the default branch stays there and ships with that branch's next Release, open ChangeRequests keep the target they have, and only Runs that start afterwards take the new branch.
 
 ## Flow 0: Versioned Projects, release candidates per Milestone, on trunk
 
-Name each Project by its version and a title, such as `0.14.0 - Release flows`, and work on the default branch.
+Give each Project a planned version, such as `0.14.0` with `kitman project update <project> --planned-version 0.14.0`, name it by a title, such as `Release flows`, and work on the default branch.
 
 **Settings.**
 
 ```sh
 kitman release team KIT milestone
-kitman loop input release --team KIT --when milestone scheme=project-name
-kitman loop input release --team KIT --when project scheme=project-name
+kitman loop input release --team KIT --when milestone scheme=mission-version
+kitman loop input release --team KIT --when project scheme=mission-version
 ```
 
-The two Input Defaults are optional: `auto`, the default scheme, already reads the version from a Project named by one, and falls back to semver from tags for a Project that is not.
+The two Input Defaults are optional: `auto`, the default scheme, already reads a Project's planned version, and falls back to semver from tags for a Project that has none.
 
 **Kit code.** None: the shipped Kit does this as it is.
 
@@ -66,7 +66,7 @@ const release = defineLoop({
   when: (loops.release.when ?? []).map(clause => {
     if (clause.name === 'milestone') return { ...clause, values: { prerelease: 'rc', deploy: false } }
 
-    if (clause.name === 'project') return { ...clause, values: { land: true } }
+    if (clause.name === 'mission') return { ...clause, values: { land: true } }
 
     return clause
   })
@@ -75,7 +75,7 @@ const release = defineLoop({
 export default defineKit({ loops: [release] })
 ```
 
-**What ships when.** Each Task's ChangeRequest targets `release/checkout`, and Shepherd merges it there. Each Milestone that does not finish the Project gates and tags the head of `release/checkout` as the next candidate, such as `0.15.0-rc.1` for a Project named `0.15.0 - Checkout redesign`, or the next version from the tags with `-rc.N` for one named otherwise, and deploys nothing. The Project's close gates the branch, asks once to release the notes, lands `release/checkout` into the default branch with the Land Loop, and tags that merge with the full version, which deploys to production. Nothing on the default branch ships the Project's work before that.
+**What ships when.** Each Task's ChangeRequest targets `release/checkout`, and Shepherd merges it there. Each Milestone that does not finish the Project gates and tags the head of `release/checkout` as the next candidate, such as `0.15.0-rc.1` for a Project planned for `0.15.0`, or the next version from the tags with `-rc.N` for one with no planned version, and deploys nothing. The Project's close gates the branch, asks once to release the notes, lands `release/checkout` into the default branch with the Land Loop, and tags that merge with the full version, which deploys to production. Nothing on the default branch ships the Project's work before that.
 
 The shipped Kit keeps the branch's ChangeRequest open and mergeable: the first merge into `release/checkout` opens its ChangeRequest into the default branch, and when that ChangeRequest conflicts, Land merges the default branch in and settles it, held, so it merges only at the close. A conflict Land cannot settle reaches the Project lead's Inbox.
 

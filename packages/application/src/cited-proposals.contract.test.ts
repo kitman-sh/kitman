@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { createId } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
-  projects,
+  missions as projects,
   tasks,
   teams,
   memories,
@@ -483,7 +483,7 @@ contract('Proposals that cite Transcripts, against Postgres', () => {
           yield* seedTeam(db, { workspaceId, teamId: app, key: 'APP' })
           yield* seedTask(db, { id: taskId, workspaceId, teamId: app, key: 'APP', number: 1 })
           yield* db.insert(projects).values({ id: projectId, workspaceId, name: 'Release', status: 'active' })
-          yield* db.update(tasks).set({ projectId }).where(eq(tasks.id, taskId))
+          yield* db.update(tasks).set({ missionId: projectId }).where(eq(tasks.id, taskId))
           yield* db.update(runs).set({ taskId }).where(eq(runs.id, planned.runId))
         })
       )

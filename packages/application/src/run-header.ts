@@ -7,8 +7,8 @@ import {
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
-import { changeRequests, projects, repoBindings, type runs, tasks, users } from '@kitman/db'
-import { readableProject, readableTeam, TeamReader } from '@kitman/db/team-reader'
+import { changeRequests, missions, repoBindings, type runs, tasks, users } from '@kitman/db'
+import { readableMission, readableTeam, TeamReader } from '@kitman/db/team-reader'
 import { and, desc, eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -48,9 +48,9 @@ const readableScope = (db: KitmanDb['Service'], scope: ReleaseScope) =>
     if (reader === undefined) return scope
 
     const [shown] = yield* db
-      .select({ id: projects.id })
-      .from(projects)
-      .where(and(eq(projects.id, scope.projectId), readableProject(projects.id, reader)))
+      .select({ id: missions.id })
+      .from(missions)
+      .where(and(eq(missions.id, scope.missionId), readableMission(missions.id, reader)))
       .limit(1)
 
     const readable =
@@ -75,7 +75,7 @@ const readableScope = (db: KitmanDb['Service'], scope: ReleaseScope) =>
     return shown === undefined
       ? {
           kind: scope.kind,
-          projectId: scope.projectId,
+          missionId: scope.missionId,
           ...(scope.milestoneId === undefined ? undefined : { milestoneId: scope.milestoneId }),
           tasks: tasksShown
         }

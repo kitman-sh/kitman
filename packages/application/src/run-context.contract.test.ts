@@ -10,8 +10,8 @@ import {
   changeRequests,
   members,
   organizations,
-  projectMembers,
-  projects,
+  missionMembers as projectMembers,
+  missions as projects,
   repoBindings,
   runnerReplicas,
   runners,
@@ -27,7 +27,7 @@ import {
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTeam } from '@kitman/db/test-tasks'
-import { ProjectCommands, TaskCommands, TeamCommands } from '@kitman/tasks/application'
+import { MissionCommands as ProjectCommands, TaskCommands, TeamCommands } from '@kitman/tasks/application'
 import { UserId, type Actor } from '@kitman/tasks/domain'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import { eq } from 'drizzle-orm'
@@ -99,7 +99,7 @@ const eventOf = (
         producer,
         transactionId: eventId,
         eventId,
-        aggregate: { kind: 'project', id: workspaceId },
+        aggregate: { kind: 'mission', id: workspaceId },
         aggregateVersion: 1
       },
       auth: { mode: 'transactional_outbox', producer, transactionId: eventId }
@@ -340,7 +340,7 @@ contract('A Run’s context, on Postgres', () => {
           type: { id: type.id, name: type.name },
           ...(type.outcome === null ? undefined : { outcome: type.outcome })
         },
-        project: { id: project.id, name: '0.14.0 - Release flows' },
+        mission: { id: project.id, name: '0.14.0 - Release flows' },
         milestone: { id: milestone.id, name: 'First' },
         team: { id: team.id, key: team.key, delivery: 'auto' },
         repository: {
@@ -375,7 +375,7 @@ contract('A Run’s context, on Postgres', () => {
             db.update(tasks).set({ title: 'Renamed' }).where(eq(tasks.id, task.id)),
             db
               .update(projects)
-              .set({ name: '0.15.0 - Later', releaseTrigger: 'project' })
+              .set({ name: '0.15.0 - Later', releaseTrigger: 'mission' })
               .where(eq(projects.id, project.id))
           ])
         )
@@ -386,7 +386,7 @@ contract('A Run’s context, on Postgres', () => {
       expect(claimed?.context).toEqual(row.contextJson)
       expect(claimed?.context).toMatchObject({
         task: { title: 'Read the context' },
-        project: { name: '0.14.0 - Release flows' },
+        mission: { name: '0.14.0 - Release flows' },
         releaseTrigger: { trigger: 'merge', layer: 'workspace' }
       })
     })
@@ -405,7 +405,7 @@ contract('A Run’s context, on Postgres', () => {
       // The Team is the Workspace's to read, and a member of nothing private stands for its readers.
       const row = yield* run(admit)
 
-      expect(row.contextJson?.project).toEqual({ id: project.id })
+      expect(row.contextJson?.mission).toEqual({ id: project.id })
       expect(row.contextJson?.milestone).toEqual({ id: milestone.id })
       expect(row.contextJson?.task?.title).toBe('Read the context')
     })
@@ -503,14 +503,14 @@ contract('A Run’s context, on Postgres', () => {
           Effect.all([
             db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, team.id)),
             db.update(projects).set({ visibility: 'private' }).where(eq(projects.id, project.id)),
-            db.insert(projectMembers).values({ projectId: project.id, userId: ada }).onConflictDoNothing()
+            db.insert(projectMembers).values({ missionId: project.id, userId: ada }).onConflictDoNothing()
           ])
         )
       )
 
       const shown = yield* run(contextOf())
 
-      expect(shown.project).toEqual({ id: project.id, name: '0.14.0 - Release flows' })
+      expect(shown.mission).toEqual({ id: project.id, name: '0.14.0 - Release flows' })
       expect(shown.task?.title).toBe('Read the context')
 
       const grace = UserId.make(`${workspaceId}-grace`)
@@ -526,7 +526,7 @@ contract('A Run’s context, on Postgres', () => {
 
       const hidden = yield* run(contextOf())
 
-      expect(hidden.project).toEqual({ id: project.id })
+      expect(hidden.mission).toEqual({ id: project.id })
     })
   )
 
@@ -538,24 +538,24 @@ contract('A Run’s context, on Postgres', () => {
         Effect.flatMap(KitmanDb, db =>
           Effect.andThen(
             db.insert(workspaceReleaseSettings).values({ workspaceId, releaseTrigger: 'milestone' }),
-            db.update(tasks).set({ projectId: null, milestoneId: null }).where(eq(tasks.id, task.id))
+            db.update(tasks).set({ missionId: null, milestoneId: null }).where(eq(tasks.id, task.id))
           )
         )
       )
 
       const context = yield* run(contextOf())
 
-      expect(context.project).toBeUndefined()
+      expect(context.mission).toBeUndefined()
       expect(context.releaseTrigger).toEqual({
         trigger: 'milestone',
         layer: 'workspace',
-        fallback: { trigger: 'merge', reason: 'no_project' }
+        fallback: { trigger: 'merge', reason: 'no_mission' }
       })
 
       // A Run's own trigger is kept as it is.
-      const own = yield* run(contextOf({ input: { taskId: task.id, releaseTrigger: 'project' } }))
+      const own = yield* run(contextOf({ input: { taskId: task.id, releaseTrigger: 'mission' } }))
 
-      expect(own.releaseTrigger).toEqual({ trigger: 'project', layer: 'run' })
+      expect(own.releaseTrigger).toEqual({ trigger: 'mission', layer: 'run' })
     })
   )
 
@@ -576,7 +576,7 @@ contract('A Run’s context, on Postgres', () => {
   it.effect('gives a Release with no Task the Project and Milestone the release.due Kitman recorded ships', () =>
     Effect.gen(function* () {
       const { workspaceId, project, milestone, contextOf } = yield* workspace('Release scope')
-      const releaseScope = { kind: 'milestone', projectId: project.id, milestoneId: milestone.id }
+      const releaseScope = { kind: 'milestone', missionId: project.id, milestoneId: milestone.id }
       const recorded = eventOf(workspaceId, 'release.due', { releaseScope }, 'domain')
 
       const context = yield* run(
@@ -584,7 +584,7 @@ contract('A Run’s context, on Postgres', () => {
       )
 
       expect(context.task).toBeUndefined()
-      expect(context.project).toEqual({ id: project.id, name: '0.14.0 - Release flows' })
+      expect(context.mission).toEqual({ id: project.id, name: '0.14.0 - Release flows' })
       expect(context.milestone).toEqual({ id: milestone.id, name: 'First' })
 
       // A webhook naming the same scope is not trusted to say what a Run ships.
@@ -594,7 +594,7 @@ contract('A Run’s context, on Postgres', () => {
         contextOf({ taskId: undefined, input: { releaseScope }, automatic: { event: forged } })
       )
 
-      expect(untrusted.project).toBeUndefined()
+      expect(untrusted.mission).toBeUndefined()
     })
   )
 
@@ -703,7 +703,7 @@ contract('A Run’s context, on Postgres', () => {
         Effect.flatMap(KitmanDb, db =>
           Effect.andThen(
             db.update(runs).set({ status: 'completed' }).where(eq(runs.id, continued.id)),
-            db.update(tasks).set({ projectId: null, milestoneId: null }).where(eq(tasks.id, task.id))
+            db.update(tasks).set({ missionId: null, milestoneId: null }).where(eq(tasks.id, task.id))
           )
         )
       )
@@ -782,9 +782,9 @@ contract('A Run’s context, on Postgres', () => {
         admitted('release', { event: eventOf(workspaceId, 'change_request.ready', { taskId: task.id }) })
       )
 
-      expect(ready.inputJson).toMatchObject({ releaseWhen: { trigger: 'project', layer: 'workspace' } })
+      expect(ready.inputJson).toMatchObject({ releaseWhen: { trigger: 'mission', layer: 'workspace' } })
       expect((yield* run(admitted('shepherd'))).inputJson).toMatchObject({
-        releaseWhen: { trigger: 'project', layer: 'workspace' }
+        releaseWhen: { trigger: 'mission', layer: 'workspace' }
       })
     })
   )

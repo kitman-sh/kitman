@@ -94,8 +94,8 @@ export const NoteRequest = Schema.Struct({
 
 export const CreateTasksRequest = Schema.Struct({
   tickets: Schema.Array(PlanTicket),
-  /** The Project the Tasks land in. */
-  projectId: Schema.optionalKey(Schema.String),
+  /** The Mission the Tasks land in. */
+  missionId: Schema.optionalKey(Schema.String),
   /** The calling Loop builds the Tasks as its own Child Runs, so none is picked up for agents. */
   builds: Schema.optionalKey(Schema.Boolean),
   /** Picks up the Tasks the calling Loop made of these tickets with `builds`, which it will not build after all. */
@@ -457,10 +457,10 @@ export const TranscriptsRequest = Schema.Struct({
   days: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(31)),
   /** Reads only this Team's Runs. */
   teamId: Schema.optionalKey(Schema.String),
-  /** Reads only the Runs of this Project's Tasks. */
-  projectId: Schema.optionalKey(Schema.String),
-  /** A Project the Loop files into, refused before any Run is read when the person it acts for cannot read it. */
-  fileIntoProjectId: Schema.optionalKey(Schema.String)
+  /** Reads only the Runs of this Mission's Tasks. */
+  missionId: Schema.optionalKey(Schema.String),
+  /** A Mission the Loop files into, refused before any Run is read when the person it acts for cannot read it. */
+  fileIntoMissionId: Schema.optionalKey(Schema.String)
 })
 
 /**
@@ -519,8 +519,8 @@ export const ProposeRequest = Schema.Union([
     description: Schema.String,
     /** The Team the approver is offered first. */
     teamId: Schema.optional(Schema.String),
-    /** The Project the Task is filed into once approved. */
-    projectId: Schema.optionalKey(Schema.String),
+    /** The Mission the Task is filed into once approved. */
+    missionId: Schema.optionalKey(Schema.String),
     /**
      * A stable kebab-case name for what it is about. While a proposal with this key waits for a decision it is cited
      * again instead, and while the Task it filed is open the new Runs are commented on that Task.
@@ -545,15 +545,15 @@ export const ProposeResult = Schema.Struct({
 
 const Health = Schema.Literals(['on_track', 'at_risk', 'off_track'])
 
-export const ProjectActivityRequest = Schema.Struct({ projectId: Schema.String })
+export const ProjectActivityRequest = Schema.Struct({ missionId: Schema.String })
 
 /**
- * A Project's Runs and Task changes since its latest Update, as the person the Run acts for may read them: a Run's
+ * A Mission's Runs and Task changes since its latest Update, as the person the Run acts for may read them: a Run's
  * Transcript entries only where that person may read its repositories.
  */
 export const ProjectActivityResult = Schema.Struct({
-  project: Schema.Struct({ id: Schema.String, name: Schema.String }),
-  /** The latest Update's health; left out while the Project has none. */
+  mission: Schema.Struct({ id: Schema.String, name: Schema.String }),
+  /** The latest Update's health; left out while the Mission has none. */
   health: Schema.optional(Health),
   /** When the latest Update was posted; left out while there is none. */
   since: Schema.optional(Schema.String),
@@ -577,9 +577,9 @@ export const ProjectActivityResult = Schema.Struct({
 
 export type ProjectActivityResult = typeof ProjectActivityResult.Type
 
-/** A draft Project Update for the person the Run acts for, who reviews and posts it. */
+/** A draft Mission Update for the person the Run acts for, who reviews and posts it. */
 export const DraftUpdateRequest = Schema.Struct({
-  projectId: Schema.String,
+  missionId: Schema.String,
   health: Health,
   note: Schema.String,
   writtenFrom: Schema.Struct({
@@ -657,8 +657,8 @@ export const LiveBranchesRequest = Schema.Struct({
   changeRequestId: Schema.String
 })
 
-/** Why a branch is live: an open Project or Milestone merges into it, or a Release was cut from it since it left. */
-export const LiveBranchSource = Schema.Literals(['project', 'milestone', 'release'])
+/** Why a branch is live: an open Mission or Milestone merges into it, or a Release was cut from it since it left. */
+export const LiveBranchSource = Schema.Literals(['mission', 'milestone', 'release'])
 
 export const LiveBranch = Schema.Struct({
   branch: Schema.String,
@@ -927,11 +927,11 @@ export const ProposeStep = defineStep({
 export const ProjectActivityStep = defineStep({
   id: 'projectActivity',
   kind: 'project_activity',
-  capability: 'read_project',
+  capability: 'read_mission',
   request: ProjectActivityRequest,
   result: ProjectActivityResult,
   double: request =>
-    Effect.succeed({ project: { id: request.projectId, name: request.projectId }, runs: [], taskChanges: [] })
+    Effect.succeed({ mission: { id: request.missionId, name: request.missionId }, runs: [], taskChanges: [] })
 })
 
 export const PipelineStatusStep = defineStep({
@@ -1288,7 +1288,7 @@ export const openChangeRequests = OpenChangeRequestsStep.step
  */
 export const ownChangeRequests = (name: string) => OwnChangeRequestsStep.step(name, {})
 
-/** Drafts a Project Update for the person the Run acts for; a Run drafts once. Nothing a Loop calls posts one. */
+/** Drafts a Mission Update for the person the Run acts for; a Run drafts once. Nothing a Loop calls posts one. */
 export const draftUpdate = DraftUpdateStep.step
 
 /** The Loops this Run may call with `call(name, { id }, input)`, in its Team or in `request.taskId`'s. */

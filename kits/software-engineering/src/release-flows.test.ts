@@ -225,7 +225,7 @@ describe('the release flows as Kit code', () => {
 
     expect(manifest.when.map(clause => [clause.name, clause.values])).toEqual([
       ['milestone', { scheme: 'semver-tags' }],
-      ['project', { scheme: 'semver-tags' }],
+      ['mission', { scheme: 'semver-tags' }],
       ['change-request-ready', undefined]
     ])
   })

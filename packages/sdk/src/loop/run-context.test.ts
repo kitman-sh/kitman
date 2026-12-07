@@ -9,7 +9,7 @@ import type { PartialRunContext } from './run-context'
 
 const context = {
   task: { id: 'task-1', key: 'KIT-1', title: 'Read the context', type: { id: 'type-1', name: 'Feature' } },
-  project: { id: 'project-1', name: '0.14.0 - Release flows' },
+  mission: { id: 'project-1', name: '0.14.0 - Release flows' },
   milestone: { id: 'milestone-1' },
   team: { id: 'team-1', key: 'KIT', delivery: 'auto' },
   repository: {
@@ -17,7 +17,7 @@ const context = {
     defaultBranch: 'main'
   },
   branch: 'kitman/KIT-1/run-1',
-  baseBranch: { branch: 'release/2.x', layer: 'project' },
+  baseBranch: { branch: 'release/2.x', layer: 'mission' },
   startedBy: {
     kind: 'event',
     eventId: 'event-1',
@@ -26,7 +26,7 @@ const context = {
     whenClause: 'task.moved',
     attended: false
   },
-  releaseTrigger: { trigger: 'milestone', layer: 'project' }
+  releaseTrigger: { trigger: 'milestone', layer: 'mission' }
 } as const
 
 /** Says where the Run's work goes, from its context alone. */
@@ -40,7 +40,7 @@ const describing = defineLoop({
   capabilities: [],
   run: () =>
     Effect.gen(function* () {
-      const { task, project, milestone, team, baseBranch, startedBy, releaseTrigger } = yield* runContext
+      const { task, mission, milestone, team, baseBranch, startedBy, releaseTrigger } = yield* runContext
 
       const said = yield* Activity.make({
         name: 'say',
@@ -48,7 +48,7 @@ const describing = defineLoop({
         execute: Effect.succeed(
           [
             task?.key,
-            project?.name,
+            mission?.name,
             milestone?.name ?? milestone?.id,
             team?.delivery,
             baseBranch?.layer,
@@ -68,7 +68,7 @@ describe('runContext', () => {
       const first = yield* testLoop(describing, { input: {}, context })
 
       expect(first.result).toEqual(
-        Exit.succeed('KIT-1 0.14.0 - Release flows milestone-1 auto project task.moved milestone')
+        Exit.succeed('KIT-1 0.14.0 - Release flows milestone-1 auto mission task.moved milestone')
       )
 
       const replayed = yield* testLoop(describing, { input: {}, context, journal: first.journal })
@@ -94,10 +94,10 @@ describe('runContext', () => {
     Effect.gen(function* () {
       const run = yield* testLoop(describing, {
         input: {},
-        context: { ...context, task: undefined, project: undefined, milestone: undefined, team: undefined }
+        context: { ...context, task: undefined, mission: undefined, milestone: undefined, team: undefined }
       })
 
-      expect(run.result).toEqual(Exit.succeed('    project task.moved milestone'))
+      expect(run.result).toEqual(Exit.succeed('    mission task.moved milestone'))
     })
   )
 

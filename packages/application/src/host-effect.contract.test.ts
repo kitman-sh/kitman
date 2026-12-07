@@ -22,7 +22,7 @@ import {
   members,
   milestones,
   organizations,
-  projects,
+  missions as projects,
   citedProposals,
   proposalRevisions,
   proposals,
@@ -1873,7 +1873,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       const rows = yield* run(
         Effect.flatMap(KitmanDb, db =>
           db
-            .select({ projectId: tasks.projectId })
+            .select({ projectId: tasks.missionId })
             .from(tasks)
             .where(eq(tasks.id, made[0]?.taskId ?? ''))
         )
@@ -1882,7 +1882,9 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       expect(rows).toEqual([{ projectId }])
 
       // Left out, the Project is the one the Run's Task is in.
-      yield* run(Effect.flatMap(KitmanDb, db => db.update(tasks).set({ projectId }).where(eq(tasks.id, taskId))))
+      yield* run(
+        Effect.flatMap(KitmanDb, db => db.update(tasks).set({ missionId: projectId }).where(eq(tasks.id, taskId)))
+      )
 
       const defaulted = yield* run(
         Effect.flatMap(ProgramRunStore, store =>
@@ -1896,7 +1898,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
       expect(
         yield* run(
-          Effect.flatMap(KitmanDb, db => db.select({ projectId: tasks.projectId }).from(tasks).where(eq(tasks.id, web)))
+          Effect.flatMap(KitmanDb, db => db.select({ projectId: tasks.missionId }).from(tasks).where(eq(tasks.id, web)))
         )
       ).toEqual([{ projectId }])
     })
@@ -2999,7 +3001,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
               number: 3,
               title: 'Release work'
             })
-            yield* db.update(tasks).set({ projectId }).where(eq(tasks.id, projectTaskId))
+            yield* db.update(tasks).set({ missionId: projectId }).where(eq(tasks.id, projectTaskId))
           })
         )
 
@@ -3086,9 +3088,13 @@ contract('Host effects through the external-effect ledger against Postgres', () 
           yield* db
             .insert(projects)
             .values({ id: projectId, workspaceId, name: '0.15.0', status: 'active', targetBranch: 'release/0.15' })
-          yield* db
-            .insert(milestones)
-            .values({ id: milestoneId, projectId, name: 'First cut', position: 0, targetBranch: 'release/0.15-m1' })
+          yield* db.insert(milestones).values({
+            id: milestoneId,
+            missionId: projectId,
+            name: 'First cut',
+            position: 0,
+            targetBranch: 'release/0.15-m1'
+          })
           yield* seedTask(db, {
             id: milestoneTaskId,
             workspaceId,
@@ -3097,7 +3103,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
             number: 4,
             title: 'Milestone work'
           })
-          yield* db.update(tasks).set({ projectId, milestoneId }).where(eq(tasks.id, milestoneTaskId))
+          yield* db.update(tasks).set({ missionId: projectId, milestoneId }).where(eq(tasks.id, milestoneTaskId))
         })
       )
 
@@ -3135,9 +3141,13 @@ contract('Host effects through the external-effect ledger against Postgres', () 
             yield* db
               .insert(projects)
               .values({ id: projectId, workspaceId, name: '0.18.0', status: 'active', targetBranch: 'release/0.18' })
-            yield* db
-              .insert(milestones)
-              .values({ id: milestoneId, projectId, name: 'Cut', position: 0, targetBranch: 'release/0.18-m1' })
+            yield* db.insert(milestones).values({
+              id: milestoneId,
+              missionId: projectId,
+              name: 'Cut',
+              position: 0,
+              targetBranch: 'release/0.18-m1'
+            })
             yield* seedTask(db, {
               id: namingTaskId,
               workspaceId,
@@ -3148,7 +3158,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
             })
             yield* db
               .update(tasks)
-              .set({ projectId, milestoneId, targetBranch: 'release/0.18-m1' })
+              .set({ missionId: projectId, milestoneId, targetBranch: 'release/0.18-m1' })
               .where(eq(tasks.id, namingTaskId))
           })
         )
@@ -3195,9 +3205,13 @@ contract('Host effects through the external-effect ledger against Postgres', () 
           yield* db
             .insert(projects)
             .values({ id: projectId, workspaceId, name: '0.19.0', status: 'active', targetBranch: 'release/0.19' })
-          yield* db
-            .insert(milestones)
-            .values({ id: milestoneId, projectId, name: 'Cut', position: 0, targetBranch: 'release/0.19-m1' })
+          yield* db.insert(milestones).values({
+            id: milestoneId,
+            missionId: projectId,
+            name: 'Cut',
+            position: 0,
+            targetBranch: 'release/0.19-m1'
+          })
           yield* seedTask(db, {
             id: layeredTaskId,
             workspaceId,
@@ -3208,7 +3222,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
           })
           yield* db
             .update(tasks)
-            .set({ projectId, milestoneId, targetBranch: 'release/1.x' })
+            .set({ missionId: projectId, milestoneId, targetBranch: 'release/1.x' })
             .where(eq(tasks.id, layeredTaskId))
         })
       )
@@ -6036,7 +6050,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
             yield* db.insert(milestones).values([
               {
                 id: `${id}-live-rc`,
-                projectId: `${id}-live-open`,
+                missionId: `${id}-live-open`,
                 name: 'RC',
                 position: 0,
                 targetBranch: 'milestone/rc',
@@ -6045,7 +6059,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
               },
               {
                 id: `${id}-live-done`,
-                projectId: `${id}-live-open`,
+                missionId: `${id}-live-open`,
                 name: 'Done',
                 position: 1,
                 targetBranch: 'milestone/done',
@@ -6070,7 +6084,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
                 yield* db
                   .update(tasks)
                   .set({
-                    projectId: scope.projectId,
+                    missionId: scope.projectId,
                     milestoneId: scope.milestoneId ?? null,
                     repoBindingId: number === 44 ? null : repoBindingId
                   })
@@ -6137,7 +6151,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         expect({ branches: live.branches.filter(found => ours.has(found.branch)) }).toEqual({
           branches: [
             { branch: 'milestone/rc', source: 'milestone', name: 'RC' },
-            { branch: 'project/open', source: 'project', name: 'Project open' },
+            { branch: 'project/open', source: 'mission', name: 'Project open' },
             { branch: 'release/1.x', source: 'release', name: `${id}-1.1.0` }
           ]
         })
@@ -6166,7 +6180,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
           branches: [
             { branch: 'fix/live', source: 'release', name: `${id}-3.0.0` },
             { branch: 'milestone/rc', source: 'milestone', name: 'RC' },
-            { branch: 'project/open', source: 'project', name: 'Project open' },
+            { branch: 'project/open', source: 'mission', name: 'Project open' },
             { branch: 'release/1.x', source: 'release', name: `${id}-1.1.0` }
           ]
         })
@@ -6178,7 +6192,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
           branches: [
             { branch: 'fix/live', source: 'release', name: `${id}-3.0.0` },
             { branch: 'milestone/rc', source: 'milestone', name: 'RC' },
-            { branch: 'project/open', source: 'project', name: 'Project open' },
+            { branch: 'project/open', source: 'mission', name: 'Project open' },
             { branch: 'release/0.9', source: 'release', name: `${id}-0.9.1` },
             { branch: 'release/1.x', source: 'release', name: `${id}-1.1.0` }
           ]

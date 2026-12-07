@@ -12,9 +12,12 @@ import {
   deliveryBranches,
   type EpicDelivery,
   layeredTarget,
+  ReleaseDueProjectId,
+  ReleaseScopeProjectFields,
   renderBranchTemplate,
   resolveDeliveryTarget,
   type ResolvedDeliveryTarget,
+  SettingLayerProjectValue,
   type TargetBranchLayers
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -23,7 +26,7 @@ import { currentDate } from '@kitman/core/time'
 import {
   changeRequests,
   changeRequestTasks,
-  projects,
+  missions,
   repoBindings,
   teamDeliverySettings,
   tasks,
@@ -33,6 +36,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { linked } from './change-request-tasks'
 import { KitmanDb } from './db'
@@ -44,6 +48,10 @@ import { taskBranchLayers, tasksTargeting } from './target-branch'
 type Reader = Pick<Transaction, 'select'>
 
 const isTarget = Schema.is(DeliveryTarget)
+
+const ScopedMission = Schema.Struct({
+  releaseScope: Schema.Struct({ missionId: ReleaseScopeProjectFields.missionId })
+})
 
 const workspaceTarget = (tx: Reader, workspaceId: string) =>
   Effect.map(
@@ -67,14 +75,14 @@ const teamTarget = (tx: Reader, workspaceId: string, teamId: string | undefined)
         ([row]) => row?.target ?? null
       )
 
-const projectTarget = (tx: Reader, workspaceId: string, projectId: string | undefined | null) =>
+const missionTarget = (tx: Reader, workspaceId: string, projectId: string | undefined | null) =>
   projectId === undefined || projectId === null
     ? Effect.succeed(null)
     : Effect.map(
         tx
-          .select({ target: projects.deliveryTarget })
-          .from(projects)
-          .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
+          .select({ target: missions.deliveryTarget })
+          .from(missions)
+          .where(and(eq(missions.id, projectId), eq(missions.workspaceId, workspaceId)))
           .limit(1),
         ([row]) => row?.target ?? null
       )
@@ -92,7 +100,7 @@ export const resolveDeliveryTargetIn = (
   Effect.gen(function* () {
     return resolveDeliveryTarget({
       run: scope.run,
-      project: yield* projectTarget(tx, scope.workspaceId, scope.projectId),
+      [SettingLayerProjectValue.literal]: yield* missionTarget(tx, scope.workspaceId, scope.projectId),
       team: yield* teamTarget(tx, scope.workspaceId, scope.teamId),
       workspace: yield* workspaceTarget(tx, scope.workspaceId)
     })
@@ -156,7 +164,7 @@ const taskRow = (tx: Reader, workspaceId: string, taskId: string) =>
         id: tasks.id,
         key: tasks.taskKey,
         teamId: tasks.teamId,
-        projectId: tasks.projectId,
+        projectId: tasks.missionId,
         parentId: tasks.parentId,
         category: tasks.stateCategory
       })
@@ -313,7 +321,7 @@ export const landedBy = (
     return landed
   })
 
-type ProjectTask = {
+type MissionTask = {
   readonly id: string
   readonly key: string
   readonly teamId: string
@@ -321,14 +329,14 @@ type ProjectTask = {
   readonly category: string
 }
 
-type PlacedTask = ProjectTask & { readonly projectId: string | null }
+type PlacedTask = MissionTask & { readonly projectId: string | null }
 
 /** Each Task of a Project and every ancestor it has, with its Project, read a level at a time. */
-const withAncestors = (tx: Reader, workspaceId: string, projectId: string, listed: readonly ProjectTask[]) =>
+const withAncestors = (tx: Reader, workspaceId: string, projectId: string, listed: readonly MissionTask[]) =>
   Effect.gen(function* () {
     const known = new Map<string, PlacedTask>(listed.map(task => [task.id, { ...task, projectId }]))
     const asked = new Set<string>()
-    let level: readonly ProjectTask[] = listed
+    let level: readonly MissionTask[] = listed
 
     for (;;) {
       const missing = [
@@ -344,7 +352,7 @@ const withAncestors = (tx: Reader, workspaceId: string, projectId: string, liste
           id: tasks.id,
           key: tasks.taskKey,
           teamId: tasks.teamId,
-          projectId: tasks.projectId,
+          projectId: tasks.missionId,
           parentId: tasks.parentId,
           category: tasks.stateCategory
         })
@@ -368,7 +376,7 @@ export const awaitingEpic = (
   tx: Reader,
   workspaceId: string,
   projectId: string,
-  listed: readonly (ProjectTask & { readonly targetBranch: string | null })[]
+  listed: readonly (MissionTask & { readonly targetBranch: string | null })[]
 ) =>
   Effect.gen(function* () {
     const held = new Map<string, string>()
@@ -450,7 +458,7 @@ export const landedWithEpic = (tx: Reader, closing: Closing) =>
           id: tasks.id,
           teamId: tasks.teamId,
           stateCategory: tasks.stateCategory,
-          projectId: tasks.projectId,
+          projectId: tasks.missionId,
           milestoneId: tasks.milestoneId
         })
         .from(tasks)
@@ -568,12 +576,9 @@ export const epicReadyIn = (tx: Transaction, closings: readonly Closing[]) =>
   })
 
 /** The Project a taskless Run names, as a Release that release.due starts does. */
-const namedProject = (input: JsonObject) => {
-  if (RuntimeType.isString(input.projectId)) return input.projectId
-  const scope = input.releaseScope
-
-  return RuntimeType.isJsonObject(scope) && RuntimeType.isString(scope.projectId) ? scope.projectId : undefined
-}
+const namedMission = (input: JsonObject) =>
+  Option.getOrUndefined(Schema.decodeUnknownOption(ReleaseDueProjectId)(input))?.missionId ??
+  Option.getOrUndefined(Schema.decodeUnknownOption(ScopedMission)(input))?.releaseScope.missionId
 
 /** What a delivering Run is told and where it works. */
 export type Delivery = {
@@ -625,7 +630,7 @@ export const withDelivery = (
     const deliversTo: ResolvedDeliveryTarget = yield* resolveDeliveryTargetIn(tx, {
       workspaceId: run.workspaceId,
       teamId: above?.teamId ?? run.teamId,
-      projectId: above === undefined ? (task === undefined ? namedProject(input) : task.projectId) : above.projectId,
+      projectId: above === undefined ? (task === undefined ? namedMission(input) : task.projectId) : above.projectId,
       run: own
     })
 
@@ -694,12 +699,12 @@ export class DeliveryTargets extends Context.Service<
       teamId: string,
       target: DeliveryTarget | null
     ) => Effect.Effect<DeliveryTargetSetting, Error>
-    readonly project: (
+    readonly mission: (
       workspaceId: string,
       projectId: string,
       teamId?: string
     ) => Effect.Effect<DeliveryTargetSetting, Error>
-    readonly setProject: (
+    readonly setMission: (
       workspaceId: string,
       projectId: string,
       target: DeliveryTarget | null
@@ -724,12 +729,12 @@ export const DeliveryTargetsLive = Layer.effect(
         return settingOf(own, yield* resolveDeliveryTargetIn(db, { workspaceId, teamId }))
       })
 
-    const project = (workspaceId: string, projectId: string, teamId?: string) =>
+    const mission = (workspaceId: string, projectId: string, teamId?: string) =>
       Effect.gen(function* () {
         const [row] = yield* db
-          .select({ target: projects.deliveryTarget })
-          .from(projects)
-          .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
+          .select({ target: missions.deliveryTarget })
+          .from(missions)
+          .where(and(eq(missions.id, projectId), eq(missions.workspaceId, workspaceId)))
           .limit(1)
 
         if (row === undefined) return yield* new ApplicationNotFoundError('Project not found')
@@ -776,20 +781,20 @@ export const DeliveryTargetsLive = Layer.effect(
 
           return yield* team(workspaceId, teamId)
         }),
-      project,
-      setProject: (workspaceId, projectId, target) =>
+      mission,
+      setMission: (workspaceId, projectId, target) =>
         Effect.gen(function* () {
           const now = yield* currentDate
 
           const updated = yield* db
-            .update(projects)
+            .update(missions)
             .set({ deliveryTarget: target, updatedAt: now })
-            .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
-            .returning({ id: projects.id })
+            .where(and(eq(missions.id, projectId), eq(missions.workspaceId, workspaceId)))
+            .returning({ id: missions.id })
 
           if (updated.length === 0) return yield* new ApplicationNotFoundError('Project not found')
 
-          return yield* project(workspaceId, projectId)
+          return yield* mission(workspaceId, projectId)
         })
     })
   })

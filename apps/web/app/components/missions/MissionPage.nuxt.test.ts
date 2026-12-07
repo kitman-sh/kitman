@@ -120,7 +120,7 @@ const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
   const request = new Request(input, init)
   const path = new URL(request.url).pathname
 
-  if (request.method === 'DELETE' && path.endsWith('/projects/project-1') && deleteRefusal !== undefined)
+  if (request.method === 'DELETE' && path.endsWith('/missions/project-1') && deleteRefusal !== undefined)
     return Response.json({ message: deleteRefusal }, { status: 403 })
 
   if (request.method !== 'GET') {
@@ -133,22 +133,22 @@ const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
     return Response.json(path.endsWith('/target-branch') ? body : project)
   }
 
-  if (path.endsWith('/projects/project-1/target-branch')) return Response.json({ targetBranch: 'release/next' })
+  if (path.endsWith('/missions/project-1/target-branch')) return Response.json({ targetBranch: 'release/next' })
 
   if (path.endsWith('/milestones/alpha/target-branch'))
     return Response.json(sent.findLast(entry => entry.path === path)?.body ?? { targetBranch: null })
 
-  if (path.endsWith('/projects/project-1')) {
+  if (path.endsWith('/missions/project-1')) {
     projectReads += 1
 
-    if (projectStatus !== 200) return Response.json({ message: 'Project not read' }, { status: projectStatus })
+    if (projectStatus !== 200) return Response.json({ message: 'Mission not read' }, { status: projectStatus })
 
     return Response.json({ ...project, removedVisionLinks })
   }
 
-  if (path.endsWith('/projects/project-1/progress')) return Response.json(progress)
+  if (path.endsWith('/missions/project-1/progress')) return Response.json(progress)
 
-  if (path.endsWith('/projects/project-1/tasks')) return Response.json(tasks)
+  if (path.endsWith('/missions/project-1/tasks')) return Response.json(tasks)
 
   if (path.endsWith('/teams')) return Response.json({ items: [team] })
 
@@ -210,7 +210,7 @@ afterEach(() => {
 
 enableAutoUnmount(afterEach)
 
-describe('the Milestones of a Project page', () => {
+describe('the Milestones of a Mission page', () => {
   test('says in its Task list where each merged Task’s change is', async () => {
     const wrapper = await mountProject()
 
@@ -364,7 +364,7 @@ describe('the Milestones of a Project page', () => {
         .filter(found => found.text() === label)
         .at(-1)
 
-    expect(row?.text()).toContain("Its work merges into its Project's target branch")
+    expect(row?.text()).toContain("Its work merges into its Mission's target branch")
 
     await field.setValue('release/next-alpha')
     await button('Save')?.trigger('click')
@@ -375,12 +375,12 @@ describe('the Milestones of a Project page', () => {
     expect(sent).toEqual([
       {
         method: 'PUT',
-        path: '/v1/workspaces/ws-1/projects/project-1/milestones/alpha/target-branch',
+        path: '/v1/workspaces/ws-1/missions/project-1/milestones/alpha/target-branch',
         body: { targetBranch: 'release/next-alpha' }
       },
       {
         method: 'PUT',
-        path: '/v1/workspaces/ws-1/projects/project-1/milestones/alpha/target-branch',
+        path: '/v1/workspaces/ws-1/missions/project-1/milestones/alpha/target-branch',
         body: { targetBranch: null }
       }
     ])
@@ -440,7 +440,7 @@ describe('the Milestones of a Project page', () => {
     await choose(wrapper, 'Alpha cut', 'Delete')
     await milestoneRows(wrapper)[0]
       ?.findAll('button')
-      .find(button => button.text() === 'Delete Alpha cut, keeping its Tasks in the Project')
+      .find(button => button.text() === 'Delete Alpha cut, keeping its Tasks in the Mission')
       ?.trigger('click')
     await flushPromises()
 
@@ -479,12 +479,12 @@ const markdownProject: ProjectDetail = {
 
 const markdownProgress: ProjectProgress = { overall: { completed: 0, total: 0 }, milestones: [], teams: [] }
 
-describe('the Release section of a Project page', () => {
-  test('says a Project releasing on each merge, its own setting or inherited, never cuts its version', async () => {
+describe('the Release section of a Mission page', () => {
+  test('says a Mission releasing on each merge, its own setting or inherited, never cuts its version', async () => {
     const wrapper = await mountProject()
 
     expect(wrapper.find('section[aria-labelledby="project-release"]').text()).toContain(
-      'On each merge, whether set here or inherited, Release ships each merge under the next version tag and never cuts this Project’s version'
+      'On each merge, whether set here or inherited, Release ships each merge under the next version tag and never cuts this Mission’s version'
     )
   })
 })
@@ -494,9 +494,9 @@ describe('MissionPage markdown description', () => {
     vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
       const path = new URL(input instanceof Request ? input.url : input.toString(), 'http://kitman.test').pathname
 
-      if (path.endsWith('/projects/launch')) return Response.json(markdownProject)
+      if (path.endsWith('/missions/launch')) return Response.json(markdownProject)
 
-      if (path.endsWith('/projects/launch/progress')) return Response.json(markdownProgress)
+      if (path.endsWith('/missions/launch/progress')) return Response.json(markdownProgress)
 
       return Response.json({ items: [] })
     })
@@ -525,7 +525,7 @@ describe('MissionPage markdown description editing', () => {
 
       const path = new URL(request.url).pathname
 
-      if (path.endsWith(`/projects/${projectId}`) && request.method !== 'GET') {
+      if (path.endsWith(`/missions/${projectId}`) && request.method !== 'GET') {
         const body = await request.json()
         const response = saved(body)
 
@@ -534,9 +534,9 @@ describe('MissionPage markdown description editing', () => {
         return response
       }
 
-      if (path.endsWith(`/projects/${projectId}`)) return Response.json(current)
+      if (path.endsWith(`/missions/${projectId}`)) return Response.json(current)
 
-      if (path.endsWith(`/projects/${projectId}/progress`)) return Response.json(markdownProgress)
+      if (path.endsWith(`/missions/${projectId}/progress`)) return Response.json(markdownProgress)
 
       return Response.json({ items: [] })
     })
@@ -574,7 +574,7 @@ describe('MissionPage markdown description editing', () => {
   })
 })
 
-describe("a Project page's target branch", () => {
+describe("a Mission page's target branch", () => {
   test('reads it, sets another, refuses a name git does not take, and clears it', async () => {
     const wrapper = await mountProject()
     const field = wrapper.find('input[aria-label="Target branch"]')
@@ -598,14 +598,14 @@ describe("a Project page's target branch", () => {
     expect(sent).toEqual([
       {
         method: 'PUT',
-        path: '/v1/workspaces/ws-1/projects/project-1/target-branch',
+        path: '/v1/workspaces/ws-1/missions/project-1/target-branch',
         body: { targetBranch: 'release/0.14' }
       },
-      { method: 'PUT', path: '/v1/workspaces/ws-1/projects/project-1/target-branch', body: { targetBranch: null } }
+      { method: 'PUT', path: '/v1/workspaces/ws-1/missions/project-1/target-branch', body: { targetBranch: null } }
     ])
   })
 
-  test('reads the Project again once it is saved, so where its work is shows the new branch', async () => {
+  test('reads the Mission again once it is saved, so where its work is shows the new branch', async () => {
     const wrapper = await mountProject()
     const field = wrapper.find('input[aria-label="Target branch"]')
     const before = projectReads
@@ -621,16 +621,16 @@ describe("a Project page's target branch", () => {
   })
 })
 
-describe('a Project page', () => {
+describe('a Mission page', () => {
   const openActions = async (wrapper: Awaited<ReturnType<typeof mountProject>>) => {
-    await wrapper.get('article > header button[aria-label="Project actions"]').trigger('keydown', { key: 'Enter' })
+    await wrapper.get('article > header button[aria-label="Mission actions"]').trigger('keydown', { key: 'Enter' })
     await flushPromises()
 
     return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
   }
 
   const confirmDelete = async (wrapper: Awaited<ReturnType<typeof mountProject>>) => {
-    menuItem(await openActions(wrapper), 'Delete project')?.click()
+    menuItem(await openActions(wrapper), 'Delete mission')?.click()
     await flushPromises()
     await wrapper
       .get('article > header')
@@ -650,12 +650,12 @@ describe('a Project page', () => {
     await confirmDelete(wrapper)
 
     expect(sent).toEqual([
-      expect.objectContaining({ method: 'DELETE', path: '/v1/workspaces/ws-1/projects/project-1' })
+      expect.objectContaining({ method: 'DELETE', path: '/v1/workspaces/ws-1/missions/project-1' })
     ])
   })
 
   test('says a refused Delete in its header, where it was pressed', async () => {
-    deleteRefusal = 'Only Project leads delete Projects'
+    deleteRefusal = 'Only Mission leads delete Missions'
 
     try {
       const wrapper = await mountProject()
@@ -669,7 +669,7 @@ describe('a Project page', () => {
   })
 })
 
-describe("a Project page's Vision", () => {
+describe("a Mission page's Vision", () => {
   test('lists the removed Vision links the API shows its reader', async () => {
     removedVisionLinks = [
       {
@@ -693,7 +693,7 @@ describe("a Project page's Vision", () => {
     }
   })
 
-  test('stops showing its removed Vision links once the API no longer shows the Project, even after another failure', async () => {
+  test('stops showing its removed Vision links once the API no longer shows the Mission, even after another failure', async () => {
     removedVisionLinks = [
       {
         projectId: 'project-1',
@@ -725,7 +725,7 @@ describe("a Project page's Vision", () => {
     }
   })
 
-  test('shows no removed Vision links from the Project as last read, when reading it again failed', async () => {
+  test('shows no removed Vision links from the Mission as last read, when reading it again failed', async () => {
     removedVisionLinks = [
       {
         projectId: 'project-1',
@@ -770,7 +770,7 @@ describe("a Project page's Vision", () => {
       const wrapper = await mountProject()
 
       expect(wrapper.get('#project-vision-replaces').text()).toBe(
-        'A Project serves one Vision; choosing one replaces any it serves.'
+        'A Mission serves one Vision; choosing one replaces any it serves.'
       )
     } finally {
       visionItems = []
@@ -785,7 +785,7 @@ describe("a Project page's Vision", () => {
   })
 })
 
-describe('the Project page header', () => {
+describe('the Mission page header', () => {
   test('labels its status, health, lead, target date, visibility and Teams', async () => {
     const wrapper = await mountProject()
     const meta = wrapper.get('article > header .kitman-plan-meta')
@@ -803,17 +803,17 @@ describe('the Project page header', () => {
     expect(wrapper.get('article > header').text()).toContain('1 of 3 Tasks done')
   })
 
-  test('shows the shared breadcrumbs, Projects then this Project', async () => {
+  test('shows the shared breadcrumbs, Missions then this Mission', async () => {
     const wrapper = await mountProject()
     const crumbs = wrapper.get('nav[aria-label="Breadcrumb"]')
 
     expect(crumbs.classes()).toContain('kitman-crumbs')
-    expect(crumbs.get('a').attributes('href')).toBe('/projects')
+    expect(crumbs.get('a').attributes('href')).toBe('/missions')
     expect(crumbs.get('[aria-current="page"]').text()).toBe(project.name)
   })
 })
 
-describe('the Tasks of a Project page', () => {
+describe('the Tasks of a Mission page', () => {
   const taskRow = (wrapper: Awaited<ReturnType<typeof mountProject>>, key: string) =>
     wrapper.findAll('.kitman-project-tasks li').find(row => row.text().includes(key))
 
@@ -831,13 +831,13 @@ describe('the Tasks of a Project page', () => {
     expect(open?.text()).toContain('Unassigned')
   })
 
-  test('leave out the Team when the Project is in one Team', async () => {
+  test('leave out the Team when the Mission is in one Team', async () => {
     const wrapper = await mountProject()
 
     expect(wrapper.find('.kitman-project-tasks').text()).not.toContain('Kitman')
   })
 
-  test('show the Team when the Project spans several Teams', async () => {
+  test('show the Team when the Mission spans several Teams', async () => {
     const design = { id: 'team-2', key: 'DES', name: 'Design' }
 
     tasks.items.push({ ...task('4', 'beta', 'unstarted'), team: design })
@@ -850,5 +850,16 @@ describe('the Tasks of a Project page', () => {
     } finally {
       tasks.items.pop()
     }
+  })
+})
+
+describe('the Mission routes', () => {
+  test('serve the Mission list and page under /missions, and /projects is no route', () => {
+    const router = useRouter()
+
+    expect(router.resolve('/missions').matched.map(route => route.path)).toEqual(['/missions'])
+    expect(router.resolve('/missions/launch').matched.map(route => route.path)).toEqual(['/missions/:id()'])
+    expect(router.resolve('/projects').matched).toEqual([])
+    expect(router.resolve('/projects/launch').matched).toEqual([])
   })
 })

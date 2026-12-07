@@ -13,14 +13,19 @@ import {
   fixedBump,
   labelBump,
   outcomeBump,
-  projectName,
+  missionVersion,
+  retiredSchemeReason,
   semverTags,
   testLoop,
   type ReleaseChange,
   type TagVersions,
   type TestLoopScript,
   type VersionRequest,
-  type VersionSchemeService
+  type VersionSchemeName,
+  VersionSchemeInputName,
+  type VersionSchemeService,
+  versionScheme,
+  versionSchemeLayer
 } from './index'
 
 /** A Loop that asks `scheme` for the versions of `request` and gives them as its Output. */
@@ -60,13 +65,13 @@ const rcTagged = (highest: number): TagVersions => ({
   series: [{ series: '0.14.0-rc.', highest }]
 })
 
-describe('project-name', () => {
-  const project = { name: '0.14.0 - Release flows' }
+describe('mission-version', () => {
+  const project = { plannedVersion: '0.14.0' }
 
   it.effect('gives the next release candidate for a Milestone and the plain version at the Project’s close', () =>
     Effect.gen(function* () {
       const milestone = yield* read(
-        projectName,
+        missionVersion,
         { revision: 'abc123', project: { ...project, candidate: true } },
         { version: rcTagged(2) }
       )
@@ -80,12 +85,12 @@ describe('project-name', () => {
         { step: 'version', revision: 'abc123', series: ['0.14.0-rc.', 'v0.14.0-rc.'] }
       ])
 
-      const first = yield* read(projectName, { revision: 'abc123', project: { ...project, candidate: true } })
+      const first = yield* read(missionVersion, { revision: 'abc123', project: { ...project, candidate: true } })
 
       expect(first.versions).toMatchObject({ next: { minor: '0.14.0-rc.1' } })
 
       const close = yield* read(
-        projectName,
+        missionVersion,
         { revision: 'abc123', project: { ...project, candidate: false } },
         {
           version: tags
@@ -101,7 +106,7 @@ describe('project-name', () => {
     () =>
       Effect.gen(function* () {
         const web = yield* read(
-          projectName,
+          missionVersion,
           { revision: 'abc123', prefix: 'web-v', project: { ...project, candidate: true } },
           { version: { ...rcTagged(1), previous: { tag: 'web-v0.13.0', version: '0.13.0', revision: 'abc000' } } }
         )
@@ -110,7 +115,7 @@ describe('project-name', () => {
         expect(web.launches).toEqual([{ step: 'version', revision: 'abc123', prefix: 'web-v', series: ['0.14.0-rc.'] }])
 
         const kept = yield* read(
-          projectName,
+          missionVersion,
           { revision: 'abc123', project: { ...project, candidate: true } },
           {
             version: {
@@ -127,7 +132,7 @@ describe('project-name', () => {
         expect(kept.versions).toMatchObject({ next: { minor: 'v0.14.0-rc.8' } })
 
         const close = yield* read(
-          projectName,
+          missionVersion,
           { revision: 'abc123', prefix: 'web-v', project: { ...project, candidate: false } },
           { version: tags }
         )
@@ -143,7 +148,7 @@ describe('project-name', () => {
         const laterPatch = { version: { ...tags, series: [{ series: '0.14.', highest: 1 }] } }
 
         const named = yield* read(
-          projectName,
+          missionVersion,
           { revision: 'abc123', project: { ...project, candidate: false } },
           laterPatch
         )
@@ -152,7 +157,7 @@ describe('project-name', () => {
         expect(named.launches).toEqual([{ step: 'version', revision: 'abc123' }])
 
         const candidate = yield* read(
-          projectName,
+          missionVersion,
           { revision: 'abc123', project: { ...project, candidate: true } },
           {
             version: {
@@ -172,7 +177,7 @@ describe('project-name', () => {
   it.effect('moves to the first free patch once a revert reopened a Project whose close was released', () =>
     Effect.gen(function* () {
       const close = yield* read(
-        projectName,
+        missionVersion,
         { revision: 'abc123', project: { ...project, candidate: false, reopened: true } },
         { version: { ...tags, series: [{ series: '0.14.', highest: 0 }] } }
       )
@@ -181,7 +186,7 @@ describe('project-name', () => {
       expect(close.launches).toEqual([{ step: 'version', revision: 'abc123', series: ['0.14.', 'v0.14.'] }])
 
       const milestone = yield* read(
-        projectName,
+        missionVersion,
         { revision: 'abc123', project: { ...project, candidate: true, reopened: true } },
         {
           version: { ...tags, series: [{ series: '0.14.', highest: 0 }] },
@@ -197,11 +202,11 @@ describe('project-name', () => {
     })
   )
 
-  it.effect('gives no version, taking no Step, when the name holds none', () =>
+  it.effect('gives no version, taking no Step, when the Project has no planned version', () =>
     Effect.gen(function* () {
-      const unnamed = yield* read(projectName, {
+      const unnamed = yield* read(missionVersion, {
         revision: 'abc123',
-        project: { name: 'Release flows', candidate: true }
+        project: { candidate: true }
       })
 
       expect(unnamed.versions).toBeNull()
@@ -211,11 +216,11 @@ describe('project-name', () => {
 })
 
 describe('semver-tags', () => {
-  it.effect('takes no version from a Project named by one', () =>
+  it.effect('takes no version from a Project with a planned one', () =>
     Effect.gen(function* () {
       const named = yield* read(
         semverTags,
-        { revision: 'abc123', project: { name: '0.11.0', candidate: false } },
+        { revision: 'abc123', project: { plannedVersion: '0.11.0', candidate: false } },
         { version: tags }
       )
 
@@ -226,26 +231,42 @@ describe('semver-tags', () => {
 })
 
 describe('auto', () => {
-  it.effect('uses the Project’s name when it holds a version, and semver from tags otherwise', () =>
+  it.effect('uses the Project’s planned version when it has one, and semver from tags otherwise', () =>
     Effect.gen(function* () {
-      const named = yield* read(
+      const planned = yield* read(
         auto,
-        { revision: 'abc123', project: { name: '0.14.0 - Release flows', candidate: false } },
+        { revision: 'abc123', project: { plannedVersion: '0.14.0', candidate: false } },
         { version: tags }
       )
 
-      expect(named.versions).toMatchObject({ next: { minor: '0.14.0', patch: '0.14.0' } })
+      expect(planned.versions).toMatchObject({ next: { minor: '0.14.0', patch: '0.14.0' } })
 
-      const unnamed = yield* read(
-        auto,
-        { revision: 'abc123', project: { name: 'Release flows', candidate: false } },
-        { version: tags }
-      )
+      const unplanned = yield* read(auto, { revision: 'abc123', project: { candidate: false } }, { version: tags })
 
-      expect(unnamed.versions).toEqual(tags)
-      expect(unnamed.launches).toEqual([{ step: 'version', revision: 'abc123' }])
+      expect(unplanned.versions).toEqual(tags)
+      expect(unplanned.launches).toEqual([{ step: 'version', revision: 'abc123' }])
     })
   )
+})
+
+describe('project-name', () => {
+  it('is refused in Kit code and in an Input, naming mission-version', () => {
+    const reason =
+      "The project-name Version Scheme is gone: name mission-version, which reads the Project's planned version"
+
+    expect(retiredSchemeReason('project-name')).toBe(reason)
+    // SAFETY: Kit code in JavaScript can still pass the retired name that the type no longer allows.
+    const retired = 'project-name' as VersionSchemeName
+
+    expect(() => versionScheme(retired)).toThrow(reason)
+    expect(() => versionSchemeLayer({ ...semverTags, name: 'project-name' })).toThrow(reason)
+
+    const refused = Schema.decodeExit(VersionSchemeInputName)('project-name')
+
+    expect(Exit.isFailure(refused)).toBe(true)
+    expect(String(refused)).toContain('mission-version')
+    expect(Exit.isSuccess(Schema.decodeExit(VersionSchemeInputName)('mission-version'))).toBe(true)
+  })
 })
 
 describe('calver', () => {

@@ -146,7 +146,7 @@
       "project_activity/project/1": {
         "_tag": "Success",
         "value": {
-          "project": {
+          "mission": {
             "id": "project",
             "name": "project"
           },
@@ -317,7 +317,7 @@
       "id": "memory-propose"
     },
     "project": {
-      "project": {
+      "mission": {
         "id": "project",
         "name": "project"
       },
@@ -567,7 +567,7 @@
       "kind": "project_activity",
       "status": "succeeded",
       "result": {
-        "project": {
+        "mission": {
           "id": "project",
           "name": "project"
         },

@@ -1,8 +1,8 @@
 import { safeFailureSummary } from '@kitman/core'
-import { projectUpdates, runs, taskHistory, tasks, workflowStates } from '@kitman/db'
+import { missionUpdates, runs, taskHistory, tasks, workflowStates } from '@kitman/db'
 import { and, asc, desc, eq, gt, isNotNull, ne, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
-import { actsForOf, readableOf, readableProjectFor, transcriptOf, type Readable } from './cited-proposals'
+import { actsForOf, readableOf, readableMissionFor, transcriptOf, type Readable } from './cited-proposals'
 import type { Transaction } from './program-journal'
 
 const runLimit = 50
@@ -20,7 +20,7 @@ const changeWords = (event: string) => {
  * A Project's Runs and Task changes since its latest posted Update, other than `run` itself, as the person `run` acts
  * for: a Run's Transcript entries only where `readableAs` admits its repositories.
  */
-export const projectActivityForRun = (
+export const missionActivityForRun = (
   db: Transaction,
   input: {
     readonly run: Pick<typeof runs.$inferSelect, 'id' | 'workspaceId' | 'triggerJson'>
@@ -32,13 +32,13 @@ export const projectActivityForRun = (
     const actsFor = yield* actsForOf(input.run)
     const workspaceId = input.run.workspaceId
 
-    const project = yield* readableProjectFor(db, workspaceId, input.projectId, actsFor)
+    const project = yield* readableMissionFor(db, workspaceId, input.projectId, actsFor)
 
     const [latest] = yield* db
-      .select({ health: projectUpdates.health, postedAt: projectUpdates.postedAt })
-      .from(projectUpdates)
-      .where(and(eq(projectUpdates.projectId, project.id), isNotNull(projectUpdates.postedAt)))
-      .orderBy(desc(projectUpdates.postedAt), desc(projectUpdates.id))
+      .select({ health: missionUpdates.health, postedAt: missionUpdates.postedAt })
+      .from(missionUpdates)
+      .where(and(eq(missionUpdates.missionId, project.id), isNotNull(missionUpdates.postedAt)))
+      .orderBy(desc(missionUpdates.postedAt), desc(missionUpdates.id))
       .limit(1)
 
     const since = latest?.postedAt ?? undefined
@@ -59,7 +59,7 @@ export const projectActivityForRun = (
       .where(
         and(
           eq(runs.workspaceId, workspaceId),
-          eq(tasks.projectId, project.id),
+          eq(tasks.missionId, project.id),
           ne(runs.id, input.run.id),
           since === undefined ? undefined : gt(runs.updatedAt, since)
         )
@@ -100,7 +100,7 @@ export const projectActivityForRun = (
       .where(
         and(
           eq(tasks.workspaceId, workspaceId),
-          eq(tasks.projectId, project.id),
+          eq(tasks.missionId, project.id),
           since === undefined ? undefined : gt(taskHistory.occurredAt, since)
         )
       )
@@ -108,7 +108,7 @@ export const projectActivityForRun = (
       .limit(changeLimit)
 
     return {
-      project,
+      mission: project,
       ...(latest === undefined ? undefined : { health: latest.health }),
       ...(since === undefined ? undefined : { since: since.toISOString() }),
       runs: read,

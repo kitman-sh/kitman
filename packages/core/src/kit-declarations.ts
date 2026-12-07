@@ -6,6 +6,7 @@ import { AgentCapabilities, AgentEfforts } from './loop-layers'
 import { AgentFallback, LoopDescription, LoopVersion, ProgramLoop } from './loop'
 import { LoopInputField } from './loop-input-fields'
 import { LoopOutline } from './loop-outline'
+import { ReadProjectCapability } from './mission-persisted-values'
 import { TaskOutcome } from './task-outcome'
 import type { JsonObject, JsonValue } from './runtime-type'
 import {
@@ -44,7 +45,7 @@ export const LoopCapabilities = [
   'measure',
   'claim',
   'propose',
-  'read_project',
+  ReadProjectCapability.literal,
   'draft_update',
   'run_command'
 ] as const

@@ -129,11 +129,11 @@ describe('runHeaderFacts', () => {
 
   test('puts the Loop id in words for a Run with no Task whose Kit version gave its Loop no title', () => {
     const shown = shownAs('succeeded', {
-      run: { ...run, loopId: 'project-update', taskId: undefined, status: 'completed', completedAt: at(36) },
-      header: { loopTitle: 'project-update', startedBy: { kind: 'event', event: 'manual.requested' } }
+      run: { ...run, loopId: 'mission-update', taskId: undefined, status: 'completed', completedAt: at(36) },
+      header: { loopTitle: 'mission-update', startedBy: { kind: 'event', event: 'manual.requested' } }
     })
 
-    expect(runHeaderFacts(shown, undefined, now)).toMatchObject({ title: 'Project update', loop: 'Project update' })
+    expect(runHeaderFacts(shown, undefined, now)).toMatchObject({ title: 'Mission update', loop: 'Mission update' })
   })
 
   test('says when Release runs and which layer said so, and what a Release Run ships', () => {
@@ -142,11 +142,11 @@ describe('runHeaderFacts', () => {
       header: {
         loopTitle: 'Release',
         startedBy: { kind: 'event', event: 'release.due' },
-        releaseWhen: { trigger: 'milestone', layer: 'project' },
+        releaseWhen: { trigger: 'milestone', layer: 'mission' },
         releaseScope: {
           kind: 'milestone',
-          projectId: 'project-1',
-          projectName: '0.11.0',
+          missionId: 'project-1',
+          missionName: '0.11.0',
           milestoneId: 'milestone-1',
           milestoneName: 'First',
           tasks: [
@@ -158,7 +158,7 @@ describe('runHeaderFacts', () => {
     })
 
     expect(runHeaderFacts(shown, undefined, now)).toMatchObject({
-      releaseWhen: 'Release: When a Milestone is done, from its Project',
+      releaseWhen: 'Release: When a Milestone is done, from its Mission',
       releaseScope: 'Ships Milestone First of 0.11.0: KIT-1, KIT-2'
     })
   })
@@ -178,19 +178,19 @@ describe('runHeaderFacts', () => {
     })
   })
 
-  test('says a Task in no Project released on merge under the milestone trigger that was set', () => {
+  test('says a Task in no Mission released on merge under the milestone trigger that was set', () => {
     const shown = shownAs('succeeded', {
       run: { ...run, status: 'completed', completedAt: at(36) },
       header: {
         loopTitle: 'Release',
         startedBy: { kind: 'person', name: 'Ada' },
-        releaseWhen: { trigger: 'milestone', layer: 'workspace', fallback: { trigger: 'merge', reason: 'no_project' } }
+        releaseWhen: { trigger: 'milestone', layer: 'workspace', fallback: { trigger: 'merge', reason: 'no_mission' } }
       }
     })
 
     expect(runHeaderFacts(shown, undefined, now)).toMatchObject({
       releaseWhen:
-        'Release: When a Milestone is done, from the Workspace; on each merge instead, as its Task is in no Project'
+        'Release: When a Milestone is done, from the Workspace; on each merge instead, as its Task is in no Mission'
     })
   })
 
@@ -200,7 +200,7 @@ describe('runHeaderFacts', () => {
       header: {
         loopTitle: 'Build',
         startedBy: { kind: 'person', name: 'Ada' },
-        deliversTo: { target: 'epic_branch', layer: 'project' },
+        deliversTo: { target: 'epic_branch', layer: 'mission' },
         epic: {
           taskId: 'task-1',
           key: 'KIT-1',
@@ -213,7 +213,7 @@ describe('runHeaderFacts', () => {
     })
 
     expect(runHeaderFacts(shown, undefined, now)).toMatchObject({
-      deliversTo: "Lands: Sub-tasks on their epic's branch, from its Project (KIT-1 on feature/KIT-1)"
+      deliversTo: "Lands: Sub-tasks on their epic's branch, from its Mission (KIT-1 on feature/KIT-1)"
     })
 
     const hotfix = shownAs('succeeded', {
@@ -233,23 +233,23 @@ describe('runHeaderFacts', () => {
       header: {
         loopTitle: 'Build',
         deliversTo: { target: 'default_branch', layer: 'workspace' },
-        baseBranch: { branch: 'release/next', layer: 'project' }
+        baseBranch: { branch: 'release/next', layer: 'mission' }
       }
     })
 
     expect(runHeaderFacts(onTarget, undefined, now)).toMatchObject({
       deliversTo: 'Lands: On release/next, from the Workspace',
-      baseBranch: "Base: release/next, from the Project's target branch"
+      baseBranch: "Base: release/next, from the Mission's target branch"
     })
   })
 
   test('says which branch a Run starts from and merges into, and which layer it came from', () => {
     const shown = shownAs('running', {
-      header: { loopTitle: 'Build', baseBranch: { branch: 'release/next', layer: 'project' } }
+      header: { loopTitle: 'Build', baseBranch: { branch: 'release/next', layer: 'mission' } }
     })
 
     expect(runHeaderFacts(shown, undefined, now)).toMatchObject({
-      baseBranch: "Base: release/next, from the Project's target branch"
+      baseBranch: "Base: release/next, from the Mission's target branch"
     })
 
     for (const [layer, words] of [
@@ -271,7 +271,7 @@ describe('runHeaderFacts', () => {
         loopTitle: 'Release',
         inputSources: [
           { field: 'taskId', layer: 'run' },
-          { field: 'prerelease', layer: 'project', when: 'milestone-done' },
+          { field: 'prerelease', layer: 'mission', when: 'milestone-done' },
           { field: 'autoFix', layer: 'kit' }
         ]
       }
@@ -280,21 +280,21 @@ describe('runHeaderFacts', () => {
     expect(runHeaderFacts(shown, undefined, now)).toMatchObject({
       inputSources: [
         'taskId from the Run',
-        'prerelease from its Project, for milestone-done',
+        'prerelease from its Mission, for milestone-done',
         "autoFix from the Kit's values"
       ]
     })
   })
 
-  test('names no private Project or Milestone a Release Run ships', () => {
+  test('names no private Mission or Milestone a Release Run ships', () => {
     expect(
       releaseScopeWords({
         kind: 'milestone',
-        projectId: 'project-1',
+        missionId: 'project-1',
         milestoneId: 'milestone-1',
         tasks: [{ id: 'task-1', key: 'KIT-1', title: 'One' }]
       })
-    ).toBe('Ships a Milestone of a Project: KIT-1')
+    ).toBe('Ships a Milestone of a Mission: KIT-1')
   })
 
   test('says how long a Run has waited on its open Question, failed, stopped or queued', () => {
@@ -1191,6 +1191,6 @@ describe('runOutlineNodeView', () => {
 describe('readableLoopTitle', () => {
   test('keeps a declared title and puts an id standing in for one in words', () => {
     expect(readableLoopTitle({ id: 'build', title: 'Build it' })).toBe('Build it')
-    expect(readableLoopTitle({ id: 'project-update', title: 'project-update' })).toBe('Project update')
+    expect(readableLoopTitle({ id: 'mission-update', title: 'mission-update' })).toBe('Mission update')
   })
 })

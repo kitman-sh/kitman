@@ -15,7 +15,7 @@ import {
   DeclineTask,
   EditTask,
   evolveTask,
-  ProjectId,
+  MissionId,
   LabelId,
   lacksStatedScope,
   MilestoneId,
@@ -68,7 +68,7 @@ import {
 } from '../domain'
 import {
   Ids,
-  ProjectRepository,
+  MissionRepository,
   LabelRepository,
   TaskEventSink,
   TaskRelationRepository,
@@ -99,7 +99,7 @@ export const TaskCreate = Schema.Struct({
   labelIds: Schema.optionalKey(Schema.Array(LabelId)),
   /** The Workspace's default Task Type when left out. */
   typeId: Schema.optionalKey(TaskTypeId),
-  projectId: Schema.optionalKey(ProjectId),
+  projectId: Schema.optionalKey(MissionId),
   /** Made in the Triage view, so it goes to Triage. */
   fromTriage: Schema.optionalKey(Schema.Boolean)
 })
@@ -155,7 +155,7 @@ export const TasksTypeChange = Schema.Struct({
 
 /** Leaving out the Project takes the Task out of any; a Milestone needs its Project. */
 export const TaskPlan = Schema.Struct({
-  projectId: Schema.optionalKey(ProjectId),
+  projectId: Schema.optionalKey(MissionId),
   milestoneId: Schema.optionalKey(MilestoneId)
 })
 
@@ -220,7 +220,7 @@ type NewTask = {
   readonly labelIds?: readonly LabelId[]
   /** The first Type with `outcome`, else the Workspace's default, when left out. */
   readonly typeId?: TaskTypeId
-  readonly projectId?: ProjectId
+  readonly projectId?: MissionId
   readonly outcome?: TaskOutcome
   readonly origin: TaskOrigin
   readonly actor: Actor
@@ -322,7 +322,7 @@ export const TaskCommandsLive = Layer.effect(
     const transaction = yield* WorkTransaction
     const ids = yield* Ids
     const labels = yield* LabelRepository
-    const projects = yield* ProjectRepository
+    const missions = yield* MissionRepository
     const taskTypes = yield* TaskTypeRepository
     const relations = yield* TaskRelationRepository
     const pickUp = yield* taskPickup
@@ -558,7 +558,7 @@ export const TaskCommandsLive = Layer.effect(
         () =>
           projectId === undefined
             ? Effect.succeed({})
-            : Effect.map(projects.find(projectId), found =>
+            : Effect.map(missions.find(projectId), found =>
                 Option.isSome(found) && found.value.workspaceId === input.workspaceId ? { project: found.value } : {}
               )
       )

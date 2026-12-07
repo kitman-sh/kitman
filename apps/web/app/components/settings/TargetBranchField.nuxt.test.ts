@@ -47,7 +47,7 @@ describe("a Task's own target branch", () => {
     const field = wrapper.find('input[aria-label="Target branch"]')
     const button = (label: string) => wrapper.findAll('button').find(found => found.text() === label)
 
-    expect(wrapper.text()).toContain("Its work merges into its Milestone's or Project's target branch")
+    expect(wrapper.text()).toContain("Its work merges into its Milestone's or Mission's target branch")
 
     await field.setValue('two words')
     await flushPromises()
@@ -58,7 +58,7 @@ describe("a Task's own target branch", () => {
     await button('Save')?.trigger('click')
     await flushPromises()
 
-    expect(wrapper.text()).toContain('Its work merges into release/1.x, whatever its Milestone and Project say.')
+    expect(wrapper.text()).toContain('Its work merges into release/1.x, whatever its Milestone and Mission say.')
 
     await button('Clear')?.trigger('click')
     await flushPromises()

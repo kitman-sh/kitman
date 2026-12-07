@@ -74,7 +74,7 @@ import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
-import { AdmissionsHeld } from './admission-hold'
+import { AdmissionsHeld, refuseResumeIn } from './admission-hold'
 import { readMyTeams } from './my-teams'
 import { readReviewQueue } from './review-queue'
 import {
@@ -642,6 +642,8 @@ const resumeIn = (tx: Transaction, runId: string): Effect.Effect<typeof runs.$in
 
     if (!resumable.includes(run.status))
       return yield* new ApplicationError('run_not_resumable', `A ${run.status} Run cannot be resumed`)
+
+    if (run.notResumableReason !== null) return yield* new ApplicationError('run_not_resumable', run.notResumableReason)
     yield* refuseTakenBranch(tx, run)
     const now = yield* currentDate
 
@@ -1614,7 +1616,7 @@ export const RunOperationsLive = Layer.effect(
             const resumed =
               held !== undefined && held.pausedAt !== null && unsettled.includes(held.status)
                 ? yield* unpauseIn(tx, yield* lockedUnsettled(tx, runId, 'resumed'), actor ?? steer?.sender)
-                : yield* resumeIn(tx, runId)
+                : yield* Effect.andThen(refuseResumeIn(tx), resumeIn(tx, runId))
 
             // Queued for the Run, so the retried Step's agent gets it as it starts.
             if (steer !== undefined) yield* sendSteer(tx, { runId, ...steer, now: resumed.updatedAt })
@@ -1644,7 +1646,7 @@ export const RunOperationsLive = Layer.effect(
                   : { id: 'resume', kind: 'resume' as const, title: 'Resume the Run' }
               ]
             : []),
-          ...(resumable.includes(run.status) && run.latestClosureJson === null
+          ...(resumable.includes(run.status) && run.latestClosureJson === null && run.notResumableReason === null
             ? [{ id: 'resume', kind: 'resume' as const, title: 'Resume the Run' }]
             : [])
         ]

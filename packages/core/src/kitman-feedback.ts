@@ -80,6 +80,7 @@ export const FeedbackRefusalReasons = [
   'not_configured',
   'not_triager',
   'not_feedback_task',
+  'forwarding_off',
   'agent_draft',
   'person_draft',
   'draft_not_found'
@@ -109,6 +110,8 @@ export class FeedbackRefused extends Schema.TaggedError<FeedbackRefused>()('Feed
         return "Only a member of Kitman's triage Team publishes a Feedback's resolution"
       case 'not_feedback_task':
         return 'No Kitman Feedback was filed as this Task'
+      case 'forwarding_off':
+        return 'This control plane does not forward Kitman Feedback (KITMAN_FEEDBACK_INTAKE_URL is none), so nothing was sent'
       case 'agent_draft':
         return 'Agents only draft ideas, with feedback.draftIdea; a person who may read the drafting Run reads and sends them'
       case 'person_draft':
@@ -163,8 +166,11 @@ export const feedbackTaskTitle = (kind: FeedbackKind) =>
 /** A payload as a person previews it and as its Task's whole body. */
 export const feedbackPayloadText = (payload: FeedbackPayload) => JSON.stringify(payload, null, 2)
 
-/** What a sender sees of its Feedback's progress, mapped from the state category of the Task it was filed as. */
-export const FeedbackStatus = Schema.Literals(['received', 'triaged', 'in_progress', 'resolved', 'declined'])
+/**
+ * What a sender sees of its Feedback's progress, mapped from the state category of the Task it was filed as; failed only
+ * when the public intake rejected a forwarded Feedback.
+ */
+export const FeedbackStatus = Schema.Literals(['received', 'triaged', 'in_progress', 'resolved', 'declined', 'failed'])
 
 export type FeedbackStatus = typeof FeedbackStatus.Type
 
@@ -212,6 +218,8 @@ export const SentFeedback = Schema.Struct({
   status: FeedbackStatus,
   resolution: Schema.optionalKey(Schema.String),
   fixReleaseTag: Schema.optionalKey(Schema.String),
+  /** Why the public intake rejected it, when its status is failed. */
+  failureReason: Schema.optionalKey(Schema.String),
   createdAt: Schema.String
 })
 

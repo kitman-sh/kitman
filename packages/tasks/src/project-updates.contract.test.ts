@@ -6,7 +6,7 @@ import { testPostgresUrl } from '@kitman/db/test-postgres'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Redacted from 'effect/Redacted'
-import { VisionCommands, ProjectCommands, ProjectQueries, TeamCommands } from './application'
+import { VisionCommands, MissionCommands, MissionQueries, TeamCommands } from './application'
 import { MemberNotInWorkspace, PeopleOnly, UserId, type Actor } from './domain'
 import { TasksLive } from './infrastructure'
 
@@ -46,7 +46,7 @@ const workspace = (name: string) =>
 
     yield* (yield* TeamCommands).createFirstTeam({ workspaceId, name, member: ada, actor })
 
-    const project = yield* (yield* ProjectCommands).create({ workspaceId, name: 'Launch', leadId: ben, actor })
+    const project = yield* (yield* MissionCommands).create({ workspaceId, name: 'Launch', leadId: ben, actor })
 
     return { workspaceId, ada, eve, actor, project }
   })
@@ -67,8 +67,8 @@ contract('Project Updates on Postgres', () => {
     it.effect("a member's Update is the Project's health, on its read and its Vision's, and notifies nobody", () =>
       Effect.gen(function* () {
         const { workspaceId, ada, actor, project } = yield* workspace('Posted')
-        const commands = yield* ProjectCommands
-        const queries = yield* ProjectQueries
+        const commands = yield* MissionCommands
+        const queries = yield* MissionQueries
         const target = { workspaceId, projectId: project.id }
 
         const goals = yield* (yield* VisionCommands).create({ workspaceId, name: 'Goals', actor })
@@ -114,7 +114,7 @@ contract('Project Updates on Postgres', () => {
     it.effect('refuses a non-member, a Run’s agent and a delegated tool, recording nothing', () =>
       Effect.gen(function* () {
         const { workspaceId, eve, project } = yield* workspace('Refused')
-        const commands = yield* ProjectCommands
+        const commands = yield* MissionCommands
         const target = { workspaceId, projectId: project.id, health: 'off_track' as const, note: 'Stalled.' }
 
         const stranger = yield* Effect.flip(commands.postUpdate({ ...target, actor: { type: 'human', id: eve } }))
@@ -128,8 +128,8 @@ contract('Project Updates on Postgres', () => {
           expect(refused).toBeInstanceOf(PeopleOnly)
         }
 
-        expect((yield* (yield* ProjectQueries).updates({ workspaceId, projectId: project.id })).items).toEqual([])
-        expect((yield* (yield* ProjectQueries).get({ workspaceId, projectId: project.id })).health).toBeUndefined()
+        expect((yield* (yield* MissionQueries).updates({ workspaceId, projectId: project.id })).items).toEqual([])
+        expect((yield* (yield* MissionQueries).get({ workspaceId, projectId: project.id })).health).toBeUndefined()
       })
     )
   })

@@ -74,13 +74,13 @@ describe('--team', () => {
     )
   )
 
-  it.live('refuses --project, naming --team', () =>
+  it.live('refuses --project as an unknown option', () =>
     cliTest(() =>
       Effect.gen(function* () {
         const api = fakeApi()
 
         expect(yield* failureMessage(kitman(['secret', 'list', '--project', 'platform'], api.fetch))).toContain(
-          '--team'
+          'Unknown option: --project'
         )
         expect(api.requests).toEqual([])
       })

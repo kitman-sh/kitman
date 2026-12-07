@@ -30,12 +30,12 @@ describe('target branch', () => {
 })
 
 describe('target branch layers', () => {
-  const layers = { task: null, milestone: 'release/0.14-m1', project: 'release/0.14' }
+  const layers = { task: null, milestone: 'release/0.14-m1', mission: 'release/0.14' }
 
   it("takes a Task's own branch over its Milestone's and Project's, and a Milestone's over its Project's", () => {
     expect(layeredTarget({ ...layers, task: 'release/1.x' })).toEqual({ branch: 'release/1.x', layer: 'task' })
     expect(layeredTarget(layers)).toEqual({ branch: 'release/0.14-m1', layer: 'milestone' })
-    expect(layeredTarget({ project: 'release/0.14' })).toEqual({ branch: 'release/0.14', layer: 'project' })
+    expect(layeredTarget({ mission: 'release/0.14' })).toEqual({ branch: 'release/0.14', layer: 'mission' })
     expect(layeredTarget({})).toBeUndefined()
   })
 
@@ -44,7 +44,7 @@ describe('target branch layers', () => {
       from: 'release/0.14',
       first: [{ branch: 'release/0.14', from: 'master' }]
     })
-    expect(madeFrom(layers, 'master', 'project')).toEqual({ from: 'master', first: [] })
+    expect(madeFrom(layers, 'master', 'mission')).toEqual({ from: 'master', first: [] })
     expect(madeFrom(layers, 'master')).toEqual({
       from: 'release/0.14-m1',
       first: [
@@ -53,13 +53,13 @@ describe('target branch layers', () => {
       ]
     })
     // A layer naming the branch beneath it, or the default branch, has nothing to make.
-    expect(madeFrom({ milestone: 'master', project: 'master' }, 'master')).toEqual({ from: 'master', first: [] })
+    expect(madeFrom({ milestone: 'master', mission: 'master' }, 'master')).toEqual({ from: 'master', first: [] })
   })
 
   it("delivers a Milestone's branch into its Project's, a Project's into the default, and a Task's nowhere", () => {
     expect(deliversInto(layers, 'master', 'milestone')).toBe('release/0.14')
     expect(deliversInto({ milestone: 'release/0.14-m1' }, 'master', 'milestone')).toBe('master')
-    expect(deliversInto(layers, 'master', 'project')).toBe('master')
+    expect(deliversInto(layers, 'master', 'mission')).toBe('master')
     expect(deliversInto({ ...layers, task: 'release/1.x' }, 'master', 'task')).toBeUndefined()
   })
 

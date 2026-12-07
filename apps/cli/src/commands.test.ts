@@ -777,7 +777,14 @@ describe('CLI commands', () => {
                   fixReleaseTag: '0.12.4',
                   createdAt: '2026-12-06T10:00:00.000Z'
                 },
-                { id: 'fb-2', kind: 'idea', status: 'triaged', createdAt: '2026-12-05T10:00:00.000Z' }
+                { id: 'fb-2', kind: 'idea', status: 'triaged', createdAt: '2026-12-05T10:00:00.000Z' },
+                {
+                  id: 'fb-3',
+                  kind: 'idea',
+                  status: 'failed',
+                  failureReason: 'Field text is missing or invalid',
+                  createdAt: '2026-12-04T10:00:00.000Z'
+                }
               ],
               ...(url.searchParams.has('cursor') ? undefined : { nextCursor: 'page-2' })
             })
@@ -809,6 +816,14 @@ describe('CLI commands', () => {
           [
             'idea  triaged  2026-12-05  fb-2',
             '  Sent by someone else in this Workspace; only its sender sees what it said'
+          ].join('\n')
+        )
+        expect(output).toContain(
+          [
+            'idea  failed  2026-12-04  fb-3',
+            '  Sent by someone else in this Workspace; only its sender sees what it said',
+            '  Not sent:',
+            '    Field text is missing or invalid'
           ].join('\n')
         )
         expect(output).toContain('More: kitman feedback list --workspace ws-2 --limit 2 --cursor page-2')
@@ -1315,7 +1330,7 @@ describe('CLI commands', () => {
           if (url.endsWith('/v1/workspaces/ws-2/teams'))
             return Response.json({ items: [teamItem('team-1', 'PLT', 'Platform')] })
 
-          if (url.endsWith('/v1/workspaces/ws-2/projects'))
+          if (url.endsWith('/v1/workspaces/ws-2/missions'))
             return Response.json({ items: [{ id: 'project-1', name: '0.11.0' }] })
 
           if (url.endsWith('/v1/workspaces/ws-2/release-trigger'))
@@ -1331,11 +1346,11 @@ describe('CLI commands', () => {
         yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
         yield* run(['release', 'workspace', '--api-url', 'https://api.kitman.test'], fetch)
         yield* run(['release', 'team', 'plt', 'inherit', '--api-url', 'https://api.kitman.test'], fetch)
-        yield* run(['release', 'project', '0.11.0', 'milestone', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['release', 'mission', '0.11.0', 'milestone', '--api-url', 'https://api.kitman.test'], fetch)
 
         expect(requests.flatMap(request => (request.method === 'PUT' ? [[request.url, request.body]] : []))).toEqual([
           ['https://api.kitman.test/v1/teams/team-1/release-trigger', { trigger: null }],
-          ['https://api.kitman.test/v1/workspaces/ws-2/projects/project-1/release-trigger', { trigger: 'milestone' }]
+          ['https://api.kitman.test/v1/workspaces/ws-2/missions/project-1/release-trigger', { trigger: 'milestone' }]
         ])
         expect(yield* logged).toContain('The Workspace releases on each merge')
         expect(yield* logged).toContain('PLT inherits: it releases on each merge, from the Workspace')
@@ -1874,7 +1889,7 @@ describe('CLI commands', () => {
           if (url.endsWith('/v1/workspaces/ws-2/teams'))
             return Response.json({ items: [teamItem('team-1', 'PLT', 'Platform')] })
 
-          if (url.endsWith('/v1/workspaces/ws-2/projects'))
+          if (url.endsWith('/v1/workspaces/ws-2/missions'))
             return Response.json({ items: [{ id: 'project-1', name: '0.11.0' }] })
 
           if (url.endsWith('/v1/workspaces/ws-2/delivery-target'))
@@ -1893,17 +1908,17 @@ describe('CLI commands', () => {
         yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
         yield* run(['land', 'workspace', '--api-url', 'https://api.kitman.test'], fetch)
         yield* run(['land', 'team', 'plt', 'inherit', '--api-url', 'https://api.kitman.test'], fetch)
-        yield* run(['land', 'project', '0.11.0', 'epic', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(['land', 'mission', '0.11.0', 'epic', '--api-url', 'https://api.kitman.test'], fetch)
 
         expect(requests.flatMap(request => (request.method === 'PUT' ? [[request.url, request.body]] : []))).toEqual([
           ['https://api.kitman.test/v1/teams/team-1/delivery-target', { target: null }],
-          ['https://api.kitman.test/v1/workspaces/ws-2/projects/project-1/delivery-target', { target: 'epic_branch' }]
+          ['https://api.kitman.test/v1/workspaces/ws-2/missions/project-1/delivery-target', { target: 'epic_branch' }]
         ])
         expect(yield* logged).toContain(
-          "The Workspace lands each Task on its own, its Milestone's or its Project's target branch, else the default branch"
+          "The Workspace lands each Task on its own, its Milestone's or its Mission's target branch, else the default branch"
         )
         expect(yield* logged).toContain(
-          "PLT inherits: each Task lands on its own, its Milestone's or its Project's target branch, else the default branch, from the Workspace"
+          "PLT inherits: each Task lands on its own, its Milestone's or its Mission's target branch, else the default branch, from the Workspace"
         )
         expect(yield* logged).toContain("0.11.0 lands each Task on its epic's branch")
       })
@@ -1920,14 +1935,14 @@ describe('CLI commands', () => {
           const method = init?.method ?? 'GET'
           requests.push({ url, method, ...withBody(init) })
 
-          if (url.endsWith('/v1/workspaces/ws-2/projects'))
+          if (url.endsWith('/v1/workspaces/ws-2/missions'))
             return Response.json({ items: [{ id: 'project-1', name: '0.14.0' }] })
 
           return Response.json(method === 'PUT' ? withBody(init)?.body : { targetBranch: 'release/next' })
         })
 
         const cli = (...args: string[]) =>
-          run(['release', 'project', '0.14.0', 'branch', ...args, '--api-url', 'https://api.kitman.test'], fetch)
+          run(['release', 'mission', '0.14.0', 'branch', ...args, '--api-url', 'https://api.kitman.test'], fetch)
 
         yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
         yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
@@ -1937,10 +1952,10 @@ describe('CLI commands', () => {
 
         expect(requests.flatMap(request => (request.method === 'PUT' ? [[request.url, request.body]] : []))).toEqual([
           [
-            'https://api.kitman.test/v1/workspaces/ws-2/projects/project-1/target-branch',
+            'https://api.kitman.test/v1/workspaces/ws-2/missions/project-1/target-branch',
             { targetBranch: 'release/next' }
           ],
-          ['https://api.kitman.test/v1/workspaces/ws-2/projects/project-1/target-branch', { targetBranch: null }]
+          ['https://api.kitman.test/v1/workspaces/ws-2/missions/project-1/target-branch', { targetBranch: null }]
         ])
         expect(yield* logged).toContain("0.14.0's work merges into release/next")
         expect(yield* logged).toContain("0.14.0's work merges into each repository's default branch")
@@ -1962,7 +1977,7 @@ describe('CLI commands', () => {
           const method = init?.method ?? 'GET'
           requests.push({ url, method, ...withBody(init) })
 
-          if (url.endsWith('/v1/workspaces/ws-2/projects'))
+          if (url.endsWith('/v1/workspaces/ws-2/missions'))
             return Response.json({
               items: [{ id: 'project-1', name: '0.15.0', milestones: [{ id: 'milestone-1', name: 'First cut' }] }]
             })
@@ -1984,21 +1999,21 @@ describe('CLI commands', () => {
 
         expect(requests.flatMap(request => (request.method === 'PUT' ? [[request.url, request.body]] : []))).toEqual([
           [
-            'https://api.kitman.test/v1/workspaces/ws-2/projects/project-1/milestones/milestone-1/target-branch',
+            'https://api.kitman.test/v1/workspaces/ws-2/missions/project-1/milestones/milestone-1/target-branch',
             { targetBranch: 'release/0.15-m1' }
           ],
           [
-            'https://api.kitman.test/v1/workspaces/ws-2/projects/project-1/milestones/milestone-1/target-branch',
+            'https://api.kitman.test/v1/workspaces/ws-2/missions/project-1/milestones/milestone-1/target-branch',
             { targetBranch: null }
           ],
           ['https://api.kitman.test/v1/tasks/task-12/target-branch', { targetBranch: 'release/1.x' }],
           ['https://api.kitman.test/v1/tasks/task-12/target-branch', { targetBranch: null }]
         ])
         expect(yield* logged).toContain(
-          "First cut's work merges into release/0.15-m1, made from and delivering into its Project's target branch"
+          "First cut's work merges into release/0.15-m1, made from and delivering into its Mission's target branch"
         )
-        expect(yield* logged).toContain("First cut's work merges into its Project's target branch")
-        expect(yield* logged).toContain("KIT-12's work merges into release/1.x, whatever its Milestone and Project say")
+        expect(yield* logged).toContain("First cut's work merges into its Mission's target branch")
+        expect(yield* logged).toContain("KIT-12's work merges into release/1.x, whatever its Milestone and Mission say")
 
         expect(String(yield* Effect.flip(cli('task', 'KIT-12', 'branch', 'two words')))).toContain(
           'a branch name git accepts'

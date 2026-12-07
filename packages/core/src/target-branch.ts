@@ -1,4 +1,5 @@
 import * as Schema from 'effect/Schema'
+import { SettingLayerProjectValue } from './mission-persisted-values'
 
 /** Whether `name` is a branch name git accepts as a ref, as `git check-ref-format --branch` does. */
 export const isBranchName = (name: string) =>
@@ -44,7 +45,7 @@ export const BaseBranchLayer = Schema.Literals([
   'epic',
   'task',
   'milestone',
-  'project',
+  SettingLayerProjectValue.literal,
   'default'
 ])
 
@@ -56,12 +57,12 @@ export const baseBranchLayerWords = {
   epic: "the epic's branch",
   task: "the Task's own target branch",
   milestone: "the Milestone's target branch",
-  project: "the Project's target branch",
+  [SettingLayerProjectValue.literal]: "the Mission's target branch",
   default: "the repository's default branch"
 } as const satisfies { readonly [layer in BaseBranchLayer]: string }
 
 /** The layers that name a target branch, most specific first. */
-export const targetLayers = ['task', 'milestone', 'project'] as const
+export const targetLayers = ['task', 'milestone', SettingLayerProjectValue.literal] as const
 
 export type TargetLayer = (typeof targetLayers)[number]
 

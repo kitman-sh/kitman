@@ -1,6 +1,7 @@
 import { getProcessTelemetry, layerProcessTelemetryExport } from '@kitman/core'
 import { kitmanConfig } from '@kitman/core/config-provider'
 import {
+  FeedbackForwarder,
   type KitmanDb,
   KitStore,
   ProgramRunStore,
@@ -138,6 +139,20 @@ export const pickupRetryIntervalMs = 60_000
 
 export const retryRefusedPickups = PickupRetry.use(pickups => pickups.retry).pipe(logDefect('pickup_retry_failed'))
 
+/** A stored Feedback reaches the public intake within about this long; a failed send waits its backoff. */
+export const feedbackForwardIntervalMs = 10_000
+
+export const forwardFeedback = FeedbackForwarder.use(forwarder => forwarder.forward).pipe(
+  Effect.catch(error => Effect.logWarning('feedback_forward_failed', error.message)),
+  logDefect('feedback_forward_failed')
+)
+
+/** Read once as the control plane starts; afterwards each is read again when its sender reads it. */
+export const refreshForwardedFeedbackStatus = FeedbackForwarder.use(forwarder => forwarder.refresh()).pipe(
+  Effect.catch(error => Effect.logWarning('feedback_status_refresh_failed', error.message)),
+  logDefect('feedback_status_refresh_failed')
+)
+
 /** Present only while worker services are initialised; liveness (`--healthcheck`) does not depend on it. */
 const readyFile = Config.String('KITMAN_WORKER_READY_FILE').pipe(Config.withDefault('/tmp/kitman-worker.ready'))
 
@@ -149,7 +164,15 @@ export const workerReady = Effect.gen(function* () {
 
 export function runWorker<Error>(
   services: Layer.Layer<
-    ScheduleHost | HeldEvents | ProgramRunStore | KitStore | KitmanDb | StorageDisposer | PushDispatcher | PickupRetry,
+    | ScheduleHost
+    | HeldEvents
+    | ProgramRunStore
+    | KitStore
+    | KitmanDb
+    | StorageDisposer
+    | PushDispatcher
+    | PickupRetry
+    | FeedbackForwarder,
     Error
   >
 ) {
@@ -181,6 +204,8 @@ export function runWorker<Error>(
       yield* Effect.forkScoped(
         Effect.forever(Effect.andThen(dispatchHeldEvents, Effect.sleep(heldEventDispatchIntervalMs)))
       )
+      yield* Effect.forkScoped(refreshForwardedFeedbackStatus)
+      yield* Effect.forkScoped(Effect.forever(Effect.andThen(forwardFeedback, Effect.sleep(feedbackForwardIntervalMs))))
 
       return yield* Effect.forever(
         Effect.gen(function* () {

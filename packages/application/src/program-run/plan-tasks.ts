@@ -6,7 +6,7 @@ import { and, desc, eq, gte, inArray, isNull, ne, notInArray, sql } from 'drizzl
 import * as Effect from 'effect/Effect'
 import { ApplicationError } from '../errors'
 import type { Transaction } from '../program-journal'
-import { priorityValue, ProjectId, TaskId, TeamId, UserId } from '@kitman/tasks/domain'
+import { priorityValue, MissionId, TaskId, TeamId, UserId } from '@kitman/tasks/domain'
 import { postRunNote } from './artifacts'
 import { type ProgramLease, type StoreContext, requireGranted, unsettledStatuses } from './shared'
 
@@ -85,7 +85,7 @@ export const planTasksStore = ({ db, taskCommands }: StoreContext): PlanTasksSto
         run.taskId === null
           ? []
           : yield* tx
-              .select({ teamId: tasks.teamId, projectId: tasks.projectId })
+              .select({ teamId: tasks.teamId, projectId: tasks.missionId })
               .from(tasks)
               .where(eq(tasks.id, run.taskId))
               .limit(1)
@@ -303,7 +303,7 @@ export const planTasksStore = ({ db, taskCommands }: StoreContext): PlanTasksSto
                 ...(ticket.promise === undefined ? undefined : { promise: ticket.promise }),
                 ...(ticket.outOfScope === undefined ? undefined : { outOfScope: ticket.outOfScope }),
                 ...(ticket.outcome === undefined ? undefined : { outcome: ticket.outcome }),
-                ...(project === undefined ? undefined : { projectId: ProjectId.make(project) }),
+                ...(project === undefined ? undefined : { projectId: MissionId.make(project) }),
                 ...(ticket.repoBindingId !== undefined && repositories.has(ticket.repoBindingId)
                   ? { repoBindingId: ticket.repoBindingId }
                   : undefined),

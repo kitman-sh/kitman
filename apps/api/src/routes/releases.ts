@@ -3,14 +3,14 @@ import {
   deployTargetsView,
   KitmanDb,
   listReleases,
-  ProjectReleases,
+  MissionReleases,
   releaseDetail,
   unreleasedChanges
 } from '@kitman/application'
 import {
   DeployTargetsView,
-  ProjectReleaseRequest,
-  ProjectReleaseResult,
+  MissionReleaseRequest,
+  MissionReleaseResult,
   ReleaseComparison,
   ReleaseDetail,
   ReleaseList,
@@ -31,7 +31,7 @@ import { createAuthenticatedRouteContextParser, routeContextCandidates } from '.
 
 type ReleaseRouteContext = {
   readonly actor: ActorContext
-  readonly run: RunEffect<KitmanDb | WorkspaceAccessService | ProjectReleases>
+  readonly run: RunEffect<KitmanDb | WorkspaceAccessService | MissionReleases>
 }
 
 const parseContext = createAuthenticatedRouteContextParser<ReleaseRouteContext>()
@@ -195,7 +195,7 @@ export const ReleaseRoutes = new Elysia({ tags: ['Releases'] })
     }
   )
   .post(
-    '/workspaces/:workspaceId/projects/:projectId/release',
+    '/workspaces/:workspaceId/missions/:missionId/release',
     ({ params, body, ...context }) => {
       const { actor, run } = contextOf(context)
 
@@ -209,8 +209,8 @@ export const ReleaseRoutes = new Elysia({ tags: ['Releases'] })
             'A Release is started by a person or their delegated agent'
           )
 
-          return yield* (yield* ProjectReleases).release(reader, {
-            projectId: params.projectId,
+          return yield* (yield* MissionReleases).release(reader, {
+            projectId: params.missionId,
             milestoneId: body?.milestoneId,
             repoBindingId: body?.repoBindingId,
             when: body?.when,
@@ -223,9 +223,9 @@ export const ReleaseRoutes = new Elysia({ tags: ['Releases'] })
       )
     },
     {
-      params: standard(Schema.Struct({ workspaceId: Schema.String, projectId: Schema.String })),
-      body: standard(Schema.UndefinedOr(ProjectReleaseRequest)),
-      response: { 200: standardResponse(ProjectReleaseResult) },
+      params: standard(Schema.Struct({ workspaceId: Schema.String, missionId: Schema.String })),
+      body: standard(Schema.UndefinedOr(MissionReleaseRequest)),
+      response: { 200: standardResponse(MissionReleaseResult) },
       detail: {
         description:
           "Release now: starts Release for the Project by hand as the When Clause of Release its close's release.due Event starts, with that clause's Input Defaults. With milestoneId it acts as that Milestone's close, cutting a release candidate of the Project's version; without, as the Project's, cutting the version itself, or the next free patch once a full Release of it is out. It ships the Tasks whose merges Kitman recorded on the branch it tags, in each repository, or only repoBindingId; when several When Clauses apply, when names one. A scope whose latest Release published its tag and failed after is continued: continues names that tag, which the new Run deploys without cutting or publishing. Call it first with preview: true, which starts nothing and returns plan; then call it with confirm set to that plan, which starts exactly that plan or refuses with release_plan_changed when anything in it changed. Each repository says what it tags (tag, version and candidate, or scheme), the branch it tags, the ChangeRequest it merges first (merges) or none, the Tasks it ships, the Deploy Target, and the Input with each field's layer; runId is the Run it started, blocked why it started none. A repository the reader may not read is left out."

@@ -340,7 +340,7 @@ export const NotificationsLive = Layer.effect(
 
 export const InboxSubjects = Schema.Array(
   Schema.Struct({
-    kind: Schema.Literals(['task', 'run', 'proposal', 'memory', 'mcp_approval', 'project_update', 'runner', 'project']),
+    kind: Schema.Literals(['task', 'run', 'proposal', 'memory', 'mcp_approval', 'mission_update', 'runner', 'mission']),
     id: Schema.String
   })
 )

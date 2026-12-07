@@ -52,7 +52,9 @@ const settings = (feedback: boolean) => ({
   KITMAN_CREDENTIAL_ENCRYPTION_KEY: `${id}-credential-key`,
   KITMAN_ASSET_LOCAL_DIR: `${tmpdir()}/${id}-assets`,
   NPM_CONFIG_REGISTRY: 'http://127.0.0.1:9',
-  ...(feedback ? { KITMAN_FEEDBACK_WORKSPACE_ID: kitmanWorkspace, KITMAN_FEEDBACK_TEAM_ID: kitmanTeam } : undefined)
+  ...(feedback
+    ? { KITMAN_FEEDBACK_WORKSPACE_ID: kitmanWorkspace, KITMAN_FEEDBACK_TEAM_ID: kitmanTeam }
+    : { KITMAN_FEEDBACK_INTAKE_URL: 'none' })
 })
 
 const runtimeOf = (feedback: boolean) =>
@@ -224,10 +226,13 @@ contract('Kitman Feedback sending on real PostgreSQL', () => {
         expect(credential).toMatchObject({ status: 400 })
         expect(credential.message).toContain('Line 2 holds what looks like a credential; remove it before sending')
         expect(credential.message).not.toContain('Q9w8E7r6T5y4')
+        // Without Kitman's Workspace and with forwarding none, feedback.send says nothing was sent.
         expect(
-          (yield* statusOf(asUnconfigured(ada).sendFeedback(senderWorkspace, { previewToken: idea.previewToken })))
-            .message
-        ).toContain('Feedback is not configured on this control plane')
+          yield* statusOf(asUnconfigured(ada).sendFeedback(senderWorkspace, { previewToken: idea.previewToken }))
+        ).toMatchObject({
+          status: 503,
+          message: expect.stringContaining('does not forward Kitman Feedback (KITMAN_FEEDBACK_INTAKE_URL is none)')
+        })
 
         // A validly signed payload holding a credential, as an older control plane could have issued, is refused at filing.
         const withCredential = Buffer.from(

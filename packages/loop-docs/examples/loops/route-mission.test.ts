@@ -4,7 +4,7 @@ import { testLoop } from '@kitman-sh/sdk/loop'
 import type { CallableLoop } from '@kitman/core/kit-declarations'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
-import routeProject from './route-project'
+import routeMission from './route-mission'
 
 const errand: CallableLoop = {
   id: 'errand',
@@ -18,8 +18,8 @@ const errand: CallableLoop = {
 
 test('calls the Loop the router picked for each Task, by id', async () => {
   const run = await Effect.runPromise(
-    testLoop(routeProject, {
-      input: { projectId: 'project-1' },
+    testLoop(routeMission, {
+      input: { missionId: 'mission-1' },
       activities: { loopCatalog: { callable: () => Effect.succeed({ loops: [errand] }) } },
       outputs: {
         pick: {

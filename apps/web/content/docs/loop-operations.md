@@ -133,7 +133,7 @@ Set them on the Loop's page under Input Defaults, picking the layer, on a Projec
 
 ```sh
 kitman loop input firewatch --team OPS autoFix=true
-kitman loop input release --project '0.14.0 - Release flows' --when milestone prerelease=rc
+kitman loop input release --project 'Release flows' --when milestone prerelease=rc
 kitman loop input build --team KIT maxRounds=5
 kitman loop input build --team KIT maxRounds=
 kitman loop input firewatch --team OPS --when monitoring-alert --off
@@ -203,7 +203,7 @@ or with **Revert** beside a merged change under "Where it is" on the Task page, 
 
 The Runner reverts the change as one commit. Where later changes conflict with it, the agent settles what it can and names the later ChangeRequests that changed those files; the Run then asks before it goes on, and with no default it waits for a person, in full auto too. Files the agent could not settle end the Run with the branch as it was, naming them, and it asks a person to revert by hand. Verified, the revert opens as a ChangeRequest titled `Revert !123 <title>`, which names the original but none of its Task keys, and Shepherd reviews and lands it. Merged later by a person instead, it counts the same.
 
-Once it lands, each Task the original delivers moves back to its Team's first started state, with a note on the Task saying which ChangeRequest reverted it, why, and who asked. Its Milestone and Project are open again, so they record no `release.due` until they close again, and then release again: under the `project-name` Version Scheme, once the Project's close was released, as the next patch version. The original shows as taken out by a revert on the Task, and the Releases that contain it say it was reverted, and in which later Release.
+Once it lands, each Task the original delivers moves back to its Team's first started state, with a note on the Task saying which ChangeRequest reverted it, why, and who asked. Its Milestone and Project are open again, so they record no `release.due` until they close again, and then release again: under the `mission-version` Version Scheme, once the Project's close was released, as the next patch version. The original shows as taken out by a revert on the Task, and the Releases that contain it say it was reverted, and in which later Release.
 
 ## Agents and effort
 

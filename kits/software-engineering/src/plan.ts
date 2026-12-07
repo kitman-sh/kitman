@@ -48,7 +48,7 @@ const Input = Schema.Struct({
   branch: Schema.optional(Schema.String).annotate({
     description: "The branch the plan is delivered to; each repository's default branch when left out."
   }),
-  projectId: Schema.optional(Schema.String).annotate({ description: "The Project the plan's Tasks land in." }),
+  missionId: Schema.optional(Schema.String).annotate({ description: "The Mission the plan's Tasks land in." }),
   implement: Schema.optional(Schema.Boolean).annotate({
     description:
       'Approves each revision and implements it when nobody answers within an hour; files it as Tasks otherwise.'
@@ -606,19 +606,19 @@ export const filed = step('filed', {
   payload: {
     tickets: Schema.Array(PlanTicket),
     revision: Schema.Int,
-    projectId: Schema.optional(Schema.String).annotate({ description: 'The Project the Tasks land in.' }),
+    missionId: Schema.optional(Schema.String).annotate({ description: 'The Mission the Tasks land in.' }),
     planReviewed: Schema.Boolean.annotate({
       description: 'Plan review passed the tickets, so each Task records it and its first Build runs at lower effort.'
     })
   },
   success: Filed,
-  run: ({ tickets, revision, projectId, planReviewed }) =>
+  run: ({ tickets, revision, missionId, planReviewed }) =>
     Effect.map(
       createTasks('file-tasks', {
         tickets,
         builds: true,
         planReviewed,
-        ...(projectId === undefined ? undefined : { projectId })
+        ...(missionId === undefined ? undefined : { missionId })
       }),
       ({ tasks }) => new Filed({ revision, tasks })
     )
@@ -1080,21 +1080,21 @@ const builtInWaves = (input: typeof Input.Type, plan: Plan, tasks: Filed['tasks'
 /** Filed tickets by key, held from pickup while this Run could still build them as its own Child Runs. */
 type Held = Map<string, PlanTicket>
 
-const filedAndHeld = (held: Held, { plan, revision }: Drafted, projectId: string | undefined, planReviewed: boolean) =>
-  Effect.tap(filed({ tickets: plan.tickets, revision, projectId, planReviewed }), () =>
+const filedAndHeld = (held: Held, { plan, revision }: Drafted, missionId: string | undefined, planReviewed: boolean) =>
+  Effect.tap(filed({ tickets: plan.tickets, revision, missionId, planReviewed }), () =>
     Effect.sync(() => {
       for (const ticket of plan.tickets) held.set(ticket.key, ticket)
     })
   )
 
 /** Leaves the held Tasks for pickup, but for those of the tickets this Run builds. */
-const heldLeftForPickup = (held: Held, projectId: string | undefined, building: readonly PlanTicket[] = []) =>
+const heldLeftForPickup = (held: Held, missionId: string | undefined, building: readonly PlanTicket[] = []) =>
   Effect.suspend(() => {
     const tickets = [...held.values()].filter(ticket => !building.some(built => built.key === ticket.key))
 
     held.clear()
 
-    return tickets.length === 0 ? Effect.void : leftForPickup({ tickets, projectId })
+    return tickets.length === 0 ? Effect.void : leftForPickup({ tickets, missionId })
   })
 
 /** The Output fields the plan itself gives, before any of its tickets is built. */
@@ -1152,7 +1152,7 @@ export default defineLoop({
   ],
   calls: () => [build],
   run: input => {
-    const { projectId, implement = false } = input
+    const { missionId, implement = false } = input
     const held: Held = new Map()
 
     return Effect.gen(function* () {
@@ -1169,9 +1169,9 @@ export default defineLoop({
 
         switch (choice._tag) {
           case 'ImplementNow': {
-            yield* heldLeftForPickup(held, projectId, tickets)
+            yield* heldLeftForPickup(held, missionId, tickets)
 
-            if (asTasks?.revision !== revision) asTasks = yield* filed({ tickets, revision, projectId, planReviewed })
+            if (asTasks?.revision !== revision) asTasks = yield* filed({ tickets, revision, missionId, planReviewed })
             const built = yield* builtInWaves(input, plan, asTasks.tasks)
             const { integrations, stopped } = built
             const delivery = yield* delivered({ title: plan.title, results: built.tickets, integrations })
@@ -1187,7 +1187,7 @@ export default defineLoop({
           }
 
           case 'FileAsTasks':
-            asTasks = yield* filedAndHeld(held, draft, projectId, planReviewed)
+            asTasks = yield* filedAndHeld(held, draft, missionId, planReviewed)
             break
 
           case 'Refine':
@@ -1195,20 +1195,20 @@ export default defineLoop({
             break
 
           case 'Finish':
-            yield* heldLeftForPickup(held, projectId)
+            yield* heldLeftForPickup(held, missionId)
 
             return outputOfPlan(draft, docs, asTasks)
         }
       }
 
-      if (asTasks?.revision !== draft.revision) asTasks = yield* filedAndHeld(held, draft, projectId, planReviewed)
+      if (asTasks?.revision !== draft.revision) asTasks = yield* filedAndHeld(held, draft, missionId, planReviewed)
 
-      yield* heldLeftForPickup(held, projectId)
+      yield* heldLeftForPickup(held, missionId)
 
       return {
         ...outputOfPlan(draft, docs, asTasks),
         stopped: `No decision after ${maxRounds} rounds, so the tickets are filed as Tasks for a person to pick up`
       }
-    }).pipe(Effect.tapError(() => Effect.ignore(heldLeftForPickup(held, projectId))))
+    }).pipe(Effect.tapError(() => Effect.ignore(heldLeftForPickup(held, missionId))))
   }
 })

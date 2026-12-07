@@ -3,16 +3,16 @@ import type {
   VisionList as VisionListSchema,
   VisionUpdate as VisionUpdateSchema,
   VisionView as VisionViewSchema,
-  ProjectCreate as ProjectCreateSchema,
-  ProjectEdit as ProjectEditSchema,
-  ProjectList as ProjectListSchema,
-  ProjectProgressView as ProjectProgressSchema,
-  ProjectTaskList as ProjectTaskListSchema,
-  ProjectUpdateDraftList as ProjectUpdateDraftListSchema,
-  ProjectUpdateList as ProjectUpdateListSchema,
-  ProjectUpdatePost as ProjectUpdatePostSchema,
-  ProjectUpdateView as ProjectUpdateViewSchema,
-  ProjectView as ProjectViewSchema,
+  MissionCreate as ProjectCreateSchema,
+  MissionEdit as ProjectEditSchema,
+  MissionList as ProjectListSchema,
+  MissionProgressView as ProjectProgressSchema,
+  MissionTaskList as ProjectTaskListSchema,
+  MissionUpdateDraftList as ProjectUpdateDraftListSchema,
+  MissionUpdateList as ProjectUpdateListSchema,
+  MissionUpdatePost as ProjectUpdatePostSchema,
+  MissionUpdateView as ProjectUpdateViewSchema,
+  MissionView as ProjectViewSchema,
   LabelCreate as LabelCreateSchema,
   LabelList as LabelListSchema,
   LabelUpdate as LabelUpdateSchema,
@@ -337,9 +337,9 @@ import type {
   DeployList,
   DeployTargets,
   DeployTargetsView,
-  ProjectDelivery,
-  ProjectReleaseRequest,
-  ProjectReleaseResult
+  MissionDelivery as ProjectDelivery,
+  MissionReleaseRequest as ProjectReleaseRequest,
+  MissionReleaseResult as ProjectReleaseResult
 } from '@kitman/core'
 
 import {
@@ -1732,45 +1732,45 @@ export class KitmanEffectClient {
     })
   }
 
-  listProjects(workspaceId: string): Effect.Effect<ProjectList, KitmanClientError> {
-    return this.request('listProjects', `/workspaces/${segment(workspaceId)}/projects`, {
+  listMissions(workspaceId: string): Effect.Effect<ProjectList, KitmanClientError> {
+    return this.request('listMissions', `/workspaces/${segment(workspaceId)}/missions`, {
       headers: this.headers()
     })
   }
 
-  createProject(workspaceId: string, input: ProjectCreate): Effect.Effect<Project, KitmanClientError> {
-    return this.request('createProject', `/workspaces/${segment(workspaceId)}/projects`, {
+  createMission(workspaceId: string, input: ProjectCreate): Effect.Effect<Project, KitmanClientError> {
+    return this.request('createMission', `/workspaces/${segment(workspaceId)}/missions`, {
       method: 'POST',
       headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
 
-  getProject(workspaceId: string, projectId: string): Effect.Effect<ProjectDetail, KitmanClientError> {
-    return this.request('getProject', `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}`, {
+  getMission(workspaceId: string, missionId: string): Effect.Effect<ProjectDetail, KitmanClientError> {
+    return this.request('getMission', `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}`, {
       headers: this.headers()
     })
   }
 
-  updateProject(workspaceId: string, projectId: string, input: ProjectEdit): Effect.Effect<Project, KitmanClientError> {
-    return this.request('updateProject', `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}`, {
+  updateMission(workspaceId: string, missionId: string, input: ProjectEdit): Effect.Effect<Project, KitmanClientError> {
+    return this.request('updateMission', `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}`, {
       method: 'PATCH',
       headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
 
-  deleteProject(workspaceId: string, projectId: string): Effect.Effect<ProjectList, KitmanClientError> {
-    return this.request('deleteProject', `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}`, {
+  deleteMission(workspaceId: string, missionId: string): Effect.Effect<ProjectList, KitmanClientError> {
+    return this.request('deleteMission', `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}`, {
       method: 'DELETE',
       headers: this.headers()
     })
   }
 
-  getProjectProgress(workspaceId: string, projectId: string): Effect.Effect<ProjectProgress, KitmanClientError> {
+  getMissionProgress(workspaceId: string, missionId: string): Effect.Effect<ProjectProgress, KitmanClientError> {
     return this.request(
-      'getProjectProgress',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/progress`,
+      'getMissionProgress',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/progress`,
       {
         headers: this.headers()
       }
@@ -1778,89 +1778,89 @@ export class KitmanEffectClient {
   }
 
   /** Release now: starts Release for the Project, or one of its Milestones, by hand; with `preview`, only says what it would do. */
-  releaseProject(
+  releaseMission(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     input: ProjectReleaseRequest = {}
   ): Effect.Effect<ProjectReleaseResult, KitmanClientError> {
     return this.request(
-      'releaseProject',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/release`,
+      'releaseMission',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/release`,
       { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
     )
   }
 
-  listProjectTasks(workspaceId: string, projectId: string): Effect.Effect<ProjectTaskList, KitmanClientError> {
+  listMissionTasks(workspaceId: string, missionId: string): Effect.Effect<ProjectTaskList, KitmanClientError> {
     return this.request(
-      'listProjectTasks',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/tasks`,
+      'listMissionTasks',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/tasks`,
       {
         headers: this.headers()
       }
     )
   }
 
-  listProjectUpdates(workspaceId: string, projectId: string): Effect.Effect<ProjectUpdateList, KitmanClientError> {
+  listMissionUpdates(workspaceId: string, missionId: string): Effect.Effect<ProjectUpdateList, KitmanClientError> {
     return this.request(
-      'listProjectUpdates',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/updates`,
+      'listMissionUpdates',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/updates`,
       { headers: this.headers() }
     )
   }
 
-  postProjectUpdate(
+  postMissionUpdate(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     input: ProjectUpdatePost
   ): Effect.Effect<ProjectUpdate, KitmanClientError> {
     return this.request(
-      'postProjectUpdate',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/updates`,
+      'postMissionUpdate',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/updates`,
       { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
     )
   }
 
-  listProjectDrafts(workspaceId: string, projectId: string): Effect.Effect<ProjectUpdateDraftList, KitmanClientError> {
+  listMissionDrafts(workspaceId: string, missionId: string): Effect.Effect<ProjectUpdateDraftList, KitmanClientError> {
     return this.request(
-      'listProjectDrafts',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/drafts`,
+      'listMissionDrafts',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/drafts`,
       { headers: this.headers() }
     )
   }
 
-  postProjectDraft(
+  postMissionDraft(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     draftId: string,
     input: ProjectUpdatePost
   ): Effect.Effect<ProjectUpdate, KitmanClientError> {
     return this.request(
-      'postProjectDraft',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/drafts/${segment(draftId)}/post`,
+      'postMissionDraft',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/drafts/${segment(draftId)}/post`,
       { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
     )
   }
 
-  discardProjectDraft(
+  discardMissionDraft(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     draftId: string
   ): Effect.Effect<ProjectUpdateDraftList, KitmanClientError> {
     return this.request(
-      'discardProjectDraft',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/drafts/${segment(draftId)}`,
+      'discardMissionDraft',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/drafts/${segment(draftId)}`,
       { method: 'DELETE', headers: this.headers() }
     )
   }
 
   createMilestone(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     input: MilestoneCreate
   ): Effect.Effect<Project, KitmanClientError> {
     return this.request(
       'createMilestone',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/milestones`,
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/milestones`,
       {
         method: 'POST',
         headers: this.headers(true),
@@ -1871,25 +1871,25 @@ export class KitmanEffectClient {
 
   updateMilestone(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     milestoneId: string,
     input: MilestoneUpdate
   ): Effect.Effect<Project, KitmanClientError> {
     return this.request(
       'updateMilestone',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/milestones/${segment(milestoneId)}`,
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/milestones/${segment(milestoneId)}`,
       { method: 'PATCH', headers: this.headers(true), body: JSON.stringify(input) }
     )
   }
 
   reorderMilestones(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     input: MilestoneOrder
   ): Effect.Effect<Project, KitmanClientError> {
     return this.request(
       'reorderMilestones',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/milestones/reorder`,
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/milestones/reorder`,
       {
         method: 'POST',
         headers: this.headers(true),
@@ -1900,12 +1900,12 @@ export class KitmanEffectClient {
 
   deleteMilestone(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     milestoneId: string
   ): Effect.Effect<Project, KitmanClientError> {
     return this.request(
       'deleteMilestone',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/milestones/${segment(milestoneId)}`,
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/milestones/${segment(milestoneId)}`,
       { method: 'DELETE', headers: this.headers() }
     )
   }
@@ -1945,50 +1945,50 @@ export class KitmanEffectClient {
     })
   }
 
-  linkVisionProject(
+  linkVisionMission(
     workspaceId: string,
     visionId: string,
-    projectId: string
+    missionId: string
   ): Effect.Effect<Vision, KitmanClientError> {
     return this.request(
-      'linkVisionProject',
-      `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/projects/${segment(projectId)}`,
+      'linkVisionMission',
+      `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/missions/${segment(missionId)}`,
       { method: 'PUT', headers: this.headers() }
     )
   }
 
-  unlinkVisionProject(
+  unlinkVisionMission(
     workspaceId: string,
     visionId: string,
-    projectId: string
+    missionId: string
   ): Effect.Effect<Vision, KitmanClientError> {
     return this.request(
-      'unlinkVisionProject',
-      `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/projects/${segment(projectId)}`,
+      'unlinkVisionMission',
+      `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/missions/${segment(missionId)}`,
       { method: 'DELETE', headers: this.headers() }
     )
   }
 
-  addProjectMember(
+  addMissionMember(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     input: { readonly userId: string }
   ): Effect.Effect<Project, KitmanClientError> {
     return this.request(
-      'addProjectMember',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/members`,
+      'addMissionMember',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/members`,
       { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
     )
   }
 
-  removeProjectMember(
+  removeMissionMember(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     userId: string
   ): Effect.Effect<Project, KitmanClientError> {
     return this.request(
-      'removeProjectMember',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/members/${segment(userId)}`,
+      'removeMissionMember',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/members/${segment(userId)}`,
       { method: 'DELETE', headers: this.headers() }
     )
   }
@@ -3389,76 +3389,76 @@ export class KitmanEffectClient {
     })
   }
 
-  getProjectReleaseTrigger(
+  getMissionReleaseTrigger(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     options: { readonly teamId?: string } = {}
   ): Effect.Effect<ReleaseTriggerSetting, KitmanClientError> {
     const query = options.teamId === undefined ? '' : `?teamId=${encodeURIComponent(options.teamId)}`
 
     return this.request(
-      'getProjectReleaseTrigger',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/release-trigger${query}`,
+      'getMissionReleaseTrigger',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/release-trigger${query}`,
       { headers: this.headers() }
     )
   }
 
-  setProjectReleaseTrigger(
+  setMissionReleaseTrigger(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     input: ReleaseTriggerUpdate
   ): Effect.Effect<ReleaseTriggerSetting, KitmanClientError> {
     return this.request(
-      'setProjectReleaseTrigger',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/release-trigger`,
+      'setMissionReleaseTrigger',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/release-trigger`,
       { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
     )
   }
 
-  getProjectTargetBranch(
+  getMissionTargetBranch(
     workspaceId: string,
-    projectId: string
+    missionId: string
   ): Effect.Effect<TargetBranchSetting, KitmanClientError> {
     return this.request(
-      'getProjectTargetBranch',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/target-branch`,
+      'getMissionTargetBranch',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/target-branch`,
       { headers: this.headers() }
     )
   }
 
-  setProjectTargetBranch(
+  setMissionTargetBranch(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     input: TargetBranchUpdate
   ): Effect.Effect<TargetBranchSetting, KitmanClientError> {
     return this.request(
-      'setProjectTargetBranch',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/target-branch`,
+      'setMissionTargetBranch',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/target-branch`,
       { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
     )
   }
 
   getMilestoneTargetBranch(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     milestoneId: string
   ): Effect.Effect<TargetBranchSetting, KitmanClientError> {
     return this.request(
       'getMilestoneTargetBranch',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/milestones/${segment(milestoneId)}/target-branch`,
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/milestones/${segment(milestoneId)}/target-branch`,
       { headers: this.headers() }
     )
   }
 
   setMilestoneTargetBranch(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     milestoneId: string,
     input: TargetBranchUpdate
   ): Effect.Effect<TargetBranchSetting, KitmanClientError> {
     return this.request(
       'setMilestoneTargetBranch',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/milestones/${segment(milestoneId)}/target-branch`,
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/milestones/${segment(milestoneId)}/target-branch`,
       { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
     )
   }
@@ -3512,28 +3512,28 @@ export class KitmanEffectClient {
     })
   }
 
-  getProjectDeliveryTarget(
+  getMissionDeliveryTarget(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     options: { readonly teamId?: string } = {}
   ): Effect.Effect<DeliveryTargetSetting, KitmanClientError> {
     const query = options.teamId === undefined ? '' : `?teamId=${encodeURIComponent(options.teamId)}`
 
     return this.request(
-      'getProjectDeliveryTarget',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/delivery-target${query}`,
+      'getMissionDeliveryTarget',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/delivery-target${query}`,
       { headers: this.headers() }
     )
   }
 
-  setProjectDeliveryTarget(
+  setMissionDeliveryTarget(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     input: DeliveryTargetUpdate
   ): Effect.Effect<DeliveryTargetSetting, KitmanClientError> {
     return this.request(
-      'setProjectDeliveryTarget',
-      `/workspaces/${segment(workspaceId)}/projects/${segment(projectId)}/delivery-target`,
+      'setMissionDeliveryTarget',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/delivery-target`,
       { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
     )
   }
@@ -4532,12 +4532,12 @@ const deployListQuery = (options: DeployListOptions) => {
 }
 
 /** Which layer's Input Defaults: a Team's, a Project's (read in a Team when both are given), else the Workspace's. */
-export type InputDefaultScopeOptions = { readonly teamId?: string; readonly projectId?: string }
+export type InputDefaultScopeOptions = { readonly teamId?: string; readonly missionId?: string }
 
 const inputDefaultQuery = (options: InputDefaultScopeOptions & { readonly when?: string }) => {
   const query = new URLSearchParams({
     ...(options.teamId === undefined ? undefined : { teamId: options.teamId }),
-    ...(options.projectId === undefined ? undefined : { projectId: options.projectId }),
+    ...(options.missionId === undefined ? undefined : { missionId: options.missionId }),
     ...(options.when === undefined ? undefined : { when: options.when })
   }).toString()
 

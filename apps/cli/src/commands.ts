@@ -274,6 +274,8 @@ type CommandFlags = {
   milestone?: string
   /** `project release --repository`: the one repository to release, as owner/name. */
   repository?: string
+  /** `project update --planned-version`: the version its Releases cut, or `none`. */
+  plannedVersion?: string
   clear?: boolean
   /** `loop input --when <name> --off|--on`: turns that When Clause off or back on for the layer. */
   whenOff?: boolean
@@ -546,10 +548,7 @@ const tuiModulePath = './tui/index'
 const solidTransformModulePath = '@opentui/solid/preload'
 
 /** Options a Team rename replaced, refused with the name to use. */
-const renamedOptions = new Map([
-  ['--project', '--team'],
-  ['--project-access', '--team-access']
-])
+const renamedOptions = new Map([['--project-access', '--team-access']])
 
 export function parseCommand(args: readonly string[]): ParsedCommand {
   const group = args[0]
@@ -613,6 +612,12 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       if (arg === '--milestone') flags.milestone = value
       else if (arg === '--when') flags.when = value
       else flags.repository = value
+    } else if (group === missionNoun.command && action === 'update' && arg === '--planned-version') {
+      const value = args[++index]
+
+      if (!value) throw new Error(`${arg} requires a version, or none`)
+
+      flags.plannedVersion = value
     } else if (group === 'loop' && action === 'input' && (arg === missionNoun.flag || arg === '--when')) {
       const value = args[++index]
 
@@ -1143,6 +1148,7 @@ const feedbackSummaryLines = (item: SentFeedback) => {
 const sentFeedbackLines = (item: SentFeedback) => [
   `${item.kind}  ${item.status}  ${inlineValue(item.createdAt.slice(0, 10))}  ${inlineValue(item.id)}`,
   ...feedbackSummaryLines(item),
+  ...(item.failureReason === undefined ? [] : ['  Not sent:', ...valueLines(item.failureReason, '    ')]),
   ...(item.resolution === undefined ? [] : ['  Resolution:', ...valueLines(item.resolution, '    ')]),
   ...(item.fixReleaseTag === undefined ? [] : ['  Fixed in:', ...valueLines(item.fixReleaseTag, '    ')])
 ]
@@ -1543,13 +1549,13 @@ const teamIn = <Team extends { readonly id: string; readonly key: string }>(team
 const releaseTriggerWords = {
   merge: 'on each merge',
   milestone: 'when each Milestone is done',
-  project: `when the ${missionNoun.noun} is done`,
+  mission: `when the ${missionNoun.noun} is done`,
   manual: 'only when a person, a Schedule or a Loop starts it'
 } as const
 
 const releaseLayerWords = {
   run: 'the Run',
-  project: `its ${missionNoun.noun}`,
+  mission: `its ${missionNoun.noun}`,
   team: 'its Team',
   workspace: 'the Workspace'
 } as const
@@ -1568,27 +1574,27 @@ const releaseTriggerLine = (subject: string, setting: ReleaseTriggerSetting) => 
 const releaseChoiceWords = {
   merge: 'merge',
   milestone: 'milestone',
-  project: missionNoun.command,
+  mission: missionNoun.command,
   manual: 'manual',
   inherit: 'inherit'
 } as const
 
-const releaseChoices = ['merge', 'milestone', 'project', 'manual', 'inherit'] as const
+const releaseChoices = ['merge', 'milestone', 'mission', 'manual', 'inherit'] as const
 
 /** The line saying what a layer's work merges into. */
 export const targetBranchLine = (
   subject: string,
-  layer: 'project' | 'milestone' | 'task',
+  layer: 'mission' | 'milestone' | 'task',
   setting: TargetBranchSetting
 ) =>
   setting.targetBranch === null
     ? {
-        project: `${subject}'s work merges into each repository's default branch`,
+        mission: `${subject}'s work merges into each repository's default branch`,
         milestone: `${subject}'s work merges into its ${missionNoun.noun}'s target branch, else each repository's default branch`,
         task: `${subject}'s work merges into its Milestone's or ${missionNoun.noun}'s target branch, else each repository's default branch`
       }[layer]
     : {
-        project: `${subject}'s work merges into ${setting.targetBranch}, made from each repository's default branch when missing`,
+        mission: `${subject}'s work merges into ${setting.targetBranch}, made from each repository's default branch when missing`,
         milestone: `${subject}'s work merges into ${setting.targetBranch}, made from and delivering into its ${missionNoun.noun}'s target branch, else the default branch`,
         task: `${subject}'s work merges into ${setting.targetBranch}, whatever its Milestone and ${missionNoun.noun} say`
       }[layer]
@@ -5121,7 +5127,7 @@ const inboxItemLine = (item: InboxItem) => {
   ].join(' ')
 }
 
-const inboxSubjectKinds = ['task', 'run', 'proposal', 'memory', 'project_update', 'runner', 'project'] as const
+const inboxSubjectKinds = ['task', 'run', 'proposal', 'memory', 'mission_update', 'runner', 'mission'] as const
 
 const inboxSubjectOf = (ref: string) => {
   const separator = ref.indexOf(':')
@@ -5132,7 +5138,7 @@ const inboxSubjectOf = (ref: string) => {
     ? Effect.succeed({ kind, id })
     : Effect.fail(
         new CliError({
-          message: `${ref} is not an Inbox item; name it as task:<id>, run:<id>, proposal:<id> or project_update:<id>`
+          message: `${ref} is not an Inbox item; name it as task:<id>, run:<id>, proposal:<id> or mission_update:<id>`
         })
       )
 }

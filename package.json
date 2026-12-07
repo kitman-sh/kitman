@@ -30,6 +30,7 @@
     "db:generate": "bun --filter @kitman/db db:generate",
     "db:migrate": "bun --filter @kitman/db db:migrate",
     "ops:admissions": "bun packages/db/src/admissions.main.ts",
+    "db:mission-cutover-check": "bun packages/db/src/mission-cutover.main.ts",
     "db:rebase": "sh -c 'bun --filter @kitman/db db:rebase \"$@\" && bun --filter @kitman/api generate:code-mode-contracts' --",
     "release:migrate": "bun run db:migrate && bun apps/api/scripts/build-kits.ts && bun apps/api/scripts/store-kits.ts && bun --filter @kitman/application secrets:rewrap && bun --filter @kitman/application failure-summaries:redact",
     "release:platform:manifest": "bun scripts/platform-release.ts --manifest",

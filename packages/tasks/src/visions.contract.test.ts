@@ -9,12 +9,12 @@ import * as Redacted from 'effect/Redacted'
 import {
   VisionCommands,
   VisionQueries,
-  ProjectCommands,
-  ProjectQueries,
+  MissionCommands,
+  MissionQueries,
   TaskCommands,
   TeamCommands
 } from './application'
-import { VisionNotFound, ProjectNotFound, UserId, type Actor, type StateCategory } from './domain'
+import { VisionNotFound, MissionNotFound, UserId, type Actor, type StateCategory } from './domain'
 import { TasksLive } from './infrastructure'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
@@ -38,7 +38,7 @@ const workspace = (name: string) =>
 
     const actor: Actor = { type: 'human', id: ada }
     const team = yield* (yield* TeamCommands).createFirstTeam({ workspaceId, name, member: ada, actor })
-    const project = yield* (yield* ProjectCommands).create({ workspaceId, name: 'Launch', actor })
+    const project = yield* (yield* MissionCommands).create({ workspaceId, name: 'Launch', actor })
 
     const stateId = (category: StateCategory) => {
       const state = team.states.find(candidate => candidate.category === category)
@@ -133,7 +133,7 @@ contract('Visions grouping Projects on Postgres', () => {
           ['Quality', [project.id]]
         ])
 
-        const read = yield* (yield* ProjectQueries).get({ workspaceId, projectId: project.id })
+        const read = yield* (yield* MissionQueries).get({ workspaceId, projectId: project.id })
 
         expect(read).toMatchObject({ visionId: quality.id, removedVisionLinks: [] })
 
@@ -157,11 +157,11 @@ contract('Visions grouping Projects on Postgres', () => {
 
         yield* commands.unlinkProject({ ...linked, visionId: growth.id })
 
-        expect((yield* (yield* ProjectQueries).get({ workspaceId, projectId: project.id })).visionId).toBe(quality.id)
+        expect((yield* (yield* MissionQueries).get({ workspaceId, projectId: project.id })).visionId).toBe(quality.id)
 
         yield* commands.unlinkProject({ ...linked, visionId: quality.id })
 
-        expect((yield* (yield* ProjectQueries).get({ workspaceId, projectId: project.id })).visionId).toBeUndefined()
+        expect((yield* (yield* MissionQueries).get({ workspaceId, projectId: project.id })).visionId).toBeUndefined()
       })
     )
 
@@ -170,23 +170,23 @@ contract('Visions grouping Projects on Postgres', () => {
         const { workspaceId, actor, project } = yield* workspace('Cleanup')
         const commands = yield* VisionCommands
         const queries = yield* VisionQueries
-        const projects = yield* ProjectCommands
+        const missions = yield* MissionCommands
 
         const doomed = yield* commands.create({ workspaceId, name: 'Doomed', actor })
         const kept = yield* commands.create({ workspaceId, name: 'Kept', actor })
-        const side = yield* projects.create({ workspaceId, name: 'Side', actor })
+        const side = yield* missions.create({ workspaceId, name: 'Side', actor })
 
         yield* commands.linkProject({ workspaceId, visionId: doomed.id, projectId: project.id, actor })
         yield* commands.linkProject({ workspaceId, visionId: kept.id, projectId: side.id, actor })
         yield* commands.delete({ workspaceId, visionId: doomed.id, actor })
 
-        expect(yield* (yield* ProjectQueries).get({ workspaceId, projectId: project.id })).toMatchObject({
+        expect(yield* (yield* MissionQueries).get({ workspaceId, projectId: project.id })).toMatchObject({
           name: 'Launch',
           progress: { completed: 1, total: 2 }
         })
         expect(yield* Effect.flip(queries.get({ workspaceId, visionId: doomed.id }))).toBeInstanceOf(VisionNotFound)
 
-        yield* projects.delete({ workspaceId, projectId: side.id, actor })
+        yield* missions.delete({ workspaceId, projectId: side.id, actor })
 
         expect((yield* queries.get({ workspaceId, visionId: kept.id })).projects).toEqual([])
       })
@@ -216,7 +216,7 @@ contract('Visions grouping Projects on Postgres', () => {
         ]
 
         expect(yield* Effect.forEach(strangers, Effect.flip)).toEqual([
-          new ProjectNotFound({ projectId: theirs.project.id }),
+          new MissionNotFound({ projectId: theirs.project.id }),
           new VisionNotFound({ visionId: goal.id })
         ])
       })

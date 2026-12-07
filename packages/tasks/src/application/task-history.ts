@@ -1,7 +1,7 @@
 import * as Schema from 'effect/Schema'
 import {
   RecordedActor,
-  ProjectId,
+  MissionId,
   LabelId,
   MilestoneId,
   Priority,
@@ -73,9 +73,9 @@ export const TaskChange = Schema.Union([
   }),
   Schema.Struct({
     event: Schema.Literal('TaskPlanned'),
-    projectId: Schema.optionalKey(ProjectId),
+    projectId: Schema.optionalKey(MissionId),
     milestoneId: Schema.optionalKey(MilestoneId),
-    previousProjectId: Schema.optionalKey(ProjectId),
+    previousProjectId: Schema.optionalKey(MissionId),
     previousMilestoneId: Schema.optionalKey(MilestoneId)
   }),
   Schema.Struct({

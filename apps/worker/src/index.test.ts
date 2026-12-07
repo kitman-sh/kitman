@@ -7,6 +7,7 @@ import {
   ProgramRunStore,
   type ProgramRunStoreValue,
   PushDispatcher,
+  FeedbackForwarder,
   ScheduleHost,
   StorageDisposer
 } from '@kitman/application'
@@ -135,6 +136,8 @@ describe('worker readiness', () => {
       const readyFile = `${yield* fs.makeTempDirectoryScoped()}/ready`
       const servicesStarted = yield* Deferred.make<void>()
       const retried = yield* Deferred.make<void>()
+      const refreshedOnStart = yield* Deferred.make<readonly string[] | undefined>()
+      const forwarded = yield* Deferred.make<void>()
 
       const host = ScheduleHost.of({
         tick: () => Effect.succeed({ checked: 0, admitted: 0 }),
@@ -148,6 +151,10 @@ describe('worker readiness', () => {
         unusedDb,
         Layer.succeed(StorageDisposer)({ dispose: Effect.void }),
         Layer.succeed(PushDispatcher)({ dispatch: Effect.void }),
+        Layer.succeed(FeedbackForwarder)({
+          forward: Deferred.succeed(forwarded, undefined).pipe(Effect.as(0)),
+          refresh: ids => Deferred.succeed(refreshedOnStart, ids).pipe(Effect.as(0))
+        }),
         Layer.succeed(HeldEvents)({ dispatch: () => Effect.succeed(0) }),
         Layer.succeed(ProgramRunStore)(
           programs(
@@ -173,6 +180,9 @@ describe('worker readiness', () => {
         )
       ).toBe(true)
       yield* Deferred.await(retried).pipe(Effect.timeout('5 seconds'))
+      // Every forwarded Feedback's status is read as the control plane starts, not only some.
+      expect(yield* Deferred.await(refreshedOnStart).pipe(Effect.timeout('5 seconds'))).toBeUndefined()
+      yield* Deferred.await(forwarded).pipe(Effect.timeout('5 seconds'))
 
       yield* Fiber.interrupt(worker)
       expect(yield* ready).toBe(false)
@@ -197,6 +207,7 @@ describe('worker shutdown', () => {
         unusedDb,
         Layer.succeed(StorageDisposer)({ dispose: Effect.void }),
         Layer.succeed(PushDispatcher)({ dispatch: Effect.void }),
+        Layer.succeed(FeedbackForwarder)({ forward: Effect.succeed(0), refresh: () => Effect.succeed(0) }),
         Layer.succeed(HeldEvents)({ dispatch: () => Effect.succeed(0) }),
         Layer.succeed(ProgramRunStore)(
           programs(

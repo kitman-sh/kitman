@@ -1,8 +1,8 @@
 import { DeliveryTargets } from '@kitman/application'
 import { DeliveryTargetSetting, DeliveryTargetUpdate } from '@kitman/core'
 import { standard, standardResponse } from '@kitman/core/schema'
-import { ProjectQueries } from '@kitman/tasks/application'
-import { ProjectId } from '@kitman/tasks/domain'
+import { MissionQueries } from '@kitman/tasks/application'
+import { MissionId } from '@kitman/tasks/domain'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { Elysia } from 'elysia'
@@ -20,7 +20,7 @@ import { createAuthenticatedRouteContextParser, routeContextCandidates } from '.
 
 type DeliveryTargetRouteContext = {
   readonly actor: ActorContext
-  readonly run: RunEffect<DeliveryTargets | TeamService | WorkspaceAccessService | ProjectQueries>
+  readonly run: RunEffect<DeliveryTargets | TeamService | WorkspaceAccessService | MissionQueries>
 }
 
 const parseContext = createAuthenticatedRouteContextParser<DeliveryTargetRouteContext>()
@@ -35,7 +35,7 @@ const WorkspaceParams = standard(Schema.Struct({ workspaceId: Schema.String }))
 
 const TeamParams = standard(Schema.Struct({ teamId: Schema.String }))
 
-const ProjectParams = standard(Schema.Struct({ workspaceId: Schema.String, projectId: Schema.String }))
+const ProjectParams = standard(Schema.Struct({ workspaceId: Schema.String, missionId: Schema.String }))
 
 const ProjectQuery = standard(Schema.Struct({ teamId: Schema.optionalKey(Schema.String) }))
 
@@ -55,12 +55,12 @@ const inTeam = <A, E, R>(actor: ActorContext, teamId: string, then: (workspaceId
 /** A Project the actor can see in a Workspace they are in. */
 const inProject = <A, E, R>(
   actor: ActorContext,
-  params: { readonly workspaceId: string; readonly projectId: string },
+  params: { readonly workspaceId: string; readonly missionId: string },
   then: () => Effect.Effect<A, E, R>
 ) =>
   Effect.gen(function* () {
     yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, params.workspaceId)
-    yield* (yield* ProjectQueries).get({ workspaceId: params.workspaceId, projectId: ProjectId.make(params.projectId) })
+    yield* (yield* MissionQueries).get({ workspaceId: params.workspaceId, projectId: MissionId.make(params.missionId) })
 
     return yield* then()
   })
@@ -127,14 +127,14 @@ export const DeliveryTargetRoutes = new Elysia({ tags: ['DeliveryTargets'] })
     { params: TeamParams, body, response }
   )
   .get(
-    '/workspaces/:workspaceId/projects/:projectId/delivery-target',
+    '/workspaces/:workspaceId/missions/:missionId/delivery-target',
     ({ params, query, ...context }) => {
       const { actor, run } = contextOf(context)
 
       const teamId = query.teamId
 
       const resolve = () =>
-        Effect.flatMap(DeliveryTargets, targets => targets.project(params.workspaceId, params.projectId, teamId))
+        Effect.flatMap(DeliveryTargets, targets => targets.mission(params.workspaceId, params.missionId, teamId))
 
       return run(
         inProject(actor, params, () =>
@@ -149,14 +149,14 @@ export const DeliveryTargetRoutes = new Elysia({ tags: ['DeliveryTargets'] })
     { params: ProjectParams, query: ProjectQuery, response }
   )
   .put(
-    '/workspaces/:workspaceId/projects/:projectId/delivery-target',
+    '/workspaces/:workspaceId/missions/:missionId/delivery-target',
     ({ params, body, ...context }) => {
       const { actor, run } = contextOf(context)
 
       return run(
         inProject(actor, params, () =>
           Effect.flatMap(DeliveryTargets, targets =>
-            targets.setProject(params.workspaceId, params.projectId, body.target)
+            targets.setMission(params.workspaceId, params.missionId, body.target)
           )
         )
       )

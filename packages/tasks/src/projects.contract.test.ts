@@ -10,12 +10,14 @@ import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Redacted from 'effect/Redacted'
 import { TestClock } from 'effect/testing'
-import { ProjectCommands, ProjectQueries, TaskCommands, TaskQueries, TeamCommands } from './application'
+import { MissionCommands, MissionQueries, TaskCommands, TaskQueries, TeamCommands } from './application'
 import {
-  ProjectNotFound,
+  InvalidPlannedVersion,
+  PlannedVersionNotAllowed,
+  MissionNotFound,
   MemberNotInWorkspace,
   MilestoneId,
-  MilestoneNotInProject,
+  MilestoneNotInMission,
   UserId,
   type Actor,
   type StateCategory,
@@ -76,8 +78,8 @@ contract('Projects through the application services on Postgres', () => {
       Effect.gen(function* () {
         const { workspaceId, ada, actor } = yield* workspace('Shaping')
         const other = yield* workspace('Elsewhere')
-        const commands = yield* ProjectCommands
-        const queries = yield* ProjectQueries
+        const commands = yield* MissionCommands
+        const queries = yield* MissionQueries
 
         const launch = yield* commands.create({ workspaceId, name: 'Launch', targetDate: '2026-12-01', actor })
 
@@ -140,19 +142,62 @@ contract('Projects through the application services on Postgres', () => {
               actor
             })
           )
-        ).toEqual(new MilestoneNotInProject({ milestoneId: 'stray', projectId: launch.id }))
+        ).toEqual(new MilestoneNotInMission({ milestoneId: 'stray', projectId: launch.id }))
         expect(yield* Effect.flip(queries.get({ workspaceId: other.workspaceId, projectId: launch.id }))).toEqual(
-          new ProjectNotFound({ projectId: launch.id })
+          new MissionNotFound({ projectId: launch.id })
         )
         expect((yield* queries.list({ workspaceId })).items.map(item => item.name)).toEqual(['Launch'])
         expect((yield* queries.list({ workspaceId: other.workspaceId })).items).toEqual([])
       })
     )
 
+    it.effect(
+      'lets its lead set and read its planned version, refusing anyone else and a version that is not full semver',
+      () =>
+        Effect.gen(function* () {
+          const sql = yield* PgClient.PgClient
+          const { workspaceId, actor } = yield* workspace('Versioning')
+          const bob = UserId.make(`${workspaceId}-bob`)
+
+          yield* sql`INSERT INTO users (id, name, email, email_verified, created_at, updated_at)
+          VALUES (${bob}, 'Bob', ${`${bob}@example.com`}, true, now(), now())`
+          yield* sql`INSERT INTO members (id, organization_id, user_id, role, created_at)
+          VALUES (${`${bob}-member`}, ${workspaceId}, ${bob}, 'member', now())`
+
+          const commands = yield* MissionCommands
+          const queries = yield* MissionQueries
+          const launch = yield* commands.create({ workspaceId, name: 'Builds that finish', actor })
+          const projectId = launch.id
+
+          expect(launch).not.toHaveProperty('plannedVersion')
+          expect(yield* commands.update({ workspaceId, projectId, plannedVersion: 'v0.12.0', actor })).toMatchObject({
+            name: 'Builds that finish',
+            plannedVersion: 'v0.12.0'
+          })
+          expect(yield* queries.get({ workspaceId, projectId })).toMatchObject({ plannedVersion: 'v0.12.0' })
+
+          for (const plannedVersion of ['0.12', '0.12.0-rc.1', '0.12.0 Builds', 'Release 0.12.0'])
+            expect(yield* Effect.flip(commands.update({ workspaceId, projectId, plannedVersion, actor }))).toEqual(
+              new InvalidPlannedVersion({ plannedVersion })
+            )
+
+          expect(
+            yield* Effect.flip(
+              commands.update({ workspaceId, projectId, plannedVersion: '0.13.0', actor: { type: 'human', id: bob } })
+            )
+          ).toEqual(new PlannedVersionNotAllowed({ projectId }))
+          expect(yield* queries.get({ workspaceId, projectId })).toMatchObject({ plannedVersion: 'v0.12.0' })
+
+          expect(yield* commands.update({ workspaceId, projectId, plannedVersion: null, actor })).not.toHaveProperty(
+            'plannedVersion'
+          )
+        })
+    )
+
     it.effect('plans a Task into a Project and Milestone, writing history', () =>
       Effect.gen(function* () {
         const { workspaceId, actor, first, task } = yield* workspace('Planning')
-        const commands = yield* ProjectCommands
+        const commands = yield* MissionCommands
         const tasks = yield* TaskCommands
 
         const launch = yield* commands.create({ workspaceId, name: 'Launch', actor })
@@ -165,7 +210,7 @@ contract('Projects through the application services on Postgres', () => {
         yield* tasks.plan({ ...change, projectId: launch.id, milestoneId: alpha })
 
         expect(yield* Effect.flip(tasks.plan({ ...change, projectId: other.id, milestoneId: alpha }))).toEqual(
-          new MilestoneNotInProject({ milestoneId: alpha, projectId: other.id })
+          new MilestoneNotInMission({ milestoneId: alpha, projectId: other.id })
         )
         expect(yield* (yield* TaskQueries).get({ workspaceId, ref: made.key })).toMatchObject({
           projectId: launch.id,
@@ -188,7 +233,7 @@ contract('Projects through the application services on Postgres', () => {
       Effect.gen(function* () {
         const { workspaceId, actor, first, task } = yield* workspace('Reading')
         const sql = yield* PgClient.PgClient
-        const launch = yield* (yield* ProjectCommands).create({ workspaceId, name: 'Launch', actor })
+        const launch = yield* (yield* MissionCommands).create({ workspaceId, name: 'Launch', actor })
         const made = yield* task(first, 'Being edited')
 
         yield* (yield* TaskCommands).plan({ workspaceId, taskId: made.id, actor, projectId: launch.id })
@@ -207,7 +252,7 @@ contract('Projects through the application services on Postgres', () => {
 
         yield* Deferred.await(locked)
 
-        const listed = yield* (yield* ProjectQueries)
+        const listed = yield* (yield* MissionQueries)
           .tasks({ workspaceId, projectId: launch.id })
           .pipe(Effect.timeoutOption('2 seconds'), TestClock.withLive)
 
@@ -221,7 +266,7 @@ contract('Projects through the application services on Postgres', () => {
     it.effect('deleting a Milestone or a Project clears it from its Tasks, with history', () =>
       Effect.gen(function* () {
         const { workspaceId, actor, first, task } = yield* workspace('Deleting')
-        const commands = yield* ProjectCommands
+        const commands = yield* MissionCommands
         const tasks = yield* TaskCommands
         const queries = yield* TaskQueries
 
@@ -267,8 +312,8 @@ contract('Projects through the application services on Postgres', () => {
           },
           { event: 'TaskPlanned', previousProjectId: launch.id }
         ])
-        expect(yield* Effect.flip((yield* ProjectQueries).get({ workspaceId, projectId: launch.id }))).toEqual(
-          new ProjectNotFound({ projectId: launch.id })
+        expect(yield* Effect.flip((yield* MissionQueries).get({ workspaceId, projectId: launch.id }))).toEqual(
+          new MissionNotFound({ projectId: launch.id })
         )
       })
     )
@@ -276,9 +321,9 @@ contract('Projects through the application services on Postgres', () => {
     it.effect('reports progress overall, per Milestone and per Team across two Teams', () =>
       Effect.gen(function* () {
         const { workspaceId, actor, first, second, task } = yield* workspace('Progress')
-        const commands = yield* ProjectCommands
+        const commands = yield* MissionCommands
         const tasks = yield* TaskCommands
-        const queries = yield* ProjectQueries
+        const queries = yield* MissionQueries
 
         const launch = yield* commands.create({ workspaceId, name: 'Launch', actor })
         yield* commands.addMilestone({ workspaceId, projectId: launch.id, name: 'Alpha', actor })

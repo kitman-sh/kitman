@@ -14,44 +14,44 @@ import {
   MemberNotInWorkspace,
   membersWithout,
   PeopleOnly,
-  ProjectHealth,
-  ProjectId,
-  ProjectName,
-  ProjectNotFound,
-  ProjectStatus,
+  MissionHealth,
+  MissionId,
+  MissionName,
+  MissionNotFound,
+  MissionStatus,
   Progress,
   TargetDate,
   UserId,
   Visibility,
   withVisibility,
   type Actor,
-  type Project
+  type Mission
 } from '../domain'
-import { AuditLog, Ids, VisionRepository, ProjectRepository, TeamDirectory, WorkTransaction } from './ports'
-import { healthOf, progressOf, RemovedVisionLinkView, removedVisionLinksOf, type Member } from './projects'
+import { AuditLog, Ids, VisionRepository, MissionRepository, TeamDirectory, WorkTransaction } from './ports'
+import { healthOf, progressOf, RemovedVisionLinkView, removedVisionLinksOf, type Member } from './missions'
 
-export const GroupedProjectView = Schema.Struct({
-  id: ProjectId,
+export const GroupedMissionView = Schema.Struct({
+  id: MissionId,
   name: Schema.String,
-  status: ProjectStatus,
+  status: MissionStatus,
   leadId: Schema.optionalKey(UserId),
   targetDate: Schema.optionalKey(Schema.String),
   progress: Progress,
-  health: Schema.optionalKey(ProjectHealth)
+  health: Schema.optionalKey(MissionHealth)
 })
 
-export type GroupedProjectView = typeof GroupedProjectView.Type
+export type GroupedMissionView = typeof GroupedMissionView.Type
 
 export const VisionView = Schema.Struct({
   id: VisionId,
   name: Schema.String,
   description: Schema.optionalKey(Schema.String),
   ownerId: Schema.optionalKey(UserId),
-  status: ProjectStatus,
+  status: MissionStatus,
   targetDate: Schema.optionalKey(Schema.String),
   progress: Progress,
   health: HealthCounts,
-  projects: Schema.Array(GroupedProjectView),
+  projects: Schema.Array(GroupedMissionView),
   /** Only those whose Project the reader can also see. */
   removedVisionLinks: Schema.Array(RemovedVisionLinkView),
   visibility: Visibility,
@@ -67,19 +67,19 @@ export type VisionList = typeof VisionList.Type
 
 /** A new Vision: planned, and owned by its creator, unless it says otherwise. */
 export const VisionCreate = Schema.Struct({
-  name: ProjectName,
+  name: MissionName,
   description: Schema.optionalKey(Schema.String),
   ownerId: Schema.optionalKey(UserId),
-  status: Schema.optionalKey(ProjectStatus),
+  status: Schema.optionalKey(MissionStatus),
   targetDate: Schema.optionalKey(TargetDate)
 })
 
 /** A change to a Vision; an empty description, or a null owner or target date, removes it. Only a person may change its visibility. */
 export const VisionUpdate = Schema.Struct({
-  name: Schema.optionalKey(ProjectName),
+  name: Schema.optionalKey(MissionName),
   description: Schema.optionalKey(Schema.String),
   ownerId: Schema.optionalKey(Schema.NullOr(UserId)),
-  status: Schema.optionalKey(ProjectStatus),
+  status: Schema.optionalKey(MissionStatus),
   targetDate: Schema.optionalKey(Schema.NullOr(TargetDate)),
   visibility: Schema.optionalKey(Visibility)
 })
@@ -90,7 +90,7 @@ type OfVision = InWorkspace & { readonly visionId: VisionId }
 
 type ByActor = { readonly actor: Actor }
 
-type OfLink = OfVision & ByActor & { readonly projectId: ProjectId }
+type OfLink = OfVision & ByActor & { readonly projectId: MissionId }
 
 type VisionError = VisionNotFound | VisionChanged
 
@@ -120,8 +120,8 @@ export class VisionCommands extends Context.Service<
     ) => Effect.Effect<VisionView, VisionError | LastMember>
     /** Deletes the Vision; the Projects it grouped stay. */
     readonly delete: (input: OfVision & ByActor) => Effect.Effect<void, VisionNotFound>
-    readonly linkProject: (input: OfLink) => Effect.Effect<VisionView, VisionNotFound | ProjectNotFound>
-    readonly unlinkProject: (input: OfLink) => Effect.Effect<VisionView, VisionNotFound | ProjectNotFound>
+    readonly linkProject: (input: OfLink) => Effect.Effect<VisionView, VisionNotFound | MissionNotFound>
+    readonly unlinkProject: (input: OfLink) => Effect.Effect<VisionView, VisionNotFound | MissionNotFound>
   }
 >()('@kitman/tasks/VisionCommands') {}
 
@@ -141,16 +141,16 @@ const visionIn = (visions: typeof VisionRepository.Service, workspaceId: string,
 /** Gives each of the Workspace's Visions its view, its Projects in name order. */
 const viewsIn = (
   visions: typeof VisionRepository.Service,
-  projects: typeof ProjectRepository.Service,
+  missions: typeof MissionRepository.Service,
   workspaceId: string
 ) =>
   Effect.map(
     Effect.all(
       [
         visions.links(workspaceId),
-        projects.inWorkspace(workspaceId),
-        progressOf(projects, workspaceId),
-        healthOf(projects, workspaceId),
+        missions.inWorkspace(workspaceId),
+        progressOf(missions, workspaceId),
+        healthOf(missions, workspaceId),
         removedVisionLinksOf(visions, workspaceId)
       ],
       { concurrency: 'unbounded' }
@@ -178,7 +178,7 @@ const viewsIn = (
       }
   )
 
-const groupedView = (project: Project, progress: Progress, health: ProjectHealth | undefined): GroupedProjectView => ({
+const groupedView = (project: Mission, progress: Progress, health: MissionHealth | undefined): GroupedMissionView => ({
   id: project.id,
   name: project.name,
   status: project.status,
@@ -192,12 +192,12 @@ export const VisionQueriesLive = Layer.effect(
   VisionQueries,
   Effect.gen(function* () {
     const visions = yield* VisionRepository
-    const projects = yield* ProjectRepository
+    const missions = yield* MissionRepository
 
     return VisionQueries.of({
       list: Effect.fn('VisionQueries.list')(function* (input) {
         const [view, found] = yield* Effect.all(
-          [viewsIn(visions, projects, input.workspaceId), visions.inWorkspace(input.workspaceId)],
+          [viewsIn(visions, missions, input.workspaceId), visions.inWorkspace(input.workspaceId)],
           { concurrency: 'unbounded' }
         )
 
@@ -206,7 +206,7 @@ export const VisionQueriesLive = Layer.effect(
       get: Effect.fn('VisionQueries.get')(function* (input) {
         const vision = yield* visionIn(visions, input.workspaceId, input.visionId)
 
-        return (yield* viewsIn(visions, projects, input.workspaceId))(vision)
+        return (yield* viewsIn(visions, missions, input.workspaceId))(vision)
       })
     })
   })
@@ -216,7 +216,7 @@ export const VisionCommandsLive = Layer.effect(
   VisionCommands,
   Effect.gen(function* () {
     const visions = yield* VisionRepository
-    const projects = yield* ProjectRepository
+    const missions = yield* MissionRepository
     const directory = yield* TeamDirectory
     const transaction = yield* WorkTransaction
     const ids = yield* Ids
@@ -237,7 +237,7 @@ export const VisionCommandsLive = Layer.effect(
             people.length > 0 ? Effect.void : Effect.fail(new MemberNotInWorkspace({ userId: ownerId }))
           )
 
-    const viewOf = (vision: Vision) => Effect.map(viewsIn(visions, projects, vision.workspaceId), view => view(vision))
+    const viewOf = (vision: Vision) => Effect.map(viewsIn(visions, missions, vision.workspaceId), view => view(vision))
 
     /** Saves what `change` makes of the Vision, one revision on, and gives its view. */
     const revise = <E>(input: OfVision & ByActor, verb: string, change: (vision: Vision) => Effect.Effect<Vision, E>) =>
@@ -256,11 +256,11 @@ export const VisionCommandsLive = Layer.effect(
         })
       )
 
-    const projectIn = (workspaceId: string, projectId: ProjectId) =>
-      Effect.flatMap(projects.find(projectId), found =>
+    const projectIn = (workspaceId: string, projectId: MissionId) =>
+      Effect.flatMap(missions.find(projectId), found =>
         Option.isSome(found) && found.value.workspaceId === workspaceId
           ? Effect.void
-          : Effect.fail(new ProjectNotFound({ projectId }))
+          : Effect.fail(new MissionNotFound({ projectId }))
       )
 
     return VisionCommands.of({

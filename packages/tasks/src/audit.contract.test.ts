@@ -7,7 +7,7 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Redacted from 'effect/Redacted'
 import {
-  ProjectCommands,
+  MissionCommands,
   LabelCommands,
   SavedViewCommands,
   TaskCommands,
@@ -76,7 +76,7 @@ contract('The Workspace audit log on Postgres', () => {
           }
         })
         yield* (yield* TaskTypeCommands).create({ workspaceId, name: 'Chore', actor })
-        yield* (yield* ProjectCommands).create({ workspaceId, name: 'Launch', actor })
+        yield* (yield* MissionCommands).create({ workspaceId, name: 'Launch', actor })
         yield* (yield* SavedViewCommands).create({
           workspaceId,
           person: ada,

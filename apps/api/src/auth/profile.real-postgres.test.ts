@@ -1,5 +1,5 @@
 import { createId } from '@kitman/core'
-import { visionMembers, visions, organizations, projectMembers, projects, users } from '@kitman/db'
+import { visionMembers, visions, organizations, missionMembers, missions, users } from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
 import { afterAll, describe, expect, it } from '@effect/vitest'
 import { eq, inArray } from 'drizzle-orm'
@@ -154,7 +154,7 @@ contract('Leaving a Workspace', () => {
       const [leftProject, keptProject, leftVision] = [createId(), createId(), createId()]
 
       yield* Effect.promise(() =>
-        db.insert(projects).values([
+        db.insert(missions).values([
           { id: leftProject, workspaceId: created.id, name: 'Private', status: 'active', visibility: 'private' },
           { id: keptProject, workspaceId: other.id, name: 'Private', status: 'active', visibility: 'private' }
         ])
@@ -169,10 +169,10 @@ contract('Leaving a Workspace', () => {
         })
       )
       yield* Effect.promise(() =>
-        db.insert(projectMembers).values([
-          { projectId: leftProject, userId: leaver.userId },
-          { projectId: keptProject, userId: leaver.userId },
-          { projectId: leftProject, userId: owner.userId }
+        db.insert(missionMembers).values([
+          { missionId: leftProject, userId: leaver.userId },
+          { missionId: keptProject, userId: leaver.userId },
+          { missionId: leftProject, userId: owner.userId }
         ])
       )
       yield* Effect.promise(() => db.insert(visionMembers).values({ visionId: leftVision, userId: leaver.userId }))
@@ -186,9 +186,9 @@ contract('Leaving a Workspace', () => {
 
       const projectRows = yield* Effect.promise(() =>
         db
-          .select({ projectId: projectMembers.projectId, userId: projectMembers.userId })
-          .from(projectMembers)
-          .where(inArray(projectMembers.projectId, [leftProject, keptProject]))
+          .select({ projectId: missionMembers.missionId, userId: missionMembers.userId })
+          .from(missionMembers)
+          .where(inArray(missionMembers.missionId, [leftProject, keptProject]))
       )
 
       const visionRows = yield* Effect.promise(() =>
@@ -205,7 +205,7 @@ contract('Leaving a Workspace', () => {
       expect(visionRows).toEqual([])
 
       // As if the cleanup had failed after the member was removed: the retry finishes it.
-      yield* Effect.promise(() => db.insert(projectMembers).values({ projectId: leftProject, userId: leaver.userId }))
+      yield* Effect.promise(() => db.insert(missionMembers).values({ missionId: leftProject, userId: leaver.userId }))
 
       const retried = yield* Effect.promise(() =>
         auth.api
@@ -215,11 +215,11 @@ contract('Leaving a Workspace', () => {
       )
 
       const afterRetry = yield* Effect.promise(() =>
-        db.select().from(projectMembers).where(eq(projectMembers.userId, leaver.userId))
+        db.select().from(missionMembers).where(eq(missionMembers.userId, leaver.userId))
       )
 
       expect(retried).toBe(400)
-      expect(afterRetry.map(row => row.projectId)).toEqual([keptProject])
+      expect(afterRetry.map(row => row.missionId)).toEqual([keptProject])
     })
   )
 })

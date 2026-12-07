@@ -16,16 +16,16 @@ const templates = {
 describe('resolveDeliveryTarget', () => {
   it('takes the most specific layer that sets one', () => {
     expect(
-      resolveDeliveryTarget({ project: 'epic_branch', team: 'default_branch', workspace: 'default_branch' })
+      resolveDeliveryTarget({ mission: 'epic_branch', team: 'default_branch', workspace: 'default_branch' })
     ).toEqual({
       target: 'epic_branch',
-      layer: 'project'
+      layer: 'mission'
     })
-    expect(resolveDeliveryTarget({ project: null, team: 'epic_branch' })).toEqual({
+    expect(resolveDeliveryTarget({ mission: null, team: 'epic_branch' })).toEqual({
       target: 'epic_branch',
       layer: 'team'
     })
-    expect(resolveDeliveryTarget({ run: 'default_branch', project: 'epic_branch' })).toEqual({
+    expect(resolveDeliveryTarget({ run: 'default_branch', mission: 'epic_branch' })).toEqual({
       target: 'default_branch',
       layer: 'run'
     })

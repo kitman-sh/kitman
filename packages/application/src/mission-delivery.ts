@@ -1,4 +1,6 @@
 import {
+  ReleaseScopeProjectIdKey,
+  ReleaseScopeProjectKind,
   canonicalSha256,
   createId,
   deliveryState,
@@ -7,14 +9,14 @@ import {
   type AppliedInputDefault,
   type DeliveringChangeRequest,
   type Event,
-  type ProjectDelivery,
-  type ProjectReleasePlan,
-  type ProjectReleaseResult,
-  type ProjectReleaseRun,
-  type ProjectRepository,
+  type MissionDelivery,
+  type MissionReleasePlan,
+  type MissionReleaseResult,
+  type MissionReleaseRun,
+  type MissionRepository,
   type PublishedRelease,
   type ReleaseWhenDefaults,
-  type UnreleasedProjectTask
+  type UnreleasedMissionTask
 } from '@kitman/core'
 import type { LoopRole } from '@kitman/core/kit-declarations'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -23,14 +25,14 @@ import { currentDate } from '@kitman/core/time'
 import {
   changeRequests,
   changeRequestTasks,
-  projects,
+  missions,
   releaseCommits,
   releases,
   repoBindings,
   runs,
   tasks
 } from '@kitman/db'
-import { readableProject, TeamReader } from '@kitman/db/team-reader'
+import { readableMission, TeamReader } from '@kitman/db/team-reader'
 import { and, desc, eq, exists, inArray, isNotNull, isNull, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -48,8 +50,8 @@ import { admitIn } from './program-run.store'
 import { shownRelease, type ReleaseReader } from './release-records'
 import {
   lockReleaseAdmission,
-  projectMergesOn,
-  projectTasksIn,
+  missionMergesOn,
+  missionTasksIn,
   releaseNowContinuing,
   releaseNowDue,
   releasedRevisionsIn,
@@ -81,27 +83,31 @@ const readableBy = (
   return hidden.length === 0 ? undefined : or(isNull(column), notInArray(column, hidden))
 }
 
-const readableProjectRow = (db: Transaction, workspaceId: string, projectId: string) =>
+const readableMissionRow = (db: Transaction, workspaceId: string, projectId: string) =>
   Effect.gen(function* () {
     const reader = yield* TeamReader
 
     const [project] = yield* db
-      .select({ id: projects.id, targetBranch: projects.targetBranch })
-      .from(projects)
+      .select({ id: missions.id, targetBranch: missions.targetBranch })
+      .from(missions)
       .where(
-        and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId), readableProject(projects.id, reader))
+        and(eq(missions.id, projectId), eq(missions.workspaceId, workspaceId), readableMission(missions.id, reader))
       )
       .limit(1)
 
     return project
   })
 
-const ofProject = (projectId: string) => sql`${runs.inputJson} -> 'releaseScope' ->> 'projectId' = ${projectId}`
+/** The Release scope kind of a Mission's close, inlined so the same SQL text keys DISTINCT ON and ORDER BY. */
+const releaseScopeMissionKind = sql.raw(`'${ReleaseScopeProjectKind.literal}'`)
+
+const ofMission = (projectId: string) =>
+  sql`${runs.inputJson} -> 'releaseScope' ->> ${sql.raw(`'${ReleaseScopeProjectIdKey}'`)} = ${projectId}`
 
 /** A Release Run that cuts the Project's version, as the Project's close or its last Milestone's, else a candidate. */
-const cutsProjectVersion = sql`(${runs.inputJson} -> 'releaseScope' ->> 'kind' = 'project' or ${runs.inputJson} ->> 'candidate' = 'false')`
+const cutsMissionVersion = sql`(${runs.inputJson} -> 'releaseScope' ->> 'kind' = ${releaseScopeMissionKind} or ${runs.inputJson} ->> 'candidate' = 'false')`
 
-const releaseScopeKey = sql<string>`case when ${cutsProjectVersion} then 'project' else 'milestone:' || coalesce(${runs.inputJson} -> 'releaseScope' ->> 'milestoneId', '') end`
+const releaseScopeKey = sql<string>`case when ${cutsMissionVersion} then ${releaseScopeMissionKind} else 'milestone:' || coalesce(${runs.inputJson} -> 'releaseScope' ->> 'milestoneId', '') end`
 
 /** Per repository and scope, newest first, with what it or the Release it continued published. */
 const latestReleaseRuns = (db: Transaction, workspaceId: string, projectId: string, reader?: ReleaseReader) =>
@@ -115,7 +121,7 @@ const latestReleaseRuns = (db: Transaction, workspaceId: string, projectId: stri
         input: runs.inputJson,
         inputSources: runs.inputSourcesJson,
         outcome: sql<string | null>`${runs.outputJson} ->> 'status'`,
-        cutsVersion: sql<boolean>`${cutsProjectVersion}`,
+        cutsVersion: sql<boolean>`${cutsMissionVersion}`,
         milestoneId: sql<string | null>`${runs.inputJson} -> 'releaseScope' ->> 'milestoneId'`,
         continuedRunId: sql<string | null>`${runs.inputJson} -> 'continues' ->> 'runId'`,
         createdAt: runs.createdAt
@@ -127,7 +133,7 @@ const latestReleaseRuns = (db: Transaction, workspaceId: string, projectId: stri
           eq(runs.role, releaseRole),
           isNull(runs.parentRunId),
           isNotNull(runs.repoBindingId),
-          ofProject(projectId),
+          ofMission(projectId),
           reader === undefined ? undefined : readableBy(reader, runs.teamId)
         )
       )
@@ -175,13 +181,13 @@ const latestReleaseRuns = (db: Transaction, workspaceId: string, projectId: stri
 
         const settled = settledStatuses.includes(row.status)
 
-        const run: ProjectReleaseRun = {
+        const run: MissionReleaseRun = {
           runId: row.id,
           status: row.status,
           ...(row.outcome === null ? undefined : { outcome: row.outcome }),
           failed:
             settled && (row.status !== 'completed' || row.outcome === null || !releasedOutcomes.includes(row.outcome)),
-          kind: row.cutsVersion ? 'project' : 'milestone',
+          kind: row.cutsVersion ? ReleaseScopeProjectKind.literal : 'milestone',
           ...(row.milestoneId === null || row.cutsVersion ? undefined : { milestoneId: row.milestoneId }),
           ...(publication === undefined
             ? undefined
@@ -250,7 +256,7 @@ const unreleasedOf = (
   branch: string
 ) =>
   Effect.gen(function* () {
-    const merged = (yield* projectMergesOn(db, {
+    const merged = (yield* missionMergesOn(db, {
       workspaceId: reader.workspaceId,
       projectId,
       repoBindingId,
@@ -258,7 +264,7 @@ const unreleasedOf = (
     })).filter(row => visibleTeam(reader, row.task.teamId) && visibleTeam(reader, row.changeRequest.teamId))
 
     const inRelease = yield* releasedRevisionsIn(db, repoBindingId, merged.flatMap(mergeRevisionsOf))
-    const byTask = new Map<string, UnreleasedProjectTask>()
+    const byTask = new Map<string, UnreleasedMissionTask>()
 
     for (const { task, changeRequest, deliveredBy } of merged) {
       if (mergeRevisionsOf({ changeRequest, deliveredBy }).some(revision => inRelease.has(revision))) continue
@@ -294,7 +300,7 @@ const releasesOf = (
   binding: { readonly id: string; readonly owner: string; readonly name: string }
 ) =>
   Effect.gen(function* () {
-    const containsProjectWork = exists(
+    const containsMissionWork = exists(
       db
         .select({ id: changeRequests.id })
         .from(releaseCommits)
@@ -311,14 +317,14 @@ const releasesOf = (
         .where(
           and(
             eq(releaseCommits.releaseId, releases.id),
-            eq(tasks.projectId, projectId),
+            eq(tasks.missionId, projectId),
             readableBy(reader, changeRequests.teamId),
             readableBy(reader, tasks.teamId)
           )
         )
     )
 
-    const cutByProjectRun = exists(
+    const cutByMissionRun = exists(
       db
         .select({ id: runs.id })
         .from(runs)
@@ -327,7 +333,7 @@ const releasesOf = (
             eq(runs.id, releases.runId),
             eq(runs.workspaceId, reader.workspaceId),
             eq(runs.role, releaseRole),
-            ofProject(projectId),
+            ofMission(projectId),
             readableBy(reader, runs.teamId)
           )
         )
@@ -341,7 +347,7 @@ const releasesOf = (
           eq(releases.workspaceId, reader.workspaceId),
           eq(releases.repoBindingId, binding.id),
           readableBy(reader, releases.teamId),
-          or(containsProjectWork, cutByProjectRun)
+          or(containsMissionWork, cutByMissionRun)
         )
       )
       .orderBy(desc(releases.publishedAt), desc(releases.id))
@@ -428,13 +434,13 @@ const bindingsOf = (db: Transaction, reader: ReleaseReader, repoBindingIds: read
       )
 
 /** Reads Kitman's records only, never the forge; undefined when the reader may not read the Project. */
-export const projectDelivery = (db: Transaction, reader: ReleaseReader, projectId: string) =>
+export const missionDelivery = (db: Transaction, reader: ReleaseReader, projectId: string) =>
   Effect.gen(function* () {
-    const project = yield* readableProjectRow(db, reader.workspaceId, projectId)
+    const project = yield* readableMissionRow(db, reader.workspaceId, projectId)
 
     if (project === undefined) return undefined
 
-    const inProject = (yield* projectTasksIn(db, reader.workspaceId, projectId)).filter(entry =>
+    const inMission = (yield* missionTasksIn(db, reader.workspaceId, projectId)).filter(entry =>
       visibleTeam(reader, entry.teamId)
     )
 
@@ -448,7 +454,7 @@ export const projectDelivery = (db: Transaction, reader: ReleaseReader, projectI
       .where(
         and(
           linked,
-          eq(tasks.projectId, projectId),
+          eq(tasks.missionId, projectId),
           eq(tasks.workspaceId, reader.workspaceId),
           readableBy(reader, changeRequests.teamId),
           readableBy(reader, tasks.teamId)
@@ -457,7 +463,7 @@ export const projectDelivery = (db: Transaction, reader: ReleaseReader, projectI
 
     const bindings = yield* bindingsOf(db, reader, [
       ...new Set([
-        ...inProject.flatMap(entry => (entry.repoBindingId === null ? [] : [entry.repoBindingId])),
+        ...inMission.flatMap(entry => (entry.repoBindingId === null ? [] : [entry.repoBindingId])),
         ...delivered.map(row => row.repoBindingId),
         ...releaseRuns.map(entry => entry.repoBindingId)
       ])
@@ -504,11 +510,11 @@ export const projectDelivery = (db: Transaction, reader: ReleaseReader, projectI
               ? { defaults: [] }
               : yield* releaseInputDefaults(db, close.event, teamId, projectId)
           )
-        } satisfies ProjectRepository
+        } satisfies MissionRepository
       })
     )
 
-    return { repositories } satisfies ProjectDelivery
+    return { repositories } satisfies MissionDelivery
   })
 
 /** Why Kitman refused to admit the Run, as what Release now says instead of failing. */
@@ -557,7 +563,7 @@ const continuesInput = (manifest: JsonValue) =>
   manifest.input.properties.continues !== undefined
 
 type Planned = {
-  readonly shown: ProjectReleasePlan
+  readonly shown: MissionReleasePlan
   readonly start?: {
     readonly event: Event
     readonly teamId: string
@@ -582,7 +588,7 @@ const planIdentity = (planned: readonly Planned[]) =>
   )
 
 /** A scope whose latest Release published its tag and then failed is continued: it deploys that tag, cutting nothing. */
-export const releaseProject = (
+export const releaseMission = (
   db: Transaction,
   reader: ReleaseReader,
   request: {
@@ -598,7 +604,7 @@ export const releaseProject = (
 ) =>
   Effect.gen(function* () {
     const { workspaceId } = reader
-    const project = yield* readableProjectRow(db, workspaceId, request.projectId)
+    const project = yield* readableMissionRow(db, workspaceId, request.projectId)
 
     if (project === undefined) return yield* new ApplicationNotFoundError('Project not found')
 
@@ -620,11 +626,12 @@ export const releaseProject = (
       key
     })
 
-    const kind = request.milestoneId === undefined ? 'project' : 'milestone'
+    const kind = request.milestoneId === undefined ? ReleaseScopeProjectKind.literal : 'milestone'
     const latestRuns = yield* latestReleaseRuns(db, workspaceId, request.projectId)
 
     const ofScope = (entry: LatestReleaseRun) =>
-      entry.run.kind === kind && (kind === 'project' || entry.run.milestoneId === request.milestoneId)
+      entry.run.kind === kind &&
+      (kind === ReleaseScopeProjectKind.literal || entry.run.milestoneId === request.milestoneId)
 
     const bindings = yield* bindingsOf(
       db,
@@ -658,9 +665,9 @@ export const releaseProject = (
           tasks: [],
           input: {},
           inputSources: []
-        } satisfies ProjectReleasePlan
+        } satisfies MissionReleasePlan
 
-        const blocked = (why: string, shown: Partial<ProjectReleasePlan> = {}): Planned => ({
+        const blocked = (why: string, shown: Partial<MissionReleasePlan> = {}): Planned => ({
           shown: { ...outline, ...shown, blocked: why }
         })
 
@@ -816,7 +823,7 @@ export const releaseProject = (
 
         const { base: _base, ...unbased } = outline
 
-        const shown: ProjectReleasePlan = {
+        const shown: MissionReleasePlan = {
           ...(branch === outline.branch ? outline : unbased),
           teamId: start.teamId,
           when: picked.clause.when.name,
@@ -850,7 +857,7 @@ export const releaseProject = (
     const plan = planIdentity(planned)
 
     if (request.preview)
-      return { preview: true, plan, repositories: planned.map(entry => entry.shown) } satisfies ProjectReleaseResult
+      return { preview: true, plan, repositories: planned.map(entry => entry.shown) } satisfies MissionReleaseResult
 
     if (request.confirm === undefined)
       return yield* new ApplicationError(
@@ -903,31 +910,31 @@ export const releaseProject = (
       })
     )
 
-    return { preview: false, plan, repositories } satisfies ProjectReleaseResult
+    return { preview: false, plan, repositories } satisfies MissionReleaseResult
   })
 
-type ReleaseRequest = Omit<Parameters<typeof releaseProject>[2], 'preview'> & { readonly preview?: boolean | undefined }
+type ReleaseRequest = Omit<Parameters<typeof releaseMission>[2], 'preview'> & { readonly preview?: boolean | undefined }
 
 /** A Project's delivery, and Release now in a transaction of its own, with the Notifications its Runs' admission writes. */
-export class ProjectReleases extends Context.Service<
-  ProjectReleases,
+export class MissionReleases extends Context.Service<
+  MissionReleases,
   {
-    readonly delivery: (reader: ReleaseReader, projectId: string) => Effect.Effect<ProjectDelivery | undefined, Error>
-    readonly release: (reader: ReleaseReader, request: ReleaseRequest) => Effect.Effect<ProjectReleaseResult, Error>
+    readonly delivery: (reader: ReleaseReader, projectId: string) => Effect.Effect<MissionDelivery | undefined, Error>
+    readonly release: (reader: ReleaseReader, request: ReleaseRequest) => Effect.Effect<MissionReleaseResult, Error>
   }
->()('ProjectReleases') {}
+>()('MissionReleases') {}
 
-export const ProjectReleasesLive = Layer.effect(
-  ProjectReleases,
+export const MissionReleasesLive = Layer.effect(
+  MissionReleases,
   Effect.gen(function* () {
     const db = yield* KitmanDb
     const notifications = yield* Notifications
 
-    return ProjectReleases.of({
-      delivery: (reader, projectId) => db.transaction(tx => projectDelivery(tx, reader, projectId)),
+    return MissionReleases.of({
+      delivery: (reader, projectId) => db.transaction(tx => missionDelivery(tx, reader, projectId)),
       release: (reader, request) =>
         db
-          .transaction(tx => releaseProject(tx, reader, { ...request, preview: request.preview === true }))
+          .transaction(tx => releaseMission(tx, reader, { ...request, preview: request.preview === true }))
           .pipe(Effect.provideService(Notifications, notifications))
     })
   })

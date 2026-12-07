@@ -1,11 +1,11 @@
 import { DeliveryTarget, EpicDelivery, ResolvedDeliveryTarget } from '@kitman-sh/sdk/loop'
 import * as Schema from 'effect/Schema'
 
-/** Kitman sets it when a Run starts from its Task's own, Milestone's or Project's target branch, which its work merges into. */
+/** Kitman sets it when a Run starts from its Task's own, Milestone's or Mission's target branch, which its work merges into. */
 export const TargetBranchField = {
   targetBranch: Schema.optional(Schema.String).annotate({
     description:
-      "The branch the Run's delivery merges into, as the Task, its Milestone or its Project sets it; Kitman sets it when the Run starts."
+      "The branch the Run's delivery merges into, as the Task, its Milestone or its Mission sets it; Kitman sets it when the Run starts."
   })
 }
 
@@ -16,11 +16,11 @@ export const baseOf = (input: { readonly branch?: string | undefined; readonly t
   return target === undefined ? undefined : { target }
 }
 
-/** The Input fields of a Loop that delivers by the Workspace's, Team's and Project's delivery target. */
+/** The Input fields of a Loop that delivers by the Workspace's, Team's and Mission's delivery target. */
 export const DeliveryFields = {
   deliveryTarget: Schema.optional(DeliveryTarget).annotate({
     description:
-      "This Run's own delivery target, over its Project's, Team's and Workspace's; `default_branch` ships a hotfix."
+      "This Run's own delivery target, over its Mission's, Team's and Workspace's; `default_branch` ships a hotfix."
   }),
   deliversTo: Schema.optional(ResolvedDeliveryTarget).annotate({
     description: "Where the Run's delivery lands and the layer it came from; Kitman sets it when the Run starts."
@@ -43,7 +43,7 @@ export const epicOf = (input: Delivering & { readonly epic?: EpicDelivery | unde
 
 export const deliveryLayerWords = {
   run: 'this Run',
-  project: 'its Project',
+  mission: 'its Mission',
   team: 'its Team',
   workspace: 'the Workspace'
 } as const

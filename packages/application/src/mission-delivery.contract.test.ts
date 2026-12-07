@@ -9,7 +9,7 @@ import {
   members,
   milestones,
   organizations,
-  projects,
+  missions as projects,
   releaseCommits,
   releases,
   repoBindings,
@@ -36,7 +36,7 @@ import { deployedLoop } from './deployed-loop.test-support'
 import { storeEventIn } from './event.service'
 import { setInputDefault } from './input-defaults'
 import { intakeIn } from './program-events'
-import { projectDelivery, ProjectReleases, ProjectReleasesLive } from './project-delivery'
+import { missionDelivery, MissionReleases, MissionReleasesLive } from './mission-delivery'
 import { releaseNowDue } from './release-trigger'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
@@ -80,7 +80,7 @@ const releaseManifest = {
       branch: { type: 'string' },
       repoBindingId: { type: 'string' },
       releaseScope: { type: 'object' },
-      closesProject: { type: 'boolean' },
+      closesMission: { type: 'boolean' },
       reopened: { type: 'boolean' },
       version: { type: 'string' },
       candidate: { type: 'boolean' },
@@ -99,7 +99,7 @@ const releaseManifest = {
       input: {
         version: 'version',
         candidate: 'candidate',
-        closesProject: 'closesProject',
+        closesMission: 'closesMission',
         reopened: 'reopened',
         releaseScope: 'releaseScope',
         repoBindingId: 'repoBindingId',
@@ -241,11 +241,18 @@ const seed = Effect.gen(function* () {
   yield* binding(vault, secret, 'vault')
 
   yield* db.insert(projects).values([
-    { id: project, workspaceId, name: '0.15.0 - Release flows', status: 'active', targetBranch: 'release/0.15' },
+    {
+      id: project,
+      workspaceId,
+      name: 'Release flows',
+      plannedVersion: '0.15.0',
+      status: 'active',
+      targetBranch: 'release/0.15'
+    },
     { id: plain, workspaceId, name: 'Ongoing', status: 'active' },
     { id: mixed, workspaceId, name: 'Shared', status: 'active' }
   ])
-  yield* db.insert(milestones).values({ id: milestone, projectId: project, name: 'Flows', position: 0 })
+  yield* db.insert(milestones).values({ id: milestone, missionId: project, name: 'Flows', position: 0 })
 
   const task = (
     taskId: string,
@@ -254,7 +261,7 @@ const seed = Effect.gen(function* () {
     number: number,
     state: 'Done' | 'In Progress' | 'Canceled',
     repoBindingId: string,
-    scope: { readonly projectId: string; readonly milestoneId?: string }
+    scope: { readonly missionId: string; readonly milestoneId?: string }
   ) =>
     Effect.gen(function* () {
       yield* seedTask(db, {
@@ -269,25 +276,25 @@ const seed = Effect.gen(function* () {
       })
       yield* db
         .update(tasks)
-        .set({ projectId: scope.projectId, milestoneId: scope.milestoneId ?? null })
+        .set({ missionId: scope.missionId, milestoneId: scope.milestoneId ?? null })
         .where(eq(tasks.id, taskId))
     })
 
   // PLT-1 is released in 0.14.0; PLT-2 merged since and waits; PLT-3 is still in progress; PLT-6 is Done with no merge;
   // PLT-7 merged though its Team has it in progress; SEC-1 is in a Team Ada is not in.
-  yield* task(`${id}-t1`, team, 'PLT', 1, 'Done', platform, { projectId: project, milestoneId: milestone })
-  yield* task(`${id}-t2`, team, 'PLT', 2, 'Done', platform, { projectId: project, milestoneId: milestone })
-  yield* task(`${id}-t3`, team, 'PLT', 3, 'In Progress', platform, { projectId: project })
-  yield* task(`${id}-t6`, team, 'PLT', 6, 'Done', platform, { projectId: project })
-  yield* task(`${id}-t7`, team, 'PLT', 7, 'In Progress', platform, { projectId: project })
-  yield* task(`${id}-s1`, secret, 'SEC', 1, 'Done', vault, { projectId: project })
+  yield* task(`${id}-t1`, team, 'PLT', 1, 'Done', platform, { missionId: project, milestoneId: milestone })
+  yield* task(`${id}-t2`, team, 'PLT', 2, 'Done', platform, { missionId: project, milestoneId: milestone })
+  yield* task(`${id}-t3`, team, 'PLT', 3, 'In Progress', platform, { missionId: project })
+  yield* task(`${id}-t6`, team, 'PLT', 6, 'Done', platform, { missionId: project })
+  yield* task(`${id}-t7`, team, 'PLT', 7, 'In Progress', platform, { missionId: project })
+  yield* task(`${id}-s1`, secret, 'SEC', 1, 'Done', vault, { missionId: project })
   // PLT-4 merged into main; PLT-5 into its epic's branch, which merged into main after; PLT-8 into one that merged before.
-  yield* task(`${id}-p1`, team, 'PLT', 4, 'Done', platform, { projectId: plain })
-  yield* task(`${id}-p2`, team, 'PLT', 5, 'Done', platform, { projectId: plain })
-  yield* task(`${id}-p3`, team, 'PLT', 8, 'Done', platform, { projectId: plain })
+  yield* task(`${id}-p1`, team, 'PLT', 4, 'Done', platform, { missionId: plain })
+  yield* task(`${id}-p2`, team, 'PLT', 5, 'Done', platform, { missionId: plain })
+  yield* task(`${id}-p3`, team, 'PLT', 8, 'Done', platform, { missionId: plain })
   // In a repository Ada may read, SEC-2's work is a Team's she may not see.
-  yield* task(`${id}-x1`, team, 'PLT', 9, 'Done', platform, { projectId: mixed })
-  yield* task(`${id}-x2`, secret, 'SEC', 2, 'Done', platform, { projectId: mixed })
+  yield* task(`${id}-x1`, team, 'PLT', 9, 'Done', platform, { missionId: mixed })
+  yield* task(`${id}-x2`, secret, 'SEC', 2, 'Done', platform, { missionId: mixed })
 
   yield* changeRequest({
     id: `${id}-cr1`,
@@ -492,15 +499,15 @@ contract('A Project page says where its work is, what waits and what it released
   const database = Layer.merge(KitmanDbLive, TasksLive)
 
   const runtime = ManagedRuntime.make(
-    Layer.merge(database, ProjectReleasesLive.pipe(Layer.provide(database))).pipe(Layer.provideMerge(client))
+    Layer.merge(database, MissionReleasesLive.pipe(Layer.provide(database))).pipe(Layer.provideMerge(client))
   )
 
-  const run = <A, E>(effect: Effect.Effect<A, E, KitmanDb | ProjectReleases | Notifications>) =>
+  const run = <A, E>(effect: Effect.Effect<A, E, KitmanDb | MissionReleases | Notifications>) =>
     Effect.promise(() => runtime.runPromise(Effect.provideService(effect, TeamReader, { person: ada })))
 
   const seeded = Effect.promise(() => runtime.runPromise(seed))
 
-  const read = (projectId: string) => run(KitmanDb.use(db => projectDelivery(db, reader, projectId)))
+  const read = (projectId: string) => run(KitmanDb.use(db => missionDelivery(db, reader, projectId)))
 
   type Request = {
     readonly projectId?: string
@@ -512,14 +519,14 @@ contract('A Project page says where its work is, what waits and what it released
 
   const releaseNow = (options: Request) =>
     run(
-      Effect.flatMap(ProjectReleases, releases =>
+      Effect.flatMap(MissionReleases, releases =>
         releases.release(reader, { projectId: project, ...options, actor, requestedByUserId: ada })
       )
     )
 
   const refusal = (options: Request) =>
     run(
-      Effect.flatMap(ProjectReleases, releases =>
+      Effect.flatMap(MissionReleases, releases =>
         Effect.flip(releases.release(reader, { projectId: project, ...options, actor, requestedByUserId: ada }))
       )
     ).pipe(Effect.map(error => (error instanceof ApplicationError ? error.code : String(error))))
@@ -589,7 +596,7 @@ contract('A Project page says where its work is, what waits and what it released
         {
           when: 'release-due',
           defaults: expect.arrayContaining([
-            { field: 'deployTarget', value: 'staging', layer: 'project', when: 'release-due' },
+            { field: 'deployTarget', value: 'staging', layer: 'mission', when: 'release-due' },
             { field: 'prerelease', value: 'rc', layer: 'workspace' }
           ])
         }
@@ -683,7 +690,7 @@ contract('A Project page says where its work is, what waits and what it released
       expect(result.repositories[0]?.merges).toBeUndefined()
       // PLT-1 is in 0.14.0 already.
       expect(result.repositories[0]?.tasks.map(task => task.key)).toEqual(['PLT-2'])
-      expect(result.repositories[0]?.input).toMatchObject({ closesProject: false })
+      expect(result.repositories[0]?.input).toMatchObject({ closesMission: false })
       expect(result.repositories[0]?.input.reopened).toBeUndefined()
       expect(result.repositories[0]?.runId).toBeUndefined()
       expect(yield* releaseRuns).toEqual([])
@@ -704,7 +711,7 @@ contract('A Project page says where its work is, what waits and what it released
       Effect.gen(function* () {
         const shown = yield* releaseNow({ preview: true })
 
-        expect(shown.repositories[0]).toMatchObject({ kind: 'project', version: '0.15.0', candidate: false })
+        expect(shown.repositories[0]).toMatchObject({ kind: 'mission', version: '0.15.0', candidate: false })
         expect(shown.repositories[0]?.tasks.map(task => task.key)).toEqual(['PLT-2', 'PLT-7'])
 
         const both = yield* Effect.all(
@@ -731,13 +738,13 @@ contract('A Project page says where its work is, what waits and what it released
           repoBindingId: platform,
           version: '0.15.0',
           candidate: false,
-          closesProject: true,
+          closesMission: true,
           deployTarget: 'staging',
-          releaseScope: { kind: 'project', projectId: project, tasks: [{ key: 'PLT-2' }, { key: 'PLT-7' }] }
+          releaseScope: { kind: 'mission', missionId: project, tasks: [{ key: 'PLT-2' }, { key: 'PLT-7' }] }
         })
         expect(row?.triggerJson).toMatchObject({ event: 'release.due' })
         expect(row?.inputSourcesJson).toEqual(
-          expect.arrayContaining([{ field: 'deployTarget', layer: 'project', when: 'release-due' }])
+          expect.arrayContaining([{ field: 'deployTarget', layer: 'mission', when: 'release-due' }])
         )
 
         const waiting = yield* releaseNow({ preview: true })
@@ -766,6 +773,33 @@ contract('A Project page says where its work is, what waits and what it released
 
       expect(again.repositories[0]?.continues).toBeUndefined()
       expect(again.repositories[0]).toMatchObject({ version: '0.15.0', candidate: false })
+    })
+  )
+
+  it.live('starts again after the mission-version cutover drained a Release that read the version from the name', () =>
+    Effect.gen(function* () {
+      const [first] = yield* releaseRuns
+
+      // As the cutover leaves it: canceled before 0.15.0 was cut from "0.15.0 - Release flows", and not resumable.
+      yield* run(
+        KitmanDb.use(db =>
+          db
+            .update(runs)
+            .set({
+              status: 'canceled',
+              notResumableReason: 'Started before the planned version; start it again',
+              inputJson: sql`${runs.inputJson} || '{"scheme": "project-name"}'::jsonb`
+            })
+            .where(eq(runs.id, first?.id ?? ''))
+        )
+      )
+
+      const again = yield* releaseNow({ preview: true })
+
+      expect(again.repositories[0]?.continues).toBeUndefined()
+      expect(again.repositories[0]).toMatchObject({ kind: 'mission', version: '0.15.0', candidate: false })
+      expect(again.repositories[0]?.input).toMatchObject({ version: '0.15.0' })
+      expect(again.repositories[0]?.input).not.toHaveProperty('scheme')
     })
   )
 
@@ -816,10 +850,10 @@ contract('A Project page says where its work is, what waits and what it released
       expect(continued?.inputJson).toMatchObject({
         continues: { runId: second, tag: '0.15.0', revision: sha('head') },
         version: '0.15.0',
-        closesProject: true,
+        closesMission: true,
         deployTarget: 'staging',
         deployPromote: true,
-        releaseScope: { kind: 'project', projectId: project }
+        releaseScope: { kind: 'mission', missionId: project }
       })
 
       // Its deploy failed too: the next continues the same publication.
@@ -864,7 +898,7 @@ contract('A Project page says where its work is, what waits and what it released
       expect(next.repositories[0]).toMatchObject({
         version: '0.15.1',
         candidate: false,
-        input: { version: '0.15.1', closesProject: true, reopened: true }
+        input: { version: '0.15.1', closesMission: true, reopened: true }
       })
     })
   )
@@ -887,7 +921,7 @@ contract('A Project page says where its work is, what waits and what it released
               inputJson: {
                 ...input,
                 candidate: false,
-                releaseScope: { kind: 'milestone', projectId: project, milestoneId: milestone, tasks: [] }
+                releaseScope: { kind: 'milestone', missionId: project, milestoneId: milestone, tasks: [] }
               }
             })
             .where(eq(runs.id, latest?.runId ?? ''))
@@ -896,7 +930,7 @@ contract('A Project page says where its work is, what waits and what it released
 
       expect((yield* read(project))?.repositories[0]?.latestRun).toMatchObject({
         runId: latest?.runId,
-        kind: 'project'
+        kind: 'mission'
       })
 
       const asMilestone = yield* releaseNow({ milestoneId: milestone, when: 'release-due', preview: true })

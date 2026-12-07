@@ -297,7 +297,7 @@ export const teamDeliverySettings = pgTable(
     ),
     check(
       'team_delivery_settings_release_trigger_check',
-      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'project', 'manual')`
+      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'manual')`
     ),
     check(
       'team_delivery_settings_delivery_target_check',
@@ -326,7 +326,7 @@ export const workspaceDeliverySettings = pgTable(
   ]
 )
 
-export type ReleaseTriggerColumn = 'merge' | 'milestone' | 'project' | 'manual'
+export type ReleaseTriggerColumn = 'merge' | 'milestone' | 'mission' | 'manual'
 
 /** When Release runs in a Workspace whose Teams and Projects set no trigger of their own; on each merge without a row. */
 export const workspaceReleaseSettings = pgTable(
@@ -341,7 +341,7 @@ export const workspaceReleaseSettings = pgTable(
   table => [
     check(
       'workspace_release_settings_release_trigger_check',
-      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'project', 'manual')`
+      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'manual')`
     )
   ]
 )
@@ -392,8 +392,10 @@ export const kitmanFeedback = pgTable(
     submissionId: text('submission_id').notNull(),
     kind: text('kind').$type<'bug' | 'idea'>().notNull(),
     payload: jsonb('payload').$type<JsonValue>().notNull(),
-    // No reference: Kitman keeps its Feedback when the sending Workspace is deleted.
-    senderWorkspaceId: text('sender_workspace_id').notNull(),
+    // No reference: Kitman keeps its Feedback when the sending Workspace is deleted. None for one from the public intake.
+    senderWorkspaceId: text('sender_workspace_id'),
+    /** The intake's sender, as reported and never verified: one per sending Workspace of a self-hosted control plane. */
+    senderKey: text('sender_key'),
     senderType: text('sender_type').$type<'person' | 'agent'>().notNull(),
     senderId: text('sender_id').notNull(),
     senderRunId: text('sender_run_id'),
@@ -402,17 +404,39 @@ export const kitmanFeedback = pgTable(
     /** Published by a triager for every Feedback filed as one Task; senders never see the Task's thread. */
     resolution: text('resolution'),
     fixReleaseTag: text('fix_release_tag'),
+    /** Set only on a control plane that forwards its Feedback to the public intake. */
+    forwardState: text('forward_state').$type<'pending' | 'forwarded' | 'failed'>(),
+    forwardAttempts: integer('forward_attempts').default(0).notNull(),
+    forwardAfter: timestamp('forward_after', { withTimezone: true }),
+    forwardError: text('forward_error'),
+    intakeReceiptId: text('intake_receipt_id'),
+    intakeStatusToken: text('intake_status_token'),
+    intakeStatus: text('intake_status'),
+    intakeStatusVersion: text('intake_status_version'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
   },
   table => [
     uniqueIndex('kitman_feedback_submission_id_unique').on(table.submissionId),
     index('kitman_feedback_sender_workspace_idx').on(table.senderWorkspaceId, table.createdAt),
     index('kitman_feedback_task_idx').on(table.taskId),
+    index('kitman_feedback_forward_idx').on(table.forwardState, table.forwardAfter),
+    check(
+      'kitman_feedback_forward_state_check',
+      sql`${table.forwardState} IS NULL OR ${table.forwardState} IN ('pending', 'forwarded', 'failed')`
+    ),
     check('kitman_feedback_kind_check', sql`${table.kind} IN ('bug', 'idea')`),
     check('kitman_feedback_sender_type_check', sql`${table.senderType} IN ('person', 'agent')`),
     check('kitman_feedback_status_check', sql`${table.status} IN ('received')`)
   ]
 )
+
+/** The random key a forwarding control plane reports as each Workspace's sender; never derived from the Workspace. */
+export const feedbackSenderKeys = pgTable('feedback_sender_keys', {
+  // No reference: Feedback still pending when its Workspace is deleted is forwarded under the same key.
+  workspaceId: text('workspace_id').primaryKey(),
+  senderKey: text('sender_key').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+})
 
 /** The Bug Task Kitman Feedback bugs with one fingerprint fold into now; locked to find or make it. */
 export const feedbackFingerprints = pgTable('feedback_fingerprints', {
@@ -466,7 +490,7 @@ export const tasks = pgTable(
     pickupMoverId: text('pickup_mover_id').references(() => users.id, { onDelete: 'set null' }),
     originJson: jsonb('origin_json').$type<TaggedJson>().notNull(),
     parentId: text('parent_id'),
-    projectId: text('project_id').references(() => projects.id, { onDelete: 'set null' }),
+    missionId: text('mission_id').references(() => missions.id, { onDelete: 'set null' }),
     milestoneId: text('milestone_id').references(() => milestones.id, { onDelete: 'set null' }),
     /** The branch the Task's work merges into, over its Milestone's and Project's; null takes theirs. */
     targetBranch: text('target_branch'),
@@ -500,7 +524,7 @@ export const tasks = pgTable(
     index('tasks_title_trgm_idx').using('gin', table.title.asc().op('gin_trgm_ops')),
     // Global search's description match, ILIKE '%text%'.
     index('tasks_description_trgm_idx').using('gin', table.description.asc().op('gin_trgm_ops')),
-    index('tasks_project_milestone_idx').on(table.projectId, table.milestoneId),
+    index('tasks_mission_milestone_idx').on(table.missionId, table.milestoneId),
     index('tasks_type_idx').on(table.typeId),
     index('tasks_triage_idx')
       .on(table.teamId, table.createdAt)
@@ -605,8 +629,8 @@ export const taskTypeOfTask = sql<{
 }>`(SELECT jsonb_build_object('name', ${taskTypes.name}, 'outcome', ${taskTypes.outcome}) FROM ${taskTypes} WHERE ${taskTypes.id} = ${tasks.typeId})`
 
 /** Cross-Team work toward one deliverable. */
-export const projects = pgTable(
-  'projects',
+export const missions = pgTable(
+  'missions',
   {
     id: text('id').primaryKey(),
     workspaceId: text('workspace_id')
@@ -624,38 +648,40 @@ export const projects = pgTable(
     deliveryTarget: text('delivery_target').$type<DeliveryTargetColumn>(),
     /** The branch the Project's work merges into, in each repository; null merges into the default branch. */
     targetBranch: text('target_branch'),
+    /** The full semver version its Releases cut, read by the mission-version Version Scheme; null cuts none. */
+    plannedVersion: text('planned_version'),
     visionId: text('vision_id').references((): AnyPgColumn => visions.id, { onDelete: 'set null' }),
     revision: integer('revision').default(1).notNull(),
     ...timestamps
   },
   table => [
-    index('projects_workspace_idx').on(table.workspaceId),
-    index('projects_vision_idx').on(table.visionId),
-    check('projects_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 120`),
-    check('projects_status_check', sql`${table.status} IN ('planned', 'active', 'paused', 'completed', 'canceled')`),
+    index('missions_workspace_idx').on(table.workspaceId),
+    index('missions_vision_idx').on(table.visionId),
+    check('missions_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 120`),
+    check('missions_status_check', sql`${table.status} IN ('planned', 'active', 'paused', 'completed', 'canceled')`),
     check(
-      'projects_release_trigger_check',
-      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'project', 'manual')`
+      'missions_release_trigger_check',
+      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'manual')`
     ),
-    check('projects_delivery_target_check', sql`${table.deliveryTarget} IN ('default_branch', 'epic_branch')`)
+    check('missions_delivery_target_check', sql`${table.deliveryTarget} IN ('default_branch', 'epic_branch')`)
   ]
 )
 
 /** Who a private Project shows to. */
-export const projectMembers = pgTable(
-  'project_members',
+export const missionMembers = pgTable(
+  'mission_members',
   {
-    projectId: text('project_id')
+    missionId: text('mission_id')
       .notNull()
-      .references(() => projects.id, { onDelete: 'cascade' }),
+      .references(() => missions.id, { onDelete: 'cascade' }),
     userId: text('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
   },
   table => [
-    primaryKey({ columns: [table.projectId, table.userId] }),
-    index('project_members_user_idx').on(table.userId)
+    primaryKey({ columns: [table.missionId, table.userId] }),
+    index('mission_members_user_idx').on(table.userId)
   ]
 )
 
@@ -664,9 +690,9 @@ export const milestones = pgTable(
   'milestones',
   {
     id: text('id').primaryKey(),
-    projectId: text('project_id')
+    missionId: text('mission_id')
       .notNull()
-      .references(() => projects.id, { onDelete: 'cascade' }),
+      .references(() => missions.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
     position: integer('position').notNull(),
     targetDate: date('target_date', { mode: 'string' }),
@@ -675,22 +701,22 @@ export const milestones = pgTable(
     ...timestamps
   },
   table => [
-    index('milestones_project_position_idx').on(table.projectId, table.position),
+    index('milestones_mission_position_idx').on(table.missionId, table.position),
     check('milestones_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 120`)
   ]
 )
 
 /** A person's word on how a Project is going; the latest is the Project's health. */
-export const projectUpdates = pgTable(
-  'project_updates',
+export const missionUpdates = pgTable(
+  'mission_updates',
   {
     id: text('id').primaryKey(),
     workspaceId: text('workspace_id')
       .notNull()
       .references(() => organizations.id, { onDelete: 'cascade' }),
-    projectId: text('project_id')
+    missionId: text('mission_id')
       .notNull()
-      .references(() => projects.id, { onDelete: 'cascade' }),
+      .references(() => missions.id, { onDelete: 'cascade' }),
     authorId: text('author_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
@@ -708,15 +734,15 @@ export const projectUpdates = pgTable(
     }>()
   },
   table => [
-    index('project_updates_project_posted_idx').on(table.projectId, table.postedAt),
-    uniqueIndex('project_updates_drafted_by_run_uidx').on(table.draftedByRunId),
+    index('mission_updates_mission_posted_idx').on(table.missionId, table.postedAt),
+    uniqueIndex('mission_updates_drafted_by_run_uidx').on(table.draftedByRunId),
     check(
-      'project_updates_posted_or_drafted_check',
+      'mission_updates_posted_or_drafted_check',
       sql`${table.postedAt} IS NOT NULL OR ${table.draftedAt} IS NOT NULL`
     ),
-    index('project_updates_workspace_idx').on(table.workspaceId),
-    check('project_updates_health_check', sql`${table.health} IN ('on_track', 'at_risk', 'off_track')`),
-    check('project_updates_note_check', sql`char_length(${table.note}) BETWEEN 1 AND 10000`)
+    index('mission_updates_workspace_idx').on(table.workspaceId),
+    check('mission_updates_health_check', sql`${table.health} IN ('on_track', 'at_risk', 'off_track')`),
+    check('mission_updates_note_check', sql`char_length(${table.note}) BETWEEN 1 AND 10000`)
   ]
 )
 
@@ -763,9 +789,9 @@ export const visionMembers = pgTable(
 export const removedVisionLinks = pgTable(
   'removed_vision_links',
   {
-    projectId: text('project_id')
+    missionId: text('mission_id')
       .notNull()
-      .references(() => projects.id, { onDelete: 'cascade' }),
+      .references(() => missions.id, { onDelete: 'cascade' }),
     visionId: text('vision_id')
       .notNull()
       .references(() => visions.id, { onDelete: 'cascade' }),
@@ -773,7 +799,7 @@ export const removedVisionLinks = pgTable(
     removedAt: timestamp('removed_at', { withTimezone: true }).notNull()
   },
   table => [
-    primaryKey({ columns: [table.projectId, table.visionId] }),
+    primaryKey({ columns: [table.missionId, table.visionId] }),
     index('removed_vision_links_vision_idx').on(table.visionId)
   ]
 )
@@ -1001,7 +1027,7 @@ export const notifications = pgTable(
     workspaceId: text('workspace_id').notNull(),
     kind: text('kind').$type<NotificationKind>().notNull(),
     subjectKind: text('subject_kind')
-      .$type<'task' | 'run' | 'proposal' | 'memory' | 'mcp_approval' | 'project_update' | 'runner' | 'project'>()
+      .$type<'task' | 'run' | 'proposal' | 'memory' | 'mcp_approval' | 'mission_update' | 'runner' | 'mission'>()
       .notNull(),
     subjectId: text('subject_id').notNull(),
     actorId: text('actor_id'),
@@ -1944,6 +1970,8 @@ export const runs = pgTable(
     inputSourcesJson: jsonb('input_sources_json').$type<readonly InputSource[]>(),
     outputJson: jsonb('output_json').$type<JsonValue>(),
     failureSummary: text('failure_summary'),
+    /** Why a migration left the Run unable to resume; runs.resume refuses it with this. */
+    notResumableReason: text('not_resumable_reason'),
     /** The latest of the Run's `run_closures`. */
     latestClosureJson: jsonb('latest_closure_json').$type<RunClosure>(),
     /** A completed Run's Alignment, from Oversight. */

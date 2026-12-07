@@ -1,7 +1,7 @@
 import { createId, pushEventOf, readableNotificationPayload } from '@kitman/core'
 import {
   notifications,
-  projectUpdates,
+  missionUpdates,
   pushOutbox,
   pushSubscriptions,
   runs,
@@ -10,7 +10,7 @@ import {
   workflowStates,
   workFollows
 } from '@kitman/db'
-import { readableProject, readableTeam } from '@kitman/db/team-reader'
+import { readableMission, readableTeam } from '@kitman/db/team-reader'
 import { and, desc, eq, inArray, isNull, not, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -77,7 +77,7 @@ const unresolvedOf = (recipient: { readonly workspaceId: string; readonly userId
 const readableSubject = (userId: string) => {
   const reader = { person: userId }
 
-  return sql`NOT EXISTS (SELECT 1 FROM ${tasks} WHERE ${tasks.id} = ${notifications.subjectId} AND NOT ${readableTeam(tasks.teamId, reader)}) AND NOT EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.id} = ${notifications.subjectId} AND NOT ${readableTeam(runs.teamId, reader)}) AND NOT EXISTS (SELECT 1 FROM ${projectUpdates} WHERE ${projectUpdates.id} = ${notifications.subjectId} AND NOT ${readableProject(projectUpdates.projectId, reader)}) AND (${notifications.subjectKind} <> 'project' OR ${readableProject(notifications.subjectId, reader)})`
+  return sql`NOT EXISTS (SELECT 1 FROM ${tasks} WHERE ${tasks.id} = ${notifications.subjectId} AND NOT ${readableTeam(tasks.teamId, reader)}) AND NOT EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.id} = ${notifications.subjectId} AND NOT ${readableTeam(runs.teamId, reader)}) AND NOT EXISTS (SELECT 1 FROM ${missionUpdates} WHERE ${missionUpdates.id} = ${notifications.subjectId} AND NOT ${readableMission(missionUpdates.missionId, reader)}) AND (${notifications.subjectKind} <> 'mission' OR ${readableMission(notifications.subjectId, reader)})`
 }
 
 const shownTo = (recipient: { readonly workspaceId: string; readonly userId: string; readonly hidden?: Hidden }) => {

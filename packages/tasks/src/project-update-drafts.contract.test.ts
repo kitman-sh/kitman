@@ -6,7 +6,7 @@ import { testPostgresUrl } from '@kitman/db/test-postgres'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Redacted from 'effect/Redacted'
-import { InboxQueries, ProjectCommands, ProjectQueries, TeamCommands } from './application'
+import { InboxQueries, MissionCommands, MissionQueries, TeamCommands } from './application'
 import { DraftNotFound, PeopleOnly, UserId, type Actor } from './domain'
 import { TasksLive } from './infrastructure'
 
@@ -41,7 +41,7 @@ const drafted = (name: string) =>
     const ben = yield* member(workspaceId, 'ben')
     const human: Actor = { type: 'human', id: ada }
     const agent: Actor = { type: 'agent', id: `run:${workspaceId}-run` }
-    const commands = yield* ProjectCommands
+    const commands = yield* MissionCommands
 
     yield* (yield* TeamCommands).createFirstTeam({ workspaceId, name, member: ada, actor: human })
 
@@ -71,7 +71,7 @@ contract('Project Update drafts on Postgres', () => {
       () =>
         Effect.gen(function* () {
           const { workspaceId, ada, ben, target, posted, draft } = yield* drafted('Waiting')
-          const queries = yield* ProjectQueries
+          const queries = yield* MissionQueries
 
           expect((yield* queries.get(target)).health).toBe('on_track')
           expect((yield* queries.updates(target)).items.map(update => update.id)).toEqual([posted.id])
@@ -81,7 +81,7 @@ contract('Project Update drafts on Postgres', () => {
           const items = yield* inboxOf(workspaceId, ada)
 
           expect(items.map(item => [item.subject, item.action, item.notifications.length])).toEqual([
-            [{ kind: 'project_update', id: draft.id }, 'review', 1]
+            [{ kind: 'mission_update', id: draft.id }, 'review', 1]
           ])
           expect(items[0]?.notifications[0]?.payload).toEqual({
             projectId: target.projectId,
@@ -95,9 +95,9 @@ contract('Project Update drafts on Postgres', () => {
     it.effect('posting makes the draft the latest Update and resolves its Inbox item', () =>
       Effect.gen(function* () {
         const { workspaceId, ada, human, target, posted, draft } = yield* drafted('Posted')
-        const queries = yield* ProjectQueries
+        const queries = yield* MissionQueries
 
-        const update = yield* (yield* ProjectCommands).postDraft({
+        const update = yield* (yield* MissionCommands).postDraft({
           ...target,
           draftId: draft.id,
           actor: human,
@@ -116,8 +116,8 @@ contract('Project Update drafts on Postgres', () => {
     it.effect("refuses the Run's agent identity acting for the owner, and leaves it a draft", () =>
       Effect.gen(function* () {
         const { workspaceId, ada, agent, target, draft } = yield* drafted('Agent')
-        const commands = yield* ProjectCommands
-        const queries = yield* ProjectQueries
+        const commands = yield* MissionCommands
+        const queries = yield* MissionQueries
         const post = { ...target, draftId: draft.id, actor: agent, health: 'on_track' as const, note: 'Fine.' }
 
         expect(yield* Effect.flip(commands.postDraft(post))).toBeInstanceOf(PeopleOnly)
@@ -131,8 +131,8 @@ contract('Project Update drafts on Postgres', () => {
     it.effect('only its owner can post or discard it, and discarding resolves its Inbox item', () =>
       Effect.gen(function* () {
         const { workspaceId, ada, ben, target, draft } = yield* drafted('Owner')
-        const commands = yield* ProjectCommands
-        const queries = yield* ProjectQueries
+        const commands = yield* MissionCommands
+        const queries = yield* MissionQueries
         const byBen = { ...target, draftId: draft.id, actor: { type: 'human', id: ben } as const }
 
         expect(yield* Effect.flip(commands.postDraft({ ...byBen, health: 'on_track', note: 'Fine.' }))).toEqual(
@@ -152,8 +152,8 @@ contract('Project Update drafts on Postgres', () => {
     it.effect("a newer draft supersedes the owner's unposted one, leaving one in their Inbox", () =>
       Effect.gen(function* () {
         const { workspaceId, ada, agent, target, posted, draft } = yield* drafted('Supersede')
-        const commands = yield* ProjectCommands
-        const queries = yield* ProjectQueries
+        const commands = yield* MissionCommands
+        const queries = yield* MissionQueries
 
         const newer = yield* commands.draftUpdate({
           ...target,

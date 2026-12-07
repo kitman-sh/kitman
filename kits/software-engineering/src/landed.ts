@@ -15,7 +15,7 @@ export const landed = step('landed', {
       description: "The base branch it merges into, when the Run's Input named one."
     }),
     deliveryTarget: Schema.optional(DeliveryTarget).annotate({
-      description: "The Run's own delivery target, over its Project's, Team's and Workspace's."
+      description: "The Run's own delivery target, over its Mission's, Team's and Workspace's."
     })
   },
   success: ShepherdOutput,

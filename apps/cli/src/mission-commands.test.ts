@@ -89,7 +89,7 @@ const detail = {
         status: 'completed',
         outcome: 'deploy_failed',
         failed: true,
-        kind: 'project',
+        kind: 'mission',
         published: { runId: 'run-7', tag: '0.15.0', revision: 'abc' },
         createdAt: '2026-11-27T11:00:00.000Z'
       },
@@ -97,7 +97,7 @@ const detail = {
       inputDefaults: [
         {
           when: 'release-due',
-          defaults: [{ field: 'deployTarget', value: 'staging', layer: 'project', when: 'release-due' }]
+          defaults: [{ field: 'deployTarget', value: 'staging', layer: 'mission', when: 'release-due' }]
         }
       ]
     },
@@ -131,16 +131,16 @@ const plan = (extra: JsonObject = {}) => ({
   tasks: [{ id: 'task-2', key: 'KIT-2', title: 'Faster totals' }],
   deployTarget: 'staging',
   input: { deployTarget: 'staging' },
-  inputSources: [{ field: 'deployTarget', layer: 'project', when: 'release-due' }],
+  inputSources: [{ field: 'deployTarget', layer: 'mission', when: 'release-due' }],
   ...extra
 })
 
 const continues = { runId: 'run-7', tag: '0.15.0', revision: 'abc' }
 
 const routes = (released: (body: JsonObject | undefined) => Response) => ({
-  'GET /v1/workspaces/workspace-1/projects': () => Response.json({ items: [project] }),
-  'GET /v1/workspaces/workspace-1/projects/project-1': () => Response.json(detail),
-  'POST /v1/workspaces/workspace-1/projects/project-1/release': released
+  'GET /v1/workspaces/workspace-1/missions': () => Response.json({ items: [project] }),
+  'GET /v1/workspaces/workspace-1/missions/project-1': () => Response.json(detail),
+  'POST /v1/workspaces/workspace-1/missions/project-1/release': released
 })
 
 const loggedIn = Effect.gen(function* () {
@@ -151,7 +151,22 @@ const loggedIn = Effect.gen(function* () {
 const kitman = (args: readonly string[], fetch: typeof globalThis.fetch) =>
   runEffect([...args, '--api-url', apiUrl]).pipe(withFetch(fetch))
 
-describe('kitman project', () => {
+describe('kitman mission', () => {
+  it.live('takes no project command: it is a Mission now', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi(routes(() => new Response('unused', { status: 500 })))
+
+        expect(yield* failureMessage(kitman(['project', 'show', '0.15.0 - Release flows'], api.fetch))).toContain(
+          'Unknown command: project'
+        )
+        expect(api.requests).toEqual([])
+      })
+    )
+  )
+
   it.live('show says where its work is in each repository, what waits, what it released and its Releases’ Input', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -159,7 +174,7 @@ describe('kitman project', () => {
 
         const api = fakeApi(routes(() => new Response('unused', { status: 500 })))
 
-        yield* kitman(['project', 'show', '0.15.0 - Release flows'], api.fetch)
+        yield* kitman(['mission', 'show', '0.15.0 - Release flows'], api.fetch)
 
         const output = yield* logged
 
@@ -172,7 +187,7 @@ describe('kitman project', () => {
         expect(output).toContain(
           'Latest Release Run: run-7 completed, deploy failed (0.15.0); Release now deploys 0.15.0 again, cutting nothing'
         )
-        expect(output).toContain('deployTarget = "staging"  (from its Project, for release-due)')
+        expect(output).toContain('deployTarget = "staging"  (from its Mission, for release-due)')
         expect(output).toContain(
           'acme/docs\n  Its work merges into main, the default branch, so nothing needs to deliver it.'
         )
@@ -189,12 +204,12 @@ describe('kitman project', () => {
 
         const api = fakeApi(routes(() => Response.json({ preview: true, plan: 'plan-1', repositories: [plan()] })))
 
-        yield* kitman(['project', 'release', 'project-1', '--milestone', 'Flows', '--when', 'release-due'], api.fetch)
+        yield* kitman(['mission', 'release', 'project-1', '--milestone', 'Flows', '--when', 'release-due'], api.fetch)
 
         expect(api.requests.filter(request => request.method === 'POST')).toEqual([
           {
             method: 'POST',
-            path: '/v1/workspaces/workspace-1/projects/project-1/release',
+            path: '/v1/workspaces/workspace-1/missions/project-1/release',
             body: { milestoneId: 'milestone-1', when: 'release-due', preview: true }
           }
         ])
@@ -207,7 +222,7 @@ describe('kitman project', () => {
           'Merges nothing; ships KIT-2, already merged into release/0.15\n    KIT-2  Faster totals'
         )
         expect(output).toContain('Deploys to staging')
-        expect(output).toContain('Input: deployTarget from its Project, for release-due')
+        expect(output).toContain('Input: deployTarget from its Mission, for release-due')
         expect(output).toContain('Nothing started; give --yes to start it')
       })
     )
@@ -225,13 +240,13 @@ describe('kitman project', () => {
                 ? {
                     preview: true,
                     plan: 'plan-1',
-                    repositories: [plan({ kind: 'project', candidate: false, continues })]
+                    repositories: [plan({ kind: 'mission', candidate: false, continues })]
                   }
                 : {
                     preview: false,
                     plan: 'plan-1',
                     repositories: [
-                      plan({ kind: 'project', candidate: false, continues, runId: 'run-8' }),
+                      plan({ kind: 'mission', candidate: false, continues, runId: 'run-8' }),
                       plan({
                         repoBindingId: 'repo-2',
                         repository: 'acme/docs',
@@ -243,7 +258,7 @@ describe('kitman project', () => {
           )
         )
 
-        yield* kitman(['project', 'release', '0.15.0 - Release flows', '--yes'], api.fetch)
+        yield* kitman(['mission', 'release', '0.15.0 - Release flows', '--yes'], api.fetch)
 
         expect(api.requests.filter(request => request.method === 'POST').map(request => request.body)).toEqual([
           { preview: true },
@@ -276,7 +291,7 @@ describe('kitman project', () => {
           )
         )
 
-        yield* kitman(['project', 'release', 'project-1', '--yes', '--json'], api.fetch)
+        yield* kitman(['mission', 'release', 'project-1', '--yes', '--json'], api.fetch)
 
         const printed = yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(yield* logged)
 
@@ -296,7 +311,7 @@ describe('kitman project', () => {
         const api = fakeApi(routes(() => Response.json({ preview: true, repositories: [] })))
 
         expect(
-          yield* failureMessage(kitman(['project', 'release', 'project-1', '--milestone', 'Nope'], api.fetch))
+          yield* failureMessage(kitman(['mission', 'release', 'project-1', '--milestone', 'Nope'], api.fetch))
         ).toBe('0.15.0 - Release flows has no Milestone named Nope')
       })
     )

@@ -5,14 +5,14 @@ import {
   changeRequestReference,
   deliveryStateWords,
   inputSourceWords,
-  projectBranchWords,
+  missionBranchWords,
   releasePlanDeployWords,
   releasePlanShipWords,
   releasePlanTagWords,
   type DeliveryState,
-  type ProjectReleaseRequest,
-  type ProjectReleaseResult,
-  type ProjectRepository
+  type MissionReleaseRequest,
+  type MissionReleaseResult,
+  type MissionRepository
 } from '@kitman/core/browser'
 import type { ProjectDetail } from '@kitman-sh/sdk/effect'
 import * as Exit from 'effect/Exit'
@@ -58,10 +58,10 @@ const anyWhen = ''
 const when = ref(anyWhen)
 
 /** The preview shown, with the request it answered, which Start sends again with its plan. */
-const preview = ref<{ readonly request: ProjectReleaseRequest; readonly result: ProjectReleaseResult }>()
+const preview = ref<{ readonly request: MissionReleaseRequest; readonly result: MissionReleaseResult }>()
 
 /** What the last start did in each repository, kept until the next preview. */
-const outcome = ref<ProjectReleaseResult>()
+const outcome = ref<MissionReleaseResult>()
 
 const busy = ref(false)
 
@@ -76,19 +76,19 @@ const stateColor = (state: DeliveryState) =>
   state === 'level' ? 'success' : state === 'behind' ? 'warning' : state === 'conflicted' ? 'error' : 'neutral'
 
 /** The ChangeRequest delivering the repository's target branch, as a list of none or one. */
-const delivered = (repository: ProjectRepository) =>
+const delivered = (repository: MissionRepository) =>
   repository.targetBranch === null || repository.targetBranch === repository.defaultBranch || repository.delivering === undefined
     ? []
     : [repository.delivering]
 
-const latestRunWords = (run: NonNullable<ProjectRepository['latestRun']>) =>
+const latestRunWords = (run: NonNullable<MissionRepository['latestRun']>) =>
   !run.failed
     ? ''
     : run.published === undefined
       ? '; it published nothing, so Release now starts again'
       : `; Release now deploys ${run.published.tag} again, cutting nothing`
 
-const request = (): ProjectReleaseRequest => ({
+const request = (): MissionReleaseRequest => ({
   ...(scope.value === projectScope ? undefined : { milestoneId: scope.value }),
   ...(when.value === anyWhen ? undefined : { when: when.value })
 })
@@ -189,7 +189,7 @@ watch([scope, when], () => {
         <NuxtLink :to="`/releases/${encodeURIComponent(repository.repoBindingId)}`">{{ repository.repository }}</NuxtLink>
       </h3>
       <p class="text-sm [overflow-wrap:anywhere]" data-target-branch>
-        {{ projectBranchWords(repository) }}
+        {{ missionBranchWords(repository) }}
         <template v-for="delivering in delivered(repository)" :key="delivering.id">
           <a :href="delivering.url" class="underline">{{ changeRequestReference(delivering) }} {{ delivering.title }}</a>
           <UBadge

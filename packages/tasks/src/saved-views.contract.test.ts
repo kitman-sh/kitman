@@ -7,7 +7,7 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Redacted from 'effect/Redacted'
 import {
-  ProjectCommands,
+  MissionCommands,
   LabelCommands,
   SavedViewCommands,
   SavedViewQueries,
@@ -17,7 +17,7 @@ import {
   TeamCommands
 } from './application'
 import {
-  ProjectId,
+  MissionId,
   LabelId,
   MilestoneId,
   TaskTypeId,
@@ -97,10 +97,10 @@ const workspace = (name: string) =>
 
     if (bug === undefined) return yield* Effect.die('no Bug type')
 
-    const projects = yield* ProjectCommands
-    const launch = yield* projects.create({ workspaceId, name: 'Launch', actor: as(ada) })
+    const missions = yield* MissionCommands
+    const launch = yield* missions.create({ workspaceId, name: 'Launch', actor: as(ada) })
 
-    const planned = yield* projects.addMilestone({
+    const planned = yield* missions.addMilestone({
       workspaceId,
       projectId: launch.id,
       name: 'Beta',
@@ -163,7 +163,7 @@ const workspace = (name: string) =>
 
     yield* commands.plan({
       ...change(alpha.id),
-      projectId: ProjectId.make(launch.id),
+      projectId: MissionId.make(launch.id),
       milestoneId: MilestoneId.make(milestone.id)
     })
     yield* commands.reorder({ ...change(gamma.id), beforeTaskId: alpha.id })
@@ -267,7 +267,7 @@ contract('Filters and Saved Views through the application services on Postgres',
           [{ field: 'labels', op: 'none', value: [LabelId.make(found.ui.id)] }, ['Delta', 'Gamma docs']],
           [{ field: 'repository', op: 'in', value: [found.repoBindingId] }, ['Alpha login']],
           [{ field: 'repository', op: 'in', value: ['none'] }, ['Beta export', 'Delta', 'Gamma docs']],
-          [{ field: 'project', op: 'in', value: [ProjectId.make(found.launch.id)] }, ['Alpha login']],
+          [{ field: 'project', op: 'in', value: [MissionId.make(found.launch.id)] }, ['Alpha login']],
           [{ field: 'milestone', op: 'in', value: [MilestoneId.make(found.milestone.id)] }, ['Alpha login']],
           [{ field: 'milestone', op: 'in', value: ['none'] }, ['Beta export', 'Delta', 'Gamma docs']],
           [{ field: 'parent', op: 'any' }, ['Beta export']],

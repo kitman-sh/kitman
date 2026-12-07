@@ -12,20 +12,20 @@ import { kitmanRuntime, withApi } from './kitman-atoms'
 export const releaseTriggerLabels = {
   merge: 'On each merge',
   milestone: 'When a Milestone is done',
-  project: `When the ${missionCopy.noun} is done`,
+  mission: `When the ${missionCopy.noun} is done`,
   manual: 'When a person, a Schedule or a Loop starts it'
 } as const satisfies { readonly [trigger in ReleaseTrigger]: string }
 
 const layerLabels = {
   run: 'this Run',
-  project: `its ${missionCopy.noun}`,
+  mission: `its ${missionCopy.noun}`,
   team: 'its Team',
   workspace: 'the Workspace'
 } as const satisfies { readonly [layer in ReleaseTriggerLayer]: string }
 
 export const releaseTriggerItems = (inherits: string | undefined) => [
   ...(inherits === undefined ? [] : [{ label: inherits, value: 'inherit' }]),
-  ...(['merge', 'milestone', 'project', 'manual'] as const).map(value => ({
+  ...(['merge', 'milestone', 'mission', 'manual'] as const).map(value => ({
     label: releaseTriggerLabels[value],
     value
   }))
@@ -39,7 +39,7 @@ export const releaseTriggerChoice = (setting: ReleaseTriggerSetting): ReleaseTri
 export const releaseTriggerFromChoice = (choice: ReleaseTriggerChoice): ReleaseTrigger | null =>
   choice === 'inherit' ? null : choice
 
-const fallbackWords = { no_project: `its Task is in no ${missionCopy.noun}` } as const satisfies {
+const fallbackWords = { no_mission: `its Task is in no ${missionCopy.noun}` } as const satisfies {
   readonly [reason in ReleaseFallback['reason']]: string
 }
 
@@ -59,9 +59,9 @@ export const teamReleaseTriggerAtom = Atom.family((teamId: string) =>
 )
 
 export const projectReleaseTriggerAtom = Atom.family((key: string) => {
-  const [workspaceId = '', projectId = ''] = key.split('/')
+  const [workspaceId = '', missionId = ''] = key.split('/')
 
-  return kitmanRuntime.atom(withApi(api => api.getProjectReleaseTrigger(workspaceId, projectId)))
+  return kitmanRuntime.atom(withApi(api => api.getMissionReleaseTrigger(workspaceId, missionId)))
 })
 
 export const setReleaseTriggerAtom = kitmanRuntime.fn(
@@ -70,9 +70,9 @@ export const setReleaseTriggerAtom = kitmanRuntime.fn(
       | { readonly layer: 'workspace'; readonly workspaceId: string; readonly trigger: ReleaseTrigger | null }
       | { readonly layer: 'team'; readonly teamId: string; readonly trigger: ReleaseTrigger | null }
       | {
-          readonly layer: 'project'
+          readonly layer: 'mission'
           readonly workspaceId: string
-          readonly projectId: string
+          readonly missionId: string
           readonly trigger: ReleaseTrigger | null
         }
   ) =>
@@ -81,6 +81,6 @@ export const setReleaseTriggerAtom = kitmanRuntime.fn(
         ? api.setWorkspaceReleaseTrigger(input.workspaceId, { trigger: input.trigger })
         : input.layer === 'team'
           ? api.setTeamReleaseTrigger(input.teamId, { trigger: input.trigger })
-          : api.setProjectReleaseTrigger(input.workspaceId, input.projectId, { trigger: input.trigger })
+          : api.setMissionReleaseTrigger(input.workspaceId, input.missionId, { trigger: input.trigger })
     )
 )

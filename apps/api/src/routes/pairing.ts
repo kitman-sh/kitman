@@ -6,6 +6,7 @@ import * as Effect from 'effect/Effect'
 import { Elysia } from 'elysia'
 import type { ActorContext } from '../auth/actor-context'
 import { HttpError } from '../http-error'
+import { fixedWindowLimit } from '../infra/fixed-window-limit'
 import type { RunEffect } from '../plugins/effect'
 import { PairingService } from '../services/pairing.service'
 import type { WorkspaceAccessService } from '../services/workspace-access.service'
@@ -29,27 +30,15 @@ const RedeemAttemptsPerWindow = 10
 const RedeemWindowMs = 60_000
 
 // ponytail: per API process and in memory; a shared store when the API runs as several replicas.
-const redeemAttempts = new Map<string, { count: number; resetAt: number }>()
+const redeemAttempts = fixedWindowLimit(RedeemWindowMs)
 
-function allowRedeem(client: string, now: number) {
-  if (redeemAttempts.size > 10_000)
-    for (const [key, window] of redeemAttempts) if (window.resetAt <= now) redeemAttempts.delete(key)
-
-  const window = redeemAttempts.get(client)
-
-  if (window === undefined || window.resetAt <= now) {
-    redeemAttempts.set(client, { count: 1, resetAt: now + RedeemWindowMs })
-
-    return true
-  }
-
-  window.count += 1
-
-  return window.count <= RedeemAttemptsPerWindow
-}
+const allowRedeem = (client: string, now: number) => redeemAttempts(client, now, RedeemAttemptsPerWindow)
 
 /** The last `X-Forwarded-For` hop is the one the API's own proxy added, so a client cannot choose it. */
-function clientOf(request: Request, server: { requestIP: (request: Request) => { address: string } | null } | null) {
+export function clientOf(
+  request: Request,
+  server: { requestIP: (request: Request) => { address: string } | null } | null
+) {
   const forwarded = request.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim()
 
   return forwarded || server?.requestIP(request)?.address || 'unknown'

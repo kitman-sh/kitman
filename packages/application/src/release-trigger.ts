@@ -1,4 +1,10 @@
 import {
+  ReleaseDueClosesProject,
+  ReleaseDueEventProjectKind,
+  ReleaseDueProjectId,
+  ReleaseScopeProjectIdKey,
+  ReleaseScopeProjectKind,
+  SettingLayerProjectValue,
   deliversInto,
   canonicalSha256,
   closesScope,
@@ -20,7 +26,7 @@ import {
   events,
   loopInputDefaults,
   milestones,
-  projects,
+  missions,
   releaseCommits,
   releases,
   repoBindings,
@@ -33,11 +39,13 @@ import {
   taskTypeOfTask,
   workspaceReleaseSettings
 } from '@kitman/db'
-import { readableProject, readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
+import { readableMission, readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, or, type SQL, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
 import { currentDate } from '@kitman/core/time'
 import { linked } from './change-request-tasks'
 import { KitmanDb } from './db'
@@ -49,6 +57,16 @@ import { teamDelivery } from './team-delivery'
 import { whenClausesOff } from './when-clause-switches'
 
 type Reader = Pick<Transaction, 'select'>
+
+const missionLayer = SettingLayerProjectValue.literal
+
+const releaseDueMissionId = (missionId: string) => Schema.encodeEffect(ReleaseDueProjectId)({ missionId })
+
+const releaseDueClosesMission = (closesMission: boolean) =>
+  Schema.encodeEffect(ReleaseDueClosesProject)({ closesMission })
+
+const closesMissionOf = (data: JsonValue) =>
+  Option.getOrUndefined(Schema.decodeUnknownOption(ReleaseDueClosesProject)(data))?.closesMission
 
 const workspaceTrigger = (tx: Reader, workspaceId: string) =>
   Effect.map(
@@ -72,14 +90,14 @@ const teamTrigger = (tx: Reader, workspaceId: string, teamId: string | undefined
         ([row]) => row?.trigger ?? null
       )
 
-const projectTrigger = (tx: Reader, workspaceId: string, projectId: string | undefined) =>
+const missionTrigger = (tx: Reader, workspaceId: string, projectId: string | undefined) =>
   projectId === undefined
     ? Effect.succeed(null)
     : Effect.map(
         tx
-          .select({ trigger: projects.releaseTrigger })
-          .from(projects)
-          .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
+          .select({ trigger: missions.releaseTrigger })
+          .from(missions)
+          .where(and(eq(missions.id, projectId), eq(missions.workspaceId, workspaceId)))
           .limit(1),
         ([row]) => row?.trigger ?? null
       )
@@ -97,7 +115,7 @@ export const resolveReleaseTriggerIn = (
   Effect.gen(function* () {
     return resolveReleaseTrigger({
       run: scope.run,
-      project: yield* projectTrigger(tx, scope.workspaceId, scope.projectId),
+      [missionLayer]: yield* missionTrigger(tx, scope.workspaceId, scope.projectId),
       team: yield* teamTrigger(tx, scope.workspaceId, scope.teamId),
       workspace: yield* workspaceTrigger(tx, scope.workspaceId)
     })
@@ -115,7 +133,7 @@ type ClosedTask = {
 }
 
 /** Whether a Project's Task is done, and where it ships; its key and title are read only where they may be shown. */
-type ProjectTask = {
+type MissionTask = {
   readonly id: string
   readonly category: string
   readonly milestoneId: string | null
@@ -150,7 +168,7 @@ const releasesTogether = (tx: Reader, workspaceId: string, projectId: string) =>
   Effect.map(
     tx
       .select({
-        projectId: loopInputDefaults.projectId,
+        projectId: loopInputDefaults.missionId,
         whenClause: loopInputDefaults.whenClause,
         values: loopInputDefaults.valuesJson,
         off: loopInputDefaults.off
@@ -161,7 +179,7 @@ const releasesTogether = (tx: Reader, workspaceId: string, projectId: string) =>
           eq(loopInputDefaults.workspaceId, workspaceId),
           eq(loopInputDefaults.loopSlug, releaseSetLoop),
           isNull(loopInputDefaults.teamId),
-          or(isNull(loopInputDefaults.projectId), eq(loopInputDefaults.projectId, projectId)),
+          or(isNull(loopInputDefaults.missionId), eq(loopInputDefaults.missionId, projectId)),
           or(isNull(loopInputDefaults.whenClause), eq(loopInputDefaults.whenClause, releaseSetWhen))
         )
       ),
@@ -213,15 +231,19 @@ const dueEvent = (
       producer,
       transactionId: id,
       eventId: id,
-      aggregate: { kind: 'project', id: release.projectId },
+      aggregate: { kind: ReleaseDueEventProjectKind.literal, id: release.projectId },
       aggregateVersion: 1
     },
     auth: { mode: 'transactional_outbox', producer, transactionId: id },
-    subject: { kind: 'project', id: release.projectId },
+    subject: { kind: ReleaseDueEventProjectKind.literal, id: release.projectId },
     correlation: task.id === undefined ? {} : { taskId: task.id },
     occurredAt: time,
     receivedAt: time,
-    ordering: { key: `project:${release.projectId}`, guarantee: 'transaction', gapPolicy: 'process_arrival' },
+    ordering: {
+      key: `${ReleaseDueEventProjectKind.literal}:${release.projectId}`,
+      guarantee: 'transaction',
+      gapPolicy: 'process_arrival'
+    },
     payload: {
       schema: {
         kind: 'typebox_ref',
@@ -260,7 +282,7 @@ export const allRead = (readers: readonly TeamReaderValue[], readable: (reader: 
   and(...readers.map(readable))
 
 /** The Teams a repository's Release can run in: the closing Task's first when it shipped some of it, then the others'. */
-const teamsOf = (closing: ClosedTask, shipped: readonly ProjectTask[]) => {
+const teamsOf = (closing: ClosedTask, shipped: readonly MissionTask[]) => {
   const teamIds = [...new Set(shipped.map(entry => entry.teamId))]
 
   return closing.teamId !== undefined && teamIds.includes(closing.teamId)
@@ -268,8 +290,8 @@ const teamsOf = (closing: ClosedTask, shipped: readonly ProjectTask[]) => {
     : teamIds
 }
 
-const byRepository = (shipped: readonly ProjectTask[]) => {
-  const groups = new Map<string | null, ProjectTask[]>()
+const byRepository = (shipped: readonly MissionTask[]) => {
+  const groups = new Map<string | null, MissionTask[]>()
 
   for (const entry of shipped) groups.set(entry.repoBindingId, [...(groups.get(entry.repoBindingId) ?? []), entry])
 
@@ -280,7 +302,7 @@ const byRepository = (shipped: readonly ProjectTask[]) => {
  * Tasks with no repository of their own or their Team's delivery setting ship in the one a Release Run's admission
  * picks for their Team, else in the only one their Team's other Tasks ship in, so no Release ships it twice.
  */
-const withTeamRepository = (tx: Transaction, workspaceId: string, listed: readonly ProjectTask[]) =>
+const withTeamRepository = (tx: Transaction, workspaceId: string, listed: readonly MissionTask[]) =>
   Effect.gen(function* () {
     const ofTeam = new Map<string, string | null>()
 
@@ -303,7 +325,7 @@ const withTeamRepository = (tx: Transaction, workspaceId: string, listed: readon
  * A Project's Tasks, each with the repository it ships in (see `withTeamRepository`); a sub-task whose work waits on its
  * epic's branch under epic delivery counts as started, since it is not yet on the branch a Release ships.
  */
-export const projectTasksIn = (tx: Transaction, workspaceId: string, projectId: string) =>
+export const missionTasksIn = (tx: Transaction, workspaceId: string, projectId: string) =>
   Effect.gen(function* () {
     const listed = yield* tx
       .select({
@@ -322,12 +344,12 @@ export const projectTasksIn = (tx: Transaction, workspaceId: string, projectId: 
       .from(tasks)
       .leftJoin(teamDeliverySettings, eq(teamDeliverySettings.teamId, tasks.teamId))
       .leftJoin(milestones, eq(milestones.id, tasks.milestoneId))
-      .where(and(eq(tasks.projectId, projectId), eq(tasks.workspaceId, workspaceId)))
+      .where(and(eq(tasks.missionId, projectId), eq(tasks.workspaceId, workspaceId)))
       .orderBy(asc(tasks.taskKey))
 
     const held = yield* awaitingEpic(tx, workspaceId, projectId, listed)
 
-    return (yield* withTeamRepository(tx, workspaceId, listed)).map((entry): ProjectTask =>
+    return (yield* withTeamRepository(tx, workspaceId, listed)).map((entry): MissionTask =>
       held.has(entry.id) ? { ...entry, category: 'started' } : entry
     )
   })
@@ -342,10 +364,10 @@ type Closed = {
   readonly milestoneId: string | undefined
   /** The Milestone whose close this is, even when the Tasks it ships are the Project's. */
   readonly closedMilestoneId: string | undefined
-  readonly closesProject: boolean
+  readonly closesMission: boolean
 }
 
-const projectReleaseKey = 'project'
+const missionReleaseKey = ReleaseScopeProjectKind.literal
 
 /**
  * When a revert last took out a merged change of these Tasks, which reopened them: the Milestone or Project they are
@@ -406,31 +428,32 @@ const patchAfterReleased = (tx: Reader, version: string, repoBindingId: string |
 
 /**
  * A `release.due` as a Release built before it said what closed binds it, read off what it carries now: `candidate`
- * for a Milestone that does not close its Project, and `version` from the start of the Project's name, the next free
- * patch once a revert reopened a released close. Refused when it binds `version` and the Project's name is hidden from
- * the Run's readers, since it would then stop for a name with no version.
+ * for a Milestone that does not close its Project, and `version` from the Project's planned version, the next free
+ * patch once a revert reopened a released close. Refused when it binds `version` and the Project is hidden from the
+ * Run's readers, since it would then stop for a Project with no version.
  */
 export const legacyReleaseDue = (tx: Reader, bound: readonly string[], data: JsonValue) =>
   Effect.gen(function* () {
-    if (!RuntimeType.isJsonObject(data) || !RuntimeType.isBoolean(data.closesProject)) return { data }
+    const closesMission = closesMissionOf(data)
+
+    if (!RuntimeType.isJsonObject(data) || closesMission === undefined) return { data }
 
     const withCandidate =
-      bound.includes('candidate') && data.candidate === undefined ? { ...data, candidate: !data.closesProject } : data
+      bound.includes('candidate') && data.candidate === undefined ? { ...data, candidate: !closesMission } : data
 
     if (!bound.includes('version') || data.version !== undefined) return { data: withCandidate }
 
     const scope = data.releaseScope
 
-    const name =
-      RuntimeType.isJsonObject(scope) && RuntimeType.isString(scope.projectName) ? scope.projectName : undefined
+    const readable = RuntimeType.isJsonObject(scope) && RuntimeType.isString(scope.missionName)
 
-    if (name === undefined)
+    if (!readable)
       return {
         refusal:
           'This Release takes its version from release.due, which no longer carries one, and no Team that shipped the work may read its Project’s name; update its Kit to release it'
       }
 
-    const version = releaseVersion(name)
+    const version = RuntimeType.isString(scope.plannedVersion) ? scope.plannedVersion : undefined
 
     if (version === undefined) return { data: withCandidate }
 
@@ -464,13 +487,13 @@ const milestoneTargetOf = (tx: Reader, milestoneId: string) =>
   )
 
 /** A Milestone of the Project, in the Workspace. */
-const inWorkspaceProject = (tx: Reader, workspaceId: string, projectId: string) =>
+const inWorkspaceMission = (tx: Reader, workspaceId: string, projectId: string) =>
   inArray(
-    milestones.projectId,
+    milestones.missionId,
     tx
-      .select({ id: projects.id })
-      .from(projects)
-      .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
+      .select({ id: missions.id })
+      .from(missions)
+      .where(and(eq(missions.id, projectId), eq(missions.workspaceId, workspaceId)))
   )
 
 /**
@@ -479,11 +502,11 @@ const inWorkspaceProject = (tx: Reader, workspaceId: string, projectId: string) 
  */
 const releaseBranches = (
   tx: Reader,
-  layers: { readonly milestone: string | null; readonly project: string | null },
+  layers: { readonly milestone: string | null } & { readonly [missionLayer]: string | null },
   repoBindingId: string | null
 ) =>
   Effect.gen(function* () {
-    const layer = layers.milestone === null ? 'project' : 'milestone'
+    const layer = layers.milestone === null ? missionLayer : 'milestone'
     const branch = layers[layer]
 
     const [binding] =
@@ -502,20 +525,35 @@ const releaseBranches = (
     return { released: branch, named: { branch, ...(base === undefined ? undefined : { base }) } }
   })
 
-const projectNameReadBy = (tx: Reader, projectId: string, readers: readonly TeamReaderValue[]) =>
+/** The Project's name and planned version, when every one of `readers` may read it. */
+const missionReadBy = (tx: Reader, projectId: string, readers: readonly TeamReaderValue[]) =>
   Effect.map(
     tx
-      .select({ name: projects.name })
-      .from(projects)
+      .select({ name: missions.name, plannedVersion: missions.plannedVersion })
+      .from(missions)
       .where(
         and(
-          eq(projects.id, projectId),
-          allRead(readers, reader => readableProject(projects.id, reader))
+          eq(missions.id, projectId),
+          allRead(readers, reader => readableMission(missions.id, reader))
         )
       )
       .limit(1),
-    ([row]) => row?.name
+    ([row]) =>
+      row === undefined
+        ? undefined
+        : { name: row.name, ...(row.plannedVersion === null ? undefined : { plannedVersion: row.plannedVersion }) }
   )
+
+/** A Project as a Release's scope names it to its readers. */
+type ReadMission = { readonly name: string; readonly plannedVersion?: string }
+
+const scopedMission = (mission: ReadMission | undefined) =>
+  mission === undefined
+    ? undefined
+    : {
+        missionName: mission.name,
+        ...(mission.plannedVersion === undefined ? undefined : { plannedVersion: mission.plannedVersion })
+      }
 
 const milestoneNameReadBy = (tx: Reader, readers: readonly TeamReaderValue[], milestoneId: string) =>
   Effect.map(
@@ -525,7 +563,7 @@ const milestoneNameReadBy = (tx: Reader, readers: readonly TeamReaderValue[], mi
       .where(
         and(
           eq(milestones.id, milestoneId),
-          allRead(readers, reader => readableProject(milestones.projectId, reader))
+          allRead(readers, reader => readableMission(milestones.missionId, reader))
         )
       )
       .limit(1),
@@ -566,7 +604,7 @@ const shippedTasksReadBy = (
       }))
   )
 
-const releasesOfProject = (tx: Transaction, projectId: string, closings: readonly Closing[]) =>
+const releasesOfMission = (tx: Transaction, projectId: string, closings: readonly Closing[]) =>
   Effect.gen(function* () {
     const none: readonly Event[] = []
     const workspaceId = closings[0]?.task.workspaceId
@@ -574,13 +612,17 @@ const releasesOfProject = (tx: Transaction, projectId: string, closings: readonl
     if (workspaceId === undefined) return none
 
     const [project] = yield* tx
-      .select({ version: projects.name, trigger: projects.releaseTrigger, targetBranch: projects.targetBranch })
-      .from(projects)
-      .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
+      .select({
+        version: missions.plannedVersion,
+        trigger: missions.releaseTrigger,
+        targetBranch: missions.targetBranch
+      })
+      .from(missions)
+      .where(and(eq(missions.id, projectId), eq(missions.workspaceId, workspaceId)))
 
     if (project === undefined) return none
 
-    const projectVersion = releaseVersion(project.version)
+    const missionVersion = project.version === null ? undefined : releaseVersion(project.version)
 
     const workspace = yield* workspaceTrigger(tx, workspaceId)
     const releasing: { readonly closing: Closing; readonly trigger: ResolvedReleaseTrigger }[] = []
@@ -588,7 +630,7 @@ const releasesOfProject = (tx: Transaction, projectId: string, closings: readonl
 
     for (const closing of closings) {
       const trigger = resolveReleaseTrigger({
-        project: project.trigger,
+        [missionLayer]: project.trigger,
         team: yield* teamTrigger(tx, workspaceId, closing.task.teamId),
         workspace
       })
@@ -605,13 +647,13 @@ const releasesOfProject = (tx: Transaction, projectId: string, closings: readonl
 
     yield* lockReleaseAdmission(tx, workspaceId)
 
-    const inProject = yield* projectTasksIn(tx, workspaceId, projectId)
+    const inMission = yield* missionTasksIn(tx, workspaceId, projectId)
 
     const inMilestone = (milestoneId: string | undefined) =>
-      inProject.filter(entry => milestoneId !== undefined && entry.milestoneId === milestoneId)
+      inMission.filter(entry => milestoneId !== undefined && entry.milestoneId === milestoneId)
 
-    const completed = (entries: readonly ProjectTask[]) => entries.filter(entry => entry.category === 'completed')
-    const closesProject = closesScope(inProject.map(entry => entry.category))
+    const completed = (entries: readonly MissionTask[]) => entries.filter(entry => entry.category === 'completed')
+    const closesMission = closesScope(inMission.map(entry => entry.category))
 
     // Each Milestone once, where its last Task closed it, so the last to close releases with the Project's close.
     const closedMilestones = new Map<string, Closing>()
@@ -628,7 +670,7 @@ const releasesOfProject = (tx: Transaction, projectId: string, closings: readonl
     }
 
     const ordered = [...closedMilestones]
-    const finalMilestone = closesProject ? ordered.at(-1) : undefined
+    const finalMilestone = closesMission ? ordered.at(-1) : undefined
 
     const closed: readonly Closed[] = [
       ...ordered.flatMap(([milestoneId, closing]) =>
@@ -640,18 +682,18 @@ const releasesOfProject = (tx: Transaction, projectId: string, closings: readonl
                 closing,
                 milestoneId,
                 closedMilestoneId: milestoneId,
-                closesProject: false
+                closesMission: false
               }
             ]
       ),
-      ...(closesProject
+      ...(closesMission
         ? [
             {
-              key: projectReleaseKey,
+              key: missionReleaseKey,
               closing: finalMilestone?.[1] ?? last.closing,
               milestoneId: finalMilestone?.[0],
               closedMilestoneId: finalMilestone?.[0] ?? last.closing.task.milestoneId,
-              closesProject: true
+              closesMission: true
             }
           ]
         : [])
@@ -698,24 +740,25 @@ const releasesOfProject = (tx: Transaction, projectId: string, closings: readonl
     const together = yield* releasesTogether(tx, workspaceId, projectId)
 
     // Each round of the Project's close: the first, and one after each revert that reopened it.
-    const projectRounds = [
-      projectReleaseKey,
+    const missionRounds = [
+      missionReleaseKey,
       ...(yield* revertsOf(
         tx,
-        inProject.map(entry => entry.id)
-      )).map(at => afterRevert(projectReleaseKey, at))
+        inMission.map(entry => entry.id)
+      )).map(at => afterRevert(missionReleaseKey, at))
     ]
 
-    const projectKey = afterRevert(
-      projectReleaseKey,
+    const missionKey = afterRevert(
+      missionReleaseKey,
       yield* lastRevertOf(
         tx,
-        inProject.map(entry => entry.id)
+        inMission.map(entry => entry.id)
       )
     )
 
-    for (const { key: scopeRelease, closing, milestoneId, closedMilestoneId, closesProject: atClose } of closed) {
-      const ofScope = completed(atClose ? inProject : inMilestone(milestoneId))
+    for (const { key: scopeRelease, closing, milestoneId, closedMilestoneId, closesMission: atClose } of closed) {
+      const closesAtClose = yield* releaseDueClosesMission(atClose)
+      const ofScope = completed(atClose ? inMission : inMilestone(milestoneId))
 
       const milestoneReverted = atClose
         ? undefined
@@ -724,19 +767,19 @@ const releasesOfProject = (tx: Transaction, projectId: string, closings: readonl
             inMilestone(milestoneId).map(entry => entry.id)
           )
 
-      const key = atClose ? projectKey : afterRevert(scopeRelease, milestoneReverted)
+      const key = atClose ? missionKey : afterRevert(scopeRelease, milestoneReverted)
 
       // A Milestone a revert reopened reopened its Project too; one reopened otherwise releases nothing once any round of
       // the Project's close was released.
       const versionKeys = atClose
-        ? [projectKey]
+        ? [missionKey]
         : milestoneReverted === undefined
-          ? projectRounds
-          : [afterRevert(projectReleaseKey, milestoneReverted)]
+          ? missionRounds
+          : [afterRevert(missionReleaseKey, milestoneReverted)]
 
       const releasing: {
         readonly repoBindingId: string | null
-        readonly shipped: readonly ProjectTask[]
+        readonly shipped: readonly MissionTask[]
         readonly asMilestone: boolean
         readonly named: Effect.Success<ReturnType<typeof releaseBranches>>['named']
         readonly reopened: boolean
@@ -758,14 +801,14 @@ const releasesOfProject = (tx: Transaction, projectId: string, closings: readonl
 
         // A revert reopened what closes again after a round of the Project's close was released here, or Release now
         // already cut the Project's version.
-        const reopened = (yield* fired(...projectRounds)) || (yield* versionMovedOn(tx, projectVersion, repoBindingId))
+        const reopened = (yield* fired(...missionRounds)) || (yield* versionMovedOn(tx, missionVersion, repoBindingId))
 
         // The Project's close tags the Project's branch, even when its last Milestone closes it.
         const branches = yield* releaseBranches(
           tx,
           {
             milestone: milestoneInRepository && !atClose ? yield* milestoneTargetOf(tx, milestoneId) : null,
-            project: project.targetBranch
+            [missionLayer]: project.targetBranch
           },
           repoBindingId
         )
@@ -775,11 +818,11 @@ const releasesOfProject = (tx: Transaction, projectId: string, closings: readonl
           projectId,
           repoBindingId,
           branch: branches.released,
-          version: projectVersion
+          version: missionVersion
         })
 
         // A Task with its own target branch ships there, unless it is this branch or its Milestone's, which delivers here.
-        const ships = (entry: ProjectTask) =>
+        const ships = (entry: MissionTask) =>
           !released.has(entry.id) &&
           (entry.targetBranch === null ||
             entry.targetBranch === branches.released ||
@@ -799,7 +842,7 @@ const releasesOfProject = (tx: Transaction, projectId: string, closings: readonl
       }
 
       // The first Team whose readers may all see the Project, else the first, which names it to no one.
-      const teamFor = (shipped: readonly ProjectTask[], options?: { readonly gatedFirst: boolean }) =>
+      const teamFor = (shipped: readonly MissionTask[], options?: { readonly gatedFirst: boolean }) =>
         Effect.gen(function* () {
           const teams = teamsOf(closing.task, shipped)
 
@@ -814,28 +857,28 @@ const releasesOfProject = (tx: Transaction, projectId: string, closings: readonl
           const candidates = gated.length > 0 ? gated : teams
 
           for (const candidate of candidates) {
-            const projectName = yield* projectNameReadBy(tx, projectId, yield* readersOfTeam(candidate))
+            const project = yield* missionReadBy(tx, projectId, yield* readersOfTeam(candidate))
 
-            if (projectName !== undefined) return { teamId: candidate, projectName }
+            if (project !== undefined) return { teamId: candidate, project }
           }
 
-          return candidates[0] === undefined ? undefined : { teamId: candidates[0], projectName: undefined }
+          return candidates[0] === undefined ? undefined : { teamId: candidates[0], project: undefined }
         })
 
       const scopeFor = (
         readers: readonly TeamReaderValue[],
-        projectName: string | undefined,
+        project: ReadMission | undefined,
         asMilestone: boolean,
-        shipped: readonly ProjectTask[]
+        shipped: readonly MissionTask[]
       ) =>
         Effect.gen(function* () {
           const milestone = asMilestone ? milestoneId : undefined
           const milestoneName = milestone === undefined ? undefined : yield* milestoneNameReadBy(tx, readers, milestone)
 
           const scope: ReleaseScope = {
-            kind: asMilestone ? 'milestone' : 'project',
-            projectId,
-            ...(projectName === undefined ? undefined : { projectName }),
+            kind: asMilestone ? 'milestone' : ReleaseScopeProjectKind.literal,
+            missionId: projectId,
+            ...scopedMission(project),
             ...(milestone === undefined ? undefined : { milestoneId: milestone }),
             ...(milestoneName === undefined ? undefined : { milestoneName }),
             tasks: yield* shippedTasksReadBy(tx, readers, shipped)
@@ -848,7 +891,7 @@ const releasesOfProject = (tx: Transaction, projectId: string, closings: readonl
 
       const closedAs = (reopened: boolean) => ({
         ...(closedMilestoneId === undefined ? undefined : { milestoneId: closedMilestoneId }),
-        closesProject: atClose,
+        ...closesAtClose,
         ...(reopened ? { reopened: true } : undefined)
       })
 
@@ -877,9 +920,9 @@ const releasesOfProject = (tx: Transaction, projectId: string, closings: readonl
           repositories.push({
             repoBindingId: entry.repoBindingId,
             ...(yield* repositoryNameOf(tx, entry.repoBindingId)),
-            releaseScope: yield* scopeFor(readers, team.projectName, entry.asMilestone, entry.shipped),
+            releaseScope: yield* scopeFor(readers, team.project, entry.asMilestone, entry.shipped),
             ...(entry.named === undefined ? undefined : { branch: entry.named.branch }),
-            closesProject: atClose,
+            ...closesAtClose,
             ...(entry.reopened ? { reopened: true } : undefined)
           })
         }
@@ -891,13 +934,13 @@ const releasesOfProject = (tx: Transaction, projectId: string, closings: readonl
             closing.at,
             key,
             {
-              projectId,
+              ...(yield* releaseDueMissionId(projectId)),
               ...closedAs(inRepository.some(entry => entry.reopened)),
               releaseSet: true,
               releaseWhen,
               releaseScope: yield* scopeFor(
                 readers,
-                team.projectName,
+                team.project,
                 inRepository.every(entry => entry.asMilestone),
                 everyShipped
               ),
@@ -924,9 +967,9 @@ const releasesOfProject = (tx: Transaction, projectId: string, closings: readonl
             closing.at,
             key,
             {
-              projectId,
+              ...(yield* releaseDueMissionId(projectId)),
               ...closedAs(reopened),
-              releaseScope: yield* scopeFor(readers, team.projectName, asMilestone, shipped),
+              releaseScope: yield* scopeFor(readers, team.project, asMilestone, shipped),
               releaseWhen,
               ...(repoBindingId === null ? undefined : { repoBindingId }),
               ...named
@@ -945,12 +988,12 @@ export const releaseTeamOf = (tx: Reader, projectId: string, teamIds: readonly s
     const candidates = [...new Set(teamIds)]
 
     for (const candidate of candidates) {
-      const projectName = yield* projectNameReadBy(tx, projectId, yield* readersOf(tx, candidate))
+      const project = yield* missionReadBy(tx, projectId, yield* readersOf(tx, candidate))
 
-      if (projectName !== undefined) return { teamId: candidate, projectName }
+      if (project !== undefined) return { teamId: candidate, project }
     }
 
-    return { teamId: candidates[0], projectName: undefined }
+    return { teamId: candidates[0], project: undefined }
   })
 
 /** Serialises the admission of a Workspace's Releases, the closings' and Release now's, until the transaction ends. */
@@ -1037,7 +1080,7 @@ const deliveriesOnto = (
   })
 
 /** Merges into `branch`, or into a branch delivered into it after them, by Task key. */
-export const projectMergesOn = (
+export const missionMergesOn = (
   tx: Reader,
   repository: {
     readonly workspaceId: string
@@ -1075,7 +1118,7 @@ export const projectMergesOn = (
       .where(
         and(
           linked,
-          eq(tasks.projectId, repository.projectId),
+          eq(tasks.missionId, repository.projectId),
           eq(tasks.workspaceId, repository.workspaceId),
           eq(changeRequests.workspaceId, repository.workspaceId),
           eq(changeRequests.repoBindingId, repository.repoBindingId),
@@ -1108,7 +1151,7 @@ const repositoriesMergedIn = (tx: Transaction, workspaceId: string, projectId: s
       .where(
         and(
           linked,
-          eq(tasks.projectId, projectId),
+          eq(tasks.missionId, projectId),
           eq(tasks.workspaceId, workspaceId),
           eq(changeRequests.workspaceId, workspaceId),
           eq(changeRequests.status, 'merged')
@@ -1174,7 +1217,7 @@ const releasesOfLine = (tx: Reader, version: string, repoBindingId: string) =>
   })
 
 /** The full Releases of the repository a release-role Run of the Project cut, whatever their version. */
-const releasesCutForProject = (tx: Reader, projectId: string, repoBindingId: string) =>
+const releasesCutForMission = (tx: Reader, projectId: string, repoBindingId: string) =>
   Effect.map(
     tx
       .select({ id: releases.id })
@@ -1185,7 +1228,7 @@ const releasesCutForProject = (tx: Reader, projectId: string, repoBindingId: str
           eq(releases.repoBindingId, repoBindingId),
           eq(releases.prerelease, false),
           eq(runs.role, 'release'),
-          sql`${runs.inputJson} -> 'releaseScope' ->> 'projectId' = ${projectId}`
+          sql`${runs.inputJson} -> 'releaseScope' ->> ${sql.raw(`'${ReleaseScopeProjectIdKey}'`)} = ${projectId}`
         )
       ),
     rows => rows.map(row => row.id)
@@ -1207,12 +1250,12 @@ const releasedTasksOn = (
 
     if (repoBindingId === null || branch === undefined) return new Set<string>()
 
-    const merged = yield* projectMergesOn(tx, { ...repository, repoBindingId, branch })
+    const merged = yield* missionMergesOn(tx, { ...repository, repoBindingId, branch })
     // Another Project's Release may hold this Project's merges without releasing the Project.
     const ofLine = version === undefined ? [] : yield* releasesOfLine(tx, version, repoBindingId)
-    const cut = yield* releasesCutForProject(tx, repository.projectId, repoBindingId)
-    const ofProject = [...new Set([...ofLine, ...cut])]
-    const inRelease = yield* releasedRevisionsIn(tx, repoBindingId, merged.flatMap(mergeRevisionsOf), ofProject)
+    const cut = yield* releasesCutForMission(tx, repository.projectId, repoBindingId)
+    const ofMission = [...new Set([...ofLine, ...cut])]
+    const inRelease = yield* releasedRevisionsIn(tx, repoBindingId, merged.flatMap(mergeRevisionsOf), ofMission)
     const isReleased = (row: (typeof merged)[number]) => mergeRevisionsOf(row).some(revision => inRelease.has(revision))
     const waiting = new Set(merged.filter(row => !isReleased(row)).map(row => row.task.id))
 
@@ -1223,10 +1266,10 @@ const releasedTasksOn = (
 const versionMovedOn = (tx: Reader, version: string | undefined, repoBindingId: string | null) =>
   version === undefined || repoBindingId === null
     ? Effect.succeed(false)
-    : Effect.map(freeProjectVersion(tx, version, repoBindingId), free => free !== version)
+    : Effect.map(freeMissionVersion(tx, version, repoBindingId), free => free !== version)
 
 /** The Project's version, else, once a full Release of it is out, the first patch after it with no full Release. */
-export const freeProjectVersion = (tx: Reader, version: string, repoBindingId: string | null) =>
+export const freeMissionVersion = (tx: Reader, version: string, repoBindingId: string | null) =>
   Effect.gen(function* () {
     const released =
       repoBindingId === null
@@ -1250,7 +1293,7 @@ export const freeProjectVersion = (tx: Reader, version: string, repoBindingId: s
 export type ReleaseNowDue = {
   readonly repoBindingId: string
   readonly teamId?: string | undefined
-  readonly kind: 'milestone' | 'project'
+  readonly kind: 'milestone' | typeof ReleaseScopeProjectKind.Type
   readonly milestoneId?: string | undefined
   readonly milestoneName?: string | undefined
   /** The branch it tags, and the one that branch delivers into. */
@@ -1279,11 +1322,15 @@ export const releaseNowDue = (
   Effect.gen(function* () {
     const { workspaceId, projectId, milestoneId } = request
 
-    // Not a viewer's read: the name gives only the version; projectNameReadBy shows it.
+    // Not a viewer's read: the planned version decides the version only; missionReadBy shows it.
     const [project] = yield* tx
-      .select({ version: projects.name, trigger: projects.releaseTrigger, targetBranch: projects.targetBranch })
-      .from(projects)
-      .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
+      .select({
+        version: missions.plannedVersion,
+        trigger: missions.releaseTrigger,
+        targetBranch: missions.targetBranch
+      })
+      .from(missions)
+      .where(and(eq(missions.id, projectId), eq(missions.workspaceId, workspaceId)))
 
     if (project === undefined) return yield* new ApplicationNotFoundError('Project not found')
 
@@ -1293,20 +1340,20 @@ export const releaseNowDue = (
         : yield* tx
             .select({ targetBranch: milestones.targetBranch })
             .from(milestones)
-            .where(and(eq(milestones.id, milestoneId), eq(milestones.projectId, projectId)))
+            .where(and(eq(milestones.id, milestoneId), eq(milestones.missionId, projectId)))
             .limit(1)
 
     if (milestoneId !== undefined && milestone === undefined)
       return yield* new ApplicationNotFoundError('Milestone not found')
 
-    const kind = milestoneId === undefined ? 'project' : 'milestone'
+    const kind = milestoneId === undefined ? ReleaseScopeProjectKind.literal : 'milestone'
 
     const inScope = (entry: { readonly milestoneId: string | null }) =>
       milestoneId === undefined || entry.milestoneId === milestoneId
 
-    const inProject = yield* projectTasksIn(tx, workspaceId, projectId)
+    const inMission = yield* missionTasksIn(tx, workspaceId, projectId)
     const workspace = yield* workspaceTrigger(tx, workspaceId)
-    const projectVersion = releaseVersion(project.version)
+    const missionVersion = project.version === null ? undefined : releaseVersion(project.version)
     const due: ReleaseNowDue[] = []
 
     const repositories = request.repoBindingIds ?? (yield* repositoriesMergedIn(tx, workspaceId, projectId))
@@ -1314,14 +1361,14 @@ export const releaseNowDue = (
     for (const repoBindingId of new Set(repositories)) {
       const branches = yield* releaseBranches(
         tx,
-        { milestone: milestone?.targetBranch ?? null, project: project.targetBranch },
+        { milestone: milestone?.targetBranch ?? null, [missionLayer]: project.targetBranch },
         repoBindingId
       )
 
       const merged =
         branches.released === undefined
           ? []
-          : yield* projectMergesOn(tx, { workspaceId, projectId, repoBindingId, branch: branches.released })
+          : yield* missionMergesOn(tx, { workspaceId, projectId, repoBindingId, branch: branches.released })
 
       const released = yield* releasedRevisionsIn(tx, repoBindingId, merged.flatMap(mergeRevisionsOf))
 
@@ -1338,9 +1385,9 @@ export const releaseNowDue = (
         ).values()
       ]
 
-      const { teamId, projectName } = yield* releaseTeamOf(tx, projectId, [
+      const { teamId, project: readMission } = yield* releaseTeamOf(tx, projectId, [
         ...shipped.map(entry => entry.teamId),
-        ...inProject.flatMap(entry => (inScope(entry) && entry.repoBindingId === repoBindingId ? [entry.teamId] : []))
+        ...inMission.flatMap(entry => (inScope(entry) && entry.repoBindingId === repoBindingId ? [entry.teamId] : []))
       ])
 
       const readers = teamId === undefined ? [] : yield* readersOf(tx, teamId)
@@ -1351,7 +1398,7 @@ export const releaseNowDue = (
           : yield* milestoneNameReadBy(tx, readers, milestoneId)
 
       const version =
-        projectVersion === undefined ? undefined : yield* freeProjectVersion(tx, projectVersion, repoBindingId)
+        missionVersion === undefined ? undefined : yield* freeMissionVersion(tx, missionVersion, repoBindingId)
 
       const shippedTasks =
         teamId === undefined || shipped.length === 0 ? [] : yield* shippedTasksReadBy(tx, readers, shipped)
@@ -1377,15 +1424,15 @@ export const releaseNowDue = (
 
       const scope: ReleaseScope = {
         kind,
-        projectId,
-        ...(projectName === undefined ? undefined : { projectName }),
+        missionId: projectId,
+        ...scopedMission(readMission),
         ...(milestoneId === undefined ? undefined : { milestoneId }),
         ...(milestoneName === undefined ? undefined : { milestoneName }),
         tasks: shippedTasks
       }
 
       const releaseWhen = resolveReleaseTrigger({
-        project: project.trigger,
+        [missionLayer]: project.trigger,
         team: yield* teamTrigger(tx, workspaceId, teamId),
         workspace
       })
@@ -1398,13 +1445,13 @@ export const releaseNowDue = (
           request.at,
           request.key,
           {
-            projectId,
+            ...(yield* releaseDueMissionId(projectId)),
             ...(milestoneId === undefined ? undefined : { milestoneId }),
-            closesProject: kind === 'project',
+            ...(yield* releaseDueClosesMission(kind === ReleaseScopeProjectKind.literal)),
             releaseScope: scope,
             releaseWhen,
             repoBindingId,
-            ...(version === undefined || version === projectVersion ? undefined : { reopened: true }),
+            ...(version === undefined || version === missionVersion ? undefined : { reopened: true }),
             ...branches.named,
             ...(version === undefined ? undefined : { version, candidate: kind === 'milestone' })
           }
@@ -1443,9 +1490,8 @@ export const releaseNowContinuing = (
     const milestoneId = RuntimeType.isString(scope?.milestoneId) ? scope.milestoneId : undefined
 
     // The shipped Kit's When Clauses filter on closesProject, so it says what the continued Run released.
-    const closesProject = RuntimeType.isBoolean(input.closesProject)
-      ? input.closesProject
-      : scope?.kind === 'project' || input.candidate === false
+    const closesMission =
+      closesMissionOf(input) ?? (scope?.kind === ReleaseScopeProjectKind.literal || input.candidate === false)
 
     return dueEvent(
       { workspaceId },
@@ -1453,9 +1499,9 @@ export const releaseNowContinuing = (
       request.at,
       request.key,
       {
-        projectId,
+        ...(yield* releaseDueMissionId(projectId)),
         ...(milestoneId === undefined ? undefined : { milestoneId }),
-        closesProject,
+        ...(yield* releaseDueClosesMission(closesMission)),
         releaseWhen,
         repoBindingId,
         ...carried
@@ -1491,7 +1537,7 @@ export const releaseDueIn = (tx: Transaction, closed: readonly Closing[]) =>
 
     for (const projectId of new Set(done.map(closing => closing.task.projectId ?? '')))
       due.push(
-        ...(yield* releasesOfProject(
+        ...(yield* releasesOfMission(
           tx,
           projectId,
           done.filter(closing => closing.task.projectId === projectId)
@@ -1521,12 +1567,12 @@ export class ReleaseTriggers extends Context.Service<
       teamId: string,
       trigger: ReleaseTrigger | null
     ) => Effect.Effect<ReleaseTriggerSetting, Error>
-    readonly project: (
+    readonly mission: (
       workspaceId: string,
       projectId: string,
       teamId?: string
     ) => Effect.Effect<ReleaseTriggerSetting, Error>
-    readonly setProject: (
+    readonly setMission: (
       workspaceId: string,
       projectId: string,
       trigger: ReleaseTrigger | null
@@ -1580,12 +1626,12 @@ export const ReleaseTriggersLive = Layer.effect(
         return settingOf(own, yield* resolveReleaseTriggerIn(db, { workspaceId, teamId }))
       })
 
-    const project = (workspaceId: string, projectId: string, teamId?: string) =>
+    const mission = (workspaceId: string, projectId: string, teamId?: string) =>
       Effect.gen(function* () {
         const [row] = yield* db
-          .select({ trigger: projects.releaseTrigger })
-          .from(projects)
-          .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
+          .select({ trigger: missions.releaseTrigger })
+          .from(missions)
+          .where(and(eq(missions.id, projectId), eq(missions.workspaceId, workspaceId)))
           .limit(1)
 
         if (row === undefined) return yield* new ApplicationNotFoundError('Project not found')
@@ -1635,27 +1681,27 @@ export const ReleaseTriggersLive = Layer.effect(
 
           return yield* team(workspaceId, teamId)
         }),
-      project,
-      setProject: (workspaceId, projectId, trigger) =>
+      mission,
+      setMission: (workspaceId, projectId, trigger) =>
         Effect.gen(function* () {
           const now = yield* currentDate
 
           const updated = yield* db
-            .update(projects)
+            .update(missions)
             .set({ releaseTrigger: trigger, updatedAt: now })
-            .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
-            .returning({ id: projects.id })
+            .where(and(eq(missions.id, projectId), eq(missions.workspaceId, workspaceId)))
+            .returning({ id: missions.id })
 
           if (updated.length === 0) return yield* new ApplicationNotFoundError('Project not found')
 
-          return yield* project(workspaceId, projectId)
+          return yield* mission(workspaceId, projectId)
         }),
       targetBranch: (workspaceId, projectId) =>
         Effect.gen(function* () {
           const [row] = yield* db
-            .select({ targetBranch: projects.targetBranch })
-            .from(projects)
-            .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
+            .select({ targetBranch: missions.targetBranch })
+            .from(missions)
+            .where(and(eq(missions.id, projectId), eq(missions.workspaceId, workspaceId)))
             .limit(1)
 
           if (row === undefined) return yield* new ApplicationNotFoundError('Project not found')
@@ -1667,10 +1713,10 @@ export const ReleaseTriggersLive = Layer.effect(
           const now = yield* currentDate
 
           const [updated] = yield* db
-            .update(projects)
+            .update(missions)
             .set({ targetBranch, updatedAt: now })
-            .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
-            .returning({ targetBranch: projects.targetBranch })
+            .where(and(eq(missions.id, projectId), eq(missions.workspaceId, workspaceId)))
+            .returning({ targetBranch: missions.targetBranch })
 
           if (updated === undefined) return yield* new ApplicationNotFoundError('Project not found')
 
@@ -1681,7 +1727,7 @@ export const ReleaseTriggersLive = Layer.effect(
           const [row] = yield* db
             .select({ targetBranch: milestones.targetBranch })
             .from(milestones)
-            .where(and(eq(milestones.id, milestoneId), inWorkspaceProject(db, workspaceId, projectId)))
+            .where(and(eq(milestones.id, milestoneId), inWorkspaceMission(db, workspaceId, projectId)))
             .limit(1)
 
           if (row === undefined) return yield* new ApplicationNotFoundError('Milestone not found')
@@ -1695,7 +1741,7 @@ export const ReleaseTriggersLive = Layer.effect(
           const [updated] = yield* db
             .update(milestones)
             .set({ targetBranch, updatedAt: now })
-            .where(and(eq(milestones.id, milestoneId), inWorkspaceProject(db, workspaceId, projectId)))
+            .where(and(eq(milestones.id, milestoneId), inWorkspaceMission(db, workspaceId, projectId)))
             .returning({ targetBranch: milestones.targetBranch })
 
           if (updated === undefined) return yield* new ApplicationNotFoundError('Milestone not found')

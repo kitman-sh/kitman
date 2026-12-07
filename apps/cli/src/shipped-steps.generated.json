@@ -231,7 +231,7 @@
       "exported": "steps.refined"
     }
   ],
-  "project-update": [
+  "mission-update": [
     {
       "name": "written",
       "from": "@kitman-sh/software-engineering",

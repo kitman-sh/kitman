@@ -9,8 +9,8 @@ type ReadRun = TranscriptsResult['runs'][number]
 type TranscriptsRequest = {
   readonly days: number
   readonly teamId?: string
-  readonly projectId?: string
-  readonly fileIntoProjectId?: string
+  readonly missionId?: string
+  readonly fileIntoMissionId?: string
 }
 
 const failed = (runId: string, text: string, place: Partial<ReadRun> = { teamId: 'app' }): ReadRun => ({
@@ -60,7 +60,7 @@ const host = (read: TranscriptsResult = week, matching: Matching = {}) => {
           Effect.suspend(() => {
             asked.push(request)
 
-            return request.projectId === 'hidden' || request.fileIntoProjectId === 'hidden'
+            return request.missionId === 'hidden' || request.fileIntoMissionId === 'hidden'
               ? Effect.fail(new StepFailed({ step, reason: 'Project not found' }))
               : Effect.succeed(read)
           })
@@ -169,24 +169,24 @@ describe('hindsight', () => {
         const told = host()
 
         yield* testLoop(hindsight, {
-          input: { projectId: 'release', fileIntoProjectId: 'stability' },
+          input: { missionId: 'release', fileIntoMissionId: 'stability' },
           outputs: { 'found/find': { findings: [postgres] } },
           activities: told.activities
         })
 
-        expect(told.asked).toEqual([{ days: 7, projectId: 'release', fileIntoProjectId: 'stability' }])
-        expect(told.proposed).toMatchObject([{ kind: 'task', key: postgres.key, projectId: 'stability' }])
+        expect(told.asked).toEqual([{ days: 7, missionId: 'release', fileIntoMissionId: 'stability' }])
+        expect(told.proposed).toMatchObject([{ kind: 'task', key: postgres.key, missionId: 'stability' }])
 
         const read = host()
 
         yield* testLoop(hindsight, {
-          input: { projectId: 'release' },
+          input: { missionId: 'release' },
           outputs: { 'found/find': { findings: [postgres] } },
           activities: read.activities
         })
 
-        expect(read.asked).toEqual([{ days: 7, projectId: 'release' }])
-        expect(read.proposed).toMatchObject([{ kind: 'task', projectId: 'release' }])
+        expect(read.asked).toEqual([{ days: 7, missionId: 'release' }])
+        expect(read.proposed).toMatchObject([{ kind: 'task', missionId: 'release' }])
       })
     ))
 
@@ -196,13 +196,13 @@ describe('hindsight', () => {
         const { asked, proposed, activities } = host()
 
         const run = yield* testLoop(hindsight, {
-          input: { fileIntoProjectId: 'hidden' },
+          input: { fileIntoMissionId: 'hidden' },
           outputs: { 'found/find': { findings: [postgres] } },
           activities
         })
 
         expect(Exit.isFailure(run.result)).toBe(true)
-        expect(asked).toEqual([{ days: 7, fileIntoProjectId: 'hidden' }])
+        expect(asked).toEqual([{ days: 7, fileIntoMissionId: 'hidden' }])
         expect(run.agentLaunches).toEqual([])
         expect(proposed).toEqual([])
       })

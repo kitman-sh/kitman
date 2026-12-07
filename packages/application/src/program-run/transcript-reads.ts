@@ -1,4 +1,4 @@
-import { createId } from '@kitman/core'
+import { createId, ReadProjectCapability } from '@kitman/core'
 import { proposalRevisions, proposals, runArtifacts, runs, taskThreadEntries, tasks } from '@kitman/db'
 import { and, desc, eq, inArray, notInArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -15,7 +15,7 @@ import {
   type Readable,
   type TranscriptCitation
 } from '../cited-proposals'
-import { projectActivityForRun } from '../project-activity'
+import { missionActivityForRun } from '../mission-activity'
 import { postRunNote, transcriptsArtifactKind } from './artifacts'
 import type { Transaction } from '../program-journal'
 import { type ProgramLease, type StoreContext, requireGranted, rootRunOf, unsettledStatuses } from './shared'
@@ -77,12 +77,12 @@ export interface TranscriptReadsStore {
     },
     Error
   >
-  /** Checks the lease and `read_project`, and reads the Project's activity since its latest Update, as the person the Run acts for. */
-  readonly readProject: (
+  /** Checks the lease and `read_mission`, and reads the Mission's activity since its latest Update, as the person the Run acts for. */
+  readonly readMission: (
     lease: ProgramLease,
     request: { readonly projectId: string },
     readableAs: (userId: string, workspaceId: string) => Readable
-  ) => Effect.Effect<Effect.Success<ReturnType<typeof projectActivityForRun>>, Error>
+  ) => Effect.Effect<Effect.Success<ReturnType<typeof missionActivityForRun>>, Error>
   /** Checks the lease and `draft_update`; `make` drafts the Update for the person the Run acts for. */
   readonly draftUpdate: <A>(
     lease: ProgramLease,
@@ -352,11 +352,11 @@ export const transcriptReadsStore = ({ db, redactorFor }: StoreContext): Transcr
         cite
       )
     }),
-  readProject: (lease, request, readableAs) =>
+  readMission: (lease, request, readableAs) =>
     Effect.gen(function* () {
-      const run = yield* db.transaction(tx => requireGranted(tx, lease, 'read_project'))
+      const run = yield* db.transaction(tx => requireGranted(tx, lease, ReadProjectCapability.literal))
 
-      return yield* projectActivityForRun(db, { run, projectId: request.projectId, readableAs })
+      return yield* missionActivityForRun(db, { run, projectId: request.projectId, readableAs })
     }),
   draftUpdate: (lease, make) =>
     Effect.gen(function* () {

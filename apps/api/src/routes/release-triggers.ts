@@ -1,8 +1,8 @@
 import { ReleaseTriggers } from '@kitman/application'
 import { ReleaseTriggerSetting, ReleaseTriggerUpdate, TargetBranchSetting, TargetBranchUpdate } from '@kitman/core'
 import { standard, standardResponse } from '@kitman/core/schema'
-import { ProjectQueries } from '@kitman/tasks/application'
-import { ProjectId } from '@kitman/tasks/domain'
+import { MissionQueries } from '@kitman/tasks/application'
+import { MissionId } from '@kitman/tasks/domain'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { Elysia } from 'elysia'
@@ -21,7 +21,7 @@ import { createAuthenticatedRouteContextParser, routeContextCandidates } from '.
 
 type ReleaseTriggerRouteContext = {
   readonly actor: ActorContext
-  readonly run: RunEffect<ReleaseTriggers | TaskService | TeamService | WorkspaceAccessService | ProjectQueries>
+  readonly run: RunEffect<ReleaseTriggers | TaskService | TeamService | WorkspaceAccessService | MissionQueries>
 }
 
 const parseContext = createAuthenticatedRouteContextParser<ReleaseTriggerRouteContext>()
@@ -36,10 +36,10 @@ const WorkspaceParams = standard(Schema.Struct({ workspaceId: Schema.String }))
 
 const TeamParams = standard(Schema.Struct({ teamId: Schema.String }))
 
-const ProjectParams = standard(Schema.Struct({ workspaceId: Schema.String, projectId: Schema.String }))
+const ProjectParams = standard(Schema.Struct({ workspaceId: Schema.String, missionId: Schema.String }))
 
 const MilestoneParams = standard(
-  Schema.Struct({ workspaceId: Schema.String, projectId: Schema.String, milestoneId: Schema.String })
+  Schema.Struct({ workspaceId: Schema.String, missionId: Schema.String, milestoneId: Schema.String })
 )
 
 const TaskParams = standard(Schema.Struct({ taskId: Schema.String }))
@@ -81,12 +81,12 @@ const inTask = <A, E, R>(actor: ActorContext, taskId: string, then: (workspaceId
 /** A Project the actor can see in a Workspace they are in. */
 const inProject = <A, E, R>(
   actor: ActorContext,
-  params: { readonly workspaceId: string; readonly projectId: string },
+  params: { readonly workspaceId: string; readonly missionId: string },
   then: () => Effect.Effect<A, E, R>
 ) =>
   Effect.gen(function* () {
     yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, params.workspaceId)
-    yield* (yield* ProjectQueries).get({ workspaceId: params.workspaceId, projectId: ProjectId.make(params.projectId) })
+    yield* (yield* MissionQueries).get({ workspaceId: params.workspaceId, projectId: MissionId.make(params.missionId) })
 
     return yield* then()
   })
@@ -154,14 +154,14 @@ export const ReleaseTriggerRoutes = new Elysia({ tags: ['ReleaseTriggers'] })
     { params: TeamParams, body, response }
   )
   .get(
-    '/workspaces/:workspaceId/projects/:projectId/release-trigger',
+    '/workspaces/:workspaceId/missions/:missionId/release-trigger',
     ({ params, query, ...context }) => {
       const { actor, run } = contextOf(context)
 
       const teamId = query.teamId
 
       const resolve = () =>
-        Effect.flatMap(ReleaseTriggers, triggers => triggers.project(params.workspaceId, params.projectId, teamId))
+        Effect.flatMap(ReleaseTriggers, triggers => triggers.mission(params.workspaceId, params.missionId, teamId))
 
       return run(
         inProject(actor, params, () =>
@@ -176,14 +176,14 @@ export const ReleaseTriggerRoutes = new Elysia({ tags: ['ReleaseTriggers'] })
     { params: ProjectParams, query: ProjectQuery, response }
   )
   .put(
-    '/workspaces/:workspaceId/projects/:projectId/release-trigger',
+    '/workspaces/:workspaceId/missions/:missionId/release-trigger',
     ({ params, body, ...context }) => {
       const { actor, run } = contextOf(context)
 
       return run(
         inProject(actor, params, () =>
           Effect.flatMap(ReleaseTriggers, triggers =>
-            triggers.setProject(params.workspaceId, params.projectId, body.trigger)
+            triggers.setMission(params.workspaceId, params.missionId, body.trigger)
           )
         )
       )
@@ -191,27 +191,27 @@ export const ReleaseTriggerRoutes = new Elysia({ tags: ['ReleaseTriggers'] })
     { params: ProjectParams, body, response }
   )
   .get(
-    '/workspaces/:workspaceId/projects/:projectId/target-branch',
+    '/workspaces/:workspaceId/missions/:missionId/target-branch',
     ({ params, ...context }) => {
       const { actor, run } = contextOf(context)
 
       return run(
         inProject(actor, params, () =>
-          Effect.flatMap(ReleaseTriggers, triggers => triggers.targetBranch(params.workspaceId, params.projectId))
+          Effect.flatMap(ReleaseTriggers, triggers => triggers.targetBranch(params.workspaceId, params.missionId))
         )
       )
     },
     { params: ProjectParams, response: targetBranchResponse }
   )
   .put(
-    '/workspaces/:workspaceId/projects/:projectId/target-branch',
+    '/workspaces/:workspaceId/missions/:missionId/target-branch',
     ({ params, body, ...context }) => {
       const { actor, run } = contextOf(context)
 
       return run(
         inProject(actor, params, () =>
           Effect.flatMap(ReleaseTriggers, triggers =>
-            triggers.setTargetBranch(params.workspaceId, params.projectId, body.targetBranch)
+            triggers.setTargetBranch(params.workspaceId, params.missionId, body.targetBranch)
           )
         )
       )
@@ -219,14 +219,14 @@ export const ReleaseTriggerRoutes = new Elysia({ tags: ['ReleaseTriggers'] })
     { params: ProjectParams, body: targetBranchBody, response: targetBranchResponse }
   )
   .get(
-    '/workspaces/:workspaceId/projects/:projectId/milestones/:milestoneId/target-branch',
+    '/workspaces/:workspaceId/missions/:missionId/milestones/:milestoneId/target-branch',
     ({ params, ...context }) => {
       const { actor, run } = contextOf(context)
 
       return run(
         inProject(actor, params, () =>
           Effect.flatMap(ReleaseTriggers, triggers =>
-            triggers.milestoneTargetBranch(params.workspaceId, params.projectId, params.milestoneId)
+            triggers.milestoneTargetBranch(params.workspaceId, params.missionId, params.milestoneId)
           )
         )
       )
@@ -234,7 +234,7 @@ export const ReleaseTriggerRoutes = new Elysia({ tags: ['ReleaseTriggers'] })
     { params: MilestoneParams, response: targetBranchResponse }
   )
   .put(
-    '/workspaces/:workspaceId/projects/:projectId/milestones/:milestoneId/target-branch',
+    '/workspaces/:workspaceId/missions/:missionId/milestones/:milestoneId/target-branch',
     ({ params, body, ...context }) => {
       const { actor, run } = contextOf(context)
 
@@ -243,7 +243,7 @@ export const ReleaseTriggerRoutes = new Elysia({ tags: ['ReleaseTriggers'] })
           Effect.flatMap(ReleaseTriggers, triggers =>
             triggers.setMilestoneTargetBranch(
               params.workspaceId,
-              params.projectId,
+              params.missionId,
               params.milestoneId,
               body.targetBranch
             )

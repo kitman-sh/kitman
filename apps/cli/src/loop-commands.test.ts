@@ -472,10 +472,10 @@ describe('kitman loop input', () => {
         yield* loggedIn
 
         const api = fakeApi({
-          'GET /v1/workspaces/workspace-1/projects': json({
+          'GET /v1/workspaces/workspace-1/missions': json({
             items: [{ id: 'project-1', name: '0.14.0 - Release flows' }]
           }),
-          [route]: json({ ...settings, layer: 'project', projectId: 'project-1' })
+          [route]: json({ ...settings, layer: 'mission', missionId: 'project-1' })
         })
 
         yield* kitman(
@@ -483,7 +483,7 @@ describe('kitman loop input', () => {
             'loop',
             'input',
             'release',
-            '--project',
+            '--mission',
             '0.14.0 - Release flows',
             '--when',
             'milestone-done',
@@ -497,7 +497,7 @@ describe('kitman loop input', () => {
         )
 
         expect(api.requests.at(-1)?.body).toEqual({
-          projectId: 'project-1',
+          missionId: 'project-1',
           when: 'milestone-done',
           values: { prerelease: 'rc', rounds: 5, autoFix: true },
           unset: ['channel'],
@@ -532,7 +532,7 @@ describe('kitman loop input', () => {
     )
   )
 
-  it.live('refuses --off without a When Clause, and --team with --project', () =>
+  it.live('refuses --off without a When Clause, and --team with --mission', () =>
     cliTest(() =>
       Effect.gen(function* () {
         yield* loggedIn
@@ -541,7 +541,7 @@ describe('kitman loop input', () => {
         const offAlone = yield* Effect.flip(kitman(['loop', 'input', 'release', '--off'], api.fetch))
 
         const both = yield* Effect.flip(
-          kitman(['loop', 'input', 'release', '--team', 'KIT', '--project', 'x'], api.fetch)
+          kitman(['loop', 'input', 'release', '--team', 'KIT', '--mission', 'x'], api.fetch)
         )
 
         expect(offAlone.message).toContain('--when')

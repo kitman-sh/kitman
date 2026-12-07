@@ -9,7 +9,7 @@ import {
   events,
   members,
   organizations,
-  projects,
+  missions as projects,
   repoBindings,
   runs,
   tasks,
@@ -19,8 +19,15 @@ import {
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
-import { ProjectCommands, TaskCommands, TeamCommands } from '@kitman/tasks/application'
-import { UserId, type Actor, type MilestoneId, type ProjectId, type Task, type TaskId } from '@kitman/tasks/domain'
+import { MissionCommands as ProjectCommands, TaskCommands, TeamCommands } from '@kitman/tasks/application'
+import {
+  UserId,
+  type Actor,
+  type MilestoneId,
+  type MissionId as ProjectId,
+  type Task,
+  type TaskId
+} from '@kitman/tasks/domain'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import { and, asc, eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -118,7 +125,7 @@ const workspace = (name: string) =>
             { when: [{ event: 'epic.ready', input: { taskId: 'taskId' } }] }
           )
         ],
-        ['release', delivering('release', { projectId: { type: 'string' } }, { checkout: 'read' })],
+        ['release', delivering('release', { missionId: { type: 'string' } }, { checkout: 'read' })],
         ['land', delivering('land', { source: { type: 'string' } }, { checkout: 'read' })]
       ] as const)
         yield* deployedLoop({
@@ -310,12 +317,12 @@ contract('where delivery lands, on Postgres', () => {
           const before = yield* targets.team(workspaceId, team.id)
 
           yield* targets.setWorkspace(workspaceId, 'epic_branch')
-          const inherited = yield* targets.project(workspaceId, project.id, team.id)
+          const inherited = yield* targets.mission(workspaceId, project.id, team.id)
 
           yield* targets.setTeam(workspaceId, team.id, 'default_branch')
-          const ofTeam = yield* targets.project(workspaceId, project.id, team.id)
-          const own = yield* targets.setProject(workspaceId, project.id, 'epic_branch')
-          const resolved = yield* targets.project(workspaceId, project.id, team.id)
+          const ofTeam = yield* targets.mission(workspaceId, project.id, team.id)
+          const own = yield* targets.setMission(workspaceId, project.id, 'epic_branch')
+          const resolved = yield* targets.mission(workspaceId, project.id, team.id)
           const reset = yield* targets.setWorkspace(workspaceId, null)
 
           return { before, inherited, ofTeam, own, resolved, reset }
@@ -325,8 +332,8 @@ contract('where delivery lands, on Postgres', () => {
       expect(settings.before).toEqual({ target: null, resolved: { target: 'default_branch', layer: 'workspace' } })
       expect(settings.inherited.resolved).toEqual({ target: 'epic_branch', layer: 'workspace' })
       expect(settings.ofTeam.resolved).toEqual({ target: 'default_branch', layer: 'team' })
-      expect(settings.own).toEqual({ target: 'epic_branch', resolved: { target: 'epic_branch', layer: 'project' } })
-      expect(settings.resolved.resolved).toEqual({ target: 'epic_branch', layer: 'project' })
+      expect(settings.own).toEqual({ target: 'epic_branch', resolved: { target: 'epic_branch', layer: 'mission' } })
+      expect(settings.resolved.resolved).toEqual({ target: 'epic_branch', layer: 'mission' })
       expect(settings.reset).toEqual({
         target: 'default_branch',
         resolved: { target: 'default_branch', layer: 'workspace' }
@@ -362,7 +369,7 @@ contract('where delivery lands, on Postgres', () => {
 
             if (milestone === undefined) return yield* Effect.die('no Milestone')
 
-            yield* (yield* DeliveryTargets).setProject(workspaceId, project.id, 'epic_branch')
+            yield* (yield* DeliveryTargets).setMission(workspaceId, project.id, 'epic_branch')
             // The Team releases per Milestone; the sub-tasks' Milestone closes before their work reaches master.
             yield* db
               .insert(teamDeliverySettings)
@@ -389,7 +396,7 @@ contract('where delivery lands, on Postgres', () => {
         )
 
         const epicBranch = `feature/${epic.key}`
-        const fromProject = { target: 'epic_branch', layer: 'project' }
+        const fromProject = { target: 'epic_branch', layer: 'mission' }
 
         const stateOf = (task: Task) =>
           run(
@@ -498,7 +505,7 @@ contract('where delivery lands, on Postgres', () => {
         })
 
         // The Release release.due starts names the Project, not a Task, and still records its layer.
-        const release = yield* run(start('release', undefined, { projectId: String(Object(due?.data).projectId) }))
+        const release = yield* run(start('release', undefined, { missionId: String(Object(due?.data).missionId) }))
 
         expect(release.inputJson).toMatchObject({ deliversTo: fromProject })
         expect(release.inputJson).not.toHaveProperty('epic')
@@ -543,7 +550,7 @@ contract('where delivery lands, on Postgres', () => {
 
             if (milestone === undefined) return yield* Effect.die('no Milestone')
 
-            yield* (yield* DeliveryTargets).setProject(workspaceId, project.id, 'epic_branch')
+            yield* (yield* DeliveryTargets).setMission(workspaceId, project.id, 'epic_branch')
             yield* triggers.setTargetBranch(workspaceId, project.id, 'release/next')
             yield* triggers.setMilestoneTargetBranch(workspaceId, project.id, milestone.id, 'release/next-m1')
 
@@ -583,7 +590,7 @@ contract('where delivery lands, on Postgres', () => {
         Effect.gen(function* () {
           const project = yield* (yield* ProjectCommands).create({ workspaceId, actor, name: '0.13.0' })
 
-          yield* (yield* DeliveryTargets).setProject(workspaceId, project.id, 'epic_branch')
+          yield* (yield* DeliveryTargets).setMission(workspaceId, project.id, 'epic_branch')
           const epic = yield* newTask('Epic', { projectId: project.id })
           const sub = yield* newTask('Sub-task', { projectId: project.id, parentId: epic.id })
 
@@ -620,7 +627,7 @@ contract('where delivery lands, on Postgres', () => {
         Effect.gen(function* () {
           const project = yield* (yield* ProjectCommands).create({ workspaceId, actor, name: '0.14.0' })
 
-          yield* (yield* DeliveryTargets).setProject(workspaceId, project.id, 'epic_branch')
+          yield* (yield* DeliveryTargets).setMission(workspaceId, project.id, 'epic_branch')
           const epic = yield* newTask('Epic', { projectId: project.id })
           // A Team Task, in no Project, given the epic as its parent after it was made.
           const created = yield* newTask('Team Task')
@@ -647,7 +654,7 @@ contract('where delivery lands, on Postgres', () => {
         baseBranchLayer: 'epic'
       })
       expect(underEpic.inputJson).toMatchObject({
-        deliversTo: { target: 'epic_branch', layer: 'project' },
+        deliversTo: { target: 'epic_branch', layer: 'mission' },
         epic: { taskId: epic.id, branch: `feature/${epic.key}` }
       })
       yield* finish(underEpic)
@@ -675,8 +682,8 @@ contract('where delivery lands, on Postgres', () => {
           const defaultProject = yield* projects.create({ workspaceId, actor, name: '0.16.0' })
           const epicBranchProject = yield* projects.create({ workspaceId, actor, name: '0.17.0' })
 
-          yield* targets.setProject(workspaceId, epicProject.id, 'epic_branch')
-          yield* targets.setProject(workspaceId, epicBranchProject.id, 'epic_branch')
+          yield* targets.setMission(workspaceId, epicProject.id, 'epic_branch')
+          yield* targets.setMission(workspaceId, epicBranchProject.id, 'epic_branch')
           const epic = yield* newTask('Epic', { projectId: epicProject.id })
           const defaultEpic = yield* newTask('Default epic', { projectId: defaultProject.id })
           const created = yield* newTask('Inheriting Task', { projectId: inheriting.id })
@@ -700,7 +707,7 @@ contract('where delivery lands, on Postgres', () => {
 
       expect(underEpic).toMatchObject({ branch: `feature/${epic.key}-${moved.key}`, baseBranch: `feature/${epic.key}` })
       expect(underEpic.inputJson).toMatchObject({
-        deliversTo: { target: 'epic_branch', layer: 'project' },
+        deliversTo: { target: 'epic_branch', layer: 'mission' },
         epic: { taskId: epic.id }
       })
 
@@ -764,7 +771,7 @@ contract('where delivery lands, on Postgres', () => {
 
           if (milestone === undefined) return yield* Effect.die('no Milestone')
 
-          yield* (yield* DeliveryTargets).setProject(workspaceId, epicProject.id, 'epic_branch')
+          yield* (yield* DeliveryTargets).setMission(workspaceId, epicProject.id, 'epic_branch')
           yield* db
             .insert(teamDeliverySettings)
             .values({ teamId: team.id, workspaceId, releaseTrigger: 'milestone' })
@@ -796,7 +803,7 @@ contract('where delivery lands, on Postgres', () => {
             const commands = yield* TaskCommands
             const project = yield* (yield* ProjectCommands).create({ workspaceId, actor, name: '0.15.0' })
 
-            yield* (yield* DeliveryTargets).setProject(workspaceId, project.id, 'epic_branch')
+            yield* (yield* DeliveryTargets).setMission(workspaceId, project.id, 'epic_branch')
 
             const epic = yield* newTask('Epic', { projectId: project.id })
             const sub = yield* newTask('Sub-task', { projectId: project.id, parentId: epic.id })
@@ -841,7 +848,7 @@ contract('where delivery lands, on Postgres', () => {
 
           if (milestone === undefined) return yield* Effect.die('no Milestone')
 
-          yield* (yield* DeliveryTargets).setProject(workspaceId, project.id, 'epic_branch')
+          yield* (yield* DeliveryTargets).setMission(workspaceId, project.id, 'epic_branch')
           yield* db
             .insert(teamDeliverySettings)
             .values({ teamId: team.id, workspaceId, releaseTrigger: 'milestone' })
@@ -889,7 +896,7 @@ contract('where delivery lands, on Postgres', () => {
 
             if (milestone === undefined) return yield* Effect.die('no Milestone')
 
-            yield* (yield* DeliveryTargets).setProject(workspaceId, project.id, 'epic_branch')
+            yield* (yield* DeliveryTargets).setMission(workspaceId, project.id, 'epic_branch')
             yield* db
               .insert(teamDeliverySettings)
               .values({ teamId: team.id, workspaceId, releaseTrigger: 'milestone' })
@@ -990,7 +997,7 @@ contract('where delivery lands, on Postgres', () => {
         Effect.gen(function* () {
           const project = yield* (yield* ProjectCommands).create({ workspaceId, actor, name: '0.12.0' })
 
-          yield* (yield* DeliveryTargets).setProject(workspaceId, project.id, 'epic_branch')
+          yield* (yield* DeliveryTargets).setMission(workspaceId, project.id, 'epic_branch')
           const top = yield* newTask('Top', { projectId: project.id })
           const middle = yield* newTask('Middle', { projectId: project.id, parentId: top.id })
           const leaf = yield* newTask('Leaf', { projectId: project.id, parentId: middle.id })
@@ -1031,8 +1038,8 @@ contract('where delivery lands, on Postgres', () => {
 
             yield* db
               .insert(teamDeliverySettings)
-              .values({ teamId: team.id, workspaceId, releaseTrigger: 'project' })
-              .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { releaseTrigger: 'project' } })
+              .values({ teamId: team.id, workspaceId, releaseTrigger: 'mission' })
+              .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { releaseTrigger: 'mission' } })
 
             return {
               project,
@@ -1049,10 +1056,10 @@ contract('where delivery lands, on Postgres', () => {
 
         const build = yield* run(start('build', inProject))
 
-        expect(build).toMatchObject({ baseBranch: 'release/next', baseBranchLayer: 'project' })
+        expect(build).toMatchObject({ baseBranch: 'release/next', baseBranchLayer: 'mission' })
         // Told so Kitman makes the branch before its first Step.
         expect(build.inputJson).toMatchObject({ targetBranch: 'release/next' })
-        expect((yield* run(header(build))).baseBranch).toEqual({ branch: 'release/next', layer: 'project' })
+        expect((yield* run(header(build))).baseBranch).toEqual({ branch: 'release/next', layer: 'mission' })
 
         // The Run's own branch wins, as a launch from a checkout gives it.
         const own = yield* run(start('build', inProject, { branch: 'hotfix/base' }))
@@ -1100,7 +1107,7 @@ contract('where delivery lands, on Postgres', () => {
 
         const [due] = yield* eventsOf('release.due')
 
-        expect(due?.data).toMatchObject({ projectId: project.id, branch: 'release/next', base: 'master' })
+        expect(due?.data).toMatchObject({ missionId: project.id, branch: 'release/next', base: 'master' })
       })
   )
   it.effect(
@@ -1136,7 +1143,7 @@ contract('where delivery lands, on Postgres', () => {
 
         const onDefault = yield* run(start('build', task))
 
-        expect(onDefault).toMatchObject({ baseBranch: 'master', baseBranchLayer: 'project' })
+        expect(onDefault).toMatchObject({ baseBranch: 'master', baseBranchLayer: 'mission' })
         expect(onDefault.inputJson).not.toHaveProperty('targetBranch')
         yield* done(onDefault.id)
 
@@ -1258,12 +1265,12 @@ contract('where delivery lands, on Postgres', () => {
 
         // The Milestone's release tags its branch, without the Task that ships on its own.
         expect(due?.data).toMatchObject({
-          projectId: project.id,
+          missionId: project.id,
           releaseScope: { kind: 'milestone', milestoneId: milestone.id, tasks: [{ id: inMilestone.id }] },
           branch: 'release/0.15-m1',
           base: 'release/0.15',
           milestoneId: milestone.id,
-          closesProject: false
+          closesMission: false
         })
 
         // The last Milestone to close releases the Project's close, which tags the Project's branch.
@@ -1278,11 +1285,11 @@ contract('where delivery lands, on Postgres', () => {
         const [, version] = yield* eventsOf('release.due')
 
         expect(version?.data).toMatchObject({
-          projectId: project.id,
+          missionId: project.id,
           releaseScope: { milestoneId: last.id },
           branch: 'release/0.15',
           base: 'master',
-          closesProject: true
+          closesMission: true
         })
 
         // A Task naming its Milestone's branch delivers through it into the Project's, so the close ships it.
@@ -1330,11 +1337,11 @@ contract('where delivery lands, on Postgres', () => {
 
       // The Milestone that closed the Project is named, though what ships here is the Project's.
       expect(version?.data).toMatchObject({
-        releaseScope: { kind: 'project' },
+        releaseScope: { kind: 'mission' },
         milestoneId: closing,
         branch: 'release/0.18',
         base: 'master',
-        closesProject: true
+        closesMission: true
       })
       expect(shippedIds(version?.data)).toEqual(new Set([first.id]))
     })
@@ -1354,7 +1361,7 @@ contract('where delivery lands, on Postgres', () => {
 
           if (milestone === undefined) return yield* Effect.die('no Milestone')
 
-          yield* (yield* DeliveryTargets).setProject(workspaceId, project.id, 'epic_branch')
+          yield* (yield* DeliveryTargets).setMission(workspaceId, project.id, 'epic_branch')
           yield* db
             .insert(teamDeliverySettings)
             .values({ teamId: team.id, workspaceId, releaseTrigger: 'milestone' })

@@ -197,7 +197,7 @@ describe('the property panel', () => {
 
   const repositories = [{ id: 'cb-platform', name: 'kitman/platform' }]
 
-  test("offers a Milestone only from the Task's own Project, and none without a Project", () => {
+  test("offers a Milestone only from the Task's own Mission, and none without a Mission", () => {
     const planned = planProperties({ projectId: 'p-release', milestoneId: 'm-beta' }, projects, repositories)
 
     expect(planned.milestone.items.map(item => item.label)).toEqual(['No milestone', 'Beta'])
@@ -208,10 +208,10 @@ describe('the property panel', () => {
     })
   })
 
-  test('shows the Repository under its own label, apart from the Project', () => {
+  test('shows the Repository under its own label, apart from the Mission', () => {
     const planned = planProperties({ projectId: 'p-release', repoBindingId: 'cb-platform' }, projects, repositories)
 
-    expect(planned.project).toMatchObject({ label: 'Project', shown: 'Release 0.9' })
+    expect(planned.project).toMatchObject({ label: 'Mission', shown: 'Release 0.9' })
     expect(planned.repository).toMatchObject({ label: 'Repository', shown: 'kitman/platform', value: 'cb-platform' })
     expect(planProperties({}, projects, repositories).repository.shown).toBe('No repository')
   })
@@ -287,16 +287,16 @@ describe('describing a change', () => {
       { event: 'TaskLabelsChanged', added: ['a'], removed: ['b'] },
       'added the Label label a and removed the Label label b'
     ],
-    [{ event: 'TaskPlanned', projectId: 'i1' }, 'put it in the Project project i1'],
+    [{ event: 'TaskPlanned', projectId: 'i1' }, 'put it in the Mission project i1'],
     [
       { event: 'TaskPlanned', projectId: 'i1', milestoneId: 'm1' },
-      'put it in the Project project i1, Milestone milestone m1'
+      'put it in the Mission project i1, Milestone milestone m1'
     ],
     [
       { event: 'TaskPlanned', projectId: 'i1', previousProjectId: 'i1', previousMilestoneId: 'm1' },
       'took it out of the Milestone milestone m1'
     ],
-    [{ event: 'TaskPlanned', previousProjectId: 'i1' }, 'took it out of the Project project i1'],
+    [{ event: 'TaskPlanned', previousProjectId: 'i1' }, 'took it out of the Mission project i1'],
     [
       { event: 'TaskTypeChanged', typeId: 'bug', previousTypeId: 'feature' },
       'changed its Type from type feature to type bug'
@@ -392,7 +392,7 @@ describe("an Activity entry's icon", () => {
     cause: Parameters<typeof activityIcon>[0]['cause'] = { kind: 'system' }
   ) => ({ change, cause })
 
-  test('state changes, Project planning, edits and Runs each have their own icon', () => {
+  test('state changes, Mission planning, edits and Runs each have their own icon', () => {
     const icons = [
       activityIcon(entry({ event: 'TaskStateChanged', fromStateId: 's1', toStateId: 's2' })),
       activityIcon(entry({ event: 'TaskPlanned', projectId: 'p1' })),

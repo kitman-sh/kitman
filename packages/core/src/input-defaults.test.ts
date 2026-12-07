@@ -23,7 +23,7 @@ describe('resolveInputDefaults', () => {
       defaults: [
         { layer: 'workspace', values: { prerelease: false, rounds: 2, channel: 'stable', autoFix: false } },
         { layer: 'team', values: { rounds: 5 } },
-        { layer: 'project', when: 'milestone-done', values: { prerelease: true } },
+        { layer: 'mission', when: 'milestone-done', values: { prerelease: true } },
         { layer: 'team', when: 'milestone-done', values: { channel: 'beta' } }
       ],
       kitValues: { autoFix: true, channel: 'stable' }
@@ -31,7 +31,7 @@ describe('resolveInputDefaults', () => {
 
     expect(resolved.input).toEqual({ tag: 'v1', prerelease: true, rounds: 5, channel: 'beta', autoFix: false })
     expect(resolved.sources).toEqual([
-      { field: 'prerelease', layer: 'project', when: 'milestone-done' },
+      { field: 'prerelease', layer: 'mission', when: 'milestone-done' },
       { field: 'rounds', layer: 'team' },
       { field: 'channel', layer: 'team', when: 'milestone-done' },
       { field: 'tag', layer: 'run' },
@@ -44,7 +44,7 @@ describe('resolveInputDefaults', () => {
       schema,
       own: { tag: 'v2', prerelease: false },
       defaults: [
-        { layer: 'project', values: { prerelease: true } },
+        { layer: 'mission', values: { prerelease: true } },
         { layer: 'workspace', values: { prerelease: true } }
       ],
       kitValues: { prerelease: true }
@@ -55,7 +55,7 @@ describe('resolveInputDefaults', () => {
   })
 
   test('a default for one When Clause reaches only the Runs that clause starts', () => {
-    const defaults = [{ layer: 'project' as const, when: 'milestone-done', values: { prerelease: true } }]
+    const defaults = [{ layer: 'mission' as const, when: 'milestone-done', values: { prerelease: true } }]
 
     expect(resolveInputDefaults({ schema, own: {}, when: 'project-done', defaults }).input).toEqual({})
     expect(resolveInputDefaults({ schema, own: {}, defaults }).input).toEqual({})
@@ -114,13 +114,13 @@ describe('withFormerWhenClause', () => {
       { layer: 'workspace', when: 'release-due', values: { deploy: false } },
       { layer: 'team', when: 'milestone', values: { prerelease: 'rc' } },
       { layer: 'team', when: 'release-due', values: { deploy: true } },
-      { layer: 'project', values: { rounds: 2 } }
+      { layer: 'mission', values: { rounds: 2 } }
     ] as const
 
     expect(withFormerWhenClause(sets, 'milestone', 'release-due')).toEqual([
       { layer: 'workspace', when: 'milestone', values: { deploy: false } },
       { layer: 'team', when: 'milestone', values: { prerelease: 'rc' } },
-      { layer: 'project', values: { rounds: 2 } }
+      { layer: 'mission', values: { rounds: 2 } }
     ])
     expect(withFormerWhenClause(sets, 'milestone', undefined)).toBe(sets)
   })

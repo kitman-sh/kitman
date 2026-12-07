@@ -354,6 +354,73 @@ contract('holding Run admissions on a control plane', () => {
   )
 
   it.live(
+    'refuses to resume a failed Run while held, and resumes it once released',
+    () =>
+      Effect.gen(function* () {
+        const failed = yield* run(
+          Effect.flatMap(ProgramRunStore, programs =>
+            programs.admit({ workspaceId, teamId, loop: 'child', input: {}, actor, requestedByUserId: ownerId })
+          )
+        )
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db => db.update(runs).set({ status: 'failed' }).where(eq(runs.id, failed.id)))
+        )
+        yield* hold('cutover to 0.61.0')
+
+        const refused = yield* refusal(Effect.flatMap(RunOperations, operations => operations.resume(failed.id)))
+
+        expect(refused).toBeInstanceOf(AdmissionsHeld)
+        expect(refused).toMatchObject({ reason: 'cutover to 0.61.0' })
+        expect((yield* runsOf('child')).find(child => child.id === failed.id)?.status).toBe('failed')
+
+        yield* release
+        yield* run(Effect.flatMap(RunOperations, operations => operations.resume(failed.id)))
+        expect((yield* runsOf('child')).find(child => child.id === failed.id)?.status).toBe('running')
+      }),
+    120_000
+  )
+
+  it.live(
+    'refuses to resume a Run the mission-version migration drained, as started before the planned version',
+    () =>
+      Effect.gen(function* () {
+        const drained = yield* run(
+          Effect.flatMap(ProgramRunStore, programs =>
+            programs.admit({ workspaceId, teamId, loop: 'child', input: {}, actor, requestedByUserId: ownerId })
+          )
+        )
+
+        const drain = (notResumableReason: string | null) =>
+          run(
+            Effect.flatMap(KitmanDb, db =>
+              db.update(runs).set({ status: 'canceled', notResumableReason }).where(eq(runs.id, drained.id))
+            )
+          )
+
+        const offered = Effect.map(
+          run(Effect.flatMap(RunOperations, operations => operations.actions(drained.id))),
+          actions => actions.map(action => action.kind)
+        )
+
+        yield* drain(null)
+        expect(yield* offered).toContain('resume')
+
+        yield* drain('Started before the planned version; start it again')
+        expect(yield* offered).not.toContain('resume')
+
+        const refused = yield* refusal(Effect.flatMap(RunOperations, operations => operations.resume(drained.id)))
+
+        expect(refused).toMatchObject({
+          code: 'run_not_resumable',
+          message: 'Started before the planned version; start it again'
+        })
+        expect((yield* runsOf('child')).find(child => child.id === drained.id)?.status).toBe('canceled')
+      }),
+    120_000
+  )
+
+  it.live(
     'records a release.due and a Schedule fire while held, starts no Run, and starts one for each after release in recording order',
     () =>
       Effect.gen(function* () {

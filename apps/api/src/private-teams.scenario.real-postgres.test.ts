@@ -269,13 +269,13 @@ scenario('A private Team on Postgres', () => {
       const team = yield* as(ada).createTeam(workspaceId, { name: 'Hidden releases', key: 'HRL' })
 
       yield* as(ada).updateTeam(workspaceId, team.id, { visibility: 'private' })
-      yield* as(ada).setTeamReleaseTrigger(team.id, { trigger: 'project' })
+      yield* as(ada).setTeamReleaseTrigger(team.id, { trigger: 'mission' })
 
-      const project = yield* as(ada).createProject(workspaceId, { name: `${id}-0.11.0` })
-      const readAsCy = statusOf(as(cy).getProjectReleaseTrigger(workspaceId, project.id, { teamId: team.id }))
+      const project = yield* as(ada).createMission(workspaceId, { name: `${id}-0.11.0` })
+      const readAsCy = statusOf(as(cy).getMissionReleaseTrigger(workspaceId, project.id, { teamId: team.id }))
 
       expect(yield* readAsCy).toBe(404)
-      expect(yield* statusOf(as(cy).getProjectReleaseTrigger(workspaceId, project.id))).toBe(200)
+      expect(yield* statusOf(as(cy).getMissionReleaseTrigger(workspaceId, project.id))).toBe(200)
 
       yield* as(ada).addTeamMember(workspaceId, team.id, { userId: cy })
 
@@ -285,17 +285,17 @@ scenario('A private Team on Postgres', () => {
 
   it.live("sets, reads and clears a Project's target branch, and refuses a name git does not take", () =>
     Effect.gen(function* () {
-      const project = yield* as(ada).createProject(workspaceId, { name: `${id}-0.14.0` })
+      const project = yield* as(ada).createMission(workspaceId, { name: `${id}-0.14.0` })
 
-      expect(yield* as(ada).getProjectTargetBranch(workspaceId, project.id)).toEqual({ targetBranch: null })
-      expect(yield* as(ada).setProjectTargetBranch(workspaceId, project.id, { targetBranch: 'release/next' })).toEqual({
+      expect(yield* as(ada).getMissionTargetBranch(workspaceId, project.id)).toEqual({ targetBranch: null })
+      expect(yield* as(ada).setMissionTargetBranch(workspaceId, project.id, { targetBranch: 'release/next' })).toEqual({
         targetBranch: 'release/next'
       })
-      expect(yield* as(cy).getProjectTargetBranch(workspaceId, project.id)).toEqual({ targetBranch: 'release/next' })
+      expect(yield* as(cy).getMissionTargetBranch(workspaceId, project.id)).toEqual({ targetBranch: 'release/next' })
       expect(
-        yield* statusOf(as(ada).setProjectTargetBranch(workspaceId, project.id, { targetBranch: 'two words' }))
+        yield* statusOf(as(ada).setMissionTargetBranch(workspaceId, project.id, { targetBranch: 'two words' }))
       ).toBe(400)
-      expect(yield* as(ada).setProjectTargetBranch(workspaceId, project.id, { targetBranch: null })).toEqual({
+      expect(yield* as(ada).setMissionTargetBranch(workspaceId, project.id, { targetBranch: null })).toEqual({
         targetBranch: null
       })
     })
@@ -303,7 +303,7 @@ scenario('A private Team on Postgres', () => {
 
   it.live("sets, reads and clears a Milestone's and a private Team's Task's target branch, and hides the Task's", () =>
     Effect.gen(function* () {
-      const project = yield* as(ada).createProject(workspaceId, { name: `${id}-0.15.0` })
+      const project = yield* as(ada).createMission(workspaceId, { name: `${id}-0.15.0` })
       const { milestones } = yield* as(ada).createMilestone(workspaceId, project.id, { name: 'First cut' })
       const milestoneId = milestones[0]?.id ?? ''
 

@@ -1,6 +1,6 @@
 import { missionPath } from '~~/shared/types/mission-copy'
 import { Atom } from '@effect/atom-vue'
-import { LiveEventTypes, writtenFromText, type ProjectReleaseRequest } from '@kitman/core/browser'
+import { LiveEventTypes, writtenFromText, type MissionReleaseRequest } from '@kitman/core/browser'
 import type {
   Project,
   ProjectCreate,
@@ -188,14 +188,14 @@ const reactive = (workspaceId: string) => [
 ]
 
 export const missionsAtom = Atom.family((workspaceId: string) =>
-  kitmanRuntime.atom(withApi(api => api.listProjects(workspaceId))).pipe(Atom.withReactivity(reactive(workspaceId)))
+  kitmanRuntime.atom(withApi(api => api.listMissions(workspaceId))).pipe(Atom.withReactivity(reactive(workspaceId)))
 )
 
 /** Run changes carry no keys, so the page reads it again on `isMissionReleaseRunChange` too. */
 export const missionAtom = Atom.family((workspaceId: string) =>
   Atom.family((projectId: string) =>
     kitmanRuntime
-      .atom(withApi(api => api.getProject(workspaceId, projectId)))
+      .atom(withApi(api => api.getMission(workspaceId, projectId)))
       .pipe(Atom.withReactivity([...reactive(workspaceId), releasesKey(workspaceId), taskKeys.latestRuns(workspaceId)]))
   )
 )
@@ -219,7 +219,7 @@ export const isMissionReleaseRunChange = (
 export const missionProgressAtom = Atom.family((workspaceId: string) =>
   Atom.family((projectId: string) =>
     kitmanRuntime
-      .atom(withApi(api => api.getProjectProgress(workspaceId, projectId)))
+      .atom(withApi(api => api.getMissionProgress(workspaceId, projectId)))
       .pipe(Atom.withReactivity(reactive(workspaceId)))
   )
 )
@@ -227,7 +227,7 @@ export const missionProgressAtom = Atom.family((workspaceId: string) =>
 export const missionTasksAtom = Atom.family((workspaceId: string) =>
   Atom.family((projectId: string) =>
     kitmanRuntime
-      .atom(withApi(api => api.listProjectTasks(workspaceId, projectId)))
+      .atom(withApi(api => api.listMissionTasks(workspaceId, projectId)))
       .pipe(Atom.withReactivity(reactive(workspaceId)))
   )
 )
@@ -235,7 +235,7 @@ export const missionTasksAtom = Atom.family((workspaceId: string) =>
 export const missionUpdatesAtom = Atom.family((workspaceId: string) =>
   Atom.family((projectId: string) =>
     kitmanRuntime
-      .atom(withApi(api => api.listProjectUpdates(workspaceId, projectId)))
+      .atom(withApi(api => api.listMissionUpdates(workspaceId, projectId)))
       .pipe(Atom.withReactivity([missionsKey(workspaceId)]))
   )
 )
@@ -244,7 +244,7 @@ export const missionUpdatesAtom = Atom.family((workspaceId: string) =>
 export const missionDraftsAtom = Atom.family((workspaceId: string) =>
   Atom.family((projectId: string) =>
     kitmanRuntime
-      .atom(withApi(api => api.listProjectDrafts(workspaceId, projectId)))
+      .atom(withApi(api => api.listMissionDrafts(workspaceId, projectId)))
       .pipe(Atom.withReactivity([missionsKey(workspaceId)]))
   )
 )
@@ -254,19 +254,19 @@ type OfMission = { readonly workspaceId: string; readonly projectId: string }
 /** Starts the Project update Loop for the viewer; its draft arrives in their Inbox and on the Project. */
 export const draftMissionUpdateAtom = kitmanRuntime.fn((input: OfMission) =>
   withApi(api =>
-    api.startRun({ workspaceId: input.workspaceId, loop: 'project-update', input: { projectId: input.projectId } })
+    api.startRun({ workspaceId: input.workspaceId, loop: 'mission-update', input: { missionId: input.projectId } })
   )
 )
 
 export const postMissionDraftAtom = kitmanRuntime.fn(
   (input: OfMission & { readonly draftId: string; readonly update: ProjectUpdatePost }) =>
-    withApi(api => api.postProjectDraft(input.workspaceId, input.projectId, input.draftId, input.update)).pipe(
+    withApi(api => api.postMissionDraft(input.workspaceId, input.projectId, input.draftId, input.update)).pipe(
       Reactivity.mutation([missionsKey(input.workspaceId), `workspace:${input.workspaceId}:visions`])
     )
 )
 
 export const discardMissionDraftAtom = kitmanRuntime.fn((input: OfMission & { readonly draftId: string }) =>
-  withApi(api => api.discardProjectDraft(input.workspaceId, input.projectId, input.draftId)).pipe(
+  withApi(api => api.discardMissionDraft(input.workspaceId, input.projectId, input.draftId)).pipe(
     changesMissions(input.workspaceId)
   )
 )
@@ -275,37 +275,37 @@ const changesMissions = (workspaceId: string) => Reactivity.mutation([missionsKe
 
 export const createMissionAtom = kitmanRuntime.fn(
   (input: { readonly workspaceId: string; readonly project: ProjectCreate }) =>
-    withApi(api => api.createProject(input.workspaceId, input.project)).pipe(changesMissions(input.workspaceId))
+    withApi(api => api.createMission(input.workspaceId, input.project)).pipe(changesMissions(input.workspaceId))
 )
 
 export const updateMissionAtom = kitmanRuntime.fn((input: OfMission & { readonly project: ProjectEdit }) =>
-  withApi(api => api.updateProject(input.workspaceId, input.projectId, input.project)).pipe(
+  withApi(api => api.updateMission(input.workspaceId, input.projectId, input.project)).pipe(
     changesMissions(input.workspaceId)
   )
 )
 
 export const addMissionMemberAtom = kitmanRuntime.fn((input: OfMission & { readonly userId: string }) =>
-  withApi(api => api.addProjectMember(input.workspaceId, input.projectId, { userId: input.userId })).pipe(
+  withApi(api => api.addMissionMember(input.workspaceId, input.projectId, { userId: input.userId })).pipe(
     changesMissions(input.workspaceId)
   )
 )
 
 export const removeMissionMemberAtom = kitmanRuntime.fn((input: OfMission & { readonly userId: string }) =>
-  withApi(api => api.removeProjectMember(input.workspaceId, input.projectId, input.userId)).pipe(
+  withApi(api => api.removeMissionMember(input.workspaceId, input.projectId, input.userId)).pipe(
     changesMissions(input.workspaceId)
   )
 )
 
 /** Its Project and the Visions grouping it show the new health. */
 export const postMissionUpdateAtom = kitmanRuntime.fn((input: OfMission & { readonly update: ProjectUpdatePost }) =>
-  withApi(api => api.postProjectUpdate(input.workspaceId, input.projectId, input.update)).pipe(
+  withApi(api => api.postMissionUpdate(input.workspaceId, input.projectId, input.update)).pipe(
     Reactivity.mutation([missionsKey(input.workspaceId), `workspace:${input.workspaceId}:visions`])
   )
 )
 
 /** Deletes a Project; its Tasks are read again out of it. */
 export const deleteMissionAtom = kitmanRuntime.fn((input: OfMission) =>
-  withApi(api => api.deleteProject(input.workspaceId, input.projectId)).pipe(
+  withApi(api => api.deleteMission(input.workspaceId, input.projectId)).pipe(
     Reactivity.mutation([missionsKey(input.workspaceId), taskKeys.workspace(input.workspaceId)])
   )
 )
@@ -338,8 +338,8 @@ export const deleteMilestoneAtom = kitmanRuntime.fn((input: OfMission & { readon
 )
 
 /** Release now, or with `preview` what it would do; a start changes the Project's Releases and Runs. */
-export const releaseMissionAtom = kitmanRuntime.fn((input: OfMission & { readonly request: ProjectReleaseRequest }) =>
-  withApi(api => api.releaseProject(input.workspaceId, input.projectId, input.request)).pipe(
+export const releaseMissionAtom = kitmanRuntime.fn((input: OfMission & { readonly request: MissionReleaseRequest }) =>
+  withApi(api => api.releaseMission(input.workspaceId, input.projectId, input.request)).pipe(
     Reactivity.mutation(
       input.request.preview === true
         ? []

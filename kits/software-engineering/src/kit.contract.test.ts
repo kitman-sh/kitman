@@ -245,8 +245,8 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
       timezone: 'UTC',
       on: false
     })
-    expect(await detail('project-update')).toMatchObject({
-      id: 'project-update',
+    expect(await detail('mission-update')).toMatchObject({
+      id: 'mission-update',
       layer: 'workspace',
       agents: { writer: 'writer' },
       when: []
@@ -323,8 +323,8 @@ const declaredIntents = {
       'When `stopped` is present, it says why the Run stopped.'
     ]
   },
-  'project-update': {
-    goal: "Draft the Project's next Update from its recent Runs and Task changes, for a person to post; draft nothing when nothing happened.",
+  'mission-update': {
+    goal: "Draft the Mission's next Update from its recent Runs and Task changes, for a person to post; draft nothing when nothing happened.",
     doneWhen: ['The Output has `draftId` and `health`, or neither because nothing happened since the last Update.']
   },
   release: {
@@ -335,7 +335,7 @@ const declaredIntents = {
     ]
   },
   'release-set': {
-    goal: "Release the Milestone's or Project's repositories together, tagging none until every gate passes.",
+    goal: "Release the Milestone's or Mission's repositories together, tagging none until every gate passes.",
     doneWhen: [
       "The Output's `status` is one of `released`, `gate_failed`, `not_drafted`, `rejected`, `not_released` and `partly_released`, and its `reason` says which repositories tagged and deployed, or why none did.",
       "Each entry of `repositories` gives that repository's Release status and reason, whether it tagged and whether it deployed."
@@ -634,7 +634,7 @@ const endings = {
       }
     }
   }),
-  'project-update': endingsOf({
+  'mission-update': endingsOf({
     conditions: [
       [
         '`draftId` and `health` are both present or both absent',

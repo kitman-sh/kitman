@@ -62,7 +62,7 @@ describe('the sidebar', () => {
   test('lists the Workspace in order', () => {
     expect(at('/inbox').workspace.map(({ label, to }) => [label, to])).toEqual([
       ['Visions', '/visions'],
-      ['Projects', '/projects'],
+      ['Missions', '/missions'],
       ['Releases', '/releases'],
       ['Views', '/work/views'],
       ['Loops', '/loops'],
@@ -121,7 +121,7 @@ describe('the sidebar', () => {
     ['/work/teams/WEB/settings', { section: 'triage' }, ['WEB Settings']],
     ['/work/tasks/WEB-1', {}, []],
     ['/visions', {}, ['Visions']],
-    ['/projects/launch', {}, ['Projects']],
+    ['/missions/launch', {}, ['Missions']],
     ['/work/views', {}, ['Views']],
     ['/work/views/view-1', {}, ['Views']],
     ['/loops', {}, ['Loops']],
@@ -170,7 +170,7 @@ describe('the phone tab bar', () => {
       'Web tasks',
       'Web settings',
       'Visions',
-      'Projects',
+      'Missions',
       'Releases',
       'Views',
       'Loops',

@@ -1,8 +1,8 @@
 import { inputDefaultSettings, KitmanDb, updateInputDefault, type InputDefaultScope } from '@kitman/application'
 import { LoopInputDefaults, LoopInputDefaultUpdate } from '@kitman/core'
 import { standard, standardResponse } from '@kitman/core/schema'
-import { ProjectQueries } from '@kitman/tasks/application'
-import { ProjectId } from '@kitman/tasks/domain'
+import { MissionQueries } from '@kitman/tasks/application'
+import { MissionId } from '@kitman/tasks/domain'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { Elysia } from 'elysia'
@@ -22,7 +22,7 @@ import { rawQuery } from '../raw-query'
 
 type InputDefaultRouteContext = {
   readonly actor: ActorContext
-  readonly run: RunEffect<KitmanDb | TeamService | WorkspaceAccessService | ProjectQueries>
+  readonly run: RunEffect<KitmanDb | TeamService | WorkspaceAccessService | MissionQueries>
 }
 
 const parseContext = createAuthenticatedRouteContextParser<InputDefaultRouteContext>()
@@ -37,7 +37,7 @@ const params = standard(Schema.Struct({ workspaceId: Schema.String, loop: Schema
 
 const ScopeQuery = Schema.Struct({
   teamId: Schema.optionalKey(Schema.String),
-  projectId: Schema.optionalKey(Schema.String)
+  missionId: Schema.optionalKey(Schema.String)
 })
 
 const response = { 200: standardResponse(LoopInputDefaults) }
@@ -59,7 +59,7 @@ const requireScope = (
     else yield* access.requireWorkspaceMember(actor, scope.workspaceId)
 
     if (scope.projectId !== undefined)
-      yield* (yield* ProjectQueries).get({ workspaceId: scope.workspaceId, projectId: ProjectId.make(scope.projectId) })
+      yield* (yield* MissionQueries).get({ workspaceId: scope.workspaceId, projectId: MissionId.make(scope.projectId) })
 
     if (scope.teamId === undefined) return { workspaceId: scope.workspaceId, projectId: scope.projectId }
     const team = yield* (yield* TeamService).get(scope.teamId, scope.workspaceId)
@@ -82,7 +82,15 @@ export const InputDefaultRoutes = new Elysia({ tags: ['Loop runs'] })
 
       return run(
         Effect.gen(function* () {
-          const scope = yield* requireScope(actor, { workspaceId: params.workspaceId, ...query }, false)
+          const scope = yield* requireScope(
+            actor,
+            {
+              workspaceId: params.workspaceId,
+              ...(query.teamId === undefined ? undefined : { teamId: query.teamId }),
+              ...(query.missionId === undefined ? undefined : { projectId: query.missionId })
+            },
+            false
+          )
 
           // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
           return (yield* KitmanDb.use(db => inputDefaultSettings(db, scope, params.loop))) as never
@@ -96,7 +104,7 @@ export const InputDefaultRoutes = new Elysia({ tags: ['Loop runs'] })
       response,
       detail: {
         description:
-          "A layer's Input Defaults for the Loop: the Workspace's, or with teamId a Team's, or with projectId a Project's (read in teamId's Team when given). Each entry, the Loop-wide one first and then each When Clause's, has its own values, whether it turned that clause off, why the Loop's Input schema refuses a value, and what it inherits for each field with the layer it comes from."
+          "A layer's Input Defaults for the Loop: the Workspace's, or with teamId a Team's, or with missionId a Mission's (read in teamId's Team when given). Each entry, the Loop-wide one first and then each When Clause's, has its own values, whether it turned that clause off, why the Loop's Input schema refuses a value, and what it inherits for each field with the layer it comes from."
       }
     }
   )
@@ -114,7 +122,7 @@ export const InputDefaultRoutes = new Elysia({ tags: ['Loop runs'] })
             {
               workspaceId: params.workspaceId,
               ...(body.teamId === undefined ? undefined : { teamId: body.teamId }),
-              ...(body.projectId === undefined ? undefined : { projectId: body.projectId })
+              ...(body.missionId === undefined ? undefined : { projectId: body.missionId })
             },
             true
           )

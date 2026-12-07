@@ -45,11 +45,11 @@ const fullPage = computed(() => {
 
   if (value.kind === 'proposal') return '/knowledge?tab=proposals'
 
-  if (value.kind === 'project_update') return missionPath(value.projectId)
+  if (value.kind === 'mission_update') return missionPath(value.projectId)
 
   if (value.kind === 'runner') return `/runners?runner=${encodeURIComponent(value.runnerId)}`
 
-  if (value.kind === 'project') return missionPath(value.projectId)
+  if (value.kind === 'mission') return missionPath(value.projectId)
 
   return undefined
 })
@@ -211,7 +211,7 @@ const snoozeItems = computed(() =>
         :item="item"
       />
       <MissionsMissionLatestUpdate
-        v-else-if="subject.kind === 'project_update'"
+        v-else-if="subject.kind === 'mission_update'"
         :key="subject.projectId"
         :workspace-id="workspaceId"
         :project-id="subject.projectId"

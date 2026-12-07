@@ -1,11 +1,11 @@
 /** The one source of user-visible Mission words and its route segment. */
 export const missionCopy = {
-  noun: 'Project',
-  nounLower: 'project',
-  plural: 'Projects',
-  updateNoun: 'Project Update',
-  updatePlural: 'Project Updates',
-  routeSegment: 'projects'
+  noun: 'Mission',
+  nounLower: 'mission',
+  plural: 'Missions',
+  updateNoun: 'Mission Update',
+  updatePlural: 'Mission Updates',
+  routeSegment: 'missions'
 } as const
 
 export const missionsPath = `/${missionCopy.routeSegment}`

@@ -9,28 +9,31 @@ import {
   evolveTask,
   type LastMember,
   membersWithout,
-  Project,
-  ProjectChanged,
-  ProjectId,
-  ProjectName,
-  ProjectNotFound,
-  projectProgress,
-  ProjectStatus,
+  InvalidPlannedVersion,
+  isPlannedVersion,
+  PlannedVersionNotAllowed,
+  Mission,
+  MissionChanged,
+  MissionId,
+  MissionName,
+  MissionNotFound,
+  missionProgress,
+  MissionStatus,
   MemberNotInWorkspace,
   Milestone,
   MilestoneId,
   MilestoneName,
-  MilestoneNotInProject,
+  MilestoneNotInMission,
   newestFirst,
   DraftNotFound,
   PeopleOnly,
   PlanTask,
-  ProjectHealth,
-  projectHealth,
-  ProjectUpdate,
-  ProjectUpdateDraft,
-  ProjectUpdateId,
-  ProjectUpdateNote,
+  MissionHealth,
+  missionHealth,
+  MissionUpdate,
+  MissionUpdateDraft,
+  MissionUpdateId,
+  MissionUpdateNote,
   WrittenFrom,
   Progress,
   TargetDate,
@@ -47,7 +50,7 @@ import { Notifications } from './inbox'
 import {
   AuditLog,
   Ids,
-  ProjectRepository,
+  MissionRepository,
   LabelRepository,
   TaskDeliveryRepository,
   TaskTypeRepository,
@@ -69,7 +72,7 @@ export const MilestoneView = Schema.Struct({
 
 /** A Vision the Project served until it could serve only one. */
 export const RemovedVisionLinkView = Schema.Struct({
-  projectId: ProjectId,
+  projectId: MissionId,
   projectName: Schema.String,
   visionId: VisionId,
   visionName: Schema.String,
@@ -79,17 +82,19 @@ export const RemovedVisionLinkView = Schema.Struct({
 
 export type RemovedVisionLinkView = typeof RemovedVisionLinkView.Type
 
-export const ProjectView = Schema.Struct({
-  id: ProjectId,
+export const MissionView = Schema.Struct({
+  id: MissionId,
   name: Schema.String,
   description: Schema.optionalKey(Schema.String),
   leadId: Schema.optionalKey(UserId),
-  status: ProjectStatus,
+  status: MissionStatus,
   targetDate: Schema.optionalKey(Schema.String),
+  /** The full semver version its Releases cut under the mission-version Version Scheme; left out when it has none. */
+  plannedVersion: Schema.optionalKey(Schema.String),
   milestones: Schema.Array(MilestoneView),
   progress: Progress,
   /** Left out while the Project has no Update. */
-  health: Schema.optionalKey(ProjectHealth),
+  health: Schema.optionalKey(MissionHealth),
   /** The Teams whose Tasks it holds. */
   teams: Schema.Array(Schema.Struct({ id: TeamId, key: Schema.String, name: Schema.String })),
   /** The one Vision it serves; left out when it serves none, or one the reader cannot see. */
@@ -101,83 +106,85 @@ export const ProjectView = Schema.Struct({
   revision: Schema.Int
 })
 
-export type ProjectView = typeof ProjectView.Type
+export type MissionView = typeof MissionView.Type
 
-export const ProjectUpdateView = Schema.Struct({
-  id: ProjectUpdateId,
-  projectId: ProjectId,
+export const MissionUpdateView = Schema.Struct({
+  id: MissionUpdateId,
+  projectId: MissionId,
   authorId: UserId,
-  health: ProjectHealth,
+  health: MissionHealth,
   note: Schema.String,
   postedAt: Schema.String
 })
 
-export type ProjectUpdateView = typeof ProjectUpdateView.Type
+export type MissionUpdateView = typeof MissionUpdateView.Type
 
 /** Newest first. */
-export const ProjectUpdateList = Schema.Struct({ items: Schema.Array(ProjectUpdateView) })
+export const MissionUpdateList = Schema.Struct({ items: Schema.Array(MissionUpdateView) })
 
-export type ProjectUpdateList = typeof ProjectUpdateList.Type
+export type MissionUpdateList = typeof MissionUpdateList.Type
 
-export const ProjectUpdatePost = Schema.Struct({ health: ProjectHealth, note: ProjectUpdateNote })
+export const MissionUpdatePost = Schema.Struct({ health: MissionHealth, note: MissionUpdateNote })
 
-export const ProjectUpdateDraftView = Schema.Struct({
-  id: ProjectUpdateId,
-  projectId: ProjectId,
+export const MissionUpdateDraftView = Schema.Struct({
+  id: MissionUpdateId,
+  projectId: MissionId,
   ownerId: UserId,
-  health: ProjectHealth,
+  health: MissionHealth,
   note: Schema.String,
   writtenFrom: WrittenFrom,
   draftedAt: Schema.String
 })
 
-export type ProjectUpdateDraftView = typeof ProjectUpdateDraftView.Type
+export type MissionUpdateDraftView = typeof MissionUpdateDraftView.Type
 
 /** The viewer's own drafts, oldest first. */
-export const ProjectUpdateDraftList = Schema.Struct({ items: Schema.Array(ProjectUpdateDraftView) })
+export const MissionUpdateDraftList = Schema.Struct({ items: Schema.Array(MissionUpdateDraftView) })
 
-export type ProjectUpdateDraftList = typeof ProjectUpdateDraftList.Type
+export type MissionUpdateDraftList = typeof MissionUpdateDraftList.Type
 
 /** An agent's draft for the person it acts for. */
-export const ProjectUpdateDraftCreate = Schema.Struct({
+export const MissionUpdateDraftCreate = Schema.Struct({
   ownerId: UserId,
-  health: ProjectHealth,
-  note: ProjectUpdateNote,
+  health: MissionHealth,
+  note: MissionUpdateNote,
   writtenFrom: WrittenFrom
 })
 
-export const ProjectList = Schema.Struct({ items: Schema.Array(ProjectView) })
+export const MissionList = Schema.Struct({ items: Schema.Array(MissionView) })
 
-export type ProjectList = typeof ProjectList.Type
+export type MissionList = typeof MissionList.Type
 
-export const ProjectProgressView = Schema.Struct({
+export const MissionProgressView = Schema.Struct({
   overall: Progress,
   milestones: Schema.Array(Schema.Struct({ milestoneId: MilestoneId, ...Progress.fields })),
   teams: Schema.Array(Schema.Struct({ teamId: TeamId, name: Schema.String, ...Progress.fields }))
 })
 
-export type ProjectProgressView = typeof ProjectProgressView.Type
+export type MissionProgressView = typeof MissionProgressView.Type
 
-export const ProjectTaskList = Schema.Struct({ items: Schema.Array(TaskView) })
+export const MissionTaskList = Schema.Struct({ items: Schema.Array(TaskView) })
 
-export type ProjectTaskList = typeof ProjectTaskList.Type
+export type MissionTaskList = typeof MissionTaskList.Type
 
 /** A new Project: planned, and owned by its creator, unless it says otherwise. */
-export const ProjectCreate = Schema.Struct({
-  name: ProjectName,
+export const MissionCreate = Schema.Struct({
+  name: MissionName,
   description: Schema.optionalKey(Schema.String),
   leadId: Schema.optionalKey(UserId),
-  status: Schema.optionalKey(ProjectStatus),
+  status: Schema.optionalKey(MissionStatus),
   targetDate: Schema.optionalKey(TargetDate)
 })
 
 /** A change to a Project; an empty description, or a null lead or target date, removes it. Only a person may change its visibility. */
-export const ProjectEdit = Schema.Struct({
-  name: Schema.optionalKey(ProjectName),
+export const MissionEdit = Schema.Struct({
+  name: Schema.optionalKey(MissionName),
   description: Schema.optionalKey(Schema.String),
   leadId: Schema.optionalKey(Schema.NullOr(UserId)),
-  status: Schema.optionalKey(ProjectStatus),
+  status: Schema.optionalKey(MissionStatus),
   targetDate: Schema.optionalKey(Schema.NullOr(TargetDate)),
+  /** A full semver version with an optional leading `v`; null removes it. Only the lead or a Workspace admin sets it. */
+  plannedVersion: Schema.optionalKey(Schema.NullOr(Schema.String)),
   visibility: Schema.optionalKey(Visibility)
 })
 
@@ -202,8 +209,8 @@ const none: Progress = { completed: 0, total: 0 }
 
 type Standing = {
   readonly progress: Progress
-  readonly health?: ProjectHealth | undefined
-  readonly teams: ProjectView['teams']
+  readonly health?: MissionHealth | undefined
+  readonly teams: MissionView['teams']
   readonly visionId?: VisionId | undefined
   readonly removedVisionLinks: readonly RemovedVisionLinkView[]
 }
@@ -215,16 +222,17 @@ const milestoneView = (milestone: Milestone) => ({
   ...(milestone.targetDate === undefined ? undefined : { targetDate: milestone.targetDate })
 })
 
-export const projectView = (
-  project: Project,
+export const missionView = (
+  project: Mission,
   { progress, health, teams, visionId, removedVisionLinks }: Standing
-): ProjectView => ({
+): MissionView => ({
   id: project.id,
   name: project.name,
   ...(project.description === undefined ? undefined : { description: project.description }),
   ...(project.leadId === undefined ? undefined : { leadId: project.leadId }),
   status: project.status,
   ...(project.targetDate === undefined ? undefined : { targetDate: project.targetDate }),
+  ...(project.plannedVersion === undefined ? undefined : { plannedVersion: project.plannedVersion }),
   milestones: project.milestones.map(milestoneView),
   progress,
   ...(health === undefined ? undefined : { health }),
@@ -246,7 +254,7 @@ export const removedVisionLinksOf = (visions: typeof VisionRepository.Service, w
     }))
   )
 
-const draftView = (draft: ProjectUpdateDraft): ProjectUpdateDraftView => ({
+const draftView = (draft: MissionUpdateDraft): MissionUpdateDraftView => ({
   id: draft.id,
   projectId: draft.projectId,
   ownerId: draft.ownerId,
@@ -256,7 +264,7 @@ const draftView = (draft: ProjectUpdateDraft): ProjectUpdateDraftView => ({
   draftedAt: draft.draftedAt.toISOString()
 })
 
-const updateView = (update: ProjectUpdate): ProjectUpdateView => ({
+const updateView = (update: MissionUpdate): MissionUpdateView => ({
   id: update.id,
   projectId: update.projectId,
   authorId: update.authorId,
@@ -267,111 +275,114 @@ const updateView = (update: ProjectUpdate): ProjectUpdateView => ({
 
 type InWorkspace = { readonly workspaceId: string }
 
-type OfProject = InWorkspace & { readonly projectId: ProjectId }
+type OfProject = InWorkspace & { readonly projectId: MissionId }
 
 type ByActor = { readonly actor: Actor }
 
 type OfMilestone = OfProject & { readonly milestoneId: MilestoneId }
 
-type OfDraft = OfProject & { readonly draftId: ProjectUpdateId }
+type OfDraft = OfProject & { readonly draftId: MissionUpdateId }
 
-type ProjectError = ProjectNotFound | ProjectChanged
+type ProjectError = MissionNotFound | MissionChanged
 
-export class ProjectQueries extends Context.Service<
-  ProjectQueries,
+export class MissionQueries extends Context.Service<
+  MissionQueries,
   {
-    readonly list: (input: InWorkspace) => Effect.Effect<ProjectList>
-    readonly get: (input: OfProject) => Effect.Effect<ProjectView, ProjectNotFound>
-    readonly progress: (input: OfProject) => Effect.Effect<ProjectProgressView, ProjectNotFound>
-    readonly tasks: (input: OfProject) => Effect.Effect<ProjectTaskList, ProjectNotFound>
-    readonly updates: (input: OfProject) => Effect.Effect<ProjectUpdateList, ProjectNotFound>
+    readonly list: (input: InWorkspace) => Effect.Effect<MissionList>
+    readonly get: (input: OfProject) => Effect.Effect<MissionView, MissionNotFound>
+    readonly progress: (input: OfProject) => Effect.Effect<MissionProgressView, MissionNotFound>
+    readonly tasks: (input: OfProject) => Effect.Effect<MissionTaskList, MissionNotFound>
+    readonly updates: (input: OfProject) => Effect.Effect<MissionUpdateList, MissionNotFound>
     readonly drafts: (
       input: OfProject & { readonly ownerId: UserId }
-    ) => Effect.Effect<ProjectUpdateDraftList, ProjectNotFound>
+    ) => Effect.Effect<MissionUpdateDraftList, MissionNotFound>
   }
 >()('@kitman/tasks/ProjectQueries') {}
 
-export class ProjectCommands extends Context.Service<
-  ProjectCommands,
+export class MissionCommands extends Context.Service<
+  MissionCommands,
   {
     readonly create: (
-      input: InWorkspace & ByActor & typeof ProjectCreate.Type
-    ) => Effect.Effect<ProjectView, MemberNotInWorkspace>
+      input: InWorkspace & ByActor & typeof MissionCreate.Type
+    ) => Effect.Effect<MissionView, MemberNotInWorkspace>
     readonly update: (
-      input: OfProject & ByActor & typeof ProjectEdit.Type
-    ) => Effect.Effect<ProjectView, ProjectError | MemberNotInWorkspace | PeopleOnly>
+      input: OfProject & ByActor & typeof MissionEdit.Type
+    ) => Effect.Effect<
+      MissionView,
+      ProjectError | MemberNotInWorkspace | PeopleOnly | InvalidPlannedVersion | PlannedVersionNotAllowed
+    >
     readonly addMember: (
       input: OfProject & ByActor & typeof Member.Type
-    ) => Effect.Effect<ProjectView, ProjectError | MemberNotInWorkspace>
+    ) => Effect.Effect<MissionView, ProjectError | MemberNotInWorkspace>
     /** A private Project keeps its last member. */
     readonly removeMember: (
       input: OfProject & ByActor & typeof Member.Type
-    ) => Effect.Effect<ProjectView, ProjectError | LastMember>
+    ) => Effect.Effect<MissionView, ProjectError | LastMember>
     /** For people only, who must be in the Workspace; nobody is notified. */
     readonly postUpdate: (
-      input: OfProject & ByActor & typeof ProjectUpdatePost.Type
-    ) => Effect.Effect<ProjectUpdateView, ProjectNotFound | PeopleOnly | MemberNotInWorkspace>
+      input: OfProject & ByActor & typeof MissionUpdatePost.Type
+    ) => Effect.Effect<MissionUpdateView, MissionNotFound | PeopleOnly | MemberNotInWorkspace>
     /** Drafts an Update for its owner, who must be in the Workspace, and puts it in their Inbox; once per `runId`. */
     readonly draftUpdate: (
-      input: OfProject & ByActor & typeof ProjectUpdateDraftCreate.Type & { readonly runId?: string }
-    ) => Effect.Effect<ProjectUpdateDraftView, ProjectNotFound | MemberNotInWorkspace>
+      input: OfProject & ByActor & typeof MissionUpdateDraftCreate.Type & { readonly runId?: string }
+    ) => Effect.Effect<MissionUpdateDraftView, MissionNotFound | MemberNotInWorkspace>
     /** For its owner only, in person; the draft becomes the latest Update. */
     readonly postDraft: (
-      input: OfDraft & ByActor & typeof ProjectUpdatePost.Type
-    ) => Effect.Effect<ProjectUpdateView, ProjectNotFound | DraftNotFound | PeopleOnly>
+      input: OfDraft & ByActor & typeof MissionUpdatePost.Type
+    ) => Effect.Effect<MissionUpdateView, MissionNotFound | DraftNotFound | PeopleOnly>
     /** For its owner only, in person. */
     readonly discardDraft: (
       input: OfDraft & ByActor
-    ) => Effect.Effect<void, ProjectNotFound | DraftNotFound | PeopleOnly>
+    ) => Effect.Effect<void, MissionNotFound | DraftNotFound | PeopleOnly>
     /** Deletes the Project and takes its Tasks out of it, with history. */
-    readonly delete: (input: OfProject & ByActor) => Effect.Effect<void, ProjectNotFound>
+    readonly delete: (input: OfProject & ByActor) => Effect.Effect<void, MissionNotFound>
     readonly addMilestone: (
       input: OfProject & ByActor & typeof MilestoneCreate.Type
-    ) => Effect.Effect<ProjectView, ProjectError>
+    ) => Effect.Effect<MissionView, ProjectError>
     readonly updateMilestone: (
       input: OfMilestone & ByActor & typeof MilestoneUpdate.Type
-    ) => Effect.Effect<ProjectView, ProjectError | MilestoneNotInProject>
+    ) => Effect.Effect<MissionView, ProjectError | MilestoneNotInMission>
     readonly reorderMilestones: (
       input: OfProject & ByActor & typeof MilestoneOrder.Type
-    ) => Effect.Effect<ProjectView, ProjectError | MilestoneNotInProject>
+    ) => Effect.Effect<MissionView, ProjectError | MilestoneNotInMission>
     /** Deletes the Milestone and takes its Tasks out of it, with history. */
     readonly deleteMilestone: (
       input: OfMilestone & ByActor
-    ) => Effect.Effect<ProjectView, ProjectError | MilestoneNotInProject>
+    ) => Effect.Effect<MissionView, ProjectError | MilestoneNotInMission>
   }
 >()('@kitman/tasks/ProjectCommands') {}
 
-const projectWith = (project: Project, memberIds: readonly UserId[]) => {
+const projectWith = (project: Mission, memberIds: readonly UserId[]) => {
   const { memberIds: _, ...rest } = project
 
-  return new Project({ ...rest, memberIds })
+  return new Mission({ ...rest, memberIds })
 }
 
-const projectIn = (projects: typeof ProjectRepository.Service, workspaceId: string, projectId: ProjectId) =>
-  Effect.flatMap(projects.find(projectId), found =>
+const projectIn = (missions: typeof MissionRepository.Service, workspaceId: string, projectId: MissionId) =>
+  Effect.flatMap(missions.find(projectId), found =>
     Option.isSome(found) && found.value.workspaceId === workspaceId
       ? Effect.succeed(found.value)
-      : Effect.fail(new ProjectNotFound({ projectId }))
+      : Effect.fail(new MissionNotFound({ projectId }))
   )
 
-export const progressOf = (projects: typeof ProjectRepository.Service, workspaceId: string) =>
+export const progressOf = (missions: typeof MissionRepository.Service, workspaceId: string) =>
   Effect.map(
-    projects.plannedTasks(workspaceId),
-    planned => (project: Project) =>
-      projectProgress(
+    missions.plannedTasks(workspaceId),
+    planned => (project: Mission) =>
+      missionProgress(
         project.milestones.map(milestone => milestone.id),
         planned.filter(task => task.projectId === project.id)
       )
   )
 
-export const healthOf = (projects: typeof ProjectRepository.Service, workspaceId: string) =>
+export const healthOf = (missions: typeof MissionRepository.Service, workspaceId: string) =>
   Effect.map(
-    projects.updatesIn(workspaceId),
-    updates => (projectId: ProjectId) => projectHealth(updates.filter(update => update.projectId === projectId))
+    missions.updatesIn(workspaceId),
+    updates => (projectId: MissionId) => missionHealth(updates.filter(update => update.projectId === projectId))
   )
 
 const viewsIn = (
-  projects: typeof ProjectRepository.Service,
+  missions: typeof MissionRepository.Service,
   teams: typeof TeamRepository.Service,
   visions: typeof VisionRepository.Service,
   workspaceId: string
@@ -379,8 +390,8 @@ const viewsIn = (
   Effect.map(
     Effect.all(
       [
-        progressOf(projects, workspaceId),
-        healthOf(projects, workspaceId),
+        progressOf(missions, workspaceId),
+        healthOf(missions, workspaceId),
         teams.inWorkspace(workspaceId),
         visions.links(workspaceId),
         removedVisionLinksOf(visions, workspaceId)
@@ -391,10 +402,10 @@ const viewsIn = (
       const byId = new Map(found.map(team => [team.id, team]))
       const visionOf = new Map(links.map(link => [link.projectId, link.visionId]))
 
-      return (project: Project) => {
+      return (project: Mission) => {
         const tally = progress(project)
 
-        return projectView(project, {
+        return missionView(project, {
           progress: tally.overall,
           health: health(project.id),
           visionId: visionOf.get(project.id),
@@ -409,10 +420,10 @@ const viewsIn = (
     }
   )
 
-export const ProjectQueriesLive = Layer.effect(
-  ProjectQueries,
+export const MissionQueriesLive = Layer.effect(
+  MissionQueries,
   Effect.gen(function* () {
-    const projects = yield* ProjectRepository
+    const missions = yield* MissionRepository
     const tasks = yield* TaskRepository
     const teams = yield* TeamRepository
     const visions = yield* VisionRepository
@@ -420,23 +431,23 @@ export const ProjectQueriesLive = Layer.effect(
     const taskTypes = yield* TaskTypeRepository
     const deliveryRepository = yield* TaskDeliveryRepository
 
-    return ProjectQueries.of({
+    return MissionQueries.of({
       list: Effect.fn('ProjectQueries.list')(function* (input) {
         const [view, found] = yield* Effect.all(
-          [viewsIn(projects, teams, visions, input.workspaceId), projects.inWorkspace(input.workspaceId)],
+          [viewsIn(missions, teams, visions, input.workspaceId), missions.inWorkspace(input.workspaceId)],
           { concurrency: 'unbounded' }
         )
 
         return { items: found.map(view) }
       }),
       get: Effect.fn('ProjectQueries.get')(function* (input) {
-        const project = yield* projectIn(projects, input.workspaceId, input.projectId)
+        const project = yield* projectIn(missions, input.workspaceId, input.projectId)
 
-        return (yield* viewsIn(projects, teams, visions, input.workspaceId))(project)
+        return (yield* viewsIn(missions, teams, visions, input.workspaceId))(project)
       }),
       progress: Effect.fn('ProjectQueries.progress')(function* (input) {
-        const project = yield* projectIn(projects, input.workspaceId, input.projectId)
-        const progress = (yield* progressOf(projects, input.workspaceId))(project)
+        const project = yield* projectIn(missions, input.workspaceId, input.projectId)
+        const progress = (yield* progressOf(missions, input.workspaceId))(project)
         const names = new Map((yield* teams.inWorkspace(input.workspaceId)).map(team => [team.id, team.name]))
 
         return {
@@ -449,7 +460,7 @@ export const ProjectQueriesLive = Layer.effect(
         }
       }),
       tasks: Effect.fn('ProjectQueries.tasks')(function* (input) {
-        const project = yield* projectIn(projects, input.workspaceId, input.projectId)
+        const project = yield* projectIn(missions, input.workspaceId, input.projectId)
         const teamsById = new Map((yield* teams.inWorkspace(input.workspaceId)).map(team => [team.id, team]))
 
         const names = {
@@ -472,23 +483,23 @@ export const ProjectQueriesLive = Layer.effect(
         }
       }),
       updates: Effect.fn('ProjectQueries.updates')(function* (input) {
-        const project = yield* projectIn(projects, input.workspaceId, input.projectId)
+        const project = yield* projectIn(missions, input.workspaceId, input.projectId)
 
-        return { items: (yield* projects.updatesOf(project.id)).toSorted(newestFirst).map(updateView) }
+        return { items: (yield* missions.updatesOf(project.id)).toSorted(newestFirst).map(updateView) }
       }),
       drafts: Effect.fn('ProjectQueries.drafts')(function* (input) {
-        const project = yield* projectIn(projects, input.workspaceId, input.projectId)
+        const project = yield* projectIn(missions, input.workspaceId, input.projectId)
 
-        return { items: (yield* projects.draftsOf(project.id, input.ownerId)).map(draftView) }
+        return { items: (yield* missions.draftsOf(project.id, input.ownerId)).map(draftView) }
       })
     })
   })
 )
 
-export const ProjectCommandsLive = Layer.effect(
-  ProjectCommands,
+export const MissionCommandsLive = Layer.effect(
+  MissionCommands,
   Effect.gen(function* () {
-    const projects = yield* ProjectRepository
+    const missions = yield* MissionRepository
     const tasks = yield* TaskRepository
     const teams = yield* TeamRepository
     const visions = yield* VisionRepository
@@ -499,7 +510,7 @@ export const ProjectCommandsLive = Layer.effect(
     const audit = yield* AuditLog
     const notifications = yield* Notifications
 
-    const recorded = (input: InWorkspace & ByActor, verb: string, projectId: ProjectId) =>
+    const recorded = (input: InWorkspace & ByActor, verb: string, projectId: MissionId) =>
       audit.record({
         workspaceId: input.workspaceId,
         actor: input.actor,
@@ -509,14 +520,14 @@ export const ProjectCommandsLive = Layer.effect(
 
     const now = currentDate
 
-    const draftSubject = (draftId: ProjectUpdateId) => ({ kind: 'project_update' as const, id: draftId })
+    const draftSubject = (draftId: MissionUpdateId) => ({ kind: 'mission_update' as const, id: draftId })
 
     /** The owner's draft on the Project, in person; anyone else is told there is none. */
     const ownDraft = (input: OfDraft & ByActor) =>
       Effect.gen(function* () {
         if (input.actor.type !== 'human') return yield* new PeopleOnly({ action: 'post or discard a draft Update' })
-        const project = yield* projectIn(projects, input.workspaceId, input.projectId)
-        const draft = Option.getOrUndefined(yield* projects.findDraft(input.draftId))
+        const project = yield* projectIn(missions, input.workspaceId, input.projectId)
+        const draft = Option.getOrUndefined(yield* missions.findDraft(input.draftId))
 
         if (draft === undefined || draft.projectId !== project.id || draft.ownerId !== input.actor.id)
           return yield* new DraftNotFound({ draftId: input.draftId })
@@ -531,23 +542,42 @@ export const ProjectCommandsLive = Layer.effect(
             people.length > 0 ? Effect.void : Effect.fail(new MemberNotInWorkspace({ userId: leadId }))
           )
 
-    const viewOf = (project: Project) =>
-      Effect.map(viewsIn(projects, teams, visions, project.workspaceId), view => view(project))
+    const refuseUnplannable = (
+      input: ByActor & { readonly workspaceId: string; readonly plannedVersion?: string | null },
+      project: Mission
+    ) =>
+      Effect.gen(function* () {
+        const person = input.actor.type === 'human' ? input.actor.id : input.actor.onBehalfOf
+        const admins = yield* directory.adminsOf(input.workspaceId)
+
+        if (person === undefined || (person !== project.leadId && !admins.includes(UserId.make(person))))
+          return yield* new PlannedVersionNotAllowed({ projectId: project.id })
+
+        if (
+          input.plannedVersion !== undefined &&
+          input.plannedVersion !== null &&
+          !isPlannedVersion(input.plannedVersion)
+        )
+          return yield* new InvalidPlannedVersion({ plannedVersion: input.plannedVersion })
+      })
+
+    const viewOf = (project: Mission) =>
+      Effect.map(viewsIn(missions, teams, visions, project.workspaceId), view => view(project))
 
     /** Saves what `change` makes of the Project, one revision on, and gives its view. */
     const revise = <E>(
       input: OfProject & ByActor,
       verb: string,
-      change: (project: Project) => Effect.Effect<Project, E>
+      change: (project: Mission) => Effect.Effect<Mission, E>
     ) =>
       transaction.run(
         Effect.gen(function* () {
-          const current = yield* projectIn(projects, input.workspaceId, input.projectId)
+          const current = yield* projectIn(missions, input.workspaceId, input.projectId)
           const { revision: _, ...changed } = yield* change(current)
-          const next = new Project({ ...changed, revision: current.revision + 1 })
+          const next = new Mission({ ...changed, revision: current.revision + 1 })
 
-          if (!(yield* projects.update(next, current.revision)))
-            return yield* new ProjectChanged({ projectId: current.id })
+          if (!(yield* missions.update(next, current.revision)))
+            return yield* new MissionChanged({ projectId: current.id })
 
           yield* recorded(input, verb, next.id)
 
@@ -555,19 +585,19 @@ export const ProjectCommandsLive = Layer.effect(
         })
       )
 
-    const milestoneIn = (project: Project, milestoneId: MilestoneId) => {
+    const milestoneIn = (project: Mission, milestoneId: MilestoneId) => {
       const milestone = project.milestones.find(candidate => candidate.id === milestoneId)
 
       return milestone === undefined
-        ? Effect.fail(new MilestoneNotInProject({ milestoneId, projectId: project.id }))
+        ? Effect.fail(new MilestoneNotInMission({ milestoneId, projectId: project.id }))
         : Effect.succeed(milestone)
     }
 
     /** The Project with these Milestones, numbered in this order. */
-    const withMilestones = (project: Project, milestones: readonly Milestone[]) => {
+    const withMilestones = (project: Mission, milestones: readonly Milestone[]) => {
       const { milestones: _, ...fields } = project
 
-      return new Project({
+      return new Mission({
         ...fields,
         milestones: milestones.map((milestone, position) => {
           const { position: __, ...rest } = milestone
@@ -579,10 +609,10 @@ export const ProjectCommandsLive = Layer.effect(
 
     /** Re-plans the Project's Tasks that `affected` picks, writing each one's history. */
     const replan = (
-      project: Project,
+      project: Mission,
       actor: Actor,
       affected: (task: Task) => boolean,
-      plan: { readonly projectId?: ProjectId }
+      plan: { readonly projectId?: MissionId }
     ) =>
       Effect.gen(function* () {
         const at = yield* now
@@ -610,7 +640,7 @@ export const ProjectCommandsLive = Layer.effect(
         }
       })
 
-    return ProjectCommands.of({
+    return MissionCommands.of({
       create: Effect.fn('ProjectCommands.create')(function* (input) {
         return yield* transaction.run(
           Effect.gen(function* () {
@@ -618,8 +648,8 @@ export const ProjectCommandsLive = Layer.effect(
 
             yield* refuseStranger(input.workspaceId, leadId)
 
-            const project = new Project({
-              id: ProjectId.make(yield* ids.next),
+            const project = new Mission({
+              id: MissionId.make(yield* ids.next),
               workspaceId: input.workspaceId,
               name: input.name,
               ...(input.description === undefined || input.description === ''
@@ -634,10 +664,10 @@ export const ProjectCommandsLive = Layer.effect(
               revision: 1
             })
 
-            yield* projects.insert(project)
+            yield* missions.insert(project)
             yield* recorded(input, 'created', project.id)
 
-            return projectView(project, { progress: none, teams: [], removedVisionLinks: [] })
+            return missionView(project, { progress: none, teams: [], removedVisionLinks: [] })
           })
         )
       }),
@@ -651,15 +681,18 @@ export const ProjectCommandsLive = Layer.effect(
           Effect.gen(function* () {
             yield* refuseStranger(input.workspaceId, input.leadId)
 
+            if (input.plannedVersion !== undefined) yield* refuseUnplannable(input, current)
+
             const shared =
               visibility === undefined ? current : withVisibility(current, visibility, UserId.make(input.actor.id))
 
-            const { description: _, leadId: __, targetDate: ___, ...rest } = current
+            const { description: _, leadId: __, targetDate: ___, plannedVersion: ____, ...rest } = current
+            const plannedVersion = input.plannedVersion === undefined ? current.plannedVersion : input.plannedVersion
             const description = input.description ?? current.description
             const leadId = input.leadId === undefined ? current.leadId : input.leadId
             const targetDate = input.targetDate === undefined ? current.targetDate : input.targetDate
 
-            return new Project({
+            return new Mission({
               ...rest,
               visibility: shared.visibility,
               memberIds: shared.memberIds,
@@ -667,7 +700,8 @@ export const ProjectCommandsLive = Layer.effect(
               ...(input.status === undefined ? undefined : { status: input.status }),
               ...(description === undefined || description === '' ? undefined : { description }),
               ...(leadId === undefined || leadId === null ? undefined : { leadId }),
-              ...(targetDate === undefined || targetDate === null ? undefined : { targetDate })
+              ...(targetDate === undefined || targetDate === null ? undefined : { targetDate }),
+              ...(plannedVersion === undefined || plannedVersion === null ? undefined : { plannedVersion })
             })
           })
         )
@@ -699,10 +733,10 @@ export const ProjectCommandsLive = Layer.effect(
 
         return yield* transaction.run(
           Effect.gen(function* () {
-            const project = yield* projectIn(projects, input.workspaceId, input.projectId)
+            const project = yield* projectIn(missions, input.workspaceId, input.projectId)
 
-            const update = new ProjectUpdate({
-              id: ProjectUpdateId.make(yield* ids.next),
+            const update = new MissionUpdate({
+              id: MissionUpdateId.make(yield* ids.next),
               projectId: project.id,
               authorId,
               health: input.health,
@@ -710,7 +744,7 @@ export const ProjectCommandsLive = Layer.effect(
               postedAt: yield* now
             })
 
-            yield* projects.postUpdate(project.workspaceId, update)
+            yield* missions.postUpdate(project.workspaceId, update)
             yield* recorded(input, 'update_posted', project.id)
 
             return updateView(update)
@@ -722,20 +756,20 @@ export const ProjectCommandsLive = Layer.effect(
 
         return yield* transaction.run(
           Effect.gen(function* () {
-            const project = yield* projectIn(projects, input.workspaceId, input.projectId)
+            const project = yield* projectIn(missions, input.workspaceId, input.projectId)
 
             const earlier =
-              input.runId === undefined ? undefined : Option.getOrUndefined(yield* projects.draftByRun(input.runId))
+              input.runId === undefined ? undefined : Option.getOrUndefined(yield* missions.draftByRun(input.runId))
 
             if (earlier !== undefined) return draftView(earlier)
 
             // A newer draft supersedes the owner's unposted ones, so their Inbox holds one per Project.
-            for (const stale of yield* projects.draftsOf(project.id, input.ownerId))
-              if (yield* projects.discardDraft(stale.id))
+            for (const stale of yield* missions.draftsOf(project.id, input.ownerId))
+              if (yield* missions.discardDraft(stale.id))
                 yield* notifications.resolve({ subject: draftSubject(stale.id), kinds: ['update_drafted'] })
 
-            const draft = new ProjectUpdateDraft({
-              id: ProjectUpdateId.make(yield* ids.next),
+            const draft = new MissionUpdateDraft({
+              id: MissionUpdateId.make(yield* ids.next),
               projectId: project.id,
               ownerId: input.ownerId,
               health: input.health,
@@ -744,7 +778,7 @@ export const ProjectCommandsLive = Layer.effect(
               draftedAt: yield* now
             })
 
-            yield* projects.insertDraft(project.workspaceId, draft, input.runId)
+            yield* missions.insertDraft(project.workspaceId, draft, input.runId)
             yield* recorded(input, 'update_drafted', project.id)
             yield* notifications.notify({
               workspaceId: project.workspaceId,
@@ -765,7 +799,7 @@ export const ProjectCommandsLive = Layer.effect(
           Effect.gen(function* () {
             const { project, draft } = yield* ownDraft(input)
 
-            const update = new ProjectUpdate({
+            const update = new MissionUpdate({
               id: draft.id,
               projectId: project.id,
               authorId: draft.ownerId,
@@ -774,7 +808,7 @@ export const ProjectCommandsLive = Layer.effect(
               postedAt: yield* now
             })
 
-            if (!(yield* projects.publishDraft(project.workspaceId, update)))
+            if (!(yield* missions.publishDraft(project.workspaceId, update)))
               return yield* new DraftNotFound({ draftId: draft.id })
 
             yield* recorded(input, 'update_posted', project.id)
@@ -789,7 +823,7 @@ export const ProjectCommandsLive = Layer.effect(
           Effect.gen(function* () {
             const { project, draft } = yield* ownDraft(input)
 
-            if (!(yield* projects.discardDraft(draft.id))) return yield* new DraftNotFound({ draftId: draft.id })
+            if (!(yield* missions.discardDraft(draft.id))) return yield* new DraftNotFound({ draftId: draft.id })
 
             yield* recorded(input, 'update_discarded', project.id)
             yield* notifications.resolve({ subject: draftSubject(draft.id), kinds: ['update_drafted'] })
@@ -799,10 +833,10 @@ export const ProjectCommandsLive = Layer.effect(
       delete: Effect.fn('ProjectCommands.delete')(function* (input) {
         return yield* transaction.run(
           Effect.gen(function* () {
-            const project = yield* projectIn(projects, input.workspaceId, input.projectId)
+            const project = yield* projectIn(missions, input.workspaceId, input.projectId)
 
             yield* replan(project, input.actor, () => true, {})
-            yield* projects.delete(project.id)
+            yield* missions.delete(project.id)
             yield* recorded(input, 'deleted', project.id)
           })
         )

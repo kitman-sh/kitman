@@ -37,7 +37,8 @@ const loopsQuery = useQuery<ProgramLoopList>({
 
 const loops = computed(() => loopsQuery.data.value?.items ?? [])
 
-const latestRunsAtom = () => latestLoopRunsAtom(workspaceId.value)(teamId.value)(loops.value.map(loop => loop.id).join(','))
+const latestRunsAtom = () =>
+  latestLoopRunsAtom(`${workspaceId.value}/${teamId.value}/${loops.value.map(loop => loop.id).join(',')}`)
 
 const latestRunsRead = useAtomValue(latestRunsAtom)
 

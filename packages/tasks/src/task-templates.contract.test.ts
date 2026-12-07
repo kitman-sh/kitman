@@ -8,7 +8,7 @@ import * as Layer from 'effect/Layer'
 import * as Redacted from 'effect/Redacted'
 import {
   LabelCommands,
-  ProjectCommands,
+  MissionCommands,
   TaskCommands,
   TaskQueries,
   TaskTemplateCommands,
@@ -76,7 +76,7 @@ contract('Task templates through the application services on Postgres', () => {
         const { workspaceId, actor, platform, bug } = yield* workspace('Copy')
         const commands = yield* TaskTemplateCommands
         const flaky = yield* (yield* LabelCommands).create({ workspaceId, actor, name: 'flaky' })
-        const project = yield* (yield* ProjectCommands).create({ workspaceId, actor, name: 'Reliability' })
+        const project = yield* (yield* MissionCommands).create({ workspaceId, actor, name: 'Reliability' })
 
         const template = yield* commands.create({
           workspaceId,

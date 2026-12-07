@@ -1,10 +1,12 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
+import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import * as Layer from 'effect/Layer'
 import {
   CitedProposalAccessLive,
+  FeedbackForwarderFromConfig,
   EventServiceLive,
   ProgramEventsLive,
-  ProjectReleasesLive,
+  MissionReleasesLive,
   DeliveryPolicyStoreLive,
   ExternalEffectLedgerLive,
   type ForgeWrites,
@@ -130,8 +132,12 @@ const WorkspaceServiceAppLive = WorkspaceServiceLive.pipe(
   Layer.provide(AppConfigLive)
 )
 
+const FeedbackForwarderAppLive = FeedbackForwarderFromConfig.pipe(
+  Layer.provide(Layer.merge(ApplicationDbLive, FetchHttpClient.layer))
+)
+
 const KitmanFeedbackServiceAppLive = KitmanFeedbackServiceLive.pipe(
-  Layer.provide(Layer.mergeAll(ApplicationDbLive, TasksAppLive, WorkspaceAccessAppLive)),
+  Layer.provide(Layer.mergeAll(ApplicationDbLive, TasksAppLive, WorkspaceAccessAppLive, FeedbackForwarderAppLive)),
   Layer.provide(AppConfigLive)
 )
 
@@ -511,7 +517,7 @@ const AppServices = Layer.mergeAll(
   TranscriptStoreAppLive,
   ReleaseTriggersLive.pipe(Layer.provide(ApplicationDbLive)),
   ReleaseRecordsAppLive,
-  ProjectReleasesLive.pipe(Layer.provide(NotifyingDbLive)),
+  MissionReleasesLive.pipe(Layer.provide(NotifyingDbLive)),
   DeliveryTargetsLive.pipe(Layer.provide(ApplicationDbLive)),
   ForgeContentAccessAppLive,
   CitedProposalAccessLive.pipe(Layer.provide(ApplicationDbLive)),

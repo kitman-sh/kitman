@@ -79,7 +79,7 @@ export const whenClausesOff = (
       .where(
         and(
           eq(loopInputDefaults.workspaceId, scope.workspaceId),
-          isNull(loopInputDefaults.projectId),
+          isNull(loopInputDefaults.missionId),
           scope.teamId === undefined
             ? isNull(loopInputDefaults.teamId)
             : or(isNull(loopInputDefaults.teamId), eq(loopInputDefaults.teamId, scope.teamId))

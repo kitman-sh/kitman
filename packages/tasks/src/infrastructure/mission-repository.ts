@@ -1,40 +1,41 @@
-import { projectMembers, projects, projectUpdates, milestones, tasks } from '@kitman/db'
-import { readableProject, TeamReader } from '@kitman/db/team-reader'
+import { missionMembers, missions, missionUpdates, milestones, tasks } from '@kitman/db'
+import { readableMission, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, eq, inArray, isNotNull, isNull, not, notInArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
-import { ProjectRepository } from '../application'
+import { MissionRepository } from '../application'
 import {
-  Project,
-  ProjectId,
-  ProjectUpdate,
-  ProjectUpdateDraft,
-  ProjectUpdateId,
+  Mission,
+  MissionId,
+  MissionUpdate,
+  MissionUpdateDraft,
+  MissionUpdateId,
   Milestone,
   MilestoneId,
   TeamId,
   UserId,
-  type ProjectStatus
+  type MissionStatus
 } from '../domain'
 import { TasksDb } from './db'
 import { announceSettings } from './task-live'
 
 const projectFromRows = (
-  row: typeof projects.$inferSelect,
+  row: typeof missions.$inferSelect,
   stages: readonly (typeof milestones.$inferSelect)[],
-  members: readonly (typeof projectMembers.$inferSelect)[]
+  members: readonly (typeof missionMembers.$inferSelect)[]
 ) =>
-  new Project({
-    id: ProjectId.make(row.id),
+  new Mission({
+    id: MissionId.make(row.id),
     workspaceId: row.workspaceId,
     name: row.name,
     ...(row.description === null ? undefined : { description: row.description }),
     ...(row.leadId === null ? undefined : { leadId: UserId.make(row.leadId) }),
     status: row.status,
     ...(row.targetDate === null ? undefined : { targetDate: row.targetDate }),
+    ...(row.plannedVersion === null ? undefined : { plannedVersion: row.plannedVersion }),
     milestones: stages.flatMap(stage =>
-      stage.projectId === row.id
+      stage.missionId === row.id
         ? [
             new Milestone({
               id: MilestoneId.make(stage.id),
@@ -46,18 +47,18 @@ const projectFromRows = (
         : []
     ),
     visibility: row.visibility,
-    memberIds: members.flatMap(member => (member.projectId === row.id ? [UserId.make(member.userId)] : [])),
+    memberIds: members.flatMap(member => (member.missionId === row.id ? [UserId.make(member.userId)] : [])),
     revision: row.revision
   })
 
-const updatesFromRows = (rows: readonly (typeof projectUpdates.$inferSelect)[]) =>
+const updatesFromRows = (rows: readonly (typeof missionUpdates.$inferSelect)[]) =>
   rows.flatMap(row =>
     row.postedAt === null
       ? []
       : [
-          new ProjectUpdate({
-            id: ProjectUpdateId.make(row.id),
-            projectId: ProjectId.make(row.projectId),
+          new MissionUpdate({
+            id: MissionUpdateId.make(row.id),
+            projectId: MissionId.make(row.missionId),
             authorId: UserId.make(row.authorId),
             health: row.health,
             note: row.note,
@@ -66,12 +67,12 @@ const updatesFromRows = (rows: readonly (typeof projectUpdates.$inferSelect)[]) 
         ]
   )
 
-const draftFromRow = (row: typeof projectUpdates.$inferSelect) =>
+const draftFromRow = (row: typeof missionUpdates.$inferSelect) =>
   row.postedAt !== null || row.draftedAt === null
     ? undefined
-    : new ProjectUpdateDraft({
-        id: ProjectUpdateId.make(row.id),
-        projectId: ProjectId.make(row.projectId),
+    : new MissionUpdateDraft({
+        id: MissionUpdateId.make(row.id),
+        projectId: MissionId.make(row.missionId),
         ownerId: UserId.make(row.authorId),
         health: row.health,
         note: row.note,
@@ -79,21 +80,22 @@ const draftFromRow = (row: typeof projectUpdates.$inferSelect) =>
         draftedAt: row.draftedAt
       })
 
-const draftsFromRows = (rows: readonly (typeof projectUpdates.$inferSelect)[]) =>
+const draftsFromRows = (rows: readonly (typeof missionUpdates.$inferSelect)[]) =>
   rows.flatMap(row => draftFromRow(row) ?? [])
 
-const columns = (project: Project) => ({
+const columns = (project: Mission) => ({
   name: project.name,
   description: project.description ?? null,
   leadId: project.leadId ?? null,
-  status: project.status satisfies ProjectStatus,
+  status: project.status satisfies MissionStatus,
   targetDate: project.targetDate ?? null,
+  plannedVersion: project.plannedVersion ?? null,
   visibility: project.visibility,
   revision: project.revision
 })
 
-export const ProjectRepositoryLive = Layer.effect(
-  ProjectRepository,
+export const MissionRepositoryLive = Layer.effect(
+  MissionRepository,
   Effect.gen(function* () {
     const db = yield* TasksDb
 
@@ -115,7 +117,7 @@ export const ProjectRepositoryLive = Layer.effect(
     const drafted = (workspaceId: string) =>
       announceSettings(db, { workspaceId, resource: 'projects', keys: [`workspace:${workspaceId}:projects`] })
 
-    const assembled = (rows: readonly (typeof projects.$inferSelect)[]) => {
+    const assembled = (rows: readonly (typeof missions.$inferSelect)[]) => {
       const ids = rows.map(row => row.id)
 
       return rows.length === 0
@@ -126,13 +128,13 @@ export const ProjectRepositoryLive = Layer.effect(
                 db
                   .select()
                   .from(milestones)
-                  .where(inArray(milestones.projectId, ids))
+                  .where(inArray(milestones.missionId, ids))
                   .orderBy(asc(milestones.position), asc(milestones.id)),
                 db
                   .select()
-                  .from(projectMembers)
-                  .where(inArray(projectMembers.projectId, ids))
-                  .orderBy(asc(projectMembers.createdAt), asc(projectMembers.userId))
+                  .from(missionMembers)
+                  .where(inArray(missionMembers.missionId, ids))
+                  .orderBy(asc(missionMembers.createdAt), asc(missionMembers.userId))
               ],
               { concurrency: 'unbounded' }
             ),
@@ -140,32 +142,32 @@ export const ProjectRepositoryLive = Layer.effect(
           )
     }
 
-    const saveMembers = (project: Project) =>
+    const saveMembers = (project: Mission) =>
       Effect.gen(function* () {
         yield* db
-          .delete(projectMembers)
+          .delete(missionMembers)
           .where(
             and(
-              eq(projectMembers.projectId, project.id),
-              project.memberIds.length === 0 ? undefined : notInArray(projectMembers.userId, [...project.memberIds])
+              eq(missionMembers.missionId, project.id),
+              project.memberIds.length === 0 ? undefined : notInArray(missionMembers.userId, [...project.memberIds])
             )
           )
 
         if (project.memberIds.length > 0)
           yield* db
-            .insert(projectMembers)
-            .values(project.memberIds.map(userId => ({ projectId: project.id, userId })))
+            .insert(missionMembers)
+            .values(project.memberIds.map(userId => ({ missionId: project.id, userId })))
             .onConflictDoNothing()
       })
 
-    const saveMilestones = (project: Project) =>
+    const saveMilestones = (project: Mission) =>
       Effect.gen(function* () {
         const ids = project.milestones.map(milestone => milestone.id)
 
         yield* db
           .delete(milestones)
           .where(
-            and(eq(milestones.projectId, project.id), ids.length === 0 ? undefined : notInArray(milestones.id, ids))
+            and(eq(milestones.missionId, project.id), ids.length === 0 ? undefined : notInArray(milestones.id, ids))
           )
 
         for (const milestone of project.milestones) {
@@ -177,26 +179,26 @@ export const ProjectRepositoryLive = Layer.effect(
 
           yield* db
             .insert(milestones)
-            .values({ id: milestone.id, projectId: project.id, ...fields })
+            .values({ id: milestone.id, missionId: project.id, ...fields })
             .onConflictDoUpdate({ target: milestones.id, set: { ...fields, updatedAt: sql`now()` } })
         }
       })
 
-    return ProjectRepository.of({
+    return MissionRepository.of({
       inWorkspace: workspaceId =>
         Effect.flatMap(TeamReader, reader =>
           db
             .select()
-            .from(projects)
-            .where(and(eq(projects.workspaceId, workspaceId), readableProject(projects.id, reader)))
-            .orderBy(asc(sql`lower(${projects.name})`), asc(projects.id))
+            .from(missions)
+            .where(and(eq(missions.workspaceId, workspaceId), readableMission(missions.id, reader)))
+            .orderBy(asc(sql`lower(${missions.name})`), asc(missions.id))
         ).pipe(Effect.flatMap(assembled), Effect.orDie),
       find: projectId =>
         Effect.flatMap(TeamReader, reader =>
           db
             .select()
-            .from(projects)
-            .where(and(eq(projects.id, projectId), readableProject(projects.id, reader)))
+            .from(missions)
+            .where(and(eq(missions.id, projectId), readableMission(missions.id, reader)))
         ).pipe(
           Effect.flatMap(assembled),
           Effect.map(([found]) => Option.fromUndefinedOr(found)),
@@ -204,21 +206,21 @@ export const ProjectRepositoryLive = Layer.effect(
         ),
       hiddenIn: workspaceId =>
         Effect.flatMap(TeamReader, reader => {
-          const readable = readableProject(projects.id, reader)
+          const readable = readableMission(missions.id, reader)
 
           return readable === undefined
-            ? Effect.succeed(new Set<ProjectId>())
+            ? Effect.succeed(new Set<MissionId>())
             : Effect.map(
                 db
-                  .select({ id: projects.id })
-                  .from(projects)
-                  .where(and(eq(projects.workspaceId, workspaceId), not(readable))),
-                rows => new Set(rows.map(row => ProjectId.make(row.id)))
+                  .select({ id: missions.id })
+                  .from(missions)
+                  .where(and(eq(missions.workspaceId, workspaceId), not(readable))),
+                rows => new Set(rows.map(row => MissionId.make(row.id)))
               )
         }).pipe(Effect.orDie),
       insert: project =>
         Effect.gen(function* () {
-          yield* db.insert(projects).values({ id: project.id, workspaceId: project.workspaceId, ...columns(project) })
+          yield* db.insert(missions).values({ id: project.id, workspaceId: project.workspaceId, ...columns(project) })
           yield* saveMilestones(project)
           yield* saveMembers(project)
           yield* announced(project.workspaceId)
@@ -226,10 +228,10 @@ export const ProjectRepositoryLive = Layer.effect(
       update: (project, previousRevision) =>
         Effect.gen(function* () {
           const saved = yield* db
-            .update(projects)
+            .update(missions)
             .set({ ...columns(project), updatedAt: sql`now()` })
-            .where(and(eq(projects.id, project.id), eq(projects.revision, previousRevision)))
-            .returning({ id: projects.id })
+            .where(and(eq(missions.id, project.id), eq(missions.revision, previousRevision)))
+            .returning({ id: missions.id })
 
           if (saved.length === 0) return false
 
@@ -241,19 +243,19 @@ export const ProjectRepositoryLive = Layer.effect(
         }).pipe(Effect.orDie),
       delete: projectId =>
         db
-          .delete(projects)
-          .where(eq(projects.id, projectId))
-          .returning({ workspaceId: projects.workspaceId })
+          .delete(missions)
+          .where(eq(missions.id, projectId))
+          .returning({ workspaceId: missions.workspaceId })
           .pipe(
             Effect.flatMap(rows => Effect.forEach(rows, row => announced(row.workspaceId), { discard: true })),
             Effect.orDie
           ),
       postUpdate: (workspaceId, update) =>
         Effect.gen(function* () {
-          yield* db.insert(projectUpdates).values({
+          yield* db.insert(missionUpdates).values({
             id: update.id,
             workspaceId,
-            projectId: update.projectId,
+            missionId: update.projectId,
             authorId: update.authorId,
             health: update.health,
             note: update.note,
@@ -264,22 +266,22 @@ export const ProjectRepositoryLive = Layer.effect(
       updatesOf: projectId =>
         db
           .select()
-          .from(projectUpdates)
-          .where(and(eq(projectUpdates.projectId, projectId), isNotNull(projectUpdates.postedAt)))
+          .from(missionUpdates)
+          .where(and(eq(missionUpdates.missionId, projectId), isNotNull(missionUpdates.postedAt)))
           .pipe(Effect.map(updatesFromRows), Effect.orDie),
       // ponytail: reads every Update in the Workspace for each Project's latest; read only the newest per Project if that grows.
       updatesIn: workspaceId =>
         db
           .select()
-          .from(projectUpdates)
-          .where(and(eq(projectUpdates.workspaceId, workspaceId), isNotNull(projectUpdates.postedAt)))
+          .from(missionUpdates)
+          .where(and(eq(missionUpdates.workspaceId, workspaceId), isNotNull(missionUpdates.postedAt)))
           .pipe(Effect.map(updatesFromRows), Effect.orDie),
       insertDraft: (workspaceId, draft, runId) =>
         Effect.gen(function* () {
-          yield* db.insert(projectUpdates).values({
+          yield* db.insert(missionUpdates).values({
             id: draft.id,
             workspaceId,
-            projectId: draft.projectId,
+            missionId: draft.projectId,
             authorId: draft.ownerId,
             health: draft.health,
             note: draft.note,
@@ -292,8 +294,8 @@ export const ProjectRepositoryLive = Layer.effect(
       findDraft: draftId =>
         db
           .select()
-          .from(projectUpdates)
-          .where(and(eq(projectUpdates.id, draftId), isNull(projectUpdates.postedAt)))
+          .from(missionUpdates)
+          .where(and(eq(missionUpdates.id, draftId), isNull(missionUpdates.postedAt)))
           .pipe(
             Effect.map(rows => Option.fromUndefinedOr(draftsFromRows(rows)[0])),
             Effect.orDie
@@ -301,8 +303,8 @@ export const ProjectRepositoryLive = Layer.effect(
       draftByRun: runId =>
         db
           .select()
-          .from(projectUpdates)
-          .where(and(eq(projectUpdates.draftedByRunId, runId), isNull(projectUpdates.postedAt)))
+          .from(missionUpdates)
+          .where(and(eq(missionUpdates.draftedByRunId, runId), isNull(missionUpdates.postedAt)))
           .pipe(
             Effect.map(rows => Option.fromUndefinedOr(draftsFromRows(rows)[0])),
             Effect.orDie
@@ -310,23 +312,23 @@ export const ProjectRepositoryLive = Layer.effect(
       draftsOf: (projectId, ownerId) =>
         db
           .select()
-          .from(projectUpdates)
+          .from(missionUpdates)
           .where(
             and(
-              eq(projectUpdates.projectId, projectId),
-              eq(projectUpdates.authorId, ownerId),
-              isNull(projectUpdates.postedAt)
+              eq(missionUpdates.missionId, projectId),
+              eq(missionUpdates.authorId, ownerId),
+              isNull(missionUpdates.postedAt)
             )
           )
-          .orderBy(asc(projectUpdates.draftedAt), asc(projectUpdates.id))
+          .orderBy(asc(missionUpdates.draftedAt), asc(missionUpdates.id))
           .pipe(Effect.map(draftsFromRows), Effect.orDie),
       publishDraft: (workspaceId, update) =>
         Effect.gen(function* () {
           const saved = yield* db
-            .update(projectUpdates)
+            .update(missionUpdates)
             .set({ health: update.health, note: update.note, postedAt: update.postedAt })
-            .where(and(eq(projectUpdates.id, update.id), isNull(projectUpdates.postedAt)))
-            .returning({ id: projectUpdates.id })
+            .where(and(eq(missionUpdates.id, update.id), isNull(missionUpdates.postedAt)))
+            .returning({ id: missionUpdates.id })
 
           if (saved.length === 0) return false
           yield* posted(workspaceId)
@@ -335,9 +337,9 @@ export const ProjectRepositoryLive = Layer.effect(
         }).pipe(Effect.orDie),
       discardDraft: draftId =>
         db
-          .delete(projectUpdates)
-          .where(and(eq(projectUpdates.id, draftId), isNull(projectUpdates.postedAt)))
-          .returning({ workspaceId: projectUpdates.workspaceId })
+          .delete(missionUpdates)
+          .where(and(eq(missionUpdates.id, draftId), isNull(missionUpdates.postedAt)))
+          .returning({ workspaceId: missionUpdates.workspaceId })
           .pipe(
             Effect.flatMap(rows =>
               Effect.as(
@@ -350,7 +352,7 @@ export const ProjectRepositoryLive = Layer.effect(
       plannedTasks: workspaceId =>
         db
           .select({
-            projectId: tasks.projectId,
+            projectId: tasks.missionId,
             milestoneId: tasks.milestoneId,
             teamId: tasks.teamId,
             stateCategory: tasks.stateCategory
@@ -361,8 +363,8 @@ export const ProjectRepositoryLive = Layer.effect(
             and(
               eq(tasks.workspaceId, workspaceId),
               inArray(
-                tasks.projectId,
-                db.select({ id: projects.id }).from(projects).where(eq(projects.workspaceId, workspaceId))
+                tasks.missionId,
+                db.select({ id: missions.id }).from(missions).where(eq(missions.workspaceId, workspaceId))
               )
             )
           )
@@ -373,7 +375,7 @@ export const ProjectRepositoryLive = Layer.effect(
                   ? []
                   : [
                       {
-                        projectId: ProjectId.make(row.projectId),
+                        projectId: MissionId.make(row.projectId),
                         teamId: TeamId.make(row.teamId),
                         stateCategory: row.stateCategory,
                         ...(row.milestoneId === null ? undefined : { milestoneId: MilestoneId.make(row.milestoneId) })

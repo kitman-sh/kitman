@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   deliveryState,
-  projectBranchWords,
+  missionBranchWords,
   releasePlanDeployWords,
   releasePlanShipWords,
   releasePlanTagWords
-} from './project-delivery'
+} from './mission-delivery'
 
 describe('deliveryState', () => {
   it('reads a conflict before anything else', () => {
@@ -39,7 +39,7 @@ describe('deliveryState', () => {
 describe('release plan words', () => {
   it('names what it tags: the Input tag, else the Project version only under a scheme that reads it', () => {
     expect(releasePlanTagWords({ version: '0.15.0', candidate: false })).toBe('0.15.0')
-    expect(releasePlanTagWords({ version: '0.15.0', candidate: false, scheme: 'project-name' })).toBe('0.15.0')
+    expect(releasePlanTagWords({ version: '0.15.0', candidate: false, scheme: 'mission-version' })).toBe('0.15.0')
     expect(releasePlanTagWords({ version: '0.15.0', candidate: true })).toBe('the next release candidate of 0.15.0')
     expect(releasePlanTagWords({ version: '0.15.0', candidate: false, tag: 'v9.9.9' })).toBe('v9.9.9')
     expect(releasePlanTagWords({ version: '0.15.0', candidate: false, scheme: 'calver' })).toBe(
@@ -67,10 +67,10 @@ describe('release plan words', () => {
   })
 
   it('needs no delivery for a target branch that is the default branch', () => {
-    expect(projectBranchWords({ targetBranch: 'main', branch: 'main', defaultBranch: 'main' })).toBe(
+    expect(missionBranchWords({ targetBranch: 'main', branch: 'main', defaultBranch: 'main' })).toBe(
       'Its work merges into main, the default branch, so nothing needs to deliver it.'
     )
-    expect(projectBranchWords({ targetBranch: 'release/1', branch: 'release/1', defaultBranch: 'main' })).toBe(
+    expect(missionBranchWords({ targetBranch: 'release/1', branch: 'release/1', defaultBranch: 'main' })).toBe(
       'Its work merges into release/1; no open ChangeRequest delivers it into main.'
     )
   })

@@ -25,7 +25,7 @@ export const taskRowFixture = (overrides: Partial<typeof tasks.$inferSelect> = {
   pickupMoverId: null,
   originJson: { kind: 'manual' },
   parentId: null,
-  projectId: null,
+  missionId: null,
   milestoneId: null,
   targetBranch: null,
   sortKey: '0000000001',

@@ -7,7 +7,7 @@ import {
   members,
   notifications,
   organizations,
-  projects,
+  missions as projects,
   repoBindings,
   runs,
   taskTypes,
@@ -18,13 +18,13 @@ import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import {
   PickupRetry,
-  ProjectCommands,
+  MissionCommands as ProjectCommands,
   TaskCommands,
   TaskQueries,
   TaskTypeCommands,
   TeamCommands
 } from '@kitman/tasks/application'
-import { TaskTypeId, UserId, type Actor, type ProjectId, type Task } from '@kitman/tasks/domain'
+import { TaskTypeId, UserId, type Actor, type MissionId as ProjectId, type Task } from '@kitman/tasks/domain'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -346,7 +346,7 @@ contract('agent pickup on Postgres', () => {
       const bug = yield* run(newTask({ type: 'Bug', state: 'Ready for agents', actor, projectId: project.id }))
 
       expect(yield* run(runsOf(bug))).toMatchObject([
-        { loopId: 'build', inputJson: { deliversTo: { target: 'epic_branch', layer: 'project' } } }
+        { loopId: 'build', inputJson: { deliversTo: { target: 'epic_branch', layer: 'mission' } } }
       ])
     })
   )

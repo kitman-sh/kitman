@@ -13,7 +13,7 @@ const brief = [
   '- Launch the page',
   '- Write the docs',
   '',
-  '| Project | Owner |',
+  '| Mission | Owner |',
   '| --- | --- |',
   '| Launch | Ada |'
 ].join('\n')
@@ -59,12 +59,12 @@ describe('VisionCard', () => {
     expect(wrapper.get('h2 a').attributes('href')).toBe('/visions/growth')
   })
 
-  test('says it has no Projects instead of showing a 0% meter', async () => {
+  test('says it has no Missions instead of showing a 0% meter', async () => {
     const wrapper = await mountCard()
 
     expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('0%')
-    expect(wrapper.text()).toContain('No Projects yet')
+    expect(wrapper.text()).toContain('No Missions yet')
   })
 
   test('says what its meter counts', async () => {

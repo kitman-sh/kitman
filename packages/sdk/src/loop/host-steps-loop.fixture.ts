@@ -55,7 +55,7 @@ export const hostStepsLoop = defineLoop({
     'publish_release',
     'read_transcripts',
     'propose',
-    'read_project',
+    'read_mission',
     'read_change_request',
     'draft_update',
     'call'
@@ -97,13 +97,13 @@ export const hostStepsLoop = defineLoop({
           content: 'Remember',
           citations: [{ runId: 'run', stepAttemptId: 'attempt', sequence: 1 }]
         }),
-        project: yield* projectActivity('project', { projectId: 'project' }),
+        project: yield* projectActivity('project', { missionId: 'project' }),
         pipeline: yield* pipelineStatus('pipeline', { changeRequestId: opened.id }),
         threads: yield* reviewThreads('threads', { changeRequestId: opened.id }),
         open: yield* openChangeRequests('open-change-requests', { authors: ['bot'] }),
         own: yield* ownChangeRequests('own'),
         draft: yield* draftUpdate('draft', {
-          projectId: 'project',
+          missionId: 'mission',
           health: 'on_track',
           note: 'Going well',
           writtenFrom: { runs: 1, taskChanges: 0 }

@@ -4,6 +4,7 @@ import {
   workLeftOpen,
   forgeReviewOutcome,
   NotificationFilesLength,
+  NotificationProjectSubject,
   notificationPreferenceOf
 } from '@kitman/core'
 import type { JsonValue } from '@kitman/core/runtime-type'
@@ -14,13 +15,13 @@ import {
   events,
   notifications as notificationRecords,
   organizations,
-  projects,
+  missions,
   runEventWaits,
   runs,
   tasks,
   teams
 } from '@kitman/db'
-import { readableProject, readableTeam } from '@kitman/db/team-reader'
+import { readableMission, readableTeam } from '@kitman/db/team-reader'
 import { Notifications, TaskProgress, type NotificationPayload } from '@kitman/tasks/application'
 import { TaskId, UserId, type NotificationKind } from '@kitman/tasks/domain'
 import { and, desc, eq, inArray, isNull, like, or } from 'drizzle-orm'
@@ -261,9 +262,9 @@ const notifyDeliveryConflict = (tx: Transaction, run: RunRow) =>
       return
 
     const [project] = yield* tx
-      .select({ name: projects.name, leadId: projects.leadId })
-      .from(projects)
-      .where(and(eq(projects.id, data.projectId), eq(projects.workspaceId, run.workspaceId)))
+      .select({ name: missions.name, leadId: missions.leadId })
+      .from(missions)
+      .where(and(eq(missions.id, data.projectId), eq(missions.workspaceId, run.workspaceId)))
       .limit(1)
 
     if (project?.leadId === null || project?.leadId === undefined) return
@@ -273,9 +274,9 @@ const notifyDeliveryConflict = (tx: Transaction, run: RunRow) =>
     const lead = { person: leadId }
 
     const [readable] = yield* tx
-      .select({ id: projects.id })
-      .from(projects)
-      .where(and(eq(projects.id, data.projectId), readableProject(projects.id, lead)))
+      .select({ id: missions.id })
+      .from(missions)
+      .where(and(eq(missions.id, data.projectId), readableMission(missions.id, lead)))
       .limit(1)
 
     if (readable === undefined) return
@@ -328,7 +329,7 @@ const notifyDeliveryConflict = (tx: Transaction, run: RunRow) =>
     yield* (yield* Notifications).notify({
       kind: 'delivery_conflicted',
       workspaceId: run.workspaceId,
-      subject: { kind: 'project', id: data.projectId },
+      subject: { kind: NotificationProjectSubject.literal, id: data.projectId },
       cause: `conflicts:${run.id}`,
       payload: {
         loopTitle: yield* loopTitleOf(tx, run),

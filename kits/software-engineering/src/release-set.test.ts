@@ -29,7 +29,7 @@ const repositories = [
   { repoBindingId: 'repo-web', repository: 'acme/web' }
 ]
 
-const context = { releaseTrigger: { trigger: 'project', layer: 'project' } } as const
+const context = { releaseTrigger: { trigger: 'mission', layer: 'mission' } } as const
 
 const run = (script: TestLoopScript) => testLoop(releaseSet, { ...script, context: { ...context, ...script.context } })
 
@@ -308,12 +308,12 @@ describe('release-set', () => {
   it('passes each repository its scope, what closed and its branch', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const releaseScope = { kind: 'project', projectId: 'p-1', projectName: '0.15.0', tasks: [] } as const
+        const releaseScope = { kind: 'mission', missionId: 'p-1', missionName: '0.15.0', tasks: [] } as const
 
         const ran = yield* run({
           input: {
             repositories: [
-              { repoBindingId: 'repo-api', releaseScope, closesProject: true, reopened: true, branch: 'release/0.15' }
+              { repoBindingId: 'repo-api', releaseScope, closesMission: true, reopened: true, branch: 'release/0.15' }
             ]
           },
           answers: { 'setApproved/ask': 'Reject' },
@@ -323,7 +323,7 @@ describe('release-set', () => {
         expect(ran.childLaunches[0]?.input).toEqual({
           repoBindingId: 'repo-api',
           releaseScope,
-          closesProject: true,
+          closesMission: true,
           reopened: true,
           branch: 'release/0.15',
           stopAfter: 'notes'

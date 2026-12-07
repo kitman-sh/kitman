@@ -10,7 +10,7 @@ export const deliveryTargetLabels = {
 
 export const deliveryLayerLabels = {
   run: 'this Run',
-  project: `its ${missionCopy.noun}`,
+  mission: `its ${missionCopy.noun}`,
   team: 'its Team',
   workspace: 'the Workspace'
 } as const satisfies { readonly [layer in DeliveryTargetLayer]: string }
@@ -40,9 +40,9 @@ export const teamDeliveryTargetAtom = Atom.family((teamId: string) =>
 )
 
 export const projectDeliveryTargetAtom = Atom.family((key: string) => {
-  const [workspaceId = '', projectId = ''] = key.split('/')
+  const [workspaceId = '', missionId = ''] = key.split('/')
 
-  return kitmanRuntime.atom(withApi(api => api.getProjectDeliveryTarget(workspaceId, projectId)))
+  return kitmanRuntime.atom(withApi(api => api.getMissionDeliveryTarget(workspaceId, missionId)))
 })
 
 export const setDeliveryTargetAtom = kitmanRuntime.fn(
@@ -51,9 +51,9 @@ export const setDeliveryTargetAtom = kitmanRuntime.fn(
       | { readonly layer: 'workspace'; readonly workspaceId: string; readonly target: DeliveryTarget | null }
       | { readonly layer: 'team'; readonly teamId: string; readonly target: DeliveryTarget | null }
       | {
-          readonly layer: 'project'
+          readonly layer: 'mission'
           readonly workspaceId: string
-          readonly projectId: string
+          readonly missionId: string
           readonly target: DeliveryTarget | null
         }
   ) =>
@@ -62,6 +62,6 @@ export const setDeliveryTargetAtom = kitmanRuntime.fn(
         ? api.setWorkspaceDeliveryTarget(input.workspaceId, { target: input.target })
         : input.layer === 'team'
           ? api.setTeamDeliveryTarget(input.teamId, { target: input.target })
-          : api.setProjectDeliveryTarget(input.workspaceId, input.projectId, { target: input.target })
+          : api.setMissionDeliveryTarget(input.workspaceId, input.missionId, { target: input.target })
     )
 )

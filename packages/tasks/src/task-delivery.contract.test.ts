@@ -8,8 +8,8 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Redacted from 'effect/Redacted'
 import {
-  ProjectCommands,
-  ProjectQueries,
+  MissionCommands,
+  MissionQueries,
   SavedViewCommands,
   SavedViewQueries,
   TaskCommands,
@@ -800,15 +800,15 @@ contract('where a Task’s change is, on Postgres', () => {
         yield* merged(third, 'aaaaaa3')
         yield* release('v1.0.0', ['aaaaaa1', 'aaaaaa3'])
 
-        const project = yield* (yield* ProjectCommands).create({
+        const project = yield* (yield* MissionCommands).create({
           workspaceId,
           name: '1.0.0 - Totals',
           actor
         })
 
-        yield* sql`UPDATE tasks SET project_id = ${project.id} WHERE id = ${first.id}`
+        yield* sql`UPDATE tasks SET mission_id = ${project.id} WHERE id = ${first.id}`
 
-        const listed = yield* (yield* ProjectQueries).tasks({ workspaceId, projectId: project.id })
+        const listed = yield* (yield* MissionQueries).tasks({ workspaceId, projectId: project.id })
 
         expect(listed.items.map(item => item.delivery?.status)).toEqual(['released'])
 

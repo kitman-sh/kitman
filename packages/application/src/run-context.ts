@@ -7,12 +7,12 @@ import {
   type RunContext,
   type RunStarter,
   TaskOutcome,
-  withProjectFallback
+  withMissionFallback
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
-import { milestones, projects, type repoBindings, runs, taskTeams, taskTypes, tasks } from '@kitman/db'
-import { readableProject, readableTeam } from '@kitman/db/team-reader'
+import { milestones, missions, type repoBindings, runs, taskTeams, taskTypes, tasks } from '@kitman/db'
+import { readableMission, readableTeam } from '@kitman/db/team-reader'
 import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -103,7 +103,7 @@ const releaseTriggerOf = (
   tx: Reader,
   request: RunContextRequest,
   projectId: string | undefined,
-  taskInNoProject: boolean
+  taskInNoMission: boolean
 ) => {
   const own = RuntimeType.isJsonObject(request.input) ? request.input.releaseTrigger : undefined
   const run = isTrigger(own) ? own : undefined
@@ -112,7 +112,7 @@ const releaseTriggerOf = (
   return scheduled === undefined
     ? Effect.map(
         resolveReleaseTriggerIn(tx, { workspaceId: request.workspaceId, teamId: request.teamId, projectId, run }),
-        resolved => withProjectFallback(resolved, !taskInNoProject)
+        resolved => withMissionFallback(resolved, !taskInNoMission)
       )
     : Effect.succeed(scheduled)
 }
@@ -131,7 +131,7 @@ export const runContextIn = (tx: Reader, request: RunContextRequest): Effect.Eff
         : yield* tx
             .select({
               id: tasks.id,
-              projectId: tasks.projectId,
+              projectId: tasks.missionId,
               milestoneId: tasks.milestoneId,
               typeId: taskTypes.id,
               typeName: taskTypes.name,
@@ -164,17 +164,17 @@ export const runContextIn = (tx: Reader, request: RunContextRequest): Effect.Eff
     const projectId = task?.projectId ?? scope?.projectId
     const milestoneId = task === undefined ? scope?.milestoneId : (task.milestoneId ?? undefined)
 
-    const [shownProject] =
+    const [shownMission] =
       projectId === undefined
         ? []
         : yield* tx
-            .select({ name: projects.name })
-            .from(projects)
+            .select({ name: missions.name })
+            .from(missions)
             .where(
               and(
-                eq(projects.id, projectId),
-                eq(projects.workspaceId, request.workspaceId),
-                allRead(readers, reader => readableProject(projects.id, reader))
+                eq(missions.id, projectId),
+                eq(missions.workspaceId, request.workspaceId),
+                allRead(readers, reader => readableMission(missions.id, reader))
               )
             )
             .limit(1)
@@ -188,7 +188,7 @@ export const runContextIn = (tx: Reader, request: RunContextRequest): Effect.Eff
             .where(
               and(
                 eq(milestones.id, milestoneId),
-                allRead(readers, reader => readableProject(milestones.projectId, reader))
+                allRead(readers, reader => readableMission(milestones.missionId, reader))
               )
             )
             .limit(1)
@@ -211,7 +211,7 @@ export const runContextIn = (tx: Reader, request: RunContextRequest): Effect.Eff
               ...(isOutcome(task.outcome) ? { outcome: task.outcome } : undefined)
             }
           }),
-      ...(projectId === undefined ? undefined : { project: { id: projectId, ...shownProject } }),
+      ...(projectId === undefined ? undefined : { mission: { id: projectId, ...shownMission } }),
       ...(milestoneId === undefined ? undefined : { milestone: { id: milestoneId, ...shownMilestone } }),
       ...(request.teamId === undefined || team === undefined
         ? undefined

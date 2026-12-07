@@ -7,7 +7,9 @@ import {
   type LastMember,
   type PeopleOnly,
   type DraftNotFound,
-  type ProjectChanged,
+  type MissionChanged,
+  type InvalidPlannedVersion,
+  type PlannedVersionNotAllowed,
   type LabelNameTaken,
   type RelationError,
   type SavedViewNotFound,
@@ -166,7 +168,9 @@ const domainErrorStatuses: Record<
     | TaskError
     | TaskNotFound
     | LabelNameTaken
-    | ProjectChanged
+    | MissionChanged
+    | InvalidPlannedVersion
+    | PlannedVersionNotAllowed
     | VisionNotFound
     | VisionChanged
     | PeopleOnly
@@ -186,6 +190,7 @@ const domainErrorStatuses: Record<
   403 | 404 | 409 | 422
 > = {
   PeopleOnly: 403,
+  PlannedVersionNotAllowed: 403,
   NotTeamMember: 403,
   TeamNotFound: 404,
   TaskNotFound: 404,
@@ -211,6 +216,7 @@ const domainErrorStatuses: Record<
   RelationExists: 409,
   TriageRefused: 409,
   MilestoneNotInProject: 422,
+  InvalidPlannedVersion: 422,
   RelationToSelf: 422,
   BlockingCycle: 422,
   ParentCycle: 422,

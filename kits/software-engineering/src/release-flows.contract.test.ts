@@ -4,6 +4,8 @@ import {
   KitmanDbLive,
   KitStore,
   KitStoreLive,
+  MissionReleases,
+  MissionReleasesLive,
   ReleaseTriggers,
   ReleaseTriggersLive,
   TaskEventAdmissionLive,
@@ -12,10 +14,19 @@ import {
 import { createId } from '@kitman/core'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { members, organizations, repoBindings, runs, teamDeliverySettings, users } from '@kitman/db'
+import {
+  members,
+  organizations,
+  releases as releaseRecords,
+  repoBindings,
+  runs,
+  teamDeliverySettings,
+  users
+} from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
-import { ProjectCommands, TaskCommands, TeamCommands } from '@kitman/tasks/application'
+import { MissionCommands, TaskCommands, TeamCommands } from '@kitman/tasks/application'
 import { type TaskId, UserId, type Actor } from '@kitman/tasks/domain'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import { buildKit, type KitBuild } from '@kitman-sh/sdk/build'
@@ -28,7 +39,7 @@ import {
   type TagVersions
 } from '@kitman-sh/sdk/loop'
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
-import { asc, eq } from 'drizzle-orm'
+import { asc, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
@@ -47,7 +58,7 @@ const releaseBranchPerProject = defineLoop({
   when: (loops.release.when ?? []).map(clause => {
     if (clause.name === 'milestone') return { ...clause, values: { prerelease: 'rc', deploy: false } }
 
-    if (clause.name === 'project') return { ...clause, values: { land: true } }
+    if (clause.name === 'mission') return { ...clause, values: { land: true } }
 
     return clause
   })
@@ -69,6 +80,7 @@ const services = Layer.mergeAll(
   database,
   KitStoreLive.pipe(Layer.provide(database)),
   ReleaseTriggersLive.pipe(Layer.provide(database)),
+  MissionReleasesLive.pipe(Layer.provide(Layer.merge(database, NotificationsPgLive.pipe(Layer.provide(client))))),
   TasksLive.pipe(Layer.provide(admission))
 ).pipe(Layer.provideMerge(client))
 
@@ -154,13 +166,16 @@ const workspace = async (name: string, teamRelease?: typeof loops.release) => {
     })
   )
 
-  /** A Project of that name with Milestones First and Second, one Task in each. */
-  const project = (projectName: string) =>
+  /** A Project of that name, and planned version when given, with Milestones First and Second, one Task in each. */
+  const project = (missionName: string, plannedVersion?: string) =>
     run(
       Effect.gen(function* () {
-        const projects = yield* ProjectCommands
+        const projects = yield* MissionCommands
         const tasks = yield* TaskCommands
-        const created = yield* projects.create({ workspaceId, actor, name: projectName })
+        const created = yield* projects.create({ workspaceId, actor, name: missionName })
+
+        if (plannedVersion !== undefined)
+          yield* projects.update({ workspaceId, projectId: created.id, actor, plannedVersion })
 
         yield* projects.addMilestone({ workspaceId, projectId: created.id, actor, name: 'First' })
 
@@ -189,7 +204,7 @@ const workspace = async (name: string, teamRelease?: typeof loops.release) => {
           planned.push(task)
         }
 
-        return { projectId: created.id, tasks: planned }
+        return { missionId: created.id, tasks: planned }
       })
     )
 
@@ -205,29 +220,49 @@ const workspace = async (name: string, teamRelease?: typeof loops.release) => {
     )
 
   const inputDefault = (
-    scope: { readonly teamId?: string; readonly projectId?: string },
+    { missionId, ...scope }: { readonly teamId?: string; readonly missionId?: string },
     when: string,
     values: JsonObject
-  ) =>
-    run(
-      Effect.flatMap(KitmanDb, db =>
-        updateInputDefault(db, { workspaceId, ...scope }, { loop: 'release', when, values, userId: person })
-      )
+  ) => {
+    const layer = missionId === undefined ? { workspaceId, ...scope } : { workspaceId, ...scope, projectId: missionId }
+
+    return run(
+      Effect.flatMap(KitmanDb, db => updateInputDefault(db, layer, { loop: 'release', when, values, userId: person }))
     )
+  }
 
   /** The Release Runs the Kit's When Clauses started, oldest first. */
   const releases = () =>
     run(
       Effect.flatMap(KitmanDb, db =>
         db
-          .select({ input: runs.inputJson, context: runs.contextJson, sources: runs.inputSourcesJson })
+          .select({ id: runs.id, input: runs.inputJson, context: runs.contextJson, sources: runs.inputSourcesJson })
           .from(runs)
           .where(eq(runs.workspaceId, workspaceId))
           .orderBy(asc(runs.createdAt), asc(runs.id))
       )
     )
 
-  return { workspaceId, team, project, done, inputDefault, releases }
+  /** Release now of the Project, previewed and then started as previewed. */
+  const releaseNow = (missionId: string) =>
+    run(
+      Effect.gen(function* () {
+        const service = yield* MissionReleases
+        const reader = { workspaceId, hiddenTeamIds: new Set<string>() }
+
+        const request = {
+          projectId: missionId,
+          actor: { actorType: 'human', actorId: person } as const,
+          requestedByUserId: person
+        }
+
+        const shown = yield* service.release(reader, { ...request, preview: true })
+
+        return yield* service.release(reader, { ...request, preview: false, confirm: shown.plan })
+      }).pipe(Effect.provideService(TeamReader, { person }))
+    )
+
+  return { workspaceId, team, repository, project, done, inputDefault, releases, releaseNow }
 }
 
 /** The shipped Release, run on the Input and context Kitman admitted it with, over a repository tagged 0.13.2. */
@@ -315,21 +350,30 @@ contract('the release flows of the guide, deployed with the shipped Kit', () => 
 
   afterAll(() => runtime.dispose())
 
-  it('versioned Projects on trunk: a Milestone of 0.14.0 - Title cuts 0.14.0-rc.1, and its close cuts 0.14.0', async () => {
+  it('versioned Projects on trunk: a Milestone of a Project planned for 0.14.0 cuts 0.14.0-rc.1, and its close cuts 0.14.0', async () => {
     const { workspaceId, team, project, done, inputDefault, releases } = await workspace('Versioned')
 
     await run(Effect.flatMap(ReleaseTriggers, triggers => triggers.setTeam(workspaceId, team.id, 'milestone')))
-    await inputDefault({ teamId: team.id }, 'milestone', { scheme: 'project-name' })
-    await inputDefault({ teamId: team.id }, 'project', { scheme: 'project-name' })
+    await inputDefault({ teamId: team.id }, 'milestone', { scheme: 'mission-version' })
+    await inputDefault({ teamId: team.id }, 'mission', { scheme: 'mission-version' })
 
-    const { tasks } = await project('0.14.0 - Title')
+    // As the migration leaves a Project project-name released as "0.14.0 - Title".
+    const { tasks } = await project('Title', '0.14.0')
 
     for (const task of tasks) await done(task.id)
 
     const [milestone, close] = await releases()
 
-    expect(milestone?.input).toMatchObject({ closesProject: false, scheme: 'project-name' })
-    expect(close?.input).toMatchObject({ closesProject: true, scheme: 'project-name' })
+    expect(milestone?.input).toMatchObject({
+      closesMission: false,
+      scheme: 'mission-version',
+      releaseScope: { kind: 'milestone', missionName: 'Title', plannedVersion: '0.14.0' }
+    })
+    expect(close?.input).toMatchObject({
+      closesMission: true,
+      scheme: 'mission-version',
+      releaseScope: { milestoneName: 'Second', plannedVersion: '0.14.0' }
+    })
 
     expect(await released(milestone)).toMatchObject({ tag: '0.14.0-rc.1' })
     expect(await released(close, 1)).toMatchObject({ tag: '0.14.0' })
@@ -340,37 +384,37 @@ contract('the release flows of the guide, deployed with the shipped Kit', () => 
 
     await run(Effect.flatMap(ReleaseTriggers, triggers => triggers.setTeam(workspaceId, team.id, 'milestone')))
 
-    const { projectId, tasks } = await project('Checkout redesign')
+    const { missionId, tasks } = await project('Checkout redesign')
 
     await run(
-      Effect.flatMap(ReleaseTriggers, triggers => triggers.setTargetBranch(workspaceId, projectId, 'release/checkout'))
+      Effect.flatMap(ReleaseTriggers, triggers => triggers.setTargetBranch(workspaceId, missionId, 'release/checkout'))
     )
-    await inputDefault({ projectId }, 'milestone', { prerelease: 'rc', deploy: false })
-    await inputDefault({ projectId }, 'project', { land: true })
+    await inputDefault({ missionId }, 'milestone', { prerelease: 'rc', deploy: false })
+    await inputDefault({ missionId }, 'mission', { land: true })
 
     for (const task of tasks) await done(task.id)
 
     const [milestone, close] = await releases()
 
     expect(milestone?.input).toMatchObject({
-      closesProject: false,
+      closesMission: false,
       branch: 'release/checkout',
       prerelease: 'rc',
       deploy: false
     })
     expect(milestone?.input).not.toHaveProperty('land')
     expect(milestone?.sources).toEqual(
-      expect.arrayContaining([{ field: 'prerelease', layer: 'project', when: 'milestone' }])
+      expect.arrayContaining([{ field: 'prerelease', layer: 'mission', when: 'milestone' }])
     )
 
     expect(close?.input).toMatchObject({
-      closesProject: true,
+      closesMission: true,
       branch: 'release/checkout',
       deliversInto: 'main',
       land: true
     })
     expect(close?.input).not.toHaveProperty('prerelease')
-    expect(close?.sources).toEqual(expect.arrayContaining([{ field: 'land', layer: 'project', when: 'project' }]))
+    expect(close?.sources).toEqual(expect.arrayContaining([{ field: 'land', layer: 'mission', when: 'mission' }]))
   }, 60_000)
 
   it("a release branch per Project as Kit code: the fork's When Clause values bind the same, below any Input Default", async () => {
@@ -381,26 +425,87 @@ contract('the release flows of the guide, deployed with the shipped Kit', () => 
 
     await run(Effect.flatMap(ReleaseTriggers, triggers => triggers.setTeam(workspaceId, team.id, 'milestone')))
 
-    const { projectId, tasks } = await project('Checkout redesign')
+    const { missionId, tasks } = await project('Checkout redesign')
 
     await run(
-      Effect.flatMap(ReleaseTriggers, triggers => triggers.setTargetBranch(workspaceId, projectId, 'release/checkout'))
+      Effect.flatMap(ReleaseTriggers, triggers => triggers.setTargetBranch(workspaceId, missionId, 'release/checkout'))
     )
     // An Input Default still wins over the Kit's values.
-    await inputDefault({ projectId }, 'milestone', { prerelease: 'beta' })
+    await inputDefault({ missionId }, 'milestone', { prerelease: 'beta' })
 
     for (const task of tasks) await done(task.id)
 
     const [milestone, close] = await releases()
 
     expect(milestone?.input).toMatchObject({
-      closesProject: false,
+      closesMission: false,
       branch: 'release/checkout',
       prerelease: 'beta',
       deploy: false
     })
     expect(milestone?.sources).toEqual(expect.arrayContaining([{ field: 'deploy', layer: 'kit' }]))
-    expect(close?.input).toMatchObject({ closesProject: true, branch: 'release/checkout', land: true })
+    expect(close?.input).toMatchObject({ closesMission: true, branch: 'release/checkout', land: true })
     expect(close?.input).not.toHaveProperty('prerelease')
+  }, 60_000)
+
+  it('a Release drained by the mission-version cutover starts again through Release now and releases the tag it would have', async () => {
+    const { workspaceId, team, repository, project, done, inputDefault, releases, releaseNow } =
+      await workspace('Drained')
+
+    await run(Effect.flatMap(ReleaseTriggers, triggers => triggers.setTeam(workspaceId, team.id, 'mission')))
+    await inputDefault({ teamId: team.id }, 'mission', { scheme: 'mission-version' })
+
+    // As the migration leaves a Project project-name released as "0.14.0 - Title".
+    const { missionId, tasks } = await project('Title', '0.14.0')
+
+    for (const task of tasks) await done(task.id)
+
+    const [drained] = await releases()
+
+    if (drained === undefined) throw new Error('No Release started')
+
+    // Admitted before the cutover, it read 0.14.0 from the name, published it, and was canceled by the drain.
+    await run(
+      Effect.flatMap(KitmanDb, db =>
+        Effect.gen(function* () {
+          yield* db
+            .update(runs)
+            .set({
+              status: 'canceled',
+              notResumableReason: 'Started before the planned version; start it again',
+              inputJson: sql`jsonb_set(${runs.inputJson} #- '{releaseScope,plannedVersion}', '{releaseScope,missionName}', '"0.14.0 - Title"') || '{"scheme": "project-name"}'::jsonb`
+            })
+            .where(eq(runs.id, drained.id))
+          yield* db.insert(releaseRecords).values({
+            id: `${drained.id}-release`,
+            workspaceId,
+            teamId: team.id,
+            repoBindingId: repository,
+            tag: '0.14.0',
+            version: '0.14.0',
+            prerelease: false,
+            revision: 'gated-1',
+            branch: 'main',
+            source: 'run',
+            runId: drained.id,
+            state: 'read',
+            publishedAt: toDate(wallClockMillis())
+          })
+        })
+      )
+    )
+
+    const started = await releaseNow(missionId)
+
+    expect(started.repositories[0]).toMatchObject({ continues: { runId: drained.id, tag: '0.14.0' } })
+
+    const again = (await releases()).find(entry => entry.id === started.repositories[0]?.runId)
+
+    expect(again?.input).toMatchObject({
+      scheme: 'mission-version',
+      closesMission: true,
+      continues: { runId: drained.id, tag: '0.14.0', revision: 'gated-1' }
+    })
+    expect(await released(again)).toMatchObject({ status: 'deployed', tag: '0.14.0' })
   }, 60_000)
 })

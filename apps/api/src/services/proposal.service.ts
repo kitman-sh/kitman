@@ -27,11 +27,11 @@ import {
   proposalChecks,
   proposalComments,
   proposalRevisions,
-  projects,
+  missions,
   proposals,
   teams
 } from '@kitman/db'
-import { readableProject, readableTeam } from '@kitman/db/team-reader'
+import { readableMission, readableTeam } from '@kitman/db/team-reader'
 import { and, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -39,7 +39,7 @@ import * as Layer from 'effect/Layer'
 import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import { Notifications, TaskCommands } from '@kitman/tasks/application'
-import { ProjectId, TeamId, UserId } from '@kitman/tasks/domain'
+import { MissionId, TeamId, UserId } from '@kitman/tasks/domain'
 import { taskActor, teamReaderOf, type ActorContext } from '../auth/actor-context'
 import { BadRequestError, ConflictError, NotFoundError } from '../http-error'
 import { Db, type DbValue } from '../infra/db'
@@ -381,13 +381,13 @@ export const ProposalServiceLive = Layer.effect(
     ) =>
       Effect.map(
         database
-          .select({ id: projects.id })
-          .from(projects)
+          .select({ id: missions.id })
+          .from(missions)
           .where(
             and(
-              eq(projects.id, projectId),
-              eq(projects.workspaceId, workspaceId),
-              readableProject(projects.id, teamReaderOf(actor))
+              eq(missions.id, projectId),
+              eq(missions.workspaceId, workspaceId),
+              readableMission(missions.id, teamReaderOf(actor))
             )
           )
           .limit(1),
@@ -454,7 +454,7 @@ export const ProposalServiceLive = Layer.effect(
         .create({
           workspaceId: proposal.workspaceId,
           teamId: TeamId.make(teamId),
-          ...(projectId === undefined ? undefined : { projectId: ProjectId.make(projectId) }),
+          ...(projectId === undefined ? undefined : { projectId: MissionId.make(projectId) }),
           title: proposal.title,
           description: proposal.summary,
           origin: { kind: 'manual' },

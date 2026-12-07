@@ -130,7 +130,7 @@ const shepherdOn = (
       readonly maxCycles?: number
       readonly notRun?: readonly string[]
       readonly branch?: string
-      readonly releaseTrigger?: 'merge' | 'milestone' | 'project' | 'manual'
+      readonly releaseTrigger?: 'merge' | 'milestone' | 'mission' | 'manual'
       readonly deliveryTarget?: 'default_branch' | 'epic_branch'
       readonly deliversTo?: { readonly target: 'default_branch' | 'epic_branch'; readonly layer: string }
       readonly epic?: typeof epic & { readonly own?: boolean }
@@ -625,7 +625,7 @@ describe('shepherd', () => {
     const releaseWhen = {
       trigger: 'milestone',
       layer: 'workspace',
-      fallback: { trigger: 'merge', reason: 'no_project' }
+      fallback: { trigger: 'merge', reason: 'no_mission' }
     } as const
 
     const run = await Effect.runPromise(
@@ -649,8 +649,8 @@ describe('shepherd', () => {
     expect(run.childLaunches).toEqual([{ step: 'released/release', loop: 'release', input: { revision: 'merged-1' } }])
   })
 
-  it('merges without starting Release while its Project releases per Milestone, and says so', async () => {
-    const releaseWhen = { trigger: 'milestone', layer: 'project' } as const
+  it('merges without starting Release while its Mission releases per Milestone, and says so', async () => {
+    const releaseWhen = { trigger: 'milestone', layer: 'mission' } as const
 
     const run = await Effect.runPromise(
       shepherdOn([green('h1')], {
@@ -669,7 +669,7 @@ describe('shepherd', () => {
 
     expect(output(run.result)).toEqual({
       status: 'merged',
-      reason: 'Merged at merged-1; Release runs when its Milestone is done, as its Project says',
+      reason: 'Merged at merged-1; Release runs when its Milestone is done, as its Mission says',
       fixRounds: 0,
       replies: 0,
       revision: 'merged-1',
@@ -709,7 +709,7 @@ describe('shepherd', () => {
     expect(run.childLaunches).toEqual([])
   })
 
-  it('releases on the merge when the Run overrides its Project, and passes the override to Release', async () => {
+  it('releases on the merge when the Run overrides its Mission, and passes the override to Release', async () => {
     const releaseWhen = { trigger: 'merge', layer: 'run' } as const
 
     const run = await Effect.runPromise(
@@ -813,7 +813,7 @@ describe('shepherd', () => {
   })
 
   it('merges a sub-task into its epic branch and hands the epic to Land epic instead of Release', async () => {
-    const deliversTo = { target: 'epic_branch', layer: 'project' } as const
+    const deliversTo = { target: 'epic_branch', layer: 'mission' } as const
 
     const run = await Effect.runPromise(
       shepherdOn([green('h1')], {
@@ -846,7 +846,7 @@ describe('shepherd', () => {
     ])
   })
 
-  const subTaskMerge = { deliversTo: { target: 'epic_branch', layer: 'project' } as const, epic }
+  const subTaskMerge = { deliversTo: { target: 'epic_branch', layer: 'mission' } as const, epic }
 
   const mergeable = {
     'looked/mergeable': event('change_request.mergeable', { changeRequestId: 'cr-1', mergeable: true }),
@@ -955,7 +955,7 @@ describe('shepherd', () => {
       shepherdOn([green('h1')], {
         fullAuto: true,
         input: {
-          deliversTo: { target: 'epic_branch', layer: 'project' },
+          deliversTo: { target: 'epic_branch', layer: 'mission' },
           epic: { ...epic, subTasksDone: true, own: true },
           taskId: 'task-epic'
         },
@@ -972,7 +972,7 @@ describe('shepherd', () => {
     const run = await Effect.runPromise(
       shepherdOn([green('h1')], {
         fullAuto: true,
-        input: { deliversTo: { target: 'epic_branch', layer: 'project' }, epic, branch: 'master' },
+        input: { deliversTo: { target: 'epic_branch', layer: 'mission' }, epic, branch: 'master' },
         events: {
           'looked/mergeable': event('change_request.mergeable', { changeRequestId: 'cr-1', mergeable: true }),
           'looked/approved': event('change_request.approval', {
@@ -1015,15 +1015,15 @@ describe('shepherd', () => {
   })
 
   describe('backports after a merge', () => {
-    const releaseWhen = { trigger: 'milestone', layer: 'project' } as const
+    const releaseWhen = { trigger: 'milestone', layer: 'mission' } as const
 
     const live = [
-      { branch: 'project/next', source: 'project', name: '0.15.0 - Release flows' },
+      { branch: 'project/next', source: 'mission', name: '0.15.0 - Release flows' },
       { branch: 'release/1.x', source: 'release', name: '1.4.2' }
     ] as const
 
     const offers = [
-      { mergedChangeRequestId: 'cr-1', branch: 'project/next', title: 'Backport to project/next', source: 'project' },
+      { mergedChangeRequestId: 'cr-1', branch: 'project/next', title: 'Backport to project/next', source: 'mission' },
       { mergedChangeRequestId: 'cr-1', branch: 'release/1.x', title: 'Backport to release/1.x', source: 'release' }
     ]
 

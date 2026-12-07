@@ -15,13 +15,13 @@ import {
   InboxQueries,
   VisionCommands,
   VisionQueries,
-  ProjectCommands,
-  ProjectQueries,
+  MissionCommands,
+  MissionQueries,
   TaskCommands,
   TaskQueries,
   TeamCommands
 } from './application'
-import { VisionNotFound, LastMember, PeopleOnly, ProjectNotFound, UserId, type Actor } from './domain'
+import { VisionNotFound, LastMember, PeopleOnly, MissionNotFound, UserId, type Actor } from './domain'
 import { TasksLive } from './infrastructure'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
@@ -60,15 +60,15 @@ contract('Private Projects and Visions on Postgres', () => {
         const cy = yield* person(workspaceId, 'cy')
         const actor: Actor = { type: 'human', id: ada }
         const team = yield* (yield* TeamCommands).createFirstTeam({ workspaceId, name: 'Platform', member: ada, actor })
-        const projects = yield* ProjectCommands
+        const missions = yield* MissionCommands
         const visions = yield* VisionCommands
-        const projectQueries = yield* ProjectQueries
+        const projectQueries = yield* MissionQueries
         const visionQueries = yield* VisionQueries
         const taskQueries = yield* TaskQueries
 
-        const stealth = yield* projects.create({ workspaceId, name: 'Stealth', actor })
+        const stealth = yield* missions.create({ workspaceId, name: 'Stealth', actor })
 
-        yield* projects.update({ workspaceId, projectId: stealth.id, visibility: 'private', actor })
+        yield* missions.update({ workspaceId, projectId: stealth.id, visibility: 'private', actor })
 
         const moonshot = yield* visions.create({ workspaceId, name: 'Moonshot', actor })
 
@@ -87,7 +87,7 @@ contract('Private Projects and Visions on Postgres', () => {
         })
 
         yield* (yield* TaskCommands).plan({ workspaceId, taskId: task.id, actor, projectId: stealth.id })
-        yield* projects.draftUpdate({
+        yield* missions.draftUpdate({
           workspaceId,
           projectId: stealth.id,
           ownerId: cy,
@@ -125,7 +125,7 @@ contract('Private Projects and Visions on Postgres', () => {
         )
 
         expect(yield* seen).toEqual({
-          project: new ProjectNotFound({ projectId: stealth.id })._tag,
+          project: new MissionNotFound({ projectId: stealth.id })._tag,
           vision: new VisionNotFound({ visionId: moonshot.id })._tag,
           projects: [],
           visions: ['Roadmap'],
@@ -151,11 +151,11 @@ contract('Private Projects and Visions on Postgres', () => {
           actor: cyActor
         })
 
-        expect(yield* asCy(cy, Effect.flip(unlinked))).toBeInstanceOf(ProjectNotFound)
+        expect(yield* asCy(cy, Effect.flip(unlinked))).toBeInstanceOf(MissionNotFound)
         expect(yield* asCy(cy, Effect.flip(relinked))).toBeInstanceOf(VisionNotFound)
         expect((yield* projectQueries.get({ workspaceId, projectId: stealth.id })).visionId).toBe(roadmap.id)
 
-        yield* projects.addMember({ workspaceId, projectId: stealth.id, userId: cy, actor })
+        yield* missions.addMember({ workspaceId, projectId: stealth.id, userId: cy, actor })
         yield* visions.addMember({ workspaceId, visionId: moonshot.id, userId: cy, actor })
 
         expect(yield* seen).toEqual({
@@ -166,7 +166,7 @@ contract('Private Projects and Visions on Postgres', () => {
           roadmap: ['Stealth'],
           task: { title: 'Quiet launch', projectId: stealth.id },
           search: ['Quiet launch'],
-          inbox: ['project_update']
+          inbox: ['mission_update']
         })
       })
     )
@@ -180,23 +180,23 @@ contract('Private Projects and Visions on Postgres', () => {
 
         const ada = yield* person(workspaceId, 'ada')
         const actor: Actor = { type: 'human', id: ada }
-        const projects = yield* ProjectCommands
+        const missions = yield* MissionCommands
         const visions = yield* VisionCommands
-        const project = yield* projects.create({ workspaceId, name: 'Vault', actor })
+        const project = yield* missions.create({ workspaceId, name: 'Vault', actor })
         const vision = yield* visions.create({ workspaceId, name: 'Vault goal', actor })
         const agent: Actor = { type: 'agent', id: 'agent-1' }
 
         expect(
           yield* Effect.flip(
-            projects.update({ workspaceId, projectId: project.id, visibility: 'private', actor: agent })
+            missions.update({ workspaceId, projectId: project.id, visibility: 'private', actor: agent })
           )
         ).toBeInstanceOf(PeopleOnly)
 
-        yield* projects.update({ workspaceId, projectId: project.id, visibility: 'private', actor })
+        yield* missions.update({ workspaceId, projectId: project.id, visibility: 'private', actor })
         yield* visions.update({ workspaceId, visionId: vision.id, visibility: 'private', actor })
 
         expect(
-          yield* Effect.flip(projects.removeMember({ workspaceId, projectId: project.id, userId: ada, actor }))
+          yield* Effect.flip(missions.removeMember({ workspaceId, projectId: project.id, userId: ada, actor }))
         ).toBeInstanceOf(LastMember)
         expect(
           yield* Effect.flip(visions.removeMember({ workspaceId, visionId: vision.id, userId: ada, actor }))
@@ -214,19 +214,19 @@ contract('Private Projects and Visions on Postgres', () => {
         // Cy owns the Workspace but is a member of neither private one.
         const cy = yield* person(workspaceId, 'cy')
         const actor: Actor = { type: 'human', id: ada }
-        const projects = yield* ProjectCommands
+        const missions = yield* MissionCommands
         const visions = yield* VisionCommands
-        const projectQueries = yield* ProjectQueries
+        const projectQueries = yield* MissionQueries
         const visionQueries = yield* VisionQueries
 
-        const open = yield* projects.create({ workspaceId, name: 'Open', actor })
-        const hidden = yield* projects.create({ workspaceId, name: 'Hidden', actor })
+        const open = yield* missions.create({ workspaceId, name: 'Open', actor })
+        const hidden = yield* missions.create({ workspaceId, name: 'Hidden', actor })
         const roadmap = yield* visions.create({ workspaceId, name: 'Roadmap', actor })
         const secret = yield* visions.create({ workspaceId, name: 'Secret', actor })
 
-        yield* projects.update({ workspaceId, projectId: hidden.id, visibility: 'private', actor })
+        yield* missions.update({ workspaceId, projectId: hidden.id, visibility: 'private', actor })
         yield* visions.update({ workspaceId, visionId: secret.id, visibility: 'private', actor })
-        yield* sql`INSERT INTO removed_vision_links (project_id, vision_id, linked_at, removed_at) VALUES
+        yield* sql`INSERT INTO removed_vision_links (mission_id, vision_id, linked_at, removed_at) VALUES
           (${open.id}, ${roadmap.id}, '2026-01-01T00:00:00Z', '2026-02-01T00:00:00Z'),
           (${open.id}, ${secret.id}, '2026-01-02T00:00:00Z', '2026-02-01T00:00:00Z'),
           (${hidden.id}, ${roadmap.id}, '2026-01-03T00:00:00Z', '2026-02-01T00:00:00Z')`
@@ -284,16 +284,16 @@ contract('Private Projects and Visions on Postgres', () => {
           const cy = yield* person(workspaceId, 'cy')
           const actor: Actor = { type: 'human', id: ada }
           const cyActor: Actor = { type: 'human', id: cy }
-          const projects = yield* ProjectCommands
+          const missions = yield* MissionCommands
           const visions = yield* VisionCommands
-          const open = yield* projects.create({ workspaceId, name: 'Open', actor })
+          const open = yield* missions.create({ workspaceId, name: 'Open', actor })
           const roadmap = yield* visions.create({ workspaceId, name: 'Roadmap', actor })
           const next = yield* visions.create({ workspaceId, name: 'Next', actor })
 
           yield* visions.linkProject({ workspaceId, visionId: roadmap.id, projectId: open.id, actor })
 
           const whileMadePrivate = <A, E, R>(
-            table: 'projects' | 'visions',
+            table: 'missions' | 'visions',
             target: string,
             change: Effect.Effect<A, E, R>
           ) =>
@@ -334,7 +334,7 @@ contract('Private Projects and Visions on Postgres', () => {
             })
 
           const servedBy = Effect.map(
-            sql<{ readonly vision_id: string | null }>`SELECT vision_id FROM projects WHERE id = ${open.id}`,
+            sql<{ readonly vision_id: string | null }>`SELECT vision_id FROM missions WHERE id = ${open.id}`,
             ([row]) => row?.vision_id
           )
 
@@ -347,12 +347,12 @@ contract('Private Projects and Visions on Postgres', () => {
             actor: cyActor
           })
 
-          expect(yield* whileMadePrivate('projects', open.id, link)).toEqual(
-            new ProjectNotFound({ projectId: open.id })
+          expect(yield* whileMadePrivate('missions', open.id, link)).toEqual(
+            new MissionNotFound({ projectId: open.id })
           )
           expect(yield* servedBy).toBe(roadmap.id)
-          expect(yield* whileMadePrivate('projects', open.id, unlink)).toEqual(
-            new ProjectNotFound({ projectId: open.id })
+          expect(yield* whileMadePrivate('missions', open.id, unlink)).toEqual(
+            new MissionNotFound({ projectId: open.id })
           )
           expect(yield* servedBy).toBe(roadmap.id)
           expect(yield* whileMadePrivate('visions', next.id, link)).toEqual(new VisionNotFound({ visionId: next.id }))
@@ -379,7 +379,7 @@ contract('Private Projects and Visions on Postgres', () => {
         const ada = yield* person(workspaceId, 'ada')
         const actor: Actor = { type: 'human', id: ada }
         const visions = yield* VisionCommands
-        const open = yield* (yield* ProjectCommands).create({ workspaceId, name: 'Open', actor })
+        const open = yield* (yield* MissionCommands).create({ workspaceId, name: 'Open', actor })
         const secret = yield* visions.create({ workspaceId, name: 'Secret', actor })
         const roadmap = yield* visions.create({ workspaceId, name: 'Roadmap', actor })
 

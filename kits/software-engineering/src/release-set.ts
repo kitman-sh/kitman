@@ -12,14 +12,14 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import releaseLoop, { ReleaseDraft } from './release'
 
-/** One repository a closed Milestone or Project ships, as `release.due` names it for the set. */
+/** One repository a closed Milestone or Mission ships, as `release.due` names it for the set. */
 export const SetRepository = Schema.Struct({
   repoBindingId: Schema.String,
   repository: Schema.optionalKey(Schema.String).annotate({
     description: "The repository's name, such as acme/app, which `order` can name it by."
   }),
   releaseScope: Schema.optionalKey(ReleaseScope),
-  closesProject: Schema.optionalKey(Schema.Boolean),
+  closesMission: Schema.optionalKey(Schema.Boolean),
   reopened: Schema.optionalKey(Schema.Boolean),
   branch: Schema.optionalKey(Schema.String).annotate({ description: 'The branch to gate and tag there.' })
 })
@@ -39,14 +39,14 @@ export const ReleaseSetInput = Schema.Struct({
   }),
   order: Schema.optional(Schema.Array(Schema.String)).annotate({
     description:
-      'The order repositories are tagged and deployed in, by repoBindingId or name; those it leaves out follow in the order given, and a name of no listed repository is skipped, so a Project-wide order fits a set that shipped in only some of them.'
+      'The order repositories are tagged and deployed in, by repoBindingId or name; those it leaves out follow in the order given, and a name of no listed repository is skipped, so a Mission-wide order fits a set that shipped in only some of them.'
   }),
   together: Schema.optional(Schema.Boolean).annotate({
     description:
-      "Set as a Project's Input Default: Kitman then records one release.due for all its repositories, which starts this Loop, in place of one each, which starts Release."
+      "Set as a Mission's Input Default: Kitman then records one release.due for all its repositories, which starts this Loop, in place of one each, which starts Release."
   }),
   releaseScope: Schema.optional(ReleaseScope).annotate({
-    description: 'The Milestone or Project whose completion started this release, and every Task it ships.'
+    description: 'The Milestone or Mission whose completion started this release, and every Task it ships.'
   })
 }).check(Schema.makeFilter(setProblem))
 
@@ -142,7 +142,7 @@ export const ordered = (repositories: readonly SetRepository[], order: readonly 
 const releaseInput = (repository: SetRepository) => ({
   repoBindingId: repository.repoBindingId,
   ...(repository.releaseScope === undefined ? undefined : { releaseScope: repository.releaseScope }),
-  ...(repository.closesProject === undefined ? undefined : { closesProject: repository.closesProject }),
+  ...(repository.closesMission === undefined ? undefined : { closesMission: repository.closesMission }),
   ...(repository.reopened === undefined ? undefined : { reopened: repository.reopened }),
   ...(repository.branch === undefined ? undefined : { branch: repository.branch })
 })
@@ -261,7 +261,7 @@ const settledWords = (results: readonly RepositoryResult[]) => {
 }
 
 /**
- * Releases a closed Milestone's or Project's repositories together: each one's Release gates, cuts and drafts its notes
+ * Releases a closed Milestone's or Mission's repositories together: each one's Release gates, cuts and drafts its notes
  * side by side, tagging nothing; one Question asks with every repository's notes; and only when every gate passed and
  * it is approved does each Release go on to tag and deploy, one at a time in `order`. Tags across repositories are
  * never atomic: a failure after the first tag undoes nothing, and the Output says which repositories tagged and deployed.
@@ -270,19 +270,19 @@ const releaseSet = defineLoop({
   id: 'release-set',
   version: '1.1.0',
   intent: {
-    goal: "Release the Milestone's or Project's repositories together, tagging none until every gate passes.",
+    goal: "Release the Milestone's or Mission's repositories together, tagging none until every gate passes.",
     doneWhen: [
       "The Output's `status` is one of `released`, `gate_failed`, `not_drafted`, `rejected`, `not_released` and `partly_released`, and its `reason` says which repositories tagged and deployed, or why none did.",
       "Each entry of `repositories` gives that repository's Release status and reason, whether it tagged and whether it deployed."
     ]
   },
   title: 'Release set',
-  description: "Releases a Milestone's or Project's repositories together, tagging none until every gate passes.",
+  description: "Releases a Milestone's or Mission's repositories together, tagging none until every gate passes.",
   input: ReleaseSetInput,
   output: ReleaseSetOutput,
   agents: {},
   checkout: 'none',
-  // Kitman records one release.due for all of a Project's repositories when its Input Default sets `together`.
+  // Kitman records one release.due for all of a Mission's repositories when its Input Default sets `together`.
   when: [
     {
       event: 'release.due',

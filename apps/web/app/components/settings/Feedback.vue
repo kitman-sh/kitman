@@ -169,15 +169,17 @@ const statusLabels: Record<FeedbackStatus, string> = {
   triaged: 'Triaged',
   in_progress: 'In progress',
   resolved: 'Resolved',
-  declined: 'Declined'
+  declined: 'Declined',
+  failed: 'Not sent'
 }
 
-const statusColors: Record<FeedbackStatus, 'neutral' | 'info' | 'success' | 'warning'> = {
+const statusColors: Record<FeedbackStatus, 'neutral' | 'info' | 'success' | 'warning' | 'error'> = {
   received: 'neutral',
   triaged: 'info',
   in_progress: 'info',
   resolved: 'success',
-  declined: 'warning'
+  declined: 'warning',
+  failed: 'error'
 }
 
 const summary = (item: SentFeedback) => {
@@ -247,6 +249,7 @@ const summary = (item: SentFeedback) => {
           <p class="mt-1 text-xs text-muted">
             Sent <time :datetime="item.createdAt">{{ item.createdAt.slice(0, 10) }}</time> · Feedback {{ item.id }}
           </p>
+          <p v-if="item.failureReason" class="mt-1 text-sm text-error">{{ item.failureReason }}</p>
           <dl v-if="item.resolution" class="mt-2 text-sm">
             <dt class="font-medium">Resolution</dt>
             <dd class="whitespace-pre-wrap">{{ item.resolution }}</dd>

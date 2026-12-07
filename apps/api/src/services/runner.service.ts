@@ -180,8 +180,8 @@ import { bindingForgeConnection } from './repo-binding.service'
 import { MemoryService } from './memory.service'
 import { programProposals, type ProposeInput } from './program-proposals'
 import { ProposalService } from './proposal.service'
-import { ProjectCommands } from '@kitman/tasks/application'
-import { ProjectId, UserId } from '@kitman/tasks/domain'
+import { MissionCommands } from '@kitman/tasks/application'
+import { MissionId, UserId } from '@kitman/tasks/domain'
 import { ContextPackService } from './context-pack.service'
 import {
   HostEffects,
@@ -639,7 +639,7 @@ export interface RunnerServiceValue {
     runnerId: string,
     lease: ProgramLease,
     projectId: string
-  ) => ReturnType<ProgramRunStoreValue['readProject']>
+  ) => ReturnType<ProgramRunStoreValue['readMission']>
   /** Drafts a Project Update for the person the program's Run acts for, as the Run's agent; a Run drafts once. */
   readonly draftUpdate?: (
     caller: ProgramCaller,
@@ -1302,7 +1302,7 @@ export const RunnerServiceLive = Layer.effect(
     const forgeConnections = Option.getOrUndefined(yield* Effect.serviceOption(ForgeConnectionService))
     const memoryService = Option.getOrUndefined(yield* Effect.serviceOption(MemoryService))
     const proposalService = Option.getOrUndefined(yield* Effect.serviceOption(ProposalService))
-    const projectCommands = Option.getOrUndefined(yield* Effect.serviceOption(ProjectCommands))
+    const projectCommands = Option.getOrUndefined(yield* Effect.serviceOption(MissionCommands))
 
     const proposing =
       forgeContent === undefined || memoryService === undefined || proposalService === undefined
@@ -4717,7 +4717,7 @@ export const RunnerServiceLive = Layer.effect(
           if (proposing === undefined) return yield* new BadRequestError('Project reads are not available')
           const programs = yield* authorizeProgramLease(caller, runnerId, lease)
 
-          return yield* programs.readProject(lease, { projectId }, proposing.readableAs)
+          return yield* programs.readMission(lease, { projectId }, proposing.readableAs)
         }),
       draftUpdate: (caller, runnerId, lease, request) =>
         Effect.gen(function* () {
@@ -4731,7 +4731,7 @@ export const RunnerServiceLive = Layer.effect(
             Effect.map(
               projectCommands.draftUpdate({
                 workspaceId: run.workspaceId,
-                projectId: ProjectId.make(request.projectId),
+                projectId: MissionId.make(request.projectId),
                 actor: { type: 'agent', id: `run:${run.id}` },
                 ownerId: UserId.make(run.actsFor),
                 health: request.health,

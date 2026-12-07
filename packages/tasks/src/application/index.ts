@@ -2,7 +2,7 @@ export * from './inbox'
 
 export * from './visions'
 
-export * from './projects'
+export * from './missions'
 
 export * from './labels'
 

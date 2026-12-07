@@ -142,7 +142,7 @@ describe('Task atoms', () => {
     })
   )
 
-  it.effect('send a plan of a Task as its Project and Milestone, or nothing to take it out', () =>
+  it.effect('send a plan of a Task as its Mission and Milestone, or nothing to take it out', () =>
     Effect.gen(function* () {
       const requests: string[] = []
 
@@ -418,8 +418,8 @@ describe('Task atoms', () => {
       yield* settled
 
       expect(requests.toSorted()).toEqual([
+        '/v1/workspaces/ws-1/missions',
         '/v1/workspaces/ws-1/my-tasks/subscribed',
-        '/v1/workspaces/ws-1/projects',
         '/v1/workspaces/ws-1/saved-views/view-1/tasks',
         '/v1/workspaces/ws-1/triage'
       ])

@@ -1,17 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { closesScope, releasesOn, releaseVersion, resolveReleaseTrigger, withProjectFallback } from './release-trigger'
+import { closesScope, releasesOn, releaseVersion, resolveReleaseTrigger, withMissionFallback } from './release-trigger'
 
 describe('resolveReleaseTrigger', () => {
   it('takes the most specific layer that sets one', () => {
-    expect(resolveReleaseTrigger({ project: 'project', team: 'milestone', workspace: 'merge' })).toEqual({
-      trigger: 'project',
-      layer: 'project'
+    expect(resolveReleaseTrigger({ mission: 'mission', team: 'milestone', workspace: 'merge' })).toEqual({
+      trigger: 'mission',
+      layer: 'mission'
     })
-    expect(resolveReleaseTrigger({ project: null, team: 'milestone', workspace: 'merge' })).toEqual({
+    expect(resolveReleaseTrigger({ mission: null, team: 'milestone', workspace: 'merge' })).toEqual({
       trigger: 'milestone',
       layer: 'team'
     })
-    expect(resolveReleaseTrigger({ run: 'merge', project: 'milestone', team: 'project' })).toEqual({
+    expect(resolveReleaseTrigger({ run: 'merge', mission: 'milestone', team: 'mission' })).toEqual({
       trigger: 'merge',
       layer: 'run'
     })
@@ -19,30 +19,30 @@ describe('resolveReleaseTrigger', () => {
 
   it('falls back to the Workspace, which releases on each merge until it says otherwise', () => {
     expect(resolveReleaseTrigger({})).toEqual({ trigger: 'merge', layer: 'workspace' })
-    expect(resolveReleaseTrigger({ workspace: 'project' })).toEqual({ trigger: 'project', layer: 'workspace' })
+    expect(resolveReleaseTrigger({ workspace: 'mission' })).toEqual({ trigger: 'mission', layer: 'workspace' })
   })
 })
 
-describe('withProjectFallback', () => {
+describe('withMissionFallback', () => {
   it('releases a Task in no Project on merge under a milestone or project trigger, keeping what was set', () => {
-    const fellBack = withProjectFallback({ trigger: 'milestone', layer: 'workspace' }, false)
+    const fellBack = withMissionFallback({ trigger: 'milestone', layer: 'workspace' }, false)
 
     expect(fellBack).toEqual({
       trigger: 'milestone',
       layer: 'workspace',
-      fallback: { trigger: 'merge', reason: 'no_project' }
+      fallback: { trigger: 'merge', reason: 'no_mission' }
     })
     expect(releasesOn(fellBack)).toBe('merge')
-    expect(releasesOn(withProjectFallback({ trigger: 'project', layer: 'team' }, false))).toBe('merge')
+    expect(releasesOn(withMissionFallback({ trigger: 'mission', layer: 'team' }, false))).toBe('merge')
   })
 
   it('keeps the trigger for a Task in a Project, under manual, and when the Run set its own', () => {
-    expect(withProjectFallback({ trigger: 'milestone', layer: 'team' }, true)).toEqual({
+    expect(withMissionFallback({ trigger: 'milestone', layer: 'team' }, true)).toEqual({
       trigger: 'milestone',
       layer: 'team'
     })
-    expect(releasesOn(withProjectFallback({ trigger: 'manual', layer: 'workspace' }, false))).toBe('manual')
-    expect(releasesOn(withProjectFallback({ trigger: 'milestone', layer: 'run' }, false))).toBe('milestone')
+    expect(releasesOn(withMissionFallback({ trigger: 'manual', layer: 'workspace' }, false))).toBe('manual')
+    expect(releasesOn(withMissionFallback({ trigger: 'milestone', layer: 'run' }, false))).toBe('milestone')
   })
 })
 

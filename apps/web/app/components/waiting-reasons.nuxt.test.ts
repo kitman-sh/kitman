@@ -159,10 +159,10 @@ describe('a dialog’s Cancel while its request is sent', () => {
     )
   })
 
-  test('Cancel on New project says it waits for the creation, in the neutral disabled style', async () => {
+  test('Cancel on New mission says it waits for the creation, in the neutral disabled style', async () => {
     expect(
-      await cancelWhileCreating(MissionCreateModal, 'project-name', 'create-project-form', 'Create project')
-    ).toEqual(waitsWith('Wait until the Project is created'))
+      await cancelWhileCreating(MissionCreateModal, 'project-name', 'create-project-form', 'Create mission')
+    ).toEqual(waitsWith('Wait until the Mission is created'))
   })
 
   test('Cancel on Create Team says it waits for the creation, in the neutral disabled style', async () => {

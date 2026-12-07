@@ -161,23 +161,25 @@ export const setLoopScheduleAtom = kitmanRuntime.fn(
     withApi(api => api.setLoopSchedule(input.workspaceId, input.loopId, { on: input.on }))
 )
 
-/** The newest Run of each listed Loop, by the Loops' ids joined with commas, in the whole Workspace when `teamId` is empty. */
-export const latestLoopRunsAtom = Atom.family((workspaceId: string) =>
-  Atom.family((teamId: string) =>
-    Atom.family((loops: string) =>
-      kitmanRuntime.atom(
-        loops === ''
-          ? Effect.succeed({ items: [] })
-          : withApi(api =>
-              api.listLatestLoopRuns(workspaceId, {
-                loops: loops.split(','),
-                ...(teamId === '' ? undefined : { teamId })
-              })
-            )
-      )
-    )
+/**
+ * The newest Run of each listed Loop, by `<workspace>/<team>/<loops>` with the Loops' ids joined with commas, in the
+ * whole Workspace when the team is empty. One family, so the module holds every atom a page has mounted.
+ */
+export const latestLoopRunsAtom = Atom.family((key: `${string}/${string}/${string}`) => {
+  const [workspaceId = '', teamId = '', ...rest] = key.split('/')
+  const loops = rest.join('/')
+
+  return kitmanRuntime.atom(
+    loops === ''
+      ? Effect.succeed({ items: [] })
+      : withApi(api =>
+          api.listLatestLoopRuns(workspaceId, {
+            loops: loops.split(','),
+            ...(teamId === '' ? undefined : { teamId })
+          })
+        )
   )
-)
+})
 
 /** The newest listed Run whose every Step succeeded, to show what a Run of the Loop looks like. */
 export const typicalRun = (items: readonly RunListItem[]) =>

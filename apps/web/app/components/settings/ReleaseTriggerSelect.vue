@@ -16,7 +16,7 @@ import {
 
 /** One layer's release trigger: the Workspace's default, a Team's or a Project's, which inherit when unset. */
 const props = defineProps<{
-  layer: 'workspace' | 'team' | 'project'
+  layer: 'workspace' | 'team' | 'mission'
   workspaceId: string
   teamId?: string
   projectId?: string
@@ -79,7 +79,7 @@ const change = async (next: ReleaseTriggerChoice) => {
       ? { layer: 'workspace', workspaceId: props.workspaceId, trigger }
       : props.layer === 'team'
         ? { layer: 'team', teamId: props.teamId ?? '', trigger }
-        : { layer: 'project', workspaceId: props.workspaceId, projectId: props.projectId ?? '', trigger }
+        : { layer: 'mission', workspaceId: props.workspaceId, missionId: props.projectId ?? '', trigger }
   )
 
   saving.value = false

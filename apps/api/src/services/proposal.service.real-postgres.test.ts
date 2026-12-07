@@ -6,8 +6,8 @@ import {
   members,
   notifications,
   organizations,
-  projectMembers,
-  projects,
+  missionMembers,
+  missions,
   proposalApplications,
   proposalRevisions,
   proposals,
@@ -457,13 +457,13 @@ contract('ProposalService on PostgreSQL in a Team of one', () => {
           { id: `${busyTeam}-${busyStarter}`, teamId: busyTeam, userId: busyStarter, createdAt: now },
           { id: `${busyPrivateTeam}-${busyStarter}`, teamId: busyPrivateTeam, userId: busyStarter, createdAt: now }
         ])
-        yield* db.insert(projects).values([
+        yield* db.insert(missions).values([
           { id: release, workspaceId: workspace, name: '0.11.0 - Loop stability', status: 'active' },
           { id: dropped, workspaceId: workspace, name: 'Dropped', status: 'active' },
           { id: hidden, workspaceId: workspace, name: 'Hidden', status: 'active', visibility: 'private' },
           { id: busyPrivate, workspaceId: busy, name: 'Private', status: 'active', visibility: 'private' }
         ])
-        yield* db.insert(projectMembers).values({ projectId: busyPrivate, userId: busyStarter })
+        yield* db.insert(missionMembers).values({ missionId: busyPrivate, userId: busyStarter })
       })
     )
   )
@@ -573,7 +573,7 @@ contract('ProposalService on PostgreSQL in a Team of one', () => {
       const made = yield* proposeFromRun(runAlone('run-dropped'), dropped)
 
       yield* Effect.promise(() =>
-        alone.runPromise(Effect.flatMap(Db, db => db.delete(projects).where(eq(projects.id, dropped))))
+        alone.runPromise(Effect.flatMap(Db, db => db.delete(missions).where(eq(missions.id, dropped))))
       )
       filedInto.length = 0
 

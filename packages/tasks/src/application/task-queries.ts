@@ -15,7 +15,7 @@ import {
   TaskCannotStart,
   TaskDelivery,
   TaskWaitingOn,
-  ProjectId,
+  MissionId,
   LabelId,
   MilestoneId,
   Priority,
@@ -44,7 +44,7 @@ import {
 } from '../domain'
 import {
   LabelRepository,
-  ProjectRepository,
+  MissionRepository,
   TaskDeliveryRepository,
   TaskRelationRepository,
   TaskRepository,
@@ -82,7 +82,7 @@ export const TaskView = Schema.Struct({
   repoBindingId: Schema.optionalKey(Schema.String),
   parentId: Schema.optionalKey(TaskId),
   labels: Schema.Array(Schema.Struct({ id: LabelId, name: Schema.String, color: Schema.String })),
-  projectId: Schema.optionalKey(ProjectId),
+  projectId: Schema.optionalKey(MissionId),
   milestoneId: Schema.optionalKey(MilestoneId),
   sortKey: Schema.String,
   startedAt: Schema.optionalKey(Schema.String),
@@ -424,7 +424,7 @@ export const TaskQueriesLive = Layer.effect(
     const keys = yield* TaskKeys
     const labelRepository = yield* LabelRepository
     const typeRepository = yield* TaskTypeRepository
-    const projectRepository = yield* ProjectRepository
+    const projectRepository = yield* MissionRepository
     const relationRepository = yield* TaskRelationRepository
     const notificationRepository = yield* NotificationRepository
     const directory = yield* TeamDirectory

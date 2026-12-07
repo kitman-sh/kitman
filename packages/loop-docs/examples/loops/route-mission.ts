@@ -1,4 +1,4 @@
-// #region route-project
+// #region route-mission
 import { agent, call, callableLoops, defineLoop } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -22,9 +22,9 @@ const Pick = Schema.Struct({
 })
 
 export default defineLoop({
-  id: 'route-project',
-  title: 'Route a Project',
-  input: Schema.Struct({ projectId: Schema.String.annotate({ description: 'The Project whose Tasks to route' }) }),
+  id: 'route-mission',
+  title: 'Route a Mission',
+  input: Schema.Struct({ missionId: Schema.String.annotate({ description: 'The Mission whose Tasks to route' }) }),
   output: Schema.Struct({
     routed: Schema.Array(Schema.Struct({ taskId: Schema.String, loop: Schema.String, ended: Schema.String }))
   }),
@@ -47,7 +47,7 @@ export default defineLoop({
     'verify',
     'write_back'
   ],
-  run: ({ projectId }) =>
+  run: ({ missionId }) =>
     Effect.gen(function* () {
       const { loops } = yield* callableLoops('catalog')
 
@@ -59,7 +59,7 @@ export default defineLoop({
         .join('\n')
 
       const { picks } = yield* router('pick', {
-        prompt: `Read Project ${projectId}'s open Tasks and pick, for each, one of these Loops to run on it, with the Input it takes:\n${catalog}`,
+        prompt: `Read Mission ${missionId}'s open Tasks and pick, for each, one of these Loops to run on it, with the Input it takes:\n${catalog}`,
         output: Pick
       })
 

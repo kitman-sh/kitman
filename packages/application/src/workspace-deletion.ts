@@ -66,7 +66,9 @@ const shared = {
   shipped_kits: 'The Kits Kitman ships, shared by every Workspace.',
   admission_holds: "The control plane's hold on admitting new Runs, which no Workspace owns.",
   kitman_feedback: "Feedback sent to Kitman is Kitman's, filed as a Task in its own Workspace.",
-  feedback_fingerprints: "Kitman's fold of its Feedback bugs into Tasks in its own Workspace."
+  feedback_fingerprints: "Kitman's fold of its Feedback bugs into Tasks in its own Workspace.",
+  feedback_sender_keys:
+    'A random key, never derived from the Workspace, that its Feedback still pending is forwarded under.'
 } as const satisfies Record<string, string>
 
 /** Foreign keys from kept rows to erased ones that the deletion clears first, as `table.column`. */

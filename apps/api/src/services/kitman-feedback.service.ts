@@ -1,4 +1,4 @@
-import { KitmanDb } from '@kitman/application'
+import { FeedbackForwarder, feedbackSenderKey, KitmanDb, settledFeedbackStatuses } from '@kitman/application'
 import { BugEvidenceRefused, type BugEvidence, type BugFailure } from '@kitman/core/bug-evidence'
 import { hmacSha256, timingSafeEqualText, digestSha256 } from '@kitman/core/crypto'
 import {
@@ -21,6 +21,7 @@ import {
   type SentFeedbackListQuery,
   canonicalFailure,
   feedbackStatus,
+  FeedbackStatus,
   feedbackPayloadText,
   feedbackTaskTitle,
   FeedbackRefused,
@@ -29,6 +30,12 @@ import {
   refuseCredentials
 } from '@kitman/core/kitman-feedback'
 import { decodeJsonStringOption } from '@kitman/core/json'
+import {
+  type FeedbackIntakeReceipt,
+  type FeedbackIntakeStatus,
+  validateFeedbackIntake
+} from '@kitman/core/kitman-feedback-intake'
+import { wallClockMillis } from '@kitman/core/time'
 import {
   agentMaySendBug,
   createId,
@@ -59,10 +66,12 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Redacted from 'effect/Redacted'
+import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
 import type { ActorContext } from '../auth/actor-context'
-import { BadRequestError, ForbiddenError, NotFoundError, OperationalHttpError } from '../http-error'
+import { BadRequestError, ForbiddenError, HttpError, NotFoundError, OperationalHttpError } from '../http-error'
 import { AppConfig } from '../infra/config'
+import { fixedWindowLimit } from '../infra/fixed-window-limit'
 import { releasedKitmanVersion, senderBugEvidence } from './bug-evidence'
 import { requireTeamContentAccessForActor, WorkspaceAccessService } from './workspace-access.service'
 
@@ -73,7 +82,9 @@ export type FeedbackSender =
 export type FiledFeedback = {
   readonly submissionId: string
   readonly payload: FeedbackPayload
-  readonly workspaceId: string
+  /** None for Feedback from the public intake, whose sender is only its reported senderKey. */
+  readonly workspaceId: string | null
+  readonly senderKey?: string
   readonly sender: FeedbackSender
   readonly id?: string
 }
@@ -154,6 +165,8 @@ const asHttp = (error: Error): Error => {
         return new BadRequestError(error.message)
       case 'not_configured':
         return new OperationalHttpError(503, 'feedback_not_configured', error.message)
+      case 'forwarding_off':
+        return new OperationalHttpError(503, 'feedback_forwarding_off', error.message)
       case 'not_feedback_task':
       case 'draft_not_found':
         return new NotFoundError(error.message)
@@ -192,7 +205,7 @@ export const previewFeedback = (
 
     yield* deps.requireWorkspaceMember(actor, workspaceId)
 
-    if (!deps.configured) return yield* refuse('not_configured')
+    if (!deps.configured) return yield* refuse('forwarding_off')
 
     yield* refuseCredentials(input.text)
 
@@ -241,7 +254,7 @@ export const sendFeedback = (
 
     yield* deps.requireWorkspaceMember(actor, workspaceId)
 
-    if (!deps.configured) return yield* refuse('not_configured')
+    if (!deps.configured) return yield* refuse('forwarding_off')
 
     const previewed = previewedPayload(deps.tokenSecret, input.previewToken, workspaceId, actor.userId)
 
@@ -297,7 +310,7 @@ export const sendFeedbackBug = (
 
     yield* deps.requireWorkspaceMember(actor, workspaceId)
 
-    if (!deps.configured) return yield* refuse('not_configured')
+    if (!deps.configured) return yield* refuse('forwarding_off')
 
     if (!(yield* deps.agentMaySendBug(workspaceId))) return yield* refuse('agent_bugs_off')
 
@@ -378,6 +391,16 @@ interface KitmanFeedbackServiceValue {
     taskId: string,
     input: FeedbackResolve
   ) => Effect.Effect<FeedbackResolution, Error>
+  /** ADR-0111's public intake: unauthenticated, so it validates only what it can. `source` is the client's address. */
+  readonly intake: (body: Schema.Json, source: string) => Effect.Effect<FeedbackIntakeReceipt, Error>
+  /** With `after`, waits until the status version differs from it or the intake's request limit passes. */
+  readonly intakeStatus: (
+    receiptId: string,
+    statusToken: string,
+    after?: string,
+    /** Ends the wait for a change once the client has gone. */
+    signal?: AbortSignal
+  ) => Effect.Effect<FeedbackIntakeStatus, Error>
 }
 
 export class KitmanFeedbackService extends Context.Service<KitmanFeedbackService, KitmanFeedbackServiceValue>()(
@@ -400,16 +423,44 @@ const FiledEvidence = Schema.Struct({
   evidence: Schema.Struct({ failures: Schema.Array(Schema.Struct({ runId: Schema.String })) })
 })
 
-/** A folded bug's evidence on its Task: only Runs not already there, and never its sender's text. */
-const foldedBugNote = (payload: FeedbackPayload, failures: readonly BugFailure[], workspacesHit: number) =>
+const sendersReach = (verifiedWorkspaces: number, sendersReported: number) => {
+  const reported = `Reported by ${sendersReported} ${sendersReported === 1 ? 'sender' : 'senders'}.`
+
+  if (sendersReported === 0) return `Workspaces hit: ${verifiedWorkspaces}.`
+
+  return verifiedWorkspaces === 0 ? reported : `Workspaces hit: ${verifiedWorkspaces}. ${reported}`
+}
+
+/**
+ * A folded bug's evidence on its Task: only Runs not already there, and never its sender's text. Senders from the
+ * public intake are counted as reported, never as verified Workspaces.
+ */
+const foldedBugNote = (
+  payload: FeedbackPayload,
+  failures: readonly BugFailure[],
+  verifiedWorkspaces: number,
+  sendersReported: number
+) =>
   [
-    `Another Kitman Feedback bug folded into this Task. Workspaces hit: ${workspacesHit}.`,
+    `Another Kitman Feedback bug folded into this Task. ${sendersReach(verifiedWorkspaces, sendersReported)}`,
     ...(failures.length === 0
       ? []
       : [JSON.stringify({ kitmanVersion: payload.kitmanVersion, hosting: payload.hosting, failures }, null, 2)])
   ].join('\n\n')
 
 const toError = (cause: unknown) => (cause instanceof Error ? cause : new Error(String(cause)))
+
+const isFeedbackStatus = Schema.is(FeedbackStatus)
+
+/** How long reading Feedback waits for the intake before it answers with the statuses it already has. */
+const intakeRefreshWaitMs = 5_000
+
+/** How long a status request with `after` waits for a change before it answers anyway. */
+export const intakeStatusWaitMs = 25_000
+
+const intakeStatusPollMs = 500
+
+const intakeRateWindowMs = 60 * 60_000
 
 export const KitmanFeedbackServiceLive = Layer.effect(
   KitmanFeedbackService,
@@ -420,8 +471,10 @@ export const KitmanFeedbackServiceLive = Layer.effect(
     const tasks = yield* TaskCommands
     const notifications = yield* Notifications
     const context = yield* Effect.context<KitmanDb | WorkspaceAccessService | AppConfig>()
+    const forwarder = yield* FeedbackForwarder
     const hosting = config.hosting ?? DefaultKitmanHosting
     const destination = config.feedback
+    const tokenSecret = Redacted.value(config.betterAuthSecret)
 
     const fileAs = (tx: Transaction, to: Destination, feedback: FiledFeedback, feedbackId: string, related?: string) =>
       Effect.gen(function* () {
@@ -471,11 +524,17 @@ export const KitmanFeedbackServiceLive = Layer.effect(
           .where(eq(kitmanFeedback.taskId, taskId))
 
         const [hit] = yield* tx
-          .select({ workspaces: sql<number>`count(distinct ${kitmanFeedback.senderWorkspaceId})::int` })
+          .select({
+            workspaces: sql<number>`count(distinct ${kitmanFeedback.senderWorkspaceId})::int`,
+            senders: sql<number>`count(distinct ${kitmanFeedback.senderKey})::int`
+          })
           .from(kitmanFeedback)
           .where(eq(kitmanFeedback.taskId, taskId))
 
-        const workspacesHit = hit?.workspaces ?? 1
+        const verifiedWorkspaces = hit?.workspaces ?? 0
+        const sendersReported = hit?.senders ?? 0
+        // ADR-0111: an intake bug's Workspaces hit are its distinct reported senders.
+        const workspacesHit = verifiedWorkspaces + sendersReported
 
         const reported = new Set(
           folded
@@ -493,8 +552,8 @@ export const KitmanFeedbackServiceLive = Layer.effect(
           workspaceId: to.workspaceId,
           taskId,
           kind: 'note',
-          content: foldedBugNote(feedback.payload, newFailures, workspacesHit),
-          metadataJson: { kitmanFeedbackId: feedbackId, workspacesHit },
+          content: foldedBugNote(feedback.payload, newFailures, verifiedWorkspaces, sendersReported),
+          metadataJson: { kitmanFeedbackId: feedbackId, workspacesHit, sendersReported },
           actorType: feedbackActor.type,
           actorId: feedbackActor.id
         })
@@ -558,6 +617,45 @@ export const KitmanFeedbackServiceLive = Layer.effect(
         return current
       })
 
+    const feedbackRow = (feedback: FiledFeedback, id: string) => ({
+      id,
+      submissionId: feedback.submissionId,
+      kind: feedback.payload.kind,
+      // SAFETY: a payload is plain JSON by its schema.
+      payload: feedback.payload as never,
+      senderWorkspaceId: feedback.workspaceId,
+      senderKey: feedback.senderKey ?? null,
+      senderType: feedback.sender.type,
+      senderId: feedback.sender.id,
+      senderRunId: feedback.sender.type === 'agent' ? (feedback.sender.runId ?? null) : null,
+      status: 'received' as const
+    })
+
+    const firstSubmission = (feedback: FiledFeedback, inserted: readonly { readonly id: string }[], id: string) =>
+      inserted.length > 0
+        ? Effect.succeed({ id })
+        : db
+            .select({ id: kitmanFeedback.id })
+            .from(kitmanFeedback)
+            .where(eq(kitmanFeedback.submissionId, feedback.submissionId))
+            .pipe(Effect.map(([first]) => ({ id: first?.id ?? id })))
+
+    /** Without Kitman's Workspace, Feedback is kept here and the worker forwards it to the public intake. */
+    const storeToForward = (feedback: FiledFeedback, workspaceId: string) =>
+      Effect.gen(function* () {
+        yield* feedbackSenderKey(workspaceId).pipe(Effect.provideService(KitmanDb, db))
+
+        const id = feedback.id ?? createId()
+
+        const inserted = yield* db
+          .insert(kitmanFeedback)
+          .values({ ...feedbackRow(feedback, id), forwardState: 'pending' })
+          .onConflictDoNothing()
+          .returning({ id: kitmanFeedback.id })
+
+        return yield* firstSubmission(feedback, inserted, id)
+      })
+
     const existing = (submissionId: string) =>
       db
         .select({ id: kitmanFeedback.id })
@@ -569,10 +667,15 @@ export const KitmanFeedbackServiceLive = Layer.effect(
       Effect.gen(function* () {
         const to = destination
 
-        if (to === undefined) return yield* refuse('not_configured')
-
         // The filing path checks again before it writes, whatever reached it.
         if ('text' in feedback.payload) yield* refuseCredentials(feedback.payload.text)
+
+        if (to === undefined) {
+          if (config.feedbackIntakeUrl === undefined || feedback.workspaceId === null)
+            return yield* refuse('forwarding_off')
+
+          return yield* storeToForward(feedback, feedback.workspaceId)
+        }
 
         const failure = canonicalFailure(feedback.payload)
         const fingerprint = failure === undefined ? undefined : fingerprintOf(failure)
@@ -583,18 +686,7 @@ export const KitmanFeedbackServiceLive = Layer.effect(
 
             const inserted = yield* tx
               .insert(kitmanFeedback)
-              .values({
-                id,
-                submissionId: feedback.submissionId,
-                kind: feedback.payload.kind,
-                // SAFETY: a payload is plain JSON by its schema.
-                payload: feedback.payload as never,
-                senderWorkspaceId: feedback.workspaceId,
-                senderType: feedback.sender.type,
-                senderId: feedback.sender.id,
-                senderRunId: feedback.sender.type === 'agent' ? (feedback.sender.runId ?? null) : null,
-                status: 'received'
-              })
+              .values(feedbackRow(feedback, id))
               .onConflictDoNothing()
               .returning({ id: kitmanFeedback.id })
 
@@ -816,8 +908,8 @@ export const KitmanFeedbackServiceLive = Layer.effect(
       requireWorkspaceMember: access.requireWorkspaceMember,
       hosting,
       kitmanVersion: config.build?.version,
-      tokenSecret: Redacted.value(config.betterAuthSecret),
-      configured: destination !== undefined,
+      tokenSecret,
+      configured: destination !== undefined || config.feedbackIntakeUrl !== undefined,
       evidence: (actor, input) => senderBugEvidence(actor, input).pipe(Effect.provideContext(context)),
       agentMaySendBug: workspaceId =>
         db
@@ -867,6 +959,9 @@ export const KitmanFeedbackServiceLive = Layer.effect(
       ),
       resolution: kitmanFeedback.resolution,
       fixReleaseTag: kitmanFeedback.fixReleaseTag,
+      forwardState: kitmanFeedback.forwardState,
+      forwardError: kitmanFeedback.forwardError,
+      intakeStatus: kitmanFeedback.intakeStatus,
       createdAt: kitmanFeedback.createdAt,
       cursorAt: utcCursorInstantOf(kitmanFeedback.createdAt),
       stateCategory: taskRows.stateCategory
@@ -878,8 +973,36 @@ export const KitmanFeedbackServiceLive = Layer.effect(
       readonly ownPayload: unknown
       readonly resolution: string | null
       readonly fixReleaseTag: string | null
+      readonly forwardState: 'pending' | 'forwarded' | 'failed' | null
+      readonly forwardError: string | null
+      readonly intakeStatus: string | null
       readonly createdAt: Date
       readonly stateCategory: TaskStateCategory | null
+    }
+
+    const statusOf = (row: SentRow): SentFeedback['status'] => {
+      if (row.forwardState === 'failed') return 'failed'
+
+      if (row.stateCategory !== null) return feedbackStatus(row.stateCategory, row.resolution !== null)
+
+      return isFeedbackStatus(row.intakeStatus) ? row.intakeStatus : 'received'
+    }
+
+    /** A forwarded Feedback's status is the intake's, read again whenever its sender reads it until it settles. */
+    const withIntakeStatus = <Row extends SentRow, E>(
+      rows: readonly Row[],
+      again: Effect.Effect<readonly Row[], E>,
+      shown = rows.length
+    ) => {
+      const open = rows
+        .slice(0, shown)
+        .flatMap(row =>
+          row.forwardState === 'forwarded' && !settledFeedbackStatuses.includes(row.intakeStatus ?? '') ? [row.id] : []
+        )
+
+      return open.length === 0
+        ? Effect.succeed(rows)
+        : Effect.andThen(Effect.ignore(forwarder.refresh(open).pipe(Effect.timeout(intakeRefreshWaitMs))), again)
     }
 
     const sent = (row: SentRow): SentFeedback => ({
@@ -887,7 +1010,8 @@ export const KitmanFeedbackServiceLive = Layer.effect(
       kind: row.kind,
       // SAFETY: only a validated payload is ever filed.
       ...(row.ownPayload === null ? undefined : { payload: row.ownPayload as NonNullable<SentFeedback['payload']> }),
-      status: row.stateCategory === null ? 'received' : feedbackStatus(row.stateCategory, row.resolution !== null),
+      status: statusOf(row),
+      ...(row.forwardState === 'failed' && row.forwardError !== null ? { failureReason: row.forwardError } : undefined),
       ...(row.resolution === null ? undefined : { resolution: row.resolution }),
       ...(row.fixReleaseTag === null ? undefined : { fixReleaseTag: row.fixReleaseTag }),
       createdAt: row.createdAt.toISOString()
@@ -908,7 +1032,7 @@ export const KitmanFeedbackServiceLive = Layer.effect(
         const limit = query.limit ?? defaultListLimit
         const after = query.cursor === undefined ? undefined : yield* decodeListCursor(query.cursor, workspaceId)
 
-        const rows = yield* sentQuery(
+        const read = sentQuery(
           actor,
           and(
             eq(kitmanFeedback.senderWorkspaceId, workspaceId),
@@ -917,6 +1041,8 @@ export const KitmanFeedbackServiceLive = Layer.effect(
               : sql`(${kitmanFeedback.createdAt}, ${kitmanFeedback.id}) < (${after.createdAt}::timestamptz, ${after.id})`
           )
         ).limit(limit + 1)
+
+        const rows = yield* withIntakeStatus(yield* read, read, limit)
 
         const page = rows.slice(0, limit)
         const last = page.at(-1)
@@ -933,10 +1059,12 @@ export const KitmanFeedbackServiceLive = Layer.effect(
       Effect.gen(function* () {
         yield* access.requireWorkspaceMember(actor, workspaceId)
 
-        const [item] = yield* sentQuery(
+        const read = sentQuery(
           actor,
           and(eq(kitmanFeedback.senderWorkspaceId, workspaceId), eq(kitmanFeedback.id, feedbackId))
         )
+
+        const [item] = yield* withIntakeStatus(yield* read, read)
 
         // Another Workspace's Feedback reads as missing, not forbidden.
         if (item === undefined) return yield* new NotFoundError('Feedback not found')
@@ -1011,6 +1139,99 @@ export const KitmanFeedbackServiceLive = Layer.effect(
         return yield* refuse('not_feedback_task')
       }).pipe(Effect.mapError(error => asHttp(toError(error))))
 
+    // ponytail: per API process and in memory, as the Pairing Code limit is.
+    const intakeRequests = fixedWindowLimit(intakeRateWindowMs)
+
+    const allowIntake = (source: string, now: number) =>
+      config.feedbackIntakeRateLimit === undefined || intakeRequests(source, now, config.feedbackIntakeRateLimit)
+
+    /** Derived, not stored, so a retried submission answers the same token. */
+    const statusTokenOf = (receiptId: string) =>
+      hmacSha256(tokenSecret, `kitman-feedback-intake-status.v1:${receiptId}`, 'base64url')
+
+    const intake = (body: Schema.Json, source: string) =>
+      Effect.gen(function* () {
+        if (destination === undefined) return yield* refuse('not_configured')
+
+        if (!allowIntake(source, wallClockMillis()))
+          return yield* new HttpError(
+            429,
+            'rate_limited',
+            'Too many Kitman Feedback requests from this address; try later'
+          )
+
+        const validated = validateFeedbackIntake(body)
+
+        if (Result.isFailure(validated))
+          return yield* new HttpError(422, 'invalid_feedback_intake', validated.failure.message)
+
+        const { senderKey, submissionId, sender, payload } = validated.success
+
+        const filed = yield* file({
+          submissionId: digestSha256(`kitman-feedback-intake.v1:${senderKey}:${submissionId}`, 'hex'),
+          payload,
+          workspaceId: null,
+          senderKey,
+          sender:
+            sender === 'person' ? { type: 'person', id: senderKey } : { type: 'agent', id: senderKey, runId: undefined }
+        })
+
+        return { receiptId: filed.id, statusToken: statusTokenOf(filed.id) }
+      }).pipe(Effect.mapError(error => asHttp(toError(error))))
+
+    const readIntakeStatus = (receiptId: string) =>
+      db
+        .select({
+          resolution: kitmanFeedback.resolution,
+          fixReleaseTag: kitmanFeedback.fixReleaseTag,
+          stateCategory: taskRows.stateCategory
+        })
+        .from(kitmanFeedback)
+        .leftJoin(taskRows, eq(taskRows.id, kitmanFeedback.taskId))
+        .where(and(eq(kitmanFeedback.id, receiptId), isNotNull(kitmanFeedback.senderKey)))
+        .pipe(
+          Effect.map(([row]): FeedbackIntakeStatus | undefined => {
+            if (row === undefined) return undefined
+
+            const status =
+              row.stateCategory === null ? 'received' : feedbackStatus(row.stateCategory, row.resolution !== null)
+
+            return {
+              status,
+              ...(row.resolution === null ? undefined : { resolution: row.resolution }),
+              ...(row.fixReleaseTag === null ? undefined : { fixReleaseTag: row.fixReleaseTag }),
+              statusVersion: digestSha256(JSON.stringify([status, row.resolution, row.fixReleaseTag]), 'hex').slice(
+                0,
+                16
+              )
+            }
+          })
+        )
+
+    const intakeStatus = (receiptId: string, statusToken: string, after?: string, signal?: AbortSignal) =>
+      Effect.gen(function* () {
+        if (!timingSafeEqualText(statusToken, statusTokenOf(receiptId)))
+          return yield* new ForbiddenError("This status token is not this receipt's")
+
+        const deadline = wallClockMillis() + intakeStatusWaitMs
+        let view = yield* readIntakeStatus(receiptId)
+
+        while (
+          view !== undefined &&
+          after !== undefined &&
+          view.statusVersion === after &&
+          wallClockMillis() < deadline &&
+          signal?.aborted !== true
+        ) {
+          yield* Effect.sleep(intakeStatusPollMs)
+          view = yield* readIntakeStatus(receiptId)
+        }
+
+        if (view === undefined) return yield* new NotFoundError('Receipt not found')
+
+        return view
+      }).pipe(Effect.mapError(toError))
+
     return KitmanFeedbackService.of({
       list,
       get,
@@ -1019,6 +1240,8 @@ export const KitmanFeedbackServiceLive = Layer.effect(
       editDraft,
       discardDraft,
       resolve,
+      intake,
+      intakeStatus,
       preview: (actor, workspaceId, input) => previewFeedback(deps, actor, workspaceId, input),
       send: (actor, workspaceId, input) => sendFeedback(deps, actor, workspaceId, input),
       sendBug: (actor, workspaceId, input) => sendFeedbackBug(deps, actor, workspaceId, input)

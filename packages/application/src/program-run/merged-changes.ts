@@ -1,7 +1,8 @@
-import { changeRequests, milestones, projects, releases, repoBindings, tasks, teamDeliverySettings } from '@kitman/db'
-import { readableProject, readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
+import { changeRequests, milestones, missions, releases, repoBindings, tasks, teamDeliverySettings } from '@kitman/db'
+import { readableMission, readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, desc, eq, inArray, isNotNull, isNull, notInArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { LiveBranchProjectSource } from '@kitman/core'
 import { ApplicationError } from '../errors'
 import type { Transaction } from '../program-journal'
 import { allRead, readersOf } from '../release-trigger'
@@ -9,7 +10,7 @@ import { type ProgramLease, type StoreContext, requireGranted } from './shared'
 
 export type LiveBranch = {
   readonly branch: string
-  readonly source: 'project' | 'milestone' | 'release'
+  readonly source: typeof LiveBranchProjectSource.literal | 'milestone' | 'release'
   readonly name?: string
 }
 
@@ -28,7 +29,7 @@ export interface MergedChangesStore {
   ) => Effect.Effect<{ readonly branches: readonly LiveBranch[] }, Error>
 }
 
-const openProject = ['planned', 'active', 'paused'] as const
+const openMission = ['planned', 'active', 'paused'] as const
 
 const closedTask = ['completed', 'canceled', 'duplicate'] as const
 
@@ -49,49 +50,49 @@ const scopeBranches = (
       eq(tasks.workspaceId, workspaceId),
       teamId === null ? undefined : eq(tasks.teamId, teamId),
       eq(sql`coalesce(${tasks.repoBindingId}, ${teamDeliverySettings.defaultRepoBindingId})`, repoBindingId),
-      allRead(readers, reader => readableProject(projects.id, reader)),
+      allRead(readers, reader => readableMission(missions.id, reader)),
       allRead(readers, reader => readableTeam(tasks.teamId, reader))
     )
 
-    const projectRows = yield* tx
-      .selectDistinct({ branch: projects.targetBranch, name: projects.name, visibility: projects.visibility })
-      .from(projects)
-      .innerJoin(tasks, eq(tasks.projectId, projects.id))
+    const missionRows = yield* tx
+      .selectDistinct({ branch: missions.targetBranch, name: missions.name, visibility: missions.visibility })
+      .from(missions)
+      .innerJoin(tasks, eq(tasks.missionId, missions.id))
       .leftJoin(teamDeliverySettings, eq(teamDeliverySettings.teamId, tasks.teamId))
       .where(
         and(
-          eq(projects.workspaceId, workspaceId),
-          inArray(projects.status, [...openProject]),
-          isNotNull(projects.targetBranch),
+          eq(missions.workspaceId, workspaceId),
+          inArray(missions.status, [...openMission]),
+          isNotNull(missions.targetBranch),
           inRepository
         )
       )
 
     // A Milestone is open while one of its Tasks is.
     const milestoneRows = yield* tx
-      .selectDistinct({ branch: milestones.targetBranch, name: milestones.name, visibility: projects.visibility })
+      .selectDistinct({ branch: milestones.targetBranch, name: milestones.name, visibility: missions.visibility })
       .from(milestones)
-      .innerJoin(projects, eq(projects.id, milestones.projectId))
+      .innerJoin(missions, eq(missions.id, milestones.missionId))
       .innerJoin(tasks, eq(tasks.milestoneId, milestones.id))
       .leftJoin(teamDeliverySettings, eq(teamDeliverySettings.teamId, tasks.teamId))
       .where(
         and(
-          eq(projects.workspaceId, workspaceId),
-          inArray(projects.status, [...openProject]),
+          eq(missions.workspaceId, workspaceId),
+          inArray(missions.status, [...openMission]),
           isNotNull(milestones.targetBranch),
           notInArray(tasks.stateCategory, [...closedTask]),
           inRepository
         )
       )
 
-    const named = (rows: typeof projectRows, source: 'project' | 'milestone') =>
+    const named = (rows: typeof missionRows, source: LiveBranch['source']) =>
       rows.flatMap(row =>
         row.branch === null
           ? []
           : [{ branch: row.branch, source, ...(row.visibility === 'workspace' ? { name: row.name } : undefined) }]
       )
 
-    return [...named(milestoneRows, 'milestone'), ...named(projectRows, 'project')]
+    return [...named(milestoneRows, 'milestone'), ...named(missionRows, LiveBranchProjectSource.literal)]
   })
 
 /** The newest Release all `readers` may see cut from each branch of the repository other than `defaultBranch`, which no branch leaves. */

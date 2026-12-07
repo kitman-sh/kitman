@@ -161,9 +161,9 @@ export const subjectOfKey = (key: string | undefined): Subject | undefined => {
       kind === 'proposal' ||
       kind === 'memory' ||
       kind === 'mcp_approval' ||
-      kind === 'project_update' ||
+      kind === 'mission_update' ||
       kind === 'runner' ||
-      kind === 'project')
+      kind === 'mission')
     ? { kind, id: key.slice(at + 1) }
     : undefined
 }
@@ -206,9 +206,9 @@ export type InboxSubject =
   | { readonly kind: 'proposal'; readonly proposalId: string }
   | { readonly kind: 'memory'; readonly memoryId: string }
   | { readonly kind: 'mcp_approval'; readonly executionId: string }
-  | { readonly kind: 'project_update'; readonly projectId: string; readonly projectName: string }
+  | { readonly kind: 'mission_update'; readonly projectId: string; readonly projectName: string }
   | { readonly kind: 'runner'; readonly runnerId: string }
-  | { readonly kind: 'project'; readonly projectId: string }
+  | { readonly kind: 'mission'; readonly projectId: string }
 
 /** What the open item shows: a Task, and a Run on a Task, in the Task pane. */
 export const inboxSubjectOf = (item: InboxItem): InboxSubject => {
@@ -227,11 +227,11 @@ export const inboxSubjectOf = (item: InboxItem): InboxSubject => {
       return { kind: 'memory', memoryId: item.subject.id }
     case 'mcp_approval':
       return { kind: 'mcp_approval', executionId: item.subject.id }
-    case 'project_update': {
+    case 'mission_update': {
       const payload = item.notifications.find(notification => notification.payload.projectId)?.payload
 
       return {
-        kind: 'project_update',
+        kind: 'mission_update',
         projectId: payload?.projectId ?? '',
         projectName: payload?.projectName ?? missionCopy.noun
       }
@@ -239,8 +239,8 @@ export const inboxSubjectOf = (item: InboxItem): InboxSubject => {
 
     case 'runner':
       return { kind: 'runner', runnerId: item.subject.id }
-    case 'project':
-      return { kind: 'project', projectId: item.subject.id }
+    case 'mission':
+      return { kind: 'mission', projectId: item.subject.id }
   }
 }
 

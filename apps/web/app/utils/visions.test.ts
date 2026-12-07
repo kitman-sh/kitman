@@ -28,7 +28,7 @@ describe('the Vision card', () => {
     })
   })
 
-  it('shows no meter for a Vision with no Projects', () => {
+  it('shows no meter for a Vision with no Missions', () => {
     expect(visionCard({ ...growth, projects: [], progress: { completed: 0, total: 0 } }).meter).toBeUndefined()
   })
 
@@ -36,7 +36,7 @@ describe('the Vision card', () => {
     expect(visionCard({ ...growth, id: 'growth 2' }).to).toBe('/visions/growth%202')
   })
 
-  it('shows health chips off track, then at risk, then on track, leaving out empty counts and Projects with no update', () => {
+  it('shows health chips off track, then at risk, then on track, leaving out empty counts and Missions with no update', () => {
     expect(visionCard(growth).health).toEqual([
       { health: 'off_track', label: '1 off track', color: 'error' },
       { health: 'on_track', label: '2 on track', color: 'success' }
@@ -46,19 +46,19 @@ describe('the Vision card', () => {
     ])
   })
 
-  it('gives each Project a row linking to it, with its health in words and its own progress', () => {
+  it('gives each Mission a row linking to it, with its health in words and its own progress', () => {
     expect(visionCard(growth).projects).toEqual([
       {
         id: 'launch',
         name: 'Launch',
-        to: '/projects/launch',
+        to: '/missions/launch',
         health: { label: 'On track', color: 'success' },
         meter: { value: 50, label: '50%' }
       },
       {
         id: 'docs',
         name: 'Docs',
-        to: '/projects/docs',
+        to: '/missions/docs',
         health: { label: 'No update', color: 'neutral' },
         meter: { value: 0, label: '0%' },
         targetDate: '2026-12-01'

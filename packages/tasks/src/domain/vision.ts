@@ -1,16 +1,16 @@
 import * as Schema from 'effect/Schema'
 import { VisionId, UserId } from './ids'
-import { Progress, ProjectName, ProjectStatus, TargetDate, type ProjectHealth } from './project'
+import { Progress, MissionName, MissionStatus, TargetDate, type MissionHealth } from './mission'
 import { Visibility } from './team'
 
 /** A goal that groups Projects; a Task reaches one only through its Project. */
 export class Vision extends Schema.Class<Vision>('Vision')({
   id: VisionId,
   workspaceId: Schema.String,
-  name: ProjectName,
+  name: MissionName,
   description: Schema.optionalKey(Schema.String),
   ownerId: Schema.optionalKey(UserId),
-  status: ProjectStatus,
+  status: MissionStatus,
   targetDate: Schema.optionalKey(TargetDate),
   visibility: Visibility,
   memberIds: Schema.Array(UserId),
@@ -48,18 +48,18 @@ export const VisionRollup = Schema.Struct({ progress: Progress, health: HealthCo
 export type VisionRollup = typeof VisionRollup.Type
 
 /** What the rollup needs of each Project a Vision groups. */
-export type GroupedProject = { readonly progress: Progress; readonly health?: ProjectHealth | undefined }
+export type GroupedMission = { readonly progress: Progress; readonly health?: MissionHealth | undefined }
 
 /** Completed over all Tasks of the Projects, so each weighs by its Task count; a Vision has no health of its own. */
-export const visionRollup = (projects: readonly GroupedProject[]): VisionRollup => ({
+export const visionRollup = (missions: readonly GroupedMission[]): VisionRollup => ({
   progress: {
-    completed: projects.reduce((sum, project) => sum + project.progress.completed, 0),
-    total: projects.reduce((sum, project) => sum + project.progress.total, 0)
+    completed: missions.reduce((sum, project) => sum + project.progress.completed, 0),
+    total: missions.reduce((sum, project) => sum + project.progress.total, 0)
   },
   health: {
-    off_track: projects.filter(project => project.health === 'off_track').length,
-    at_risk: projects.filter(project => project.health === 'at_risk').length,
-    on_track: projects.filter(project => project.health === 'on_track').length,
-    no_update: projects.filter(project => project.health === undefined).length
+    off_track: missions.filter(project => project.health === 'off_track').length,
+    at_risk: missions.filter(project => project.health === 'at_risk').length,
+    on_track: missions.filter(project => project.health === 'on_track').length,
+    no_update: missions.filter(project => project.health === undefined).length
   }
 })

@@ -155,7 +155,7 @@ const defaultScope = computed(() =>
   defaultLayer.value === 'team'
     ? { teamId: props.teamId }
     : defaultLayer.value.startsWith('project:')
-      ? { projectId: defaultLayer.value.slice('project:'.length), teamId: props.teamId || undefined }
+      ? { missionId: defaultLayer.value.slice('project:'.length), teamId: props.teamId || undefined }
       : {}
 )
 
@@ -328,7 +328,7 @@ const toggleWhen = async (event: string, on: boolean) => {
             :workspace-id="workspaceId"
             :loop-id="loopId"
             :team-id="defaultScope.teamId"
-            :project-id="defaultScope.projectId"
+            :mission-id="defaultScope.missionId"
             :can-change="canChangeDefaults"
           />
         </section>

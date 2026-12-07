@@ -6,8 +6,10 @@ import {
   type InputDefaultProblem,
   type InputDefaultSet,
   inputDefaultProblems,
+  InputLayerProjectValue,
   inputSourceLayerWords,
   releaseDueEvent,
+  ReleaseScopeProjectFields,
   resolveInputDefaults,
   withFormerWhenClause
 } from '@kitman/core'
@@ -37,7 +39,7 @@ export type InputDefaultScope = {
 }
 
 export const inputDefaultLayerOf = (scope: InputDefaultScope): InputDefaultLayer =>
-  scope.projectId !== undefined ? 'project' : scope.teamId !== undefined ? 'team' : 'workspace'
+  scope.projectId !== undefined ? InputLayerProjectValue.literal : scope.teamId !== undefined ? 'team' : 'workspace'
 
 /** One layer's Input Default for a Loop, as stored. */
 export type StoredInputDefault = InputDefaultSet & { readonly off: boolean }
@@ -47,12 +49,12 @@ const scopeIs = (scope: InputDefaultScope) =>
     eq(loopInputDefaults.workspaceId, scope.workspaceId),
     scope.teamId === undefined ? isNull(loopInputDefaults.teamId) : eq(loopInputDefaults.teamId, scope.teamId),
     scope.projectId === undefined
-      ? isNull(loopInputDefaults.projectId)
-      : eq(loopInputDefaults.projectId, scope.projectId)
+      ? isNull(loopInputDefaults.missionId)
+      : eq(loopInputDefaults.missionId, scope.projectId)
   )
 
 const fromRow = (row: typeof loopInputDefaults.$inferSelect): StoredInputDefault => ({
-  layer: row.projectId !== null ? 'project' : row.teamId !== null ? 'team' : 'workspace',
+  layer: row.missionId !== null ? InputLayerProjectValue.literal : row.teamId !== null ? 'team' : 'workspace',
   ...(row.whenClause === null ? undefined : { when: row.whenClause }),
   values: row.valuesJson,
   off: row.off
@@ -73,9 +75,9 @@ export const inputDefaultsFor = (
           eq(loopInputDefaults.workspaceId, run.workspaceId),
           eq(loopInputDefaults.loopSlug, loop),
           or(
-            and(isNull(loopInputDefaults.teamId), isNull(loopInputDefaults.projectId)),
+            and(isNull(loopInputDefaults.teamId), isNull(loopInputDefaults.missionId)),
             run.teamId === undefined ? sql`false` : eq(loopInputDefaults.teamId, run.teamId),
-            run.projectId === undefined ? sql`false` : eq(loopInputDefaults.projectId, run.projectId)
+            run.projectId === undefined ? sql`false` : eq(loopInputDefaults.missionId, run.projectId)
           )
         )
       ),
@@ -120,14 +122,17 @@ export const inputDefaultProblemsFor = (manifest: JsonValue, values: JsonObject)
   return schema === undefined ? [] : inputDefaultProblems(schema, values)
 }
 
+const ReleaseScopeMission = Schema.Struct({ missionId: ReleaseScopeProjectFields.missionId })
+
 /** The Project and Milestone a Release Run's scope ships, for a Run that names no Task. Trust it only from an Event Kitman recorded. */
 export const releaseScopeOf = (input: JsonObject) => {
   const scope = input.releaseScope
+  const mission = Option.getOrUndefined(Schema.decodeUnknownOption(ReleaseScopeMission)(scope))
 
-  if (!RuntimeType.isJsonObject(scope) || !RuntimeType.isString(scope.projectId)) return undefined
+  if (!RuntimeType.isJsonObject(scope) || mission === undefined) return undefined
 
   return {
-    projectId: scope.projectId,
+    projectId: mission.missionId,
     milestoneId: RuntimeType.isString(scope.milestoneId) ? scope.milestoneId : undefined
   }
 }
@@ -137,7 +142,7 @@ export const recordedReleaseDue = (event: { readonly eventType: string; readonly
   event?.eventType === releaseDueEvent && event.sourceKind === 'domain'
 
 /** A Run's Project: its Task's, else, for a `release.due` Event Kitman recorded, the one its Release scope ships. */
-const projectOf = (
+const missionOf = (
   tx: Reader,
   workspaceId: string,
   taskId: string | undefined,
@@ -148,7 +153,7 @@ const projectOf = (
     ? Effect.succeed(recordedReleaseDue(event) ? releaseScopeOf(input)?.projectId : undefined)
     : Effect.map(
         tx
-          .select({ projectId: tasks.projectId })
+          .select({ projectId: tasks.missionId })
           .from(tasks)
           .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, workspaceId)))
           .limit(1),
@@ -179,7 +184,7 @@ export const defaultedInput = (
 
     if (!RuntimeType.isJsonObject(run.input) || schema === undefined) return { input: run.input, sources: [] }
 
-    const projectId = yield* projectOf(tx, run.workspaceId, run.taskId, run.input, run.event)
+    const projectId = yield* missionOf(tx, run.workspaceId, run.taskId, run.input, run.event)
     const when = run.when?.name
 
     const defaults = withFormerWhenClause(
@@ -229,7 +234,7 @@ export const defaultedFields = (
   }
 ) =>
   Effect.gen(function* () {
-    const projectId = yield* projectOf(db, run.workspaceId, run.taskId, {}, undefined)
+    const projectId = yield* missionOf(db, run.workspaceId, run.taskId, {}, undefined)
     const defaults = yield* inputDefaultsFor(db, { ...run, projectId }, run.loop)
 
     return new Set(defaults.flatMap(set => (set.when === undefined ? Object.keys(set.values) : [])))
@@ -264,7 +269,7 @@ export const setInputDefault = (
       .values({
         workspaceId: input.workspaceId,
         teamId: input.teamId ?? null,
-        projectId: input.projectId ?? null,
+        missionId: input.projectId ?? null,
         loopSlug: input.loop,
         whenClause: input.when ?? null,
         valuesJson: input.values,
@@ -275,7 +280,7 @@ export const setInputDefault = (
         target: [
           loopInputDefaults.workspaceId,
           loopInputDefaults.teamId,
-          loopInputDefaults.projectId,
+          loopInputDefaults.missionId,
           loopInputDefaults.loopSlug,
           loopInputDefaults.whenClause
         ],
@@ -425,7 +430,7 @@ export const inputDefaultSettings = (db: Reader, scope: InputDefaultScope, loop:
       loop,
       layer,
       ...(scope.teamId === undefined ? undefined : { teamId: scope.teamId }),
-      ...(scope.projectId === undefined ? undefined : { projectId: scope.projectId }),
+      ...(scope.projectId === undefined ? undefined : { missionId: scope.projectId }),
       resolved: resolution !== undefined,
       inputSchema: schema,
       fields,

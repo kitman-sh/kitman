@@ -9,8 +9,8 @@ import {
   InboxQueriesLive,
   VisionCommandsLive,
   VisionQueriesLive,
-  ProjectCommandsLive,
-  ProjectQueriesLive,
+  MissionCommandsLive,
+  MissionQueriesLive,
   LabelCommandsLive,
   LabelQueriesLive,
   NotificationsLive,
@@ -33,7 +33,7 @@ import {
 import { AuditLogLive } from './audit-log'
 import { TasksDbLive } from './db'
 import { VisionRepositoryLive } from './vision-repository'
-import { ProjectRepositoryLive } from './project-repository'
+import { MissionRepositoryLive } from './mission-repository'
 import { LabelRepositoryLive } from './label-repository'
 import { NotificationRepositoryLive } from './notification-repository'
 import { SavedViewRepositoryLive } from './saved-view-repository'
@@ -48,7 +48,7 @@ import { TriageRuleRepositoryLive } from './triage-rule-repository'
 
 export { TasksDb, TasksDbLive } from './db'
 
-export { announceProjectDelivery, announceTaskDelivery } from './task-live'
+export { announceMissionDelivery, announceTaskDelivery } from './task-live'
 
 export { taskFromRow } from './task-repository'
 
@@ -73,7 +73,7 @@ const Records = Layer.mergeAll(
   LabelRepositoryLive,
   TaskTypeRepositoryLive,
   TaskTemplateRepositoryLive,
-  ProjectRepositoryLive,
+  MissionRepositoryLive,
   VisionRepositoryLive,
   NotificationRepositoryLive,
   SavedViewRepositoryLive,
@@ -102,8 +102,8 @@ const Services = Layer.mergeAll(
   TaskTypeCommandsLive,
   TaskTemplateQueriesLive,
   TaskTemplateCommandsLive,
-  ProjectQueriesLive,
-  ProjectCommandsLive,
+  MissionQueriesLive,
+  MissionCommandsLive,
   VisionQueriesLive,
   VisionCommandsLive,
   SavedViewCommandsLive,

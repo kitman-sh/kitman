@@ -32,7 +32,7 @@ describe('G-sequences', () => {
     ['i', '/inbox'],
     ['m', '/work/my-tasks'],
     ['r', '/runs'],
-    ['p', '/projects'],
+    ['p', '/missions'],
     ['n', '/visions'],
     ['t', '/work/teams/PLA']
   ])('G then %s goes to %s', (key, to) => {

@@ -1,0 +1,514 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "fe42f0ae-0b25-497a-8658-c1df1db0535a",
+  "prevIds": [
+    "e25f6fb5-cbbe-4d8d-be57-6e2d357e8749"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "feedback_sender_keys"
+      ],
+      "writes": [
+        "s|tbl|public.feedback_sender_keys",
+        "n|tbl|public.feedback_sender_keys",
+        "e|tbl|public.feedback_sender_keys",
+        "n|rel|public.feedback_sender_keys",
+        "n|type|public.feedback_sender_keys",
+        "n|rel|public.feedback_sender_keys_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kitman_feedback",
+        "sender_key"
+      ],
+      "writes": [
+        "s|col|public.kitman_feedback.sender_key",
+        "n|col|public.kitman_feedback.sender_key",
+        "e|col|public.kitman_feedback.sender_key"
+      ],
+      "reads": [
+        "n|tbl|public.kitman_feedback",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kitman_feedback",
+        "forward_state"
+      ],
+      "writes": [
+        "s|col|public.kitman_feedback.forward_state",
+        "n|col|public.kitman_feedback.forward_state",
+        "e|col|public.kitman_feedback.forward_state"
+      ],
+      "reads": [
+        "n|tbl|public.kitman_feedback",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kitman_feedback",
+        "forward_attempts"
+      ],
+      "writes": [
+        "s|col|public.kitman_feedback.forward_attempts",
+        "n|col|public.kitman_feedback.forward_attempts",
+        "e|col|public.kitman_feedback.forward_attempts"
+      ],
+      "reads": [
+        "n|tbl|public.kitman_feedback",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kitman_feedback",
+        "forward_after"
+      ],
+      "writes": [
+        "s|col|public.kitman_feedback.forward_after",
+        "n|col|public.kitman_feedback.forward_after",
+        "e|col|public.kitman_feedback.forward_after"
+      ],
+      "reads": [
+        "n|tbl|public.kitman_feedback",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kitman_feedback",
+        "forward_error"
+      ],
+      "writes": [
+        "s|col|public.kitman_feedback.forward_error",
+        "n|col|public.kitman_feedback.forward_error",
+        "e|col|public.kitman_feedback.forward_error"
+      ],
+      "reads": [
+        "n|tbl|public.kitman_feedback",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kitman_feedback",
+        "intake_receipt_id"
+      ],
+      "writes": [
+        "s|col|public.kitman_feedback.intake_receipt_id",
+        "n|col|public.kitman_feedback.intake_receipt_id",
+        "e|col|public.kitman_feedback.intake_receipt_id"
+      ],
+      "reads": [
+        "n|tbl|public.kitman_feedback",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kitman_feedback",
+        "intake_status_token"
+      ],
+      "writes": [
+        "s|col|public.kitman_feedback.intake_status_token",
+        "n|col|public.kitman_feedback.intake_status_token",
+        "e|col|public.kitman_feedback.intake_status_token"
+      ],
+      "reads": [
+        "n|tbl|public.kitman_feedback",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kitman_feedback",
+        "intake_status"
+      ],
+      "writes": [
+        "s|col|public.kitman_feedback.intake_status",
+        "n|col|public.kitman_feedback.intake_status",
+        "e|col|public.kitman_feedback.intake_status"
+      ],
+      "reads": [
+        "n|tbl|public.kitman_feedback",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kitman_feedback",
+        "intake_status_version"
+      ],
+      "writes": [
+        "s|col|public.kitman_feedback.intake_status_version",
+        "n|col|public.kitman_feedback.intake_status_version",
+        "e|col|public.kitman_feedback.intake_status_version"
+      ],
+      "reads": [
+        "n|tbl|public.kitman_feedback",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kitman_feedback",
+        "sender_workspace_id"
+      ],
+      "writes": [
+        "s|colprop|public.kitman_feedback.sender_workspace_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.kitman_feedback",
+        "n|sch|public",
+        "n|col|public.kitman_feedback.sender_workspace_id"
+      ],
+      "sqlHash": "507b9bc914795657"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kitman_feedback",
+        "kitman_feedback_forward_idx"
+      ],
+      "writes": [
+        "s|idx|public.kitman_feedback_forward_idx",
+        "n|idx|public.kitman_feedback_forward_idx",
+        "e|idx|public.kitman_feedback_forward_idx",
+        "n|rel|public.kitman_feedback_forward_idx"
+      ],
+      "reads": [
+        "n|tbl|public.kitman_feedback",
+        "n|sch|public",
+        "n|col|public.kitman_feedback.forward_state",
+        "n|col|public.kitman_feedback.forward_after"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "kitman_feedback"
+      ],
+      "writes": [
+        "s|ck|public.kitman_feedback.kitman_feedback_forward_state_check",
+        "n|ck|public.kitman_feedback.kitman_feedback_forward_state_check",
+        "e|ck|public.kitman_feedback.kitman_feedback_forward_state_check",
+        "n|con|public.kitman_feedback.kitman_feedback_forward_state_check"
+      ],
+      "reads": [
+        "n|tbl|public.kitman_feedback",
+        "n|sch|public",
+        "n|col|public.kitman_feedback.forward_state"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "feedback_sender_keys",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_sender_keys",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_sender_keys",
+        "name": "sender_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_sender_keys",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kitman_feedback",
+        "name": "sender_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kitman_feedback",
+        "name": "forward_state",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kitman_feedback",
+        "name": "forward_attempts",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kitman_feedback",
+        "name": "forward_after",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kitman_feedback",
+        "name": "forward_error",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kitman_feedback",
+        "name": "intake_receipt_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kitman_feedback",
+        "name": "intake_status_token",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kitman_feedback",
+        "name": "intake_status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kitman_feedback",
+        "name": "intake_status_version",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kitman_feedback",
+        "name": "kitman_feedback_forward_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "forward_state",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "forward_after",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_sender_keys",
+        "name": "feedback_sender_keys_pkey",
+        "columns": [
+          "workspace_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kitman_feedback",
+        "name": "kitman_feedback_forward_state_check",
+        "value": "\"forward_state\" IS NULL OR \"forward_state\" IN ('pending', 'forwarded', 'failed')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"kitman_feedback\",\"sender_workspace_id\"]",
+      "set": {
+        "notNull": false
+      }
+    }
+  ]
+}

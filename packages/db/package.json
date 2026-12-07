@@ -11,6 +11,8 @@
     "./team-reader": "./src/team-reader.ts",
     "./migration-test-global-setup": "./src/migration-test-global-setup.ts",
     "./migration-test-support": "./src/migration-test-support.ts",
+    "./mission-cutover": "./src/mission-cutover.ts",
+    "./mission-cutover-fixture": "./src/mission-cutover-fixture.ts",
     "./test-postgres": "./src/test-postgres.ts",
     "./test-tasks": "./src/test-tasks.ts"
   },
@@ -21,7 +23,8 @@
     "db:generate": "bun --bun drizzle-kit generate --config drizzle.config.ts",
     "db:migrate": "bun src/migrate.main.ts",
     "db:rebase": "bun src/rebase-migrations.main.ts",
-    "ops:admissions": "bun src/admissions.main.ts"
+    "ops:admissions": "bun src/admissions.main.ts",
+    "db:mission-cutover-check": "bun src/mission-cutover.main.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.2",

@@ -1,6 +1,6 @@
 import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
-import { ProjectId, LabelId, MilestoneId, TaskId, TaskTypeId, TeamId, UserId, WorkflowStateId } from './ids'
+import { MissionId, LabelId, MilestoneId, TaskId, TaskTypeId, TeamId, UserId, WorkflowStateId } from './ids'
 import { TaskDeliveryStatus } from './delivery'
 import { Priority } from './priority'
 import { StateCategory } from './workflow'
@@ -43,7 +43,7 @@ export const TaskCondition = Schema.Union([
     ...negate
   }),
   inList('repository', Schema.Union([Schema.Literal('none'), Schema.String])),
-  inList('project', Schema.Union([Schema.Literal('none'), ProjectId])),
+  inList('project', Schema.Union([Schema.Literal('none'), MissionId])),
   inList('milestone', Schema.Union([Schema.Literal('none'), MilestoneId])),
   Schema.Struct({ field: Schema.Literal('parent'), op: Schema.Literals(['any', 'none']), ...negate }),
   Schema.Struct({ field: Schema.Literal('parent'), op: Schema.Literal('is'), value: TaskId, ...negate }),

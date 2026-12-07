@@ -44,6 +44,8 @@ import {
   VersionScheme,
   versionScheme,
   VersionSchemeName,
+  notRetiredSchemeName,
+  retiredSchemeReason,
   type Versions
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
@@ -114,10 +116,10 @@ const Input = Schema.Struct({
       "Delivers the Run's base branch with the Land Loop after approval and tags the merge: `true` into the branch it delivers into, or the branch named."
   }),
   deliversInto: Schema.optional(Schema.String).annotate({
-    description: "Set by Kitman: the branch the Run's `branch` delivers into, when it is a Milestone's or a Project's."
+    description: "Set by Kitman: the branch the Run's `branch` delivers into, when it is a Milestone's or a Mission's."
   }),
   taskId: Schema.optional(Schema.String).annotate({
-    description: "The Task it delivers, whose Project's release trigger the Run uses."
+    description: "The Task it delivers, whose Mission's release trigger the Run uses."
   }),
   readyHead: Schema.optional(Schema.String).annotate({
     description: 'The head `change_request.ready` found approved and green, when that Event started the Run.'
@@ -146,30 +148,30 @@ const Input = Schema.Struct({
   }),
   releaseTrigger: Schema.optional(ReleaseTrigger).annotate({
     description:
-      "This Run's own release trigger, over its Project's, Team's and Workspace's; `merge` releases now, as for a hotfix."
+      "This Run's own release trigger, over its Mission's, Team's and Workspace's; `merge` releases now, as for a hotfix."
   }),
   continues: ReleaseRoleInput.fields.continues.annotate({
     description:
       'A Release whose Run published `tag` at `revision` and failed after it: this Run deploys that tag, and gates, cuts and publishes nothing. Release now sets it from the Release Kitman recorded.'
   }),
   releaseScope: ReleaseRoleInput.fields.releaseScope.annotate({
-    description: 'The Milestone or Project whose completion started this Release, and the Tasks it ships.'
+    description: 'The Milestone or Mission whose completion started this Release, and the Tasks it ships.'
   }),
-  closesProject: Schema.optional(Schema.Boolean).annotate({
+  closesMission: Schema.optional(Schema.Boolean).annotate({
     description:
-      "Whether the release.due that started it closes its Project; a Milestone's that does not is a release candidate under `project-name`."
+      "Whether the release.due that started it closes its Mission; a Milestone's that does not is a release candidate under `mission-version`."
   }),
   candidate: ReleaseRoleInput.fields.candidate.annotate({
     description:
-      "Without `closesProject`, whether it cuts a release candidate under `project-name`; `false` cuts the Project's version. A Milestone's scope is a candidate when left out."
+      "Without `closesMission`, whether it cuts a release candidate of the Mission's planned version under `mission-version`; `false` cuts the planned version. A Milestone's scope is a candidate when left out."
   }),
   reopened: Schema.optional(Schema.Boolean).annotate({
     description:
-      "Whether a revert reopened what closed after its Project's close was released; `project-name` then gives the next free patch."
+      "Whether a revert reopened what closed after its Mission's close was released; `mission-version` then gives the next free patch."
   }),
-  scheme: Schema.optional(SchemeName).annotate({
+  scheme: Schema.optional(SchemeName.check(notRetiredSchemeName)).annotate({
     description:
-      "The Version Scheme by name: `auto` (the Project's name when it holds a version, else semver from tags), `semver-tags`, `project-name`, `calver`, or one a Kit provides as a Layer; `auto` when left out. Semver from tags stands behind any that gives no version."
+      "The Version Scheme by name: `auto` (the Mission's planned version when it has one, else semver from tags), `semver-tags`, `mission-version` (the Mission's planned version), `calver`, or one a Kit provides as a Layer; `auto` when left out. Semver from tags stands behind any that gives no version."
   }),
   bumpPolicy: Schema.optional(SchemeName).annotate({
     description:
@@ -240,7 +242,7 @@ const Output = Schema.Struct({
     description: "Where the Run's delivery lands and the layer it came from."
   }),
   shipped: Schema.optional(ShippedScope).annotate({
-    description: 'The Milestone or Project that triggered it, and the Tasks it shipped.'
+    description: 'The Milestone or Mission that triggered it, and the Tasks it shipped.'
   })
 })
 
@@ -248,22 +250,22 @@ type Output = typeof Output.Type
 
 const triggerWords = {
   milestone: 'a Milestone is done',
-  project: 'its Project is done'
+  mission: 'its Mission is done'
 } as const
 
 const layerWords = {
   run: 'this Run',
-  project: 'its Project',
+  mission: 'its Mission',
   team: 'its Team',
   workspace: 'the Workspace'
 } as const
 
 const scopeLine = (scope: ReleaseScope) =>
   scope.kind === 'milestone'
-    ? `${scope.milestoneName === undefined ? 'a Milestone' : `Milestone ${scope.milestoneName}`} of ${scope.projectName ?? 'its Project'}`
-    : scope.projectName === undefined
-      ? 'its Project'
-      : `Project ${scope.projectName}`
+    ? `${scope.milestoneName === undefined ? 'a Milestone' : `Milestone ${scope.milestoneName}`} of ${scope.missionName ?? 'its Mission'}`
+    : scope.missionName === undefined
+      ? 'its Mission'
+      : `Mission ${scope.missionName}`
 
 const scopePrompt = (scope: ReleaseScope | undefined) =>
   scope === undefined
@@ -462,6 +464,9 @@ const schemeOf = (input: Input) =>
   Effect.gen(function* () {
     const name = input.scheme ?? 'auto'
     const provided = yield* Effect.serviceOption(VersionScheme)
+    const retired = retiredSchemeReason(name)
+
+    if (retired !== undefined) return yield* new StepFailed({ step: 'cut', reason: retired })
 
     const named =
       Option.isSome(provided) && provided.value.name === name
@@ -489,16 +494,16 @@ const policyOf = (input: Input) =>
     })
   })
 
-/** The Project a Milestone's or Project's completion releases; a Milestone is a candidate unless it closes the Project. */
+/** The Mission a Milestone's or Mission's completion releases; a Milestone is a candidate unless it closes the Mission. */
 const missionOf = (input: Input): VersionRequest['project'] => {
   const scope = input.releaseScope
 
   if (scope === undefined) return undefined
 
   return {
-    ...(scope.projectName === undefined ? undefined : { name: scope.projectName }),
+    ...(scope.plannedVersion === undefined ? undefined : { plannedVersion: scope.plannedVersion }),
     candidate:
-      input.closesProject === undefined ? (input.candidate ?? scope.kind === 'milestone') : !input.closesProject,
+      input.closesMission === undefined ? (input.candidate ?? scope.kind === 'milestone') : !input.closesMission,
     ...(input.reopened === true ? { reopened: true } : undefined)
   }
 }
@@ -512,7 +517,7 @@ const heldTask = (task: ReleaseScope['tasks'][number]): ReleaseTask => ({
 
 /**
  * What the Bump Policy reads: the changes the releaser read, each Task's Outcome and labels taken from Kitman where the
- * Milestone or Project holds the Task, and the Tasks it ships that no change names as one change of their own.
+ * Milestone or Mission holds the Task, and the Tasks it ships that no change names as one change of their own.
  */
 const policyChanges = (
   changes: readonly ReleaseChange[],
@@ -669,7 +674,7 @@ export const cut = step('cut', {
           ? false
           : on === undefined || (yield* compare('contained', { base: later.tag, head: revision })).ahead.commits === 0
 
-      // A Milestone or Project releases its Tasks even at a revision a tag already holds.
+      // A Milestone or Mission releases its Tasks even at a revision a tag already holds.
       if (later !== undefined && laterHolds && input.releaseScope === undefined)
         return yield* new NothingToRelease({
           reason: `${later.tag} already holds ${on === undefined ? revision : `${revision} and ${on}`}, so releasing it would tag older code after newer`,
@@ -731,11 +736,11 @@ export const cut = step('cut', {
 })
 
 const releaseDueInput = {
-  closesProject: 'closesProject',
+  closesMission: 'closesMission',
   reopened: 'reopened',
   releaseScope: 'releaseScope',
   repoBindingId: 'repoBindingId',
-  // A Milestone's or Project's target branch, where its work is: the Release gates and tags that branch's head.
+  // A Milestone's or Mission's target branch, where its work is: the Release gates and tags that branch's head.
   branch: 'branch'
 }
 
@@ -992,9 +997,9 @@ const landTarget = (input: Input, defaultBranch: () => string | undefined) =>
  * With `deployPromote`, `deploy` promotes the tag along the repository's Deploy Targets up to `deployTarget`.
  * With `continues`, naming a tag an earlier Release published and failed after, it only deploys that tag.
  *
- * Under a Milestone or Project release trigger, it releases only when that Milestone's or Project's completion starts
- * it, with the Tasks it ships: its `milestone` When Clause starts it for a Milestone that does not close its Project,
- * and its `project` When Clause for the close. A Task in no Project releases on merge under either trigger, as nothing
+ * Under a Milestone or Mission release trigger, it releases only when that Milestone's or Mission's completion starts
+ * it, with the Tasks it ships: its `milestone` When Clause starts it for a Milestone that does not close its Mission,
+ * and its `mission` When Clause for the close. A Task in no Mission releases on merge under either trigger, as nothing
  * can close. Its Version Scheme picks the version, with semver from tags behind one that gives none. Under `manual` it
  * releases whenever a person, a Schedule or another Loop starts it, and never on a ready ChangeRequest, which a Team can
  * turn on where it releases on merge: it then lands that ChangeRequest's branch into its target, continuing on the same
@@ -1018,22 +1023,22 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
     output: Output,
     agents: { releaser: 'releaser' },
     checkout: 'read',
-    // Kitman records release.due per repository when a Milestone or Project closes under that trigger; one for all of
+    // Kitman records release.due per repository when a Milestone or Mission closes under that trigger; one for all of
     // them, `releaseSet`, starts release-set instead.
     when: [
       {
         name: 'milestone',
         event: 'release.due',
-        filter: { closesProject: false, releaseSet: [false, null] },
+        filter: { closesMission: false, releaseSet: [false, null] },
         input: releaseDueInput,
-        description: 'Releases a Milestone once its Tasks are done, when it does not close its Project.'
+        description: 'Releases a Milestone once its Tasks are done, when it does not close its Mission.'
       },
       {
-        name: 'project',
+        name: 'mission',
         event: 'release.due',
-        filter: { closesProject: true, releaseSet: [false, null] },
+        filter: { closesMission: true, releaseSet: [false, null] },
         input: releaseDueInput,
-        description: 'Releases a Project once its Tasks are done, with the last Milestone that closes it.'
+        description: 'Releases a Mission once its Tasks are done, with the last Milestone that closes it.'
       },
       {
         event: 'change_request.ready',
@@ -1047,7 +1052,7 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
         },
         optIn: true,
         description:
-          'Lands and releases a ChangeRequest delivering a Task once it is approved and green and no Run works it, only when it releases on merge: under a merge release trigger, or for a Task in no Project under a Milestone or Project trigger; otherwise each such Run ends not_due.'
+          'Lands and releases a ChangeRequest delivering a Task once it is approved and green and no Run works it, only when it releases on merge: under a merge release trigger, or for a Task in no Mission under a Milestone or Mission trigger; otherwise each such Run ends not_due.'
       }
     ],
     capabilities: ['agent_work', 'ask', 'call', 'verify', 'claim', 'publish_release', 'read_change_request'],
@@ -1200,8 +1205,8 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
             reason: `Release runs only when a person, a Schedule or a Loop starts it, as ${layerWords[when.layer]} says; a ready ChangeRequest does not`
           } satisfies Output
 
-        // A Milestone's or Project's completion starts the Release it waits for; a merge does not, unless this Run says so.
-        if ((releases === 'milestone' || releases === 'project') && input.releaseScope === undefined)
+        // A Milestone's or Mission's completion starts the Release it waits for; a merge does not, unless this Run says so.
+        if ((releases === 'milestone' || releases === 'mission') && input.releaseScope === undefined)
           return {
             status: 'not_due',
             reason: `Release runs when ${triggerWords[releases]}, as ${layerWords[when.layer]} says; this Run did not override that`

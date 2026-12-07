@@ -43,6 +43,7 @@ import { createHostedMcpRoutes } from './routes/hosted-mcp'
 import { LocalAssetRoutes } from './routes/local-assets'
 import { ProviderWebhookRoutes } from './routes/provider-webhooks'
 import { PairingPublicRoutes } from './routes/pairing'
+import { FeedbackIntakeRoutes } from './routes/feedback-intake'
 import { installScript } from './pairing/install-script'
 import { createRunnerReleaseRoutes } from './routes/runner-release'
 import { StepAttemptRoutes } from './routes/step-attempts'
@@ -486,6 +487,7 @@ function buildApp<R>(
         .use(ProviderWebhookRoutes)
         .use(StepAttemptRoutes)
         .use(PairingPublicRoutes)
+        .use(FeedbackIntakeRoutes)
         .get(
           '/pairing/install.sh',
           ({ set }) => {

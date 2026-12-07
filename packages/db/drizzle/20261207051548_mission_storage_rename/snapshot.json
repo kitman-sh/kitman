@@ -1,0 +1,711 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "08ed13de-bb43-49db-a4e9-8bec37fdff1a",
+  "prevIds": [
+    "18195097-61fa-4a5a-a2da-f6d8dbab7fb7"
+  ],
+  "footprints": [
+    {
+      "statementType": "rename_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_members"
+      ],
+      "writes": [
+        "s|tbl|public.project_members",
+        "n|tbl|public.project_members",
+        "n|rel|public.project_members",
+        "n|type|public.project_members",
+        "s|tbl|public.mission_members",
+        "n|tbl|public.mission_members",
+        "n|rel|public.mission_members",
+        "n|type|public.mission_members"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "rename_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_updates"
+      ],
+      "writes": [
+        "s|tbl|public.project_updates",
+        "n|tbl|public.project_updates",
+        "n|rel|public.project_updates",
+        "n|type|public.project_updates",
+        "s|tbl|public.mission_updates",
+        "n|tbl|public.mission_updates",
+        "n|rel|public.mission_updates",
+        "n|type|public.mission_updates"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "rename_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "projects"
+      ],
+      "writes": [
+        "s|tbl|public.projects",
+        "n|tbl|public.projects",
+        "n|rel|public.projects",
+        "n|type|public.projects",
+        "s|tbl|public.missions",
+        "n|tbl|public.missions",
+        "n|rel|public.missions",
+        "n|type|public.missions"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "rename_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "milestones",
+        "project_id"
+      ],
+      "writes": [
+        "s|col|public.milestones.project_id",
+        "n|col|public.milestones.project_id",
+        "s|col|public.milestones.mission_id",
+        "n|col|public.milestones.mission_id"
+      ],
+      "reads": [
+        "n|tbl|public.milestones",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "rename_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "mission_members",
+        "project_id"
+      ],
+      "writes": [
+        "s|col|public.mission_members.project_id",
+        "n|col|public.mission_members.project_id",
+        "s|col|public.mission_members.mission_id",
+        "n|col|public.mission_members.mission_id"
+      ],
+      "reads": [
+        "n|tbl|public.mission_members",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "rename_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "mission_updates",
+        "project_id"
+      ],
+      "writes": [
+        "s|col|public.mission_updates.project_id",
+        "n|col|public.mission_updates.project_id",
+        "s|col|public.mission_updates.mission_id",
+        "n|col|public.mission_updates.mission_id"
+      ],
+      "reads": [
+        "n|tbl|public.mission_updates",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "rename_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "removed_vision_links",
+        "project_id"
+      ],
+      "writes": [
+        "s|col|public.removed_vision_links.project_id",
+        "n|col|public.removed_vision_links.project_id",
+        "s|col|public.removed_vision_links.mission_id",
+        "n|col|public.removed_vision_links.mission_id"
+      ],
+      "reads": [
+        "n|tbl|public.removed_vision_links",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "rename_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "project_id"
+      ],
+      "writes": [
+        "s|col|public.tasks.project_id",
+        "n|col|public.tasks.project_id",
+        "s|col|public.tasks.mission_id",
+        "n|col|public.tasks.mission_id"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "rename_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "loop_input_defaults",
+        "project_id"
+      ],
+      "writes": [
+        "s|col|public.loop_input_defaults.project_id",
+        "n|col|public.loop_input_defaults.project_id",
+        "s|col|public.loop_input_defaults.mission_id",
+        "n|col|public.loop_input_defaults.mission_id"
+      ],
+      "reads": [
+        "n|tbl|public.loop_input_defaults",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "rename_constraint",
+      "statementTarget": [
+        "table",
+        "public",
+        "mission_updates"
+      ],
+      "writes": [
+        "s|ck|public.mission_updates.project_updates_posted_or_drafted_check",
+        "n|ck|public.mission_updates.project_updates_posted_or_drafted_check",
+        "n|con|public.mission_updates.project_updates_posted_or_drafted_check",
+        "s|ck|public.mission_updates.mission_updates_posted_or_drafted_check",
+        "n|ck|public.mission_updates.mission_updates_posted_or_drafted_check",
+        "n|con|public.mission_updates.mission_updates_posted_or_drafted_check"
+      ],
+      "reads": [
+        "n|tbl|public.mission_updates",
+        "n|sch|public",
+        "e|col|public.mission_updates.posted_at",
+        "e|col|public.mission_updates.drafted_at"
+      ]
+    },
+    {
+      "statementType": "rename_constraint",
+      "statementTarget": [
+        "table",
+        "public",
+        "mission_updates"
+      ],
+      "writes": [
+        "s|ck|public.mission_updates.project_updates_health_check",
+        "n|ck|public.mission_updates.project_updates_health_check",
+        "n|con|public.mission_updates.project_updates_health_check",
+        "s|ck|public.mission_updates.mission_updates_health_check",
+        "n|ck|public.mission_updates.mission_updates_health_check",
+        "n|con|public.mission_updates.mission_updates_health_check"
+      ],
+      "reads": [
+        "n|tbl|public.mission_updates",
+        "n|sch|public",
+        "e|col|public.mission_updates.health"
+      ]
+    },
+    {
+      "statementType": "rename_constraint",
+      "statementTarget": [
+        "table",
+        "public",
+        "mission_updates"
+      ],
+      "writes": [
+        "s|ck|public.mission_updates.project_updates_note_check",
+        "n|ck|public.mission_updates.project_updates_note_check",
+        "n|con|public.mission_updates.project_updates_note_check",
+        "s|ck|public.mission_updates.mission_updates_note_check",
+        "n|ck|public.mission_updates.mission_updates_note_check",
+        "n|con|public.mission_updates.mission_updates_note_check"
+      ],
+      "reads": [
+        "n|tbl|public.mission_updates",
+        "n|sch|public",
+        "e|col|public.mission_updates.note"
+      ]
+    },
+    {
+      "statementType": "rename_constraint",
+      "statementTarget": [
+        "table",
+        "public",
+        "missions"
+      ],
+      "writes": [
+        "s|ck|public.missions.projects_name_check",
+        "n|ck|public.missions.projects_name_check",
+        "n|con|public.missions.projects_name_check",
+        "s|ck|public.missions.missions_name_check",
+        "n|ck|public.missions.missions_name_check",
+        "n|con|public.missions.missions_name_check"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public",
+        "e|col|public.missions.name"
+      ]
+    },
+    {
+      "statementType": "rename_constraint",
+      "statementTarget": [
+        "table",
+        "public",
+        "missions"
+      ],
+      "writes": [
+        "s|ck|public.missions.projects_status_check",
+        "n|ck|public.missions.projects_status_check",
+        "n|con|public.missions.projects_status_check",
+        "s|ck|public.missions.missions_status_check",
+        "n|ck|public.missions.missions_status_check",
+        "n|con|public.missions.missions_status_check"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public",
+        "e|col|public.missions.status"
+      ]
+    },
+    {
+      "statementType": "rename_constraint",
+      "statementTarget": [
+        "table",
+        "public",
+        "missions"
+      ],
+      "writes": [
+        "s|ck|public.missions.projects_release_trigger_check",
+        "n|ck|public.missions.projects_release_trigger_check",
+        "n|con|public.missions.projects_release_trigger_check",
+        "s|ck|public.missions.missions_release_trigger_check",
+        "n|ck|public.missions.missions_release_trigger_check",
+        "n|con|public.missions.missions_release_trigger_check"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public",
+        "e|col|public.missions.release_trigger"
+      ]
+    },
+    {
+      "statementType": "rename_constraint",
+      "statementTarget": [
+        "table",
+        "public",
+        "missions"
+      ],
+      "writes": [
+        "s|ck|public.missions.projects_delivery_target_check",
+        "n|ck|public.missions.projects_delivery_target_check",
+        "n|con|public.missions.projects_delivery_target_check",
+        "s|ck|public.missions.missions_delivery_target_check",
+        "n|ck|public.missions.missions_delivery_target_check",
+        "n|con|public.missions.missions_delivery_target_check"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public",
+        "e|col|public.missions.delivery_target"
+      ]
+    },
+    {
+      "statementType": "rename_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "milestones",
+        "milestones_project_position_idx"
+      ],
+      "writes": [
+        "s|idx|public.milestones_project_position_idx",
+        "n|idx|public.milestones_project_position_idx",
+        "n|rel|public.milestones_project_position_idx",
+        "s|idx|public.milestones_mission_position_idx",
+        "n|idx|public.milestones_mission_position_idx",
+        "n|rel|public.milestones_mission_position_idx"
+      ],
+      "reads": [
+        "e|tbl|public.milestones",
+        "n|sch|public",
+        "e|col|public.milestones.mission_id",
+        "e|col|public.milestones.position"
+      ]
+    },
+    {
+      "statementType": "rename_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "mission_members",
+        "project_members_user_idx"
+      ],
+      "writes": [
+        "s|idx|public.project_members_user_idx",
+        "n|idx|public.project_members_user_idx",
+        "n|rel|public.project_members_user_idx",
+        "s|idx|public.mission_members_user_idx",
+        "n|idx|public.mission_members_user_idx",
+        "n|rel|public.mission_members_user_idx"
+      ],
+      "reads": [
+        "e|tbl|public.mission_members",
+        "n|sch|public",
+        "e|col|public.mission_members.user_id"
+      ]
+    },
+    {
+      "statementType": "rename_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "mission_updates",
+        "project_updates_project_posted_idx"
+      ],
+      "writes": [
+        "s|idx|public.project_updates_project_posted_idx",
+        "n|idx|public.project_updates_project_posted_idx",
+        "n|rel|public.project_updates_project_posted_idx",
+        "s|idx|public.mission_updates_mission_posted_idx",
+        "n|idx|public.mission_updates_mission_posted_idx",
+        "n|rel|public.mission_updates_mission_posted_idx"
+      ],
+      "reads": [
+        "e|tbl|public.mission_updates",
+        "n|sch|public",
+        "e|col|public.mission_updates.mission_id",
+        "e|col|public.mission_updates.posted_at"
+      ]
+    },
+    {
+      "statementType": "rename_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "mission_updates",
+        "project_updates_drafted_by_run_uidx"
+      ],
+      "writes": [
+        "s|idx|public.project_updates_drafted_by_run_uidx",
+        "n|idx|public.project_updates_drafted_by_run_uidx",
+        "n|rel|public.project_updates_drafted_by_run_uidx",
+        "s|idx|public.mission_updates_drafted_by_run_uidx",
+        "n|idx|public.mission_updates_drafted_by_run_uidx",
+        "n|rel|public.mission_updates_drafted_by_run_uidx"
+      ],
+      "reads": [
+        "e|tbl|public.mission_updates",
+        "n|sch|public",
+        "e|col|public.mission_updates.drafted_by_run_id"
+      ]
+    },
+    {
+      "statementType": "rename_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "mission_updates",
+        "project_updates_workspace_idx"
+      ],
+      "writes": [
+        "s|idx|public.project_updates_workspace_idx",
+        "n|idx|public.project_updates_workspace_idx",
+        "n|rel|public.project_updates_workspace_idx",
+        "s|idx|public.mission_updates_workspace_idx",
+        "n|idx|public.mission_updates_workspace_idx",
+        "n|rel|public.mission_updates_workspace_idx"
+      ],
+      "reads": [
+        "e|tbl|public.mission_updates",
+        "n|sch|public",
+        "e|col|public.mission_updates.workspace_id"
+      ]
+    },
+    {
+      "statementType": "rename_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "missions",
+        "projects_workspace_idx"
+      ],
+      "writes": [
+        "s|idx|public.projects_workspace_idx",
+        "n|idx|public.projects_workspace_idx",
+        "n|rel|public.projects_workspace_idx",
+        "s|idx|public.missions_workspace_idx",
+        "n|idx|public.missions_workspace_idx",
+        "n|rel|public.missions_workspace_idx"
+      ],
+      "reads": [
+        "e|tbl|public.missions",
+        "n|sch|public",
+        "e|col|public.missions.workspace_id"
+      ]
+    },
+    {
+      "statementType": "rename_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "missions",
+        "projects_vision_idx"
+      ],
+      "writes": [
+        "s|idx|public.projects_vision_idx",
+        "n|idx|public.projects_vision_idx",
+        "n|rel|public.projects_vision_idx",
+        "s|idx|public.missions_vision_idx",
+        "n|idx|public.missions_vision_idx",
+        "n|rel|public.missions_vision_idx"
+      ],
+      "reads": [
+        "e|tbl|public.missions",
+        "n|sch|public",
+        "e|col|public.missions.vision_id"
+      ]
+    },
+    {
+      "statementType": "rename_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "tasks",
+        "tasks_project_milestone_idx"
+      ],
+      "writes": [
+        "s|idx|public.tasks_project_milestone_idx",
+        "n|idx|public.tasks_project_milestone_idx",
+        "n|rel|public.tasks_project_milestone_idx",
+        "s|idx|public.tasks_mission_milestone_idx",
+        "n|idx|public.tasks_mission_milestone_idx",
+        "n|rel|public.tasks_mission_milestone_idx"
+      ],
+      "reads": [
+        "e|tbl|public.tasks",
+        "n|sch|public",
+        "e|col|public.tasks.mission_id",
+        "e|col|public.tasks.milestone_id"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "loop_input_defaults"
+      ],
+      "writes": [
+        "s|ck|public.loop_input_defaults.loop_input_defaults_one_layer_check"
+      ],
+      "reads": [
+        "n|tbl|public.loop_input_defaults",
+        "n|sch|public",
+        "n|col|public.loop_input_defaults.team_id",
+        "n|col|public.loop_input_defaults.mission_id",
+        "e|col|public.loop_input_defaults.team_id"
+      ],
+      "sqlHash": "ee4b11398a1fecb9"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "rename",
+      "key": "tables\u0000[\"public\",\"project_members\"]",
+      "set": {
+        "name": "mission_members"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "tables\u0000[\"public\",\"project_updates\"]",
+      "set": {
+        "name": "mission_updates"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "tables\u0000[\"public\",\"projects\"]",
+      "set": {
+        "name": "missions"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "columns\u0000[\"public\",\"milestones\",\"project_id\"]",
+      "set": {
+        "name": "mission_id"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "columns\u0000[\"public\",\"mission_members\",\"project_id\"]",
+      "set": {
+        "name": "mission_id"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "columns\u0000[\"public\",\"mission_updates\",\"project_id\"]",
+      "set": {
+        "name": "mission_id"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "columns\u0000[\"public\",\"removed_vision_links\",\"project_id\"]",
+      "set": {
+        "name": "mission_id"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "columns\u0000[\"public\",\"tasks\",\"project_id\"]",
+      "set": {
+        "name": "mission_id"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "columns\u0000[\"public\",\"loop_input_defaults\",\"project_id\"]",
+      "set": {
+        "name": "mission_id"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "checks\u0000[\"public\",\"mission_updates\",\"project_updates_posted_or_drafted_check\"]",
+      "set": {
+        "name": "mission_updates_posted_or_drafted_check"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "checks\u0000[\"public\",\"mission_updates\",\"project_updates_health_check\"]",
+      "set": {
+        "name": "mission_updates_health_check"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "checks\u0000[\"public\",\"mission_updates\",\"project_updates_note_check\"]",
+      "set": {
+        "name": "mission_updates_note_check"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "checks\u0000[\"public\",\"missions\",\"projects_name_check\"]",
+      "set": {
+        "name": "missions_name_check"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "checks\u0000[\"public\",\"missions\",\"projects_status_check\"]",
+      "set": {
+        "name": "missions_status_check"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "checks\u0000[\"public\",\"missions\",\"projects_release_trigger_check\"]",
+      "set": {
+        "name": "missions_release_trigger_check"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "checks\u0000[\"public\",\"missions\",\"projects_delivery_target_check\"]",
+      "set": {
+        "name": "missions_delivery_target_check"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "indexes\u0000[\"public\",\"milestones_project_position_idx\"]",
+      "set": {
+        "name": "milestones_mission_position_idx"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "indexes\u0000[\"public\",\"project_members_user_idx\"]",
+      "set": {
+        "name": "mission_members_user_idx"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "indexes\u0000[\"public\",\"project_updates_project_posted_idx\"]",
+      "set": {
+        "name": "mission_updates_mission_posted_idx"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "indexes\u0000[\"public\",\"project_updates_drafted_by_run_uidx\"]",
+      "set": {
+        "name": "mission_updates_drafted_by_run_uidx"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "indexes\u0000[\"public\",\"project_updates_workspace_idx\"]",
+      "set": {
+        "name": "mission_updates_workspace_idx"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "indexes\u0000[\"public\",\"projects_workspace_idx\"]",
+      "set": {
+        "name": "missions_workspace_idx"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "indexes\u0000[\"public\",\"projects_vision_idx\"]",
+      "set": {
+        "name": "missions_vision_idx"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "indexes\u0000[\"public\",\"tasks_project_milestone_idx\"]",
+      "set": {
+        "name": "tasks_mission_milestone_idx"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"loop_input_defaults\",\"loop_input_defaults_one_layer_check\"]",
+      "set": {
+        "value": "\"team_id\" IS NULL OR \"mission_id\" IS NULL"
+      }
+    }
+  ]
+}

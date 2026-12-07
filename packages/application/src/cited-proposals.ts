@@ -1,8 +1,8 @@
 import { createId, safeFailureSummary, type AgentEvent } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
-import { citedProposals, projects, runs, stepAttempts, tasks, transcriptEntries } from '@kitman/db'
-import { readableProject } from '@kitman/db/team-reader'
+import { citedProposals, missions, runs, stepAttempts, tasks, transcriptEntries } from '@kitman/db'
+import { readableMission } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, gte, inArray, ne, notInArray, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -332,7 +332,7 @@ export const settledRunTranscripts = (
           input.teamId === undefined ? undefined : eq(runs.teamId, input.teamId),
           input.projectId === undefined
             ? undefined
-            : inArray(runs.taskId, db.select({ id: tasks.id }).from(tasks).where(eq(tasks.projectId, input.projectId))),
+            : inArray(runs.taskId, db.select({ id: tasks.id }).from(tasks).where(eq(tasks.missionId, input.projectId))),
           notInArray(runs.status, [...unsettledStatuses]),
           ne(runs.id, input.runId),
           ne(runs.loopId, input.loopId),
@@ -407,13 +407,13 @@ export const actsForOf = (run: { readonly triggerJson: (typeof runs.$inferSelect
 }
 
 /** The Workspace's Project `projectId`, refused as not found when it is private to people `person` is not among. */
-export const readableProjectFor = (db: Transaction, workspaceId: string, projectId: string, person: string) =>
+export const readableMissionFor = (db: Transaction, workspaceId: string, projectId: string, person: string) =>
   Effect.gen(function* () {
     const [project] = yield* db
-      .select({ id: projects.id, name: projects.name })
-      .from(projects)
+      .select({ id: missions.id, name: missions.name })
+      .from(missions)
       .where(
-        and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId), readableProject(projects.id, { person }))
+        and(eq(missions.id, projectId), eq(missions.workspaceId, workspaceId), readableMission(missions.id, { person }))
       )
       .limit(1)
 
@@ -440,10 +440,10 @@ export const transcriptsForRun = (
     const actsFor = yield* actsForOf(input.run)
     const now = yield* currentDate
 
-    if (input.projectId !== undefined) yield* readableProjectFor(db, input.run.workspaceId, input.projectId, actsFor)
+    if (input.projectId !== undefined) yield* readableMissionFor(db, input.run.workspaceId, input.projectId, actsFor)
 
     if (input.fileIntoProjectId !== undefined)
-      yield* readableProjectFor(db, input.run.workspaceId, input.fileIntoProjectId, actsFor)
+      yield* readableMissionFor(db, input.run.workspaceId, input.fileIntoProjectId, actsFor)
 
     return yield* settledRunTranscripts(db, {
       workspaceId: input.run.workspaceId,

@@ -94,6 +94,8 @@ export * from './delivery-policy'
 
 export * from './release-trigger'
 
+export * from './mission-persisted-values'
+
 export * from './calver'
 
 export * from './delivery-target'
@@ -220,4 +222,4 @@ export * from './kit-install'
 
 export * from './callable-loop'
 
-export * from './project-delivery'
+export * from './mission-delivery'

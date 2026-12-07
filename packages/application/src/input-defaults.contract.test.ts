@@ -3,7 +3,7 @@ import { canonicalSha256, createId, type TriggerIngress } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import type { JsonObject } from '@kitman/core/runtime-type'
-import { members, organizations, projects, runs, tasks, teams, users } from '@kitman/db'
+import { members, organizations, missions as projects, runs, tasks, teams, users } from '@kitman/db'
 import { TeamReader } from '@kitman/db/team-reader'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
@@ -113,7 +113,7 @@ const seed = Effect.gen(function* () {
     [taskOther, teamB, 'IDB', 1, projectA]
   ] as const) {
     yield* seedTask(db, { id: task, workspaceId, teamId: team, key, number })
-    yield* db.update(tasks).set({ projectId: project }).where(eq(tasks.id, task))
+    yield* db.update(tasks).set({ missionId: project }).where(eq(tasks.id, task))
   }
 
   yield* deploy(releaseManifest, 'v1')
@@ -136,7 +136,7 @@ const ingress = (eventType: string, teamId: string, taskId: string, extra: JsonO
   const at = toDate(wallClockMillis()).toISOString()
 
   const data = {
-    ...(eventType === 'release.due' ? { releaseScope: { kind: 'project', projectId: taskId, tasks: [] } } : { taskId }),
+    ...(eventType === 'release.due' ? { releaseScope: { kind: 'mission', missionId: taskId, tasks: [] } } : { taskId }),
     ...extra
   }
 
@@ -156,7 +156,7 @@ const ingress = (eventType: string, teamId: string, taskId: string, extra: JsonO
             producer,
             transactionId: eventId,
             eventId,
-            aggregate: { kind: 'project', id: taskId },
+            aggregate: { kind: 'mission', id: taskId },
             aggregateVersion: 1
           },
           auth: { mode: 'transactional_outbox', producer, transactionId: eventId }
@@ -288,7 +288,7 @@ contract('Input Defaults reach the Runs of a Loop in their Workspace, Team or Pr
     Effect.gen(function* () {
       yield* setDefault({ projectId: projectA }, { prerelease: 'rc' }, { when: 'release-due' })
 
-      const setRun = yield* startedRunId('release.due', teamA, projectA, { projectId: projectA, releaseSet: true })
+      const setRun = yield* startedRunId('release.due', teamA, projectA, { missionId: projectA, releaseSet: true })
 
       const child = (parentRunId: string, projectId: string, deferredName: string) =>
         run(
@@ -298,7 +298,7 @@ contract('Input Defaults reach the Runs of a Loop in their Workspace, Team or Pr
                 workspaceId,
                 teamId: teamA,
                 loop,
-                input: { releaseScope: { kind: 'project', projectId, tasks: [] } },
+                input: { releaseScope: { kind: 'mission', missionId: projectId, tasks: [] } },
                 actor: { actorType: 'human', actorId: ownerId },
                 requestedByUserId: ownerId,
                 parent: { runId: parentRunId, deferredName, granted: [] }
@@ -448,7 +448,7 @@ contract('Input Defaults reach the Runs of a Loop in their Workspace, Team or Pr
             workspaceId,
             teamId: teamA,
             loop,
-            input: { releaseScope: { kind: 'project', projectId: projectA, tasks: [] } },
+            input: { releaseScope: { kind: 'mission', missionId: projectA, tasks: [] } },
             actor: { actorType: 'human', actorId: ownerId },
             requestedByUserId: ownerId
           })
@@ -492,7 +492,7 @@ contract('Input Defaults reach the Runs of a Loop in their Workspace, Team or Pr
             workspaceId,
             teamId: teamA,
             loop: shepherd,
-            input: { releaseScope: { kind: 'project', projectId: projectA, tasks: [] } },
+            input: { releaseScope: { kind: 'mission', missionId: projectA, tasks: [] } },
             actor: { actorType: 'human', actorId: ownerId },
             requestedByUserId: ownerId
           })
@@ -506,17 +506,17 @@ contract('Input Defaults reach the Runs of a Loop in their Workspace, Team or Pr
       )
 
       expect((yield* runRow(byPerson.id))?.context).toMatchObject({
-        releaseTrigger: { layer: expect.not.stringMatching('project') }
+        releaseTrigger: { layer: expect.not.stringMatching('mission') }
       })
     })
   )
 
   it.live("a When Clause entry inherits its own layer's Loop-wide default over a lower layer's for that clause", () =>
     Effect.gen(function* () {
-      yield* setDefault({ projectId: projectA }, { prerelease: 'project' })
+      yield* setDefault({ projectId: projectA }, { prerelease: 'mission' })
       yield* setDefault({ teamId: teamA }, { prerelease: 'team' }, { when: 'milestone-done' })
 
-      expect((yield* startedRun('milestone.done', teamA, taskA))?.input).toMatchObject({ prerelease: 'project' })
+      expect((yield* startedRun('milestone.done', teamA, taskA))?.input).toMatchObject({ prerelease: 'mission' })
 
       const settings = yield* run(
         Effect.flatMap(KitmanDb, db =>
@@ -525,7 +525,7 @@ contract('Input Defaults reach the Runs of a Loop in their Workspace, Team or Pr
       )
 
       expect(settings.defaults.find(entry => entry.when === 'milestone-done')?.inherited).toEqual(
-        expect.arrayContaining([{ field: 'prerelease', value: 'project', layer: 'project' }])
+        expect.arrayContaining([{ field: 'prerelease', value: 'mission', layer: 'mission' }])
       )
 
       yield* setDefault({ projectId: projectA }, {})
@@ -659,13 +659,13 @@ contract('Input Defaults reach the Runs of a Loop in their Workspace, Team or Pr
     Effect.gen(function* () {
       yield* setDefault({}, { rounds: 2, prerelease: 'ws', autoFix: false })
       yield* setDefault({ teamId: teamA }, { rounds: 5, prerelease: 'team' })
-      yield* setDefault({ projectId: projectA }, { prerelease: 'project' })
+      yield* setDefault({ projectId: projectA }, { prerelease: 'mission' })
 
       const started = yield* startedRun('milestone.done', teamA, taskA)
 
       expect(started?.input).toMatchObject({
         taskId: taskA,
-        prerelease: 'project',
+        prerelease: 'mission',
         rounds: 5,
         autoFix: false,
         channel: 'kit'
@@ -674,7 +674,7 @@ contract('Input Defaults reach the Runs of a Loop in their Workspace, Team or Pr
       expect(started?.sources).toEqual(
         expect.arrayContaining([
           { field: 'taskId', layer: 'run' },
-          { field: 'prerelease', layer: 'project' },
+          { field: 'prerelease', layer: 'mission' },
           { field: 'rounds', layer: 'team' },
           { field: 'autoFix', layer: 'workspace' },
           { field: 'channel', layer: 'kit' }
@@ -760,7 +760,7 @@ contract('Input Defaults reach the Runs of a Loop in their Workspace, Team or Pr
       yield* setDefault({ projectId: projectA }, {}, { when: 'project-done', off: true })
 
       expect(yield* ingest('project.done', teamA, taskA)).toEqual([
-        { loop, rejection: 'When Clause project-done is off for its Project' }
+        { loop, rejection: 'When Clause project-done is off for its Mission' }
       ])
       expect(yield* ingest('project.done', teamA, taskB)).toEqual([{ loop, runId: expect.any(String) }])
 

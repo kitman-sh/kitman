@@ -190,8 +190,8 @@ import type {
   DeployList,
   DeployTargets,
   DeployTargetsView,
-  ProjectReleaseRequest,
-  ProjectReleaseResult,
+  MissionReleaseRequest as ProjectReleaseRequest,
+  MissionReleaseResult as ProjectReleaseResult,
   ChangeRequestList,
   ChangeRequestReadiness,
   ChangeRequestReview,
@@ -845,86 +845,86 @@ export class KitmanClient {
     return this.run(this.effectClient.planTeamTask(workspaceId, taskId, input))
   }
 
-  listProjects(workspaceId: string): Promise<ProjectList> {
-    return this.run(this.effectClient.listProjects(workspaceId))
+  listMissions(workspaceId: string): Promise<ProjectList> {
+    return this.run(this.effectClient.listMissions(workspaceId))
   }
 
-  createProject(workspaceId: string, input: ProjectCreate): Promise<Project> {
-    return this.run(this.effectClient.createProject(workspaceId, input))
+  createMission(workspaceId: string, input: ProjectCreate): Promise<Project> {
+    return this.run(this.effectClient.createMission(workspaceId, input))
   }
 
-  getProject(workspaceId: string, projectId: string): Promise<ProjectDetail> {
-    return this.run(this.effectClient.getProject(workspaceId, projectId))
+  getMission(workspaceId: string, missionId: string): Promise<ProjectDetail> {
+    return this.run(this.effectClient.getMission(workspaceId, missionId))
   }
 
-  updateProject(workspaceId: string, projectId: string, input: ProjectEdit): Promise<Project> {
-    return this.run(this.effectClient.updateProject(workspaceId, projectId, input))
+  updateMission(workspaceId: string, missionId: string, input: ProjectEdit): Promise<Project> {
+    return this.run(this.effectClient.updateMission(workspaceId, missionId, input))
   }
 
-  deleteProject(workspaceId: string, projectId: string): Promise<ProjectList> {
-    return this.run(this.effectClient.deleteProject(workspaceId, projectId))
+  deleteMission(workspaceId: string, missionId: string): Promise<ProjectList> {
+    return this.run(this.effectClient.deleteMission(workspaceId, missionId))
   }
 
-  getProjectProgress(workspaceId: string, projectId: string): Promise<ProjectProgress> {
-    return this.run(this.effectClient.getProjectProgress(workspaceId, projectId))
+  getMissionProgress(workspaceId: string, missionId: string): Promise<ProjectProgress> {
+    return this.run(this.effectClient.getMissionProgress(workspaceId, missionId))
   }
 
-  releaseProject(
+  releaseMission(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     input: ProjectReleaseRequest = {}
   ): Promise<ProjectReleaseResult> {
-    return this.run(this.effectClient.releaseProject(workspaceId, projectId, input))
+    return this.run(this.effectClient.releaseMission(workspaceId, missionId, input))
   }
 
-  listProjectTasks(workspaceId: string, projectId: string): Promise<ProjectTaskList> {
-    return this.run(this.effectClient.listProjectTasks(workspaceId, projectId))
+  listMissionTasks(workspaceId: string, missionId: string): Promise<ProjectTaskList> {
+    return this.run(this.effectClient.listMissionTasks(workspaceId, missionId))
   }
 
-  listProjectUpdates(workspaceId: string, projectId: string): Promise<ProjectUpdateList> {
-    return this.run(this.effectClient.listProjectUpdates(workspaceId, projectId))
+  listMissionUpdates(workspaceId: string, missionId: string): Promise<ProjectUpdateList> {
+    return this.run(this.effectClient.listMissionUpdates(workspaceId, missionId))
   }
 
-  postProjectUpdate(workspaceId: string, projectId: string, input: ProjectUpdatePost): Promise<ProjectUpdate> {
-    return this.run(this.effectClient.postProjectUpdate(workspaceId, projectId, input))
+  postMissionUpdate(workspaceId: string, missionId: string, input: ProjectUpdatePost): Promise<ProjectUpdate> {
+    return this.run(this.effectClient.postMissionUpdate(workspaceId, missionId, input))
   }
 
-  listProjectDrafts(workspaceId: string, projectId: string): Promise<ProjectUpdateDraftList> {
-    return this.run(this.effectClient.listProjectDrafts(workspaceId, projectId))
+  listMissionDrafts(workspaceId: string, missionId: string): Promise<ProjectUpdateDraftList> {
+    return this.run(this.effectClient.listMissionDrafts(workspaceId, missionId))
   }
 
-  postProjectDraft(
+  postMissionDraft(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     draftId: string,
     input: ProjectUpdatePost
   ): Promise<ProjectUpdate> {
-    return this.run(this.effectClient.postProjectDraft(workspaceId, projectId, draftId, input))
+    return this.run(this.effectClient.postMissionDraft(workspaceId, missionId, draftId, input))
   }
 
-  discardProjectDraft(workspaceId: string, projectId: string, draftId: string): Promise<ProjectUpdateDraftList> {
-    return this.run(this.effectClient.discardProjectDraft(workspaceId, projectId, draftId))
+  discardMissionDraft(workspaceId: string, missionId: string, draftId: string): Promise<ProjectUpdateDraftList> {
+    return this.run(this.effectClient.discardMissionDraft(workspaceId, missionId, draftId))
   }
 
-  createMilestone(workspaceId: string, projectId: string, input: MilestoneCreate): Promise<Project> {
-    return this.run(this.effectClient.createMilestone(workspaceId, projectId, input))
+  createMilestone(workspaceId: string, missionId: string, input: MilestoneCreate): Promise<Project> {
+    return this.run(this.effectClient.createMilestone(workspaceId, missionId, input))
   }
 
   updateMilestone(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     milestoneId: string,
     input: MilestoneUpdate
   ): Promise<Project> {
-    return this.run(this.effectClient.updateMilestone(workspaceId, projectId, milestoneId, input))
+    return this.run(this.effectClient.updateMilestone(workspaceId, missionId, milestoneId, input))
   }
 
-  reorderMilestones(workspaceId: string, projectId: string, input: MilestoneOrder): Promise<Project> {
-    return this.run(this.effectClient.reorderMilestones(workspaceId, projectId, input))
+  reorderMilestones(workspaceId: string, missionId: string, input: MilestoneOrder): Promise<Project> {
+    return this.run(this.effectClient.reorderMilestones(workspaceId, missionId, input))
   }
 
-  deleteMilestone(workspaceId: string, projectId: string, milestoneId: string): Promise<Project> {
-    return this.run(this.effectClient.deleteMilestone(workspaceId, projectId, milestoneId))
+  deleteMilestone(workspaceId: string, missionId: string, milestoneId: string): Promise<Project> {
+    return this.run(this.effectClient.deleteMilestone(workspaceId, missionId, milestoneId))
   }
 
   listVisions(workspaceId: string): Promise<VisionList> {
@@ -947,20 +947,20 @@ export class KitmanClient {
     return this.run(this.effectClient.deleteVision(workspaceId, visionId))
   }
 
-  linkVisionProject(workspaceId: string, visionId: string, projectId: string): Promise<Vision> {
-    return this.run(this.effectClient.linkVisionProject(workspaceId, visionId, projectId))
+  linkVisionMission(workspaceId: string, visionId: string, missionId: string): Promise<Vision> {
+    return this.run(this.effectClient.linkVisionMission(workspaceId, visionId, missionId))
   }
 
-  unlinkVisionProject(workspaceId: string, visionId: string, projectId: string): Promise<Vision> {
-    return this.run(this.effectClient.unlinkVisionProject(workspaceId, visionId, projectId))
+  unlinkVisionMission(workspaceId: string, visionId: string, missionId: string): Promise<Vision> {
+    return this.run(this.effectClient.unlinkVisionMission(workspaceId, visionId, missionId))
   }
 
-  addProjectMember(workspaceId: string, projectId: string, input: { readonly userId: string }): Promise<Project> {
-    return this.run(this.effectClient.addProjectMember(workspaceId, projectId, input))
+  addMissionMember(workspaceId: string, missionId: string, input: { readonly userId: string }): Promise<Project> {
+    return this.run(this.effectClient.addMissionMember(workspaceId, missionId, input))
   }
 
-  removeProjectMember(workspaceId: string, projectId: string, userId: string): Promise<Project> {
-    return this.run(this.effectClient.removeProjectMember(workspaceId, projectId, userId))
+  removeMissionMember(workspaceId: string, missionId: string, userId: string): Promise<Project> {
+    return this.run(this.effectClient.removeMissionMember(workspaceId, missionId, userId))
   }
 
   addVisionMember(workspaceId: string, visionId: string, input: { readonly userId: string }): Promise<Vision> {
@@ -1815,45 +1815,45 @@ export class KitmanClient {
     return this.run(this.effectClient.setTeamReleaseTrigger(teamId, input))
   }
 
-  getProjectReleaseTrigger(
+  getMissionReleaseTrigger(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     options: { readonly teamId?: string } = {}
   ): Promise<ReleaseTriggerSetting> {
-    return this.run(this.effectClient.getProjectReleaseTrigger(workspaceId, projectId, options))
+    return this.run(this.effectClient.getMissionReleaseTrigger(workspaceId, missionId, options))
   }
 
-  setProjectReleaseTrigger(
+  setMissionReleaseTrigger(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     input: ReleaseTriggerUpdate
   ): Promise<ReleaseTriggerSetting> {
-    return this.run(this.effectClient.setProjectReleaseTrigger(workspaceId, projectId, input))
+    return this.run(this.effectClient.setMissionReleaseTrigger(workspaceId, missionId, input))
   }
 
-  getProjectTargetBranch(workspaceId: string, projectId: string): Promise<TargetBranchSetting> {
-    return this.run(this.effectClient.getProjectTargetBranch(workspaceId, projectId))
+  getMissionTargetBranch(workspaceId: string, missionId: string): Promise<TargetBranchSetting> {
+    return this.run(this.effectClient.getMissionTargetBranch(workspaceId, missionId))
   }
 
-  setProjectTargetBranch(
+  setMissionTargetBranch(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     input: TargetBranchUpdate
   ): Promise<TargetBranchSetting> {
-    return this.run(this.effectClient.setProjectTargetBranch(workspaceId, projectId, input))
+    return this.run(this.effectClient.setMissionTargetBranch(workspaceId, missionId, input))
   }
 
-  getMilestoneTargetBranch(workspaceId: string, projectId: string, milestoneId: string): Promise<TargetBranchSetting> {
-    return this.run(this.effectClient.getMilestoneTargetBranch(workspaceId, projectId, milestoneId))
+  getMilestoneTargetBranch(workspaceId: string, missionId: string, milestoneId: string): Promise<TargetBranchSetting> {
+    return this.run(this.effectClient.getMilestoneTargetBranch(workspaceId, missionId, milestoneId))
   }
 
   setMilestoneTargetBranch(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     milestoneId: string,
     input: TargetBranchUpdate
   ): Promise<TargetBranchSetting> {
-    return this.run(this.effectClient.setMilestoneTargetBranch(workspaceId, projectId, milestoneId, input))
+    return this.run(this.effectClient.setMilestoneTargetBranch(workspaceId, missionId, milestoneId, input))
   }
 
   getTaskTargetBranch(taskId: string): Promise<TargetBranchSetting> {
@@ -1880,20 +1880,20 @@ export class KitmanClient {
     return this.run(this.effectClient.setTeamDeliveryTarget(teamId, input))
   }
 
-  getProjectDeliveryTarget(
+  getMissionDeliveryTarget(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     options: { readonly teamId?: string } = {}
   ): Promise<DeliveryTargetSetting> {
-    return this.run(this.effectClient.getProjectDeliveryTarget(workspaceId, projectId, options))
+    return this.run(this.effectClient.getMissionDeliveryTarget(workspaceId, missionId, options))
   }
 
-  setProjectDeliveryTarget(
+  setMissionDeliveryTarget(
     workspaceId: string,
-    projectId: string,
+    missionId: string,
     input: DeliveryTargetUpdate
   ): Promise<DeliveryTargetSetting> {
-    return this.run(this.effectClient.setProjectDeliveryTarget(workspaceId, projectId, input))
+    return this.run(this.effectClient.setMissionDeliveryTarget(workspaceId, missionId, input))
   }
 
   waitRun(runId: string, options: RunWaitOptions = {}): Promise<RunWaitResult> {

@@ -37,7 +37,7 @@ export const LandInput = Schema.Struct({
       'The open ChangeRequest from `source` into `target` to work on, opening none, as `delivery.conflicted` names the one that conflicts.'
   }),
   deliversInto: Schema.optional(Schema.String).annotate({
-    description: "Set by Kitman: the branch `source` delivers into, when it is a Milestone's or a Project's branch."
+    description: "Set by Kitman: the branch `source` delivers into, when it is a Milestone's or a Mission's branch."
   }),
   merge: Schema.optional(Schema.Boolean).annotate({
     description: 'Merges once it is level, green and approved without asking, as when a Release already asked.'
@@ -65,7 +65,7 @@ export const LandOutput = Schema.Struct({
   changeRequest: Schema.optional(ChangeRequestResult).annotate({ description: 'The ChangeRequest that delivers it.' }),
   conflicts: Schema.optional(Schema.Array(Schema.String)).annotate({
     description:
-      "With hold, the files of a conflict with `target` Shepherd could not settle; Kitman tells the Project's lead when a delivery Event started the Run."
+      "With hold, the files of a conflict with `target` Shepherd could not settle; Kitman tells the Mission's lead when a delivery Event started the Run."
   }),
   shepherd: Schema.optional(ShepherdOutput).annotate({ description: 'What Shepherd did with the ChangeRequest.' }),
   unsettled: Schema.optional(Schema.Array(Schema.String)).annotate({

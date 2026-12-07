@@ -70,13 +70,13 @@ export const updateVisionAtom = kitmanRuntime.fn(
 type OfLink = { readonly workspaceId: string; readonly visionId: string; readonly projectId: string }
 
 export const linkVisionMissionAtom = kitmanRuntime.fn((input: OfLink) =>
-  withApi(api => api.linkVisionProject(input.workspaceId, input.visionId, input.projectId)).pipe(
+  withApi(api => api.linkVisionMission(input.workspaceId, input.visionId, input.projectId)).pipe(
     changesVisionsAndMissions(input.workspaceId)
   )
 )
 
 export const unlinkVisionMissionAtom = kitmanRuntime.fn((input: OfLink) =>
-  withApi(api => api.unlinkVisionProject(input.workspaceId, input.visionId, input.projectId)).pipe(
+  withApi(api => api.unlinkVisionMission(input.workspaceId, input.visionId, input.projectId)).pipe(
     changesVisionsAndMissions(input.workspaceId)
   )
 )

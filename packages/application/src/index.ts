@@ -62,7 +62,7 @@ export { DeliveryTargets, DeliveryTargetsLive, resolveDeliveryTargetIn } from '.
 
 export * from './cited-proposals'
 
-export * from './project-activity'
+export * from './mission-activity'
 
 export * from './step-checkpoints'
 
@@ -142,6 +142,8 @@ export * from './run-file-uploads'
 
 export * from './push'
 
+export * from './feedback-forwarding'
+
 export * from './web-push'
 
 export * from './team-delivery'
@@ -152,4 +154,4 @@ export * from './approved-revision'
 
 export * from './task-delivery'
 
-export { projectDelivery, ProjectReleases, ProjectReleasesLive, releaseProject } from './project-delivery'
+export { missionDelivery, MissionReleases, MissionReleasesLive, releaseMission } from './mission-delivery'

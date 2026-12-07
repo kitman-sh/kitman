@@ -1,4 +1,5 @@
 import * as Schema from 'effect/Schema'
+import { SettingLayerProjectValue } from './mission-persisted-values'
 
 /**
  * Where delivery lands. `default_branch`: each Task's ChangeRequest targets its Project's target branch, else the
@@ -11,7 +12,7 @@ export const DeliveryTarget = Schema.Literals(['default_branch', 'epic_branch'])
 export type DeliveryTarget = (typeof DeliveryTarget)['Type']
 
 /** Where a Run's delivery target came from, most specific first. */
-export const DeliveryTargetLayer = Schema.Literals(['run', 'project', 'team', 'workspace'])
+export const DeliveryTargetLayer = Schema.Literals(['run', SettingLayerProjectValue.literal, 'team', 'workspace'])
 
 export type DeliveryTargetLayer = (typeof DeliveryTargetLayer)['Type']
 

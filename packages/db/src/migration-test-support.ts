@@ -35,8 +35,8 @@ export class Migrations extends Context.Service<
   {
     /** Applies the named migration, returning the notices it raised. */
     readonly apply: (name: string) => Effect.Effect<readonly string[]>
-    /** Applies the named migration and every later one, as a deploy does. */
-    readonly applyFrom: (name: string) => Effect.Effect<void>
+    /** Applies the named migration and every later one before `before`, if given, as a deploy does. */
+    readonly applyFrom: (name: string, before?: string) => Effect.Effect<void>
     /** Runs a script as `psql -v ON_ERROR_STOP=1` does: up to its first error, whose open transaction then rolls back. */
     readonly script: (sql: string) => Effect.Effect<void, ScriptFailed>
   }
@@ -170,9 +170,11 @@ export const databaseBefore = (before: string) =>
 
               return notices
             }),
-          applyFrom: name =>
+          applyFrom: (name, before) =>
             Effect.forEach(
-              migrations.filter(migration => migration.name >= name),
+              migrations.filter(
+                migration => migration.name >= name && (before === undefined || migration.name < before)
+              ),
               migration => apply(client, migration.name),
               { discard: true }
             ),

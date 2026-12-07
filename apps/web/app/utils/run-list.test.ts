@@ -310,8 +310,8 @@ describe('runListRow', () => {
     })
     expect(row.key).toBeUndefined()
     expect(
-      runListRow({ ...withoutTask, loop: { id: 'project-update', title: 'project-update' } }, new Date(at(30)))
-    ).toMatchObject({ title: 'Project update', loop: 'Project update' })
+      runListRow({ ...withoutTask, loop: { id: 'mission-update', title: 'mission-update' } }, new Date(at(30)))
+    ).toMatchObject({ title: 'Mission update', loop: 'Mission update' })
     expect(
       runListRow(
         {

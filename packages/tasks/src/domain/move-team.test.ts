@@ -6,7 +6,7 @@ import {
   decideTask,
   defaultWorkflow,
   evolveTask,
-  ProjectId,
+  MissionId,
   LabelId,
   MilestoneId,
   MoveTaskToTeam,
@@ -125,7 +125,7 @@ const engTask = (stateId: WorkflowStateId = WorkflowStateId.make('eng-backlog'))
 
   const planned = new Task({
     ...fields,
-    projectId: ProjectId.make('project-1'),
+    projectId: MissionId.make('project-1'),
     milestoneId: MilestoneId.make('milestone-1')
   })
 
@@ -224,7 +224,7 @@ describe('moving a Task to another Team', () => {
         repoBindingId: 'repository-1',
         parentId: TaskId.make('parent-1'),
         labelIds: [LabelId.make('label-1')],
-        projectId: ProjectId.make('project-1'),
+        projectId: MissionId.make('project-1'),
         milestoneId: MilestoneId.make('milestone-1'),
         creator: ada,
         revision: task.revision + 1,

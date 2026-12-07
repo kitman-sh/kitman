@@ -12,8 +12,8 @@ import {
   members,
   milestones,
   organizations,
-  projectMembers,
-  projects,
+  missionMembers as projectMembers,
+  missions as projects,
   repoBindings,
   runnerReplicas,
   runners,
@@ -228,7 +228,7 @@ contract('Kitman records delivery Events for target branches, and Land keeps the
           })
           yield* db.insert(milestones).values({
             id: milestoneId,
-            projectId,
+            missionId: projectId,
             name: 'Beta',
             position: 1,
             targetBranch: 'release/next-beta',
@@ -240,12 +240,12 @@ contract('Kitman records delivery Events for target branches, and Land keeps the
           yield* seedTask(db, { id: `${at}-task`, workspaceId, teamId, key, number: 1, ...bound })
           yield* db
             .update(tasks)
-            .set({ projectId })
+            .set({ missionId: projectId })
             .where(eq(tasks.id, `${at}-task`))
           yield* seedTask(db, { id: `${at}-beta`, workspaceId, teamId, key, number: 2, ...bound })
           yield* db
             .update(tasks)
-            .set({ projectId, milestoneId })
+            .set({ missionId: projectId, milestoneId })
             .where(eq(tasks.id, `${at}-beta`))
         })
       )
@@ -456,7 +456,7 @@ contract('Kitman records delivery Events for target branches, and Land keeps the
             updatedAt: now
           })
         )
-        yield* withDb(db => db.update(tasks).set({ projectId: other }).where(eq(tasks.id, at.taskId)))
+        yield* withDb(db => db.update(tasks).set({ missionId: other }).where(eq(tasks.id, at.taskId)))
 
         expect(yield* delivered(at, row)).toEqual([])
         expect(yield* recorded(at, 'delivery.missing')).toEqual([
@@ -593,7 +593,7 @@ contract('Kitman records delivery Events for target branches, and Land keeps the
           })
           yield* db
             .update(tasks)
-            .set({ projectId: other })
+            .set({ missionId: other })
             .where(eq(tasks.id, `${other}-task`))
         })
       )
@@ -613,7 +613,7 @@ contract('Kitman records delivery Events for target branches, and Land keeps the
     Effect.gen(function* () {
       const visible = yield* fixture({ privateTeam: true, privateProject: true })
 
-      yield* withDb(db => db.insert(projectMembers).values({ projectId: visible.projectId, userId: ownerId }))
+      yield* withDb(db => db.insert(projectMembers).values({ missionId: visible.projectId, userId: ownerId }))
 
       const { started } = yield* merge(visible, 'release/next')
 
@@ -875,7 +875,7 @@ contract('Kitman records delivery Events for target branches, and Land keeps the
 
       expect(items).toEqual([
         expect.objectContaining({
-          subject: { kind: 'project', id: at.projectId },
+          subject: { kind: 'mission', id: at.projectId },
           notifications: [
             expect.objectContaining({
               kind: 'delivery_conflicted',

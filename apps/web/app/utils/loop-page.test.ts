@@ -197,11 +197,11 @@ describe('whenClauseItems', () => {
   test('names each When Clause with its Event and filter, and an unnamed one from a manifest before names by its Event', () => {
     expect(
       whenClauseItems([
-        { name: 'milestone-done', event: 'release.due', filter: { kind: ['milestone', 'project'] }, input: {} },
+        { name: 'milestone-done', event: 'release.due', filter: { kind: ['milestone', 'mission'] }, input: {} },
         { event: 'change_request.ready', input: {} }
       ])
     ).toEqual([
-      { name: 'milestone-done', event: 'release.due', filter: 'kind milestone or project' },
+      { name: 'milestone-done', event: 'release.due', filter: 'kind milestone or mission' },
       { name: 'change-request-ready', event: 'change_request.ready', filter: '' }
     ])
   })
@@ -252,13 +252,13 @@ describe('offerItems', () => {
       offerItems(
         [
           { id: 'full-review', title: 'Build it with a full review', loop: 'build' },
-          { id: 'update', title: 'Draft an update', loop: 'project-update' }
+          { id: 'update', title: 'Draft an update', loop: 'mission-update' }
         ],
         [{ id: 'build', title: 'Build' }]
       )
     ).toEqual([
       { id: 'full-review', label: 'Build it with a full review', loop: { id: 'build', title: 'Build' } },
-      { id: 'update', label: 'Draft an update', loop: { id: 'project-update', title: 'Project update' } }
+      { id: 'update', label: 'Draft an update', loop: { id: 'mission-update', title: 'Mission update' } }
     ])
   })
 })

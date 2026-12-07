@@ -7,8 +7,8 @@ export const FileTasksInput = Schema.Struct({
   tickets: ScopedTickets.annotateKey({
     description: 'The tickets to file, each with its title, body, Promise, Out of scope and Acceptance Criteria.'
   }),
-  projectId: Schema.optional(Schema.String).annotate({
-    description: "The Project the Tasks land in; the Project of the Run's Task when left out."
+  missionId: Schema.optional(Schema.String).annotate({
+    description: "The Mission the Tasks land in; the Mission of the Run's Task when left out."
   }),
   repoBindingId: Schema.optional(Schema.String).annotate({
     description: 'The repository the tickets are checked against, and filed for unless a ticket names its own.'
@@ -44,7 +44,7 @@ export default defineLoop({
   capabilities: ['agent_work', 'create_tasks'],
   run: input =>
     Effect.gen(function* () {
-      const { projectId, repoBindingId } = input
+      const { missionId, repoBindingId } = input
 
       const tickets =
         repoBindingId === undefined
@@ -58,7 +58,7 @@ export default defineLoop({
       const { tasks } = yield* createTasks('tasks', {
         tickets,
         planReviewed: true,
-        ...(projectId === undefined ? undefined : { projectId })
+        ...(missionId === undefined ? undefined : { missionId })
       })
 
       return { tasks, concerns }

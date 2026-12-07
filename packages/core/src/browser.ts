@@ -88,17 +88,17 @@ export { changeRequestReference, releaseDeployState, releaseTasks } from './rele
 
 export {
   deliveryStateWords,
-  projectBranchWords,
+  missionBranchWords,
   releasePlanDeployWords,
   releasePlanShipWords,
   releasePlanTagWords
-} from './project-delivery'
+} from './mission-delivery'
 
 export type {
   DeliveryState,
-  ProjectDelivery,
-  ProjectReleasePlan,
-  ProjectReleaseRequest,
-  ProjectReleaseResult,
-  ProjectRepository
-} from './project-delivery'
+  MissionDelivery,
+  MissionReleasePlan,
+  MissionReleaseRequest,
+  MissionReleaseResult,
+  MissionRepository
+} from './mission-delivery'

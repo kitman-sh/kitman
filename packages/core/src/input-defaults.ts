@@ -1,10 +1,11 @@
 import * as Schema from 'effect/Schema'
 import { LoopInputField, loopInputFields } from './loop-input-fields'
+import { InputLayerProjectValue } from './mission-persisted-values'
 import { kitmanSuppliedInputFields } from './run-launch'
 import type { JsonObject, JsonValue } from './runtime-type'
 
 /** Where an Input Default is set, most specific first. */
-export const InputDefaultLayers = ['project', 'team', 'workspace'] as const
+export const InputDefaultLayers = [InputLayerProjectValue.literal, 'team', 'workspace'] as const
 
 export type InputDefaultLayer = (typeof InputDefaultLayers)[number]
 
@@ -24,14 +25,14 @@ export type InputSource = typeof InputSource.Type
 
 export const inputSourceLayerWords = {
   run: 'the Run',
-  project: 'its Project',
+  [InputLayerProjectValue.literal]: 'its Mission',
   team: 'its Team',
   workspace: 'the Workspace',
   kit: "the Kit's values",
   schema: "the schema's default"
 } as const satisfies Record<InputSourceLayer, string>
 
-/** The words for where a field came from, such as `its Project, for milestone-done`. */
+/** The words for where a field came from, such as `its Mission, for milestone-done`. */
 export const inputSourceWords = (source: Pick<InputSource, 'layer' | 'when'>) =>
   `${inputSourceLayerWords[source.layer]}${source.when === undefined ? '' : `, for ${source.when}`}`
 
@@ -161,7 +162,7 @@ export const LoopInputDefaults = Schema.Struct({
   loop: Schema.String,
   layer: Schema.Literals(InputDefaultLayers),
   teamId: Schema.optionalKey(Schema.String),
-  projectId: Schema.optionalKey(Schema.String),
+  missionId: Schema.optionalKey(Schema.String),
   /** Whether the Loop resolves here; with none, fields and When Clauses are empty. */
   resolved: Schema.Boolean,
   /** The Loop Input's JSON Schema the defaults are checked against, from which a form is drawn. */
@@ -182,7 +183,7 @@ export type LoopInputDefaults = typeof LoopInputDefaults.Type
  */
 export const LoopInputDefaultUpdate = Schema.Struct({
   teamId: Schema.optionalKey(Schema.String),
-  projectId: Schema.optionalKey(Schema.String),
+  missionId: Schema.optionalKey(Schema.String),
   when: Schema.optionalKey(Schema.String),
   values: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
   unset: Schema.optionalKey(Schema.Array(Schema.String)),

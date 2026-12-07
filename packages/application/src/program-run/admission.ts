@@ -12,6 +12,7 @@ import {
   type Run,
   type RunContext,
   type RunResourceRef,
+  ReleaseTriggerProjectValue,
   releasesOn,
   safeFailureSummary
 } from '@kitman/core'
@@ -1336,7 +1337,7 @@ const releaseWhenBefore015 = (loop: RetiredFields, { releaseTrigger }: RunContex
 
   return loop.releases && !loop.startedByReadyChangeRequest
     ? undefined
-    : { trigger: 'project' as const, layer: releaseTrigger.layer }
+    : { trigger: ReleaseTriggerProjectValue.literal, layer: releaseTrigger.layer }
 }
 
 /**

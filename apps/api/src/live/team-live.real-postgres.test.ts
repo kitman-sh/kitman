@@ -7,7 +7,7 @@ import { members } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import {
-  ProjectCommands,
+  MissionCommands,
   LabelCommands,
   SavedViewCommands,
   TaskCommands,
@@ -294,7 +294,7 @@ contract('Task changes on the live channel', () => {
               })
             )
           ).toContain(`triage-rules:${team.id}`)
-          expect(yield* keysAfter((yield* ProjectCommands).create({ workspaceId, name: 'Launch', actor }))).toContain(
+          expect(yield* keysAfter((yield* MissionCommands).create({ workspaceId, name: 'Launch', actor }))).toContain(
             `workspace:${workspaceId}:projects`
           )
           expect(

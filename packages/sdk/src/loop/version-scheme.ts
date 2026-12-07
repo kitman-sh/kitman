@@ -38,7 +38,8 @@ export type VersionRequest = {
   readonly prefix?: string
   /** The Project the release ships, when a Milestone or Project started it. */
   readonly project?: {
-    readonly name?: string
+    /** Its planned version, a full semver version with an optional leading `v`; the name is never read for one. */
+    readonly plannedVersion?: string
     /** Whether this release is a release candidate of the version, as for a Milestone that does not close the Project. */
     readonly candidate: boolean
     /** Whether a revert reopened what closed after the Project's close was released. */
@@ -82,18 +83,18 @@ const prefixOf = (previous: Versions['previous']) =>
   previous === undefined ? '' : previous.tag.slice(0, previous.tag.length - previous.version.length)
 
 /**
- * The version at the start of the Project's name, such as `0.14.0` of `0.14.0 - Title`: `<version>-rc.N` for a
- * Milestone, N one past the highest such tag, and the plain version at the Project's close, each with the request's
- * prefix, else the one earlier tags use unless the name has its own `v`. Once a revert reopened a Project whose close
- * was released, the first patch after the highest tagged in its minor line takes the version's place. None when the
- * name holds no version or no Project started the release.
+ * The Project's planned version, such as `0.14.0`: `<version>-rc.N` for a Milestone, N one past the highest such tag,
+ * and the plain version at the Project's close, each with the request's prefix, else the one earlier tags use unless the
+ * planned version has its own `v`. Once a revert reopened a Project whose close was released, the first patch after the
+ * highest tagged in its minor line takes the version's place. None when the Project has no planned version or no
+ * Project started the release.
  */
-export const projectName: VersionSchemeService = {
-  name: 'project-name',
+export const missionVersion: VersionSchemeService = {
+  name: 'mission-version',
   versions: request =>
     Effect.gen(function* () {
       const project = request.project
-      const named = project?.name === undefined ? undefined : releaseVersion(project.name)
+      const named = project?.plannedVersion === undefined ? undefined : releaseVersion(project.plannedVersion)
 
       if (project === undefined || named === undefined) return undefined
 
@@ -237,10 +238,28 @@ export const chain = (...schemes: readonly VersionSchemeService[]): VersionSchem
     })
 })
 
-/** The Project's name when it holds a version, semver from tags otherwise; the default. */
-export const auto: VersionSchemeService = { ...chain(projectName, semverTags), name: 'auto' }
+/** The Project's planned version when it has one, semver from tags otherwise; the default. */
+export const auto: VersionSchemeService = { ...chain(missionVersion, semverTags), name: 'auto' }
 
-export const VersionSchemeName = Schema.Literals(['auto', 'semver-tags', 'project-name', 'calver'])
+export const VersionSchemeName = Schema.Literals(['auto', 'semver-tags', 'mission-version', 'calver'])
+
+/** Scheme names that are gone, each with the one that replaced it. */
+const retiredSchemeNames: ReadonlyMap<string, VersionSchemeName> = new Map([['project-name', 'mission-version']])
+
+/** Why a Version Scheme name is refused because it is gone; undefined for any other name. */
+export const retiredSchemeReason = (name: string) => {
+  const replacement = retiredSchemeNames.get(name)
+
+  return replacement === undefined
+    ? undefined
+    : `The ${name} Version Scheme is gone: name ${replacement}, which reads the Project's planned version`
+}
+
+/** Refuses a retired Version Scheme name, naming its replacement. */
+export const notRetiredSchemeName = Schema.makeFilter((name: string) => retiredSchemeReason(name) ?? true)
+
+/** A Version Scheme name an Input gives: any but a retired one, which is refused naming its replacement. */
+export const VersionSchemeInputName = Schema.String.check(notRetiredSchemeName)
 
 export type VersionSchemeName = typeof VersionSchemeName.Type
 
@@ -249,19 +268,29 @@ export const versionScheme = (
   name: VersionSchemeName = 'auto',
   options: { readonly calverFormat?: string } = {}
 ): VersionSchemeService => {
+  const retired = retiredSchemeReason(name)
+
+  if (retired !== undefined) throw new Error(retired)
+
   switch (name) {
     case 'auto':
       return auto
     case 'semver-tags':
       return semverTags
-    case 'project-name':
-      return projectName
+    case 'mission-version':
+      return missionVersion
     case 'calver':
       return calver(options.calverFormat === undefined ? {} : { format: options.calverFormat })
   }
 }
 
-export const versionSchemeLayer = (scheme: VersionSchemeService) => Layer.succeed(VersionScheme, scheme)
+export const versionSchemeLayer = (scheme: VersionSchemeService) => {
+  const retired = retiredSchemeReason(scheme.name)
+
+  if (retired !== undefined) throw new Error(retired)
+
+  return Layer.succeed(VersionScheme, scheme)
+}
 
 /** A Task a release ships, as a Bump Policy reads it. */
 export type ReleaseTask = {

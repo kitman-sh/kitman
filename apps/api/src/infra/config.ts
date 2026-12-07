@@ -1,4 +1,4 @@
-import { defaultRunFileLimits, defaultStorageQuotaBytes } from '@kitman/application'
+import { defaultRunFileLimits, defaultStorageQuotaBytes, feedbackIntakeUrlConfig } from '@kitman/application'
 import { DefaultKitmanHosting, KitmanHosting } from '@kitman/core'
 import { InternalError } from '../http-error'
 import * as Config from 'effect/Config'
@@ -25,6 +25,10 @@ export interface AppConfigValue {
   readonly hosting?: KitmanHosting
   /** Kitman's own Workspace and Team that file every Kitman Feedback as a Task; absent, sending is refused. */
   readonly feedback?: { readonly workspaceId: string; readonly teamId: string }
+  /** Where a control plane without `feedback` forwards its Feedback; absent, forwarding is off. */
+  readonly feedbackIntakeUrl?: string
+  /** The public intake's requests per hour per source address; absent (auto), no per-address limit. */
+  readonly feedbackIntakeRateLimit?: number
   readonly authCookieDomain?: string
   readonly credentialEncryptionKey?: Redacted.Redacted<string>
   readonly assetS3?: {
@@ -104,6 +108,12 @@ export const AppConfigLive = Layer.effect(AppConfig)(
     )).trim()
 
     const feedbackTeamId = (yield* Config.String('KITMAN_FEEDBACK_TEAM_ID').pipe(Config.withDefault(''))).trim()
+
+    const feedbackIntakeUrl = yield* feedbackIntakeUrlConfig
+
+    const feedbackIntakeRateLimit = (yield* Config.String('KITMAN_FEEDBACK_INTAKE_RATE_LIMIT').pipe(
+      Config.withDefault('auto')
+    )).trim()
 
     const authCookieDomain = yield* Config.String('KITMAN_AUTH_COOKIE_DOMAIN').pipe(Config.withDefault(''))
 
@@ -264,6 +274,11 @@ export const AppConfigLive = Layer.effect(AppConfig)(
         message: 'KITMAN_FEEDBACK_WORKSPACE_ID and KITMAN_FEEDBACK_TEAM_ID are set together'
       })
 
+    if (feedbackIntakeRateLimit !== 'auto' && !/^[1-9]\d*$/.test(feedbackIntakeRateLimit))
+      return yield* new InternalError({
+        message: 'KITMAN_FEEDBACK_INTAKE_RATE_LIMIT must be auto or a whole number of requests per hour from 1'
+      })
+
     if (!Schema.is(KitmanHosting)(hosting))
       return yield* new InternalError({ message: 'KITMAN_HOSTING must be cloud or self_hosted' })
 
@@ -317,6 +332,10 @@ export const AppConfigLive = Layer.effect(AppConfig)(
       port,
       hosting,
       ...(feedbackWorkspaceId ? { feedback: { workspaceId: feedbackWorkspaceId, teamId: feedbackTeamId } } : undefined),
+      ...Option.match(feedbackIntakeUrl, { onNone: () => ({}), onSome: url => ({ feedbackIntakeUrl: url }) }),
+      ...(feedbackIntakeRateLimit === 'auto'
+        ? undefined
+        : { feedbackIntakeRateLimit: Number(feedbackIntakeRateLimit) }),
       ...(authCookieDomain.trim() ? { authCookieDomain: authCookieDomain.trim() } : undefined),
       ...(githubApp ? { githubApp } : undefined),
       assetMaxBytes,

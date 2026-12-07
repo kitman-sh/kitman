@@ -1,5 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { Id } from './common'
+import { RunContextProjectField } from './mission-persisted-values'
 import { ResolvedReleaseTrigger } from './release-trigger'
 import { BaseBranchLayer } from './target-branch'
 import { DeliveryMode } from './team-context'
@@ -25,7 +26,7 @@ export const Continuing = Schema.Struct({
 
 export type Continuing = typeof Continuing.Type
 
-/** A Project or Milestone; its name is left out when a reader of the Run may not read it. */
+/** A Milestone; its name is left out when a reader of the Run may not read it. */
 const Named = Schema.Struct({ id: Id, name: Schema.optionalKey(Schema.String) })
 
 /** Whether a person started the Run, or the Run it is a Child of: a Schedule or an Event attends to nothing. */
@@ -63,8 +64,7 @@ export const RunContext = Schema.Struct({
       outcome: Schema.optionalKey(TaskOutcome)
     })
   ),
-  /** The Task's Project, else that of the scope a Release ships. */
-  project: Schema.optionalKey(Named),
+  ...RunContextProjectField,
   milestone: Schema.optionalKey(Named),
   team: Schema.optionalKey(Schema.Struct({ id: Id, key: Schema.String, delivery: DeliveryMode })),
   repository: Schema.optionalKey(

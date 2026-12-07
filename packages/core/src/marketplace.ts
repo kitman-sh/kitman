@@ -2,6 +2,7 @@ import { parse } from '@babel/parser'
 import { traverseFast, type CallExpression, type Node, type ObjectExpression, type Program } from '@babel/types'
 import * as Schema from 'effect/Schema'
 import { Id } from './common'
+import { ProjectUpdateLoopSlug } from './mission-persisted-values'
 
 const Name = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))
 
@@ -60,7 +61,7 @@ export const officialMarketplaceReferences: readonly MarketplaceReference[] = [
       { id: 'hillclimb', export: 'hillclimb' },
       { id: 'hindsight', export: 'hindsight' },
       { id: 'plan', export: 'plan' },
-      { id: 'project-update', export: 'projectUpdate' },
+      { id: ProjectUpdateLoopSlug.literal, export: 'missionUpdate' },
       { id: 'release', export: 'release' },
       { id: 'research', export: 'research' },
       { id: 'review', export: 'review' },

@@ -8,14 +8,14 @@ import {
   type Vision,
   type VisionId,
   type VisionNotFound,
-  type Project,
-  type ProjectNotFound,
+  type Mission,
+  type MissionNotFound,
   type TaskWaitingOn,
   type TaskDelivery,
-  type ProjectUpdate,
-  type ProjectUpdateDraft,
-  type ProjectUpdateId,
-  type ProjectId,
+  type MissionUpdate,
+  type MissionUpdateDraft,
+  type MissionUpdateId,
+  type MissionId,
   type Label,
   type LabelId,
   type TaskMilestone,
@@ -214,9 +214,9 @@ export class TaskRepository extends Context.Service<
     /** The Tasks of the Task Type, locked until the transaction ends. */
     readonly ofType: (typeId: TaskTypeId) => Effect.Effect<readonly Task[]>
     /** The Project's Tasks, locked until the transaction ends. */
-    readonly inProject: (projectId: ProjectId) => Effect.Effect<readonly Task[]>
+    readonly inProject: (projectId: MissionId) => Effect.Effect<readonly Task[]>
     /** The Project's Tasks, oldest first, read without a lock. */
-    readonly ofProject: (projectId: ProjectId) => Effect.Effect<readonly Task[]>
+    readonly ofProject: (projectId: MissionId) => Effect.Effect<readonly Task[]>
     /** How many Tasks each of the Team's states has; a state with none is left out. */
     readonly countByState: (teamId: TeamId) => Effect.Effect<ReadonlyMap<string, number>>
     /** How many open Tasks each of the Teams has; a Team with none is left out. */
@@ -373,34 +373,34 @@ export class LabelRepository extends Context.Service<
 >()('@kitman/tasks/LabelRepository') {}
 
 /** The Workspace's Projects with their Milestones. Infrastructure failures are defects. */
-export class ProjectRepository extends Context.Service<
-  ProjectRepository,
+export class MissionRepository extends Context.Service<
+  MissionRepository,
   {
     /** The Workspace's Projects by name. */
-    readonly inWorkspace: (workspaceId: string) => Effect.Effect<readonly Project[]>
-    readonly find: (projectId: ProjectId) => Effect.Effect<Option.Option<Project>>
+    readonly inWorkspace: (workspaceId: string) => Effect.Effect<readonly Mission[]>
+    readonly find: (projectId: MissionId) => Effect.Effect<Option.Option<Mission>>
     /** The Workspace's Projects the reader may not see. */
-    readonly hiddenIn: (workspaceId: string) => Effect.Effect<ReadonlySet<ProjectId>>
-    readonly insert: (project: Project) => Effect.Effect<void>
+    readonly hiddenIn: (workspaceId: string) => Effect.Effect<ReadonlySet<MissionId>>
+    readonly insert: (project: Mission) => Effect.Effect<void>
     /** Saves a changed Project and its Milestones over `previousRevision`; false when another change saved first. */
-    readonly update: (project: Project, previousRevision: number) => Effect.Effect<boolean>
-    readonly delete: (projectId: ProjectId) => Effect.Effect<void>
+    readonly update: (project: Mission, previousRevision: number) => Effect.Effect<boolean>
+    readonly delete: (projectId: MissionId) => Effect.Effect<void>
     /** Records the Update; the Project's and its Visions' reads are read again. */
-    readonly postUpdate: (workspaceId: string, update: ProjectUpdate) => Effect.Effect<void>
-    readonly updatesOf: (projectId: ProjectId) => Effect.Effect<readonly ProjectUpdate[]>
-    readonly updatesIn: (workspaceId: string) => Effect.Effect<readonly ProjectUpdate[]>
-    readonly insertDraft: (workspaceId: string, draft: ProjectUpdateDraft, runId?: string) => Effect.Effect<void>
-    readonly findDraft: (draftId: ProjectUpdateId) => Effect.Effect<Option.Option<ProjectUpdateDraft>>
-    readonly draftByRun: (runId: string) => Effect.Effect<Option.Option<ProjectUpdateDraft>>
-    readonly draftsOf: (projectId: ProjectId, ownerId: UserId) => Effect.Effect<readonly ProjectUpdateDraft[]>
+    readonly postUpdate: (workspaceId: string, update: MissionUpdate) => Effect.Effect<void>
+    readonly updatesOf: (projectId: MissionId) => Effect.Effect<readonly MissionUpdate[]>
+    readonly updatesIn: (workspaceId: string) => Effect.Effect<readonly MissionUpdate[]>
+    readonly insertDraft: (workspaceId: string, draft: MissionUpdateDraft, runId?: string) => Effect.Effect<void>
+    readonly findDraft: (draftId: MissionUpdateId) => Effect.Effect<Option.Option<MissionUpdateDraft>>
+    readonly draftByRun: (runId: string) => Effect.Effect<Option.Option<MissionUpdateDraft>>
+    readonly draftsOf: (projectId: MissionId, ownerId: UserId) => Effect.Effect<readonly MissionUpdateDraft[]>
     /** Posts the draft as `update`; false when it was posted or discarded first. */
-    readonly publishDraft: (workspaceId: string, update: ProjectUpdate) => Effect.Effect<boolean>
+    readonly publishDraft: (workspaceId: string, update: MissionUpdate) => Effect.Effect<boolean>
     /** False when it was posted or discarded first. */
-    readonly discardDraft: (draftId: ProjectUpdateId) => Effect.Effect<boolean>
+    readonly discardDraft: (draftId: MissionUpdateId) => Effect.Effect<boolean>
     /** What progress needs of every Task planned into the Workspace's Projects. */
     readonly plannedTasks: (
       workspaceId: string
-    ) => Effect.Effect<readonly (PlannedTask & { readonly projectId: ProjectId })[]>
+    ) => Effect.Effect<readonly (PlannedTask & { readonly projectId: MissionId })[]>
   }
 >()('@kitman/tasks/ProjectRepository') {}
 
@@ -422,21 +422,21 @@ export class VisionRepository extends Context.Service<
      */
     readonly link: (
       vision: Vision,
-      projectId: ProjectId
+      projectId: MissionId
     ) => Effect.Effect<
       false | { readonly replaced?: { readonly id: VisionId; readonly visibility: Visibility } },
-      VisionNotFound | ProjectNotFound
+      VisionNotFound | MissionNotFound
     >
     /** False when the Project did not serve the Vision; not found when the reader can no longer see either side. */
-    readonly unlink: (vision: Vision, projectId: ProjectId) => Effect.Effect<boolean, VisionNotFound | ProjectNotFound>
+    readonly unlink: (vision: Vision, projectId: MissionId) => Effect.Effect<boolean, VisionNotFound | MissionNotFound>
     /** The Vision each of the Workspace's Projects serves, among those the reader can see. */
     readonly links: (
       workspaceId: string
-    ) => Effect.Effect<readonly { readonly visionId: VisionId; readonly projectId: ProjectId }[]>
+    ) => Effect.Effect<readonly { readonly visionId: VisionId; readonly projectId: MissionId }[]>
     /** The Workspace's removed Vision links whose Project and Vision the reader can both see. */
     readonly removedLinks: (workspaceId: string) => Effect.Effect<
       readonly {
-        readonly projectId: ProjectId
+        readonly projectId: MissionId
         readonly projectName: string
         readonly visionId: VisionId
         readonly visionName: string

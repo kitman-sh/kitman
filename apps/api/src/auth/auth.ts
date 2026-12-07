@@ -439,9 +439,9 @@ function removedMember<ReturnedType>(returned: ReturnedType): RemovedMember | un
 /** Better Auth removes a departing member's Team memberships; this removes their Project and Vision ones. */
 function removeScopedMemberships(db: BetterAuthDb, member: RemovedMember) {
   const workspaceProjects = db
-    .select({ id: dbSchema.projects.id })
-    .from(dbSchema.projects)
-    .where(eq(dbSchema.projects.workspaceId, member.organizationId))
+    .select({ id: dbSchema.missions.id })
+    .from(dbSchema.missions)
+    .where(eq(dbSchema.missions.workspaceId, member.organizationId))
 
   const workspaceVisions = db
     .select({ id: dbSchema.visions.id })
@@ -451,11 +451,11 @@ function removeScopedMemberships(db: BetterAuthDb, member: RemovedMember) {
   return db
     .transaction(tx =>
       tx
-        .delete(dbSchema.projectMembers)
+        .delete(dbSchema.missionMembers)
         .where(
           and(
-            eq(dbSchema.projectMembers.userId, member.userId),
-            inArray(dbSchema.projectMembers.projectId, workspaceProjects)
+            eq(dbSchema.missionMembers.userId, member.userId),
+            inArray(dbSchema.missionMembers.missionId, workspaceProjects)
           )
         )
         .then(() =>

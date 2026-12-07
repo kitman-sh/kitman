@@ -917,7 +917,7 @@ describe('runProgram', () => {
           task: { id: 'task-1', key: 'KIT-1', title: 'Read the context', type: { id: 'type-1', name: 'Feature' } },
           branch: 'kitman/KIT-1/run-1',
           startedBy: { kind: 'person' as const, userId: 'user-1', attended: true },
-          releaseTrigger: { trigger: 'milestone' as const, layer: 'project' as const }
+          releaseTrigger: { trigger: 'milestone' as const, layer: 'mission' as const }
         }
       }
 
@@ -925,7 +925,7 @@ describe('runProgram', () => {
       expect(plane.writes).toEqual([
         {
           kind: 'finish',
-          detail: { status: 'completed', output: { task: 'Read the context', release: 'milestone/project' } }
+          detail: { status: 'completed', output: { task: 'Read the context', release: 'milestone/mission' } }
         }
       ])
     })

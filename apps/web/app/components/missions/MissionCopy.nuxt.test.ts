@@ -25,14 +25,14 @@ afterEach(() => vi.unstubAllGlobals())
 
 enableAutoUnmount(afterEach)
 
-describe('a Project page', () => {
+describe('a Mission page', () => {
   test('takes its noun and route segment from the copy module', async () => {
     vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
       const path = new URL(input instanceof Request ? input.url : input.toString(), 'http://kitman.test').pathname
 
-      if (path.endsWith('/projects/launch')) return Response.json(launch)
+      if (path.endsWith('/missions/launch')) return Response.json(launch)
 
-      if (path.endsWith('/projects/launch/progress')) return Response.json(progress)
+      if (path.endsWith('/missions/launch/progress')) return Response.json(progress)
 
       return Response.json({ items: [] })
     })

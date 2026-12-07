@@ -14,7 +14,7 @@ const epic = {
   done: false
 }
 
-const deliversTo = { target: 'epic_branch', layer: 'project' } as const
+const deliversTo = { target: 'epic_branch', layer: 'mission' } as const
 
 /** A Land epic Run that continues no earlier Run's ChangeRequest. */
 const landEpicContext = { continuing: undefined }

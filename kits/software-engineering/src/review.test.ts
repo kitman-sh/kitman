@@ -303,7 +303,7 @@ describe('review', () => {
         for (const launch of run.agentLaunches) {
           expect(launch.prompt).toContain('trace it through every caller and every input it can get')
           expect(launch.prompt).toContain(
-            'each kind of actor, each visibility, Team and Project scope, and ids the caller gives'
+            'each kind of actor, each visibility, Team and Mission scope, and ids the caller gives'
           )
           expect(launch.prompt).toContain('Report every finding of every severity in this one pass')
           expect(launch.prompt).toContain('`rule`')

@@ -2,10 +2,10 @@ import {
   changeRequestReference,
   deliveryStateWords,
   inputSourceWords,
-  projectBranchWords,
-  type ProjectReleaseResult,
-  type ProjectReleaseRun,
-  type ProjectRepository,
+  missionBranchWords,
+  type MissionReleaseResult,
+  type MissionReleaseRun,
+  type MissionRepository,
   type DeliveryTargetSetting,
   type LoopInputDefaultEntry,
   type LoopInputDefaults,
@@ -40,7 +40,7 @@ export const missionNamed = (client: KitmanEffectClient, workspaceId: string, na
   Effect.gen(function* () {
     const ref = named.trim()
 
-    const mission = (yield* client.listProjects(workspaceId)).items.find(
+    const mission = (yield* client.listMissions(workspaceId)).items.find(
       candidate => candidate.id === ref || candidate.name.toLowerCase() === ref.toLowerCase()
     )
 
@@ -63,20 +63,20 @@ export const missionTargetBranchCommand = (
 
     const setting =
       update === undefined
-        ? yield* client.getProjectTargetBranch(workspaceId, mission.id)
-        : yield* client.setProjectTargetBranch(workspaceId, mission.id, update)
+        ? yield* client.getMissionTargetBranch(workspaceId, mission.id)
+        : yield* client.setMissionTargetBranch(workspaceId, mission.id, update)
 
-    return yield* json === true ? printJson(setting) : Console.log(targetBranchLine(mission.name, 'project', setting))
+    return yield* json === true ? printJson(setting) : Console.log(targetBranchLine(mission.name, 'mission', setting))
   })
 
 /** Where a Project's work is in one repository, what waits there, what it released, and its Releases' Input. */
-const missionRepositoryLines = (repository: ProjectRepository) => {
+const missionRepositoryLines = (repository: MissionRepository) => {
   const delivering = repository.delivering
 
   const branchLine =
     delivering === undefined || repository.targetBranch === null || repository.targetBranch === repository.defaultBranch
-      ? `  ${projectBranchWords(repository)}`
-      : `  ${projectBranchWords(repository)} ${changeRequestReference(delivering)} ${delivering.title}${delivering.draft ? ' (draft)' : ''}, ${deliveryStateWords[delivering.state]} ${delivering.targetBranch}`
+      ? `  ${missionBranchWords(repository)}`
+      : `  ${missionBranchWords(repository)} ${changeRequestReference(delivering)} ${delivering.title}${delivering.draft ? ' (draft)' : ''}, ${deliveryStateWords[delivering.state]} ${delivering.targetBranch}`
 
   const run = repository.latestRun
 
@@ -122,7 +122,7 @@ const missionRepositoryLines = (repository: ProjectRepository) => {
 }
 
 /** What Release now does after a Release that failed: deploy what it published, or start again. */
-const latestRunNext = (run: ProjectReleaseRun) =>
+const latestRunNext = (run: MissionReleaseRun) =>
   !run.failed
     ? ''
     : run.published === undefined
@@ -130,7 +130,7 @@ const latestRunNext = (run: ProjectReleaseRun) =>
       : `; Release now deploys ${run.published.tag} again, cutting nothing`
 
 /** What Release now does, or would do, in each repository. */
-const missionReleaseLines = (result: ProjectReleaseResult) =>
+const missionReleaseLines = (result: MissionReleaseResult) =>
   result.repositories.length === 0
     ? [`No repository the ${missionNoun.noun} works in has completed Tasks to release`]
     : result.repositories.flatMap(plan => [
@@ -148,11 +148,14 @@ const missionReleaseLines = (result: ProjectReleaseResult) =>
         ...(plan.runId === undefined ? [] : [`  Started Run ${plan.runId}`])
       ])
 
+const plannedVersionLine = (mission: { readonly plannedVersion?: string }) =>
+  mission.plannedVersion === undefined ? 'Planned version: none' : `Planned version: ${mission.plannedVersion}`
+
 export function missionCommand(args: readonly string[]) {
   return Effect.gen(function* () {
     const command = parseCommand(args)
 
-    if (command.action !== 'show' && command.action !== 'release')
+    if (command.action !== 'show' && command.action !== 'release' && command.action !== 'update')
       return yield* new CliError({ message: `Unknown ${missionNoun.command} command: ${command.action}` })
 
     const [named] = command.args
@@ -167,14 +170,30 @@ export function missionCommand(args: readonly string[]) {
     const workspaceId = yield* activeWorkspaceId(command.flags)
     const mission = yield* missionNamed(client, workspaceId, named)
 
+    if (command.action === 'update') {
+      const given = command.flags.plannedVersion
+
+      if (given === undefined)
+        return yield* new CliError({ message: `${missionNoun.command} update takes --planned-version <version>|none` })
+
+      const updated = yield* client.updateMission(workspaceId, mission.id, {
+        plannedVersion: given === 'none' ? null : given
+      })
+
+      if (command.flags.json) return yield* printJson(updated)
+
+      return yield* Console.log(plannedVersionLine(updated))
+    }
+
     if (command.action === 'show') {
-      const detail = yield* client.getProject(workspaceId, mission.id)
+      const detail = yield* client.getMission(workspaceId, mission.id)
 
       if (command.flags.json) return yield* printJson(detail)
 
       return yield* Console.log(
         [
           detail.name,
+          plannedVersionLine(detail),
           ...(detail.repositories.length === 0
             ? ['No repository has work of it yet']
             : detail.repositories.flatMap(repository => ['', ...missionRepositoryLines(repository)]))
@@ -205,7 +224,7 @@ export function missionCommand(args: readonly string[]) {
       ...(command.flags.when === undefined ? undefined : { when: command.flags.when })
     }
 
-    const preview = yield* client.releaseProject(workspaceId, mission.id, { ...request, preview: true })
+    const preview = yield* client.releaseMission(workspaceId, mission.id, { ...request, preview: true })
 
     if (command.flags.yes !== true) {
       if (command.flags.json) return yield* printJson(preview)
@@ -222,7 +241,7 @@ export function missionCommand(args: readonly string[]) {
 
     if (!command.flags.json) yield* Console.log(missionReleaseLines(preview).join('\n'))
 
-    const started = yield* client.releaseProject(workspaceId, mission.id, { ...request, confirm: preview.plan })
+    const started = yield* client.releaseMission(workspaceId, mission.id, { ...request, confirm: preview.plan })
 
     if (command.flags.json) return yield* printJson({ preview, started })
 
@@ -252,8 +271,8 @@ export const missionReleaseTrigger = (
 
     const setting =
       update === undefined
-        ? yield* client.getProjectReleaseTrigger(workspaceId, mission.id)
-        : yield* client.setProjectReleaseTrigger(workspaceId, mission.id, update)
+        ? yield* client.getMissionReleaseTrigger(workspaceId, mission.id)
+        : yield* client.setMissionReleaseTrigger(workspaceId, mission.id, update)
 
     return { subject: mission.name, setting }
   })
@@ -270,8 +289,8 @@ export const missionDeliveryTarget = (
 
     const setting =
       update === undefined
-        ? yield* client.getProjectDeliveryTarget(workspaceId, mission.id)
-        : yield* client.setProjectDeliveryTarget(workspaceId, mission.id, update)
+        ? yield* client.getMissionDeliveryTarget(workspaceId, mission.id)
+        : yield* client.setMissionDeliveryTarget(workspaceId, mission.id, update)
 
     return { subject: mission.name, setting }
   })
@@ -323,7 +342,7 @@ const inputDefaultsLines = (subject: string, settings: LoopInputDefaults, when: 
 }
 
 /**
- * `kitman loop input <loop> [--team <team>|--project <mission>] [--when <name>] [<field>=<value>…] [--off|--on]
+ * `kitman loop input <loop> [--team <team>|--mission <mission>] [--when <name>] [<field>=<value>…] [--off|--on]
  * [--clear]`: reads, changes or clears a layer's Input Default for the Loop or one of its When Clauses.
  */
 export function loopInputCommand(command: ParsedCommand): CliEffect {
@@ -362,7 +381,7 @@ export function loopInputCommand(command: ParsedCommand): CliEffect {
 
     const scope = {
       ...(team === undefined ? undefined : { teamId: team.id }),
-      ...(mission === undefined ? undefined : { projectId: mission.id })
+      ...(mission === undefined ? undefined : { missionId: mission.id })
     }
 
     const subject =

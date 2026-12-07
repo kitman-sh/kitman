@@ -2,7 +2,7 @@ import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
 import { Actor, RecordedActor, recordedActor } from './actor'
 import {
-  ProjectId,
+  MissionId,
   LabelId,
   MilestoneId,
   TaskId,
@@ -12,7 +12,7 @@ import {
   UserId,
   WorkflowStateId
 } from './ids'
-import { type Project, ProjectNotFound, MilestoneNotInProject } from './project'
+import { type Mission, MissionNotFound, MilestoneNotInMission } from './mission'
 import { LabelNotFound } from './label'
 import { Priority } from './priority'
 import { MemberNotInWorkspace, type Team, TeamNotFound } from './team'
@@ -90,7 +90,7 @@ export class Task extends Schema.Class<Task>('Task')({
   repoBindingId: Schema.optionalKey(Schema.String),
   parentId: Schema.optionalKey(TaskId),
   labelIds: Schema.Array(LabelId),
-  projectId: Schema.optionalKey(ProjectId),
+  projectId: Schema.optionalKey(MissionId),
   milestoneId: Schema.optionalKey(MilestoneId),
   sortKey: Schema.String,
   startedAt: Schema.optionalKey(Schema.Date),
@@ -205,7 +205,7 @@ export class SetTaskType extends Schema.TaggedClass<SetTaskType>()('SetTaskType'
 /** Puts the Task in a Project and one of its Milestones; leaving out the Project clears both. */
 export class PlanTask extends Schema.TaggedClass<PlanTask>()('PlanTask', {
   ...change,
-  projectId: Schema.optionalKey(ProjectId),
+  projectId: Schema.optionalKey(MissionId),
   milestoneId: Schema.optionalKey(MilestoneId)
 }) {}
 
@@ -326,9 +326,9 @@ export class TaskTypeChanged extends Schema.TaggedClass<TaskTypeChanged>()('Task
 
 export class TaskPlanned extends Schema.TaggedClass<TaskPlanned>()('TaskPlanned', {
   ...changed,
-  projectId: Schema.optionalKey(ProjectId),
+  projectId: Schema.optionalKey(MissionId),
   milestoneId: Schema.optionalKey(MilestoneId),
-  previousProjectId: Schema.optionalKey(ProjectId),
+  previousProjectId: Schema.optionalKey(MissionId),
   previousMilestoneId: Schema.optionalKey(MilestoneId)
 }) {}
 
@@ -484,8 +484,8 @@ export type TaskError =
   | RepositoryNotFound
   | LabelNotFound
   | TaskTypeNotFound
-  | ProjectNotFound
-  | MilestoneNotInProject
+  | MissionNotFound
+  | MilestoneNotInMission
   | ParentCycle
   | TriageRefused
   | TeamNotFound
@@ -502,8 +502,8 @@ export class TaskBatchFailed extends Schema.TaggedError<TaskBatchFailed>()('Task
     RepositoryNotFound,
     LabelNotFound,
     TaskTypeNotFound,
-    ProjectNotFound,
-    MilestoneNotInProject,
+    MissionNotFound,
+    MilestoneNotInMission,
     ParentCycle,
     TriageRefused,
     TeamNotFound
@@ -530,7 +530,7 @@ export type TaskFacts = {
   /** The Workspace's Task Types, when the command gives the Task one. */
   readonly workspaceTypes?: ReadonlySet<string>
   /** The Workspace's Project the command plans the Task into. */
-  readonly project?: Project
+  readonly project?: Mission
   /** The parents above the new parent, by Task, when the command sets one. */
   readonly parentOf?: ReadonlyMap<TaskId, TaskId>
   /** The sort keys of the Tasks a reordered Task goes between. */
@@ -995,14 +995,14 @@ const setType = (state: Task, command: SetTaskType, facts: TaskFacts) => {
 const plan = (state: Task, command: PlanTask, facts: TaskFacts) => {
   const { projectId, milestoneId } = command
 
-  if (projectId !== undefined && facts.project?.id !== projectId) return Result.fail(new ProjectNotFound({ projectId }))
+  if (projectId !== undefined && facts.project?.id !== projectId) return Result.fail(new MissionNotFound({ projectId }))
 
   const inProject =
     projectId !== undefined && facts.project?.milestones.some(milestone => milestone.id === milestoneId) === true
 
   if (milestoneId !== undefined && !inProject)
     return Result.fail(
-      new MilestoneNotInProject({ milestoneId, ...(projectId === undefined ? undefined : { projectId }) })
+      new MilestoneNotInMission({ milestoneId, ...(projectId === undefined ? undefined : { projectId }) })
     )
 
   if (projectId === state.projectId && milestoneId === state.milestoneId) return Result.succeed([])

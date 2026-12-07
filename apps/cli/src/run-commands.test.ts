@@ -393,7 +393,7 @@ describe('kitman run', () => {
                 loopTitle: 'Release',
                 inputSources: [
                   { field: 'taskId', layer: 'run' },
-                  { field: 'prerelease', layer: 'project', when: 'milestone-done' },
+                  { field: 'prerelease', layer: 'mission', when: 'milestone-done' },
                   { field: 'rounds', layer: 'team' }
                 ]
               },
@@ -415,7 +415,7 @@ describe('kitman run', () => {
         yield* kitman(['run', 'show', 'run-1'], api.fetch, new Map())
 
         expect(yield* logged).toContain(
-          'Input: taskId from the Run; prerelease from its Project, for milestone-done; rounds from its Team'
+          'Input: taskId from the Run; prerelease from its Mission, for milestone-done; rounds from its Team'
         )
       })
     )
@@ -433,7 +433,7 @@ describe('kitman run', () => {
             Response.json({
               run: teamlessRun,
               display: { state: 'running', retried: false },
-              header: { loopTitle: 'Build', baseBranch: { branch: 'release/next', layer: 'project' } },
+              header: { loopTitle: 'Build', baseBranch: { branch: 'release/next', layer: 'mission' } },
               graph: { columns: [], needs: [] },
               steps: [],
               questions: [],
@@ -451,7 +451,7 @@ describe('kitman run', () => {
 
         yield* kitman(['run', 'show', 'run-1'], api.fetch, new Map())
 
-        expect(yield* logged).toContain("Base branch: release/next, from the Project's target branch")
+        expect(yield* logged).toContain("Base branch: release/next, from the Mission's target branch")
       })
     )
   )
@@ -1899,7 +1899,7 @@ describe('kitman inbox', () => {
           workspaceId: 'workspace-1',
           recipientUserId: 'user-1',
           kind: 'update_drafted',
-          subject: { kind: 'project_update', id: 'draft-1' },
+          subject: { kind: 'mission_update', id: 'draft-1' },
           payload: {
             projectId: 'project-1',
             projectName: 'Launch',
@@ -1907,7 +1907,7 @@ describe('kitman inbox', () => {
           },
           title: 'Launch: a draft Update is ready for you',
           body: 'Written from 6 Runs and 9 Task changes since Oct 20.',
-          link: '/projects/project-1',
+          link: '/missions/project-1',
           createdAt: '2026-10-26T00:00:00.000Z'
         }
 
@@ -1928,12 +1928,12 @@ describe('kitman inbox', () => {
         })
 
         yield* kitman(['inbox'], api.fetch)
-        yield* kitman(['inbox', 'done', 'project_update:draft-1'], api.fetch)
+        yield* kitman(['inbox', 'done', 'mission_update:draft-1'], api.fetch)
 
         expect(yield* logged).toContain(
-          '* Launch: a draft Update is ready for you: Written from 6 Runs and 9 Task changes since Oct 20. [Review] (/projects/project-1) project_update:draft-1'
+          '* Launch: a draft Update is ready for you: Written from 6 Runs and 9 Task changes since Oct 20. [Review] (/missions/project-1) mission_update:draft-1'
         )
-        expect(api.requests[1]?.body).toEqual({ subjects: [{ kind: 'project_update', id: 'draft-1' }] })
+        expect(api.requests[1]?.body).toEqual({ subjects: [{ kind: 'mission_update', id: 'draft-1' }] })
       })
     )
   )

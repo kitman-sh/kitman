@@ -196,7 +196,7 @@ describe('Kitman Feedback send', () => {
     })
   )
 
-  it.effect('refuses an agent sending, and every send without a configured Kitman Workspace', () =>
+  it.effect('refuses an agent sending, and every send with neither Kitman Workspace nor forwarding', () =>
     Effect.gen(function* () {
       const { deps, filed } = setup()
       const preview = yield* previewFeedback(deps, ada, 'ws-1', { kind: 'idea', text: 'Dark mode' })
@@ -216,7 +216,11 @@ describe('Kitman Feedback send', () => {
         yield* messageOf(previewFeedback(unconfigured, ada, 'ws-1', { kind: 'idea', text: 'x' }))
       ]
 
-      expect(new Set(messages)).toEqual(new Set(['Feedback is not configured on this control plane']))
+      expect(new Set(messages)).toEqual(
+        new Set([
+          'This control plane does not forward Kitman Feedback (KITMAN_FEEDBACK_INTAKE_URL is none), so nothing was sent'
+        ])
+      )
       expect(filed).toEqual([])
     })
   )

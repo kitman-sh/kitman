@@ -8,14 +8,14 @@ import { step } from './step'
 export const leftForPickup = step('leftForPickup', {
   payload: {
     tickets: Schema.Array(PlanTicket),
-    projectId: Schema.optional(Schema.String).annotate({ description: 'The Project the Tasks are in.' })
+    missionId: Schema.optional(Schema.String).annotate({ description: 'The Mission the Tasks are in.' })
   },
-  run: ({ tickets, projectId }) =>
+  run: ({ tickets, missionId }) =>
     Effect.asVoid(
       createTasks('release-tasks', {
         tickets,
         releases: true,
-        ...(projectId === undefined ? undefined : { projectId })
+        ...(missionId === undefined ? undefined : { missionId })
       })
     )
 })

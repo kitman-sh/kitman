@@ -27,7 +27,7 @@ export const NotificationKind = Schema.Literals([
 export type NotificationKind = typeof NotificationKind.Type
 
 export const NotificationSubject = Schema.Struct({
-  kind: Schema.Literals(['task', 'run', 'proposal', 'memory', 'mcp_approval', 'project_update', 'runner', 'project']),
+  kind: Schema.Literals(['task', 'run', 'proposal', 'memory', 'mcp_approval', 'mission_update', 'runner', 'mission']),
   id: Schema.String
 })
 

@@ -1,11 +1,11 @@
-import { projects, removedVisionLinks, visionMembers, visions } from '@kitman/db'
-import { readableProject, readableVision, TeamReader } from '@kitman/db/team-reader'
+import { missions, removedVisionLinks, visionMembers, visions } from '@kitman/db'
+import { readableMission, readableVision, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, eq, inArray, isNotNull, notInArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import { VisionRepository } from '../application'
-import { Vision, VisionId, VisionNotFound, ProjectId, ProjectNotFound, UserId } from '../domain'
+import { Vision, VisionId, VisionNotFound, MissionId, MissionNotFound, UserId } from '../domain'
 import { TasksDb } from './db'
 import { announceSettings } from './task-live'
 
@@ -84,14 +84,14 @@ export const VisionRepositoryLive = Layer.effect(
      * Waits out a concurrent visibility or member change to either side, Vision first as deleting a Vision does,
      * so the access check in the next statement reads what that change committed.
      */
-    const lockedForAssignment = (vision: Vision, projectId: ProjectId) =>
+    const lockedForAssignment = (vision: Vision, projectId: MissionId) =>
       Effect.gen(function* () {
         yield* db.select({ id: visions.id }).from(visions).where(eq(visions.id, vision.id)).for('share')
-        yield* db.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId)).for('update')
+        yield* db.select({ id: missions.id }).from(missions).where(eq(missions.id, projectId)).for('update')
       })
 
     /** The Project's current Vision, once the reader can still see both sides after waiting out a concurrent change. */
-    const assignableProject = (vision: Vision, projectId: ProjectId) =>
+    const assignableProject = (vision: Vision, projectId: MissionId) =>
       Effect.gen(function* () {
         const reader = yield* TeamReader
 
@@ -105,9 +105,9 @@ export const VisionRepositoryLive = Layer.effect(
               .where(and(eq(visions.id, vision.id), readableVision(visions.id, reader)))
 
             const [project] = yield* db
-              .select({ visionId: projects.visionId })
-              .from(projects)
-              .where(and(eq(projects.id, projectId), readableProject(projects.id, reader)))
+              .select({ visionId: missions.visionId })
+              .from(missions)
+              .where(and(eq(missions.id, projectId), readableMission(missions.id, reader)))
 
             return [readable, project] as const
           })
@@ -115,7 +115,7 @@ export const VisionRepositoryLive = Layer.effect(
 
         if (readable === undefined) return yield* new VisionNotFound({ visionId: vision.id })
 
-        if (project === undefined) return yield* new ProjectNotFound({ projectId })
+        if (project === undefined) return yield* new MissionNotFound({ projectId })
 
         return project
       })
@@ -178,7 +178,7 @@ export const VisionRepositoryLive = Layer.effect(
 
           return yield* Effect.orDie(
             Effect.gen(function* () {
-              yield* db.update(projects).set({ visionId: vision.id }).where(eq(projects.id, projectId))
+              yield* db.update(missions).set({ visionId: vision.id }).where(eq(missions.id, projectId))
               yield* announced(vision.workspaceId, true)
 
               if (replacedId === null) return {}
@@ -198,7 +198,7 @@ export const VisionRepositoryLive = Layer.effect(
 
           if (current.visionId !== vision.id) return false
 
-          yield* Effect.orDie(db.update(projects).set({ visionId: null }).where(eq(projects.id, projectId)))
+          yield* Effect.orDie(db.update(missions).set({ visionId: null }).where(eq(missions.id, projectId)))
           yield* Effect.orDie(announced(vision.workspaceId, true))
 
           return true
@@ -206,14 +206,14 @@ export const VisionRepositoryLive = Layer.effect(
       links: workspaceId =>
         Effect.flatMap(TeamReader, reader =>
           db
-            .select({ visionId: projects.visionId, projectId: projects.id })
-            .from(projects)
+            .select({ visionId: missions.visionId, projectId: missions.id })
+            .from(missions)
             .where(
               and(
-                eq(projects.workspaceId, workspaceId),
-                isNotNull(projects.visionId),
-                readableProject(projects.id, reader),
-                readableVision(projects.visionId, reader)
+                eq(missions.workspaceId, workspaceId),
+                isNotNull(missions.visionId),
+                readableMission(missions.id, reader),
+                readableVision(missions.visionId, reader)
               )
             )
         ).pipe(
@@ -221,7 +221,7 @@ export const VisionRepositoryLive = Layer.effect(
             rows.flatMap(row =>
               row.visionId === null
                 ? []
-                : [{ visionId: VisionId.make(row.visionId), projectId: ProjectId.make(row.projectId) }]
+                : [{ visionId: VisionId.make(row.visionId), projectId: MissionId.make(row.projectId) }]
             )
           ),
           Effect.orDie
@@ -230,33 +230,33 @@ export const VisionRepositoryLive = Layer.effect(
         Effect.flatMap(TeamReader, reader =>
           db
             .select({
-              projectId: removedVisionLinks.projectId,
-              projectName: projects.name,
+              projectId: removedVisionLinks.missionId,
+              projectName: missions.name,
               visionId: removedVisionLinks.visionId,
               visionName: visions.name,
               linkedAt: removedVisionLinks.linkedAt,
               removedAt: removedVisionLinks.removedAt
             })
             .from(removedVisionLinks)
-            .innerJoin(projects, eq(projects.id, removedVisionLinks.projectId))
+            .innerJoin(missions, eq(missions.id, removedVisionLinks.missionId))
             .innerJoin(visions, eq(visions.id, removedVisionLinks.visionId))
             .where(
               and(
-                eq(projects.workspaceId, workspaceId),
-                readableProject(projects.id, reader),
+                eq(missions.workspaceId, workspaceId),
+                readableMission(missions.id, reader),
                 readableVision(visions.id, reader)
               )
             )
             .orderBy(
               asc(removedVisionLinks.linkedAt),
               asc(removedVisionLinks.visionId),
-              asc(removedVisionLinks.projectId)
+              asc(removedVisionLinks.missionId)
             )
         ).pipe(
           Effect.map(rows =>
             rows.map(row => ({
               ...row,
-              projectId: ProjectId.make(row.projectId),
+              projectId: MissionId.make(row.projectId),
               visionId: VisionId.make(row.visionId)
             }))
           ),

@@ -4,13 +4,13 @@ import { readValue, readView } from '~/utils/kitman-atoms'
 import { taskLoopsAtom } from '~/utils/task-atoms'
 
 /**
- * A Team's or a Project's Input Defaults, for a Loop picked from those that resolve there; a Project's are read in the
+ * A Team's or a Mission's Input Defaults, for a Loop picked from those that resolve there; a Mission's are read in the
  * Team the page has picked, if any, so they show that Team's as inherited.
  */
 const props = defineProps<{
   workspaceId: string
   teamId?: string | undefined
-  projectId?: string | undefined
+  missionId?: string | undefined
   canChange: boolean
 }>()
 
@@ -38,7 +38,7 @@ const loopId = ref<string>()
       :workspace-id="workspaceId"
       :loop-id="loopId"
       :team-id="teamId"
-      :project-id="projectId"
+      :mission-id="missionId"
       :can-change="canChange"
     />
   </div>

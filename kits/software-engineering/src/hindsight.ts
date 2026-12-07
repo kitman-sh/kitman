@@ -24,11 +24,11 @@ const Input = Schema.Struct({
   teamId: Schema.optional(Schema.String).annotate({
     description: "Reads one Team's Runs; every Team's the Run may read when left out."
   }),
-  projectId: Schema.optional(Schema.String).annotate({
-    description: "Reads only the Runs of one Project's Tasks; every Project's when left out."
+  missionId: Schema.optional(Schema.String).annotate({
+    description: "Reads only the Runs of one Mission's Tasks; every Mission's when left out."
   }),
-  fileIntoProjectId: Schema.optional(Schema.String).annotate({
-    description: 'The Project its Tasks are filed into once accepted; the Project read, else none, when left out.'
+  fileIntoMissionId: Schema.optional(Schema.String).annotate({
+    description: 'The Mission its Tasks are filed into once accepted; the Mission read, else none, when left out.'
   }),
   improvements: Schema.optional(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(5))
@@ -164,13 +164,13 @@ type Judged =
 /**
  * What a finding proposes, citing only evidence that was read (not an agent's own messages), or why it is left out
  * when that evidence falls in fewer than two top-level Runs. A Task goes to the cited Runs' shared Team, else the Team
- * read; Kitman gives one with neither the Run's own. A Task is filed into `projectId` when given.
+ * read; Kitman gives one with neither the Run's own. A Task is filed into `missionId` when given.
  */
 const proposal = (
   finding: Finding,
   runs: readonly ReadRun[],
   teamId: string | undefined,
-  projectId: string | undefined
+  missionId: string | undefined
 ): Judged => {
   const evidence = new Set(
     runs.flatMap(run =>
@@ -218,7 +218,7 @@ const proposal = (
       title: finding.lesson,
       description: finding.detail ?? finding.lesson,
       ...(team === undefined ? undefined : { teamId: team }),
-      ...(projectId === undefined ? undefined : { projectId }),
+      ...(missionId === undefined ? undefined : { missionId }),
       key: finding.key,
       citations: [first, ...rest]
     },
@@ -246,9 +246,9 @@ const sorted = (
   findings: readonly Finding[],
   runs: readonly ReadRun[],
   teamId: string | undefined,
-  projectId: string | undefined
+  missionId: string | undefined
 ) => {
-  const judged = findings.map(finding => ({ finding, judged: proposal(finding, runs, teamId, projectId) }))
+  const judged = findings.map(finding => ({ finding, judged: proposal(finding, runs, teamId, missionId) }))
 
   return {
     leftOut: judged.flatMap(({ finding, judged }) =>
@@ -362,12 +362,12 @@ export const improved = step('improved', {
 
 /**
  * Reads every Run that settled in the last week (or `days`), of one Team or every Team the person it acts for may
- * read, and of one Project's Tasks when given, completed ones too, as a bounded digest, and proposes Memory and
+ * read, and of one Mission's Tasks when given, completed ones too, as a bounded digest, and proposes Memory and
  * Tasks for what went wrong in at least two top-level Runs, each with a category and a stable key; the investigator
  * sees earlier open findings' keys to reuse. A key that matches an open Task or a waiting proposal adds the new Runs
  * there instead of a duplicate. With `improvements`, that many findings that matched an open Task no Run works on
  * are started on it as Errands or Builds, those that recurred in the most top-level Runs first. Memory belongs to
- * one Team, so a lesson from Runs in several becomes a Task. A Project to read or file into that the person cannot
+ * one Team, so a lesson from Runs in several becomes a Task. A Mission to read or file into that the person cannot
  * read fails the Run before anything is read.
  */
 export default defineLoop({
@@ -397,8 +397,8 @@ export default defineLoop({
       const read = yield* transcripts('read', {
         days,
         ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
-        ...(input.projectId === undefined ? undefined : { projectId: input.projectId }),
-        ...(input.fileIntoProjectId === undefined ? undefined : { fileIntoProjectId: input.fileIntoProjectId })
+        ...(input.missionId === undefined ? undefined : { missionId: input.missionId }),
+        ...(input.fileIntoMissionId === undefined ? undefined : { fileIntoMissionId: input.fileIntoMissionId })
       })
 
       const runs = read.runs
@@ -414,7 +414,7 @@ export default defineLoop({
         }
 
       const { findings } = yield* found({ read, days })
-      const { leftOut, kept } = sorted(findings, runs, input.teamId, input.fileIntoProjectId ?? input.projectId)
+      const { leftOut, kept } = sorted(findings, runs, input.teamId, input.fileIntoMissionId ?? input.missionId)
 
       const made = yield* Effect.forEach(kept, kept =>
         Effect.map(proposed({ key: kept.finding.key, request: kept.request }), made => ({ ...kept, made }))

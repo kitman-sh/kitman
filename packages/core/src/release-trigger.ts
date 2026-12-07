@@ -1,4 +1,11 @@
 import * as Schema from 'effect/Schema'
+import {
+  ReleaseFallbackNoProjectReason,
+  ReleaseScopeProjectFields,
+  ReleaseScopeProjectKind,
+  ReleaseTriggerProjectValue,
+  SettingLayerProjectValue
+} from './mission-persisted-values'
 
 /**
  * When Release runs. `merge`: after each merge. `milestone`: once a Milestone's Tasks are all done, and once more when
@@ -6,17 +13,20 @@ import * as Schema from 'effect/Schema'
  * either, as nothing can close. `manual`: never by itself, only when a person, a Schedule or a Loop starts it. The
  * version is the Release's Version Scheme's to pick.
  */
-export const ReleaseTrigger = Schema.Literals(['merge', 'milestone', 'project', 'manual'])
+export const ReleaseTrigger = Schema.Literals(['merge', 'milestone', ReleaseTriggerProjectValue.literal, 'manual'])
 
 export type ReleaseTrigger = (typeof ReleaseTrigger)['Type']
 
 /** Where a Run's release trigger came from, most specific first. */
-export const ReleaseTriggerLayer = Schema.Literals(['run', 'project', 'team', 'workspace'])
+export const ReleaseTriggerLayer = Schema.Literals(['run', SettingLayerProjectValue.literal, 'team', 'workspace'])
 
 export type ReleaseTriggerLayer = (typeof ReleaseTriggerLayer)['Type']
 
 /** Why a Run releases on merge under a trigger that waits for a Milestone or Project: its Task is in no Project. */
-export const ReleaseFallback = Schema.Struct({ trigger: Schema.Literal('merge'), reason: Schema.Literal('no_project') })
+export const ReleaseFallback = Schema.Struct({
+  trigger: Schema.Literal('merge'),
+  reason: ReleaseFallbackNoProjectReason
+})
 
 export type ReleaseFallback = (typeof ReleaseFallback)['Type']
 
@@ -37,10 +47,12 @@ export const releasesOn = (resolved: ResolvedReleaseTrigger): ReleaseTrigger =>
  * A Task in no Project releases on merge under a `milestone` or `project` trigger, as nothing can close; a Run's own
  * trigger is kept as it is.
  */
-export const withProjectFallback = (resolved: ResolvedReleaseTrigger, inProject: boolean): ResolvedReleaseTrigger =>
-  inProject || resolved.layer === 'run' || (resolved.trigger !== 'milestone' && resolved.trigger !== 'project')
+export const withMissionFallback = (resolved: ResolvedReleaseTrigger, inMission: boolean): ResolvedReleaseTrigger =>
+  inMission ||
+  resolved.layer === 'run' ||
+  (resolved.trigger !== 'milestone' && resolved.trigger !== ReleaseTriggerProjectValue.literal)
     ? resolved
-    : { ...resolved, fallback: { trigger: 'merge', reason: 'no_project' } }
+    : { ...resolved, fallback: { trigger: 'merge', reason: ReleaseFallbackNoProjectReason.literal } }
 
 /** The Workspace's trigger before anyone sets one: Release runs after each merge, as it did before triggers. */
 export const defaultReleaseTrigger: ReleaseTrigger = 'merge'
@@ -78,12 +90,9 @@ export type ReleaseTriggerUpdate = (typeof ReleaseTriggerUpdate)['Type']
 
 const leadingFullSemver = /^(v?\d+\.\d+\.\d+)(?![\w.+]|-\w)/
 
-/**
- * The full semver version a Project's name starts with, alone or before a title, which the `project-name` Version
- * Scheme releases; undefined when it starts with none.
- */
-export const releaseVersion = (projectName: string): string | undefined =>
-  leadingFullSemver.exec(projectName.trim())?.[1]
+/** The full semver version a Project's planned version, or a name before the mission-version migration, starts with. */
+export const releaseVersion = (missionName: string): string | undefined =>
+  leadingFullSemver.exec(missionName.trim())?.[1]
 
 type DoneCategory = 'completed' | 'canceled' | 'duplicate'
 
@@ -104,9 +113,10 @@ export const releaseDueEvent = 'release.due'
  * that someone who can see the Run may not see.
  */
 export const ReleaseScope = Schema.Struct({
-  kind: Schema.Literals(['milestone', 'project']),
-  projectId: Schema.String,
-  projectName: Schema.optionalKey(Schema.String),
+  kind: Schema.Literals(['milestone', ReleaseScopeProjectKind.literal]),
+  ...ReleaseScopeProjectFields,
+  /** The Project's planned version, which the mission-version Version Scheme releases; left out when it has none. */
+  plannedVersion: Schema.optionalKey(Schema.String),
   milestoneId: Schema.optionalKey(Schema.String),
   milestoneName: Schema.optionalKey(Schema.String),
   /** The completed Tasks it ships, by key. */
@@ -129,8 +139,8 @@ export type ReleaseScope = (typeof ReleaseScope)['Type']
  * Project or the Tasks' Teams; the Run's header names them to whoever may see them.
  */
 export const ShippedScope = Schema.Struct({
-  kind: Schema.Literals(['milestone', 'project']),
-  projectId: Schema.String,
+  kind: Schema.Literals(['milestone', ReleaseScopeProjectKind.literal]),
+  missionId: ReleaseScopeProjectFields.missionId,
   milestoneId: Schema.optionalKey(Schema.String),
   taskIds: Schema.Array(Schema.String)
 })
@@ -139,7 +149,7 @@ export type ShippedScope = (typeof ShippedScope)['Type']
 
 export const shippedScope = (scope: ReleaseScope): ShippedScope => ({
   kind: scope.kind,
-  projectId: scope.projectId,
+  missionId: scope.missionId,
   ...(scope.milestoneId === undefined ? undefined : { milestoneId: scope.milestoneId }),
   taskIds: scope.tasks.map(task => task.id)
 })

@@ -33,7 +33,7 @@ import type {
   RunMessagePayload
 } from '@kitman/core'
 import { organizations, teams } from './better-auth'
-import { projects, repoBindings, runnerReplicas, runs, stepAttempts, tasks } from './kitman'
+import { missions, repoBindings, runnerReplicas, runs, stepAttempts, tasks } from './kitman'
 import { events } from './trigger-dispatch'
 
 const immutableTimestamps = { createdAt: timestamp('created_at').defaultNow().notNull() }
@@ -472,7 +472,7 @@ export const loopInputDefaults = pgTable(
       .notNull()
       .references(() => organizations.id, { onDelete: 'cascade' }),
     teamId: text('team_id').references(() => teams.id, { onDelete: 'cascade' }),
-    projectId: text('project_id').references(() => projects.id, { onDelete: 'cascade' }),
+    missionId: text('mission_id').references(() => missions.id, { onDelete: 'cascade' }),
     loopSlug: text('loop_slug').notNull(),
     whenClause: text('when_clause'),
     valuesJson: jsonb('values_json').$type<{ readonly [field: string]: JsonValue }>().notNull(),
@@ -482,10 +482,10 @@ export const loopInputDefaults = pgTable(
   },
   table => [
     unique('loop_input_defaults_scope_unique')
-      .on(table.workspaceId, table.teamId, table.projectId, table.loopSlug, table.whenClause)
+      .on(table.workspaceId, table.teamId, table.missionId, table.loopSlug, table.whenClause)
       .nullsNotDistinct(),
     index('loop_input_defaults_loop_idx').on(table.workspaceId, table.loopSlug),
-    check('loop_input_defaults_one_layer_check', sql`${table.teamId} IS NULL OR ${table.projectId} IS NULL`),
+    check('loop_input_defaults_one_layer_check', sql`${table.teamId} IS NULL OR ${table.missionId} IS NULL`),
     check('loop_input_defaults_off_check', sql`NOT ${table.off} OR ${table.whenClause} IS NOT NULL`)
   ]
 )

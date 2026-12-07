@@ -550,7 +550,7 @@ const groups = computed(() =>
         starts it, no merge, Milestone or {{ missionCopy.noun }} releases by itself.
       </p>
       <SettingsReleaseTriggerSelect
-        layer="project"
+        layer="mission"
         :workspace-id="workspaceId"
         :project-id="projectId"
         label="When Release runs"
@@ -575,7 +575,7 @@ const groups = computed(() =>
         a prerelease for Release when a Milestone is done. A Run's own Input wins; a field left empty here inherits its
         Team's, then the Workspace's, then the Kit's.
       </p>
-      <LoopsInputDefaultsSection :workspace-id="workspaceId" :project-id="projectId" :can-change="true" />
+      <LoopsInputDefaultsSection :workspace-id="workspaceId" :mission-id="projectId" :can-change="true" />
     </section>
 
     <section class="space-y-2" aria-labelledby="project-delivery">
@@ -585,7 +585,7 @@ const groups = computed(() =>
         branch, and on to Release, once every sub-task is done.
       </p>
       <SettingsDeliveryTargetSelect
-        layer="project"
+        layer="mission"
         :workspace-id="workspaceId"
         :project-id="projectId"
         label="Where delivery lands"

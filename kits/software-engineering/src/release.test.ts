@@ -972,10 +972,10 @@ describe('release', () => {
       })
     ))
   describe('when Release runs', () => {
-    const scope = {
+    const unplannedScope = {
       kind: 'milestone' as const,
-      projectId: 'project-1',
-      projectName: '0.11.0',
+      missionId: 'project-1',
+      missionName: 'Release flows',
       milestoneId: 'milestone-1',
       milestoneName: 'First',
       tasks: [
@@ -984,9 +984,11 @@ describe('release', () => {
       ]
     }
 
+    const scope = { ...unplannedScope, plannedVersion: '0.11.0' }
+
     const shippedIds = {
       kind: 'milestone' as const,
-      projectId: 'project-1',
+      missionId: 'project-1',
       milestoneId: 'milestone-1',
       taskIds: ['task-1', 'task-2']
     }
@@ -1019,8 +1021,8 @@ describe('release', () => {
       }
     }
 
-    const milestoneWhen = { trigger: 'milestone', layer: 'project' } as const
-    const candidate = { closesProject: false, releaseScope: scope }
+    const milestoneWhen = { trigger: 'milestone', layer: 'mission' } as const
+    const candidate = { closesMission: false, releaseScope: scope }
     const gatedAt = { 'gate/verify': { ...failing, revision: 'b43c6d97', passed: true, checks: [] } }
 
     /** The tags of a repository tagged without a prefix, as Kitman's own: 0.10.3 released before the revision. */
@@ -1065,7 +1067,7 @@ describe('release', () => {
 
           const prompt = run.agentLaunches.find(launch => launch.step === 'notes/draft')?.prompt ?? ''
 
-          expect(prompt).toContain('Milestone First of 0.11.0')
+          expect(prompt).toContain('Milestone First of Release flows')
           expect(prompt).toContain('KIT-1 Faster order totals')
           expect(prompt).toContain('KIT-2 Fix refund rounding')
           expect(run.questions[0]?.prompt).toContain('Release 0.11.0-rc.1 with these notes?')
@@ -1214,7 +1216,7 @@ describe('release', () => {
 
           const run = yield* plainRun({
             context: { releaseTrigger: milestoneWhen },
-            input: { closesProject: true, releaseScope: scope },
+            input: { closesMission: true, releaseScope: scope },
             outputs: { 'notes/draft': drafted },
             verifications: gatedAt,
             answers: { 'approve/ask': 'Approve' },
@@ -1232,7 +1234,7 @@ describe('release', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           const laterPatch = { 'cut/version': { ...plain, series: [{ series: '0.11.', highest: 0 }] } }
-          const closing = { closesProject: true, releaseScope: { ...scope, kind: 'project' as const } }
+          const closing = { closesMission: true, releaseScope: { ...scope, kind: 'mission' as const } }
 
           const reopened = yield* plainRun({
             context: { releaseTrigger: milestoneWhen },
@@ -1265,8 +1267,8 @@ describe('release', () => {
           const { released, activities } = taggedAt(new Map([['0.11.0', 'f5efec2c']]))
 
           const run = yield* plainRun({
-            context: { releaseTrigger: { trigger: 'project', layer: 'project' } as const },
-            input: { closesProject: true, releaseScope: { ...scope, kind: 'project' as const } },
+            context: { releaseTrigger: { trigger: 'mission', layer: 'mission' } as const },
+            input: { closesMission: true, releaseScope: { ...scope, kind: 'mission' as const } },
             outputs: { 'notes/draft': drafted },
             verifications: gatedAt,
             versions: { 'version:tag:2': plain },
@@ -1302,29 +1304,29 @@ describe('release', () => {
 
     it('starts on release.due as scheduled, and on an approved, green ChangeRequest no Run works only in a Team that opts in', () => {
       const due = {
-        closesProject: 'closesProject',
+        closesMission: 'closesMission',
         reopened: 'reopened',
         releaseScope: 'releaseScope',
         repoBindingId: 'repoBindingId',
         branch: 'branch'
       }
 
-      // One release.due matches one of them, by whether it closes its Project.
+      // One release.due matches one of them, by whether it closes its Mission.
       expect(release.when).toEqual([
         {
           name: 'milestone',
           event: 'release.due',
           // One release.due for all of a Project's repositories starts release-set instead.
-          filter: { closesProject: false, releaseSet: [false, null] },
+          filter: { closesMission: false, releaseSet: [false, null] },
           input: due,
-          description: expect.stringContaining('does not close its Project')
+          description: expect.stringContaining('does not close its Mission')
         },
         {
-          name: 'project',
+          name: 'mission',
           event: 'release.due',
-          filter: { closesProject: true, releaseSet: [false, null] },
+          filter: { closesMission: true, releaseSet: [false, null] },
           input: due,
-          description: expect.stringContaining('Project once its Tasks are done')
+          description: expect.stringContaining('Mission once its Tasks are done')
         },
         {
           event: 'change_request.ready',
@@ -1347,12 +1349,12 @@ describe('release', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           const { released, activities } = host()
-          const releaseWhen = { trigger: 'project', layer: 'team' } as const
-          const hidden = { kind: 'project' as const, projectId: 'project-1', tasks: scope.tasks.slice(0, 1) }
+          const releaseWhen = { trigger: 'mission', layer: 'team' } as const
+          const hidden = { kind: 'mission' as const, missionId: 'project-1', tasks: scope.tasks.slice(0, 1) }
 
           const run = yield* plainRun({
             context: { releaseTrigger: releaseWhen },
-            input: { closesProject: true, releaseScope: hidden },
+            input: { closesMission: true, releaseScope: hidden },
             outputs: { 'notes/draft': drafted },
             verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
             answers: { 'approve/ask': 'Approve' },
@@ -1366,27 +1368,27 @@ describe('release', () => {
             status: 'deployed',
             tag: '0.11.0',
             releaseWhen,
-            shipped: { kind: 'project', projectId: 'project-1', taskIds: ['task-1'] }
+            shipped: { kind: 'mission', missionId: 'project-1', taskIds: ['task-1'] }
           })
           expect(released.map(entry => entry.tag)).toEqual(['0.11.0'])
 
           const prompt = run.agentLaunches.find(launch => launch.step === 'notes/draft')?.prompt ?? ''
 
           expect(prompt).toContain('Kitman reads the version and the ChangeRequests from the repository itself')
-          expect(prompt).toContain('This release ships its Project')
+          expect(prompt).toContain('This release ships its Mission')
         })
       ))
 
-    it('falls through to semver from tags when the project-name scheme finds no version in a hidden name', () =>
+    it('falls through to semver from tags when the mission-version scheme reads no planned version of a hidden Project', () =>
       Effect.runPromise(
         Effect.gen(function* () {
           const { released, activities } = host()
-          const releaseWhen = { trigger: 'milestone', layer: 'project' } as const
-          const hidden = { kind: 'milestone' as const, projectId: 'project-1', milestoneId: 'milestone-1', tasks: [] }
+          const releaseWhen = { trigger: 'milestone', layer: 'mission' } as const
+          const hidden = { kind: 'milestone' as const, missionId: 'project-1', milestoneId: 'milestone-1', tasks: [] }
 
           const run = yield* plainRun({
             context: { releaseTrigger: releaseWhen },
-            input: { closesProject: false, releaseScope: hidden, scheme: 'project-name' },
+            input: { closesMission: false, releaseScope: hidden, scheme: 'mission-version' },
             outputs: { 'notes/draft': drafted },
             verifications: gatedAt,
             answers: { 'approve/ask': 'Approve' },
@@ -1397,10 +1399,26 @@ describe('release', () => {
           expect(value(run.result)).toMatchObject({
             status: 'deployed',
             tag: '0.11.0',
-            shipped: { kind: 'milestone', projectId: 'project-1', milestoneId: 'milestone-1', taskIds: [] }
+            shipped: { kind: 'milestone', missionId: 'project-1', milestoneId: 'milestone-1', taskIds: [] }
           })
           expect(run.versionsLaunches).toEqual([{ step: 'cut/version', revision: 'b43c6d97' }])
           expect(released.map(entry => entry.tag)).toEqual(['0.11.0'])
+        })
+      ))
+
+    it('refuses an Input naming project-name, naming mission-version', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* plainRun({
+            context: { releaseTrigger: milestoneWhen },
+            input: { releaseScope: scope, scheme: 'project-name' },
+            activities: host().activities
+          })
+
+          expect(Exit.isSuccess(run.result)).toBe(false)
+          expect(String(Exit.isFailure(run.result) ? run.result.cause : '')).toContain(
+            'The project-name Version Scheme is gone: name mission-version'
+          )
         })
       ))
 
@@ -1410,10 +1428,10 @@ describe('release', () => {
           const { released, activities } = host()
 
           const run = yield* plainRun({
-            context: { releaseTrigger: { trigger: 'project', layer: 'project' } as const },
+            context: { releaseTrigger: { trigger: 'mission', layer: 'mission' } as const },
             input: {
-              closesProject: true,
-              releaseScope: { ...scope, kind: 'project' as const, projectName: '0.20.0' },
+              closesMission: true,
+              releaseScope: { ...scope, kind: 'mission' as const, plannedVersion: '0.20.0' },
               scheme: 'semver-tags'
             },
             outputs: { 'notes/draft': drafted },
@@ -1422,20 +1440,20 @@ describe('release', () => {
             activities
           })
 
-          // A feature among its Tasks makes it the next minor of 0.10.3, not the 0.20.0 in its name.
+          // A feature among its Tasks makes it the next minor of 0.10.3, not the 0.20.0 it plans.
           expect(run.versionsLaunches).toEqual([{ step: 'cut/version', revision: 'b43c6d97' }])
           expect(released.map(entry => entry.tag)).toEqual(['0.11.0'])
         })
       ))
 
-    it('uses the Project’s name when it holds a version, and semver from tags otherwise', () =>
+    it('uses the Project’s planned version when it has one, and semver from tags otherwise, even when its name holds one', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const releaseWhen = { trigger: 'project', layer: 'project' } as const
-          const named = { ...scope, kind: 'project' as const, projectName: '0.14.0 - Release flows' }
-          const unnamed = { ...scope, kind: 'project' as const, projectName: 'Release flows' }
+          const releaseWhen = { trigger: 'mission', layer: 'mission' } as const
+          const named = { ...scope, kind: 'mission' as const, plannedVersion: '0.14.0' }
+          const unnamed = { ...unplannedScope, kind: 'mission' as const, missionName: 'Release 0.14.0' }
 
-          const releasing = (releaseScope: typeof named, tag: string) =>
+          const releasing = (releaseScope: typeof unnamed, tag: string) =>
             plainRun({
               context: { releaseTrigger: releaseWhen },
               input: { releaseScope },
@@ -1454,11 +1472,11 @@ describe('release', () => {
         })
       ))
 
-    it('releases a Milestone whose Project’s name holds no version even at a revision another tag contains', () =>
+    it('releases a Milestone whose Project has no planned version even at a revision another tag contains', () =>
       Effect.runPromise(
         Effect.gen(function* () {
           const { released, activities } = taggedAt(new Map([['0.10.3', 'b43c6d97']]))
-          const unnamed = { ...scope, projectName: 'Release flows' }
+          const unnamed = unplannedScope
 
           const run = yield* plainRun({
             context: { releaseTrigger: milestoneWhen },
@@ -1734,7 +1752,7 @@ describe('release', () => {
     it('bumps by the Outcomes Kitman holds for the Tasks a Milestone ships, over what compare read', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const unnamed = { ...scope, projectName: 'Release flows' }
+          const unnamed = unplannedScope
           const readAsBug = ahead(mergedChange(42, 'bug', 'KIT-2'))
 
           const releasing = (releaseScope: ReleaseScope, tag: string, contents = readAsBug) =>
@@ -1775,11 +1793,11 @@ describe('release', () => {
         })
       ))
 
-    it('releases nothing on a merge while its Project releases per Milestone, and says when it will', () =>
+    it('releases nothing on a merge while its Mission releases per Milestone, and says when it will', () =>
       Effect.runPromise(
         Effect.gen(function* () {
           const { released, activities } = host()
-          const releaseWhen = { trigger: 'milestone', layer: 'project' } as const
+          const releaseWhen = { trigger: 'milestone', layer: 'mission' } as const
 
           const run = yield* releaseRun({
             context: { releaseTrigger: releaseWhen },
@@ -1789,7 +1807,7 @@ describe('release', () => {
 
           expect(value(run.result)).toEqual({
             status: 'not_due',
-            reason: 'Release runs when a Milestone is done, as its Project says; this Run did not override that',
+            reason: 'Release runs when a Milestone is done, as its Mission says; this Run did not override that',
             releaseWhen
           })
           expect(run.steps).toEqual([])
@@ -1805,7 +1823,7 @@ describe('release', () => {
           const releaseWhen = {
             trigger: 'milestone',
             layer: 'workspace',
-            fallback: { trigger: 'merge', reason: 'no_project' }
+            fallback: { trigger: 'merge', reason: 'no_mission' }
           } as const
 
           const run = yield* releaseRun({
@@ -1900,7 +1918,7 @@ describe('release', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           const { released, activities } = host()
-          const deliversTo = { target: 'epic_branch', layer: 'project' } as const
+          const deliversTo = { target: 'epic_branch', layer: 'mission' } as const
 
           const run = yield* releaseRun({ input: { revision: 'merge-1', deliversTo, epic }, activities })
 
@@ -1908,7 +1926,7 @@ describe('release', () => {
             releaseWhen: releaseContext.releaseTrigger,
             status: 'not_due',
             reason:
-              'Its Task lands on feature/KIT-1, as its Project says; Release runs once epic KIT-1 merges into master',
+              'Its Task lands on feature/KIT-1, as its Mission says; Release runs once epic KIT-1 merges into master',
             deliversTo
           })
           expect(run.steps).toEqual([])
@@ -1920,7 +1938,7 @@ describe('release', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           const { released, activities } = host()
-          const deliversTo = { target: 'epic_branch', layer: 'project' } as const
+          const deliversTo = { target: 'epic_branch', layer: 'mission' } as const
 
           const run = yield* releaseRun({
             input: { revision: 'merge-1', deliversTo, epic: { ...epic, done: true } },
@@ -2095,12 +2113,13 @@ describe('release', () => {
     it('cuts semver from tags over the Project’s version when the Input names that scheme', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const releaseWhen = { trigger: 'project', layer: 'project' } as const
+          const releaseWhen = { trigger: 'mission', layer: 'mission' } as const
 
           const named = {
-            kind: 'project' as const,
-            projectId: 'project-1',
-            projectName: '0.14.0 - Release flows',
+            kind: 'mission' as const,
+            missionId: 'project-1',
+            missionName: 'Release flows',
+            plannedVersion: '0.14.0',
             tasks: []
           }
 
@@ -2496,7 +2515,7 @@ describe('release', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           const run = yield* releaseRun({
-            input: { tag: 'v1.5.0', scheme: 'project-name' },
+            input: { tag: 'v1.5.0', scheme: 'mission-version' },
             ...deploying('v1.5.0'),
             versions: { 'cut/version': tags },
             activities: host().activities
@@ -3208,7 +3227,7 @@ describe("Release's Steps alone", () => {
         })
 
         const unversioned = yield* testLoop(
-          alone('cut', () => cut({ input: { scheme: 'project-name' }, revision: 'gated-1' })),
+          alone('cut', () => cut({ input: { scheme: 'mission-version' }, revision: 'gated-1' })),
           { ...script, comparisons: { 'cut/contents': ahead(feature) } }
         )
 

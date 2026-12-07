@@ -86,7 +86,7 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `tickets` | `({ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome? })[]` | yes |  |
-| `projectId` | `string` | no | The Project the Tasks are in. |
+| `missionId` | `string` | no | The Mission the Tasks are in. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -228,7 +228,7 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `input` | `{ stopAfter?, drafted?, approvedByCaller?, tag?, revision?, branch?, review?, land?, deliversInto?, taskId?, readyHead?, deploy?, deployTarget?, deployPromote?, deployEvent?, deployTimeoutMinutes?, repoBindingId?, releaseTrigger?, continues?, releaseScope?, closesProject?, candidate?, reopened?, scheme?, bumpPolicy?, bump?, prerelease?, prefix?, calverFormat?, bumpLabels?, fixedBump?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `input` | `{ stopAfter?, drafted?, approvedByCaller?, tag?, revision?, branch?, review?, land?, deliversInto?, taskId?, readyHead?, deploy?, deployTarget?, deployPromote?, deployEvent?, deployTimeoutMinutes?, repoBindingId?, releaseTrigger?, continues?, releaseScope?, closesMission?, candidate?, reopened?, scheme?, bumpPolicy?, bump?, prerelease?, prefix?, calverFormat?, bumpLabels?, fixedBump?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
 | `revision` | `string` | yes | The commit to tag, or to land and tag the merge of. |
 | `on` | `string` | no | The branch the revision lands on first, whose head the previous version is read on. |
 
@@ -246,7 +246,7 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 | --- | --- | --- | --- |
 | `cut` | `Cut` | yes |  |
 | `revision` | `string` | yes | The commit the cut read, which the notes read history up to. |
-| `releaseScope` | `{ kind, projectId, projectName?, milestoneId?, milestoneName?, tasks }` | no |  |
+| `releaseScope` | `{ kind, missionId, missionName?, plannedVersion?, milestoneId?, milestoneName?, tasks }` | no |  |
 | `redraft` | `{ drafted, edit }` | no | The draft a person asked to change, and what they asked. |
 
 | Outcome | Kind | Carries |
@@ -816,7 +816,7 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 | `notRun` | `string[]` | no | Why each test verify never ran on its head is unverified. |
 | `taskId` | `string` | no | The Task it delivers. |
 | `branch` | `string` | no | The base branch it merges into, when the Run's Input named one. |
-| `deliveryTarget` | `'default_branch' \| 'epic_branch'` | no | The Run's own delivery target, over its Project's, Team's and Workspace's. |
+| `deliveryTarget` | `'default_branch' \| 'epic_branch'` | no | The Run's own delivery target, over its Mission's, Team's and Workspace's. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -1305,7 +1305,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | --- | --- | --- | --- |
 | `tickets` | `({ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome? })[]` | yes |  |
 | `revision` | `number` | yes |  |
-| `projectId` | `string` | no | The Project the Tasks land in. |
+| `missionId` | `string` | no | The Mission the Tasks land in. |
 | `planReviewed` | `boolean` | yes | Plan review passed the tickets, so each Task records it and its first Build runs at lower effort. |
 
 | Outcome | Kind | Carries |
@@ -1413,11 +1413,11 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 
 ### `written`
 
-`steps.written` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/mission-update.ts`](../../kits/software-engineering/src/mission-update.ts). Called by Project update.
+`steps.written` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/mission-update.ts`](../../kits/software-engineering/src/mission-update.ts). Called by Mission Update.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `read` | `{ project, health?, since?, runs, taskChanges }` | yes |  |
+| `read` | `{ mission, health?, since?, runs, taskChanges }` | yes |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -1425,11 +1425,11 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 
 ### `posted`
 
-`steps.posted` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/mission-update.ts`](../../kits/software-engineering/src/mission-update.ts). Called by Project update.
+`steps.posted` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/mission-update.ts`](../../kits/software-engineering/src/mission-update.ts). Called by Mission Update.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `projectId` | `string` | yes |  |
+| `missionId` | `string` | yes |  |
 | `health` | `'on_track' \| 'at_risk' \| 'off_track'` | yes |  |
 | `note` | `string` | yes |  |
 | `writtenFrom` | `{ runs, taskChanges, since? }` | yes |  |
@@ -1444,7 +1444,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `repository` | `{ repoBindingId, repository?, releaseScope?, closesProject?, reopened?, branch? }` | yes |  |
+| `repository` | `{ repoBindingId, repository?, releaseScope?, closesMission?, reopened?, branch? }` | yes |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -1456,7 +1456,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `repository` | `{ repoBindingId, repository?, releaseScope?, closesProject?, reopened?, branch? }` | yes |  |
+| `repository` | `{ repoBindingId, repository?, releaseScope?, closesMission?, reopened?, branch? }` | yes |  |
 | `draft` | `{ tag, revision, previousTag, bump?, changeRequests, unlinked, truncated?, title, notes, lands? }` | yes |  |
 
 | Outcome | Kind | Carries |
@@ -1520,7 +1520,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `key` | `string` | yes |  |
-| `request` | `{ kind, teamId, content, citations } \| { kind, title, description, teamId?, projectId?, key?, citations }` | yes |  |
+| `request` | `{ kind, teamId, content, citations } \| { kind, title, description, teamId?, missionId?, key?, citations }` | yes |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |

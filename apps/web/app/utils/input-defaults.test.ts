@@ -9,8 +9,8 @@ import {
 
 const settings: LoopInputDefaults = {
   loop: 'release',
-  layer: 'project',
-  projectId: 'project-1',
+  layer: 'mission',
+  missionId: 'project-1',
   resolved: true,
   inputSchema: {
     type: 'object',
@@ -40,7 +40,7 @@ const settings: LoopInputDefaults = {
       problems: [{ field: 'prerelease', problem: 'must match pattern' }],
       inherited: [
         { field: 'autoFix', value: true, layer: 'kit' },
-        { field: 'rounds', value: 5, layer: 'project' }
+        { field: 'rounds', value: 5, layer: 'mission' }
       ]
     }
   ]

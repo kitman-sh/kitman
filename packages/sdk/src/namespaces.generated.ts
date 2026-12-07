@@ -142,24 +142,24 @@ export interface KitmanSdkNamespaces {
     readonly update: ClientMethod<'updateLabel'>
     readonly delete: ClientMethod<'deleteLabel'>
   }
-  readonly projects: {
-    readonly list: ClientMethod<'listProjects'>
-    readonly create: ClientMethod<'createProject'>
-    readonly get: ClientMethod<'getProject'>
-    readonly update: ClientMethod<'updateProject'>
-    readonly delete: ClientMethod<'deleteProject'>
-    readonly progress: ClientMethod<'getProjectProgress'>
-    readonly release: ClientMethod<'releaseProject'>
-    readonly tasks: ClientMethod<'listProjectTasks'>
-    readonly drafts: ClientMethod<'listProjectDrafts'>
-    readonly postDraft: ClientMethod<'postProjectDraft'>
-    readonly discardDraft: ClientMethod<'discardProjectDraft'>
+  readonly missions: {
+    readonly list: ClientMethod<'listMissions'>
+    readonly create: ClientMethod<'createMission'>
+    readonly get: ClientMethod<'getMission'>
+    readonly update: ClientMethod<'updateMission'>
+    readonly delete: ClientMethod<'deleteMission'>
+    readonly progress: ClientMethod<'getMissionProgress'>
+    readonly release: ClientMethod<'releaseMission'>
+    readonly tasks: ClientMethod<'listMissionTasks'>
+    readonly drafts: ClientMethod<'listMissionDrafts'>
+    readonly postDraft: ClientMethod<'postMissionDraft'>
+    readonly discardDraft: ClientMethod<'discardMissionDraft'>
     readonly addMilestone: ClientMethod<'createMilestone'>
     readonly updateMilestone: ClientMethod<'updateMilestone'>
     readonly reorderMilestones: ClientMethod<'reorderMilestones'>
     readonly deleteMilestone: ClientMethod<'deleteMilestone'>
-    readonly addMember: ClientMethod<'addProjectMember'>
-    readonly removeMember: ClientMethod<'removeProjectMember'>
+    readonly addMember: ClientMethod<'addMissionMember'>
+    readonly removeMember: ClientMethod<'removeMissionMember'>
   }
   readonly visions: {
     readonly list: ClientMethod<'listVisions'>
@@ -167,8 +167,8 @@ export interface KitmanSdkNamespaces {
     readonly get: ClientMethod<'getVision'>
     readonly update: ClientMethod<'updateVision'>
     readonly delete: ClientMethod<'deleteVision'>
-    readonly linkProject: ClientMethod<'linkVisionProject'>
-    readonly unlinkProject: ClientMethod<'unlinkVisionProject'>
+    readonly linkMission: ClientMethod<'linkVisionMission'>
+    readonly unlinkMission: ClientMethod<'unlinkVisionMission'>
     readonly addMember: ClientMethod<'addVisionMember'>
     readonly removeMember: ClientMethod<'removeVisionMember'>
   }

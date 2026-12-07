@@ -33,7 +33,7 @@ import {
   type MyTasksRelation
 } from '../application'
 import {
-  ProjectId,
+  MissionId,
   LabelId,
   MilestoneId,
   priorityFromValue,
@@ -111,7 +111,7 @@ const changedColumns = (task: Task) =>
     assigneeId: task.assigneeId ?? null,
     originJson: origin,
     parentId: task.parentId ?? null,
-    projectId: task.projectId ?? null,
+    missionId: task.projectId ?? null,
     milestoneId: task.milestoneId ?? null,
     sortKey: task.sortKey,
     startedAt: task.startedAt ?? null,
@@ -147,7 +147,7 @@ export const taskFromRow = (row: TaskRow) =>
     ...(row.repoBindingId === null ? undefined : { repoBindingId: row.repoBindingId }),
     ...(row.parentId === null ? undefined : { parentId: TaskId.make(row.parentId) }),
     labelIds: row.labelIds.map(labelId => LabelId.make(labelId)),
-    ...(row.projectId === null ? undefined : { projectId: ProjectId.make(row.projectId) }),
+    ...(row.missionId === null ? undefined : { projectId: MissionId.make(row.missionId) }),
     ...(row.milestoneId === null ? undefined : { milestoneId: MilestoneId.make(row.milestoneId) }),
     sortKey: row.sortKey,
     ...(row.startedAt === null ? undefined : { startedAt: row.startedAt }),
@@ -655,7 +655,7 @@ export const TaskRepositoryLive = Layer.effect(
         db
           .select(taskColumns)
           .from(tasks)
-          .where(eq(tasks.projectId, projectId))
+          .where(eq(tasks.missionId, projectId))
           .orderBy(asc(tasks.createdAt), asc(tasks.id))
           .for('update')
           .pipe(
@@ -667,7 +667,7 @@ export const TaskRepositoryLive = Layer.effect(
           db
             .select(taskColumns)
             .from(tasks)
-            .where(and(eq(tasks.projectId, projectId), readableTeam(tasks.teamId, reader)))
+            .where(and(eq(tasks.missionId, projectId), readableTeam(tasks.teamId, reader)))
             .orderBy(asc(tasks.createdAt), asc(tasks.id))
         ).pipe(
           Effect.map(rows => rows.map(taskFromRow)),

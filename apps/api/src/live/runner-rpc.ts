@@ -720,17 +720,40 @@ export const runnerRpcLayer = Effect.gen(function* () {
         }
       }
     },
-    ReadTranscripts: ({ lease, step, ...request }, { client }) =>
-      hostStepHandlers.transcripts(request, { lease, step, options: askedBy(client.id) }),
-    Propose: ({ lease, step, proposal }, { client }) =>
-      hostStepHandlers.propose(proposal, { lease, step, options: askedBy(client.id) }),
+    // Protocol 1 names the Mission projectId and its activity project, as Runners of that protocol send and read them.
+    ReadTranscripts: ({ lease, step, projectId, fileIntoProjectId, ...request }, { client }) =>
+      hostStepHandlers.transcripts(
+        {
+          ...request,
+          ...(projectId === undefined ? undefined : { missionId: projectId }),
+          ...(fileIntoProjectId === undefined ? undefined : { fileIntoMissionId: fileIntoProjectId })
+        },
+        { lease, step, options: askedBy(client.id) }
+      ),
+    Propose: ({ lease, step, proposal }, { client }) => {
+      const named: Parameters<typeof hostStepHandlers.propose>[0] =
+        proposal.kind === 'task'
+          ? (({ projectId, ...task }) => ({
+              ...task,
+              ...(projectId === undefined ? undefined : { missionId: projectId })
+            }))(proposal)
+          : proposal
+
+      return hostStepHandlers.propose(named, { lease, step, options: askedBy(client.id) })
+    },
     ReadProject: ({ lease, step, projectId }, { client }) =>
-      hostStepHandlers.projectActivity({ projectId }, { lease, step, options: askedBy(client.id) }),
-    DraftUpdate: ({ lease, step, ...request }, { client }) =>
-      hostStepHandlers.draftUpdate(request, { lease, step, options: askedBy(client.id) }),
-    CreatePlanTasks: ({ lease, ...request }, { client }) =>
       Effect.map(
-        hostStepHandlers.createTasks(request, { lease, step: unnamed, options: askedBy(client.id) }),
+        hostStepHandlers.projectActivity({ missionId: projectId }, { lease, step, options: askedBy(client.id) }),
+        ({ mission, ...activity }) => ({ project: mission, ...activity })
+      ),
+    DraftUpdate: ({ lease, step, projectId, ...request }, { client }) =>
+      hostStepHandlers.draftUpdate({ ...request, missionId: projectId }, { lease, step, options: askedBy(client.id) }),
+    CreatePlanTasks: ({ lease, projectId, ...request }, { client }) =>
+      Effect.map(
+        hostStepHandlers.createTasks(
+          { ...request, ...(projectId === undefined ? undefined : { missionId: projectId }) },
+          { lease, step: unnamed, options: askedBy(client.id) }
+        ),
         made => made.tasks
       ),
     AlertTask: ({ lease, step, ...request }, { client }) =>

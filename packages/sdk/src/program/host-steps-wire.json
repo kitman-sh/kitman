@@ -528,7 +528,7 @@
               "additionalProperties": true
             }
           },
-          "projectId": {
+          "missionId": {
             "type": "string"
           },
           "builds": {
@@ -1121,10 +1121,10 @@
           "teamId": {
             "type": "string"
           },
-          "projectId": {
+          "missionId": {
             "type": "string"
           },
-          "fileIntoProjectId": {
+          "fileIntoMissionId": {
             "type": "string"
           }
         },
@@ -1388,7 +1388,7 @@
                   }
                 ]
               },
-              "projectId": {
+              "missionId": {
                 "type": "string"
               },
               "key": {
@@ -1486,11 +1486,11 @@
       "schema": {
         "type": "object",
         "properties": {
-          "projectId": {
+          "missionId": {
             "type": "string"
           }
         },
-        "required": ["projectId"],
+        "required": ["missionId"],
         "additionalProperties": true
       },
       "definitions": {}
@@ -1500,7 +1500,7 @@
       "schema": {
         "type": "object",
         "properties": {
-          "project": {
+          "mission": {
             "type": "object",
             "properties": {
               "id": {
@@ -1630,7 +1630,7 @@
             }
           }
         },
-        "required": ["project", "runs", "taskChanges"],
+        "required": ["mission", "runs", "taskChanges"],
         "additionalProperties": true
       },
       "definitions": {}
@@ -2035,7 +2035,7 @@
       "schema": {
         "type": "object",
         "properties": {
-          "projectId": {
+          "missionId": {
             "type": "string"
           },
           "health": {
@@ -2073,7 +2073,7 @@
             "additionalProperties": true
           }
         },
-        "required": ["projectId", "health", "note", "writtenFrom"],
+        "required": ["missionId", "health", "note", "writtenFrom"],
         "additionalProperties": true
       },
       "definitions": {}
@@ -2208,7 +2208,7 @@
                       "measure",
                       "claim",
                       "propose",
-                      "read_project",
+                      "read_mission",
                       "draft_update",
                       "run_command"
                     ]
@@ -2586,7 +2586,7 @@
                 },
                 "source": {
                   "type": "string",
-                  "enum": ["project", "milestone", "release"]
+                  "enum": ["mission", "milestone", "release"]
                 },
                 "name": {
                   "type": "string"

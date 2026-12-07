@@ -1,6 +1,6 @@
 import { deliveryState } from '@kitman/core'
 import type { changeRequests } from '@kitman/db'
-import { announceProjectDelivery, announceTaskDelivery } from '@kitman/tasks/infrastructure'
+import { announceMissionDelivery, announceTaskDelivery } from '@kitman/tasks/infrastructure'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
 
@@ -57,5 +57,5 @@ export const announceDelivery = (tx: Transaction, before: Delivered | undefined,
     (before.status !== after.status ||
       deliveryState(before.providerMetadataJson) !== deliveryState(after.providerMetadataJson))
 
-  return restated ? announceProjectDelivery(tx, after.workspaceId) : Effect.void
+  return restated ? announceMissionDelivery(tx, after.workspaceId) : Effect.void
 }

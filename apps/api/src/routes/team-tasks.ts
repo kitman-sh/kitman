@@ -6,18 +6,18 @@ import {
   VisionUpdate,
   VisionView,
   Member,
-  ProjectCommands,
-  ProjectCreate,
-  ProjectList,
-  ProjectProgressView,
-  ProjectQueries,
-  ProjectEdit,
-  ProjectTaskList,
-  ProjectUpdateDraftList,
-  ProjectUpdateList,
-  ProjectUpdatePost,
-  ProjectUpdateView,
-  ProjectView,
+  MissionCommands,
+  MissionCreate,
+  MissionList,
+  MissionProgressView,
+  MissionQueries,
+  MissionEdit,
+  MissionTaskList,
+  MissionUpdateDraftList,
+  MissionUpdateList,
+  MissionUpdatePost,
+  MissionUpdateView,
+  MissionView,
   LabelCommands,
   LabelCreate,
   LabelList,
@@ -87,8 +87,8 @@ import {
 } from '@kitman/tasks/application'
 import {
   VisionId,
-  ProjectId,
-  ProjectUpdateId,
+  MissionId,
+  MissionUpdateId,
   LabelId,
   presetQuery,
   SavedViewId,
@@ -105,8 +105,8 @@ import {
   type TaskError,
   type TaskNotFound
 } from '@kitman/tasks/domain'
-import { ProjectReleases, RunOperations } from '@kitman/application'
-import { ProjectDelivery, TaskThreadEntry, TaskThreadReactionSet } from '@kitman/core'
+import { MissionReleases, RunOperations } from '@kitman/application'
+import { MissionDelivery, TaskThreadEntry, TaskThreadReactionSet } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { standardSchemaV1 } from '@kitman/core/schema'
@@ -126,8 +126,8 @@ type TaskServices =
   | LabelQueries
   | TaskTypeCommands
   | TaskTypeQueries
-  | ProjectCommands
-  | ProjectQueries
+  | MissionCommands
+  | MissionQueries
   | VisionCommands
   | VisionQueries
   | SavedViewCommands
@@ -137,7 +137,7 @@ type TaskServices =
   | RunOperations
   | TaskThreadService
   | WorkspaceAccessService
-  | ProjectReleases
+  | MissionReleases
 
 type TaskRouteContext = {
   readonly actor: ActorContext
@@ -169,26 +169,38 @@ const deployed = (workspaceId: string, loop: string | null | undefined) =>
     ? Effect.void
     : Effect.flatMap(RunOperations, operations => operations.requireDeployedLoop({ workspaceId, loop }))
 
-const ProjectParams = standard(Schema.Struct({ workspaceId: Schema.String, projectId: ProjectId }))
+const ProjectParams = standard(
+  Schema.Struct({ workspaceId: Schema.String, projectId: MissionId }).pipe(
+    Schema.encodeKeys({ projectId: 'missionId' })
+  )
+)
 
 const DraftParams = standard(
-  Schema.Struct({ workspaceId: Schema.String, projectId: ProjectId, draftId: ProjectUpdateId })
+  Schema.Struct({ workspaceId: Schema.String, projectId: MissionId, draftId: MissionUpdateId }).pipe(
+    Schema.encodeKeys({ projectId: 'missionId' })
+  )
 )
 
 const MilestoneParams = standard(
-  Schema.Struct({ workspaceId: Schema.String, projectId: ProjectId, milestoneId: MilestoneId })
+  Schema.Struct({ workspaceId: Schema.String, projectId: MissionId, milestoneId: MilestoneId }).pipe(
+    Schema.encodeKeys({ projectId: 'missionId' })
+  )
 )
 
 const VisionParams = standard(Schema.Struct({ workspaceId: Schema.String, visionId: VisionId }))
 
 const ProjectMemberParams = standard(
-  Schema.Struct({ workspaceId: Schema.String, projectId: ProjectId, userId: UserId })
+  Schema.Struct({ workspaceId: Schema.String, projectId: MissionId, userId: UserId }).pipe(
+    Schema.encodeKeys({ projectId: 'missionId' })
+  )
 )
 
 const VisionMemberParams = standard(Schema.Struct({ workspaceId: Schema.String, visionId: VisionId, userId: UserId }))
 
 const VisionProjectParams = standard(
-  Schema.Struct({ workspaceId: Schema.String, visionId: VisionId, projectId: ProjectId })
+  Schema.Struct({ workspaceId: Schema.String, visionId: VisionId, projectId: MissionId }).pipe(
+    Schema.encodeKeys({ projectId: 'missionId' })
+  )
 )
 
 const TeamParams = standard(Schema.Struct({ workspaceId: Schema.String, teamId: TeamId }))
@@ -198,7 +210,7 @@ const ListQuery = standard(TaskListQuery)
 const SavedViewParams = standard(Schema.Struct({ workspaceId: Schema.String, viewId: SavedViewId }))
 
 /** A Project as its page shows it: the Project, and where its work is in each repository. */
-const ProjectDetail = Schema.Struct({ ...ProjectView.fields, ...ProjectDelivery.fields })
+const ProjectDetail = Schema.Struct({ ...MissionView.fields, ...MissionDelivery.fields })
 
 const View = { 200: standard(TaskView) }
 
@@ -914,32 +926,32 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
     { params: TaskTemplateParams, response: { 200: standard(TaskTemplateList) } }
   )
   .get(
-    '/workspaces/:workspaceId/projects',
+    '/workspaces/:workspaceId/missions',
     ({ params, ...context }) =>
       asMember(context, params.workspaceId, () =>
-        Effect.flatMap(ProjectQueries, queries => queries.list({ workspaceId: params.workspaceId }))
+        Effect.flatMap(MissionQueries, queries => queries.list({ workspaceId: params.workspaceId }))
       ),
-    { params: WorkspaceParams, response: { 200: standard(ProjectList) } }
+    { params: WorkspaceParams, response: { 200: standard(MissionList) } }
   )
   .post(
-    '/workspaces/:workspaceId/projects',
+    '/workspaces/:workspaceId/missions',
     ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(ProjectCommands, commands =>
+        Effect.flatMap(MissionCommands, commands =>
           commands.create({ ...body, workspaceId: params.workspaceId, actor: taskActor(actor) })
         )
       ),
-    { params: WorkspaceParams, body: standard(ProjectCreate), response: { 200: standard(ProjectView) } }
+    { params: WorkspaceParams, body: standard(MissionCreate), response: { 200: standard(MissionView) } }
   )
   .get(
-    '/workspaces/:workspaceId/projects/:projectId',
+    '/workspaces/:workspaceId/missions/:missionId',
     ({ params, ...context }) =>
       asMember(context, params.workspaceId, actor =>
         Effect.gen(function* () {
-          const project = yield* (yield* ProjectQueries).get(params)
+          const project = yield* (yield* MissionQueries).get(params)
           const access = yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, params.workspaceId)
           const reader = { workspaceId: params.workspaceId, hiddenTeamIds: access.hiddenTeamIds ?? new Set<string>() }
-          const delivery = yield* (yield* ProjectReleases).delivery(reader, params.projectId)
+          const delivery = yield* (yield* MissionReleases).delivery(reader, params.projectId)
 
           return { ...project, repositories: delivery?.repositories ?? [] }
         })
@@ -954,148 +966,148 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
     }
   )
   .patch(
-    '/workspaces/:workspaceId/projects/:projectId',
+    '/workspaces/:workspaceId/missions/:missionId',
     ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(ProjectCommands, commands => commands.update({ ...body, ...params, actor: taskActor(actor) }))
+        Effect.flatMap(MissionCommands, commands => commands.update({ ...body, ...params, actor: taskActor(actor) }))
       ),
-    { params: ProjectParams, body: standard(ProjectEdit), response: { 200: standard(ProjectView) } }
+    { params: ProjectParams, body: standard(MissionEdit), response: { 200: standard(MissionView) } }
   )
   .delete(
-    '/workspaces/:workspaceId/projects/:projectId',
+    '/workspaces/:workspaceId/missions/:missionId',
     ({ params, ...context }) =>
       asMember(context, params.workspaceId, actor =>
         Effect.gen(function* () {
-          yield* (yield* ProjectCommands).delete({ ...params, actor: taskActor(actor) })
+          yield* (yield* MissionCommands).delete({ ...params, actor: taskActor(actor) })
 
-          return yield* (yield* ProjectQueries).list({ workspaceId: params.workspaceId })
+          return yield* (yield* MissionQueries).list({ workspaceId: params.workspaceId })
         })
       ),
-    { params: ProjectParams, response: { 200: standard(ProjectList) } }
+    { params: ProjectParams, response: { 200: standard(MissionList) } }
   )
   .post(
-    '/workspaces/:workspaceId/projects/:projectId/members',
+    '/workspaces/:workspaceId/missions/:missionId/members',
     ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(ProjectCommands, commands => commands.addMember({ ...body, ...params, actor: taskActor(actor) }))
+        Effect.flatMap(MissionCommands, commands => commands.addMember({ ...body, ...params, actor: taskActor(actor) }))
       ),
     {
       params: ProjectParams,
       body: standard(Member),
-      response: { 200: standard(ProjectView) },
+      response: { 200: standard(MissionView) },
       detail: { description: 'Invite a Workspace member to the Project; a private Project shows only to its members.' }
     }
   )
   .delete(
-    '/workspaces/:workspaceId/projects/:projectId/members/:userId',
+    '/workspaces/:workspaceId/missions/:missionId/members/:userId',
     ({ params, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(ProjectCommands, commands => commands.removeMember({ ...params, actor: taskActor(actor) }))
+        Effect.flatMap(MissionCommands, commands => commands.removeMember({ ...params, actor: taskActor(actor) }))
       ),
     {
       params: ProjectMemberParams,
-      response: { 200: standard(ProjectView) },
+      response: { 200: standard(MissionView) },
       detail: { description: 'Take a member out of the Project; a private Project keeps its last member.' }
     }
   )
   .get(
-    '/workspaces/:workspaceId/projects/:projectId/progress',
+    '/workspaces/:workspaceId/missions/:missionId/progress',
     ({ params, ...context }) =>
-      asMember(context, params.workspaceId, () => Effect.flatMap(ProjectQueries, queries => queries.progress(params))),
-    { params: ProjectParams, response: { 200: standard(ProjectProgressView) } }
+      asMember(context, params.workspaceId, () => Effect.flatMap(MissionQueries, queries => queries.progress(params))),
+    { params: ProjectParams, response: { 200: standard(MissionProgressView) } }
   )
   .get(
-    '/workspaces/:workspaceId/projects/:projectId/tasks',
+    '/workspaces/:workspaceId/missions/:missionId/tasks',
     ({ params, ...context }) =>
-      asMember(context, params.workspaceId, () => Effect.flatMap(ProjectQueries, queries => queries.tasks(params))),
-    { params: ProjectParams, response: { 200: standard(ProjectTaskList) } }
+      asMember(context, params.workspaceId, () => Effect.flatMap(MissionQueries, queries => queries.tasks(params))),
+    { params: ProjectParams, response: { 200: standard(MissionTaskList) } }
   )
   .get(
-    '/workspaces/:workspaceId/projects/:projectId/updates',
+    '/workspaces/:workspaceId/missions/:missionId/updates',
     ({ params, ...context }) =>
-      asMember(context, params.workspaceId, () => Effect.flatMap(ProjectQueries, queries => queries.updates(params))),
-    { params: ProjectParams, response: { 200: standard(ProjectUpdateList) } }
+      asMember(context, params.workspaceId, () => Effect.flatMap(MissionQueries, queries => queries.updates(params))),
+    { params: ProjectParams, response: { 200: standard(MissionUpdateList) } }
   )
   .post(
-    '/workspaces/:workspaceId/projects/:projectId/updates',
+    '/workspaces/:workspaceId/missions/:missionId/updates',
     ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(ProjectCommands, commands =>
+        Effect.flatMap(MissionCommands, commands =>
           commands.postUpdate({ ...body, ...params, actor: taskActor(actor) })
         )
       ),
-    { params: ProjectParams, body: standard(ProjectUpdatePost), response: { 200: standard(ProjectUpdateView) } }
+    { params: ProjectParams, body: standard(MissionUpdatePost), response: { 200: standard(MissionUpdateView) } }
   )
   .get(
-    '/workspaces/:workspaceId/projects/:projectId/drafts',
+    '/workspaces/:workspaceId/missions/:missionId/drafts',
     ({ params, ...context }) =>
       asMember(context, params.workspaceId, actor =>
         Effect.flatMap(personOf(actor, 'Draft Updates belong to a person'), ownerId =>
-          Effect.flatMap(ProjectQueries, queries => queries.drafts({ ...params, ownerId }))
+          Effect.flatMap(MissionQueries, queries => queries.drafts({ ...params, ownerId }))
         )
       ),
-    { params: ProjectParams, response: { 200: standard(ProjectUpdateDraftList) } }
+    { params: ProjectParams, response: { 200: standard(MissionUpdateDraftList) } }
   )
   .post(
-    '/workspaces/:workspaceId/projects/:projectId/drafts/:draftId/post',
+    '/workspaces/:workspaceId/missions/:missionId/drafts/:draftId/post',
     ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(ProjectCommands, commands => commands.postDraft({ ...body, ...params, actor: taskActor(actor) }))
+        Effect.flatMap(MissionCommands, commands => commands.postDraft({ ...body, ...params, actor: taskActor(actor) }))
       ),
-    { params: DraftParams, body: standard(ProjectUpdatePost), response: { 200: standard(ProjectUpdateView) } }
+    { params: DraftParams, body: standard(MissionUpdatePost), response: { 200: standard(MissionUpdateView) } }
   )
   .delete(
-    '/workspaces/:workspaceId/projects/:projectId/drafts/:draftId',
+    '/workspaces/:workspaceId/missions/:missionId/drafts/:draftId',
     ({ params, ...context }) =>
       asMember(context, params.workspaceId, actor =>
         Effect.gen(function* () {
-          yield* (yield* ProjectCommands).discardDraft({ ...params, actor: taskActor(actor) })
+          yield* (yield* MissionCommands).discardDraft({ ...params, actor: taskActor(actor) })
 
-          return yield* (yield* ProjectQueries).drafts({
+          return yield* (yield* MissionQueries).drafts({
             ...params,
             ownerId: yield* personOf(actor, 'Draft Updates belong to a person')
           })
         })
       ),
-    { params: DraftParams, response: { 200: standard(ProjectUpdateDraftList) } }
+    { params: DraftParams, response: { 200: standard(MissionUpdateDraftList) } }
   )
   .post(
-    '/workspaces/:workspaceId/projects/:projectId/milestones',
+    '/workspaces/:workspaceId/missions/:missionId/milestones',
     ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(ProjectCommands, commands =>
+        Effect.flatMap(MissionCommands, commands =>
           commands.addMilestone({ ...body, ...params, actor: taskActor(actor) })
         )
       ),
-    { params: ProjectParams, body: standard(MilestoneCreate), response: { 200: standard(ProjectView) } }
+    { params: ProjectParams, body: standard(MilestoneCreate), response: { 200: standard(MissionView) } }
   )
   .post(
-    '/workspaces/:workspaceId/projects/:projectId/milestones/reorder',
+    '/workspaces/:workspaceId/missions/:missionId/milestones/reorder',
     ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(ProjectCommands, commands =>
+        Effect.flatMap(MissionCommands, commands =>
           commands.reorderMilestones({ ...body, ...params, actor: taskActor(actor) })
         )
       ),
-    { params: ProjectParams, body: standard(MilestoneOrder), response: { 200: standard(ProjectView) } }
+    { params: ProjectParams, body: standard(MilestoneOrder), response: { 200: standard(MissionView) } }
   )
   .patch(
-    '/workspaces/:workspaceId/projects/:projectId/milestones/:milestoneId',
+    '/workspaces/:workspaceId/missions/:missionId/milestones/:milestoneId',
     ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(ProjectCommands, commands =>
+        Effect.flatMap(MissionCommands, commands =>
           commands.updateMilestone({ ...body, ...params, actor: taskActor(actor) })
         )
       ),
-    { params: MilestoneParams, body: standard(MilestoneUpdate), response: { 200: standard(ProjectView) } }
+    { params: MilestoneParams, body: standard(MilestoneUpdate), response: { 200: standard(MissionView) } }
   )
   .delete(
-    '/workspaces/:workspaceId/projects/:projectId/milestones/:milestoneId',
+    '/workspaces/:workspaceId/missions/:missionId/milestones/:milestoneId',
     ({ params, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(ProjectCommands, commands => commands.deleteMilestone({ ...params, actor: taskActor(actor) }))
+        Effect.flatMap(MissionCommands, commands => commands.deleteMilestone({ ...params, actor: taskActor(actor) }))
       ),
-    { params: MilestoneParams, response: { 200: standard(ProjectView) } }
+    { params: MilestoneParams, response: { 200: standard(MissionView) } }
   )
   .get(
     '/workspaces/:workspaceId/visions',
@@ -1169,7 +1181,7 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
     }
   )
   .put(
-    '/workspaces/:workspaceId/visions/:visionId/projects/:projectId',
+    '/workspaces/:workspaceId/visions/:visionId/missions/:missionId',
     ({ params, ...context }) =>
       asMember(context, params.workspaceId, actor =>
         Effect.flatMap(VisionCommands, commands => commands.linkProject({ ...params, actor: taskActor(actor) }))
@@ -1177,7 +1189,7 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
     { params: VisionProjectParams, response: { 200: standard(VisionView) } }
   )
   .delete(
-    '/workspaces/:workspaceId/visions/:visionId/projects/:projectId',
+    '/workspaces/:workspaceId/visions/:visionId/missions/:missionId',
     ({ params, ...context }) =>
       asMember(context, params.workspaceId, actor =>
         Effect.flatMap(VisionCommands, commands => commands.unlinkProject({ ...params, actor: taskActor(actor) }))

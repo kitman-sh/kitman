@@ -266,9 +266,9 @@ export const inferLaunch = (launch: {
 
   const onlyReference = words !== undefined && words.replace(changeRequestReferences, '').trim() === ''
 
-  const forProject = launch.given?.projectId !== undefined
+  const forMission = launch.given?.projectId !== undefined
 
-  const task: LaunchTask | undefined = forProject
+  const task: LaunchTask | undefined = forMission
     ? undefined
     : trackerKey === undefined
       ? words === undefined || onlyReference

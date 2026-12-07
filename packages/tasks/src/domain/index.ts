@@ -6,7 +6,7 @@ export * from './ids'
 
 export * from './vision'
 
-export * from './project'
+export * from './mission'
 
 export * from './label'
 

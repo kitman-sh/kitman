@@ -9,31 +9,31 @@ import { kitmanRuntime, withApi } from './kitman-atoms'
 import { missionsKey } from './missions'
 import { launchFormFields, launchFormInput, type LaunchFormField } from './run-launch-form'
 
-/** Which layer's Input Defaults: the Workspace's, a Team's or a Project's. */
+/** Which layer's Input Defaults: the Workspace's, a Team's or a Mission's. */
 export type InputDefaultLayerScope = {
   readonly workspaceId: string
   readonly teamId?: string | undefined
-  readonly projectId?: string | undefined
+  readonly missionId?: string | undefined
 }
 
 const scopeOptions = (scope: InputDefaultLayerScope) => ({
   ...(scope.teamId === undefined ? undefined : { teamId: scope.teamId }),
-  ...(scope.projectId === undefined ? undefined : { projectId: scope.projectId })
+  ...(scope.missionId === undefined ? undefined : { missionId: scope.missionId })
 })
 
 /** The key `inputDefaultsAtom` reads a layer's Input Defaults for a Loop by. */
 export const inputDefaultsKey = (scope: InputDefaultLayerScope, loopId: string) =>
-  [scope.workspaceId, scope.teamId ?? '', scope.projectId ?? '', loopId].map(encodeURIComponent).join('/')
+  [scope.workspaceId, scope.teamId ?? '', scope.missionId ?? '', loopId].map(encodeURIComponent).join('/')
 
 /** A layer's Input Defaults for a Loop, by `inputDefaultsKey`. */
 export const inputDefaultsAtom = Atom.family((key: string) => {
-  const [workspaceId = '', teamId = '', projectId = '', loopId = ''] = key.split('/').map(decodeURIComponent)
+  const [workspaceId = '', teamId = '', missionId = '', loopId = ''] = key.split('/').map(decodeURIComponent)
 
   return kitmanRuntime.atom(
     withApi(api =>
       api.getLoopInputDefaults(workspaceId, loopId, {
         ...(teamId === '' ? undefined : { teamId }),
-        ...(projectId === '' ? undefined : { projectId })
+        ...(missionId === '' ? undefined : { missionId })
       })
     )
   )
@@ -43,7 +43,7 @@ export const inputDefaultsAtom = Atom.family((key: string) => {
 export const setInputDefaultsAtom = kitmanRuntime.fn(
   (
     input: InputDefaultLayerScope & { readonly loopId: string } & (
-        | { readonly change: Omit<LoopInputDefaultUpdate, 'teamId' | 'projectId'> }
+        | { readonly change: Omit<LoopInputDefaultUpdate, 'teamId' | 'missionId'> }
         | { readonly clear: { readonly when?: string | undefined } }
       )
   ) =>

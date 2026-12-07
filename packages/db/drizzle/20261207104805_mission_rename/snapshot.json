@@ -1,0 +1,88 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "e4059731-a0b0-43f6-92a4-60ee4c369be5",
+  "prevIds": [
+    "08ed13de-bb43-49db-a4e9-8bec37fdff1a"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "missions"
+      ],
+      "writes": [
+        "s|ck|public.missions.missions_release_trigger_check"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public",
+        "n|col|public.missions.release_trigger",
+        "e|col|public.missions.release_trigger"
+      ],
+      "sqlHash": "c0f1c181534114db"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "team_delivery_settings"
+      ],
+      "writes": [
+        "s|ck|public.team_delivery_settings.team_delivery_settings_release_trigger_check"
+      ],
+      "reads": [
+        "n|tbl|public.team_delivery_settings",
+        "n|sch|public",
+        "n|col|public.team_delivery_settings.release_trigger",
+        "e|col|public.team_delivery_settings.release_trigger"
+      ],
+      "sqlHash": "1e4993a17d69d778"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "workspace_release_settings"
+      ],
+      "writes": [
+        "s|ck|public.workspace_release_settings.workspace_release_settings_release_trigger_check"
+      ],
+      "reads": [
+        "n|tbl|public.workspace_release_settings",
+        "n|sch|public",
+        "n|col|public.workspace_release_settings.release_trigger",
+        "e|col|public.workspace_release_settings.release_trigger"
+      ],
+      "sqlHash": "cb2e1c1073cc21a2"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"missions\",\"missions_release_trigger_check\"]",
+      "set": {
+        "value": "\"release_trigger\" IN ('merge', 'milestone', 'mission', 'manual')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"team_delivery_settings\",\"team_delivery_settings_release_trigger_check\"]",
+      "set": {
+        "value": "\"release_trigger\" IN ('merge', 'milestone', 'mission', 'manual')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"workspace_release_settings\",\"workspace_release_settings_release_trigger_check\"]",
+      "set": {
+        "value": "\"release_trigger\" IN ('merge', 'milestone', 'mission', 'manual')"
+      }
+    }
+  ]
+}

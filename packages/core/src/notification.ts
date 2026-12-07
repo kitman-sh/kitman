@@ -1,5 +1,6 @@
 import * as Schema from 'effect/Schema'
 import { Id, Timestamp } from './common'
+import { NotificationProjectSubject, NotificationProjectUpdateSubject } from './mission-persisted-values'
 import type { WorkspaceNotificationPreferences } from './workspace'
 import { cannotStartWords } from './start-needs'
 import { TaskStateCategories } from './task'
@@ -135,9 +136,9 @@ export const NotificationSubject = Schema.Struct({
     Schema.Literal('proposal'),
     Schema.Literal('memory'),
     Schema.Literal('mcp_approval'),
-    Schema.Literal('project_update'),
+    NotificationProjectUpdateSubject,
     Schema.Literal('runner'),
-    Schema.Literal('project')
+    NotificationProjectSubject
   ]),
   id: Id
 })
@@ -349,12 +350,12 @@ export const renderNotification = (notification: {
       )
     case 'delivery_conflicted':
       return {
-        title: `${payload.projectName ?? 'A Project'}: ${payload.branch ?? 'its branch'} conflicts with ${payload.base ?? 'the branch it delivers into'}`,
+        title: `${payload.projectName ?? 'A Mission'}: ${payload.branch ?? 'its branch'} conflicts with ${payload.base ?? 'the branch it delivers into'}`,
         body: deliveryConflictWords(loop, payload),
         link:
           payload.changeRequestUrl ??
           (payload.runId === undefined
-            ? `/projects/${encodeURIComponent(payload.projectId ?? subject.id)}`
+            ? `/missions/${encodeURIComponent(payload.projectId ?? subject.id)}`
             : `/runs/${payload.runId}`)
       }
     case 'idea_drafted':
@@ -365,9 +366,9 @@ export const renderNotification = (notification: {
       }
     case 'update_drafted':
       return {
-        title: `${payload.projectName ?? 'A Project'}: a draft Update is ready for you`,
+        title: `${payload.projectName ?? 'A Mission'}: a draft Update is ready for you`,
         body: writtenFromText(payload.writtenFrom),
-        link: `/projects/${encodeURIComponent(payload.projectId ?? '')}`
+        link: `/missions/${encodeURIComponent(payload.projectId ?? '')}`
       }
   }
 }

@@ -600,7 +600,7 @@ describe('Runner RPC group', () => {
               tickets: [
                 { key: 'a', title: 'A', body: 'b', acceptanceCriteria: [], blockedBy: [], repoBindingId: 'repo-2' }
               ],
-              projectId: 'project-1',
+              missionId: 'project-1',
               builds: true
             },
             reaches: [
@@ -668,7 +668,7 @@ describe('Runner RPC group', () => {
             result: { runs: [] }
           },
           propose: {
-            request: { kind: 'task', title: 'T', description: 'D', projectId: 'project-1', citations },
+            request: { kind: 'task', title: 'T', description: 'D', missionId: 'project-1', citations },
             reaches: [
               'propose',
               { step: 's', proposal: { kind: 'task', title: 'T', description: 'D', projectId: 'project-1', citations } }
@@ -677,10 +677,10 @@ describe('Runner RPC group', () => {
             result: { kind: 'task', id: 'task-1', task: { id: 'task-1', active: true } }
           },
           projectActivity: {
-            request: { projectId: 'project-1' },
+            request: { missionId: 'project-1' },
             reaches: ['readProject', 'project-1'],
-            answer: { project: { id: 'project-1', name: 'P' }, runs: [], taskChanges: [] },
-            result: { project: { id: 'project-1', name: 'P' }, runs: [], taskChanges: [] }
+            answer: { mission: { id: 'project-1', name: 'P' }, runs: [], taskChanges: [] },
+            result: { mission: { id: 'project-1', name: 'P' }, runs: [], taskChanges: [] }
           },
           pipelineStatus: {
             request: { changeRequestId: 'cr-1' },
@@ -708,7 +708,7 @@ describe('Runner RPC group', () => {
           },
           draftUpdate: {
             request: {
-              projectId: 'project-1',
+              missionId: 'project-1',
               health: 'on_track',
               note: 'n',
               writtenFrom: { runs: 1, taskChanges: 2, since: '2026-01-01' }

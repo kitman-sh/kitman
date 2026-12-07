@@ -23,7 +23,7 @@ describe('readableNotificationPayload', () => {
 
 describe('renderNotification', () => {
   test('says what a drafted Project Update was written from, and links its Project', () => {
-    const subject = { kind: 'project_update', id: 'draft-1' } as const
+    const subject = { kind: 'mission_update', id: 'draft-1' } as const
     const project = { projectId: 'project-1', projectName: 'Launch' }
 
     expect(
@@ -35,7 +35,7 @@ describe('renderNotification', () => {
     ).toEqual({
       title: 'Launch: a draft Update is ready for you',
       body: 'Written from 6 Runs and 9 Task changes since Oct 20.',
-      link: '/projects/project-1'
+      link: '/missions/project-1'
     })
     expect(
       renderNotification({
@@ -51,7 +51,7 @@ describe('renderNotification', () => {
 
     const rendered = renderNotification({
       kind: 'delivery_conflicted',
-      subject: { kind: 'project', id: 'project-1' },
+      subject: { kind: 'mission', id: 'project-1' },
       payload: readableNotificationPayload({
         loopTitle: 'Land',
         projectName: 'Launch',
@@ -75,7 +75,7 @@ describe('renderNotification', () => {
     expect(
       renderNotification({
         kind: 'delivery_conflicted',
-        subject: { kind: 'project', id: 'project-1' },
+        subject: { kind: 'mission', id: 'project-1' },
         payload: {
           loopTitle: 'Land',
           projectName: 'Launch',
@@ -87,7 +87,7 @@ describe('renderNotification', () => {
     ).toEqual({
       title: 'Launch: release/next conflicts with master',
       body: 'Land could not settle it. It ran in a Team you are not in; ask that Team which files conflict.',
-      link: '/projects/project-1'
+      link: '/missions/project-1'
     })
   })
 

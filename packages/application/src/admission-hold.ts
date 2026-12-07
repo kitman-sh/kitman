@@ -66,6 +66,14 @@ export const refuseNewRunIn = (tx: Transaction) =>
     if (closed !== undefined) return yield* new AdmissionsHeld(closed)
   })
 
+/** Refuses to resume a settled Run while a hold stands, so a control plane drained for a cutover stays drained. */
+export const refuseResumeIn = (tx: Transaction) =>
+  Effect.gen(function* () {
+    const hold = yield* admissionHoldIn(tx)
+
+    if (hold !== undefined) return yield* new AdmissionsHeld(hold)
+  })
+
 /** Records a newly stored Event's dispatch, queued while the gate is closed; gives back whether it was queued. */
 export const recordDispatchIn = (tx: Transaction, eventId: string) =>
   Effect.gen(function* () {

@@ -14,19 +14,19 @@ import {
   type InputDefaultFormField
 } from '~/utils/input-defaults'
 
-/** One layer's Input Defaults for a Loop: the Workspace's, a Team's or a Project's, as a form drawn from its Input. */
+/** One layer's Input Defaults for a Loop: the Workspace's, a Team's or a Mission's, as a form drawn from its Input. */
 const props = defineProps<{
   workspaceId: string
   loopId: string
   teamId?: string | undefined
-  projectId?: string | undefined
+  missionId?: string | undefined
   canChange: boolean
 }>()
 
 const scope = computed(() => ({
   workspaceId: props.workspaceId,
   ...(props.teamId === undefined ? undefined : { teamId: props.teamId }),
-  ...(props.projectId === undefined ? undefined : { projectId: props.projectId })
+  ...(props.missionId === undefined ? undefined : { missionId: props.missionId })
 }))
 
 const atom = () => inputDefaultsAtom(inputDefaultsKey(scope.value, props.loopId))

@@ -1,14 +1,14 @@
 import { describe, expect, test } from 'vitest'
 import {
   visionRollup,
-  projectHealth,
-  projectProgress,
+  missionHealth,
+  missionProgress,
   MilestoneId,
-  ProjectId,
-  ProjectUpdate,
-  ProjectUpdateId,
+  MissionId,
+  MissionUpdate,
+  MissionUpdateId,
   UserId,
-  type ProjectHealth,
+  type MissionHealth,
   type StateCategory
 } from './index'
 
@@ -24,7 +24,7 @@ const beta = MilestoneId.make('beta')
 
 describe('Project progress', () => {
   test('is completed Tasks over all Tasks, leaving out canceled and duplicate ones', () => {
-    const progress = projectProgress(
+    const progress = missionProgress(
       [alpha],
       [
         planned('eng', 'completed', 'alpha'),
@@ -40,15 +40,15 @@ describe('Project progress', () => {
   })
 
   test('reports every Milestone in order, an empty one as none of none', () => {
-    expect(projectProgress([alpha, beta], [planned('eng', 'completed', 'beta')]).milestones).toEqual([
+    expect(missionProgress([alpha, beta], [planned('eng', 'completed', 'beta')]).milestones).toEqual([
       { milestoneId: alpha, completed: 0, total: 0 },
       { milestoneId: beta, completed: 1, total: 1 }
     ])
-    expect(projectProgress([], []).overall).toEqual({ completed: 0, total: 0 })
+    expect(missionProgress([], []).overall).toEqual({ completed: 0, total: 0 })
   })
 
   test('splits by Team, leaving out a Team whose Tasks are all canceled', () => {
-    const progress = projectProgress(
+    const progress = missionProgress(
       [alpha],
       [
         planned('eng', 'completed', 'alpha'),
@@ -65,10 +65,10 @@ describe('Project progress', () => {
   })
 })
 
-const posted = (id: string, health: ProjectHealth, at: string, projectId = 'launch') =>
-  new ProjectUpdate({
-    id: ProjectUpdateId.make(id),
-    projectId: ProjectId.make(projectId),
+const posted = (id: string, health: MissionHealth, at: string, projectId = 'launch') =>
+  new MissionUpdate({
+    id: MissionUpdateId.make(id),
+    projectId: MissionId.make(projectId),
     authorId: UserId.make('ada'),
     health,
     note: `${health} at ${at}`,
@@ -77,21 +77,21 @@ const posted = (id: string, health: ProjectHealth, at: string, projectId = 'laun
 
 describe('Project health', () => {
   test('is No update while the Project has no Update', () => {
-    expect(projectHealth([])).toBeUndefined()
+    expect(missionHealth([])).toBeUndefined()
   })
 
   test("is the latest Update's health, whatever order the Updates come in", () => {
     const monday = posted('u1', 'off_track', '2026-10-19T09:00:00Z')
     const friday = posted('u2', 'on_track', '2026-10-23T16:00:00Z')
 
-    expect(projectHealth([monday, friday])).toBe('on_track')
-    expect(projectHealth([friday, monday])).toBe('on_track')
+    expect(missionHealth([monday, friday])).toBe('on_track')
+    expect(missionHealth([friday, monday])).toBe('on_track')
   })
 
   test('breaks a tie in posting time by the later id', () => {
     const at = '2026-10-23T16:00:00Z'
 
-    expect(projectHealth([posted('u2', 'at_risk', at), posted('u1', 'on_track', at)])).toBe('at_risk')
+    expect(missionHealth([posted('u2', 'at_risk', at), posted('u1', 'on_track', at)])).toBe('at_risk')
   })
 
   test("counts a Vision's Projects by their latest Updates", () => {
@@ -101,9 +101,9 @@ describe('Project health', () => {
 
     expect(
       visionRollup([
-        { progress, health: projectHealth(launch) },
-        { progress, health: projectHealth(billing) },
-        { progress, health: projectHealth([]) }
+        { progress, health: missionHealth(launch) },
+        { progress, health: missionHealth(billing) },
+        { progress, health: missionHealth([]) }
       ]).health
     ).toEqual({ off_track: 1, at_risk: 1, on_track: 0, no_update: 1 })
   })

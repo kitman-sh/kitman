@@ -11,13 +11,13 @@ import {
   changeRequestTasks,
   events,
   milestones,
-  projects,
+  missions,
   repoBindings,
   runs,
   tasks,
   teamDeliverySettings
 } from '@kitman/db'
-import { readableProject } from '@kitman/db/team-reader'
+import { readableMission } from '@kitman/db/team-reader'
 import { and, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { occurrenceFromRow, storeEventIn } from './event.service'
@@ -83,26 +83,26 @@ const targetBranchScope = (
 
     const readers = scope.teamId === null ? [{ person: undefined }] : yield* readersOf(tx, scope.teamId)
 
-    const openProject = and(
-      eq(projects.workspaceId, workspaceId),
-      notInArray(projects.status, ['completed', 'canceled']),
-      allRead(readers, reader => readableProject(projects.id, reader))
+    const openMission = and(
+      eq(missions.workspaceId, workspaceId),
+      notInArray(missions.status, ['completed', 'canceled']),
+      allRead(readers, reader => readableMission(missions.id, reader))
     )
 
     const projectRows = yield* tx
-      .selectDistinct({ projectId: projects.id })
-      .from(projects)
-      .innerJoin(tasks, and(eq(tasks.projectId, projects.id), eq(tasks.workspaceId, workspaceId)))
+      .selectDistinct({ projectId: missions.id })
+      .from(missions)
+      .innerJoin(tasks, and(eq(tasks.missionId, missions.id), eq(tasks.workspaceId, workspaceId)))
       .leftJoin(teamDeliverySettings, eq(teamDeliverySettings.teamId, tasks.teamId))
-      .where(and(openProject, eq(projects.targetBranch, branch), taskWorksIn(workspaceId, repository.id)))
+      .where(and(openMission, eq(missions.targetBranch, branch), taskWorksIn(workspaceId, repository.id)))
 
     const milestoneRows = yield* tx
-      .selectDistinct({ projectId: projects.id, milestoneId: milestones.id, project: projects.targetBranch })
+      .selectDistinct({ projectId: missions.id, milestoneId: milestones.id, project: missions.targetBranch })
       .from(milestones)
-      .innerJoin(projects, eq(projects.id, milestones.projectId))
+      .innerJoin(missions, eq(missions.id, milestones.missionId))
       .innerJoin(tasks, and(eq(tasks.milestoneId, milestones.id), eq(tasks.workspaceId, workspaceId)))
       .leftJoin(teamDeliverySettings, eq(teamDeliverySettings.teamId, tasks.teamId))
-      .where(and(openProject, eq(milestones.targetBranch, branch), taskWorksIn(workspaceId, repository.id)))
+      .where(and(openMission, eq(milestones.targetBranch, branch), taskWorksIn(workspaceId, repository.id)))
 
     const candidates: readonly TargetBranchScope[] = [
       ...projectRows.map(row => ({ base: defaultBranch, projectId: row.projectId })),
@@ -117,7 +117,7 @@ const targetBranchScope = (
       scope.taskIds === undefined || scope.taskIds.length === 0 || candidates.length < 2
         ? []
         : yield* tx
-            .select({ projectId: tasks.projectId, milestoneId: tasks.milestoneId })
+            .select({ projectId: tasks.missionId, milestoneId: tasks.milestoneId })
             .from(tasks)
             .where(and(eq(tasks.workspaceId, workspaceId), inArray(tasks.id, [...scope.taskIds])))
 

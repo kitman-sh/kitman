@@ -15,7 +15,7 @@ const writer = agent('writer')
 const Health = Schema.Literals(['on_track', 'at_risk', 'off_track'])
 
 const Input = Schema.Struct({
-  projectId: Schema.String.annotate({ description: 'The Project to draft an Update for.' })
+  missionId: Schema.String.annotate({ description: 'The Mission to draft an Update for.' })
 })
 
 const Output = Schema.Struct({
@@ -23,12 +23,12 @@ const Output = Schema.Struct({
     description: 'Left out when nothing happened since the last Update, so there was nothing to draft.'
   }),
   health: Schema.optional(Health).annotate({
-    description: 'The health the draft gives the Project: on track, at risk or off track.'
+    description: 'The health the draft gives the Mission: on track, at risk or off track.'
   })
 })
 
 const Written = Schema.Struct({
-  /** How the Project is going, judged from its Runs and Task changes. */
+  /** How the Mission is going, judged from its Runs and Task changes. */
   health: Health,
   /** The Update for people to read: what moved, what is stuck and what comes next. */
   note: Schema.String,
@@ -43,7 +43,7 @@ const day = (iso: string) =>
 
 const prompt = (read: ProjectActivityResult) =>
   [
-    `Write a Project Update for ${read.project.name} from what happened ${read.since === undefined ? 'so far' : `since its last Update on ${day(read.since)}`}.`,
+    `Write a Mission Update for ${read.mission.name} from what happened ${read.since === undefined ? 'so far' : `since its last Update on ${day(read.since)}`}.`,
     '```json',
     JSON.stringify({ health: read.health, runs: read.runs, taskChanges: read.taskChanges }, null, 2),
     '```',
@@ -71,7 +71,7 @@ const Update = Schema.Struct({
   note: Schema.String
 })
 
-/** The writer's Update from what the Project's Runs and Task changes show. The Loop that uses it names a `writer`. */
+/** The writer's Update from what the Mission's Runs and Task changes show. The Loop that uses it names a `writer`. */
 export const written = step('written', {
   payload: { read: ProjectActivityResult },
   success: Update,
@@ -90,34 +90,34 @@ export const posted = step('posted', {
 })
 
 /**
- * Reads a Project's Runs and Task changes since its latest Update, as the person who asked, and drafts the next Update
+ * Reads a Mission's Runs and Task changes since its latest Update, as the person who asked, and drafts the next Update
  * into that person's Inbox, replacing their unposted draft. It never posts one: only a person can. With nothing new it
- * drafts nothing. A Team that wants one every week schedules it in its own Kit with the Project's id as input.
+ * drafts nothing. A Team that wants one every week schedules it in its own Kit with the Mission's id as input.
  */
 export default defineLoop({
-  id: 'project-update',
+  id: 'mission-update',
   version: '3.1.0',
   intent: {
-    goal: "Draft the Project's next Update from its recent Runs and Task changes, for a person to post; draft nothing when nothing happened.",
+    goal: "Draft the Mission's next Update from its recent Runs and Task changes, for a person to post; draft nothing when nothing happened.",
     doneWhen: ['The Output has `draftId` and `health`, or neither because nothing happened since the last Update.']
   },
-  title: 'Project update',
-  description: "Drafts a Project's next Update from its recent Runs and Task changes, for a person to post.",
+  title: 'Mission Update',
+  description: "Drafts a Mission's next Update from its recent Runs and Task changes, for a person to post.",
   input: Input,
   output: Output,
   agents: { writer: 'writer' },
   checkout: 'none',
-  capabilities: ['read_project', 'agent_work', 'draft_update'],
-  run: ({ projectId }) =>
+  capabilities: ['read_mission', 'agent_work', 'draft_update'],
+  run: ({ missionId }) =>
     Effect.gen(function* () {
-      const read = yield* projectActivity('read', { projectId })
+      const read = yield* projectActivity('read', { missionId })
 
       if (read.runs.length === 0 && read.taskChanges.length === 0) return {}
 
       const update = yield* written({ read })
 
       const { draftId } = yield* posted({
-        projectId,
+        missionId,
         ...update,
         writtenFrom: {
           runs: read.runs.length,

@@ -154,11 +154,11 @@ const deliveryFact = (header: RunShow['header']) => {
 }
 
 export const releaseScopeWords = (scope: NonNullable<RunShow['header']['releaseScope']>) => {
-  const project = scope.projectName === undefined ? `a ${missionCopy.noun}` : `${missionCopy.noun} ${scope.projectName}`
+  const project = scope.missionName === undefined ? `a ${missionCopy.noun}` : `${missionCopy.noun} ${scope.missionName}`
 
   const shipped =
     scope.kind === 'milestone'
-      ? `${scope.milestoneName === undefined ? 'a Milestone' : `Milestone ${scope.milestoneName}`} of ${scope.projectName ?? `a ${missionCopy.noun}`}`
+      ? `${scope.milestoneName === undefined ? 'a Milestone' : `Milestone ${scope.milestoneName}`} of ${scope.missionName ?? `a ${missionCopy.noun}`}`
       : project
 
   return `Ships ${shipped}${scope.tasks.length === 0 ? '' : `: ${scope.tasks.map(task => task.key).join(', ')}`}`

@@ -84,7 +84,7 @@ const conditionSql = (condition: TaskCondition, context: Context): SQL | undefin
     case 'repository':
       return oneOf(tasks.repoBindingId, condition.value, context)
     case 'project':
-      return oneOf(tasks.projectId, condition.value, context)
+      return oneOf(tasks.missionId, condition.value, context)
     case 'milestone':
       return oneOf(tasks.milestoneId, condition.value, context)
     case 'parent':
@@ -214,7 +214,7 @@ const groupKeys = (workspaceId: string): Record<TaskGrouping, readonly SortKey[]
   assignee: valueThenNone(tasks.assigneeId),
   priority: [priorityRank],
   repository: valueThenNone(tasks.repoBindingId),
-  project: valueThenNone(tasks.projectId),
+  project: valueThenNone(tasks.missionId),
   milestone: valueThenNone(tasks.milestoneId),
   delivery: [int(sql`coalesce(${taskDeliveryRankSql(tasks.id)}, ${TaskDeliveryStatus.literals.length + 1})`)]
 })

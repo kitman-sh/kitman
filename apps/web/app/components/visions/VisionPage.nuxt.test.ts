@@ -63,7 +63,7 @@ const registryFor = (vision: Vision) => {
         ? Response.json(vision)
         : Response.json({ message: 'Vision not read' }, { status: visionStatus })
 
-    if (path.endsWith('/projects'))
+    if (path.endsWith('/missions'))
       return Response.json({
         items: [
           projectOf('launch', 'Launch'),
@@ -137,28 +137,28 @@ describe('a Vision page', () => {
     expect(wrapper.text()).toContain('3 of 4 Tasks done')
   })
 
-  test('links each of its Projects to the Project page, and takes one out', async () => {
+  test('links each of its Missions to the Mission page, and takes one out', async () => {
     const wrapper = await mountVision()
-    const launch = wrapper.get('ul[aria-label="Projects in Growth"] a')
+    const launch = wrapper.get('ul[aria-label="Missions in Growth"] a')
 
-    expect(launch.attributes('href')).toBe('/projects/launch')
+    expect(launch.attributes('href')).toBe('/missions/launch')
 
     await wrapper.get('button[aria-label="Take Launch out of Growth"]').trigger('click')
     await flushPromises()
 
     expect(sent).toEqual([
-      { method: 'DELETE', path: '/v1/workspaces/ws-1/visions/growth/projects/launch', body: undefined }
+      { method: 'DELETE', path: '/v1/workspaces/ws-1/visions/growth/missions/launch', body: undefined }
     ])
   })
 
-  test('offers only the Projects not in it to add, saying adding one moves it from another Vision', async () => {
+  test('offers only the Missions not in it to add, saying adding one moves it from another Vision', async () => {
     const wrapper = await mountVision()
 
     expect(wrapper.get('#vision-add-replaces').text()).toBe(
-      'A Project serves one Vision, so adding one here takes it out of any other.'
+      'A Mission serves one Vision, so adding one here takes it out of any other.'
     )
 
-    await wrapper.get('button[aria-label="Add a Project"]').trigger('click')
+    await wrapper.get('button[aria-label="Add a Mission"]').trigger('click')
     await flushPromises()
 
     const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
@@ -168,18 +168,18 @@ describe('a Vision page', () => {
     options[0]?.click()
     await flushPromises()
 
-    expect(sent).toEqual([{ method: 'PUT', path: '/v1/workspaces/ws-1/visions/growth/projects/docs', body: undefined }])
+    expect(sent).toEqual([{ method: 'PUT', path: '/v1/workspaces/ws-1/visions/growth/missions/docs', body: undefined }])
   })
 
-  test('shows an empty state, not a 0% meter, when it has no Projects', async () => {
+  test('shows an empty state, not a 0% meter, when it has no Missions', async () => {
     const wrapper = await mountVision({ ...growth, projects: [], progress: { completed: 0, total: 0 } })
 
-    expect(wrapper.text()).toContain('No Projects in this Vision yet')
+    expect(wrapper.text()).toContain('No Missions in this Vision yet')
     expect(wrapper.text()).not.toContain('0%')
     expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
   })
 
-  test('lists the removed links the API shows its reader, each to its Project', async () => {
+  test('lists the removed links the API shows its reader, each to its Mission', async () => {
     const wrapper = await mountVision({
       ...growth,
       removedVisionLinks: [
@@ -197,7 +197,7 @@ describe('a Vision page', () => {
     const removed = wrapper.get('ul[aria-labelledby="vision-removed-links"]')
 
     expect(removed.text()).toBe('Docs')
-    expect(removed.get('a').attributes('href')).toBe('/projects/docs')
+    expect(removed.get('a').attributes('href')).toBe('/missions/docs')
   })
 
   test('stops showing the Vision and its removed links once the API no longer shows it, even after another failure', async () => {
@@ -275,7 +275,7 @@ describe('the Vision routes', () => {
     await flushPromises()
 
     expect(wrapper.get<HTMLInputElement>('input#vision-name').element.value).toBe('Growth')
-    expect(wrapper.get('ul[aria-label="Projects in Growth"] a').attributes('href')).toBe('/projects/launch')
+    expect(wrapper.get('ul[aria-label="Missions in Growth"] a').attributes('href')).toBe('/missions/launch')
   })
 
   test('renders the Vision list page', async () => {

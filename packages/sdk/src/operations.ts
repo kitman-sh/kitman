@@ -212,7 +212,7 @@ const authorityResources = new Set([
   'Workspace',
   'Team',
   'TeamMember',
-  'ProjectMember',
+  'MissionMember',
   'VisionMember',
   'PairingCode',
   'Secret',
@@ -401,7 +401,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['workspaces', 'releaseTrigger', 'get'],
     tags: ['workspaces'],
     summary:
-      'When Release runs by default in the Workspace: `merge` (each merge), `milestone` (a Milestone done), `project` (a Project done) or `manual` (only when a person, a Schedule or a Loop starts it).'
+      'When Release runs by default in the Workspace: `merge` (each merge), `milestone` (a Milestone done), `mission` (a Mission done) or `manual` (only when a person, a Schedule or a Loop starts it).'
   },
   {
     name: 'setWorkspaceReleaseTrigger',
@@ -409,7 +409,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['workspaces', 'releaseTrigger', 'set'],
     tags: ['workspaces'],
     summary:
-      'Set when Release runs by default: `trigger` is `merge`, `milestone`, `project` or `manual`; `null` goes back to `merge`. An owner or admin only.'
+      'Set when Release runs by default: `trigger` is `merge`, `milestone`, `mission` or `manual`; `null` goes back to `merge`. An owner or admin only.'
   },
   {
     name: 'getTeamReleaseTrigger',
@@ -425,55 +425,55 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['teams', 'releaseTrigger', 'set'],
     tags: ['teams'],
     summary:
-      "Set the Team's release trigger to `merge`, `milestone`, `project` or `manual`, or `null` to inherit the Workspace's."
+      "Set the Team's release trigger to `merge`, `milestone`, `mission` or `manual`, or `null` to inherit the Workspace's."
   },
   {
-    name: 'getProjectReleaseTrigger',
-    parameters: ['workspaceId', 'projectId', ['options', false]],
-    namespacePath: ['projects', 'releaseTrigger', 'get'],
-    tags: ['projects'],
+    name: 'getMissionReleaseTrigger',
+    parameters: ['workspaceId', 'missionId', ['options', false]],
+    namespacePath: ['missions', 'releaseTrigger', 'get'],
+    tags: ['missions'],
     summary:
-      "The Project's own release trigger (`null` inherits its Team's); with `options.teamId`, `resolved` is what that Team's Runs on it use."
+      "The Mission's own release trigger (`null` inherits its Team's); with `options.teamId`, `resolved` is what that Team's Runs on it use."
   },
   {
-    name: 'setProjectReleaseTrigger',
-    parameters: ['workspaceId', 'projectId', 'input'],
-    namespacePath: ['projects', 'releaseTrigger', 'set'],
-    tags: ['projects'],
+    name: 'setMissionReleaseTrigger',
+    parameters: ['workspaceId', 'missionId', 'input'],
+    namespacePath: ['missions', 'releaseTrigger', 'set'],
+    tags: ['missions'],
     summary:
-      "Set the Project's release trigger to `merge`, `milestone`, `project` or `manual`, or `null` to inherit its Team's."
+      "Set the Mission's release trigger to `merge`, `milestone`, `mission` or `manual`, or `null` to inherit its Team's."
   },
   {
-    name: 'getProjectTargetBranch',
-    parameters: ['workspaceId', 'projectId'],
-    namespacePath: ['projects', 'targetBranch', 'get'],
-    tags: ['projects'],
+    name: 'getMissionTargetBranch',
+    parameters: ['workspaceId', 'missionId'],
+    namespacePath: ['missions', 'targetBranch', 'get'],
+    tags: ['missions'],
     summary:
-      "The branch the Project's work merges into in each repository its Tasks work in, as `targetBranch`; `null` merges into each repository's default branch."
+      "The branch the Mission's work merges into in each repository its Tasks work in, as `targetBranch`; `null` merges into each repository's default branch."
   },
   {
-    name: 'setProjectTargetBranch',
-    parameters: ['workspaceId', 'projectId', 'input'],
-    namespacePath: ['projects', 'targetBranch', 'set'],
-    tags: ['projects'],
+    name: 'setMissionTargetBranch',
+    parameters: ['workspaceId', 'missionId', 'input'],
+    namespacePath: ['missions', 'targetBranch', 'set'],
+    tags: ['missions'],
     summary:
-      "Set the branch the Project's work merges into, made from each repository's default branch when missing, or `null` to clear it. Moves no open ChangeRequest."
+      "Set the branch the Mission's work merges into, made from each repository's default branch when missing, or `null` to clear it. Moves no open ChangeRequest."
   },
   {
     name: 'getMilestoneTargetBranch',
-    parameters: ['workspaceId', 'projectId', 'milestoneId'],
-    namespacePath: ['projects', 'milestoneTargetBranch', 'get'],
-    tags: ['projects'],
+    parameters: ['workspaceId', 'missionId', 'milestoneId'],
+    namespacePath: ['missions', 'milestoneTargetBranch', 'get'],
+    tags: ['missions'],
     summary:
-      "The branch the Milestone's work merges into, as `targetBranch`, made from and delivering into its Project's; `null` takes the Project's."
+      "The branch the Milestone's work merges into, as `targetBranch`, made from and delivering into its Mission's; `null` takes the Mission's."
   },
   {
     name: 'setMilestoneTargetBranch',
-    parameters: ['workspaceId', 'projectId', 'milestoneId', 'input'],
-    namespacePath: ['projects', 'milestoneTargetBranch', 'set'],
-    tags: ['projects'],
+    parameters: ['workspaceId', 'missionId', 'milestoneId', 'input'],
+    namespacePath: ['missions', 'milestoneTargetBranch', 'set'],
+    tags: ['missions'],
     summary:
-      "Set the branch the Milestone's work merges into, made from its Project's target branch (else the default branch) when missing, or `null` to clear it. Its Release tags it. Moves no open ChangeRequest."
+      "Set the branch the Milestone's work merges into, made from its Mission's target branch (else the default branch) when missing, or `null` to clear it. Its Release tags it. Moves no open ChangeRequest."
   },
   {
     name: 'getTaskTargetBranch',
@@ -524,19 +524,19 @@ const operationSpecs: readonly OperationSpec[] = [
       "Set the Team's delivery target to `default_branch` or `epic_branch`, or `null` to inherit the Workspace's."
   },
   {
-    name: 'getProjectDeliveryTarget',
-    parameters: ['workspaceId', 'projectId', ['options', false]],
-    namespacePath: ['projects', 'deliveryTarget', 'get'],
-    tags: ['projects'],
+    name: 'getMissionDeliveryTarget',
+    parameters: ['workspaceId', 'missionId', ['options', false]],
+    namespacePath: ['missions', 'deliveryTarget', 'get'],
+    tags: ['missions'],
     summary:
-      "The Project's own delivery target (`null` inherits its Team's); with `options.teamId`, `resolved` is what that Team's Runs on it use."
+      "The Mission's own delivery target (`null` inherits its Team's); with `options.teamId`, `resolved` is what that Team's Runs on it use."
   },
   {
-    name: 'setProjectDeliveryTarget',
-    parameters: ['workspaceId', 'projectId', 'input'],
-    namespacePath: ['projects', 'deliveryTarget', 'set'],
-    tags: ['projects'],
-    summary: "Set the Project's delivery target to `default_branch` or `epic_branch`, or `null` to inherit its Team's."
+    name: 'setMissionDeliveryTarget',
+    parameters: ['workspaceId', 'missionId', 'input'],
+    namespacePath: ['missions', 'deliveryTarget', 'set'],
+    tags: ['missions'],
+    summary: "Set the Mission's delivery target to `default_branch` or `epic_branch`, or `null` to inherit its Team's."
   },
   {
     name: 'getWorkspaceSetup',
@@ -996,147 +996,147 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['tasks'],
     idempotent: true,
     summary:
-      "Set the Project a Task is in: put it in one of the Workspace's Projects and one of its Milestones, or move it from another; leaving out the Project takes it out of any."
+      "Set the Mission a Task is in: put it in one of the Workspace's Missions and one of its Milestones, or move it from another; leaving out the Mission takes it out of any."
   },
   {
-    name: 'listProjects',
+    name: 'listMissions',
     parameters: ['workspaceId'],
-    namespacePath: ['projects', 'list'],
+    namespacePath: ['missions', 'list'],
     tags: ['tasks'],
     readOnly: true,
-    summary: "List the Workspace's Projects with their Milestones, overall progress, health and Teams."
+    summary: "List the Workspace's Missions with their Milestones, overall progress, health and Teams."
   },
   {
-    name: 'createProject',
+    name: 'createMission',
     parameters: ['workspaceId', 'input'],
-    namespacePath: ['projects', 'create'],
+    namespacePath: ['missions', 'create'],
     tags: ['tasks'],
-    summary: 'Make a Project; it is planned and owned by its creator unless the input says otherwise.'
+    summary: 'Make a Mission; it is planned and owned by its creator unless the input says otherwise.'
   },
   {
-    name: 'getProject',
-    parameters: ['workspaceId', 'projectId'],
-    namespacePath: ['projects', 'get'],
+    name: 'getMission',
+    parameters: ['workspaceId', 'missionId'],
+    namespacePath: ['missions', 'get'],
     tags: ['tasks'],
     readOnly: true,
     summary:
-      'Get a Project with its ordered Milestones, overall progress, health and Teams, and per repository the reader may read: its target branch, the open ChangeRequest delivering it and whether that is level, behind or conflicted, its Tasks merged and not released, its Releases, its latest Release Run, and the Input Defaults its Releases take, each with its layer.'
+      'Get a Mission with its ordered Milestones, overall progress, health and Teams, and per repository the reader may read: its target branch, the open ChangeRequest delivering it and whether that is level, behind or conflicted, its Tasks merged and not released, its Releases, its latest Release Run, and the Input Defaults its Releases take, each with its layer.'
   },
   {
-    name: 'releaseProject',
-    parameters: ['workspaceId', 'projectId', ['input', false]],
-    namespacePath: ['projects', 'release'],
+    name: 'releaseMission',
+    parameters: ['workspaceId', 'missionId', ['input', false]],
+    namespacePath: ['missions', 'release'],
     tags: ['tasks'],
     summary:
-      "Release now: start Release for the Project by hand, as its close's When Clause, or with `milestoneId` as that Milestone's close, taking that clause's Input Defaults and shipping the Tasks whose merges are on the branch it tags. Call it with `preview: true` first, then with `confirm` set to the `plan` the preview returned: it starts only that plan. A failed Release whose tag is published is continued: the new Run deploys that tag, cutting no second version. `when` names a When Clause where several apply; `repoBindingId` releases one repository.",
+      "Release now: start Release for the Mission by hand, as its close's When Clause, or with `milestoneId` as that Milestone's close, taking that clause's Input Defaults and shipping the Tasks whose merges are on the branch it tags. Call it with `preview: true` first, then with `confirm` set to the `plan` the preview returned: it starts only that plan. A failed Release whose tag is published is continued: the new Run deploys that tag, cutting no second version. `when` names a When Clause where several apply; `repoBindingId` releases one repository.",
     examples: [
-      "const plan = await kitman.projects.release({ workspaceId: 'ws-1', projectId: 'project-1', input: { preview: true } })",
-      "await kitman.projects.release({ workspaceId: 'ws-1', projectId: 'project-1', input: { confirm: plan.plan } })"
+      "const plan = await kitman.missions.release({ workspaceId: 'ws-1', missionId: 'mission-1', input: { preview: true } })",
+      "await kitman.missions.release({ workspaceId: 'ws-1', missionId: 'mission-1', input: { confirm: plan.plan } })"
     ]
   },
   {
-    name: 'updateProject',
-    parameters: ['workspaceId', 'projectId', 'input'],
-    namespacePath: ['projects', 'update'],
+    name: 'updateMission',
+    parameters: ['workspaceId', 'missionId', 'input'],
+    namespacePath: ['missions', 'update'],
     tags: ['tasks'],
     idempotent: true,
     summary:
-      "Change a Project's name, description, lead, status or target date; an empty description, or a null lead or target date, removes it."
+      "Change a Mission's name, description, lead, status, target date or planned version; an empty description, or a null lead, target date or planned version, removes it. `plannedVersion` is a full semver version with an optional leading `v`, which the mission-version Version Scheme releases; only its lead or a Workspace admin sets it."
   },
   {
-    name: 'deleteProject',
-    parameters: ['workspaceId', 'projectId'],
-    namespacePath: ['projects', 'delete'],
+    name: 'deleteMission',
+    parameters: ['workspaceId', 'missionId'],
+    namespacePath: ['missions', 'delete'],
     tags: ['tasks'],
     destructive: true,
-    summary: 'Delete a Project and take its Tasks out of it.'
+    summary: 'Delete a Mission and take its Tasks out of it.'
   },
   {
-    name: 'getProjectProgress',
-    parameters: ['workspaceId', 'projectId'],
-    namespacePath: ['projects', 'progress'],
+    name: 'getMissionProgress',
+    parameters: ['workspaceId', 'missionId'],
+    namespacePath: ['missions', 'progress'],
     tags: ['tasks'],
     readOnly: true,
     summary:
-      "Read a Project's progress, completed over all Tasks without canceled and duplicate ones, overall, per Milestone and per Team."
+      "Read a Mission's progress, completed over all Tasks without canceled and duplicate ones, overall, per Milestone and per Team."
   },
   {
-    name: 'listProjectTasks',
-    parameters: ['workspaceId', 'projectId'],
-    namespacePath: ['projects', 'tasks'],
+    name: 'listMissionTasks',
+    parameters: ['workspaceId', 'missionId'],
+    namespacePath: ['missions', 'tasks'],
     tags: ['tasks'],
     readOnly: true,
-    summary: "List a Project's Tasks across Teams."
+    summary: "List a Mission's Tasks across Teams."
   },
   {
-    name: 'listProjectUpdates',
-    parameters: ['workspaceId', 'projectId'],
-    namespacePath: ['projects', 'updates'],
+    name: 'listMissionUpdates',
+    parameters: ['workspaceId', 'missionId'],
+    namespacePath: ['missions', 'updates'],
     tags: ['tasks'],
     readOnly: true,
-    summary: "List a Project's Updates, newest first; the newest one's health is the Project's."
+    summary: "List a Mission's Updates, newest first; the newest one's health is the Mission's."
   },
   {
-    name: 'postProjectUpdate',
-    parameters: ['workspaceId', 'projectId', 'input'],
-    namespacePath: ['projects', 'postUpdate'],
+    name: 'postMissionUpdate',
+    parameters: ['workspaceId', 'missionId', 'input'],
+    namespacePath: ['missions', 'postUpdate'],
     tags: ['tasks'],
     summary:
-      'Post a Project Update: a health of on_track, at_risk or off_track and a note. People only: an agent may draft an Update for a person to post, never post one. Nobody is notified.'
+      'Post a Mission Update: a health of on_track, at_risk or off_track and a note. People only: an agent may draft an Update for a person to post, never post one. Nobody is notified.'
   },
   {
-    name: 'listProjectDrafts',
-    parameters: ['workspaceId', 'projectId'],
-    namespacePath: ['projects', 'drafts'],
+    name: 'listMissionDrafts',
+    parameters: ['workspaceId', 'missionId'],
+    namespacePath: ['missions', 'drafts'],
     tags: ['tasks'],
     readOnly: true,
-    summary: "List the caller's own draft Updates on a Project, which the Project update Loop wrote for them."
+    summary: "List the caller's own draft Updates on a Mission, which the Mission Update Loop wrote for them."
   },
   {
-    name: 'postProjectDraft',
-    parameters: ['workspaceId', 'projectId', 'draftId', 'input'],
-    namespacePath: ['projects', 'postDraft'],
+    name: 'postMissionDraft',
+    parameters: ['workspaceId', 'missionId', 'draftId', 'input'],
+    namespacePath: ['missions', 'postDraft'],
     tags: ['tasks'],
     summary:
-      "Post the caller's draft Update with the health and note they settled on; it becomes the Project's latest Update. Its owner only, in person: an agent is refused."
+      "Post the caller's draft Update with the health and note they settled on; it becomes the Mission's latest Update. Its owner only, in person: an agent is refused."
   },
   {
-    name: 'discardProjectDraft',
-    parameters: ['workspaceId', 'projectId', 'draftId'],
-    namespacePath: ['projects', 'discardDraft'],
+    name: 'discardMissionDraft',
+    parameters: ['workspaceId', 'missionId', 'draftId'],
+    namespacePath: ['missions', 'discardDraft'],
     tags: ['tasks'],
     summary: "Discard the caller's draft Update. Its owner only, in person."
   },
   {
     name: 'createMilestone',
-    parameters: ['workspaceId', 'projectId', 'input'],
-    namespacePath: ['projects', 'addMilestone'],
+    parameters: ['workspaceId', 'missionId', 'input'],
+    namespacePath: ['missions', 'addMilestone'],
     tags: ['tasks'],
-    summary: "Add a Milestone at the end of a Project's Milestones."
+    summary: "Add a Milestone at the end of a Mission's Milestones."
   },
   {
     name: 'updateMilestone',
-    parameters: ['workspaceId', 'projectId', 'milestoneId', 'input'],
-    namespacePath: ['projects', 'updateMilestone'],
+    parameters: ['workspaceId', 'missionId', 'milestoneId', 'input'],
+    namespacePath: ['missions', 'updateMilestone'],
     tags: ['tasks'],
     idempotent: true,
     summary: 'Rename a Milestone or change its target date; a null target date removes it.'
   },
   {
     name: 'reorderMilestones',
-    parameters: ['workspaceId', 'projectId', 'input'],
-    namespacePath: ['projects', 'reorderMilestones'],
+    parameters: ['workspaceId', 'missionId', 'input'],
+    namespacePath: ['missions', 'reorderMilestones'],
     tags: ['tasks'],
     idempotent: true,
-    summary: "Put a Project's Milestones in a new order; any left out follow in the order they had."
+    summary: "Put a Mission's Milestones in a new order; any left out follow in the order they had."
   },
   {
     name: 'deleteMilestone',
-    parameters: ['workspaceId', 'projectId', 'milestoneId'],
-    namespacePath: ['projects', 'deleteMilestone'],
+    parameters: ['workspaceId', 'missionId', 'milestoneId'],
+    namespacePath: ['missions', 'deleteMilestone'],
     tags: ['tasks'],
     destructive: true,
-    summary: 'Delete a Milestone and take its Tasks out of it; they stay in the Project.'
+    summary: 'Delete a Milestone and take its Tasks out of it; they stay in the Mission.'
   },
   {
     name: 'listVisions',
@@ -1145,7 +1145,7 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['tasks'],
     readOnly: true,
     summary:
-      "List the Workspace's Visions with their Projects, progress weighted by each Project's Task count, and how many Projects are in each health."
+      "List the Workspace's Visions with their Missions, progress weighted by each Mission's Task count, and how many Missions are in each health."
   },
   {
     name: 'createVision',
@@ -1153,7 +1153,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['visions', 'create'],
     tags: ['tasks'],
     summary:
-      'Make a Vision, a goal that groups Projects; it is planned and owned by its creator unless the input says otherwise.'
+      'Make a Vision, a goal that groups Missions; it is planned and owned by its creator unless the input says otherwise.'
   },
   {
     name: 'getVision',
@@ -1161,7 +1161,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['visions', 'get'],
     tags: ['tasks'],
     readOnly: true,
-    summary: 'Get a Vision with its Projects, rolled-up progress and Project health counts.'
+    summary: 'Get a Vision with its Missions, rolled-up progress and Mission health counts.'
   },
   {
     name: 'updateVision',
@@ -1178,39 +1178,39 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['visions', 'delete'],
     tags: ['tasks'],
     destructive: true,
-    summary: 'Delete a Vision; the Projects it grouped stay.'
+    summary: 'Delete a Vision; the Missions it grouped stay.'
   },
   {
-    name: 'linkVisionProject',
-    parameters: ['workspaceId', 'visionId', 'projectId'],
-    namespacePath: ['visions', 'linkProject'],
+    name: 'linkVisionMission',
+    parameters: ['workspaceId', 'visionId', 'missionId'],
+    namespacePath: ['visions', 'linkMission'],
     tags: ['tasks'],
     idempotent: true,
-    summary: 'Make a Vision the one a Project serves, replacing any other it served. Linking it again changes nothing.'
+    summary: 'Make a Vision the one a Mission serves, replacing any other it served. Linking it again changes nothing.'
   },
   {
-    name: 'unlinkVisionProject',
-    parameters: ['workspaceId', 'visionId', 'projectId'],
-    namespacePath: ['visions', 'unlinkProject'],
+    name: 'unlinkVisionMission',
+    parameters: ['workspaceId', 'visionId', 'missionId'],
+    namespacePath: ['visions', 'unlinkMission'],
     tags: ['tasks'],
     idempotent: true,
-    summary: 'Take a Project out of a Vision; it then serves none.'
+    summary: 'Take a Mission out of a Vision; it then serves none.'
   },
   {
-    name: 'addProjectMember',
-    parameters: ['workspaceId', 'projectId', 'input'],
-    namespacePath: ['projects', 'addMember'],
+    name: 'addMissionMember',
+    parameters: ['workspaceId', 'missionId', 'input'],
+    namespacePath: ['missions', 'addMember'],
     tags: ['tasks'],
     idempotent: true,
-    summary: 'Invite a Workspace member to a Project; a private Project shows only to its members.'
+    summary: 'Invite a Workspace member to a Mission; a private Mission shows only to its members.'
   },
   {
-    name: 'removeProjectMember',
-    parameters: ['workspaceId', 'projectId', 'userId'],
-    namespacePath: ['projects', 'removeMember'],
+    name: 'removeMissionMember',
+    parameters: ['workspaceId', 'missionId', 'userId'],
+    namespacePath: ['missions', 'removeMember'],
     tags: ['tasks'],
     idempotent: true,
-    summary: 'Take a member out of a Project; a private Project keeps its last member.'
+    summary: 'Take a member out of a Mission; a private Mission keeps its last member.'
   },
   {
     name: 'addVisionMember',
@@ -2027,7 +2027,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['loops', 'inputDefaults', 'get'],
     tags: ['loops'],
     summary:
-      "A layer's Input Defaults for the Loop: the Workspace's, or with `teamId` a Team's, or with `projectId` a Project's (read in `teamId`'s Team when both are given). Lists each Input field with its description, then an entry for the Loop and one for each When Clause: the layer's own values, whether it turned that clause off, why the Loop's Input schema refuses a value, and what it inherits for each field with the layer it comes from."
+      "A layer's Input Defaults for the Loop: the Workspace's, or with `teamId` a Team's, or with `missionId` a Mission's (read in `teamId`'s Team when both are given). Lists each Input field with its description, then an entry for the Loop and one for each When Clause: the layer's own values, whether it turned that clause off, why the Loop's Input schema refuses a value, and what it inherits for each field with the layer it comes from."
   },
   {
     name: 'setLoopInputDefaults',
@@ -2035,7 +2035,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['loops', 'inputDefaults', 'set'],
     tags: ['loops'],
     summary:
-      "Changes a layer's Input Default for the Loop, or with `when` for one of its When Clauses by name: the Workspace's, or with `teamId` a Team's, or with `projectId` a Project's. `values` sets those fields, `unset` removes these and keeps the rest; `off: true` turns that When Clause off for the layer, `off: false` back on. Refuses a field the Loop's Input does not declare and a value its schema refuses. A Run's own Input wins over every default."
+      "Changes a layer's Input Default for the Loop, or with `when` for one of its When Clauses by name: the Workspace's, or with `teamId` a Team's, or with `missionId` a Mission's. `values` sets those fields, `unset` removes these and keeps the rest; `off: true` turns that When Clause off for the layer, `off: false` back on. Refuses a field the Loop's Input does not declare and a value its schema refuses. A Run's own Input wins over every default."
   },
   {
     name: 'clearLoopInputDefaults',

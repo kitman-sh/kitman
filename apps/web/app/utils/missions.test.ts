@@ -22,7 +22,7 @@ const task = (id: string, teamId: string, milestoneId?: string) => ({
   ...(milestoneId === undefined ? undefined : { milestoneId })
 })
 
-describe('Projects', () => {
+describe('Missions', () => {
   test('progress is a whole percentage, and none of none is nothing done', () => {
     expect(progressPercent({ completed: 1, total: 3 })).toBe(33)
     expect(progressPercent({ completed: 2, total: 2 })).toBe(100)
@@ -105,8 +105,8 @@ const visions = [
   { id: 'quality', name: 'Quality' }
 ]
 
-describe('Projects list', () => {
-  test('filters to Active, Planned, the Projects the person leads, or All', () => {
+describe('Missions list', () => {
+  test('filters to Active, Planned, the Missions the person leads, or All', () => {
     const shown = (filter: 'active' | 'planned' | 'mine' | 'all', me?: string) =>
       missionRows(projects, visions, filter, me).map(row => row.id)
 
@@ -118,7 +118,7 @@ describe('Projects list', () => {
     expect(shown('all', 'ada')).toEqual(['launch', 'billing', 'beta', 'docs'])
   })
 
-  test('counts the Projects each filter shows, so planned ones are seen from Active', () => {
+  test('counts the Missions each filter shows, so planned ones are seen from Active', () => {
     expect(missionFilterChips(projects, 'ada')).toEqual([
       { value: 'active', label: 'Active', count: 2 },
       { value: 'planned', label: 'Planned', count: 1 },
@@ -132,7 +132,7 @@ describe('Projects list', () => {
     const [launch, docs] = missionRows(projects, visions, 'active', 'ada')
 
     expect(launch).toMatchObject({
-      to: '/projects/launch',
+      to: '/missions/launch',
       vision: 'Growth',
       health: { label: 'No update' },
       teams: ['ENG'],
@@ -203,7 +203,7 @@ describe('Draft with an agent', () => {
     })
   })
 
-  test('says a draft is ready for you, what it was written from, and names the Project on Review draft', () => {
+  test('says a draft is ready for you, what it was written from, and names the Mission on Review draft', () => {
     expect(draftCard([draft], { projectName: 'Launch', starting: false })).toEqual({
       button: { label: 'Draft with an agent', disabled: false },
       ready: {
