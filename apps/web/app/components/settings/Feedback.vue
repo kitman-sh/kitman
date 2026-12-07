@@ -1,13 +1,21 @@
 <script setup lang="ts">
 import { injectRegistry, useAtomSet, useAtomValue } from '@effect/atom-vue'
-import type { FeedbackStatus, SentFeedback } from '@kitman/core'
+import type { FeedbackDraft, FeedbackStatus, SentFeedback } from '@kitman/core'
 import * as Exit from 'effect/Exit'
 import { failureMessage, readValue, readView } from '~/utils/kitman-atoms'
-import { sentFeedbackAtom, sentFeedbackPageAtom } from '~/utils/kitman-feedback'
+import {
+  discardFeedbackDraftAtom,
+  feedbackDraftsAtom,
+  feedbackDraftsPageAtom,
+  sentFeedbackAtom,
+  sentFeedbackPageAtom
+} from '~/utils/kitman-feedback'
 
 const props = defineProps<{ readonly workspaceId: string }>()
 
 const firstPage = useAtomValue(() => sentFeedbackAtom(props.workspaceId))
+
+const draftsPage = useAtomValue(() => feedbackDraftsAtom(props.workspaceId))
 
 const view = computed(() => readView(firstPage.value))
 
@@ -38,6 +46,93 @@ const nextCursor = computed(() => (later.value === undefined ? readValue(view.va
 const registry = injectRegistry()
 
 const reload = () => registry.refresh(sentFeedbackAtom(props.workspaceId))
+
+const draftsView = computed(() => readView(draftsPage.value))
+
+const sending = ref<string>()
+
+const draftFailure = ref<string>()
+
+const laterDrafts = shallowRef<{ readonly items: readonly FeedbackDraft[]; readonly nextCursor?: string }>()
+
+const loadingMoreDrafts = ref(false)
+
+const moreDraftsFailure = ref<string>()
+
+let draftsGeneration = 0
+
+watch(
+  () => props.workspaceId,
+  () => {
+    sending.value = undefined
+    draftFailure.value = undefined
+  }
+)
+
+watch([() => props.workspaceId, () => readValue(draftsView.value)], () => {
+  draftsGeneration += 1
+  laterDrafts.value = undefined
+  loadingMoreDrafts.value = false
+  moreDraftsFailure.value = undefined
+})
+
+const draftItems = computed(() => {
+  const first = readValue(draftsView.value)
+
+  return first === undefined ? undefined : [...first.items, ...(laterDrafts.value?.items ?? [])]
+})
+
+const nextDraftsCursor = computed(() =>
+  laterDrafts.value === undefined ? readValue(draftsView.value)?.nextCursor : laterDrafts.value.nextCursor
+)
+
+const loadDraftsPage = useAtomSet(() => feedbackDraftsPageAtom, { mode: 'promiseExit' })
+
+const loadMoreDrafts = async () => {
+  const cursor = nextDraftsCursor.value
+  const generation = draftsGeneration
+
+  if (cursor === undefined || loadingMoreDrafts.value) return
+  loadingMoreDrafts.value = true
+  moreDraftsFailure.value = undefined
+
+  try {
+    const exit = await loadDraftsPage({ workspaceId: props.workspaceId, cursor })
+
+    if (generation !== draftsGeneration) return
+
+    if (Exit.isFailure(exit)) {
+      moreDraftsFailure.value = failureMessage(exit.cause)
+
+      return
+    }
+
+    laterDrafts.value = {
+      items: [...(laterDrafts.value?.items ?? []), ...exit.value.items],
+      ...(exit.value.nextCursor === undefined ? undefined : { nextCursor: exit.value.nextCursor })
+    }
+  } finally {
+    if (generation === draftsGeneration) loadingMoreDrafts.value = false
+  }
+}
+
+const discard = useAtomSet(() => discardFeedbackDraftAtom, { mode: 'promiseExit' })
+
+const reloadDrafts = () => registry.refresh(feedbackDraftsAtom(props.workspaceId))
+
+const discardDraft = async (draft: FeedbackDraft) => {
+  draftFailure.value = undefined
+  const exit = await discard({ workspaceId: props.workspaceId, draftId: draft.id })
+
+  if (Exit.isFailure(exit)) draftFailure.value = failureMessage(exit.cause)
+  reloadDrafts()
+}
+
+const draftSent = () => {
+  sending.value = undefined
+  reloadDrafts()
+  reload()
+}
 
 const loadPage = useAtomSet(() => sentFeedbackPageAtom, { mode: 'promiseExit' })
 
@@ -96,6 +191,39 @@ const summary = (item: SentFeedback) => {
 
 <template>
   <div class="kitman-feedback-list">
+    <section aria-label="Idea drafts" class="mb-6">
+      <h3 class="font-medium">Drafts</h3>
+      <p class="text-sm text-muted">Ideas agents drafted from Runs you may read. Nothing leaves until you send one as your own.</p>
+      <UAlert
+        v-if="draftsView.state === 'failed'"
+        color="error"
+        variant="soft"
+        title="Idea drafts could not be read"
+        :description="draftsView.message"
+        :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: reloadDrafts }]"
+        role="alert"
+      />
+      <UAlert v-if="draftFailure" color="error" variant="soft" title="The draft could not be discarded" :description="draftFailure" role="alert" />
+      <template v-if="draftItems !== undefined">
+        <p v-if="draftItems.length === 0" class="text-sm text-muted">No agent has drafted an idea for you to send.</p>
+        <ul v-else aria-label="Idea drafts">
+          <li v-for="draft in draftItems" :key="draft.id" :data-testid="`draft-${draft.id}`" class="py-3">
+            <p class="whitespace-pre-wrap">{{ draft.text }}</p>
+            <p class="mt-1 text-xs text-muted">
+              Drafted <time :datetime="draft.createdAt">{{ draft.createdAt.slice(0, 10) }}</time> by an agent in Run
+              <NuxtLink :to="`/runs/${draft.runId}`">{{ draft.runId }}</NuxtLink>
+            </p>
+            <SendFeedback v-if="sending === draft.id" class="mt-2" :workspace-id="workspaceId" :draft="draft" @sent="draftSent" />
+            <div v-else class="mt-2 flex gap-2">
+              <UButton label="Edit and send as mine" size="sm" @click="sending = draft.id" />
+              <UButton label="Discard" size="sm" color="neutral" variant="outline" @click="discardDraft(draft)" />
+            </div>
+          </li>
+        </ul>
+        <UAlert v-if="moreDraftsFailure" color="error" variant="soft" title="More idea drafts could not be read" :description="moreDraftsFailure" role="alert" />
+        <UButton v-if="nextDraftsCursor" color="neutral" variant="outline" :loading="loadingMoreDrafts" label="Show more drafts" @click="loadMoreDrafts" />
+      </template>
+    </section>
     <p v-if="view.state === 'loading'" class="text-sm text-muted" role="status">Reading this Workspace's Kitman Feedback…</p>
     <UAlert
       v-else-if="view.state === 'failed' || view.state === 'stale'"

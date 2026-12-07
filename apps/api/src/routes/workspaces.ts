@@ -14,6 +14,12 @@ import {
 } from '@kitman/core'
 import {
   FeedbackBugSend,
+  FeedbackDraft,
+  FeedbackDraftDiscarded,
+  FeedbackDraftEdit,
+  FeedbackDraftIdea,
+  FeedbackDraftList,
+  FeedbackDraftListQuery,
   FeedbackPreview,
   FeedbackPreviewRequest,
   FeedbackReceipt,
@@ -226,6 +232,69 @@ export const WorkspaceRoutes = new Elysia({ prefix: '/workspaces', tags: ['Works
       params: standard(Schema.Struct({ workspaceId: Schema.String })),
       query: standard(SentFeedbackListQuery),
       response: { 200: standardResponse(SentFeedbackList) }
+    }
+  )
+  .post(
+    '/:workspaceId/feedback/drafts',
+    ({ body, params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(Effect.flatMap(KitmanFeedbackService, feedback => feedback.draftIdea(actor, params.workspaceId, body)))
+    },
+    {
+      body: standard(FeedbackDraftIdea),
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(FeedbackDraft) }
+    }
+  )
+  .get(
+    '/:workspaceId/feedback/drafts',
+    ({ params, query, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(Effect.flatMap(KitmanFeedbackService, feedback => feedback.drafts(actor, params.workspaceId, query)))
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      query: standard(FeedbackDraftListQuery),
+      response: { 200: standardResponse(FeedbackDraftList) }
+    }
+  )
+  .patch(
+    '/:workspaceId/feedback/drafts/:draftId',
+    ({ body, params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.flatMap(KitmanFeedbackService, feedback =>
+          feedback.editDraft(actor, params.workspaceId, params.draftId, body)
+        )
+      )
+    },
+    {
+      body: standard(FeedbackDraftEdit),
+      params: standard(Schema.Struct({ workspaceId: Schema.String, draftId: Schema.String })),
+      response: { 200: standardResponse(FeedbackDraft) }
+    }
+  )
+  .delete(
+    '/:workspaceId/feedback/drafts/:draftId',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.flatMap(KitmanFeedbackService, feedback =>
+          Effect.as(feedback.discardDraft(actor, params.workspaceId, params.draftId), { discarded: true as const })
+        )
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String, draftId: Schema.String })),
+      response: { 200: standardResponse(FeedbackDraftDiscarded) }
     }
   )
   .get(

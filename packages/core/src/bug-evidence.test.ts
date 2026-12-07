@@ -339,7 +339,10 @@ describe('kitman_error_classes', () => {
   const root = join(import.meta.dirname, '..', '..', '..')
 
   it("is the generated list of every tagged error in Kitman's shipped sources", () => {
-    expect(readFileSync(catalogPath(root), 'utf8')).toBe(renderErrorClasses(scanErrorClasses(root)))
+    expect(
+      readFileSync(catalogPath(root), 'utf8'),
+      'The catalog is stale; regenerate it with bun --filter @kitman/core generate:error-classes'
+    ).toBe(renderErrorClasses(scanErrorClasses(root)))
   })
 
   it('lists the tagged errors of the SDK, the API, core, the scripts and the shipped Kit', () => {

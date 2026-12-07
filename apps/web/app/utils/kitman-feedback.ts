@@ -16,6 +16,20 @@ export const sentFeedbackAtom = Atom.family((workspaceId: string) =>
   kitmanRuntime.atom(withApi(api => api.listFeedback(workspaceId)))
 )
 
+export const feedbackDraftsAtom = Atom.family((workspaceId: string) =>
+  kitmanRuntime.atom(withApi(api => api.listFeedbackDrafts(workspaceId)))
+)
+
+export const feedbackDraftsPageAtom = kitmanRuntime.fn(
+  (input: { readonly workspaceId: string; readonly cursor: string }) =>
+    withApi(api => api.listFeedbackDrafts(input.workspaceId, { cursor: input.cursor }))
+)
+
+export const discardFeedbackDraftAtom = kitmanRuntime.fn(
+  (input: { readonly workspaceId: string; readonly draftId: string }) =>
+    withApi(api => api.discardFeedbackDraft(input.workspaceId, input.draftId))
+)
+
 export const sentFeedbackPageAtom = kitmanRuntime.fn(
   (input: { readonly workspaceId: string; readonly cursor: string }) =>
     withApi(api => api.listFeedback(input.workspaceId, { cursor: input.cursor }))

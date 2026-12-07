@@ -321,6 +321,12 @@ import type {
   FeedbackSend,
   FeedbackResolve,
   FeedbackResolution,
+  FeedbackDraft,
+  FeedbackDraftDiscarded,
+  FeedbackDraftEdit,
+  FeedbackDraftIdea,
+  FeedbackDraftList,
+  FeedbackDraftListQuery,
   SentFeedback,
   SentFeedbackList,
   SentFeedbackListQuery,
@@ -912,6 +918,50 @@ export class KitmanEffectClient {
     return this.request('getFeedback', `/workspaces/${segment(workspaceId)}/feedback/${segment(feedbackId)}`, {
       headers: this.headers()
     })
+  }
+
+  draftFeedbackIdea(workspaceId: string, input: FeedbackDraftIdea): Effect.Effect<FeedbackDraft, KitmanClientError> {
+    return this.request('draftFeedbackIdea', `/workspaces/${segment(workspaceId)}/feedback/drafts`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listFeedbackDrafts(
+    workspaceId: string,
+    options: FeedbackDraftListQuery = {}
+  ): Effect.Effect<FeedbackDraftList, KitmanClientError> {
+    const search = new URLSearchParams()
+
+    if (options.limit !== undefined) search.set('limit', String(options.limit))
+
+    if (options.cursor !== undefined) search.set('cursor', options.cursor)
+    const query = search.size === 0 ? '' : `?${search.toString()}`
+
+    return this.request('listFeedbackDrafts', `/workspaces/${segment(workspaceId)}/feedback/drafts${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  editFeedbackDraft(
+    workspaceId: string,
+    draftId: string,
+    input: FeedbackDraftEdit
+  ): Effect.Effect<FeedbackDraft, KitmanClientError> {
+    return this.request(
+      'editFeedbackDraft',
+      `/workspaces/${segment(workspaceId)}/feedback/drafts/${segment(draftId)}`,
+      { method: 'PATCH', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  discardFeedbackDraft(workspaceId: string, draftId: string): Effect.Effect<FeedbackDraftDiscarded, KitmanClientError> {
+    return this.request(
+      'discardFeedbackDraft',
+      `/workspaces/${segment(workspaceId)}/feedback/drafts/${segment(draftId)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
   }
 
   resolveFeedback(taskId: string, input: FeedbackResolve): Effect.Effect<FeedbackResolution, KitmanClientError> {

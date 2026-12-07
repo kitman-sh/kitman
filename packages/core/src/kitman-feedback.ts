@@ -17,7 +17,9 @@ const FeedbackRunIds = Schema.Array(BugRunId).check(Schema.isMaxLength(20))
 export const FeedbackPreviewRequest = Schema.Struct({
   kind: FeedbackKind,
   text: FeedbackText,
-  runIds: Schema.optionalKey(FeedbackRunIds)
+  runIds: Schema.optionalKey(FeedbackRunIds),
+  /** The agent's idea draft this sends as the person's own; sending links the draft to the Feedback. */
+  draftId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1)))
 })
 
 export type FeedbackPreviewRequest = typeof FeedbackPreviewRequest.Type
@@ -77,7 +79,10 @@ export const FeedbackRefusalReasons = [
   'person_bug',
   'not_configured',
   'not_triager',
-  'not_feedback_task'
+  'not_feedback_task',
+  'agent_draft',
+  'person_draft',
+  'draft_not_found'
 ] as const
 
 export class FeedbackRefused extends Schema.TaggedError<FeedbackRefused>()('FeedbackRefused', {
@@ -104,6 +109,12 @@ export class FeedbackRefused extends Schema.TaggedError<FeedbackRefused>()('Feed
         return "Only a member of Kitman's triage Team publishes a Feedback's resolution"
       case 'not_feedback_task':
         return 'No Kitman Feedback was filed as this Task'
+      case 'agent_draft':
+        return 'Agents only draft ideas, with feedback.draftIdea; a person who may read the drafting Run reads and sends them'
+      case 'person_draft':
+        return 'People send their own ideas with feedback.preview and feedback.send'
+      case 'draft_not_found':
+        return 'No unsent idea draft you may read has this id'
     }
   }
 }
@@ -224,3 +235,42 @@ export const SentFeedbackList = Schema.Struct({
 })
 
 export type SentFeedbackList = typeof SentFeedbackList.Type
+
+export const FeedbackDraftIdea = Schema.Struct({
+  text: FeedbackText,
+  /** The Run the agent drafts from; its credential names none of its own. */
+  runId: Schema.String.check(Schema.isMinLength(1))
+})
+
+export type FeedbackDraftIdea = typeof FeedbackDraftIdea.Type
+
+export const FeedbackDraftEdit = Schema.Struct({ text: FeedbackText })
+
+export type FeedbackDraftEdit = typeof FeedbackDraftEdit.Type
+
+/** An agent's idea for Kitman, local to its Workspace until a person sends it as their own Feedback. */
+export const FeedbackDraft = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.Literal('idea'),
+  text: FeedbackText,
+  runId: Schema.String,
+  createdAt: Schema.String
+})
+
+export type FeedbackDraft = typeof FeedbackDraft.Type
+
+export const FeedbackDraftListQuery = SentFeedbackListQuery
+
+export type FeedbackDraftListQuery = typeof FeedbackDraftListQuery.Type
+
+/** Newest first; nextCursor continues after the last item. */
+export const FeedbackDraftList = Schema.Struct({
+  items: Schema.Array(FeedbackDraft),
+  nextCursor: Schema.optionalKey(SentFeedbackCursor)
+})
+
+export type FeedbackDraftList = typeof FeedbackDraftList.Type
+
+export const FeedbackDraftDiscarded = Schema.Struct({ discarded: Schema.Literal(true) })
+
+export type FeedbackDraftDiscarded = typeof FeedbackDraftDiscarded.Type

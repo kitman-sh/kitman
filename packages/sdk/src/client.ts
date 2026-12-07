@@ -362,6 +362,12 @@ import type {
   FeedbackSend,
   FeedbackResolve,
   FeedbackResolution,
+  FeedbackDraft,
+  FeedbackDraftDiscarded,
+  FeedbackDraftEdit,
+  FeedbackDraftIdea,
+  FeedbackDraftList,
+  FeedbackDraftListQuery,
   SentFeedback,
   SentFeedbackList,
   SentFeedbackListQuery
@@ -575,6 +581,22 @@ export class KitmanClient {
 
   getFeedback(workspaceId: string, feedbackId: string): Promise<SentFeedback> {
     return this.run(this.effectClient.getFeedback(workspaceId, feedbackId))
+  }
+
+  draftFeedbackIdea(workspaceId: string, input: FeedbackDraftIdea): Promise<FeedbackDraft> {
+    return this.run(this.effectClient.draftFeedbackIdea(workspaceId, input))
+  }
+
+  listFeedbackDrafts(workspaceId: string, options: FeedbackDraftListQuery = {}): Promise<FeedbackDraftList> {
+    return this.run(this.effectClient.listFeedbackDrafts(workspaceId, options))
+  }
+
+  editFeedbackDraft(workspaceId: string, draftId: string, input: FeedbackDraftEdit): Promise<FeedbackDraft> {
+    return this.run(this.effectClient.editFeedbackDraft(workspaceId, draftId, input))
+  }
+
+  discardFeedbackDraft(workspaceId: string, draftId: string): Promise<FeedbackDraftDiscarded> {
+    return this.run(this.effectClient.discardFeedbackDraft(workspaceId, draftId))
   }
 
   resolveFeedback(taskId: string, input: FeedbackResolve): Promise<FeedbackResolution> {

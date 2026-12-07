@@ -598,6 +598,21 @@ function createService(
         preview: () => Effect.die('not used'),
         send: () => Effect.die('not used'),
         sendBug: () => Effect.die('not used'),
+        draftIdea: (actualActor, workspaceId, draft) =>
+          Effect.sync(() => {
+            input.feedbackCalls?.push({ operation: 'draftIdea', actor: actualActor, args: { workspaceId, draft } })
+
+            return {
+              id: 'draft-1',
+              kind: 'idea' as const,
+              text: draft.text,
+              runId: draft.runId,
+              createdAt: '2026-12-07T00:00:00.000Z'
+            }
+          }),
+        drafts: () => Effect.die('not used'),
+        editDraft: () => Effect.die('not used'),
+        discardDraft: () => Effect.die('not used'),
         list: (actualActor, workspaceId, query) =>
           Effect.sync(() => {
             input.feedbackCalls?.push({ operation: 'list', actor: actualActor, args: { workspaceId, query } })

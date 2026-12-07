@@ -39,6 +39,11 @@ const setup = (overrides: Partial<KitmanFeedbackDeps> = {}) => {
     evidence: (_actor, input) => Effect.sync(() => (evidenceAsked.push(input.runIds), evidence)),
     agentMaySendBug: () => Effect.succeed(true),
     file: feedback => Effect.sync(() => (filed.push(feedback), { id: `feedback-${filed.length}` })),
+    readableDraft: () => Effect.undefined,
+    claimDraft: () => Effect.succeed(true),
+    releaseDraft: () => Effect.void,
+    draftSent: () => Effect.void,
+    filedAs: () => Effect.undefined,
     ...overrides
   }
 

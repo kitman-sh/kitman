@@ -326,6 +326,37 @@ const operationSpecs: readonly OperationSpec[] = [
       "This Workspace's Kitman Feedback, newest first in pages of options.limit (default 50, at most 100) continued by options.cursor from nextCursor: each one's kind, status (received, triaged, in_progress, resolved, declined), and the resolution and fix Release tag Kitman's triagers published; the payload only of the reader's own. Never the Task it was filed as or that Task's comments."
   },
   {
+    name: 'draftFeedbackIdea',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['feedback', 'draftIdea'],
+    tags: ['workspaces'],
+    summary:
+      "An agent's idea for Kitman, from its Run input.runId, kept as a draft in this Workspace: nothing leaves. Only agents draft; a person who may read that Run reads it and may send it as their own Feedback."
+  },
+  {
+    name: 'listFeedbackDrafts',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['feedback', 'drafts'],
+    tags: ['workspaces'],
+    summary:
+      "This Workspace's unsent idea drafts agents wrote, newest first in pages of options.limit (default 50, at most 100) continued by options.cursor from nextCursor: only those whose drafting Run the person may read. Agents never read drafts."
+  },
+  {
+    name: 'editFeedbackDraft',
+    parameters: ['workspaceId', 'draftId', 'input'],
+    namespacePath: ['feedback', 'editDraft'],
+    tags: ['workspaces'],
+    idempotent: true,
+    summary: "Replace an unsent idea draft's text; only a person who may read its drafting Run."
+  },
+  {
+    name: 'discardFeedbackDraft',
+    parameters: ['workspaceId', 'draftId'],
+    namespacePath: ['feedback', 'discardDraft'],
+    tags: ['workspaces'],
+    summary: 'Discard an unsent idea draft; only a person who may read its drafting Run. Nothing is sent.'
+  },
+  {
     name: 'getFeedback',
     parameters: ['workspaceId', 'feedbackId'],
     namespacePath: ['feedback', 'get'],

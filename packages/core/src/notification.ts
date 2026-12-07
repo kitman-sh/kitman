@@ -22,7 +22,8 @@ export const NotificationKinds = [
   'start_blocked',
   'update_drafted',
   'runner_problem',
-  'delivery_conflicted'
+  'delivery_conflicted',
+  'idea_drafted'
 ] as const
 
 export type NotificationKind = (typeof NotificationKinds)[number]
@@ -355,6 +356,12 @@ export const renderNotification = (notification: {
           (payload.runId === undefined
             ? `/projects/${encodeURIComponent(payload.projectId ?? subject.id)}`
             : `/runs/${payload.runId}`)
+      }
+    case 'idea_drafted':
+      return {
+        title: 'An agent drafted an idea for Kitman',
+        body: about(`${loop} drafted it; read, edit and send it as your own, or discard it.`),
+        link: '/settings/feedback'
       }
     case 'update_drafted':
       return {

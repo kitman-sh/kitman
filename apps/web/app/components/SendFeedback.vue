@@ -6,13 +6,17 @@ import * as Exit from 'effect/Exit'
 import { failureMessage } from '~/utils/kitman-atoms'
 import { previewFeedbackAtom, sendFeedbackAtom } from '~/utils/kitman-feedback'
 
-const props = defineProps<{ workspaceId: string }>()
+const props = defineProps<{
+  workspaceId: string
+  /** An agent's idea draft the person sends as their own. */
+  draft?: { readonly id: string; readonly text: string }
+}>()
 
 const emit = defineEmits<{ sent: [] }>()
 
-const kind = ref<FeedbackKind>('bug')
+const kind = ref<FeedbackKind>(props.draft === undefined ? 'bug' : 'idea')
 
-const text = ref('')
+const text = ref(props.draft?.text ?? '')
 
 const runs = ref('')
 
@@ -46,7 +50,12 @@ const showPreview = async () => {
   try {
     const exit = await previewOf({
       workspaceId: props.workspaceId,
-      request: { kind: kind.value, text: text.value, ...(runIds.length === 0 ? undefined : { runIds }) }
+      request: {
+        kind: kind.value,
+        text: text.value,
+        ...(runIds.length === 0 ? undefined : { runIds }),
+        ...(props.draft === undefined ? undefined : { draftId: props.draft.id })
+      }
     })
 
     if (Exit.isFailure(exit)) error.value = failureMessage(exit.cause)
@@ -81,7 +90,7 @@ const confirmSend = async () => {
   <div class="flex flex-col gap-3">
     <p v-if="sent" role="status">Sent to Kitman. Thank you.</p>
     <template v-else>
-      <URadioGroup v-model="kind" :items="kinds" orientation="horizontal" legend="Kind" />
+      <URadioGroup v-if="draft === undefined" v-model="kind" :items="kinds" orientation="horizontal" legend="Kind" />
       <UFormField label="What happened, or what you would like" required>
         <UTextarea v-model="text" :rows="5" class="w-full" aria-label="Feedback text" />
       </UFormField>

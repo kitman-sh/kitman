@@ -20,7 +20,8 @@ export const NotificationKind = Schema.Literals([
   'start_blocked',
   'update_drafted',
   'runner_problem',
-  'delivery_conflicted'
+  'delivery_conflicted',
+  'idea_drafted'
 ])
 
 export type NotificationKind = typeof NotificationKind.Type
@@ -52,7 +53,14 @@ export const actionKinds = NotificationKind.literals.filter(kind => actions[kind
 /** The kinds a Task's subscribers hear. */
 export type TaskNews = 'commented' | 'state_changed' | 'run_progress' | 'change_request_update'
 
-type RunOutcome = 'run_failed' | 'review_ready' | 'no_runner' | 'run_finished' | 'drift_unresolved' | 'start_blocked'
+type RunOutcome =
+  | 'run_failed'
+  | 'review_ready'
+  | 'no_runner'
+  | 'run_finished'
+  | 'drift_unresolved'
+  | 'start_blocked'
+  | 'idea_drafted'
 
 /** A cause of Notifications, with the people it concerns. */
 export type NotificationCause = { readonly actor?: Actor } & (

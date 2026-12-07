@@ -363,6 +363,27 @@ export const workspaceFeedbackSettings = pgTable(
   ]
 )
 
+/** An agent's idea for Kitman, kept in its Workspace until a person who may read its drafting Run sends it as their own. */
+export const feedbackDrafts = pgTable(
+  'feedback_drafts',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    text: text('text').notNull(),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    sentFeedbackId: text('sent_feedback_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  table => [
+    index('feedback_drafts_workspace_idx').on(table.workspaceId, table.createdAt),
+    index('feedback_drafts_run_idx').on(table.runId)
+  ]
+)
+
 /** Kitman Feedback the control plane received, and the Task it filed it as in Kitman's own Workspace. */
 export const kitmanFeedback = pgTable(
   'kitman_feedback',

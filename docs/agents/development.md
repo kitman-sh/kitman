@@ -133,6 +133,10 @@ When changing API contracts, inspect [the contract generator](../../apps/api/scr
 
 Database commands are separate: `db:generate` generates migrations, while `db:migrate` applies them to the configured database. Select the command that matches the requested work.
 
+## Error-class catalog
+
+`packages/core/src/kitman-error-classes.ts` lists every tagged error in the tracked sources under `packages`, `apps`, `kits` and `scripts`, so bug evidence can name the error class it carries. Adding, renaming or removing a tagged error makes it stale, and `kitman_error_classes` in `packages/core/src/bug-evidence.test.ts` fails until you regenerate it with `bun --filter @kitman/core generate:error-classes` and keep the result with the change. Don't edit it by hand.
+
 ## After merging the target branch
 
 Each migration's `snapshot.json` names its parent, so a branch's migration generated before another branch's landed forks the chain, and the next `db:generate` diffs against a schema that lacks the other branch's changes. For a branch that adds a migration, `packages/db/src/migration-history.test.ts` fails when its newest snapshot does not build on every other one, or on the target branch's newest. It fails any branch whose snapshots are not all drizzle-kit's current format. The target is `origin/HEAD`, or the ref in `MIGRATION_TARGET`; the test fails when that ref does not resolve, and `MIGRATION_TARGET=none` skips comparing with a target. An empty value counts as unset.
@@ -144,6 +148,8 @@ After merging the target branch into a branch where either side changed API cont
 After merging the target branch into a branch where either side changed `apps/web/content/docs` or the SDK's Kit, Agent and Loop types, regenerate the docs index with `bun apps/mcp/scripts/generate-docs-index.ts`.
 
 After merging the target branch into a branch where either side changed the SDK's `src/loop` modules, regenerate the SDK Steps index with `bun packages/sdk/scripts/generate-sdk-steps.ts`, as [SDK Steps index](#sdk-steps-index) says.
+
+After merging the target branch into a branch where either side added, renamed or removed a tagged error, regenerate the error-class catalog with `bun --filter @kitman/core generate:error-classes`, as [error-class catalog](#error-class-catalog) says.
 
 After merging the target branch into a branch where either side changed a Step the SDK or the software-engineering Kit defines, or a shipped Loop, regenerate the shipped Steps page with `bun packages/loop-docs/scripts/generate-steps-page.ts`, as [Authoring guide examples and the shipped Steps page](#authoring-guide-examples-and-the-shipped-steps-page) says.
 

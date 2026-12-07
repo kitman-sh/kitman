@@ -338,6 +338,7 @@ const outcomeOfNotification = (notification: Notification): InboxOutcome => {
     case 'approval_waiting':
     case 'start_blocked':
     case 'update_drafted':
+    case 'idea_drafted':
     case 'runner_problem':
     case 'assigned':
     case 'mentioned':

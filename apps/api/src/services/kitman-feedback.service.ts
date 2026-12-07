@@ -4,6 +4,11 @@ import { hmacSha256, timingSafeEqualText, digestSha256 } from '@kitman/core/cryp
 import {
   type AgentBugPayload,
   type FeedbackBugSend,
+  type FeedbackDraft,
+  type FeedbackDraftEdit,
+  type FeedbackDraftIdea,
+  type FeedbackDraftList,
+  type FeedbackDraftListQuery,
   type FeedbackPayload,
   type FeedbackPreview,
   type FeedbackPreviewRequest,
@@ -31,9 +36,12 @@ import {
   type KitmanHosting,
   type TaskStateCategory
 } from '@kitman/core'
+import { deliveryOwnerOf } from '@kitman/application'
 import {
+  feedbackDrafts,
   feedbackFingerprints,
   kitmanFeedback,
+  runs,
   tasks as taskRows,
   taskThreadEntries,
   teamMembers,
@@ -43,9 +51,9 @@ import {
 import { versionContains } from '@kitman/core/release'
 import { isUtcCursorInstant, utcCursorInstantOf } from '@kitman/db/cursor-instant'
 import { readableTeam } from '@kitman/db/team-reader'
-import { TaskCommands } from '@kitman/tasks/application'
-import { TaskId, TeamId } from '@kitman/tasks/domain'
-import { and, desc, eq, isNotNull, or, sql, type SQL } from 'drizzle-orm'
+import { Notifications, TaskCommands } from '@kitman/tasks/application'
+import { TaskId, TeamId, UserId } from '@kitman/tasks/domain'
+import { and, desc, eq, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -56,7 +64,7 @@ import type { ActorContext } from '../auth/actor-context'
 import { BadRequestError, ForbiddenError, NotFoundError, OperationalHttpError } from '../http-error'
 import { AppConfig } from '../infra/config'
 import { releasedKitmanVersion, senderBugEvidence } from './bug-evidence'
-import { WorkspaceAccessService } from './workspace-access.service'
+import { requireTeamContentAccessForActor, WorkspaceAccessService } from './workspace-access.service'
 
 export type FeedbackSender =
   | { readonly type: 'person'; readonly id: string }
@@ -67,6 +75,7 @@ export type FiledFeedback = {
   readonly payload: FeedbackPayload
   readonly workspaceId: string
   readonly sender: FeedbackSender
+  readonly id?: string
 }
 
 export type KitmanFeedbackDeps = {
@@ -82,6 +91,24 @@ export type KitmanFeedbackDeps = {
   readonly agentMaySendBug: (workspaceId: string) => Effect.Effect<boolean, Error>
   /** A repeated submission returns the first. */
   readonly file: (feedback: FiledFeedback) => Effect.Effect<{ readonly id: string }, Error>
+  /** The idea draft in this Workspace whose drafting Run the person may read; sent ones only when `sent` allows. */
+  readonly readableDraft: (
+    person: string,
+    workspaceId: string,
+    draftId: string,
+    sent: boolean
+  ) => Effect.Effect<ReadableDraft | undefined, Error>
+  /** False when the draft is already sent, or claimed by a send in flight. */
+  readonly claimDraft: (draft: ReadableDraft, feedbackId: string) => Effect.Effect<boolean, Error>
+  readonly releaseDraft: (draft: ReadableDraft, feedbackId: string) => Effect.Effect<void, Error>
+  readonly draftSent: (draft: ReadableDraft) => Effect.Effect<void, Error>
+  readonly filedAs: (submissionId: string) => Effect.Effect<string | undefined, Error>
+}
+
+export type ReadableDraft = {
+  readonly id: string
+  readonly runId: string
+  readonly sentFeedbackId: string | null
 }
 
 const tokenDomain = 'kitman-feedback-preview.v1'
@@ -90,7 +117,8 @@ const TokenBody = Schema.Struct({
   previewId: Schema.String,
   workspaceId: Schema.String,
   userId: Schema.String,
-  payload: Schema.Unknown
+  payload: Schema.Unknown,
+  draftId: Schema.optionalKey(Schema.String)
 })
 
 const sign = (secret: string, body: string) => hmacSha256(secret, `${tokenDomain}:${body}`, 'base64url')
@@ -115,7 +143,7 @@ const previewedPayload = (secret: string, token: string, workspaceId: string, us
 
   if (!Schema.is(TokenBody)(body) || body.workspaceId !== workspaceId || body.userId !== userId) return undefined
 
-  return Schema.is(PersonFeedbackPayload)(body.payload) ? body.payload : undefined
+  return Schema.is(PersonFeedbackPayload)(body.payload) ? { payload: body.payload, draftId: body.draftId } : undefined
 }
 
 const asHttp = (error: Error): Error => {
@@ -127,6 +155,7 @@ const asHttp = (error: Error): Error => {
       case 'not_configured':
         return new OperationalHttpError(503, 'feedback_not_configured', error.message)
       case 'not_feedback_task':
+      case 'draft_not_found':
         return new NotFoundError(error.message)
       default:
         return new ForbiddenError(error.message)
@@ -167,6 +196,13 @@ export const previewFeedback = (
 
     yield* refuseCredentials(input.text)
 
+    if (
+      input.draftId !== undefined &&
+      (input.kind !== 'idea' ||
+        (yield* deps.readableDraft(actor.userId, workspaceId, input.draftId, false)) === undefined)
+    )
+      return yield* refuse('draft_not_found')
+
     const kitmanVersion = yield* releasedKitmanVersion(deps.kitmanVersion)
 
     const evidence =
@@ -184,7 +220,13 @@ export const previewFeedback = (
 
     return {
       payload,
-      previewToken: issueToken(deps.tokenSecret, { previewId: createId(), workspaceId, userId: actor.userId, payload })
+      previewToken: issueToken(deps.tokenSecret, {
+        previewId: createId(),
+        workspaceId,
+        userId: actor.userId,
+        payload,
+        ...(input.draftId === undefined ? undefined : { draftId: input.draftId })
+      })
     }
   }).pipe(Effect.mapError(asHttp))
 
@@ -201,20 +243,47 @@ export const sendFeedback = (
 
     if (!deps.configured) return yield* refuse('not_configured')
 
-    const payload = previewedPayload(deps.tokenSecret, input.previewToken, workspaceId, actor.userId)
+    const previewed = previewedPayload(deps.tokenSecret, input.previewToken, workspaceId, actor.userId)
 
-    if (payload === undefined) return yield* refuse('not_previewed')
+    if (previewed === undefined) return yield* refuse('not_previewed')
+
+    const { payload, draftId } = previewed
 
     yield* refuseCredentials(payload.text)
 
-    const filed = yield* deps.file({
+    const feedback: FiledFeedback = {
       submissionId: digestSha256(input.previewToken, 'hex'),
       payload,
       workspaceId,
       sender: { type: 'person', id: actor.userId }
-    })
+    }
 
-    return { id: filed.id, kind: payload.kind, status: 'received' as const }
+    const receipt = (id: string) => ({ id, kind: payload.kind, status: 'received' as const })
+
+    if (draftId === undefined) return receipt((yield* deps.file(feedback)).id)
+
+    const draft = yield* deps.readableDraft(actor.userId, workspaceId, draftId, true)
+
+    if (draft === undefined) return yield* refuse('draft_not_found')
+
+    const feedbackId = createId()
+
+    if (!(yield* deps.claimDraft(draft, feedbackId))) {
+      const sentAs = yield* deps.filedAs(feedback.submissionId)
+
+      // Only a retry of the preview it was sent from is answered; any other preview of it is refused.
+      if (sentAs === undefined || sentAs !== draft.sentFeedbackId) return yield* refuse('draft_not_found')
+
+      return receipt(sentAs)
+    }
+
+    const filed = yield* deps
+      .file({ ...feedback, id: feedbackId })
+      .pipe(Effect.tapError(() => deps.releaseDraft(draft, feedbackId)))
+
+    yield* deps.draftSent(draft)
+
+    return receipt(filed.id)
   }).pipe(Effect.mapError(asHttp))
 
 export const sendFeedbackBug = (
@@ -287,6 +356,23 @@ interface KitmanFeedbackServiceValue {
     query?: SentFeedbackListQuery
   ) => Effect.Effect<SentFeedbackList, Error>
   readonly get: (actor: ActorContext, workspaceId: string, feedbackId: string) => Effect.Effect<SentFeedback, Error>
+  readonly draftIdea: (
+    actor: ActorContext,
+    workspaceId: string,
+    input: FeedbackDraftIdea
+  ) => Effect.Effect<FeedbackDraft, Error>
+  readonly drafts: (
+    actor: ActorContext,
+    workspaceId: string,
+    query?: FeedbackDraftListQuery
+  ) => Effect.Effect<FeedbackDraftList, Error>
+  readonly editDraft: (
+    actor: ActorContext,
+    workspaceId: string,
+    draftId: string,
+    input: FeedbackDraftEdit
+  ) => Effect.Effect<FeedbackDraft, Error>
+  readonly discardDraft: (actor: ActorContext, workspaceId: string, draftId: string) => Effect.Effect<void, Error>
   readonly resolve: (
     actor: ActorContext,
     taskId: string,
@@ -332,6 +418,7 @@ export const KitmanFeedbackServiceLive = Layer.effect(
     const db = yield* KitmanDb
     const access = yield* WorkspaceAccessService
     const tasks = yield* TaskCommands
+    const notifications = yield* Notifications
     const context = yield* Effect.context<KitmanDb | WorkspaceAccessService | AppConfig>()
     const hosting = config.hosting ?? DefaultKitmanHosting
     const destination = config.feedback
@@ -471,6 +558,13 @@ export const KitmanFeedbackServiceLive = Layer.effect(
         return current
       })
 
+    const existing = (submissionId: string) =>
+      db
+        .select({ id: kitmanFeedback.id })
+        .from(kitmanFeedback)
+        .where(eq(kitmanFeedback.submissionId, submissionId))
+        .pipe(Effect.map(rows => rows[0]))
+
     const file = (feedback: FiledFeedback) =>
       Effect.gen(function* () {
         const to = destination
@@ -485,7 +579,7 @@ export const KitmanFeedbackServiceLive = Layer.effect(
 
         return yield* db.transaction(tx =>
           Effect.gen(function* () {
-            const id = createId()
+            const id = feedback.id ?? createId()
 
             const inserted = yield* tx
               .insert(kitmanFeedback)
@@ -521,6 +615,203 @@ export const KitmanFeedbackServiceLive = Layer.effect(
         )
       }).pipe(Effect.mapError(toError))
 
+    const draftReadableBy = (person: string, workspaceId: string) =>
+      and(
+        eq(feedbackDrafts.workspaceId, workspaceId),
+        sql`EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.id} = ${feedbackDrafts.runId} AND ${runs.workspaceId} = ${workspaceId} AND ${readableTeam(runs.teamId, { person })})`
+      )
+
+    const readableDraft = (person: string, workspaceId: string, draftId: string, sent: boolean) =>
+      db
+        .select({ id: feedbackDrafts.id, runId: feedbackDrafts.runId, sentFeedbackId: feedbackDrafts.sentFeedbackId })
+        .from(feedbackDrafts)
+        .where(
+          and(
+            eq(feedbackDrafts.id, draftId),
+            draftReadableBy(person, workspaceId),
+            sent ? undefined : isNull(feedbackDrafts.sentFeedbackId)
+          )
+        )
+        .pipe(
+          Effect.map(rows => rows[0]),
+          Effect.mapError(toError)
+        )
+
+    const resolveDraftNotice = (draft: { readonly id: string; readonly runId: string }) =>
+      notifications.resolve({ subject: { kind: 'run', id: draft.runId }, kinds: ['idea_drafted'], cause: draft.id })
+
+    const claimDraft = (draft: ReadableDraft, feedbackId: string) =>
+      db
+        .update(feedbackDrafts)
+        .set({ sentFeedbackId: feedbackId })
+        .where(and(eq(feedbackDrafts.id, draft.id), isNull(feedbackDrafts.sentFeedbackId)))
+        .returning({ id: feedbackDrafts.id })
+        .pipe(
+          Effect.map(rows => rows.length > 0),
+          Effect.mapError(toError)
+        )
+
+    const releaseDraft = (draft: ReadableDraft, feedbackId: string) =>
+      db
+        .update(feedbackDrafts)
+        .set({ sentFeedbackId: null })
+        .where(and(eq(feedbackDrafts.id, draft.id), eq(feedbackDrafts.sentFeedbackId, feedbackId)))
+        .pipe(Effect.asVoid, Effect.mapError(toError))
+
+    const draftView = (row: {
+      readonly id: string
+      readonly text: string
+      readonly runId: string
+      readonly createdAt: Date
+    }): FeedbackDraft => ({
+      id: row.id,
+      kind: 'idea',
+      text: row.text,
+      runId: row.runId,
+      createdAt: row.createdAt.toISOString()
+    })
+
+    /** Drafts are read and forwarded only by a person, never by an agent. */
+    const draftReader = (actor: ActorContext, workspaceId: string) =>
+      Effect.gen(function* () {
+        if (!isPerson(actor)) return yield* refuse('agent_draft')
+
+        yield* access.requireWorkspaceMember(actor, workspaceId)
+
+        return actor.userId
+      })
+
+    const draftIdea = (actor: ActorContext, workspaceId: string, input: FeedbackDraftIdea) =>
+      Effect.gen(function* () {
+        if (isPerson(actor)) return yield* refuse('person_draft')
+
+        yield* access.requireWorkspaceMember(actor, workspaceId)
+        yield* refuseCredentials(input.text)
+
+        const [run] = yield* db
+          .select()
+          .from(runs)
+          .where(and(eq(runs.id, input.runId), eq(runs.workspaceId, workspaceId)))
+
+        const runNotFound = new NotFoundError('Run not found')
+
+        if (run === undefined) return yield* runNotFound
+
+        yield* requireTeamContentAccessForActor(access, actor, { workspaceId, teamId: run.teamId }).pipe(
+          Effect.catchIf(
+            error => error instanceof NotFoundError,
+            () => Effect.fail(runNotFound)
+          )
+        )
+
+        const [inserted] = yield* db
+          .insert(feedbackDrafts)
+          .values({ id: createId(), workspaceId, text: input.text, runId: run.id })
+          .returning()
+
+        if (inserted === undefined) return yield* Effect.die('An insert returned no row')
+
+        const [task] =
+          run.taskId === null
+            ? []
+            : yield* db
+                .select({ taskKey: taskRows.taskKey, taskTitle: taskRows.title })
+                .from(taskRows)
+                .where(eq(taskRows.id, run.taskId))
+
+        const owner = deliveryOwnerOf(run)
+
+        yield* notifications.notify({
+          workspaceId,
+          kind: 'idea_drafted',
+          subject: { kind: 'run', id: run.id },
+          cause: inserted.id,
+          payload: task === undefined ? {} : { taskKey: task.taskKey, taskTitle: task.taskTitle },
+          ...(owner === undefined ? undefined : { deliveryOwner: UserId.make(owner) })
+        })
+
+        return draftView(inserted)
+      }).pipe(Effect.mapError(error => asHttp(toError(error))))
+
+    const drafts = (actor: ActorContext, workspaceId: string, query: FeedbackDraftListQuery = {}) =>
+      Effect.gen(function* () {
+        const person = yield* draftReader(actor, workspaceId)
+        const limit = query.limit ?? defaultListLimit
+        const after = query.cursor === undefined ? undefined : yield* decodeListCursor(query.cursor, workspaceId)
+
+        const rows = yield* db
+          .select({
+            id: feedbackDrafts.id,
+            text: feedbackDrafts.text,
+            runId: feedbackDrafts.runId,
+            createdAt: feedbackDrafts.createdAt,
+            cursorAt: utcCursorInstantOf(feedbackDrafts.createdAt)
+          })
+          .from(feedbackDrafts)
+          .where(
+            and(
+              draftReadableBy(person, workspaceId),
+              isNull(feedbackDrafts.sentFeedbackId),
+              after === undefined
+                ? undefined
+                : sql`(${feedbackDrafts.createdAt}, ${feedbackDrafts.id}) < (${after.createdAt}::timestamptz, ${after.id})`
+            )
+          )
+          .orderBy(desc(feedbackDrafts.createdAt), desc(feedbackDrafts.id))
+          .limit(limit + 1)
+
+        const page = rows.slice(0, limit)
+        const last = page.at(-1)
+
+        return {
+          items: page.map(draftView),
+          ...(rows.length > limit && last !== undefined
+            ? { nextCursor: encodeListCursor(workspaceId, last) }
+            : undefined)
+        }
+      }).pipe(Effect.mapError(error => asHttp(toError(error))))
+
+    const editDraft = (actor: ActorContext, workspaceId: string, draftId: string, input: FeedbackDraftEdit) =>
+      Effect.gen(function* () {
+        const person = yield* draftReader(actor, workspaceId)
+
+        const [updated] = yield* db
+          .update(feedbackDrafts)
+          .set({ text: input.text })
+          .where(
+            and(
+              eq(feedbackDrafts.id, draftId),
+              draftReadableBy(person, workspaceId),
+              isNull(feedbackDrafts.sentFeedbackId)
+            )
+          )
+          .returning()
+
+        if (updated === undefined) return yield* refuse('draft_not_found')
+
+        return draftView(updated)
+      }).pipe(Effect.mapError(error => asHttp(toError(error))))
+
+    const discardDraft = (actor: ActorContext, workspaceId: string, draftId: string) =>
+      Effect.gen(function* () {
+        const person = yield* draftReader(actor, workspaceId)
+
+        const [deleted] = yield* db
+          .delete(feedbackDrafts)
+          .where(
+            and(
+              eq(feedbackDrafts.id, draftId),
+              draftReadableBy(person, workspaceId),
+              isNull(feedbackDrafts.sentFeedbackId)
+            )
+          )
+          .returning({ id: feedbackDrafts.id, runId: feedbackDrafts.runId })
+
+        if (deleted === undefined) return yield* refuse('draft_not_found')
+
+        yield* resolveDraftNotice(deleted)
+      }).pipe(Effect.mapError(error => asHttp(toError(error))))
+
     const deps: KitmanFeedbackDeps = {
       requireWorkspaceMember: access.requireWorkspaceMember,
       hosting,
@@ -539,7 +830,16 @@ export const KitmanFeedbackServiceLive = Layer.effect(
             ),
             Effect.mapError(toError)
           ),
-      file
+      file,
+      readableDraft,
+      claimDraft,
+      releaseDraft,
+      draftSent: draft => resolveDraftNotice(draft).pipe(Effect.mapError(toError)),
+      filedAs: submissionId =>
+        existing(submissionId).pipe(
+          Effect.map(row => row?.id),
+          Effect.mapError(toError)
+        )
     }
 
     const ownSubmission = (actor: ActorContext) => {
@@ -714,6 +1014,10 @@ export const KitmanFeedbackServiceLive = Layer.effect(
     return KitmanFeedbackService.of({
       list,
       get,
+      draftIdea,
+      drafts,
+      editDraft,
+      discardDraft,
       resolve,
       preview: (actor, workspaceId, input) => previewFeedback(deps, actor, workspaceId, input),
       send: (actor, workspaceId, input) => sendFeedback(deps, actor, workspaceId, input),

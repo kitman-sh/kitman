@@ -1,5 +1,7 @@
 import {
+  FeedbackDraftIdea,
   FeedbackResolve,
+  type FeedbackDraft,
   SentFeedbackListQuery,
   type FeedbackResolution,
   type SentFeedback,
@@ -55,12 +57,14 @@ export type AgentToolDispatchOutput =
   | SentFeedbackList
   | SentFeedback
   | FeedbackResolution
+  | FeedbackDraft
 
 /** Public operations hosted Code Mode reaches by name, with the arguments their SDK descriptors take. */
 const feedbackOperationArguments = {
   listFeedback: Schema.Struct({ workspaceId: Schema.String, options: Schema.optionalKey(SentFeedbackListQuery) }),
   getFeedback: Schema.Struct({ workspaceId: Schema.String, feedbackId: Schema.String }),
-  resolveFeedback: Schema.Struct({ taskId: Schema.String, input: FeedbackResolve })
+  resolveFeedback: Schema.Struct({ taskId: Schema.String, input: FeedbackResolve }),
+  draftFeedbackIdea: Schema.Struct({ workspaceId: Schema.String, input: FeedbackDraftIdea })
 }
 
 const feedbackOperationArgumentsOf = <Name extends keyof typeof feedbackOperationArguments, ArgsType>(
@@ -1060,6 +1064,12 @@ export const AgentToolServiceLive = Layer.effect(
             const input = yield* feedbackOperationArgumentsOf('getFeedback', args)
 
             return yield* kitmanFeedback.get(actor, input.workspaceId, input.feedbackId)
+          }
+
+          if (capabilityName === 'draftFeedbackIdea') {
+            const input = yield* feedbackOperationArgumentsOf('draftFeedbackIdea', args)
+
+            return yield* kitmanFeedback.draftIdea(actor, input.workspaceId, input.input)
           }
 
           if (capabilityName === 'resolveFeedback') {

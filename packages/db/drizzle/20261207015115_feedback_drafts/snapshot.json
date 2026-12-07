@@ -1,0 +1,332 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "e25f6fb5-cbbe-4d8d-be57-6e2d357e8749",
+  "prevIds": [
+    "e87dc561-769a-48ad-ba33-d8c906df5c18"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "feedback_drafts"
+      ],
+      "writes": [
+        "s|tbl|public.feedback_drafts",
+        "n|tbl|public.feedback_drafts",
+        "e|tbl|public.feedback_drafts",
+        "n|rel|public.feedback_drafts",
+        "n|type|public.feedback_drafts",
+        "n|rel|public.feedback_drafts_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "feedback_drafts",
+        "feedback_drafts_workspace_idx"
+      ],
+      "writes": [
+        "s|idx|public.feedback_drafts_workspace_idx",
+        "n|idx|public.feedback_drafts_workspace_idx",
+        "e|idx|public.feedback_drafts_workspace_idx",
+        "n|rel|public.feedback_drafts_workspace_idx"
+      ],
+      "reads": [
+        "n|tbl|public.feedback_drafts",
+        "n|sch|public",
+        "n|col|public.feedback_drafts.workspace_id",
+        "n|col|public.feedback_drafts.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "feedback_drafts",
+        "feedback_drafts_run_idx"
+      ],
+      "writes": [
+        "s|idx|public.feedback_drafts_run_idx",
+        "n|idx|public.feedback_drafts_run_idx",
+        "e|idx|public.feedback_drafts_run_idx",
+        "n|rel|public.feedback_drafts_run_idx"
+      ],
+      "reads": [
+        "n|tbl|public.feedback_drafts",
+        "n|sch|public",
+        "n|col|public.feedback_drafts.run_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "feedback_drafts"
+      ],
+      "writes": [
+        "s|fk|public.feedback_drafts.feedback_drafts_workspace_id_organizations_id_fkey",
+        "n|fk|public.feedback_drafts.feedback_drafts_workspace_id_organizations_id_fkey",
+        "e|fk|public.feedback_drafts.feedback_drafts_workspace_id_organizations_id_fkey",
+        "n|con|public.feedback_drafts.feedback_drafts_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.feedback_drafts",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.feedback_drafts.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "feedback_drafts"
+      ],
+      "writes": [
+        "s|fk|public.feedback_drafts.feedback_drafts_run_id_runs_id_fkey",
+        "n|fk|public.feedback_drafts.feedback_drafts_run_id_runs_id_fkey",
+        "e|fk|public.feedback_drafts.feedback_drafts_run_id_runs_id_fkey",
+        "n|con|public.feedback_drafts.feedback_drafts_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.feedback_drafts",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.feedback_drafts.run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "feedback_drafts",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_drafts",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_drafts",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_drafts",
+        "name": "text",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_drafts",
+        "name": "run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_drafts",
+        "name": "sent_feedback_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_drafts",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_drafts",
+        "name": "feedback_drafts_workspace_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_drafts",
+        "name": "feedback_drafts_run_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_drafts",
+        "name": "feedback_drafts_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_drafts",
+        "name": "feedback_drafts_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_drafts",
+        "name": "feedback_drafts_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

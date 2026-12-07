@@ -662,6 +662,31 @@ describe('the Inbox list beside an open item', () => {
     )
   })
 
+  test("an agent's idea draft shows as an item for its Run's Delivery Owner", async () => {
+    const headline = 'An agent drafted an idea for Kitman'
+
+    const { rowOf } = await mountInbox({
+      route: '/inbox',
+      listed: [
+        item(
+          { kind: 'run', id: 'run-drafting' },
+          {
+            kind: 'idea_drafted',
+            headline,
+            body: 'The Run drafted it; read, edit and send it as your own, or discard it.',
+            unread: 1
+          }
+        )
+      ]
+    })
+
+    const row = rowOf(headline)
+
+    if (row === undefined) throw new Error('the draft row did not render')
+
+    expect(row.textContent).toContain('read, edit and send it as your own')
+  })
+
   test('a Question row offers one Answer that opens its Question in the pane', async () => {
     const { wrapper, rowOf, pane } = await mountWithPaneOpen()
 
