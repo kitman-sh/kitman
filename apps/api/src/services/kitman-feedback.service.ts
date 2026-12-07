@@ -8,7 +8,13 @@ import {
   type FeedbackPreview,
   type FeedbackPreviewRequest,
   type FeedbackReceipt,
+  type FeedbackResolution,
+  type FeedbackResolve,
   type FeedbackSend,
+  type SentFeedback,
+  type SentFeedbackList,
+  type SentFeedbackListQuery,
+  feedbackStatus,
   feedbackPayloadText,
   feedbackTaskTitle,
   FeedbackRefused,
@@ -17,11 +23,19 @@ import {
   refuseCredentials
 } from '@kitman/core/kitman-feedback'
 import { decodeJsonStringOption } from '@kitman/core/json'
-import { agentMaySendBug, createId, DefaultKitmanHosting, type KitmanHosting } from '@kitman/core'
-import { kitmanFeedback, workspaceFeedbackSettings } from '@kitman/db'
+import {
+  agentMaySendBug,
+  createId,
+  DefaultKitmanHosting,
+  type KitmanHosting,
+  type TaskStateCategory
+} from '@kitman/core'
+import { kitmanFeedback, tasks as taskRows, teamMembers, teams, workspaceFeedbackSettings } from '@kitman/db'
+import { isUtcCursorInstant, utcCursorInstantOf } from '@kitman/db/cursor-instant'
+import { readableTeam } from '@kitman/db/team-reader'
 import { TaskCommands } from '@kitman/tasks/application'
 import { TeamId } from '@kitman/tasks/domain'
-import { eq } from 'drizzle-orm'
+import { and, desc, eq, or, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -29,7 +43,7 @@ import * as Option from 'effect/Option'
 import * as Redacted from 'effect/Redacted'
 import * as Schema from 'effect/Schema'
 import type { ActorContext } from '../auth/actor-context'
-import { BadRequestError, ForbiddenError, OperationalHttpError } from '../http-error'
+import { BadRequestError, ForbiddenError, NotFoundError, OperationalHttpError } from '../http-error'
 import { AppConfig } from '../infra/config'
 import { releasedKitmanVersion, senderBugEvidence } from './bug-evidence'
 import { WorkspaceAccessService } from './workspace-access.service'
@@ -102,6 +116,8 @@ const asHttp = (error: Error): Error => {
         return new BadRequestError(error.message)
       case 'not_configured':
         return new OperationalHttpError(503, 'feedback_not_configured', error.message)
+      case 'not_feedback_task':
+        return new NotFoundError(error.message)
       default:
         return new ForbiddenError(error.message)
     }
@@ -224,6 +240,21 @@ export const sendFeedbackBug = (
     return { id: filed.id, kind: 'bug' as const, status: 'received' as const }
   }).pipe(Effect.mapError(asHttp))
 
+const defaultListLimit = 50
+
+const ListCursorBody = Schema.Tuple([Schema.Literal(1), Schema.String, Schema.String, Schema.String])
+
+const encodeListCursor = (workspaceId: string, row: { readonly cursorAt: string; readonly id: string }) =>
+  Buffer.from(JSON.stringify([1, workspaceId, row.cursorAt, row.id])).toString('base64url')
+
+const decodeListCursor = (cursor: string, workspaceId: string) => {
+  const body = Option.getOrUndefined(decodeJsonStringOption(Buffer.from(cursor, 'base64url').toString('utf8')))
+
+  return Schema.is(ListCursorBody)(body) && body[1] === workspaceId && isUtcCursorInstant(body[2]) && body[3].length > 0
+    ? Effect.succeed({ createdAt: body[2], id: body[3] })
+    : Effect.fail(new BadRequestError("The cursor does not continue this Workspace's Feedback list."))
+}
+
 interface KitmanFeedbackServiceValue {
   readonly preview: (
     actor: ActorContext,
@@ -240,6 +271,17 @@ interface KitmanFeedbackServiceValue {
     workspaceId: string,
     input: FeedbackBugSend
   ) => Effect.Effect<FeedbackReceipt, Error>
+  readonly list: (
+    actor: ActorContext,
+    workspaceId: string,
+    query?: SentFeedbackListQuery
+  ) => Effect.Effect<SentFeedbackList, Error>
+  readonly get: (actor: ActorContext, workspaceId: string, feedbackId: string) => Effect.Effect<SentFeedback, Error>
+  readonly resolve: (
+    actor: ActorContext,
+    taskId: string,
+    input: FeedbackResolve
+  ) => Effect.Effect<FeedbackResolution, Error>
 }
 
 export class KitmanFeedbackService extends Context.Service<KitmanFeedbackService, KitmanFeedbackServiceValue>()(
@@ -337,7 +379,168 @@ export const KitmanFeedbackServiceLive = Layer.effect(
       file
     }
 
+    const ownSubmission = (actor: ActorContext) => {
+      const person = (userId: string) =>
+        and(eq(kitmanFeedback.senderType, 'person'), eq(kitmanFeedback.senderId, userId))
+
+      const agent = (agentId: string) =>
+        and(eq(kitmanFeedback.senderType, 'agent'), eq(kitmanFeedback.senderId, agentId))
+
+      switch (actor.actorType) {
+        case 'human':
+          return person(actor.userId)
+        case 'delegated_agent':
+          return or(person(actor.delegatedByUserId), agent(actor.actorId))
+        case 'agent':
+          return agent(actor.actorId)
+      }
+    }
+
+    const sentColumns = (actor: ActorContext) => ({
+      id: kitmanFeedback.id,
+      kind: kitmanFeedback.kind,
+      ownPayload: sql`CASE WHEN ${ownSubmission(actor)} THEN ${kitmanFeedback.payload} END`.mapWith(
+        kitmanFeedback.payload
+      ),
+      resolution: kitmanFeedback.resolution,
+      fixReleaseTag: kitmanFeedback.fixReleaseTag,
+      createdAt: kitmanFeedback.createdAt,
+      cursorAt: utcCursorInstantOf(kitmanFeedback.createdAt),
+      stateCategory: taskRows.stateCategory
+    })
+
+    type SentRow = {
+      readonly id: string
+      readonly kind: 'bug' | 'idea'
+      readonly ownPayload: unknown
+      readonly resolution: string | null
+      readonly fixReleaseTag: string | null
+      readonly createdAt: Date
+      readonly stateCategory: TaskStateCategory | null
+    }
+
+    const sent = (row: SentRow): SentFeedback => ({
+      id: row.id,
+      kind: row.kind,
+      // SAFETY: only a validated payload is ever filed.
+      ...(row.ownPayload === null ? undefined : { payload: row.ownPayload as NonNullable<SentFeedback['payload']> }),
+      status: row.stateCategory === null ? 'received' : feedbackStatus(row.stateCategory, row.resolution !== null),
+      ...(row.resolution === null ? undefined : { resolution: row.resolution }),
+      ...(row.fixReleaseTag === null ? undefined : { fixReleaseTag: row.fixReleaseTag }),
+      createdAt: row.createdAt.toISOString()
+    })
+
+    const sentQuery = (actor: ActorContext, where: SQL | undefined) =>
+      db
+        .select(sentColumns(actor))
+        .from(kitmanFeedback)
+        .leftJoin(taskRows, eq(taskRows.id, kitmanFeedback.taskId))
+        .where(where)
+        .orderBy(desc(kitmanFeedback.createdAt), desc(kitmanFeedback.id))
+
+    const list = (actor: ActorContext, workspaceId: string, query: SentFeedbackListQuery = {}) =>
+      Effect.gen(function* () {
+        yield* access.requireWorkspaceMember(actor, workspaceId)
+
+        const limit = query.limit ?? defaultListLimit
+        const after = query.cursor === undefined ? undefined : yield* decodeListCursor(query.cursor, workspaceId)
+
+        const rows = yield* sentQuery(
+          actor,
+          and(
+            eq(kitmanFeedback.senderWorkspaceId, workspaceId),
+            after === undefined
+              ? undefined
+              : sql`(${kitmanFeedback.createdAt}, ${kitmanFeedback.id}) < (${after.createdAt}::timestamptz, ${after.id})`
+          )
+        ).limit(limit + 1)
+
+        const page = rows.slice(0, limit)
+        const last = page.at(-1)
+
+        return {
+          items: page.map(sent),
+          ...(rows.length > limit && last !== undefined
+            ? { nextCursor: encodeListCursor(workspaceId, last) }
+            : undefined)
+        }
+      }).pipe(Effect.mapError(toError))
+
+    const get = (actor: ActorContext, workspaceId: string, feedbackId: string) =>
+      Effect.gen(function* () {
+        yield* access.requireWorkspaceMember(actor, workspaceId)
+
+        const [item] = yield* sentQuery(
+          actor,
+          and(eq(kitmanFeedback.senderWorkspaceId, workspaceId), eq(kitmanFeedback.id, feedbackId))
+        )
+
+        // Another Workspace's Feedback reads as missing, not forbidden.
+        if (item === undefined) return yield* new NotFoundError('Feedback not found')
+
+        return sent(item)
+      }).pipe(Effect.mapError(toError))
+
+    const triageTeamInDestination = (teamId: string, workspaceId: string) =>
+      db
+        .select({ id: teams.id })
+        .from(teams)
+        .where(and(eq(teams.id, teamId), eq(teams.organizationId, workspaceId)))
+        .pipe(Effect.map(rows => rows.length > 0))
+
+    const isTriager = (userId: string, teamId: string) =>
+      db
+        .select({ id: teamMembers.id })
+        .from(teamMembers)
+        .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, userId)))
+        .pipe(Effect.map(rows => rows.length > 0))
+
+    const triagerIn = (person: string, teamId: string, workspaceId: string) =>
+      sql`EXISTS (SELECT 1 FROM ${teamMembers} JOIN ${teams} ON ${teams.id} = ${teamMembers.teamId} WHERE ${teamMembers.teamId} = ${teamId} AND ${teams.organizationId} = ${workspaceId} AND ${teamMembers.userId} = ${person})`
+
+    const linkedTaskReadable = (person: string, workspaceId: string) =>
+      sql`EXISTS (SELECT 1 FROM ${taskRows} WHERE ${taskRows.id} = ${kitmanFeedback.taskId} AND ${taskRows.workspaceId} = ${workspaceId} AND ${readableTeam(taskRows.teamId, { person })})`
+
+    const resolve = (actor: ActorContext, taskId: string, input: FeedbackResolve) =>
+      Effect.gen(function* () {
+        if (destination === undefined) return yield* refuse('not_configured')
+
+        // A delegated tool publishes for its person; an agent acting alone never does.
+        const person = isPerson(actor)
+          ? actor.userId
+          : actor.actorType === 'delegated_agent'
+            ? actor.delegatedByUserId
+            : undefined
+
+        if (person === undefined) return yield* refuse('not_triager')
+
+        // Authority is checked in the write itself, so a change after any read cannot slip past it.
+        const updated = yield* db
+          .update(kitmanFeedback)
+          .set({ resolution: input.resolution, fixReleaseTag: input.fixReleaseTag ?? null })
+          .where(
+            and(
+              eq(kitmanFeedback.taskId, taskId),
+              triagerIn(person, destination.teamId, destination.workspaceId),
+              linkedTaskReadable(person, destination.workspaceId)
+            )
+          )
+          .returning({ id: kitmanFeedback.id })
+
+        if (updated.length > 0) return { taskId, feedback: updated.length }
+
+        if (!(yield* triageTeamInDestination(destination.teamId, destination.workspaceId)))
+          return yield* refuse('not_configured')
+
+        if (!(yield* isTriager(person, destination.teamId))) return yield* refuse('not_triager')
+
+        return yield* refuse('not_feedback_task')
+      }).pipe(Effect.mapError(error => asHttp(toError(error))))
+
     return KitmanFeedbackService.of({
+      list,
+      get,
+      resolve,
       preview: (actor, workspaceId, input) => previewFeedback(deps, actor, workspaceId, input),
       send: (actor, workspaceId, input) => sendFeedback(deps, actor, workspaceId, input),
       sendBug: (actor, workspaceId, input) => sendFeedbackBug(deps, actor, workspaceId, input)

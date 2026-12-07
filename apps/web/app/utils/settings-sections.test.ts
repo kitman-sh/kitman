@@ -24,6 +24,7 @@ describe('Settings sections', () => {
           'Delivery and releases',
           'Agent boundaries',
           'Transcripts and data',
+          'Kitman Feedback',
           'Audit log'
         ]
       ]

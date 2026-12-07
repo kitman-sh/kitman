@@ -1029,6 +1029,16 @@ async function submitAction() {
                 />
               </section>
             </template>
+            <template v-if="section.id === 'feedback'">
+              <section id="feedback" class="kitman-settings-section" aria-labelledby="settings-heading">
+                <div class="kitman-settings-section-heading">
+                  <div>
+                    <p>The bugs and ideas this Workspace sent Kitman, where each stands, and how Kitman resolved it.</p>
+                  </div>
+                </div>
+                <SettingsFeedback v-if="selectedWorkspaceId" :workspace-id="selectedWorkspaceId" />
+              </section>
+            </template>
             <template v-if="section.id === 'kits'">
               <section id="kits" class="kitman-settings-section" aria-labelledby="kits-heading">
                 <div class="kitman-settings-section-heading">

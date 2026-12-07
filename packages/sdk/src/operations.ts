@@ -318,6 +318,30 @@ const operationSpecs: readonly OperationSpec[] = [
       'Send the previewed Kitman Feedback by its previewToken, unchanged; only a person sends it, and agents never send ideas.'
   },
   {
+    name: 'listFeedback',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['feedback', 'list'],
+    tags: ['workspaces'],
+    summary:
+      "This Workspace's Kitman Feedback, newest first in pages of options.limit (default 50, at most 100) continued by options.cursor from nextCursor: each one's kind, status (received, triaged, in_progress, resolved, declined), and the resolution and fix Release tag Kitman's triagers published; the payload only of the reader's own. Never the Task it was filed as or that Task's comments."
+  },
+  {
+    name: 'getFeedback',
+    parameters: ['workspaceId', 'feedbackId'],
+    namespacePath: ['feedback', 'get'],
+    tags: ['workspaces'],
+    summary: "One of this Workspace's Kitman Feedback, as feedback.list shows it; another Workspace's is not found."
+  },
+  {
+    name: 'resolveFeedback',
+    parameters: ['taskId', 'input'],
+    namespacePath: ['feedback', 'resolve'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary:
+      "Publish how the Feedback Task taskId was resolved, with an optional fixReleaseTag, to every sender of Feedback filed as it; only a member of Kitman's configured triage Team. A completed Task's Feedback reads resolved only once this is published."
+  },
+  {
     name: 'sendFeedbackBug',
     parameters: ['workspaceId', 'input'],
     namespacePath: ['feedback', 'sendBug'],

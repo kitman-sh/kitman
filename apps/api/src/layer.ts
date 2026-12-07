@@ -270,7 +270,8 @@ const AgentToolServiceAppLive = AgentToolServiceLive.pipe(
       TaskExecutionRecordServiceAppLive,
       TaskAssetServiceAppLive,
       WorkspaceAccessAppLive,
-      WorkspaceServiceAppLive
+      WorkspaceServiceAppLive,
+      KitmanFeedbackServiceAppLive
     )
   )
 )

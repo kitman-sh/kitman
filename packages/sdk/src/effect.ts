@@ -319,6 +319,11 @@ import type {
   FeedbackPreviewRequest,
   FeedbackReceipt,
   FeedbackSend,
+  FeedbackResolve,
+  FeedbackResolution,
+  SentFeedback,
+  SentFeedbackList,
+  SentFeedbackListQuery,
   ReleaseComparison,
   ReleaseDetail,
   ReleaseList,
@@ -881,6 +886,36 @@ export class KitmanEffectClient {
 
   sendFeedbackBug(workspaceId: string, input: FeedbackBugSend): Effect.Effect<FeedbackReceipt, KitmanClientError> {
     return this.request('sendFeedbackBug', `/workspaces/${segment(workspaceId)}/feedback/bugs`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  listFeedback(
+    workspaceId: string,
+    options: SentFeedbackListQuery = {}
+  ): Effect.Effect<SentFeedbackList, KitmanClientError> {
+    const search = new URLSearchParams()
+
+    if (options.limit !== undefined) search.set('limit', String(options.limit))
+
+    if (options.cursor !== undefined) search.set('cursor', options.cursor)
+    const query = search.size === 0 ? '' : `?${search.toString()}`
+
+    return this.request('listFeedback', `/workspaces/${segment(workspaceId)}/feedback${query}`, {
+      headers: this.headers()
+    })
+  }
+
+  getFeedback(workspaceId: string, feedbackId: string): Effect.Effect<SentFeedback, KitmanClientError> {
+    return this.request('getFeedback', `/workspaces/${segment(workspaceId)}/feedback/${segment(feedbackId)}`, {
+      headers: this.headers()
+    })
+  }
+
+  resolveFeedback(taskId: string, input: FeedbackResolve): Effect.Effect<FeedbackResolution, KitmanClientError> {
+    return this.request('resolveFeedback', `/tasks/${segment(taskId)}/feedback/resolution`, {
       method: 'POST',
       headers: this.headers(true),
       body: JSON.stringify(input)

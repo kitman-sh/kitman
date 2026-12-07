@@ -17,7 +17,10 @@ import {
   FeedbackPreview,
   FeedbackPreviewRequest,
   FeedbackReceipt,
-  FeedbackSend
+  FeedbackSend,
+  SentFeedback,
+  SentFeedbackList,
+  SentFeedbackListQuery
 } from '@kitman/core/kitman-feedback'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -209,6 +212,35 @@ export const WorkspaceRoutes = new Elysia({ prefix: '/workspaces', tags: ['Works
       body: standard(FeedbackSend),
       params: standard(Schema.Struct({ workspaceId: Schema.String })),
       response: { 200: standardResponse(FeedbackReceipt) }
+    }
+  )
+  .get(
+    '/:workspaceId/feedback',
+    ({ params, query, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(Effect.flatMap(KitmanFeedbackService, feedback => feedback.list(actor, params.workspaceId, query)))
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      query: standard(SentFeedbackListQuery),
+      response: { 200: standardResponse(SentFeedbackList) }
+    }
+  )
+  .get(
+    '/:workspaceId/feedback/:feedbackId',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.flatMap(KitmanFeedbackService, feedback => feedback.get(actor, params.workspaceId, params.feedbackId))
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String, feedbackId: Schema.String })),
+      response: { 200: standardResponse(SentFeedback) }
     }
   )
   .post(

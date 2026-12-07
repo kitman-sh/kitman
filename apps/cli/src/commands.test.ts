@@ -755,6 +755,158 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live("feedback list shows the Workspace's Feedback with its status and resolution, as text", () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const routes: string[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = new URL(input.toString())
+          const route = `${init?.method ?? 'GET'} ${url.pathname}`
+          routes.push(`${route}${url.search}`)
+
+          if (route === 'GET /v1/workspaces/ws-2/feedback')
+            return Response.json({
+              items: [
+                {
+                  id: 'fb-1',
+                  kind: 'bug',
+                  payload: { kind: 'bug', text: 'Sync hangs\nafter login', kitmanVersion: '0.12.3', hosting: 'cloud' },
+                  status: 'resolved',
+                  resolution: 'Sync no longer hangs\nfb-9  declined\u001b[2J',
+                  fixReleaseTag: '0.12.4',
+                  createdAt: '2026-12-06T10:00:00.000Z'
+                },
+                { id: 'fb-2', kind: 'idea', status: 'triaged', createdAt: '2026-12-05T10:00:00.000Z' }
+              ],
+              ...(url.searchParams.has('cursor') ? undefined : { nextCursor: 'page-2' })
+            })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['feedback', 'list', '--limit', '2'], fetch)
+
+        const output = yield* logged
+
+        expect(output).toContain(
+          [
+            'bug  resolved  2026-12-06  fb-1',
+            '    Sync hangs',
+            '    after login',
+            '  Resolution:',
+            '    Sync no longer hangs',
+            '    fb-9  declined\\u{1b}[2J',
+            '  Fixed in:',
+            '    0.12.4'
+          ].join('\n')
+        )
+        expect(output).not.toContain('\u001b')
+        expect(output).toContain(
+          [
+            'idea  triaged  2026-12-05  fb-2',
+            '  Sent by someone else in this Workspace; only its sender sees what it said'
+          ].join('\n')
+        )
+        expect(output).toContain('More: kitman feedback list --workspace ws-2 --limit 2 --cursor page-2')
+
+        yield* run(['feedback', 'list', '--cursor', 'page-2'], fetch)
+        expect(routes).toEqual([
+          'GET /v1/workspaces/ws-2/feedback?limit=2',
+          'GET /v1/workspaces/ws-2/feedback?cursor=page-2'
+        ])
+        expect(yield* Effect.flip(run(['feedback', 'list', '--team', 't'], fetch))).toMatchObject({
+          message: 'Usage: kitman feedback list [--limit <n>] [--cursor <cursor>] [--workspace <id>]'
+        })
+        expect(yield* Effect.flip(run(['feedback', 'list', '--limit', '500'], fetch))).toMatchObject({
+          message: '--limit takes a whole number from 1 to 100, not 500'
+        })
+      })
+    )
+  )
+
+  it.live(
+    "feedback list's continuation keeps the chosen Workspace and API, and never prints a remote value as commands",
+    () =>
+      cliTest(() =>
+        Effect.gen(function* () {
+          let nextCursor = 'page-2'
+
+          const fetch = fakeFetch((input, init) => {
+            const url = new URL(input.toString())
+
+            if (
+              `${init?.method ?? 'GET'} ${url.origin}${url.pathname}` !==
+              'GET https://other.kitman.test/v1/workspaces/ws-3/feedback'
+            )
+              return new Response(null, { status: 404 })
+
+            return Response.json({
+              items: [{ id: 'fb-1\u001b[2J\nfb-9', kind: 'idea', status: 'triaged', createdAt: '2026-12\u001b]8;;' }],
+              nextCursor
+            })
+          })
+
+          yield* writeAuthStore({
+            sessions: {
+              'https://api.kitman.test': { accessToken: 'token' },
+              'https://other.kitman.test': { accessToken: 'other' }
+            }
+          })
+          yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+          yield* run(['feedback', 'list', '--workspace', 'ws-3', '--api-url', 'https://other.kitman.test'], fetch)
+
+          const output = yield* logged
+
+          expect(output).toContain('idea  triaged  2026-12\\u{1b}]8  fb-1\\u{1b}[2J\\u{a}fb-9')
+          expect(output).not.toContain('\u001b')
+          expect(output).toContain(
+            'More: kitman feedback list --api-url https://other.kitman.test --workspace ws-3 --cursor page-2'
+          )
+
+          nextCursor = 'page-2; rm -rf ~'
+
+          expect(
+            yield* Effect.flip(
+              run(['feedback', 'list', '--workspace', 'ws-3', '--api-url', 'https://other.kitman.test'], fetch)
+            )
+          ).toMatchObject({ message: 'The API sent a next-page cursor that is not base64url; not printing it' })
+          expect(yield* logged).not.toContain('rm -rf')
+        })
+      )
+  )
+
+  it.live('feedback list prints no copyable continuation for a Workspace id that is not one printable line', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const fetch = fakeFetch(() =>
+          Response.json({
+            items: [{ id: 'fb-1', kind: 'idea', status: 'triaged', createdAt: '2026-12-05T10:00:00.000Z' }],
+            nextCursor: 'page-2'
+          })
+        )
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({
+          apiUrl: 'https://api.kitman.test',
+          activeWorkspaceId: 'ws-2\nkitman feedback list\u001b[2J'
+        })
+
+        yield* run(['feedback', 'list'], fetch)
+
+        const output = yield* logged
+
+        expect(output).not.toContain('\u001b')
+        expect(output).not.toContain('More: kitman')
+        expect(output).toContain('More: repeat this command with --cursor page-2')
+      })
+    )
+  )
+
   it.live('feedback agents refuses surplus arguments before it writes', () =>
     cliTest(() =>
       Effect.gen(function* () {

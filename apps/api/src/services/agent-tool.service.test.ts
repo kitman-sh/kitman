@@ -61,6 +61,7 @@ import { WorkspaceAccessService } from './workspace-access.service'
 import { WorkspaceService } from './workspace.service'
 import { TaskDependencyService } from './task-dependency.service'
 import { TaskExecutionRecordService } from './task-execution-record.service'
+import { KitmanFeedbackService } from './kitman-feedback.service'
 import { taskFixture } from '../test/task-fixtures'
 
 const actor: ActorContext = {
@@ -444,6 +445,7 @@ function createService(
     readonly contextPackLatestCalls?: ContextPackLatestCall[]
     readonly contextPackRetrieveCalls?: ContextPackRetrieveCall[]
     readonly contextFeedbackRecordCalls?: ContextFeedbackRecordCall[]
+    readonly feedbackCalls?: { readonly operation: string; readonly actor: ActorContext; readonly args: unknown }[]
     readonly session?: Session
     readonly endedSession?: Session
     readonly sessions?: readonly Session[]
@@ -588,6 +590,37 @@ function createService(
             return input.retrievedContext ?? retrievedContext
           }),
         invalidateTask: () => Effect.void
+      })
+    ),
+    Context.add(
+      KitmanFeedbackService,
+      KitmanFeedbackService.of({
+        preview: () => Effect.die('not used'),
+        send: () => Effect.die('not used'),
+        sendBug: () => Effect.die('not used'),
+        list: (actualActor, workspaceId, query) =>
+          Effect.sync(() => {
+            input.feedbackCalls?.push({ operation: 'list', actor: actualActor, args: { workspaceId, query } })
+
+            return { items: [] }
+          }),
+        get: (actualActor, workspaceId, feedbackId) =>
+          Effect.sync(() => {
+            input.feedbackCalls?.push({ operation: 'get', actor: actualActor, args: { workspaceId, feedbackId } })
+
+            return {
+              id: feedbackId,
+              kind: 'bug' as const,
+              status: 'received' as const,
+              createdAt: '2026-12-06T10:00:00.000Z'
+            }
+          }),
+        resolve: (actualActor, taskId, resolveInput) =>
+          Effect.sync(() => {
+            input.feedbackCalls?.push({ operation: 'resolve', actor: actualActor, args: { taskId, resolveInput } })
+
+            return { taskId, feedback: 1 }
+          })
       })
     ),
     Context.add(
@@ -1668,6 +1701,33 @@ describe('AgentToolServiceLive', () => {
 
       expect(yield* service.dispatch(actor, 'kitman_get_context_pack_retrieval_ref', input)).toEqual(retrievedContext)
       expect(contextPackRetrieveCalls).toEqual([{ actor, input }])
+    })
+  )
+
+  it.effect("routes hosted Code Mode's Kitman Feedback operations to the Feedback service as the caller", () =>
+    Effect.gen(function* () {
+      const feedbackCalls: { readonly operation: string; readonly actor: ActorContext; readonly args: unknown }[] = []
+      const service = yield* Effect.promise(() => createService({ feedbackCalls }))
+
+      yield* service.dispatch(actor, 'listFeedback', { workspaceId: 'ws-1', options: { limit: 10 } })
+      yield* service.dispatch(actor, 'getFeedback', { workspaceId: 'ws-1', feedbackId: 'fb-1' })
+      expect(
+        yield* service.dispatch(actor, 'resolveFeedback', { taskId: 'task-1', input: { resolution: 'Fixed' } })
+      ).toEqual({ taskId: 'task-1', feedback: 1 })
+      expect(feedbackCalls).toEqual([
+        { operation: 'list', actor, args: { workspaceId: 'ws-1', query: { limit: 10 } } },
+        { operation: 'get', actor, args: { workspaceId: 'ws-1', feedbackId: 'fb-1' } },
+        { operation: 'resolve', actor, args: { taskId: 'task-1', resolveInput: { resolution: 'Fixed' } } }
+      ])
+
+      for (const args of [
+        { taskId: 'task-1', input: { resolution: '' } },
+        { taskId: 'task-1', input: {}, extra: 1 }
+      ])
+        expect(
+          Cause.squash(yield* Effect.flip(Effect.sandbox(service.dispatch(actor, 'resolveFeedback', args))))
+        ).toBeInstanceOf(InvalidAgentCapabilityArgumentsError)
+      expect(feedbackCalls).toHaveLength(3)
     })
   )
 

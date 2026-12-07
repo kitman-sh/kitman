@@ -1107,6 +1107,34 @@ describe('KitmanClient', () => {
     })
   )
 
+  it.effect('reads and resolves Kitman Feedback through the typed feedback namespace', () =>
+    Effect.gen(function* () {
+      const requests: RecordedRequest[] = []
+
+      const fetchImpl = testFetch(request =>
+        Effect.map(recordRequest(request), recorded => {
+          requests.push(recorded)
+
+          return recorded.method === 'POST'
+            ? Response.json({ taskId: 'task-1', feedback: 1 })
+            : Response.json({ items: [], nextCursor: 'next' })
+        })
+      )
+
+      const client = new KitmanClient({ baseUrl: 'https://api.kitman.test', fetch: fetchImpl })
+
+      const page = yield* Effect.promise(() => client.feedback.list('workspace-1', { limit: 20, cursor: 'c1' }))
+      const resolved = yield* Effect.promise(() => client.feedback.resolve('task-1', { resolution: 'Fixed' }))
+
+      expect(page.nextCursor).toBe('next')
+      expect(resolved.feedback).toBe(1)
+      expect(requests.map(request => `${request.method} ${request.url}`)).toEqual([
+        'GET https://api.kitman.test/v1/workspaces/workspace-1/feedback?limit=20&cursor=c1',
+        'POST https://api.kitman.test/v1/tasks/task-1/feedback/resolution'
+      ])
+    })
+  )
+
   it.effect("approves a check under the check's name", () =>
     Effect.gen(function* () {
       const requests: RecordedRequest[] = []

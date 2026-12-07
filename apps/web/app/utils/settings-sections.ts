@@ -41,6 +41,7 @@ export const settingsGroups: readonly { readonly label: string; readonly section
       section('releases', 'Delivery and releases', 'i-lucide-rocket'),
       section('boundaries', 'Agent boundaries', 'i-lucide-shield'),
       section('transcripts', 'Transcripts and data', 'i-lucide-history'),
+      section('feedback', 'Kitman Feedback', 'i-lucide-message-square'),
       section('audit', 'Audit log', 'i-lucide-book-open')
     ]
   }

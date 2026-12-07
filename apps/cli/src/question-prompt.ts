@@ -26,8 +26,11 @@ const terminalControl = /[\p{Cc}\u2028\u2029\u202A-\u202E\u2066-\u2069]/gu
 const visible = (control: string) => `\\u{${control.codePointAt(0)?.toString(16)}}`
 
 /** Every line of a value indented, its other controls shown as escapes, so none can move to or pass for a label. */
-const valueLines = (value: string, by: string) =>
+export const valueLines = (value: string, by: string) =>
   value.split(/\r\n|\r|\n/).map(line => `${by}${line.replaceAll(terminalControl, visible)}`)
+
+/** A value on one line, every control shown as an escape. */
+export const inlineValue = (value: string) => value.replaceAll(terminalControl, visible)
 
 const splitLines = (split: NonNullable<Asked['split']>) => [
   '  Split would move these acceptance criteria to new Tasks',

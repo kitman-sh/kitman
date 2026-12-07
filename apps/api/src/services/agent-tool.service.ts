@@ -1,4 +1,11 @@
 import {
+  FeedbackResolve,
+  SentFeedbackListQuery,
+  type FeedbackResolution,
+  type SentFeedback,
+  type SentFeedbackList
+} from '@kitman/core/kitman-feedback'
+import {
   DefaultContextPackMode,
   KitmanAgentCapabilities,
   type TeamReference,
@@ -28,6 +35,7 @@ import { TaskService } from './task.service'
 import { TaskThreadService } from './task-thread.service'
 import { requireTeamContentAccessForActor, WorkspaceAccessService, teamContent } from './workspace-access.service'
 import { WorkspaceService } from './workspace.service'
+import { KitmanFeedbackService } from './kitman-feedback.service'
 
 type AgentToolCapability = (typeof KitmanAgentCapabilities)[number]
 
@@ -42,7 +50,26 @@ type AgentToolCapabilityInput<Name extends AgentToolCapabilityName> = AgentToolC
 
 type AgentToolCapabilityOutput<Name extends AgentToolCapabilityName> = AgentToolCapabilityFor<Name>['output']['Type']
 
-export type AgentToolDispatchOutput = AgentToolCapabilityOutput<AgentToolCapabilityName>
+export type AgentToolDispatchOutput =
+  | AgentToolCapabilityOutput<AgentToolCapabilityName>
+  | SentFeedbackList
+  | SentFeedback
+  | FeedbackResolution
+
+/** Public operations hosted Code Mode reaches by name, with the arguments their SDK descriptors take. */
+const feedbackOperationArguments = {
+  listFeedback: Schema.Struct({ workspaceId: Schema.String, options: Schema.optionalKey(SentFeedbackListQuery) }),
+  getFeedback: Schema.Struct({ workspaceId: Schema.String, feedbackId: Schema.String }),
+  resolveFeedback: Schema.Struct({ taskId: Schema.String, input: FeedbackResolve })
+}
+
+const feedbackOperationArgumentsOf = <Name extends keyof typeof feedbackOperationArguments, ArgsType>(
+  name: Name,
+  args: ArgsType
+) =>
+  Schema.decodeUnknownEffect(feedbackOperationArguments[name])(args, { onExcessProperty: 'error' }).pipe(
+    Effect.mapError(error => new InvalidAgentCapabilityArgumentsError(name, error.message))
+  )
 
 const DefaultSearchLimit = 10
 
@@ -343,6 +370,7 @@ export const AgentToolServiceLive = Layer.effect(
     const repoBindingService = yield* RepoBindingService
     const workspaceAccess = yield* WorkspaceAccessService
     const workspaceService = yield* WorkspaceService
+    const kitmanFeedback = yield* KitmanFeedbackService
 
     const requireTeamContentAccess = (
       actor: ActorContext,
@@ -1022,6 +1050,24 @@ export const AgentToolServiceLive = Layer.effect(
     return AgentToolService.of({
       dispatch: (actor, capabilityName, args) =>
         Effect.gen(function* () {
+          if (capabilityName === 'listFeedback') {
+            const input = yield* feedbackOperationArgumentsOf('listFeedback', args)
+
+            return yield* kitmanFeedback.list(actor, input.workspaceId, input.options)
+          }
+
+          if (capabilityName === 'getFeedback') {
+            const input = yield* feedbackOperationArgumentsOf('getFeedback', args)
+
+            return yield* kitmanFeedback.get(actor, input.workspaceId, input.feedbackId)
+          }
+
+          if (capabilityName === 'resolveFeedback') {
+            const input = yield* feedbackOperationArgumentsOf('resolveFeedback', args)
+
+            return yield* kitmanFeedback.resolve(actor, input.taskId, input.input)
+          }
+
           if (!isAgentToolCapabilityName(capabilityName)) {
             return yield* new UnsupportedAgentCapabilityError(capabilityName)
           }

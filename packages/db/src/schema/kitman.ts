@@ -378,10 +378,15 @@ export const kitmanFeedback = pgTable(
     senderRunId: text('sender_run_id'),
     taskId: text('task_id'),
     status: text('status').$type<'received'>().notNull(),
+    /** Published by a triager for every Feedback filed as one Task; senders never see the Task's thread. */
+    resolution: text('resolution'),
+    fixReleaseTag: text('fix_release_tag'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
   },
   table => [
     uniqueIndex('kitman_feedback_submission_id_unique').on(table.submissionId),
+    index('kitman_feedback_sender_workspace_idx').on(table.senderWorkspaceId, table.createdAt),
+    index('kitman_feedback_task_idx').on(table.taskId),
     check('kitman_feedback_kind_check', sql`${table.kind} IN ('bug', 'idea')`),
     check('kitman_feedback_sender_type_check', sql`${table.senderType} IN ('person', 'agent')`),
     check('kitman_feedback_status_check', sql`${table.status} IN ('received')`)

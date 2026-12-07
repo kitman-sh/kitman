@@ -53,6 +53,8 @@ import { TaskAssetService } from '../services/task-asset.service'
 import { TaskService } from '../services/task.service'
 import { TaskExecutionRecordService } from '../services/task-execution-record.service'
 import { TaskThreadService } from '../services/task-thread.service'
+import { KitmanFeedbackService } from '../services/kitman-feedback.service'
+import { FeedbackResolution, FeedbackResolve } from '@kitman/core/kitman-feedback'
 import type { RunnerService } from '../services/runner.service'
 import { LiveEventService } from '../services/live-event.service'
 import { ContextPackService } from '../services/context-pack.service'
@@ -84,6 +86,7 @@ type TaskRouteContext = {
     | TeamService
     | WorkspaceAccessService
     | LiveEventService
+    | KitmanFeedbackService
   >
 }
 
@@ -140,6 +143,20 @@ function requireContentAccess(
 }
 
 export const TaskRoutes = new Elysia({ tags: ['Tasks'] })
+  .post(
+    '/tasks/:taskId/feedback/resolution',
+    ({ body, params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseTaskRouteContext(actorCandidate, runCandidate)
+
+      return run(Effect.flatMap(KitmanFeedbackService, feedback => feedback.resolve(actor, params.taskId, body)))
+    },
+    {
+      body: standard(FeedbackResolve),
+      params: standard(Schema.Struct({ taskId: Schema.String })),
+      response: { 200: standardResponse(FeedbackResolution) }
+    }
+  )
   .get(
     '/teams/:teamId/tasks',
     ({ params, query, ...context }) => {

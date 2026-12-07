@@ -82,7 +82,8 @@ import type {
   RunnerSettings,
   RunnerSettingsUpdate,
   RunnerUpdateDrainReport,
-  ResourceClaimList
+  ResourceClaimList,
+  SentFeedback
 } from '@kitman/core'
 import {
   DefaultReleaseChannel,
@@ -217,7 +218,13 @@ import { browserLogin, openBrowser, parseCallbackUrl, revokeToken, toStoredSessi
 import { downloadVerified, localFileName, putPresignedAsset, send } from './assets'
 import { printJson, table } from './output'
 import { createOperationalCliClient, idempotencyKey, CapabilityUnsupported, parseJsonInput } from './operational'
-import { answerPrompt, questionLines as questionPromptLines, readReply } from './question-prompt'
+import {
+  answerPrompt,
+  inlineValue,
+  questionLines as questionPromptLines,
+  readReply,
+  valueLines
+} from './question-prompt'
 import { initCommand, pairCommand, restartRunnerService, runnerServiceName, runnerServiceState } from './init'
 import { machineRunnerCommand } from './machine-runners'
 import { scaffoldKit } from './scaffold'
@@ -1053,6 +1060,9 @@ const feedbackAgentsOptions = new Set(['--workspace', '--api-url', '--json'])
 
 function feedbackCommand(args: readonly string[]) {
   return Effect.gen(function* () {
+    // List reads its own flags, which the shared parser does not know.
+    if (args[1] === 'list') return yield* feedbackList(args.slice(2))
+
     const command = parseCommand(args)
 
     if (command.action === 'send') return yield* feedbackSend(args.slice(2))
@@ -1112,6 +1122,98 @@ function feedbackCommand(args: readonly string[]) {
         : ''
 
     return yield* Console.log(`Agents in this Workspace ${state} Kitman Feedback bugs${source}`)
+  })
+}
+
+const feedbackListUsage = 'Usage: kitman feedback list [--limit <n>] [--cursor <cursor>] [--workspace <id>]'
+
+const feedbackCursorPattern = /^[A-Za-z0-9_-]+$/
+
+const commandWord = (text: string) => (/^[\w.:/@%+=,-]+$/.test(text) ? text : shellWord(text))
+
+const isOneTerminalLine = (text: string) => /^[\x20-\x7e]+$/.test(text)
+
+const feedbackSummaryLines = (item: SentFeedback) => {
+  if (item.payload === undefined) return ['  Sent by someone else in this Workspace; only its sender sees what it said']
+
+  if ('text' in item.payload) return valueLines(item.payload.text, '    ')
+
+  return [`  An agent's bug report from ${item.payload.evidence.failures.length} failed Run(s)`]
+}
+
+const sentFeedbackLines = (item: SentFeedback) => [
+  `${item.kind}  ${item.status}  ${inlineValue(item.createdAt.slice(0, 10))}  ${inlineValue(item.id)}`,
+  ...feedbackSummaryLines(item),
+  ...(item.resolution === undefined ? [] : ['  Resolution:', ...valueLines(item.resolution, '    ')]),
+  ...(item.fixReleaseTag === undefined ? [] : ['  Fixed in:', ...valueLines(item.fixReleaseTag, '    ')])
+]
+
+function feedbackList(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const flags: CommandFlags = {}
+    let limit: number | undefined
+    let cursor: string | undefined
+
+    for (let index = 0; index < args.length; index += 1) {
+      const arg = args[index] ?? ''
+      const value = args[index + 1]
+
+      if (!['--workspace', '--api-url', '--limit', '--cursor'].includes(arg))
+        return yield* new CliError({ message: feedbackListUsage })
+
+      if (value === undefined || value.startsWith('-'))
+        return yield* new CliError({ message: `${arg} requires a value` })
+      index += 1
+
+      if (arg === '--workspace') flags.workspace = value
+      else if (arg === '--api-url') flags.apiUrl = value
+      else if (arg === '--cursor') cursor = value
+      else {
+        limit = Number(value)
+
+        if (!Number.isInteger(limit) || limit < 1 || limit > 100)
+          return yield* new CliError({ message: `--limit takes a whole number from 1 to 100, not ${value}` })
+      }
+    }
+
+    if (flags.apiUrl !== undefined && !isHttpUrl(flags.apiUrl))
+      return yield* new CliError({ message: `--api-url takes an http or https URL, not ${flags.apiUrl}` })
+
+    const apiUrl = yield* resolveApiUrl(flags.apiUrl)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+
+    const workspaceId = yield* activeWorkspaceId(flags)
+
+    const { items, nextCursor } = yield* client.listFeedback(workspaceId, {
+      ...(limit === undefined ? undefined : { limit }),
+      ...(cursor === undefined ? undefined : { cursor })
+    })
+
+    if (items.length === 0 && cursor === undefined)
+      return yield* Console.log('This Workspace has sent no Kitman Feedback')
+
+    for (const item of items) yield* Console.log(sentFeedbackLines(item).join('\n'))
+
+    if (nextCursor === undefined) return
+
+    if (!feedbackCursorPattern.test(nextCursor))
+      return yield* new CliError({ message: 'The API sent a next-page cursor that is not base64url; not printing it' })
+
+    if (!isOneTerminalLine(workspaceId) || (flags.apiUrl !== undefined && !isOneTerminalLine(flags.apiUrl)))
+      return yield* Console.log(`More: repeat this command with --cursor ${nextCursor}`)
+
+    const continuation = [
+      'kitman feedback list',
+      ...(flags.apiUrl === undefined ? [] : ['--api-url', commandWord(flags.apiUrl)]),
+      '--workspace',
+      commandWord(workspaceId),
+      ...(limit === undefined ? [] : ['--limit', String(limit)]),
+      '--cursor',
+      nextCursor
+    ]
+
+    yield* Console.log(`More: ${continuation.join(' ')}`)
   })
 }
 

@@ -359,7 +359,12 @@ import type {
   FeedbackPreview,
   FeedbackPreviewRequest,
   FeedbackReceipt,
-  FeedbackSend
+  FeedbackSend,
+  FeedbackResolve,
+  FeedbackResolution,
+  SentFeedback,
+  SentFeedbackList,
+  SentFeedbackListQuery
 } from '@kitman/core'
 
 export type {
@@ -517,6 +522,7 @@ export class KitmanClient {
   readonly memories!: KitmanSdkNamespaces['memories']
   readonly sessions!: KitmanSdkNamespaces['sessions']
   readonly contextPacks!: KitmanSdkNamespaces['contextPacks']
+  readonly feedback!: KitmanSdkNamespaces['feedback']
 
   constructor(options: KitmanClientOptions) {
     this.effectClient = new KitmanEffectClient(options)
@@ -561,6 +567,18 @@ export class KitmanClient {
 
   sendFeedbackBug(workspaceId: string, input: FeedbackBugSend): Promise<FeedbackReceipt> {
     return this.run(this.effectClient.sendFeedbackBug(workspaceId, input))
+  }
+
+  listFeedback(workspaceId: string, options: SentFeedbackListQuery = {}): Promise<SentFeedbackList> {
+    return this.run(this.effectClient.listFeedback(workspaceId, options))
+  }
+
+  getFeedback(workspaceId: string, feedbackId: string): Promise<SentFeedback> {
+    return this.run(this.effectClient.getFeedback(workspaceId, feedbackId))
+  }
+
+  resolveFeedback(taskId: string, input: FeedbackResolve): Promise<FeedbackResolution> {
+    return this.run(this.effectClient.resolveFeedback(taskId, input))
   }
 
   getWorkspaceSetup(workspaceId: string): Promise<WorkspaceSetup> {

@@ -1,0 +1,177 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "7237dba9-e073-43b5-a107-77b3d7ada3a0",
+  "prevIds": [
+    "cc686aa1-3842-4ec2-8c48-950c62ce0ef5"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kitman_feedback",
+        "resolution"
+      ],
+      "writes": [
+        "s|col|public.kitman_feedback.resolution",
+        "n|col|public.kitman_feedback.resolution",
+        "e|col|public.kitman_feedback.resolution"
+      ],
+      "reads": [
+        "n|tbl|public.kitman_feedback",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "kitman_feedback",
+        "fix_release_tag"
+      ],
+      "writes": [
+        "s|col|public.kitman_feedback.fix_release_tag",
+        "n|col|public.kitman_feedback.fix_release_tag",
+        "e|col|public.kitman_feedback.fix_release_tag"
+      ],
+      "reads": [
+        "n|tbl|public.kitman_feedback",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kitman_feedback",
+        "kitman_feedback_sender_workspace_idx"
+      ],
+      "writes": [
+        "s|idx|public.kitman_feedback_sender_workspace_idx",
+        "n|idx|public.kitman_feedback_sender_workspace_idx",
+        "e|idx|public.kitman_feedback_sender_workspace_idx",
+        "n|rel|public.kitman_feedback_sender_workspace_idx"
+      ],
+      "reads": [
+        "n|tbl|public.kitman_feedback",
+        "n|sch|public",
+        "n|col|public.kitman_feedback.sender_workspace_id",
+        "n|col|public.kitman_feedback.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "kitman_feedback",
+        "kitman_feedback_task_idx"
+      ],
+      "writes": [
+        "s|idx|public.kitman_feedback_task_idx",
+        "n|idx|public.kitman_feedback_task_idx",
+        "e|idx|public.kitman_feedback_task_idx",
+        "n|rel|public.kitman_feedback_task_idx"
+      ],
+      "reads": [
+        "n|tbl|public.kitman_feedback",
+        "n|sch|public",
+        "n|col|public.kitman_feedback.task_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kitman_feedback",
+        "name": "resolution",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kitman_feedback",
+        "name": "fix_release_tag",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kitman_feedback",
+        "name": "kitman_feedback_sender_workspace_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "sender_workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "kitman_feedback",
+        "name": "kitman_feedback_task_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

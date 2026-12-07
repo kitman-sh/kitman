@@ -3,6 +3,8 @@ import * as Schema from 'effect/Schema'
 import { BugEvidence, BugRunId, KitmanVersion } from './bug-evidence'
 import { credentialLines } from './redaction'
 import { KitmanHosting } from './workspace'
+import { TaskThreadEntryCreate, type TaskStateCategory } from './task'
+import { isWholeNumber, Numeric } from './schema'
 
 export const FeedbackKind = Schema.Literals(['bug', 'idea'])
 
@@ -73,7 +75,9 @@ export const FeedbackRefusalReasons = [
   'agent_idea',
   'agent_bugs_off',
   'person_bug',
-  'not_configured'
+  'not_configured',
+  'not_triager',
+  'not_feedback_task'
 ] as const
 
 export class FeedbackRefused extends Schema.TaggedError<FeedbackRefused>()('FeedbackRefused', {
@@ -96,6 +100,10 @@ export class FeedbackRefused extends Schema.TaggedError<FeedbackRefused>()('Feed
         return 'People send Kitman Feedback they have previewed, with feedback.preview and feedback.send'
       case 'not_configured':
         return 'Feedback is not configured on this control plane'
+      case 'not_triager':
+        return "Only a member of Kitman's triage Team publishes a Feedback's resolution"
+      case 'not_feedback_task':
+        return 'No Kitman Feedback was filed as this Task'
     }
   }
 }
@@ -131,3 +139,76 @@ export const feedbackTaskTitle = (kind: FeedbackKind) =>
 
 /** A payload as a person previews it and as its Task's whole body. */
 export const feedbackPayloadText = (payload: FeedbackPayload) => JSON.stringify(payload, null, 2)
+
+/** What a sender sees of its Feedback's progress, mapped from the state category of the Task it was filed as. */
+export const FeedbackStatus = Schema.Literals(['received', 'triaged', 'in_progress', 'resolved', 'declined'])
+
+export type FeedbackStatus = typeof FeedbackStatus.Type
+
+/** A completed Task's Feedback stays in progress until a triager publishes its resolution. */
+export const feedbackStatus = (category: TaskStateCategory, resolutionPublished: boolean): FeedbackStatus => {
+  switch (category) {
+    case 'triage':
+      return 'received'
+    case 'backlog':
+    case 'unstarted':
+      return 'triaged'
+    case 'started':
+      return 'in_progress'
+    case 'completed':
+      return resolutionPublished ? 'resolved' : 'in_progress'
+    case 'canceled':
+    case 'duplicate':
+      return 'declined'
+  }
+}
+
+export const FeedbackFixReleaseTag = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))
+
+export const FeedbackResolve = Schema.Struct({
+  resolution: TaskThreadEntryCreate.fields.content,
+  fixReleaseTag: Schema.optionalKey(FeedbackFixReleaseTag)
+})
+
+export type FeedbackResolve = typeof FeedbackResolve.Type
+
+export const FeedbackResolution = Schema.Struct({
+  taskId: Schema.String,
+  /** How many Feedback the resolution now applies to. */
+  feedback: Schema.Int
+})
+
+export type FeedbackResolution = typeof FeedbackResolution.Type
+
+/** A Feedback as its sending Workspace sees it: never the Task it was filed as, nor that Task's thread. */
+export const SentFeedback = Schema.Struct({
+  id: Schema.String,
+  kind: FeedbackKind,
+  /** Only the reader's own; another sender's is never shown, even within the Workspace. */
+  payload: Schema.optionalKey(Schema.Union([PersonFeedbackPayload, AgentBugPayload])),
+  status: FeedbackStatus,
+  resolution: Schema.optionalKey(Schema.String),
+  fixReleaseTag: Schema.optionalKey(Schema.String),
+  createdAt: Schema.String
+})
+
+export type SentFeedback = typeof SentFeedback.Type
+
+export const SentFeedbackCursor = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512))
+
+export const SentFeedbackListQuery = Schema.Struct({
+  limit: Schema.optionalKey(
+    Numeric.check(isWholeNumber, Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100))
+  ),
+  cursor: Schema.optionalKey(SentFeedbackCursor)
+})
+
+export type SentFeedbackListQuery = typeof SentFeedbackListQuery.Type
+
+/** Newest first; nextCursor continues after the last item. */
+export const SentFeedbackList = Schema.Struct({
+  items: Schema.Array(SentFeedback),
+  nextCursor: Schema.optionalKey(SentFeedbackCursor)
+})
+
+export type SentFeedbackList = typeof SentFeedbackList.Type
