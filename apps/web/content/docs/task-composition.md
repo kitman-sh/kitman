@@ -25,7 +25,7 @@ A Team view has three tabs: Active shows unstarted and started Tasks, Backlog th
 
 ### When a change is released
 
-A merged change is not yet released. The `released` milestone tells the two apart: Kitman applies it when it has read what a full [Release](/docs/projects-and-views#what-each-release-contains) contains and every merged ChangeRequest of the Task is in a full Release of its repository, leaving out those a revert took out. A Task with ChangeRequests in two repositories gets it once both are released. A commit or link Kitman learns of after the Release counts too. It applies once per Task and Release, and the Task's timeline names the Release that moved it to anyone who may see that Release.
+A merged change is not yet released. The `released` milestone tells the two apart: Kitman applies it when it has read what a full [Release](/docs/missions-and-views#what-each-release-contains) contains and every merged ChangeRequest of the Task is in a full Release of its repository, leaving out those a revert took out. A Task with ChangeRequests in two repositories gets it once both are released. A commit or link Kitman learns of after the Release counts too. It applies once per Task and Release, and the Task's timeline names the Release that moved it to anyone who may see that Release.
 
 A prerelease gives no `released`, and neither does a Release Kitman could not read. A tag published outside a Run, or read before its Run recorded it, is a prerelease when the code host or the tag's version says so; one Kitman took for a full Release has already moved its Tasks.
 
@@ -33,7 +33,7 @@ A ChangeRequest merged into another branch, such as an epic branch, is in a Rele
 
 The default workflow maps `released` to nothing. To use it, add a state such as Released in the completed category and choose it for **A full Release contains its changes**.
 
-Keep the states of both `merged` and `released` in the completed category. A Milestone or Project closes when its Tasks are in a completed state. If `merged` moves a Task to a started state and `released` to the done one, a Milestone or Project that [releases when it is done](/docs/projects-and-views) never closes: its Release waits for the close, and the close waits for the Release.
+Keep the states of both `merged` and `released` in the completed category. A Milestone or Mission closes when its Tasks are in a completed state. If `merged` moves a Task to a started state and `released` to the done one, a Milestone or Mission that [releases when it is done](/docs/missions-and-views) never closes: its Release waits for the close, and the close waits for the Release.
 
 From a terminal, `kitman team milestones <team>` lists the mapping, and `kitman team milestones <team> released <state>|none` sets or clears it. In Code Mode, `teams.get` reads it as `milestoneMapping` and `teams.setMilestoneMapping` replaces the whole mapping.
 
@@ -75,7 +75,7 @@ Break a Task into sub-tasks, in its own Team or others. The parent shows each su
 
 ## Moving a Task to another Team
 
-**Move to** (or **M**) shows the Task's new key and state before you confirm. The Task gets the next number in the new Team and the first state there of the same category. If you are not a member of that Team and it has Triage on, the Task goes to its Triage instead. Labels, repository, assignee, priority, relations, Project and sub-tasks stay. The old key keeps resolving.
+**Move to** (or **M**) shows the Task's new key and state before you confirm. The Task gets the next number in the new Team and the first state there of the same category. If you are not a member of that Team and it has Triage on, the Task goes to its Triage instead. Labels, repository, assignee, priority, relations, Mission and sub-tasks stay. The old key keeps resolving.
 
 ## Starting Runs from a Task
 

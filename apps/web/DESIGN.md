@@ -76,7 +76,7 @@ check it against these rules:
 - **Page headings are a title and actions.** No eyebrow kicker, no paragraph
   explaining the page; the rail and tabs already say where you are. Every page
   sits on `canvas` at the shell's width (`.kitman-page`); only detail pages
-  (Task, Project, Settings) narrow their own column. The title is `text-title`
+  (Task, Mission, Settings) narrow their own column. The title is `text-title`
   in `.kitman-page-heading`. Breadcrumbs, where a page has them, are
   `CommonBreadcrumbs` inside the page's header, its crumbs split by a chevron.
 - **Empty and error states are one line.** A title, one sentence, and at most

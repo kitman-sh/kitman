@@ -7,50 +7,50 @@ description: Common release flows built from Kitman's pieces, as settings and as
 
 Kitman picks no release flow for you. A Team composes its own from three settings and the Release Loop's Inputs:
 
-- **Where work merges**: the repository's default branch, or the [target branch](/docs/projects-and-views#the-branch-a-projects-a-milestones-or-a-tasks-work-merges-into) a Project, a Milestone or a Task names.
-- **When Release runs**: the [Release Trigger](/docs/projects-and-views#when-a-project-releases): on each merge (`merge`), when a Milestone is done (`milestone`), when the Project is done (`project`), or only when a person, a Schedule or a Loop starts it (`manual`). It holds no work back and picks no branch or version.
-- **What a Release does**: its Inputs, which a Workspace, Team or Project sets as [Input Defaults](/docs/loop-operations#input-defaults), for every Release or for one When Clause: `milestone` for a Milestone that does not finish its Project, `project` for the Project's close. The ones the flows below use are `scheme`, the Version Scheme (`auto`, `mission-version`, `semver-tags` or `calver`); `bumpPolicy` (`outcome`, `conventional-commits`, `labels` or `fixed`); `prerelease`, such as `rc`; `land`, the branch to merge into before tagging; and `deploy` and `deployTarget`.
+- **Where work merges**: the repository's default branch, or the [target branch](/docs/missions-and-views#the-branch-a-missions-a-milestones-or-a-tasks-work-merges-into) a Mission, a Milestone or a Task names.
+- **When Release runs**: the [Release Trigger](/docs/missions-and-views#when-a-mission-releases): on each merge (`merge`), when a Milestone is done (`milestone`), when the Mission is done (`mission`), or only when a person, a Schedule or a Loop starts it (`manual`). It holds no work back and picks no branch or version.
+- **What a Release does**: its Inputs, which a Workspace, Team or Mission sets as [Input Defaults](/docs/loop-operations#input-defaults), for every Release or for one When Clause: `milestone` for a Milestone that does not finish its Mission, `mission` for the Mission's close. The ones the flows below use are `scheme`, the Version Scheme (`auto`, `mission-version`, `semver-tags` or `calver`); `bumpPolicy` (`outcome`, `conventional-commits`, `labels` or `fixed`); `prerelease`, such as `rc`; `land`, the branch to merge into before tagging; and `deploy` and `deployTarget`.
 
-Each flow below shows the settings first, then the Kit code that does the same. The trigger and target branches are settings in both: Kit code replaces the Input Defaults, with a fork of Release whose When Clauses carry `values`, a Layer, or a Schedule. A When Clause's `values` sit below every Input Default, so a Project's own default still wins. Deploy a Team's Kit with `kitman deploy --team <team>`: its Release replaces the Workspace's for that Team, and its Agents and every other Loop still come from the Workspace's Kits. `kitman loop show release` lists every Input with its description and default.
+Each flow below shows the settings first, then the Kit code that does the same. The trigger and target branches are settings in both: Kit code replaces the Input Defaults, with a fork of Release whose When Clauses carry `values`, a Layer, or a Schedule. A When Clause's `values` sit below every Input Default, so a Mission's own default still wins. Deploy a Team's Kit with `kitman deploy --team <team>`: its Release replaces the Workspace's for that Team, and its Agents and every other Loop still come from the Workspace's Kits. `kitman loop show release` lists every Input with its description and default.
 
 Two things hold in every flow:
 
-- **Several repositories.** Each repository releases by itself. A finished Milestone or Project records one `release.due` for each repository its Tasks are in, and each starts its own Release, which gates, versions and tags that repository alone. A version read from the Project's planned version is the same in each; one read from tags is each repository's own. Kitman has no release that spans repositories.
-- **A Project that gets a target branch after its work merged.** Nothing moves. Work already merged into the default branch stays there and ships with that branch's next Release, open ChangeRequests keep the target they have, and only Runs that start afterwards take the new branch.
+- **Several repositories.** By default each repository releases by itself. A finished Milestone or Mission records one `release.due` for each repository its Tasks are in, and each starts its own Release, which gates, versions and tags that repository alone. A version read from the Mission's planned version is the same in each; one read from tags is each repository's own. To release them as one, set [Release set](/docs/missions-and-views#releasing-a-missions-repositories-together)'s `together`: one `release.due` then starts one Release set, which tags no repository while another's gate fails, though its tags are never atomic.
+- **A Mission that gets a target branch after its work merged.** Nothing moves. Work already merged into the default branch stays there and ships with that branch's next Release, open ChangeRequests keep the target they have, and only Runs that start afterwards take the new branch.
 
-## Flow 0: Versioned Projects, release candidates per Milestone, on trunk
+## Flow 0: Versioned Missions, release candidates per Milestone, on trunk
 
-Give each Project a planned version, such as `0.14.0` with `kitman project update <project> --planned-version 0.14.0`, name it by a title, such as `Release flows`, and work on the default branch.
+Give each Mission a planned version, such as `0.14.0` with `kitman mission update <mission> --planned-version 0.14.0`, name it by a title, such as `Release flows`, and work on the default branch.
 
 **Settings.**
 
 ```sh
 kitman release team KIT milestone
 kitman loop input release --team KIT --when milestone scheme=mission-version
-kitman loop input release --team KIT --when project scheme=mission-version
+kitman loop input release --team KIT --when mission scheme=mission-version
 ```
 
-The two Input Defaults are optional: `auto`, the default scheme, already reads a Project's planned version, and falls back to semver from tags for a Project that has none.
+The two Input Defaults are optional: `auto`, the default scheme, already reads a Mission's planned version, and falls back to semver from tags for a Mission that has none.
 
 **Kit code.** None: the shipped Kit does this as it is.
 
-**What ships when.** Each Milestone that does not finish the Project cuts the next release candidate, `0.14.0-rc.1`, then `0.14.0-rc.2`, from the head of the default branch, and the Milestone that finishes the Project cuts `0.14.0`. A Task in no Project releases on its merge, as the next version from the tags. Every Release tags the default branch, so it ships everything merged there so far, other Projects' work included: the trigger says when, not what. Hold a Project's work on its own branch, as in flow 1, when that matters.
+**What ships when.** Each Milestone that does not finish the Mission cuts the next release candidate, `0.14.0-rc.1`, then `0.14.0-rc.2`, from the head of the default branch, and the Milestone that finishes the Mission cuts `0.14.0`. A Task in no Mission releases on its merge, as the next version from the tags. Every Release tags the default branch, so it ships everything merged there so far, other Missions' work included: the trigger says when, not what. Hold a Mission's work on its own branch, as in flow 1, when that matters.
 
-**A hotfix** is a Task in no Project: it releases on merge as the next version from the tags, a patch for a bug. A Release a person starts can also release on merge for itself with `releaseTrigger=merge`.
+**A hotfix** is a Task in no Mission: it releases on merge as the next version from the tags, a patch for a bug. A Release a person starts can also release on merge for itself with `releaseTrigger=merge`.
 
 **Several repositories.** Each repository the Milestone's Tasks are in cuts its own candidate of the same version from its own default branch, numbered from its own `-rc.N` tags.
 
-## Flow 1: A release branch per Project, with candidates
+## Flow 1: A release branch per Mission, with candidates
 
-Keep the Project's work on a branch of its own, cut candidates from it, and land it at the Project's close.
+Keep the Mission's work on a branch of its own, cut candidates from it, and land it at the Mission's close.
 
 **Settings.**
 
 ```sh
 kitman release team KIT milestone
-kitman release project 'Checkout redesign' branch release/checkout
-kitman loop input release --project 'Checkout redesign' --when milestone prerelease=rc deploy=false
-kitman loop input release --project 'Checkout redesign' --when project land=true
+kitman release mission 'Checkout redesign' branch release/checkout
+kitman loop input release --mission 'Checkout redesign' --when milestone prerelease=rc deploy=false
+kitman loop input release --mission 'Checkout redesign' --when mission land=true
 ```
 
 To try each candidate on staging instead, set `deployTarget=staging` for the `milestone` clause in place of `deploy=false`.
@@ -75,15 +75,15 @@ const release = defineLoop({
 export default defineKit({ loops: [release] })
 ```
 
-**What ships when.** Each Task's ChangeRequest targets `release/checkout`, and Shepherd merges it there. Each Milestone that does not finish the Project gates and tags the head of `release/checkout` as the next candidate, such as `0.15.0-rc.1` for a Project planned for `0.15.0`, or the next version from the tags with `-rc.N` for one with no planned version, and deploys nothing. The Project's close gates the branch, asks once to release the notes, lands `release/checkout` into the default branch with the Land Loop, and tags that merge with the full version, which deploys to production. Nothing on the default branch ships the Project's work before that.
+**What ships when.** Each Task's ChangeRequest targets `release/checkout`, and Shepherd merges it there. Each Milestone that does not finish the Mission gates and tags the head of `release/checkout` as the next candidate, such as `0.15.0-rc.1` for a Mission planned for `0.15.0`, or the next version from the tags with `-rc.N` for one with no planned version, and deploys nothing. The Mission's close gates the branch, asks once to release the notes, lands `release/checkout` into the default branch with the Land Loop, and tags that merge with the full version, which deploys to production. Nothing on the default branch ships the Mission's work before that.
 
-The shipped Kit keeps the branch's ChangeRequest open and mergeable: the first merge into `release/checkout` opens its ChangeRequest into the default branch, and when that ChangeRequest conflicts, Land merges the default branch in and settles it, held, so it merges only at the close. A conflict Land cannot settle reaches the Project lead's Inbox.
+The shipped Kit keeps the branch's ChangeRequest open and mergeable: the first merge into `release/checkout` opens its ChangeRequest into the default branch, and when that ChangeRequest conflicts, Land merges the default branch in and settles it, held, so it merges only at the close. A conflict Land cannot settle reaches the Mission lead's Inbox.
 
-**A hotfix** is a Task in no Project: its ChangeRequest targets the default branch, and it releases on merge. Shepherd then offers a Backport to `release/checkout`, the open Project's target branch, so the Project ships the fix too; `kitman loop input shepherd --team KIT 'backportTo=["release/checkout"]'` backports there without asking.
+**A hotfix** is a Task in no Mission: its ChangeRequest targets the default branch, and it releases on merge. Shepherd then offers a Backport to `release/checkout`, the open Mission's target branch, so the Mission ships the fix too; `kitman loop input shepherd --team KIT 'backportTo=["release/checkout"]'` backports there without asking.
 
-**Several repositories.** The target branch is one name, used in each repository the Project's Tasks work in. Each repository's Milestone Release tags its own `release/checkout`, and the close lands and tags each repository's branch by itself.
+**Several repositories.** The target branch is one name, used in each repository the Mission's Tasks work in. Each repository's Milestone Release tags its own `release/checkout`, and the close lands and tags each repository's branch by itself.
 
-**A Project that gets its branch late.** Work it merged into the default branch before `release/checkout` was set stays there and ships with the default branch's next Release, and its open ChangeRequests keep targeting the default branch. Only Builds that start afterwards work on `release/checkout`.
+**A Mission that gets its branch late.** Work it merged into the default branch before `release/checkout` was set stays there and ships with the default branch's next Release, and its open ChangeRequests keep targeting the default branch. Only Builds that start afterwards work on `release/checkout`.
 
 ## Flow 2: git-flow
 
@@ -125,7 +125,7 @@ export default defineKit({
 
 ## Flow 3: Trunk, releasing per Milestone
 
-Work on the default branch, release when a Milestone is done, and take versions from tags whatever a Project is called.
+Work on the default branch, release when a Milestone is done, and take versions from tags whatever a Mission is called.
 
 **Settings.**
 
@@ -134,7 +134,7 @@ kitman release team KIT milestone
 kitman loop input release --team KIT scheme=semver-tags
 ```
 
-Add `--when milestone prerelease=rc` for a candidate per Milestone and a full version at the Project's close.
+Add `--when milestone prerelease=rc` for a candidate per Milestone and a full version at the Mission's close.
 
 **Kit code.**
 
@@ -152,9 +152,9 @@ const release = defineLoop({
 export default defineKit({ loops: [release] })
 ```
 
-**What ships when.** Each finished Milestone tags the head of the default branch with the next version the tags give, bumped by the Bump Policy (`outcome` by default: minor when a Task is a feature, else patch). A Project with no Milestones releases once, at its close. A Task in no Project releases on merge. As in flow 0, each Release ships everything merged to the default branch so far.
+**What ships when.** Each finished Milestone tags the head of the default branch with the next version the tags give, bumped by the Bump Policy (`outcome` by default: minor when a Task is a feature, else patch). A Mission with no Milestones releases once, at its close. A Task in no Mission releases on merge. As in flow 0, each Release ships everything merged to the default branch so far.
 
-**A hotfix** is a Task in no Project, released on merge, or any Release a person starts with `releaseTrigger=merge`.
+**A hotfix** is a Task in no Mission, released on merge, or any Release a person starts with `releaseTrigger=merge`.
 
 **Several repositories.** Each repository the Milestone's Tasks are in takes the next version of its own tags, so their numbers differ.
 
@@ -252,7 +252,7 @@ A deploy that would take live work away asks first. Before each deploy the Deplo
 That is a rule about what the tag holds, not what it is called, and it covers both ways a side branch can hurt:
 
 - **A tag cut from a side branch.** Production runs `0.14.2` from the default branch. A candidate `0.15.0-rc.1` cut from `release/checkout` lacks the hotfixes merged to the default branch since the branch was made, so deploying it to production asks first, naming them.
-- **A later Release of the base branch.** Production runs that candidate. The next `0.14.3` from the default branch lacks the Project's work, so deploying it asks first too, rather than quietly removing it.
+- **A later Release of the base branch.** Production runs that candidate. The next `0.14.3` from the default branch lacks the Mission's work, so deploying it asks first too, rather than quietly removing it.
 
 This is why flow 1 cuts candidates with `deploy: false` or a staging Deploy Target. A Deploy started with the Deploy Loop's `rollback: true` Input skips the Question, since taking work away is what it is for.
 

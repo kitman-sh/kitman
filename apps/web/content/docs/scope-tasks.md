@@ -60,7 +60,7 @@ await kitman.runs.start({
 })
 ```
 
-From a terminal, pass the same Input to `kitman run start file-tasks --input '<json>'`. Add `projectId` to the Input to file them in a Project, and `repoBindingId` when they change another repository than the Team's default: the review reads it, and each Task is filed for it. A ticket that changes another repository than that names its own `repoBindingId`. Each ticket needs a `promise` and an `outOfScope` list, which may be empty.
+From a terminal, pass the same Input to `kitman run start file-tasks --input '<json>'`. Add `missionId` to the Input to file them in a Mission, and `repoBindingId` when they change another repository than the Team's default: the review reads it, and each Task is filed for it. A ticket that changes another repository than that names its own `repoBindingId`. Each ticket needs a `promise` and an `outOfScope` list, which may be empty.
 
 When the plan review has concerns, File Tasks files none of the tickets. The Run completes with an Output whose `concerns` each name a `ticket` and what is wrong with it. Revise the tickets and start File Tasks again with all of them. With no concerns, `concerns` is empty and `tasks` gives each ticket's Task, which records that plan review passed it.
 

@@ -93,13 +93,13 @@ const guides = [{
     'My Teams shows what is stuck and what is moving across your Teams.'
   ]
 }, {
-  title: 'Projects and Saved Views',
+  title: 'Missions and Saved Views',
   icon: 'i-lucide-target',
   audience: 'Users',
-  path: '/knowledge/docs/projects-and-views',
-  summary: 'Cross-Team Projects with Milestones, filters, boards and Saved Views.',
+  path: '/knowledge/docs/missions-and-views',
+  summary: 'Cross-Team Missions with Milestones, filters, boards and Saved Views.',
   sections: [
-    'Projects group Tasks from any Team into Milestones with derived progress.',
+    'Missions group Tasks from any Team into Milestones with derived progress.',
     'Filter, group and order any list of Tasks, as a list or a board.',
     'Save a view for yourself, your Team or the Workspace.'
   ]

@@ -12,7 +12,7 @@ Your seat's review skill, when it has one, is listed. If the brief says it is no
 ## One pass
 
 - Review exhaustively the first time. Each round a finding waits for costs a fix round.
-- For each rule or check the change adds or alters, trace it through every caller and every input it can get before you report: each kind of actor, each visibility, Team and Project scope, and ids the caller gives.
+- For each rule or check the change adds or alters, trace it through every caller and every input it can get before you report: each kind of actor, each visibility, Team and Mission scope, and ids the caller gives.
 - Report every finding of every severity in that one pass, grouped by the rule it breaks. Do not stop at the first serious finding in an area, and hold none back for a later round.
 - For each finding, name the sibling cases of its rule you checked and found fine, so the next round does not explore them again.
 - In a later round, after a fix, review the fix and the code it touches. Raise a new problem outside that only if it is a `blocker`; report anything less there as a `minor`, which does not block landing.

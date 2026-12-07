@@ -14,7 +14,7 @@ Kitman Web includes user, agent, and operator guides.
 - [Handing Work to Agents](/docs/handing-work-to-agents)
 - [Triage](/docs/triage)
 - [Inbox](/docs/inbox)
-- [Projects and Saved Views](/docs/projects-and-views)
+- [Missions and Saved Views](/docs/missions-and-views)
 - [Release Flows](/docs/release-flows)
 - [Kits Guide](/docs/kits)
 - [Loop Operations Guide](/docs/loop-operations)
