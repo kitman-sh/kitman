@@ -87,27 +87,28 @@ const project = (id: string, status: 'planned' | 'active' | 'completed', leadId?
   milestones: [],
   progress: { completed: 1, total: 4 },
   teams: [{ id: 'eng', key: 'ENG', name: 'Engineering' }],
+  removedVisionLinks: [],
   visibility: 'workspace' as const,
   memberIds: [],
   revision: 1
 })
 
 const projects = [
-  project('launch', 'active', 'ada'),
+  { ...project('launch', 'active', 'ada'), visionId: 'growth' },
   project('billing', 'planned', 'ben'),
   project('beta', 'completed', 'ada'),
   { ...project('docs', 'active'), health: 'at_risk' as const }
 ]
 
-const initiatives = [
-  { name: 'Growth', projects: [{ id: 'launch' }, { id: 'docs' }] },
-  { name: 'Quality', projects: [{ id: 'launch' }] }
+const visions = [
+  { id: 'growth', name: 'Growth' },
+  { id: 'quality', name: 'Quality' }
 ]
 
 describe('Projects list', () => {
   test('filters to Active, Planned, the Projects the person leads, or All', () => {
     const shown = (filter: 'active' | 'planned' | 'mine' | 'all', me?: string) =>
-      projectRows(projects, initiatives, filter, me).map(row => row.id)
+      projectRows(projects, visions, filter, me).map(row => row.id)
 
     expect(shown('active', 'ada')).toEqual(['launch', 'docs'])
     expect(shown('planned', 'ada')).toEqual(['billing'])
@@ -127,17 +128,18 @@ describe('Projects list', () => {
     expect(projectFilterChips(projects, undefined).find(chip => chip.value === 'mine')?.count).toBe(0)
   })
 
-  test('gives each row its Initiatives, health in words, Teams and meter', () => {
-    const [launch, docs] = projectRows(projects, initiatives, 'active', 'ada')
+  test('gives each row its Vision, health in words, Teams and meter', () => {
+    const [launch, docs] = projectRows(projects, visions, 'active', 'ada')
 
     expect(launch).toMatchObject({
       to: '/projects/launch',
-      initiatives: 'Growth · Quality',
+      vision: 'Growth',
       health: { label: 'No update' },
       teams: ['ENG'],
       meter: { value: 25, label: '25%' }
     })
     expect(docs?.health).toEqual({ label: 'At risk', color: 'warning' })
+    expect(docs?.vision).toBeUndefined()
   })
 })
 
@@ -179,7 +181,7 @@ describe('Latest update card', () => {
 
   test('says how Updates work while there is none', () => {
     expect(latestUpdateCard([], nameOf)).toEqual({
-      empty: 'No update yet. Leads post one a week; Initiatives show the latest.'
+      empty: 'No update yet. Leads post one a week; Visions show the latest.'
     })
   })
 })

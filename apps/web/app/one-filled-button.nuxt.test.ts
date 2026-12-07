@@ -17,7 +17,7 @@ import TaskPage from '~/components/tasks/TaskPage.vue'
 import TaskStartRun from '~/components/tasks/TaskStartRun.vue'
 import TeamTaskView from '~/components/tasks/TeamTaskView.vue'
 import TriageQueue from '~/components/triage/TriageQueue.vue'
-import InitiativesPage from '~/pages/initiatives/index.vue'
+import VisionsPage from '~/pages/visions/index.vue'
 import ProjectsPage from '~/pages/projects/index.vue'
 import RunsPage from '~/pages/runs/index.vue'
 import { onboardingView } from '~/utils/setup-steps'
@@ -152,10 +152,10 @@ describe('a screen shows one filled button', () => {
     expect(filledPrimaryButtons(wrapper.element)).toEqual(['New run'])
   })
 
-  test('empty Projects and Initiatives pages fill only their header’s New button', async () => {
+  test('empty Projects and Visions pages fill only their header’s New button', async () => {
     for (const [page, route, label, empty] of [
       [ProjectsPage, '/projects', 'New project', 'No Projects yet'],
-      [InitiativesPage, '/initiatives', 'New initiative', 'No Initiatives yet']
+      [VisionsPage, '/visions', 'New vision', 'No Visions yet']
     ] as const) {
       const wrapper = await mountScreen(() => h(page), route)
 

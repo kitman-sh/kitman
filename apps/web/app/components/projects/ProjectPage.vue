@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { injectRegistry, useAtomValue } from '@effect/atom-vue'
 import type { Project, ProjectEdit } from '@kitman-sh/sdk/effect'
-import { readValue, readView } from '~/utils/kitman-atoms'
+import { readValue, readView, revalidatedValue } from '~/utils/kitman-atoms'
 import {
   addMilestoneAtom,
   addProjectMemberAtom,
@@ -24,7 +24,7 @@ import TaskDeliveryChips from '../tasks/TaskDeliveryChips.vue'
 import { priorityLabel } from '~/utils/task-view'
 import TaskPriorityIcon from '../tasks/TaskPriorityIcon.vue'
 import TaskStateIcon from '../tasks/TaskStateIcon.vue'
-import ProjectInitiatives from './ProjectInitiatives.vue'
+import ProjectVisions from './ProjectVisions.vue'
 import ProjectLatestUpdate from './ProjectLatestUpdate.vue'
 import ProjectProgressBar from './ProjectProgressBar.vue'
 import ProjectReleases from './ProjectReleases.vue'
@@ -44,7 +44,7 @@ provideMainActionGroup()
 
 const project = useAtomValue(() => projectAtom(props.workspaceId)(props.projectId))
 
-const view = computed(() => readView(project.value))
+const view = useReadViewForgettingRefused(() => project.value)
 
 const progress = useAtomValue(() => projectProgressAtom(props.workspaceId)(props.projectId))
 
@@ -521,7 +521,12 @@ const groups = computed(() =>
           @click="editDescription(view.value)"
         />
       </div>
-      <ProjectInitiatives :workspace-id="workspaceId" :project-id="projectId" />
+      <ProjectVisions
+        :workspace-id="workspaceId"
+        :project-id="projectId"
+        :vision-id="view.value.visionId"
+        :removed-vision-links="revalidatedValue(view)?.removedVisionLinks ?? []"
+      />
       <div class="kitman-plan-overall">
         <ProjectProgressBar :progress="view.value.progress" label="Overall progress" with-counts />
       </div>

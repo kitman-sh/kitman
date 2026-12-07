@@ -12,6 +12,7 @@ import * as Path from 'effect/Path'
 import * as Redacted from 'effect/Redacted'
 import {
   EventServiceLive,
+  HeldEventsLive,
   KitmanDbLive,
   makeLocalObjectStorage,
   makeS3ObjectStorage,
@@ -115,5 +116,6 @@ export const WorkerServicesLive = Layer.mergeAll(
   WorkerEventServiceLive,
   WorkerScheduleDispatcherLive,
   WorkerScheduleHostLive,
+  HeldEventsLive.pipe(Layer.provide(WorkerDatabaseLive)),
   PushDispatcherFromConfig.pipe(Layer.provide([WorkerDatabaseLive, FetchHttpClient.layer]))
 )

@@ -51,7 +51,7 @@ const topNavigation: readonly NavigationItem[] = [
 ]
 
 const workspaceNavigation: readonly NavigationItem[] = [
-  { label: 'Initiatives', icon: 'i-lucide-flag', to: '/initiatives' },
+  { label: 'Visions', icon: 'i-lucide-flag', to: '/visions' },
   { label: 'Projects', icon: 'i-lucide-box', to: '/projects' },
   { label: 'Releases', icon: 'i-lucide-tag', to: '/releases', paths: ['/deploy-targets'] },
   { label: 'Views', icon: 'i-lucide-layout-list', to: '/work/views' },

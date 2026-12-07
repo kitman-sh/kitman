@@ -5,11 +5,11 @@ import type { Visibility } from './team'
 
 export class LastMember extends Schema.TaggedError<LastMember>()('LastMember', { id: Schema.String }) {
   override get message() {
-    return 'The last member of a private Project or Initiative cannot leave it'
+    return 'The last member of a private Project or Vision cannot leave it'
   }
 }
 
-/** Who a Project or Initiative shows to. */
+/** Who a Project or Vision shows to. */
 type Membership = { readonly visibility: Visibility; readonly memberIds: readonly UserId[] }
 
 /** Whoever makes it private stays able to see it. */

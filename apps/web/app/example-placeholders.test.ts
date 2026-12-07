@@ -17,7 +17,7 @@ describe('example placeholders', () => {
     ['components/onboarding/Flow.vue', ['e.g. ana@example.com, jonas@example.com']],
     ['components/teams/TeamCreateModal.vue', ['e.g. Platform']],
     ['components/teams/TriageRuleEditor.vue', ['e.g. Assign security reports', 'e.g. security']],
-    ['components/initiatives/InitiativeCreateModal.vue', ['e.g. Grow self-serve revenue']],
+    ['components/visions/VisionCreateModal.vue', ['e.g. Grow self-serve revenue']],
     ['components/projects/ProjectCreateModal.vue', ['e.g. Self-serve onboarding']],
     [
       'components/runs/RunReviewView.vue',

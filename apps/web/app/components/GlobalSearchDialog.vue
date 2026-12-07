@@ -12,7 +12,7 @@ import {
   type CreateWhat,
   type SearchRow
 } from '~/utils/command-palette'
-import { initiativesAtom } from '~/utils/initiatives'
+import { visionsAtom } from '~/utils/visions'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { projectsAtom } from '~/utils/projects'
 
@@ -57,7 +57,7 @@ const taskCommand = useTaskCommand()
 
 const projects = useAtomValue(() => projectsAtom(selectedWorkspaceId.value))
 
-const initiatives = useAtomValue(() => initiativesAtom(selectedWorkspaceId.value))
+const visions = useAtomValue(() => visionsAtom(selectedWorkspaceId.value))
 
 const commands = computed(() =>
   paletteCommands({
@@ -68,7 +68,7 @@ const commands = computed(() =>
     ...(paletteTask.value === undefined ? undefined : { task: paletteTask.value }),
     permissions: palettePermissions(authSession.data.value),
     projects: readValue(readView(projects.value))?.items ?? [],
-    initiatives: readValue(readView(initiatives.value))?.items ?? [],
+    visions: readValue(readView(visions.value))?.items ?? [],
     search: globalSearchQuery.value
   })
 )

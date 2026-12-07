@@ -49,6 +49,7 @@ import { withTaskOutOfScope } from '../task-out-of-scope'
 import { ApplicationError } from '../errors'
 import { notifyIfNoRunner, resolveTakenOn, resolveTask } from '../notifications'
 import { declaredSecrets, devLoop, kitPins, resolveProgramLoop } from '../loop-catalog'
+import { refuseNewRunIn } from '../admission-hold'
 import { insertOrchestration, type Transaction } from '../program-journal'
 import { resolveCarriedInstalls } from '../kit.store'
 import { runFromRow } from '../run.service'
@@ -679,8 +680,14 @@ export const holdForBlockers = (
     )
   })
 
+/**
+ * Admits a Run in the caller's transaction. A closed admission gate refuses every new top-level Run, but not a Child
+ * Run: an admitted Run is let call its children, so that a hold drains it to settlement.
+ */
 export const admitIn = (tx: Transaction, requested: AdmitInput) =>
   Effect.gen(function* () {
+    if (requested.parent === undefined) yield* refuseNewRunIn(tx)
+
     const now = yield* currentDate
     const overridden = yield* holdForBlockers(tx, requested)
     const scoped = yield* withTaskTeam(tx, requested)

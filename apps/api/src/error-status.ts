@@ -2,8 +2,8 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import { ApplicationError, StorageQuotaExceeded } from '@kitman/application'
 import {
   TaskBatchFailed,
-  type InitiativeChanged,
-  type InitiativeNotFound,
+  type VisionChanged,
+  type VisionNotFound,
   type LastMember,
   type PeopleOnly,
   type DraftNotFound,
@@ -125,7 +125,8 @@ const OversightStatuses = new Map([
   ['DriftReportNotFound', 404],
   ['DriftReportNotOpen', 409],
   ['IntentNotAmendable', 409],
-  ['IntentChanged', 409]
+  ['IntentChanged', 409],
+  ['AdmissionsHeld', 409]
 ])
 
 /** The status of one of Oversight's tagged errors, with its tag as the error code. */
@@ -166,8 +167,8 @@ const domainErrorStatuses: Record<
     | TaskNotFound
     | LabelNameTaken
     | ProjectChanged
-    | InitiativeNotFound
-    | InitiativeChanged
+    | VisionNotFound
+    | VisionChanged
     | PeopleOnly
     | LastMember
     | DraftNotFound
@@ -192,7 +193,7 @@ const domainErrorStatuses: Record<
   LabelNotFound: 404,
   ProjectNotFound: 404,
   DraftNotFound: 404,
-  InitiativeNotFound: 404,
+  VisionNotFound: 404,
   TaskTypeNotFound: 404,
   TaskRelationNotFound: 404,
   SavedViewNotFound: 404,
@@ -204,7 +205,7 @@ const domainErrorStatuses: Record<
   TaskChanged: 409,
   LabelNameTaken: 409,
   ProjectChanged: 409,
-  InitiativeChanged: 409,
+  VisionChanged: 409,
   TaskTypeNameTaken: 409,
   TaskTypeIsDefault: 409,
   RelationExists: 409,

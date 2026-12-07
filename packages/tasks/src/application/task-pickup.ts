@@ -26,7 +26,9 @@ import {
 
 type Blocked = { readonly missing: readonly string[]; readonly choices?: readonly string[]; readonly reason?: string }
 
-const startBlocked = (task: Task, deliveryOwner: UserId, blocked: Blocked, cause: string) =>
+type BlockedTask = Pick<Task, 'id' | 'key' | 'title' | 'workspaceId' | 'teamId'>
+
+const startBlocked = (task: BlockedTask, deliveryOwner: UserId, blocked: Blocked, cause: string) =>
   ({
     kind: 'start_blocked',
     deliveryOwner,
@@ -43,11 +45,11 @@ const startBlocked = (task: Task, deliveryOwner: UserId, blocked: Blocked, cause
   }) as const
 
 /** Tells the Run's owner, else the Team, else the Workspace's admins, why the Task's start was refused. */
-const tellBlocked = Effect.gen(function* () {
+export const tellBlocked = Effect.gen(function* () {
   const notifications = yield* Notifications
   const directory = yield* TeamDirectory
 
-  return (task: Task, blocked: Blocked & { readonly owner?: UserId }, cause: string) =>
+  return (task: BlockedTask, blocked: Blocked & { readonly owner?: UserId }, cause: string) =>
     Effect.gen(function* () {
       if (blocked.owner !== undefined)
         return yield* notifications.notify(startBlocked(task, blocked.owner, blocked, cause))

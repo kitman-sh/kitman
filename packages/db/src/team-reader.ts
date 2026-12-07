@@ -1,12 +1,12 @@
 import { sql, type SQL } from 'drizzle-orm'
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core'
 import * as Context from 'effect/Context'
-import { initiativeMembers, initiatives, projectMembers, projects, teamMembers, teams } from './schema'
+import { visionMembers, visions, projectMembers, projects, teamMembers, teams } from './schema'
 
 /** The person a read is for; none when an agent acts for nobody. */
 export type TeamReaderValue = { readonly person: string | undefined }
 
-/** Whom this fiber reads for. Kitman's own work reads for no one and sees every Team, Project and Initiative. */
+/** Whom this fiber reads for. Kitman's own work reads for no one and sees every Team, Project and Vision. */
 export const TeamReader = Context.Reference<TeamReaderValue | undefined>('TeamReader', {
   defaultValue: () => undefined
 })
@@ -23,4 +23,4 @@ export const readableTeam = privateTo(teams, teamMembers, 'team_id')
 
 export const readableProject = privateTo(projects, projectMembers, 'project_id')
 
-export const readableInitiative = privateTo(initiatives, initiativeMembers, 'initiative_id')
+export const readableVision = privateTo(visions, visionMembers, 'vision_id')

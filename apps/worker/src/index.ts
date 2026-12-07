@@ -6,6 +6,7 @@ import {
   ProgramRunStore,
   pruneExpiredTranscripts,
   PushDispatcher,
+  HeldEvents,
   ScheduleHost,
   StorageDisposer
 } from '@kitman/application'
@@ -58,6 +59,19 @@ export function runScheduleHostTick(now: string, telemetry = getProcessTelemetry
     )
   })
 }
+
+/** The pause between passes over the Events a released hold left, each of at most `heldEventDispatchBatch`. */
+export const heldEventDispatchIntervalMs = 1_000
+
+export const heldEventDispatchBatch = 100
+
+// A failed admission's query error carries the Run's Input among its bound values, so only its type is logged.
+export const dispatchHeldEvents = HeldEvents.use(held => held.dispatch(heldEventDispatchBatch)).pipe(
+  Effect.catch(error => Effect.logWarning('held_event_dispatch_failed', { error_type: error.name })),
+  Effect.catchDefect(defect =>
+    Effect.logError('held_event_dispatch_failed', { error_type: defect instanceof Error ? defect.name : 'unknown' })
+  )
+)
 
 /** Program Runs sleeping on a durable clock resume within about this long of it firing. */
 export const programClockPollIntervalMs = 1_000
@@ -135,7 +149,7 @@ export const workerReady = Effect.gen(function* () {
 
 export function runWorker<Error>(
   services: Layer.Layer<
-    ScheduleHost | ProgramRunStore | KitStore | KitmanDb | StorageDisposer | PushDispatcher | PickupRetry,
+    ScheduleHost | HeldEvents | ProgramRunStore | KitStore | KitmanDb | StorageDisposer | PushDispatcher | PickupRetry,
     Error
   >
 ) {
@@ -164,6 +178,9 @@ export function runWorker<Error>(
       )
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(dispatchPushes, Effect.sleep(pushDispatchIntervalMs))))
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(retryRefusedPickups, Effect.sleep(pickupRetryIntervalMs))))
+      yield* Effect.forkScoped(
+        Effect.forever(Effect.andThen(dispatchHeldEvents, Effect.sleep(heldEventDispatchIntervalMs)))
+      )
 
       return yield* Effect.forever(
         Effect.gen(function* () {

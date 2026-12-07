@@ -3,8 +3,8 @@ import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate } from '@kitman/core/time'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import {
-  InitiativeCommands,
-  InitiativeQueries,
+  VisionCommands,
+  VisionQueries,
   ProjectCommands,
   ProjectQueries,
   LabelCommands,
@@ -17,15 +17,15 @@ import {
   TaskTemplateQueries,
   TaskTypeCommands,
   TaskTypeQueries,
-  type InitiativeView,
+  type VisionView,
   type ProjectView,
   type SavedViewView,
   type TaskTypeView,
   type TaskView
 } from '@kitman/tasks/application'
 import {
-  InitiativeId,
-  InitiativeNotFound,
+  VisionId,
+  VisionNotFound,
   ProjectId,
   ProjectNotFound,
   LabelId,
@@ -138,19 +138,21 @@ const launch: ProjectView = {
   milestones: [{ id: MilestoneId.make('alpha'), name: 'Alpha', position: 0 }],
   progress: { completed: 1, total: 2 },
   teams: [],
+  removedVisionLinks: [],
   visibility: 'workspace',
   memberIds: [UserId.make('user_1')],
   revision: 2
 }
 
-const growth: InitiativeView = {
-  id: InitiativeId.make('growth'),
+const growth: VisionView = {
+  id: VisionId.make('growth'),
   name: 'Growth',
   ownerId: UserId.make('user_1'),
   status: 'active',
   progress: { completed: 1, total: 2 },
   health: { off_track: 0, at_risk: 0, on_track: 0, no_update: 1 },
   projects: [{ id: ProjectId.make('launch'), name: 'Launch', status: 'active', progress: { completed: 1, total: 2 } }],
+  removedVisionLinks: [],
   visibility: 'workspace',
   memberIds: [UserId.make('user_1')],
   revision: 1
@@ -189,7 +191,7 @@ function testApp(
   projectCommands: Partial<typeof ProjectCommands.Service> = {},
   typeCommands: Partial<typeof TaskTypeCommands.Service> = {},
   options: {
-    readonly initiativeCommands?: Partial<typeof InitiativeCommands.Service>
+    readonly visionCommands?: Partial<typeof VisionCommands.Service>
     readonly member?: boolean
   } = {}
 ) {
@@ -331,18 +333,18 @@ function testApp(
       })
     ),
     Context.add(
-      InitiativeQueries,
-      InitiativeQueries.of({
+      VisionQueries,
+      VisionQueries.of({
         list: () => Effect.succeed({ items: [growth] }),
         get: input =>
-          input.initiativeId === growth.id
+          input.visionId === growth.id
             ? Effect.succeed(growth)
-            : Effect.fail(new InitiativeNotFound({ initiativeId: input.initiativeId }))
+            : Effect.fail(new VisionNotFound({ visionId: input.visionId }))
       })
     ),
     Context.add(
-      InitiativeCommands,
-      InitiativeCommands.of({
+      VisionCommands,
+      VisionCommands.of({
         create: unused,
         update: unused,
         delete: unused,
@@ -350,7 +352,7 @@ function testApp(
         unlinkProject: unused,
         addMember: unused,
         removeMember: unused,
-        ...options.initiativeCommands
+        ...options.visionCommands
       })
     ),
     Context.add(
@@ -1130,11 +1132,19 @@ describe('Task routes', () => {
     })
   )
 
-  it.effect('keeps no alias at the old Initiative paths', () =>
+  it.effect('keeps no alias at the old Initiative paths, for Projects or Visions', () =>
     Effect.gen(function* () {
       const { call } = testApp()
 
-      for (const path of ['/initiatives/launch', '/initiatives/launch/progress', '/initiatives/launch/tasks'])
+      expect((yield* call('GET', '/visions/growth')).status).toBe(200)
+
+      for (const path of [
+        '/initiatives',
+        '/initiatives/growth',
+        '/initiatives/launch',
+        '/initiatives/launch/progress',
+        '/initiatives/launch/tasks'
+      ])
         expect((yield* call('GET', path)).status).toBe(404)
     })
   )
@@ -1190,16 +1200,16 @@ describe('Task routes', () => {
     })
   )
 
-  it.effect('lists and reads Initiatives with their Projects, and refuses a non-member the list', () =>
+  it.effect('lists and reads Visions with their Projects, and refuses a non-member the list', () =>
     Effect.gen(function* () {
-      expect(yield* testApp().call('GET', '/initiatives')).toEqual({ status: 200, json: { items: [growth] } })
-      expect(yield* testApp().call('GET', '/initiatives/growth')).toEqual({ status: 200, json: growth })
-      expect((yield* testApp().call('GET', '/initiatives/nope')).status).toBe(404)
-      expect((yield* testApp({}, {}, {}, {}, { member: false }).call('GET', '/initiatives')).status).toBe(403)
+      expect(yield* testApp().call('GET', '/visions')).toEqual({ status: 200, json: { items: [growth] } })
+      expect(yield* testApp().call('GET', '/visions/growth')).toEqual({ status: 200, json: growth })
+      expect((yield* testApp().call('GET', '/visions/nope')).status).toBe(404)
+      expect((yield* testApp({}, {}, {}, {}, { member: false }).call('GET', '/visions')).status).toBe(403)
     })
   )
 
-  it.effect('makes, changes, links, unlinks and deletes Initiatives as the person acting', () =>
+  it.effect('makes, changes, links, unlinks and deletes Visions as the person acting', () =>
     Effect.gen(function* () {
       const received: unknown[] = []
 
@@ -1218,7 +1228,7 @@ describe('Task routes', () => {
         {},
         {},
         {
-          initiativeCommands: {
+          visionCommands: {
             create: record,
             update: record,
             delete: input => Effect.asVoid(record(input)),
@@ -1229,22 +1239,41 @@ describe('Task routes', () => {
       )
 
       const responses = [
-        yield* call('POST', '/initiatives', { name: 'Growth', targetDate: '2026-12-31' }),
-        yield* call('PATCH', '/initiatives/growth', { status: 'active', ownerId: null }),
-        yield* call('PUT', '/initiatives/growth/projects/launch'),
-        yield* call('DELETE', '/initiatives/growth/projects/launch'),
-        yield* call('DELETE', '/initiatives/growth')
+        yield* call('POST', '/visions', { name: 'Growth', targetDate: '2026-12-31' }),
+        yield* call('PATCH', '/visions/growth', { status: 'active', ownerId: null }),
+        yield* call('PUT', '/visions/growth/projects/launch'),
+        yield* call('DELETE', '/visions/growth/projects/launch'),
+        yield* call('DELETE', '/visions/growth')
       ]
 
       expect(responses.map(response => response.status)).toEqual([200, 200, 200, 200, 200])
       expect(responses.at(-1)?.json).toEqual({ items: [growth] })
       expect(received).toEqual([
         { workspaceId: 'ws_1', name: 'Growth', targetDate: '2026-12-31' },
-        { workspaceId: 'ws_1', initiativeId: 'growth', status: 'active', ownerId: null },
-        { workspaceId: 'ws_1', initiativeId: 'growth', projectId: 'launch' },
-        { workspaceId: 'ws_1', initiativeId: 'growth', projectId: 'launch' },
-        { workspaceId: 'ws_1', initiativeId: 'growth' }
+        { workspaceId: 'ws_1', visionId: 'growth', status: 'active', ownerId: null },
+        { workspaceId: 'ws_1', visionId: 'growth', projectId: 'launch' },
+        { workspaceId: 'ws_1', visionId: 'growth', projectId: 'launch' },
+        { workspaceId: 'ws_1', visionId: 'growth' }
       ])
+
+      for (const [method, path] of [
+        ['POST', '/initiatives'],
+        ['PATCH', '/initiatives/growth'],
+        ['DELETE', '/initiatives/growth'],
+        ['PUT', '/initiatives/growth/projects/launch'],
+        ['DELETE', '/initiatives/growth/projects/launch'],
+        ['POST', '/initiatives/growth/members'],
+        ['DELETE', '/initiatives/growth/members/ada']
+      ] as const)
+        expect(
+          (yield* call(
+            method,
+            path,
+            method === 'POST' || method === 'PATCH' ? { name: 'Growth', userId: 'ada' } : undefined
+          )).status
+        ).toBe(404)
+
+      expect(received).toHaveLength(5)
     })
   )
 

@@ -1,5 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Context from 'effect/Context'
+import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
@@ -26,6 +27,8 @@ const migrationsOnDisk = Effect.gen(function* () {
   )
 }).pipe(Effect.provide(BunServices.layer), Effect.orDie)
 
+export class ScriptFailed extends Data.TaggedError('ScriptFailed')<{ readonly cause: unknown }> {}
+
 /** Applies migrations to the scratch database as `drizzle-kit migrate` does: each chunk as one simple query. */
 export class Migrations extends Context.Service<
   Migrations,
@@ -34,6 +37,8 @@ export class Migrations extends Context.Service<
     readonly apply: (name: string) => Effect.Effect<readonly string[]>
     /** Applies the named migration and every later one, as a deploy does. */
     readonly applyFrom: (name: string) => Effect.Effect<void>
+    /** Runs a script as `psql -v ON_ERROR_STOP=1` does: up to its first error, whose open transaction then rolls back. */
+    readonly script: (sql: string) => Effect.Effect<void, ScriptFailed>
   }
 >()('@kitman/db/Migrations') {}
 
@@ -170,6 +175,14 @@ export const databaseBefore = (before: string) =>
               migrations.filter(migration => migration.name >= name),
               migration => apply(client, migration.name),
               { discard: true }
+            ),
+          script: sql =>
+            Effect.tryPromise({
+              try: () => client.query(sql),
+              catch: cause => new ScriptFailed({ cause })
+            }).pipe(
+              Effect.tapError(() => query(client, 'ROLLBACK')),
+              Effect.asVoid
             )
         }),
         kitmanPgClientLayer({ url: Redacted.make(url.toString()) })

@@ -1,6 +1,6 @@
 export * from './inbox'
 
-export * from './initiatives'
+export * from './visions'
 
 export * from './projects'
 
@@ -14,7 +14,7 @@ export * from './task-commands'
 
 export * from './task-keys'
 
-export { PickupRetry, PickupRetryLive } from './task-pickup'
+export { PickupRetry, PickupRetryLive, tellBlocked } from './task-pickup'
 
 export * from './task-progress'
 

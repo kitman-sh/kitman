@@ -79,8 +79,8 @@ export const resolveAskedApproval = (wait: {
 export const lockEventWaits = (tx: Transaction, workspaceId: string) =>
   tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`event_waits:${workspaceId}`}, 0))`)
 
-/** Resolves each open `waitFor` the Event, or one of the wait's `or`, matches. */
-export const resolveEventWaits = (tx: Transaction, event: Event, now: Date) =>
+/** Resolves each open `waitFor` the Event, or one of the wait's `or`, matches, of those started by `startedBy`. */
+export const resolveEventWaits = (tx: Transaction, event: Event, now: Date, startedBy?: Date) =>
   Effect.gen(function* () {
     // ponytail: one lock per Workspace; per ChangeRequest if deliveries queue behind each other.
     yield* lockEventWaits(tx, event.workspaceId)
@@ -100,7 +100,8 @@ export const resolveEventWaits = (tx: Transaction, event: Event, now: Date) =>
                 sql`${runEventWaits.orJson} @> ${encodeJsonStringSync([{ event: event.eventType }])}::jsonb`
               ),
           eq(runs.workspaceId, event.workspaceId),
-          event.teamId === undefined ? sql`true` : eq(runs.teamId, event.teamId)
+          event.teamId === undefined ? sql`true` : eq(runs.teamId, event.teamId),
+          startedBy === undefined ? undefined : lte(runEventWaits.startedAt, startedBy)
         )
       )
       .orderBy(asc(runEventWaits.startedAt))

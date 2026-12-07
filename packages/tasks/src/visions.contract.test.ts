@@ -7,19 +7,19 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Redacted from 'effect/Redacted'
 import {
-  InitiativeCommands,
-  InitiativeQueries,
+  VisionCommands,
+  VisionQueries,
   ProjectCommands,
   ProjectQueries,
   TaskCommands,
   TeamCommands
 } from './application'
-import { InitiativeNotFound, ProjectNotFound, UserId, type Actor, type StateCategory } from './domain'
+import { VisionNotFound, ProjectNotFound, UserId, type Actor, type StateCategory } from './domain'
 import { TasksLive } from './infrastructure'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
-const id = `initiatives-${createId()}`
+const id = `visions-${createId()}`
 
 const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })
 
@@ -66,16 +66,14 @@ const workspace = (name: string) =>
     return { workspaceId, ada, actor, project }
   })
 
-contract('Initiatives grouping Projects on Postgres', () => {
+contract('Visions grouping Projects on Postgres', () => {
   layer(Layer.provideMerge(TasksLive, client), { timeout: 60_000 })(it => {
-    it.effect('links one Project to two Initiatives, once each, and unlinking one leaves the other', () =>
+    it.effect('rolls up progress from the Tasks of the Projects it groups', () =>
       Effect.gen(function* () {
         const { workspaceId, ada, actor, project } = yield* workspace('Goals')
-        const commands = yield* InitiativeCommands
-        const queries = yield* InitiativeQueries
+        const commands = yield* VisionCommands
 
         const growth = yield* commands.create({ workspaceId, name: 'Growth', targetDate: '2026-12-31', actor })
-        const quality = yield* commands.create({ workspaceId, name: 'Quality', status: 'active', actor })
 
         expect(growth).toMatchObject({
           name: 'Growth',
@@ -83,24 +81,50 @@ contract('Initiatives grouping Projects on Postgres', () => {
           ownerId: ada,
           targetDate: '2026-12-31',
           progress: { completed: 0, total: 0 },
-          projects: []
+          projects: [],
+          removedVisionLinks: []
         })
 
-        const linked = { workspaceId, projectId: project.id, actor }
+        yield* commands.linkProject({ workspaceId, projectId: project.id, actor, visionId: growth.id })
 
-        yield* commands.linkProject({ ...linked, initiativeId: growth.id })
-        yield* commands.linkProject({ ...linked, initiativeId: quality.id })
+        const again = yield* commands.linkProject({ workspaceId, projectId: project.id, actor, visionId: growth.id })
 
-        const again = yield* commands.linkProject({ ...linked, initiativeId: growth.id })
-
-        expect(again.projects.map(grouped => grouped.id)).toEqual([project.id])
         expect(again).toMatchObject({
           progress: { completed: 1, total: 2 },
           health: { off_track: 0, at_risk: 0, on_track: 0, no_update: 1 },
           projects: [{ id: project.id, name: 'Launch', status: 'planned', progress: { completed: 1, total: 2 } }]
         })
 
-        yield* commands.unlinkProject({ ...linked, initiativeId: growth.id })
+        const updated = yield* commands.update({
+          workspaceId,
+          visionId: growth.id,
+          name: 'Growth 2027',
+          description: 'More users',
+          status: 'active',
+          actor
+        })
+
+        expect(updated).toMatchObject({
+          name: 'Growth 2027',
+          description: 'More users',
+          status: 'active',
+          revision: growth.revision + 1
+        })
+      })
+    )
+
+    it.effect('linking a Project to a second Vision replaces its first, without recording a removed link', () =>
+      Effect.gen(function* () {
+        const { workspaceId, actor, project } = yield* workspace('Replace')
+        const commands = yield* VisionCommands
+        const queries = yield* VisionQueries
+
+        const growth = yield* commands.create({ workspaceId, name: 'Growth', actor })
+        const quality = yield* commands.create({ workspaceId, name: 'Quality', status: 'active', actor })
+        const linked = { workspaceId, projectId: project.id, actor }
+
+        yield* commands.linkProject({ ...linked, visionId: growth.id })
+        yield* commands.linkProject({ ...linked, visionId: quality.id })
 
         const listed = yield* queries.list({ workspaceId })
 
@@ -108,56 +132,84 @@ contract('Initiatives grouping Projects on Postgres', () => {
           ['Growth', []],
           ['Quality', [project.id]]
         ])
+
+        const read = yield* (yield* ProjectQueries).get({ workspaceId, projectId: project.id })
+
+        expect(read).toMatchObject({ visionId: quality.id, removedVisionLinks: [] })
+
+        const sql = yield* PgClient.PgClient
+
+        const recorded = yield* sql<{
+          readonly action: string
+          readonly entity_id: string
+        }>`SELECT action, entity_id FROM audit_events
+          WHERE workspace_id = ${workspaceId} AND action LIKE 'vision.project_%'`
+
+        const byText = (a: string, b: string) => a.localeCompare(b)
+
+        expect(recorded.map(row => `${row.action} ${row.entity_id}`).toSorted(byText)).toEqual(
+          [
+            `vision.project_linked ${growth.id}`,
+            `vision.project_linked ${quality.id}`,
+            `vision.project_unlinked ${growth.id}`
+          ].toSorted(byText)
+        )
+
+        yield* commands.unlinkProject({ ...linked, visionId: growth.id })
+
+        expect((yield* (yield* ProjectQueries).get({ workspaceId, projectId: project.id })).visionId).toBe(quality.id)
+
+        yield* commands.unlinkProject({ ...linked, visionId: quality.id })
+
+        expect((yield* (yield* ProjectQueries).get({ workspaceId, projectId: project.id })).visionId).toBeUndefined()
       })
     )
 
-    it.effect('deleting an Initiative leaves its Projects; deleting a Project removes its links', () =>
+    it.effect('deleting a Vision leaves its Projects; deleting a Project removes its links', () =>
       Effect.gen(function* () {
         const { workspaceId, actor, project } = yield* workspace('Cleanup')
-        const commands = yield* InitiativeCommands
-        const queries = yield* InitiativeQueries
+        const commands = yield* VisionCommands
+        const queries = yield* VisionQueries
         const projects = yield* ProjectCommands
 
         const doomed = yield* commands.create({ workspaceId, name: 'Doomed', actor })
         const kept = yield* commands.create({ workspaceId, name: 'Kept', actor })
         const side = yield* projects.create({ workspaceId, name: 'Side', actor })
 
-        yield* commands.linkProject({ workspaceId, initiativeId: doomed.id, projectId: project.id, actor })
-        yield* commands.linkProject({ workspaceId, initiativeId: kept.id, projectId: side.id, actor })
-        yield* commands.delete({ workspaceId, initiativeId: doomed.id, actor })
+        yield* commands.linkProject({ workspaceId, visionId: doomed.id, projectId: project.id, actor })
+        yield* commands.linkProject({ workspaceId, visionId: kept.id, projectId: side.id, actor })
+        yield* commands.delete({ workspaceId, visionId: doomed.id, actor })
 
         expect(yield* (yield* ProjectQueries).get({ workspaceId, projectId: project.id })).toMatchObject({
           name: 'Launch',
           progress: { completed: 1, total: 2 }
         })
-        expect(yield* Effect.flip(queries.get({ workspaceId, initiativeId: doomed.id }))).toBeInstanceOf(
-          InitiativeNotFound
-        )
+        expect(yield* Effect.flip(queries.get({ workspaceId, visionId: doomed.id }))).toBeInstanceOf(VisionNotFound)
 
         yield* projects.delete({ workspaceId, projectId: side.id, actor })
 
-        expect((yield* queries.get({ workspaceId, initiativeId: kept.id })).projects).toEqual([])
+        expect((yield* queries.get({ workspaceId, visionId: kept.id })).projects).toEqual([])
       })
     )
 
-    it.effect("refuses another Workspace's Initiative or Project", () =>
+    it.effect("refuses another Workspace's Vision or Project", () =>
       Effect.gen(function* () {
         const mine = yield* workspace('Mine')
         const theirs = yield* workspace('Theirs')
-        const commands = yield* InitiativeCommands
+        const commands = yield* VisionCommands
 
         const goal = yield* commands.create({ workspaceId: mine.workspaceId, name: 'Goal', actor: mine.actor })
 
         const strangers = [
           commands.linkProject({
             workspaceId: mine.workspaceId,
-            initiativeId: goal.id,
+            visionId: goal.id,
             projectId: theirs.project.id,
             actor: mine.actor
           }),
           commands.linkProject({
             workspaceId: theirs.workspaceId,
-            initiativeId: goal.id,
+            visionId: goal.id,
             projectId: theirs.project.id,
             actor: theirs.actor
           })
@@ -165,7 +217,7 @@ contract('Initiatives grouping Projects on Postgres', () => {
 
         expect(yield* Effect.forEach(strangers, Effect.flip)).toEqual([
           new ProjectNotFound({ projectId: theirs.project.id }),
-          new InitiativeNotFound({ initiativeId: goal.id })
+          new VisionNotFound({ visionId: goal.id })
         ])
       })
     )

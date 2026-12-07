@@ -12,7 +12,7 @@ import { taskStateIcons } from './task-view'
 
 export type TaskAction = 'assignee' | 'loop' | 'state' | 'priority' | 'labels' | 'project' | 'copy-link'
 
-export type CreateWhat = 'task' | 'run' | 'project' | 'initiative'
+export type CreateWhat = 'task' | 'run' | 'project' | 'vision'
 
 export type CommandRun =
   | { readonly kind: 'go'; readonly to: string }
@@ -41,14 +41,14 @@ export interface SearchRow extends Command {
 export interface PalettePermissions {
   readonly editTasks: boolean
   readonly createProjects: boolean
-  readonly createInitiatives: boolean
+  readonly createVisions: boolean
 }
 
-/** Every Workspace member edits Tasks and creates Projects and Initiatives (ADR-0053); a session outside one does neither. */
+/** Every Workspace member edits Tasks and creates Projects and Visions (ADR-0053); a session outside one does neither. */
 export const palettePermissions = (me: Me | undefined): PalettePermissions => {
   const member = me?.workspaceRole !== undefined
 
-  return { editTasks: member, createProjects: member, createInitiatives: member }
+  return { editTasks: member, createProjects: member, createVisions: member }
 }
 
 export interface PaletteTask {
@@ -94,7 +94,7 @@ const matches = (command: Command, search: string) => {
 
 /**
  * The palette's rows for a route, the Task on screen and what the person may do, narrowed to `search`. Projects and
- * Initiatives by name appear only once something is typed.
+ * Visions by name appear only once something is typed.
  */
 export function paletteCommands(input: {
   readonly path: string
@@ -104,7 +104,7 @@ export function paletteCommands(input: {
   readonly task?: PaletteTask
   readonly permissions: PalettePermissions
   readonly projects?: readonly Named[]
-  readonly initiatives?: readonly Named[]
+  readonly visions?: readonly Named[]
   readonly search?: string
 }): readonly Command[] {
   const { task, permissions } = input
@@ -137,9 +137,7 @@ export function paletteCommands(input: {
         ]
       : []),
     ...(permissions.createProjects ? [{ what: 'project' as const, label: 'New project', icon: 'i-lucide-plus' }] : []),
-    ...(permissions.createInitiatives
-      ? [{ what: 'initiative' as const, label: 'New initiative', icon: 'i-lucide-plus' }]
-      : [])
+    ...(permissions.createVisions ? [{ what: 'vision' as const, label: 'New vision', icon: 'i-lucide-plus' }] : [])
   ].map(item => ({
     id: `create:${item.what}`,
     group: 'Create',
@@ -185,7 +183,7 @@ export function paletteCommands(input: {
 
   return [
     ...commands,
-    ...named('Initiatives', 'i-lucide-flag', input.initiatives, id => `/initiatives/${encodeURIComponent(id)}`),
+    ...named('Visions', 'i-lucide-flag', input.visions, id => `/visions/${encodeURIComponent(id)}`),
     ...named('Projects', 'i-lucide-box', input.projects, id => `/projects/${encodeURIComponent(id)}`)
   ].filter(command => matches(command, search))
 }

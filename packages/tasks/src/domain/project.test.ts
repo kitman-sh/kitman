@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import {
-  initiativeRollup,
+  visionRollup,
   projectHealth,
   projectProgress,
   MilestoneId,
@@ -94,13 +94,13 @@ describe('Project health', () => {
     expect(projectHealth([posted('u2', 'at_risk', at), posted('u1', 'on_track', at)])).toBe('at_risk')
   })
 
-  test("counts an Initiative's Projects by their latest Updates", () => {
+  test("counts a Vision's Projects by their latest Updates", () => {
     const launch = [posted('u1', 'on_track', '2026-10-01T09:00:00Z'), posted('u3', 'off_track', '2026-10-20T09:00:00Z')]
     const billing = [posted('u2', 'at_risk', '2026-10-10T09:00:00Z', 'billing')]
     const progress = { completed: 0, total: 1 }
 
     expect(
-      initiativeRollup([
+      visionRollup([
         { progress, health: projectHealth(launch) },
         { progress, health: projectHealth(billing) },
         { progress, health: projectHealth([]) }

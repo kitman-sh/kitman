@@ -395,6 +395,50 @@ export const eventLoopStarts = pgTable(
   ]
 )
 
+/** The control plane's hold on admitting new Runs: one row while held, none while open. */
+export const admissionHolds = pgTable(
+  'admission_holds',
+  {
+    scope: text('scope').primaryKey().default('control_plane'),
+    reason: text('reason').notNull(),
+    heldBy: text('held_by').notNull(),
+    heldAt: timestamp('held_at').defaultNow().notNull()
+  },
+  table => [check('admission_holds_scope_chk', sql`${table.scope} = 'control_plane'`)]
+)
+
+/** A Task pickup the admission gate deferred, as its launch saw it; only pickup itself writes one. */
+export type DeferredPickup = {
+  readonly taskId: string
+  readonly teamId: string
+  readonly trigger: 'picked_up' | 'unblocked'
+  readonly mover?: string
+  readonly actor: { readonly type: 'human' | 'agent' | 'system'; readonly id: string }
+}
+
+/**
+ * An Event's dispatch to what it starts, written as the Event is recorded, so `position` is recording order. A closed
+ * admission gate queues it; the worker dispatches the queue in order once the hold is released.
+ */
+export const eventDispatches = pgTable(
+  'event_dispatches',
+  {
+    eventId: text('event_id')
+      .primaryKey()
+      .references(() => events.id, { onDelete: 'cascade' }),
+    position: bigint('position', { mode: 'number' }).notNull().generatedAlwaysAsIdentity(),
+    queuedAt: timestamp('queued_at'),
+    dispatchedAt: timestamp('dispatched_at'),
+    pickupJson: jsonb('pickup_json').$type<DeferredPickup>(),
+    ...immutableTimestamps
+  },
+  table => [
+    index('event_dispatches_queue_idx')
+      .on(table.position)
+      .where(sql`${table.queuedAt} IS NOT NULL AND ${table.dispatchedAt} IS NULL`)
+  ]
+)
+
 /** A Team turning one Loop's When Clause on or off; with no row, an opt-in clause is off and any other on. */
 export const teamWhenClauses = pgTable(
   'team_when_clauses',

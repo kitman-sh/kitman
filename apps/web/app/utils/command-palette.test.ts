@@ -32,7 +32,7 @@ describe('the command palette', () => {
       'Create: New task',
       'Create: New run',
       'Create: New project',
-      'Create: New initiative',
+      'Create: New vision',
       'Go to: Inbox',
       'Go to: Review queue',
       'Go to: My work',
@@ -40,7 +40,7 @@ describe('the command palette', () => {
       'Go to: Platform triage',
       'Go to: Platform tasks',
       'Go to: Platform settings',
-      'Go to: Initiatives',
+      'Go to: Visions',
       'Go to: Projects',
       'Go to: Releases',
       'Go to: Views',
@@ -54,9 +54,9 @@ describe('the command palette', () => {
       keys: ['G', 'P'],
       run: { kind: 'go', to: '/projects' }
     })
-    expect(commands.find(command => command.label === 'New initiative')?.run).toEqual({
+    expect(commands.find(command => command.label === 'New vision')?.run).toEqual({
       kind: 'create',
-      what: 'initiative'
+      what: 'vision'
     })
     expect(commands.find(command => command.label === 'New run')?.run).toEqual({
       kind: 'create',
@@ -103,19 +103,19 @@ describe('the command palette', () => {
     expect(rows(commands).filter(row => !row.startsWith('Go to'))).toEqual(['PLA-142: Copy link'])
   })
 
-  test('finds Projects and Initiatives by name only when they match what was typed', () => {
+  test('finds Projects and Visions by name only when they match what was typed', () => {
     const input = {
       path: '/inbox',
       query: {},
       teams,
       permissions: member,
       projects: [{ id: 'project-1', name: 'Webhook reliability' }],
-      initiatives: [{ id: 'initiative-1', name: 'Reliable delivery' }]
+      visions: [{ id: 'vision-1', name: 'Reliable delivery' }]
     }
 
     expect(rows(paletteCommands(input))).not.toContain('Projects: Webhook reliability')
     expect(rows(paletteCommands({ ...input, search: 'reliab' }))).toEqual([
-      'Initiatives: Reliable delivery',
+      'Visions: Reliable delivery',
       'Projects: Webhook reliability'
     ])
     expect(paletteCommands({ ...input, search: 'webhook' })[0]?.run).toEqual({
@@ -129,12 +129,7 @@ describe('the command palette', () => {
     const typed = (search: string) =>
       rows(paletteCommands({ path: '/inbox', query: {}, teams, permissions: member, search }))
 
-    expect(typed('new')).toEqual([
-      'Create: New task',
-      'Create: New run',
-      'Create: New project',
-      'Create: New initiative'
-    ])
+    expect(typed('new')).toEqual(['Create: New task', 'Create: New run', 'Create: New project', 'Create: New vision'])
     expect(typed('runs')).toEqual(['Go to: Runs'])
     expect(typed('settings')).toEqual(['Go to: Platform settings', 'Go to: Settings'])
     expect(typed('start run')).toEqual(['Create: New run'])

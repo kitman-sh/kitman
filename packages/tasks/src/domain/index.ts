@@ -4,7 +4,7 @@ export * from './delivery'
 
 export * from './ids'
 
-export * from './initiative'
+export * from './vision'
 
 export * from './project'
 

@@ -34,7 +34,7 @@ export const goShortcuts = [
   { key: 'm', label: 'My work', to: '/work/my-tasks' },
   { key: 'r', label: 'Runs', to: '/runs' },
   { key: 'p', label: 'Projects', to: '/projects' },
-  { key: 'n', label: 'Initiatives', to: '/initiatives' },
+  { key: 'n', label: 'Visions', to: '/visions' },
   { key: 't', label: "the current Team's Tasks", to: undefined }
 ] as const
 

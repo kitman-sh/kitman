@@ -33,7 +33,7 @@ describe('G-sequences', () => {
     ['m', '/work/my-tasks'],
     ['r', '/runs'],
     ['p', '/projects'],
-    ['n', '/initiatives'],
+    ['n', '/visions'],
     ['t', '/work/teams/PLA']
   ])('G then %s goes to %s', (key, to) => {
     expect(typed([press('g', 0), press(key, 400)])).toEqual({ kind: 'go', to })

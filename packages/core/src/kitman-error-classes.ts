@@ -2,6 +2,8 @@
 
 /** kitman_error_classes: Kitman's tagged errors, the only error classes bug evidence carries. */
 export const kitmanErrorClasses = [
+  'AdmissionsHeld',
+  'AdmissionsUsage',
   'AfterMergeUnrun',
   'AgentAuthClientError',
   'AgentBackendRefusal',
@@ -75,8 +77,6 @@ export const kitmanErrorClasses = [
   'HistoryUnread',
   'HostResolutionError',
   'InboxChangedInPart',
-  'InitiativeChanged',
-  'InitiativeNotFound',
   'InputInvalid',
   'InstallFailed',
   'IntentChanged',
@@ -152,6 +152,7 @@ export const kitmanErrorClasses = [
   'SavedViewNotFound',
   'ScopeDirectoryParseError',
   'ScriptError',
+  'ScriptFailed',
   'SecretProxyUnavailable',
   'SecretProxyUnreachable',
   'SecretRegistryUnwritable',
@@ -190,6 +191,8 @@ export const kitmanErrorClasses = [
   'Unapproved',
   'UpdateStepFailed',
   'VersionTaken',
+  'VisionChanged',
+  'VisionNotFound',
   'WaitTimedOut',
   'WorkflowChangeRefused',
   'WorkspaceGone',

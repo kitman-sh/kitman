@@ -5,11 +5,11 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import {
   HealthCounts,
-  Initiative,
-  InitiativeChanged,
-  InitiativeId,
-  InitiativeNotFound,
-  initiativeRollup,
+  Vision,
+  VisionChanged,
+  VisionId,
+  VisionNotFound,
+  visionRollup,
   type LastMember,
   MemberNotInWorkspace,
   membersWithout,
@@ -27,8 +27,8 @@ import {
   type Actor,
   type Project
 } from '../domain'
-import { AuditLog, Ids, InitiativeRepository, ProjectRepository, TeamDirectory, WorkTransaction } from './ports'
-import { healthOf, progressOf, type Member } from './projects'
+import { AuditLog, Ids, VisionRepository, ProjectRepository, TeamDirectory, WorkTransaction } from './ports'
+import { healthOf, progressOf, RemovedVisionLinkView, removedVisionLinksOf, type Member } from './projects'
 
 export const GroupedProjectView = Schema.Struct({
   id: ProjectId,
@@ -42,8 +42,8 @@ export const GroupedProjectView = Schema.Struct({
 
 export type GroupedProjectView = typeof GroupedProjectView.Type
 
-export const InitiativeView = Schema.Struct({
-  id: InitiativeId,
+export const VisionView = Schema.Struct({
+  id: VisionId,
   name: Schema.String,
   description: Schema.optionalKey(Schema.String),
   ownerId: Schema.optionalKey(UserId),
@@ -52,19 +52,21 @@ export const InitiativeView = Schema.Struct({
   progress: Progress,
   health: HealthCounts,
   projects: Schema.Array(GroupedProjectView),
+  /** Only those whose Project the reader can also see. */
+  removedVisionLinks: Schema.Array(RemovedVisionLinkView),
   visibility: Visibility,
   memberIds: Schema.Array(UserId),
   revision: Schema.Int
 })
 
-export type InitiativeView = typeof InitiativeView.Type
+export type VisionView = typeof VisionView.Type
 
-export const InitiativeList = Schema.Struct({ items: Schema.Array(InitiativeView) })
+export const VisionList = Schema.Struct({ items: Schema.Array(VisionView) })
 
-export type InitiativeList = typeof InitiativeList.Type
+export type VisionList = typeof VisionList.Type
 
-/** A new Initiative: planned, and owned by its creator, unless it says otherwise. */
-export const InitiativeCreate = Schema.Struct({
+/** A new Vision: planned, and owned by its creator, unless it says otherwise. */
+export const VisionCreate = Schema.Struct({
   name: ProjectName,
   description: Schema.optionalKey(Schema.String),
   ownerId: Schema.optionalKey(UserId),
@@ -72,8 +74,8 @@ export const InitiativeCreate = Schema.Struct({
   targetDate: Schema.optionalKey(TargetDate)
 })
 
-/** A change to an Initiative; an empty description, or a null owner or target date, removes it. Only a person may change its visibility. */
-export const InitiativeUpdate = Schema.Struct({
+/** A change to a Vision; an empty description, or a null owner or target date, removes it. Only a person may change its visibility. */
+export const VisionUpdate = Schema.Struct({
   name: Schema.optionalKey(ProjectName),
   description: Schema.optionalKey(Schema.String),
   ownerId: Schema.optionalKey(Schema.NullOr(UserId)),
@@ -84,96 +86,94 @@ export const InitiativeUpdate = Schema.Struct({
 
 type InWorkspace = { readonly workspaceId: string }
 
-type OfInitiative = InWorkspace & { readonly initiativeId: InitiativeId }
+type OfVision = InWorkspace & { readonly visionId: VisionId }
 
 type ByActor = { readonly actor: Actor }
 
-type OfLink = OfInitiative & ByActor & { readonly projectId: ProjectId }
+type OfLink = OfVision & ByActor & { readonly projectId: ProjectId }
 
-type InitiativeError = InitiativeNotFound | InitiativeChanged
+type VisionError = VisionNotFound | VisionChanged
 
-export class InitiativeQueries extends Context.Service<
-  InitiativeQueries,
+export class VisionQueries extends Context.Service<
+  VisionQueries,
   {
-    readonly list: (input: InWorkspace) => Effect.Effect<InitiativeList>
-    readonly get: (input: OfInitiative) => Effect.Effect<InitiativeView, InitiativeNotFound>
+    readonly list: (input: InWorkspace) => Effect.Effect<VisionList>
+    readonly get: (input: OfVision) => Effect.Effect<VisionView, VisionNotFound>
   }
->()('@kitman/tasks/InitiativeQueries') {}
+>()('@kitman/tasks/VisionQueries') {}
 
-export class InitiativeCommands extends Context.Service<
-  InitiativeCommands,
+export class VisionCommands extends Context.Service<
+  VisionCommands,
   {
     readonly create: (
-      input: InWorkspace & ByActor & typeof InitiativeCreate.Type
-    ) => Effect.Effect<InitiativeView, MemberNotInWorkspace>
+      input: InWorkspace & ByActor & typeof VisionCreate.Type
+    ) => Effect.Effect<VisionView, MemberNotInWorkspace>
     readonly update: (
-      input: OfInitiative & ByActor & typeof InitiativeUpdate.Type
-    ) => Effect.Effect<InitiativeView, InitiativeError | MemberNotInWorkspace | PeopleOnly>
+      input: OfVision & ByActor & typeof VisionUpdate.Type
+    ) => Effect.Effect<VisionView, VisionError | MemberNotInWorkspace | PeopleOnly>
     readonly addMember: (
-      input: OfInitiative & ByActor & typeof Member.Type
-    ) => Effect.Effect<InitiativeView, InitiativeError | MemberNotInWorkspace>
-    /** A private Initiative keeps its last member. */
+      input: OfVision & ByActor & typeof Member.Type
+    ) => Effect.Effect<VisionView, VisionError | MemberNotInWorkspace>
+    /** A private Vision keeps its last member. */
     readonly removeMember: (
-      input: OfInitiative & ByActor & typeof Member.Type
-    ) => Effect.Effect<InitiativeView, InitiativeError | LastMember>
-    /** Deletes the Initiative; the Projects it grouped stay. */
-    readonly delete: (input: OfInitiative & ByActor) => Effect.Effect<void, InitiativeNotFound>
-    readonly linkProject: (input: OfLink) => Effect.Effect<InitiativeView, InitiativeNotFound | ProjectNotFound>
-    readonly unlinkProject: (input: OfLink) => Effect.Effect<InitiativeView, InitiativeNotFound>
+      input: OfVision & ByActor & typeof Member.Type
+    ) => Effect.Effect<VisionView, VisionError | LastMember>
+    /** Deletes the Vision; the Projects it grouped stay. */
+    readonly delete: (input: OfVision & ByActor) => Effect.Effect<void, VisionNotFound>
+    readonly linkProject: (input: OfLink) => Effect.Effect<VisionView, VisionNotFound | ProjectNotFound>
+    readonly unlinkProject: (input: OfLink) => Effect.Effect<VisionView, VisionNotFound | ProjectNotFound>
   }
->()('@kitman/tasks/InitiativeCommands') {}
+>()('@kitman/tasks/VisionCommands') {}
 
-const initiativeWith = (initiative: Initiative, memberIds: readonly UserId[]) => {
-  const { memberIds: _, ...rest } = initiative
+const visionWith = (vision: Vision, memberIds: readonly UserId[]) => {
+  const { memberIds: _, ...rest } = vision
 
-  return new Initiative({ ...rest, memberIds })
+  return new Vision({ ...rest, memberIds })
 }
 
-const initiativeIn = (
-  initiatives: typeof InitiativeRepository.Service,
-  workspaceId: string,
-  initiativeId: InitiativeId
-) =>
-  Effect.flatMap(initiatives.find(initiativeId), found =>
+const visionIn = (visions: typeof VisionRepository.Service, workspaceId: string, visionId: VisionId) =>
+  Effect.flatMap(visions.find(visionId), found =>
     Option.isSome(found) && found.value.workspaceId === workspaceId
       ? Effect.succeed(found.value)
-      : Effect.fail(new InitiativeNotFound({ initiativeId }))
+      : Effect.fail(new VisionNotFound({ visionId }))
   )
 
-/** Gives each of the Workspace's Initiatives its view, its Projects in name order. */
+/** Gives each of the Workspace's Visions its view, its Projects in name order. */
 const viewsIn = (
-  initiatives: typeof InitiativeRepository.Service,
+  visions: typeof VisionRepository.Service,
   projects: typeof ProjectRepository.Service,
   workspaceId: string
 ) =>
   Effect.map(
     Effect.all(
       [
-        initiatives.links(workspaceId),
+        visions.links(workspaceId),
         projects.inWorkspace(workspaceId),
         progressOf(projects, workspaceId),
-        healthOf(projects, workspaceId)
+        healthOf(projects, workspaceId),
+        removedVisionLinksOf(visions, workspaceId)
       ],
       { concurrency: 'unbounded' }
     ),
-    ([links, found, progress, health]) =>
-      (initiative: Initiative): InitiativeView => {
+    ([links, found, progress, health, removed]) =>
+      (vision: Vision): VisionView => {
         const grouped = found
-          .filter(project => links.some(link => link.initiativeId === initiative.id && link.projectId === project.id))
+          .filter(project => links.some(link => link.visionId === vision.id && link.projectId === project.id))
           .map(project => groupedView(project, progress(project).overall, health(project.id)))
 
         return {
-          id: initiative.id,
-          name: initiative.name,
-          ...(initiative.description === undefined ? undefined : { description: initiative.description }),
-          ...(initiative.ownerId === undefined ? undefined : { ownerId: initiative.ownerId }),
-          status: initiative.status,
-          ...(initiative.targetDate === undefined ? undefined : { targetDate: initiative.targetDate }),
-          ...initiativeRollup(grouped),
+          id: vision.id,
+          name: vision.name,
+          ...(vision.description === undefined ? undefined : { description: vision.description }),
+          ...(vision.ownerId === undefined ? undefined : { ownerId: vision.ownerId }),
+          status: vision.status,
+          ...(vision.targetDate === undefined ? undefined : { targetDate: vision.targetDate }),
+          ...visionRollup(grouped),
           projects: grouped,
-          visibility: initiative.visibility,
-          memberIds: initiative.memberIds,
-          revision: initiative.revision
+          removedVisionLinks: removed.filter(link => link.visionId === vision.id),
+          visibility: vision.visibility,
+          memberIds: vision.memberIds,
+          revision: vision.revision
         }
       }
   )
@@ -188,46 +188,46 @@ const groupedView = (project: Project, progress: Progress, health: ProjectHealth
   ...(health === undefined ? undefined : { health })
 })
 
-export const InitiativeQueriesLive = Layer.effect(
-  InitiativeQueries,
+export const VisionQueriesLive = Layer.effect(
+  VisionQueries,
   Effect.gen(function* () {
-    const initiatives = yield* InitiativeRepository
+    const visions = yield* VisionRepository
     const projects = yield* ProjectRepository
 
-    return InitiativeQueries.of({
-      list: Effect.fn('InitiativeQueries.list')(function* (input) {
+    return VisionQueries.of({
+      list: Effect.fn('VisionQueries.list')(function* (input) {
         const [view, found] = yield* Effect.all(
-          [viewsIn(initiatives, projects, input.workspaceId), initiatives.inWorkspace(input.workspaceId)],
+          [viewsIn(visions, projects, input.workspaceId), visions.inWorkspace(input.workspaceId)],
           { concurrency: 'unbounded' }
         )
 
         return { items: found.map(view) }
       }),
-      get: Effect.fn('InitiativeQueries.get')(function* (input) {
-        const initiative = yield* initiativeIn(initiatives, input.workspaceId, input.initiativeId)
+      get: Effect.fn('VisionQueries.get')(function* (input) {
+        const vision = yield* visionIn(visions, input.workspaceId, input.visionId)
 
-        return (yield* viewsIn(initiatives, projects, input.workspaceId))(initiative)
+        return (yield* viewsIn(visions, projects, input.workspaceId))(vision)
       })
     })
   })
 )
 
-export const InitiativeCommandsLive = Layer.effect(
-  InitiativeCommands,
+export const VisionCommandsLive = Layer.effect(
+  VisionCommands,
   Effect.gen(function* () {
-    const initiatives = yield* InitiativeRepository
+    const visions = yield* VisionRepository
     const projects = yield* ProjectRepository
     const directory = yield* TeamDirectory
     const transaction = yield* WorkTransaction
     const ids = yield* Ids
     const audit = yield* AuditLog
 
-    const recorded = (input: InWorkspace & ByActor, verb: string, initiativeId: InitiativeId) =>
+    const recorded = (input: InWorkspace & ByActor, verb: string, visionId: VisionId) =>
       audit.record({
         workspaceId: input.workspaceId,
         actor: input.actor,
-        action: `initiative.${verb}`,
-        entity: { type: 'initiative', id: initiativeId }
+        action: `vision.${verb}`,
+        entity: { type: 'vision', id: visionId }
       })
 
     const refuseStranger = (workspaceId: string, ownerId: UserId | null | undefined) =>
@@ -237,23 +237,18 @@ export const InitiativeCommandsLive = Layer.effect(
             people.length > 0 ? Effect.void : Effect.fail(new MemberNotInWorkspace({ userId: ownerId }))
           )
 
-    const viewOf = (initiative: Initiative) =>
-      Effect.map(viewsIn(initiatives, projects, initiative.workspaceId), view => view(initiative))
+    const viewOf = (vision: Vision) => Effect.map(viewsIn(visions, projects, vision.workspaceId), view => view(vision))
 
-    /** Saves what `change` makes of the Initiative, one revision on, and gives its view. */
-    const revise = <E>(
-      input: OfInitiative & ByActor,
-      verb: string,
-      change: (initiative: Initiative) => Effect.Effect<Initiative, E>
-    ) =>
+    /** Saves what `change` makes of the Vision, one revision on, and gives its view. */
+    const revise = <E>(input: OfVision & ByActor, verb: string, change: (vision: Vision) => Effect.Effect<Vision, E>) =>
       transaction.run(
         Effect.gen(function* () {
-          const current = yield* initiativeIn(initiatives, input.workspaceId, input.initiativeId)
+          const current = yield* visionIn(visions, input.workspaceId, input.visionId)
           const { revision: _, ...changed } = yield* change(current)
-          const next = new Initiative({ ...changed, revision: current.revision + 1 })
+          const next = new Vision({ ...changed, revision: current.revision + 1 })
 
-          if (!(yield* initiatives.update(next, current.revision)))
-            return yield* new InitiativeChanged({ initiativeId: current.id })
+          if (!(yield* visions.update(next, current.revision)))
+            return yield* new VisionChanged({ visionId: current.id })
 
           yield* recorded(input, verb, next.id)
 
@@ -268,16 +263,16 @@ export const InitiativeCommandsLive = Layer.effect(
           : Effect.fail(new ProjectNotFound({ projectId }))
       )
 
-    return InitiativeCommands.of({
-      create: Effect.fn('InitiativeCommands.create')(function* (input) {
+    return VisionCommands.of({
+      create: Effect.fn('VisionCommands.create')(function* (input) {
         return yield* transaction.run(
           Effect.gen(function* () {
             const ownerId = input.ownerId ?? (input.actor.type === 'human' ? UserId.make(input.actor.id) : undefined)
 
             yield* refuseStranger(input.workspaceId, ownerId)
 
-            const initiative = new Initiative({
-              id: InitiativeId.make(yield* ids.next),
+            const vision = new Vision({
+              id: VisionId.make(yield* ids.next),
               workspaceId: input.workspaceId,
               name: input.name,
               ...(input.description === undefined || input.description === ''
@@ -291,18 +286,18 @@ export const InitiativeCommandsLive = Layer.effect(
               revision: 1
             })
 
-            yield* initiatives.insert(initiative)
-            yield* recorded(input, 'created', initiative.id)
+            yield* visions.insert(vision)
+            yield* recorded(input, 'created', vision.id)
 
-            return yield* viewOf(initiative)
+            return yield* viewOf(vision)
           })
         )
       }),
-      update: Effect.fn('InitiativeCommands.update')(function* (input) {
+      update: Effect.fn('VisionCommands.update')(function* (input) {
         const visibility = input.visibility
 
         if (visibility !== undefined && input.actor.type !== 'human')
-          return yield* new PeopleOnly({ action: "change an Initiative's visibility" })
+          return yield* new PeopleOnly({ action: "change a Vision's visibility" })
 
         return yield* revise(input, 'updated', current =>
           Effect.gen(function* () {
@@ -316,7 +311,7 @@ export const InitiativeCommandsLive = Layer.effect(
             const ownerId = input.ownerId === undefined ? current.ownerId : input.ownerId
             const targetDate = input.targetDate === undefined ? current.targetDate : input.targetDate
 
-            return new Initiative({
+            return new Vision({
               ...rest,
               visibility: shared.visibility,
               memberIds: shared.memberIds,
@@ -329,57 +324,64 @@ export const InitiativeCommandsLive = Layer.effect(
           })
         )
       }),
-      addMember: Effect.fn('InitiativeCommands.addMember')(function* (input) {
+      addMember: Effect.fn('VisionCommands.addMember')(function* (input) {
         return yield* revise(input, 'member_added', current =>
           Effect.as(
             refuseStranger(input.workspaceId, input.userId),
-            initiativeWith(
+            visionWith(
               current,
               current.memberIds.includes(input.userId) ? current.memberIds : [...current.memberIds, input.userId]
             )
           )
         )
       }),
-      removeMember: Effect.fn('InitiativeCommands.removeMember')(function* (input) {
+      removeMember: Effect.fn('VisionCommands.removeMember')(function* (input) {
         return yield* revise(input, 'member_removed', current =>
           Effect.map(Effect.fromResult(membersWithout(current, input.userId)), memberIds =>
-            initiativeWith(current, memberIds)
+            visionWith(current, memberIds)
           )
         )
       }),
-      delete: Effect.fn('InitiativeCommands.delete')(function* (input) {
+      delete: Effect.fn('VisionCommands.delete')(function* (input) {
         return yield* transaction.run(
           Effect.gen(function* () {
-            const initiative = yield* initiativeIn(initiatives, input.workspaceId, input.initiativeId)
+            const vision = yield* visionIn(visions, input.workspaceId, input.visionId)
 
-            yield* initiatives.delete(initiative)
-            yield* recorded(input, 'deleted', initiative.id)
+            yield* visions.delete(vision)
+            yield* recorded(input, 'deleted', vision.id)
           })
         )
       }),
-      linkProject: Effect.fn('InitiativeCommands.linkProject')(function* (input) {
+      linkProject: Effect.fn('VisionCommands.linkProject')(function* (input) {
         return yield* transaction.run(
           Effect.gen(function* () {
-            const initiative = yield* initiativeIn(initiatives, input.workspaceId, input.initiativeId)
+            const vision = yield* visionIn(visions, input.workspaceId, input.visionId)
 
             yield* projectIn(input.workspaceId, input.projectId)
 
-            if (yield* initiatives.link(initiative, input.projectId))
-              yield* recorded(input, 'project_linked', initiative.id)
+            const linked = yield* visions.link(vision, input.projectId)
 
-            return yield* viewOf(initiative)
+            if (linked !== false) {
+              // Workspace audit is not filtered by Vision membership, so it would name a private one to non-members.
+              if (linked.replaced?.visibility === 'workspace')
+                yield* recorded(input, 'project_unlinked', linked.replaced.id)
+              yield* recorded(input, 'project_linked', vision.id)
+            }
+
+            return yield* viewOf(vision)
           })
         )
       }),
-      unlinkProject: Effect.fn('InitiativeCommands.unlinkProject')(function* (input) {
+      unlinkProject: Effect.fn('VisionCommands.unlinkProject')(function* (input) {
         return yield* transaction.run(
           Effect.gen(function* () {
-            const initiative = yield* initiativeIn(initiatives, input.workspaceId, input.initiativeId)
+            const vision = yield* visionIn(visions, input.workspaceId, input.visionId)
 
-            if (yield* initiatives.unlink(initiative, input.projectId))
-              yield* recorded(input, 'project_unlinked', initiative.id)
+            yield* projectIn(input.workspaceId, input.projectId)
 
-            return yield* viewOf(initiative)
+            if (yield* visions.unlink(vision, input.projectId)) yield* recorded(input, 'project_unlinked', vision.id)
+
+            return yield* viewOf(vision)
           })
         )
       })

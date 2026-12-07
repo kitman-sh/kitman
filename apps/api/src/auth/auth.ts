@@ -436,17 +436,17 @@ function removedMember<ReturnedType>(returned: ReturnedType): RemovedMember | un
   return RuntimeType.isString(userId) && RuntimeType.isString(organizationId) ? { userId, organizationId } : undefined
 }
 
-/** Better Auth removes a departing member's Team memberships; this removes their Project and Initiative ones. */
+/** Better Auth removes a departing member's Team memberships; this removes their Project and Vision ones. */
 function removeScopedMemberships(db: BetterAuthDb, member: RemovedMember) {
   const workspaceProjects = db
     .select({ id: dbSchema.projects.id })
     .from(dbSchema.projects)
     .where(eq(dbSchema.projects.workspaceId, member.organizationId))
 
-  const workspaceInitiatives = db
-    .select({ id: dbSchema.initiatives.id })
-    .from(dbSchema.initiatives)
-    .where(eq(dbSchema.initiatives.workspaceId, member.organizationId))
+  const workspaceVisions = db
+    .select({ id: dbSchema.visions.id })
+    .from(dbSchema.visions)
+    .where(eq(dbSchema.visions.workspaceId, member.organizationId))
 
   return db
     .transaction(tx =>
@@ -460,11 +460,11 @@ function removeScopedMemberships(db: BetterAuthDb, member: RemovedMember) {
         )
         .then(() =>
           tx
-            .delete(dbSchema.initiativeMembers)
+            .delete(dbSchema.visionMembers)
             .where(
               and(
-                eq(dbSchema.initiativeMembers.userId, member.userId),
-                inArray(dbSchema.initiativeMembers.initiativeId, workspaceInitiatives)
+                eq(dbSchema.visionMembers.userId, member.userId),
+                inArray(dbSchema.visionMembers.visionId, workspaceVisions)
               )
             )
         )

@@ -4,6 +4,7 @@ import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
+import { projectAtom } from '~/utils/projects'
 import ProjectPage from './ProjectPage.vue'
 
 const team = { id: 'team-1', key: 'KIT', name: 'Kitman' }
@@ -42,6 +43,7 @@ const project = {
   ],
   progress: { completed: 1, total: 3 },
   teams: [team],
+  removedVisionLinks: [],
   visibility: 'workspace',
   memberIds: [],
   revision: 1,
@@ -103,6 +105,14 @@ const sent = new Array<Sent>()
 
 let projectReads = 0
 
+let removedVisionLinks: unknown[] = []
+
+let projectStatus = 200
+
+let mountedRegistry: AtomRegistry.AtomRegistry | undefined
+
+let visionItems: unknown[] = []
+
 /** The refusal a DELETE of the Project gets, if any. */
 let deleteRefusal: string | undefined
 
@@ -131,7 +141,9 @@ const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
   if (path.endsWith('/projects/project-1')) {
     projectReads += 1
 
-    return Response.json(project)
+    if (projectStatus !== 200) return Response.json({ message: 'Project not read' }, { status: projectStatus })
+
+    return Response.json({ ...project, removedVisionLinks })
   }
 
   if (path.endsWith('/projects/project-1/progress')) return Response.json(progress)
@@ -139,6 +151,8 @@ const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
   if (path.endsWith('/projects/project-1/tasks')) return Response.json(tasks)
 
   if (path.endsWith('/teams')) return Response.json({ items: [team] })
+
+  if (path.endsWith('/visions')) return Response.json({ items: visionItems })
 
   if (path.endsWith('/teams/team-1')) return Response.json(teamDetail)
 
@@ -159,7 +173,15 @@ const mountProject = async () => {
 
   await flushPromises()
 
+  mountedRegistry = registry
+
   return wrapper
+}
+
+const readAgainAnswering = async (status: number) => {
+  projectStatus = status
+  mountedRegistry?.refresh(projectAtom('ws-1')('project-1'))
+  await flushPromises()
 }
 
 const milestoneRows = (wrapper: Awaited<ReturnType<typeof mountProject>>) =>
@@ -448,6 +470,7 @@ const markdownProject: ProjectDetail = {
   milestones: [],
   progress: { completed: 0, total: 0 },
   teams: [],
+  removedVisionLinks: [],
   visibility: 'workspace',
   memberIds: [],
   revision: 1,
@@ -643,6 +666,122 @@ describe('a Project page', () => {
     } finally {
       deleteRefusal = undefined
     }
+  })
+})
+
+describe("a Project page's Vision", () => {
+  test('lists the removed Vision links the API shows its reader', async () => {
+    removedVisionLinks = [
+      {
+        projectId: 'project-1',
+        projectName: project.name,
+        visionId: 'growth',
+        visionName: 'Growth',
+        linkedAt: '2026-01-01T00:00:00.000Z',
+        removedAt: '2026-02-01T00:00:00.000Z'
+      }
+    ]
+
+    try {
+      const wrapper = await mountProject()
+      const removed = wrapper.get('ul[aria-labelledby="project-removed-visions"]')
+
+      expect(removed.text()).toBe('Growth')
+      expect(removed.get('a').attributes('href')).toBe('/visions/growth')
+    } finally {
+      removedVisionLinks = []
+    }
+  })
+
+  test('stops showing its removed Vision links once the API no longer shows the Project, even after another failure', async () => {
+    removedVisionLinks = [
+      {
+        projectId: 'project-1',
+        projectName: project.name,
+        visionId: 'growth',
+        visionName: 'Growth',
+        linkedAt: '2026-01-01T00:00:00.000Z',
+        removedAt: '2026-02-01T00:00:00.000Z'
+      }
+    ]
+
+    try {
+      const wrapper = await mountProject()
+
+      expect(wrapper.find('#project-removed-visions').exists()).toBe(true)
+
+      await readAgainAnswering(404)
+
+      expect(wrapper.find('#project-removed-visions').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('Growth')
+
+      await readAgainAnswering(503)
+
+      expect(wrapper.find('#project-removed-visions').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('Growth')
+    } finally {
+      removedVisionLinks = []
+      projectStatus = 200
+    }
+  })
+
+  test('shows no removed Vision links from the Project as last read, when reading it again failed', async () => {
+    removedVisionLinks = [
+      {
+        projectId: 'project-1',
+        projectName: project.name,
+        visionId: 'growth',
+        visionName: 'Growth',
+        linkedAt: '2026-01-01T00:00:00.000Z',
+        removedAt: '2026-02-01T00:00:00.000Z'
+      }
+    ]
+
+    try {
+      const wrapper = await mountProject()
+
+      await readAgainAnswering(503)
+
+      expect(wrapper.text()).toContain(project.name)
+      expect(wrapper.find('#project-removed-visions').exists()).toBe(false)
+    } finally {
+      removedVisionLinks = []
+      projectStatus = 200
+    }
+  })
+
+  test('says choosing a Vision replaces any it serves, as one it serves may be hidden from the reader', async () => {
+    visionItems = [
+      {
+        id: 'growth',
+        name: 'Growth',
+        status: 'active',
+        progress: { completed: 0, total: 0 },
+        health: { off_track: 0, at_risk: 0, on_track: 0, no_update: 0 },
+        projects: [],
+        removedVisionLinks: [],
+        visibility: 'workspace',
+        memberIds: [],
+        revision: 1
+      }
+    ]
+
+    try {
+      const wrapper = await mountProject()
+
+      expect(wrapper.get('#project-vision-replaces').text()).toBe(
+        'A Project serves one Vision; choosing one replaces any it serves.'
+      )
+    } finally {
+      visionItems = []
+    }
+  })
+
+  test('shows nothing of removed links, not even a heading, when the API shows the reader none', async () => {
+    const wrapper = await mountProject()
+
+    expect(wrapper.find('#project-removed-visions').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Removed when')
   })
 })
 

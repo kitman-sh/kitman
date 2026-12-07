@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/schema/index.ts",
+    "./admissions": "./src/admissions.ts",
     "./cursor-instant": "./src/cursor-instant.ts",
     "./pg": "./src/pg.ts",
     "./task-blockers": "./src/task-blockers.ts",
@@ -19,7 +20,8 @@
     "test": "vitest run",
     "db:generate": "bun --bun drizzle-kit generate --config drizzle.config.ts",
     "db:migrate": "bun src/migrate.main.ts",
-    "db:rebase": "bun src/rebase-migrations.main.ts"
+    "db:rebase": "bun src/rebase-migrations.main.ts",
+    "ops:admissions": "bun src/admissions.main.ts"
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.2",

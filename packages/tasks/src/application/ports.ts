@@ -5,9 +5,11 @@ import * as Schema from 'effect/Schema'
 import {
   UserId,
   type Actor,
-  type Initiative,
-  type InitiativeId,
+  type Vision,
+  type VisionId,
+  type VisionNotFound,
   type Project,
+  type ProjectNotFound,
   type TaskWaitingOn,
   type TaskDelivery,
   type ProjectUpdate,
@@ -383,7 +385,7 @@ export class ProjectRepository extends Context.Service<
     /** Saves a changed Project and its Milestones over `previousRevision`; false when another change saved first. */
     readonly update: (project: Project, previousRevision: number) => Effect.Effect<boolean>
     readonly delete: (projectId: ProjectId) => Effect.Effect<void>
-    /** Records the Update; the Project's and its Initiatives' reads are read again. */
+    /** Records the Update; the Project's and its Visions' reads are read again. */
     readonly postUpdate: (workspaceId: string, update: ProjectUpdate) => Effect.Effect<void>
     readonly updatesOf: (projectId: ProjectId) => Effect.Effect<readonly ProjectUpdate[]>
     readonly updatesIn: (workspaceId: string) => Effect.Effect<readonly ProjectUpdate[]>
@@ -402,28 +404,48 @@ export class ProjectRepository extends Context.Service<
   }
 >()('@kitman/tasks/ProjectRepository') {}
 
-/** The Workspace's Initiatives and the Projects they group. Infrastructure failures are defects. */
-export class InitiativeRepository extends Context.Service<
-  InitiativeRepository,
+/** The Workspace's Visions and the Projects they group. Infrastructure failures are defects. */
+export class VisionRepository extends Context.Service<
+  VisionRepository,
   {
-    /** The Workspace's Initiatives by name. */
-    readonly inWorkspace: (workspaceId: string) => Effect.Effect<readonly Initiative[]>
-    readonly find: (initiativeId: InitiativeId) => Effect.Effect<Option.Option<Initiative>>
-    readonly insert: (initiative: Initiative) => Effect.Effect<void>
-    /** Saves a changed Initiative over `previousRevision`; false when another change saved first. */
-    readonly update: (initiative: Initiative, previousRevision: number) => Effect.Effect<boolean>
-    /** Deletes the Initiative and its links; its Projects stay. */
-    readonly delete: (initiative: Initiative) => Effect.Effect<void>
-    /** Links the Project to the Initiative; false, changing nothing, when it already was. */
-    readonly link: (initiative: Initiative, projectId: ProjectId) => Effect.Effect<boolean>
-    /** False when the Project was not linked. */
-    readonly unlink: (initiative: Initiative, projectId: ProjectId) => Effect.Effect<boolean>
-    /** The Projects each of the Workspace's Initiatives groups. */
+    /** The Workspace's Visions by name. */
+    readonly inWorkspace: (workspaceId: string) => Effect.Effect<readonly Vision[]>
+    readonly find: (visionId: VisionId) => Effect.Effect<Option.Option<Vision>>
+    readonly insert: (vision: Vision) => Effect.Effect<void>
+    /** Saves a changed Vision over `previousRevision`; false when another change saved first. */
+    readonly update: (vision: Vision, previousRevision: number) => Effect.Effect<boolean>
+    /** Deletes the Vision and its links; its Projects stay. */
+    readonly delete: (vision: Vision) => Effect.Effect<void>
+    /**
+     * Replaces the Project's Vision, giving the one replaced; false, changing nothing, when it already was this one.
+     * Not found when the reader can no longer see either side.
+     */
+    readonly link: (
+      vision: Vision,
+      projectId: ProjectId
+    ) => Effect.Effect<
+      false | { readonly replaced?: { readonly id: VisionId; readonly visibility: Visibility } },
+      VisionNotFound | ProjectNotFound
+    >
+    /** False when the Project did not serve the Vision; not found when the reader can no longer see either side. */
+    readonly unlink: (vision: Vision, projectId: ProjectId) => Effect.Effect<boolean, VisionNotFound | ProjectNotFound>
+    /** The Vision each of the Workspace's Projects serves, among those the reader can see. */
     readonly links: (
       workspaceId: string
-    ) => Effect.Effect<readonly { readonly initiativeId: InitiativeId; readonly projectId: ProjectId }[]>
+    ) => Effect.Effect<readonly { readonly visionId: VisionId; readonly projectId: ProjectId }[]>
+    /** The Workspace's removed Vision links whose Project and Vision the reader can both see. */
+    readonly removedLinks: (workspaceId: string) => Effect.Effect<
+      readonly {
+        readonly projectId: ProjectId
+        readonly projectName: string
+        readonly visionId: VisionId
+        readonly visionName: string
+        readonly linkedAt: Date
+        readonly removedAt: Date
+      }[]
+    >
   }
->()('@kitman/tasks/InitiativeRepository') {}
+>()('@kitman/tasks/VisionRepository') {}
 
 /** The Workspace's Task Types. Infrastructure failures are defects. */
 export class TaskTypeRepository extends Context.Service<

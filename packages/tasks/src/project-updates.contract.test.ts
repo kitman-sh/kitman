@@ -6,7 +6,7 @@ import { testPostgresUrl } from '@kitman/db/test-postgres'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Redacted from 'effect/Redacted'
-import { InitiativeCommands, ProjectCommands, ProjectQueries, TeamCommands } from './application'
+import { VisionCommands, ProjectCommands, ProjectQueries, TeamCommands } from './application'
 import { MemberNotInWorkspace, PeopleOnly, UserId, type Actor } from './domain'
 import { TasksLive } from './infrastructure'
 
@@ -64,18 +64,18 @@ const notificationsIn = (workspaceId: string) =>
 
 contract('Project Updates on Postgres', () => {
   layer(Layer.provideMerge(TasksLive, client), { timeout: 60_000 })(it => {
-    it.effect("a member's Update is the Project's health, on its read and its Initiative's, and notifies nobody", () =>
+    it.effect("a member's Update is the Project's health, on its read and its Vision's, and notifies nobody", () =>
       Effect.gen(function* () {
         const { workspaceId, ada, actor, project } = yield* workspace('Posted')
         const commands = yield* ProjectCommands
         const queries = yield* ProjectQueries
         const target = { workspaceId, projectId: project.id }
 
-        const goals = yield* (yield* InitiativeCommands).create({ workspaceId, name: 'Goals', actor })
+        const goals = yield* (yield* VisionCommands).create({ workspaceId, name: 'Goals', actor })
 
-        yield* (yield* InitiativeCommands).linkProject({
+        yield* (yield* VisionCommands).linkProject({
           workspaceId,
-          initiativeId: goals.id,
+          visionId: goals.id,
           projectId: project.id,
           actor
         })
@@ -99,14 +99,14 @@ contract('Project Updates on Postgres', () => {
         )
         expect((yield* queries.updates(target)).items.map(update => update.id)).toEqual([second.id, first.id])
 
-        const initiative = yield* (yield* InitiativeCommands).linkProject({
+        const vision = yield* (yield* VisionCommands).linkProject({
           workspaceId,
-          initiativeId: goals.id,
+          visionId: goals.id,
           projectId: project.id,
           actor
         })
 
-        expect(initiative.health).toEqual({ off_track: 0, at_risk: 0, on_track: 1, no_update: 0 })
+        expect(vision.health).toEqual({ off_track: 0, at_risk: 0, on_track: 1, no_update: 0 })
         expect(yield* notificationsIn(workspaceId)).toBe(before)
       })
     )

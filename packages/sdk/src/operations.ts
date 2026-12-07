@@ -213,7 +213,7 @@ const authorityResources = new Set([
   'Team',
   'TeamMember',
   'ProjectMember',
-  'InitiativeMember',
+  'VisionMember',
   'PairingCode',
   'Secret',
   'NetworkHost',
@@ -1084,62 +1084,62 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'Delete a Milestone and take its Tasks out of it; they stay in the Project.'
   },
   {
-    name: 'listInitiatives',
+    name: 'listVisions',
     parameters: ['workspaceId'],
-    namespacePath: ['initiatives', 'list'],
+    namespacePath: ['visions', 'list'],
     tags: ['tasks'],
     readOnly: true,
     summary:
-      "List the Workspace's Initiatives with their Projects, progress weighted by each Project's Task count, and how many Projects are in each health."
+      "List the Workspace's Visions with their Projects, progress weighted by each Project's Task count, and how many Projects are in each health."
   },
   {
-    name: 'createInitiative',
+    name: 'createVision',
     parameters: ['workspaceId', 'input'],
-    namespacePath: ['initiatives', 'create'],
+    namespacePath: ['visions', 'create'],
     tags: ['tasks'],
     summary:
-      'Make an Initiative, a goal that groups Projects; it is planned and owned by its creator unless the input says otherwise.'
+      'Make a Vision, a goal that groups Projects; it is planned and owned by its creator unless the input says otherwise.'
   },
   {
-    name: 'getInitiative',
-    parameters: ['workspaceId', 'initiativeId'],
-    namespacePath: ['initiatives', 'get'],
+    name: 'getVision',
+    parameters: ['workspaceId', 'visionId'],
+    namespacePath: ['visions', 'get'],
     tags: ['tasks'],
     readOnly: true,
-    summary: 'Get an Initiative with its Projects, rolled-up progress and Project health counts.'
+    summary: 'Get a Vision with its Projects, rolled-up progress and Project health counts.'
   },
   {
-    name: 'updateInitiative',
-    parameters: ['workspaceId', 'initiativeId', 'input'],
-    namespacePath: ['initiatives', 'update'],
+    name: 'updateVision',
+    parameters: ['workspaceId', 'visionId', 'input'],
+    namespacePath: ['visions', 'update'],
     tags: ['tasks'],
     idempotent: true,
     summary:
-      "Change an Initiative's name, description, owner, status or target date; an empty description, or a null owner or target date, removes it."
+      "Change a Vision's name, description, owner, status or target date; an empty description, or a null owner or target date, removes it."
   },
   {
-    name: 'deleteInitiative',
-    parameters: ['workspaceId', 'initiativeId'],
-    namespacePath: ['initiatives', 'delete'],
+    name: 'deleteVision',
+    parameters: ['workspaceId', 'visionId'],
+    namespacePath: ['visions', 'delete'],
     tags: ['tasks'],
     destructive: true,
-    summary: 'Delete an Initiative; the Projects it grouped stay.'
+    summary: 'Delete a Vision; the Projects it grouped stay.'
   },
   {
-    name: 'linkInitiativeProject',
-    parameters: ['workspaceId', 'initiativeId', 'projectId'],
-    namespacePath: ['initiatives', 'linkProject'],
+    name: 'linkVisionProject',
+    parameters: ['workspaceId', 'visionId', 'projectId'],
+    namespacePath: ['visions', 'linkProject'],
     tags: ['tasks'],
     idempotent: true,
-    summary: 'Group a Project under an Initiative; a Project may belong to several. Linking it again changes nothing.'
+    summary: 'Make a Vision the one a Project serves, replacing any other it served. Linking it again changes nothing.'
   },
   {
-    name: 'unlinkInitiativeProject',
-    parameters: ['workspaceId', 'initiativeId', 'projectId'],
-    namespacePath: ['initiatives', 'unlinkProject'],
+    name: 'unlinkVisionProject',
+    parameters: ['workspaceId', 'visionId', 'projectId'],
+    namespacePath: ['visions', 'unlinkProject'],
     tags: ['tasks'],
     idempotent: true,
-    summary: 'Take a Project out of an Initiative; its other Initiatives keep it.'
+    summary: 'Take a Project out of a Vision; it then serves none.'
   },
   {
     name: 'addProjectMember',
@@ -1158,20 +1158,20 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'Take a member out of a Project; a private Project keeps its last member.'
   },
   {
-    name: 'addInitiativeMember',
-    parameters: ['workspaceId', 'initiativeId', 'input'],
-    namespacePath: ['initiatives', 'addMember'],
+    name: 'addVisionMember',
+    parameters: ['workspaceId', 'visionId', 'input'],
+    namespacePath: ['visions', 'addMember'],
     tags: ['tasks'],
     idempotent: true,
-    summary: 'Invite a Workspace member to an Initiative; a private Initiative shows only to its members.'
+    summary: 'Invite a Workspace member to a Vision; a private Vision shows only to its members.'
   },
   {
-    name: 'removeInitiativeMember',
-    parameters: ['workspaceId', 'initiativeId', 'userId'],
-    namespacePath: ['initiatives', 'removeMember'],
+    name: 'removeVisionMember',
+    parameters: ['workspaceId', 'visionId', 'userId'],
+    namespacePath: ['visions', 'removeMember'],
     tags: ['tasks'],
     idempotent: true,
-    summary: 'Take a member out of an Initiative; a private Initiative keeps its last member.'
+    summary: 'Take a member out of a Vision; a private Vision keeps its last member.'
   },
   {
     name: 'reorderTeamTask',

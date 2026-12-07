@@ -429,14 +429,7 @@ const TaskTypesLiveEventPayload = Schema.Struct({ kind: Schema.Literal('task_typ
 
 const TaskDeliveryLiveEventPayload = Schema.Struct({ kind: Schema.Literal('task_delivery'), ...LivePayloadBase })
 
-export const TaskSettingsResources = [
-  'teams',
-  'labels',
-  'triage_rules',
-  'projects',
-  'initiatives',
-  'saved_views'
-] as const
+export const TaskSettingsResources = ['teams', 'labels', 'triage_rules', 'projects', 'visions', 'saved_views'] as const
 
 const TaskSettingsLiveEventPayload = Schema.Struct({
   kind: Schema.Literal('task_settings'),

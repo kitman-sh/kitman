@@ -25,6 +25,7 @@ import { and, desc, eq, isNull, or } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
+import { admissionGateIn, lockedDispatchIn, markDispatchedIn, queueDispatchIn } from './admission-hold'
 import { ApplicationError } from './errors'
 import { KitmanDb } from './db'
 import { filterMatches, resolveEventWaits, valueAt } from './event-waits'
@@ -313,7 +314,7 @@ const startFromRow = (row: typeof eventLoopStarts.$inferSelect): ProgramStart =>
  * Starts each program Loop the Event matches, once per Event, and records why where it could not. A When Clause
  * counts only for a Loop someone deployed; a Schedule names its Loop, so it records that too.
  */
-const startProgramLoops = (tx: Transaction, event: Event, read: ListingsRead) =>
+export const startProgramLoops = (tx: Transaction, event: Event, read: ListingsRead = new Map()) =>
   Effect.gen(function* () {
     const starts: ProgramStart[] = []
 
@@ -422,12 +423,39 @@ export const recordLoopStartIn = (tx: Transaction, event: Event, loop: string, r
     .values({ eventId: event.id, workspaceId: event.workspaceId, teamId: event.teamId ?? null, loopSlug: loop, runId })
     .onConflictDoNothing()
 
-/** Resumes the `waitFor`s an Event matches and starts the program Loops it matches, in the caller's transaction. */
+const recordedStartsIn = (tx: Transaction, event: Event) =>
+  Effect.map(tx.select().from(eventLoopStarts).where(eq(eventLoopStarts.eventId, event.id)), rows =>
+    rows.map(startFromRow)
+  )
+
+/**
+ * Resumes the `waitFor`s an Event matches and starts the program Loops it matches, in the caller's transaction. While
+ * the admission gate is closed it starts none: it leaves the Event queued for the worker, or gives back what a dispatch
+ * already started.
+ */
 export const intakeIn = (tx: Transaction, event: Event, read: ListingsRead = new Map()) =>
   Effect.gen(function* () {
+    // The gate, then the dispatch, then the waits: the order the worker dispatching a queued Event takes them.
+    const closed = yield* admissionGateIn(tx)
+    const dispatch = yield* lockedDispatchIn(tx, event.id)
+
     yield* resolveEventWaits(tx, event, yield* currentDate)
 
-    return yield* startProgramLoops(tx, event, read)
+    if (dispatch?.queuedAt != null && dispatch.dispatchedAt === null) return []
+
+    if (closed !== undefined) {
+      if (dispatch?.dispatchedAt != null) return yield* recordedStartsIn(tx, event)
+
+      yield* queueDispatchIn(tx, event.id)
+
+      return []
+    }
+
+    const starts = yield* startProgramLoops(tx, event, read)
+
+    yield* markDispatchedIn(tx, event.id)
+
+    return starts
   })
 
 /** How Events reach program Loops: they start the Loops they match and resume the `waitFor`s they match. */

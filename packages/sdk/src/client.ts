@@ -107,10 +107,10 @@ import {
   type LabelCreate,
   type LabelUpdate,
   type TeamTaskPlan,
-  type Initiative,
-  type InitiativeList,
-  type InitiativeCreate,
-  type InitiativeUpdate,
+  type Vision,
+  type VisionList,
+  type VisionCreate,
+  type VisionUpdate,
   type Project,
   type ProjectDetail,
   type ProjectList,
@@ -456,10 +456,10 @@ export type {
   LabelCreate,
   LabelUpdate,
   TeamTaskPlan,
-  Initiative,
-  InitiativeList,
-  InitiativeCreate,
-  InitiativeUpdate,
+  Vision,
+  VisionList,
+  VisionCreate,
+  VisionUpdate,
   Project,
   ProjectDetail,
   ProjectList,
@@ -887,32 +887,32 @@ export class KitmanClient {
     return this.run(this.effectClient.deleteMilestone(workspaceId, projectId, milestoneId))
   }
 
-  listInitiatives(workspaceId: string): Promise<InitiativeList> {
-    return this.run(this.effectClient.listInitiatives(workspaceId))
+  listVisions(workspaceId: string): Promise<VisionList> {
+    return this.run(this.effectClient.listVisions(workspaceId))
   }
 
-  createInitiative(workspaceId: string, input: InitiativeCreate): Promise<Initiative> {
-    return this.run(this.effectClient.createInitiative(workspaceId, input))
+  createVision(workspaceId: string, input: VisionCreate): Promise<Vision> {
+    return this.run(this.effectClient.createVision(workspaceId, input))
   }
 
-  getInitiative(workspaceId: string, initiativeId: string): Promise<Initiative> {
-    return this.run(this.effectClient.getInitiative(workspaceId, initiativeId))
+  getVision(workspaceId: string, visionId: string): Promise<Vision> {
+    return this.run(this.effectClient.getVision(workspaceId, visionId))
   }
 
-  updateInitiative(workspaceId: string, initiativeId: string, input: InitiativeUpdate): Promise<Initiative> {
-    return this.run(this.effectClient.updateInitiative(workspaceId, initiativeId, input))
+  updateVision(workspaceId: string, visionId: string, input: VisionUpdate): Promise<Vision> {
+    return this.run(this.effectClient.updateVision(workspaceId, visionId, input))
   }
 
-  deleteInitiative(workspaceId: string, initiativeId: string): Promise<InitiativeList> {
-    return this.run(this.effectClient.deleteInitiative(workspaceId, initiativeId))
+  deleteVision(workspaceId: string, visionId: string): Promise<VisionList> {
+    return this.run(this.effectClient.deleteVision(workspaceId, visionId))
   }
 
-  linkInitiativeProject(workspaceId: string, initiativeId: string, projectId: string): Promise<Initiative> {
-    return this.run(this.effectClient.linkInitiativeProject(workspaceId, initiativeId, projectId))
+  linkVisionProject(workspaceId: string, visionId: string, projectId: string): Promise<Vision> {
+    return this.run(this.effectClient.linkVisionProject(workspaceId, visionId, projectId))
   }
 
-  unlinkInitiativeProject(workspaceId: string, initiativeId: string, projectId: string): Promise<Initiative> {
-    return this.run(this.effectClient.unlinkInitiativeProject(workspaceId, initiativeId, projectId))
+  unlinkVisionProject(workspaceId: string, visionId: string, projectId: string): Promise<Vision> {
+    return this.run(this.effectClient.unlinkVisionProject(workspaceId, visionId, projectId))
   }
 
   addProjectMember(workspaceId: string, projectId: string, input: { readonly userId: string }): Promise<Project> {
@@ -923,16 +923,12 @@ export class KitmanClient {
     return this.run(this.effectClient.removeProjectMember(workspaceId, projectId, userId))
   }
 
-  addInitiativeMember(
-    workspaceId: string,
-    initiativeId: string,
-    input: { readonly userId: string }
-  ): Promise<Initiative> {
-    return this.run(this.effectClient.addInitiativeMember(workspaceId, initiativeId, input))
+  addVisionMember(workspaceId: string, visionId: string, input: { readonly userId: string }): Promise<Vision> {
+    return this.run(this.effectClient.addVisionMember(workspaceId, visionId, input))
   }
 
-  removeInitiativeMember(workspaceId: string, initiativeId: string, userId: string): Promise<Initiative> {
-    return this.run(this.effectClient.removeInitiativeMember(workspaceId, initiativeId, userId))
+  removeVisionMember(workspaceId: string, visionId: string, userId: string): Promise<Vision> {
+    return this.run(this.effectClient.removeVisionMember(workspaceId, visionId, userId))
   }
 
   reorderTeamTask(workspaceId: string, taskId: string, input: TeamTaskReorder): Promise<TeamTask> {

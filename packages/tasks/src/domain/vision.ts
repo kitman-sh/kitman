@@ -1,11 +1,11 @@
 import * as Schema from 'effect/Schema'
-import { InitiativeId, UserId } from './ids'
+import { VisionId, UserId } from './ids'
 import { Progress, ProjectName, ProjectStatus, TargetDate, type ProjectHealth } from './project'
 import { Visibility } from './team'
 
 /** A goal that groups Projects; a Task reaches one only through its Project. */
-export class Initiative extends Schema.Class<Initiative>('Initiative')({
-  id: InitiativeId,
+export class Vision extends Schema.Class<Vision>('Vision')({
+  id: VisionId,
   workspaceId: Schema.String,
   name: ProjectName,
   description: Schema.optionalKey(Schema.String),
@@ -17,16 +17,16 @@ export class Initiative extends Schema.Class<Initiative>('Initiative')({
   revision: Schema.Int
 }) {}
 
-export class InitiativeNotFound extends Schema.TaggedError<InitiativeNotFound>()('InitiativeNotFound', {
-  initiativeId: Schema.String
+export class VisionNotFound extends Schema.TaggedError<VisionNotFound>()('VisionNotFound', {
+  visionId: Schema.String
 }) {
   override get message() {
-    return 'Initiative not found'
+    return 'Vision not found'
   }
 }
 
-export class InitiativeChanged extends Schema.TaggedError<InitiativeChanged>()('InitiativeChanged', {
-  initiativeId: Schema.String
+export class VisionChanged extends Schema.TaggedError<VisionChanged>()('VisionChanged', {
+  visionId: Schema.String
 }) {
   override get message() {
     return 'Changed by someone else since you read it'
@@ -43,15 +43,15 @@ export const HealthCounts = Schema.Struct({
 
 export type HealthCounts = typeof HealthCounts.Type
 
-export const InitiativeRollup = Schema.Struct({ progress: Progress, health: HealthCounts })
+export const VisionRollup = Schema.Struct({ progress: Progress, health: HealthCounts })
 
-export type InitiativeRollup = typeof InitiativeRollup.Type
+export type VisionRollup = typeof VisionRollup.Type
 
-/** What the rollup needs of each Project an Initiative groups. */
+/** What the rollup needs of each Project a Vision groups. */
 export type GroupedProject = { readonly progress: Progress; readonly health?: ProjectHealth | undefined }
 
-/** Completed over all Tasks of the Projects, so each weighs by its Task count; an Initiative has no health of its own. */
-export const initiativeRollup = (projects: readonly GroupedProject[]): InitiativeRollup => ({
+/** Completed over all Tasks of the Projects, so each weighs by its Task count; a Vision has no health of its own. */
+export const visionRollup = (projects: readonly GroupedProject[]): VisionRollup => ({
   progress: {
     completed: projects.reduce((sum, project) => sum + project.progress.completed, 0),
     total: projects.reduce((sum, project) => sum + project.progress.total, 0)

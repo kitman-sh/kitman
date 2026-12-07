@@ -79,12 +79,21 @@ export type ReadView<A> =
   /** The last value read, after reading it again failed. */
   | { readonly state: 'stale'; readonly value: A; readonly message: string }
 
-/** A read atom's result as a screen shows it. */
-export const readView = <A, E>(result: AsyncResult.AsyncResult<A, E>): ReadView<A> => {
+export const denied = <E>(cause: Cause.Cause<E>) => {
+  const error = Cause.squash(cause)
+
+  return error instanceof KitmanClientError && (error.status === 401 || error.status === 403 || error.status === 404)
+}
+
+/** A read atom's result as a screen shows it; a last value in `forgotten` does not show as stale. */
+export const readView = <A, E>(
+  result: AsyncResult.AsyncResult<A, E>,
+  options?: { readonly forgotten?: ReadonlySet<unknown> }
+): ReadView<A> => {
   if (AsyncResult.isSuccess(result)) return { state: 'ready', value: result.value, refreshing: result.waiting }
 
   if (AsyncResult.isFailure(result))
-    return Option.isSome(result.previousSuccess)
+    return Option.isSome(result.previousSuccess) && !options?.forgotten?.has(result.previousSuccess.value.value)
       ? { state: 'stale', value: result.previousSuccess.value.value, message: failureMessage(result.cause) }
       : { state: 'failed', message: failureMessage(result.cause) }
 
@@ -105,6 +114,10 @@ export const queryReadView = <A>(query: {
     ? { state: 'loading' }
     : { state: 'ready', value: query.data, refreshing: query.isFetching }
 }
+
+/** The value of a settled successful read, for what its reader may since have lost access to. */
+export const revalidatedValue = <A>(view: ReadView<A>) =>
+  view.state === 'ready' && !view.refreshing ? view.value : undefined
 
 /** The value a read shows, current or stale, once there is one. */
 export const readValue = <A>(view: ReadView<A>) =>

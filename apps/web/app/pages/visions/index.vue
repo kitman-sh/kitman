@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import InitiativeCreateModal from '~/components/initiatives/InitiativeCreateModal.vue'
-import InitiativeDirectory from '~/components/initiatives/InitiativeDirectory.vue'
+import VisionCreateModal from '~/components/visions/VisionCreateModal.vue'
+import VisionDirectory from '~/components/visions/VisionDirectory.vue'
 
 definePageMeta({ layout: 'dashboard' })
 
-useSeoMeta({ title: 'Initiatives' })
+useSeoMeta({ title: 'Visions' })
 
 const workspaceId = useSelectedWorkspaceId()
 
@@ -16,8 +16,8 @@ const createOpen = ref(false)
     <template #body>
       <main class="kitman-page kitman-control-page">
         <header class="kitman-page-heading">
-          <div><h1>Initiatives</h1></div>
-          <UButton icon="i-lucide-plus" label="New initiative" :disabled="!workspaceId" :title="workspaceId ? undefined : 'Choose a Workspace first'" @click="createOpen = true" />
+          <div><h1>Visions</h1></div>
+          <UButton icon="i-lucide-plus" label="New vision" :disabled="!workspaceId" :title="workspaceId ? undefined : 'Choose a Workspace first'" @click="createOpen = true" />
         </header>
         <UAlert
           v-if="!workspaceId"
@@ -25,13 +25,13 @@ const createOpen = ref(false)
           variant="soft"
           icon="i-lucide-folder-search"
           title="Select a workspace"
-          description="Initiatives belong to a workspace."
+          description="Visions belong to a workspace."
         />
         <ClientOnly v-else>
-          <InitiativeDirectory :workspace-id="workspaceId" @create="createOpen = true" />
-          <InitiativeCreateModal v-model:open="createOpen" :workspace-id="workspaceId" />
+          <VisionDirectory :workspace-id="workspaceId" @create="createOpen = true" />
+          <VisionCreateModal v-model:open="createOpen" :workspace-id="workspaceId" />
           <template #fallback>
-            <div class="space-y-3" aria-busy="true" aria-label="Loading Initiatives">
+            <div class="space-y-3" aria-busy="true" aria-label="Loading Visions">
               <USkeleton v-for="index in 2" :key="index" class="h-40" />
             </div>
           </template>

@@ -2422,64 +2422,64 @@ input.kitman-workflow-swatch {
   max-width: 64rem;
 }
 
-.kitman-initiative-card {
+.kitman-vision-card {
   overflow: hidden;
   background: var(--kitman-surface);
   border: 1px solid var(--kitman-border);
   border-radius: var(--kitman-radius-surface);
 }
 
-.kitman-initiative-head {
+.kitman-vision-head {
   display: grid;
   gap: 0.5rem;
   padding: 1rem;
 }
 
-.kitman-initiative-title {
+.kitman-vision-title {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem 0.75rem;
 }
 
-.kitman-initiative-title h2 {
+.kitman-vision-title h2 {
   flex: 1 1 12rem;
   min-width: 0;
   font-size: 1.0625rem;
   font-weight: 700;
 }
 
-.kitman-initiative-owner {
+.kitman-vision-owner {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
   font-size: 0.875rem;
 }
 
-.kitman-initiative-rollup {
+.kitman-vision-rollup {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem 0.75rem;
 }
 
-.kitman-initiative-rollup > .kitman-initiative-meter {
+.kitman-vision-rollup > .kitman-vision-meter {
   flex: 1 1 10rem;
 }
 
-.kitman-initiative-meter {
+.kitman-vision-meter {
   display: flex;
   align-items: center;
   gap: 0.5rem;
 }
 
-.kitman-initiative-health {
+.kitman-vision-health {
   display: flex;
   flex-wrap: wrap;
   gap: 0.375rem;
 }
 
-.kitman-initiative-project {
+.kitman-vision-project {
   display: flex;
   align-items: center;
   gap: 0.625rem;
@@ -2489,16 +2489,16 @@ input.kitman-workflow-swatch {
   font-size: 0.875rem;
 }
 
-.kitman-initiative-project:hover {
+.kitman-vision-project:hover {
   background: var(--kitman-hover);
 }
 
-.kitman-initiative-project:focus-visible {
+.kitman-vision-project:focus-visible {
   outline: 2px solid var(--kitman-focus);
   outline-offset: -2px;
 }
 
-.kitman-initiative-project-name {
+.kitman-vision-project-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -2507,12 +2507,12 @@ input.kitman-workflow-swatch {
   white-space: nowrap;
 }
 
-.kitman-initiative-project-meter {
+.kitman-vision-project-meter {
   display: none;
   width: 7.5rem;
 }
 
-.kitman-initiative-none {
+.kitman-vision-none {
   padding: 0.75rem 1rem;
   border-top: 1px solid var(--kitman-border);
   color: var(--kitman-ink-muted);
@@ -2520,7 +2520,7 @@ input.kitman-workflow-swatch {
 }
 
 @media (min-width: 40rem) {
-  .kitman-initiative-project-meter {
+  .kitman-vision-project-meter {
     display: flex;
   }
 }

@@ -14,6 +14,7 @@ import { and, eq } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
+import { recordDispatchIn } from './admission-hold'
 import { changeRequestReadyIn } from './change-request-ready'
 import { recordDeployOfEventIn } from './deploy-records'
 import { KitmanDb } from './db'
@@ -287,7 +288,11 @@ export const storeEventIn = (tx: Transaction, occurrence: Event) =>
       })
       .returning()
 
-    if (inserted !== undefined) return occurrenceFromRow(inserted)
+    if (inserted !== undefined) {
+      yield* recordDispatchIn(tx, inserted.id)
+
+      return occurrenceFromRow(inserted)
+    }
 
     const [existing] = yield* tx
       .select()

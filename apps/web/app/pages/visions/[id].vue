@@ -1,15 +1,15 @@
 <script setup lang="ts">
-import InitiativePage from '~/components/initiatives/InitiativePage.vue'
+import VisionPage from '~/components/visions/VisionPage.vue'
 
 definePageMeta({ layout: 'dashboard' })
 
-useSeoMeta({ title: 'Initiative' })
+useSeoMeta({ title: 'Vision' })
 
 const route = useRoute()
 
 const workspaceId = useSelectedWorkspaceId()
 
-const initiativeId = computed(() => String(route.params.id))
+const visionId = computed(() => String(route.params.id))
 </script>
 
 <template>
@@ -22,10 +22,10 @@ const initiativeId = computed(() => String(route.params.id))
           variant="soft"
           icon="i-lucide-folder-search"
           title="Select a workspace"
-          description="Initiatives belong to a workspace."
+          description="Visions belong to a workspace."
         />
         <ClientOnly v-else>
-          <InitiativePage :key="initiativeId" :workspace-id="workspaceId" :initiative-id="initiativeId" />
+          <VisionPage :key="visionId" :workspace-id="workspaceId" :vision-id="visionId" />
           <template #fallback>
             <USkeleton class="h-40" />
           </template>

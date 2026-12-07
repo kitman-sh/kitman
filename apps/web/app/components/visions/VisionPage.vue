@@ -1,34 +1,36 @@
 <script setup lang="ts">
 import { injectRegistry, useAtomValue } from '@effect/atom-vue'
-import type { Initiative, InitiativeUpdate } from '@kitman-sh/sdk/effect'
+import type { Vision, VisionUpdate } from '@kitman-sh/sdk/effect'
 import {
-  initiativeAtom,
-  initiativeCard,
-  linkInitiativeProjectAtom,
-  unlinkInitiativeProjectAtom,
-  updateInitiativeAtom
-} from '~/utils/initiatives'
-import { readValue, readView } from '~/utils/kitman-atoms'
+  visionAtom,
+  visionCard,
+  linkVisionProjectAtom,
+  unlinkVisionProjectAtom,
+  updateVisionAtom
+} from '~/utils/visions'
+import { readValue, readView, revalidatedValue } from '~/utils/kitman-atoms'
 import { projectStatuses, projectsAtom } from '~/utils/projects'
 
-const props = defineProps<{ workspaceId: string; initiativeId: string }>()
+const props = defineProps<{ workspaceId: string; visionId: string }>()
 
 const none = 'none'
 
 const registry = injectRegistry()
 
-const initiative = useAtomValue(() => initiativeAtom(props.workspaceId)(props.initiativeId))
+const vision = useAtomValue(() => visionAtom(props.workspaceId)(props.visionId))
 
-const view = computed(() => readView(initiative.value))
+const view = useReadViewForgettingRefused(() => vision.value)
+
+const removedVisionLinks = computed(() => revalidatedValue(view.value)?.removedVisionLinks ?? [])
 
 const projects = useAtomValue(() => projectsAtom(props.workspaceId))
 
-const reload = () => registry.refresh(initiativeAtom(props.workspaceId)(props.initiativeId))
+const reload = () => registry.refresh(visionAtom(props.workspaceId)(props.visionId))
 
 const card = computed(() => {
   const shown = readValue(view.value)
 
-  return shown === undefined ? undefined : initiativeCard(shown)
+  return shown === undefined ? undefined : visionCard(shown)
 })
 
 const people = useWorkspacePeople(() => props.workspaceId)
@@ -45,40 +47,44 @@ const linkable = computed(() => {
 
   return (readValue(readView(projects.value))?.items ?? [])
     .filter(project => !linked.some(grouped => grouped.id === project.id))
-    .map(project => ({ label: project.name, value: project.id }))
+    .map(project => ({
+      label: project.name,
+      value: project.id,
+      ...(project.visionId === undefined ? undefined : { description: 'Leaves the Vision it serves' })
+    }))
 })
 
-const update = useAtomAction(updateInitiativeAtom)
+const update = useAtomAction(updateVisionAtom)
 
-const link = useAtomAction(linkInitiativeProjectAtom)
+const link = useAtomAction(linkVisionProjectAtom)
 
-const unlink = useAtomAction(unlinkInitiativeProjectAtom)
+const unlink = useAtomAction(unlinkVisionProjectAtom)
 
 const failure = computed(() => update.failure.value || link.failure.value || unlink.failure.value)
 
-const save = (change: InitiativeUpdate) =>
-  update.run({ workspaceId: props.workspaceId, initiativeId: props.initiativeId, initiative: change })
+const save = (change: VisionUpdate) =>
+  update.run({ workspaceId: props.workspaceId, visionId: props.visionId, vision: change })
 
-const of = (projectId: string) => ({ workspaceId: props.workspaceId, initiativeId: props.initiativeId, projectId })
+const of = (projectId: string) => ({ workspaceId: props.workspaceId, visionId: props.visionId, projectId })
 
 const typed = (event: Event) =>
   event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ? event.target.value : ''
 
-const rename = (current: Initiative, event: Event) => {
+const rename = (current: Vision, event: Event) => {
   const name = typed(event).trim()
 
   if (name !== '' && name !== current.name) return save({ name })
 }
 
-const setStatus = (current: Initiative, status: Initiative['status']) => {
+const setStatus = (current: Vision, status: Vision['status']) => {
   if (status !== current.status) return save({ status })
 }
 
-const setOwner = (current: Initiative, owner: string) => {
+const setOwner = (current: Vision, owner: string) => {
   if (owner !== (current.ownerId ?? none)) return save({ ownerId: owner === none ? null : owner })
 }
 
-const setTargetDate = (current: Initiative, event: Event) => {
+const setTargetDate = (current: Vision, event: Event) => {
   const value = typed(event)
 
   if (value !== (current.targetDate ?? '')) return save({ targetDate: value === '' ? null : value })
@@ -88,12 +94,12 @@ const editingDescription = ref(false)
 
 const descriptionDraft = ref('')
 
-const editDescription = (current: Initiative) => {
+const editDescription = (current: Vision) => {
   descriptionDraft.value = current.description ?? ''
   editingDescription.value = true
 }
 
-async function describe(current: Initiative) {
+async function describe(current: Vision) {
   const description = descriptionDraft.value.trim()
 
   if (description === (current.description ?? '') || (await save({ description }))) editingDescription.value = false
@@ -101,7 +107,7 @@ async function describe(current: Initiative) {
 </script>
 
 <template>
-  <div v-if="view.state === 'loading'" class="space-y-4" aria-busy="true" aria-label="Loading the Initiative">
+  <div v-if="view.state === 'loading'" class="space-y-4" aria-busy="true" aria-label="Loading the Vision">
     <USkeleton class="h-5 w-24" />
     <USkeleton class="h-9 w-2/3" />
     <USkeleton class="h-40" />
@@ -109,11 +115,11 @@ async function describe(current: Initiative) {
   <UEmpty
     v-else-if="view.state === 'failed'"
     icon="i-lucide-circle-alert"
-    title="The Initiative could not be read"
+    title="The Vision could not be read"
     :description="view.message"
     :actions="[
       { label: 'Try again', color: 'neutral', variant: 'outline', onClick: reload },
-      { label: 'Initiatives', color: 'neutral', variant: 'ghost', to: '/initiatives' }
+      { label: 'Visions', color: 'neutral', variant: 'ghost', to: '/visions' }
     ]"
   />
   <article v-else class="kitman-project-page space-y-8">
@@ -122,17 +128,17 @@ async function describe(current: Initiative) {
       color="warning"
       variant="soft"
       icon="i-lucide-cloud-off"
-      title="Showing the Initiative as last read"
+      title="Showing the Vision as last read"
       :description="view.message"
       :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: reload }]"
     />
     <UAlert v-if="failure" color="error" variant="soft" icon="i-lucide-circle-alert" title="Not saved" :description="failure" role="alert" />
 
     <header class="space-y-3">
-      <CommonBreadcrumbs :items="[{ label: 'Initiatives', to: '/initiatives' }, { label: view.value.name }]" />
-      <label for="initiative-name" class="sr-only">Name</label>
+      <CommonBreadcrumbs :items="[{ label: 'Visions', to: '/visions' }, { label: view.value.name }]" />
+      <label for="vision-name" class="sr-only">Name</label>
       <UInput
-        id="initiative-name"
+        id="vision-name"
         :model-value="view.value.name"
         variant="ghost"
         size="xl"
@@ -171,16 +177,16 @@ async function describe(current: Initiative) {
         </UFormField>
       </div>
       <template v-if="editingDescription || !view.value.description">
-        <label for="initiative-description" class="sr-only">Description</label>
+        <label for="vision-description" class="sr-only">Description</label>
         <UTextarea
-          id="initiative-description"
+          id="vision-description"
           v-model="descriptionDraft"
           :rows="editingDescription ? 6 : 1"
           autoresize
           variant="ghost"
           class="w-full"
           :ui="{ base: 'px-0 text-muted' }"
-          placeholder="The goal this Initiative's Projects serve"
+          placeholder="The goal this Vision's Projects serve"
           :autofocus="editingDescription"
           @blur="describe(view.value)"
         />
@@ -196,7 +202,7 @@ async function describe(current: Initiative) {
           @click="editDescription(view.value)"
         />
       </div>
-      <div v-if="card?.meter" class="kitman-initiative-meter kitman-plan-overall">
+      <div v-if="card?.meter" class="kitman-vision-meter kitman-plan-overall">
         <UProgress
           :model-value="card.meter.value"
           size="sm"
@@ -207,9 +213,9 @@ async function describe(current: Initiative) {
       </div>
     </header>
 
-    <section class="space-y-3" aria-labelledby="initiative-projects">
+    <section class="space-y-3" aria-labelledby="vision-projects">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="initiative-projects" class="kitman-section-title">Projects</h2>
+        <h2 id="vision-projects" class="kitman-section-title">Projects</h2>
         <USelectMenu
           v-if="linkable.length > 0"
           :items="linkable"
@@ -221,17 +227,20 @@ async function describe(current: Initiative) {
           <UButton size="xs" color="neutral" variant="outline" icon="i-lucide-plus" label="Add a Project" />
         </USelectMenu>
       </div>
+      <p v-if="linkable.length > 0" id="vision-add-replaces" class="text-xs text-muted">
+        A Project serves one Vision, so adding one here takes it out of any other.
+      </p>
       <UEmpty
         v-if="card === undefined || card.projects.length === 0"
         icon="i-lucide-box"
-        title="No Projects in this Initiative yet"
+        title="No Projects in this Vision yet"
         description="Add a Project to follow its progress and health here."
       />
-      <ul v-else class="kitman-initiative-card" :aria-label="`Projects in ${view.value.name}`">
+      <ul v-else class="kitman-vision-card" :aria-label="`Projects in ${view.value.name}`">
         <li v-for="project in card.projects" :key="project.id" class="flex items-center">
-          <NuxtLink :to="project.to" class="kitman-initiative-project flex-1">
+          <NuxtLink :to="project.to" class="kitman-vision-project flex-1">
             <UIcon name="i-lucide-box" class="size-4 shrink-0 text-muted" />
-            <span class="kitman-initiative-project-name">{{ project.name }}</span>
+            <span class="kitman-vision-project-name">{{ project.name }}</span>
             <UBadge :label="project.health.label" :color="project.health.color" variant="soft" />
             <span class="text-xs tabular-nums">{{ project.meter.label }}</span>
             <span v-if="project.targetDate" class="text-xs text-muted tabular-nums">{{ project.targetDate }}</span>
@@ -247,6 +256,17 @@ async function describe(current: Initiative) {
             :title="unlink.pending.value ? 'Wait until the Project is taken out' : undefined"
             @click="unlink.run(of(project.id))"
           />
+        </li>
+      </ul>
+    </section>
+
+    <section v-if="removedVisionLinks.length > 0" class="space-y-2" aria-labelledby="vision-removed-links">
+      <h2 id="vision-removed-links" class="kitman-section-title">Removed when a Project came to serve one Vision</h2>
+      <ul class="flex flex-wrap gap-2" aria-labelledby="vision-removed-links">
+        <li v-for="removed in removedVisionLinks" :key="removed.projectId">
+          <UBadge color="neutral" variant="outline" icon="i-lucide-unlink">
+            <NuxtLink :to="`/projects/${encodeURIComponent(removed.projectId)}`" class="hover:underline">{{ removed.projectName }}</NuxtLink>
+          </UBadge>
         </li>
       </ul>
     </section>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { injectRegistry, useAtomValue } from '@effect/atom-vue'
-import { initiativesAtom } from '~/utils/initiatives'
+import { visionsAtom } from '~/utils/visions'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { projectFilterChips, projectFilters, projectRows, projectsAtom, type ProjectFilter } from '~/utils/projects'
 import ProjectProgressBar from './ProjectProgressBar.vue'
@@ -13,7 +13,7 @@ const projects = useAtomValue(() => projectsAtom(props.workspaceId))
 
 const view = computed(() => readView(projects.value))
 
-const initiatives = useAtomValue(() => initiativesAtom(props.workspaceId))
+const visions = useAtomValue(() => visionsAtom(props.workspaceId))
 
 const registry = injectRegistry()
 
@@ -33,7 +33,7 @@ const filter = computed<ProjectFilter>({
 const rows = computed(() =>
   projectRows(
     readValue(view.value)?.items ?? [],
-    readValue(readView(initiatives.value))?.items ?? [],
+    readValue(readView(visions.value))?.items ?? [],
     filter.value,
     me.value
   )
@@ -98,7 +98,7 @@ const leadName = (leadId?: string) =>
             <tr v-for="row in rows" :key="row.id">
               <th scope="row">
                 <NuxtLink :to="row.to" class="kitman-plan-row-link">{{ row.name }}</NuxtLink>
-                <span v-if="row.initiatives" class="kitman-plan-sub">{{ row.initiatives }}</span>
+                <span v-if="row.vision" class="kitman-plan-sub">{{ row.vision }}</span>
               </th>
               <td><UBadge :color="row.health.color" variant="soft" :label="row.health.label" /></td>
               <td class="kitman-plan-wide">

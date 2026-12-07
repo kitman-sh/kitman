@@ -109,7 +109,7 @@ export const ProjectRepositoryLive = Layer.effect(
       announceSettings(db, {
         workspaceId,
         resource: 'projects',
-        keys: [`workspace:${workspaceId}:projects`, `workspace:${workspaceId}:initiatives`]
+        keys: [`workspace:${workspaceId}:projects`, `workspace:${workspaceId}:visions`]
       })
 
     const drafted = (workspaceId: string) =>

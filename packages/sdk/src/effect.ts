@@ -1,8 +1,8 @@
 import type {
-  InitiativeCreate as InitiativeCreateSchema,
-  InitiativeList as InitiativeListSchema,
-  InitiativeUpdate as InitiativeUpdateSchema,
-  InitiativeView as InitiativeViewSchema,
+  VisionCreate as VisionCreateSchema,
+  VisionList as VisionListSchema,
+  VisionUpdate as VisionUpdateSchema,
+  VisionView as VisionViewSchema,
   ProjectCreate as ProjectCreateSchema,
   ProjectEdit as ProjectEditSchema,
   ProjectList as ProjectListSchema,
@@ -517,13 +517,13 @@ export type ProjectProgress = (typeof ProjectProgressSchema)['Encoded']
 
 export type ProjectTaskList = (typeof ProjectTaskListSchema)['Encoded']
 
-export type Initiative = (typeof InitiativeViewSchema)['Encoded']
+export type Vision = (typeof VisionViewSchema)['Encoded']
 
-export type InitiativeList = (typeof InitiativeListSchema)['Encoded']
+export type VisionList = (typeof VisionListSchema)['Encoded']
 
-export type InitiativeCreate = (typeof InitiativeCreateSchema)['Encoded']
+export type VisionCreate = (typeof VisionCreateSchema)['Encoded']
 
-export type InitiativeUpdate = (typeof InitiativeUpdateSchema)['Encoded']
+export type VisionUpdate = (typeof VisionUpdateSchema)['Encoded']
 
 export type MilestoneCreate = (typeof MilestoneCreateSchema)['Encoded']
 
@@ -1825,66 +1825,61 @@ export class KitmanEffectClient {
     )
   }
 
-  listInitiatives(workspaceId: string): Effect.Effect<InitiativeList, KitmanClientError> {
-    return this.request('listInitiatives', `/workspaces/${segment(workspaceId)}/initiatives`, {
+  listVisions(workspaceId: string): Effect.Effect<VisionList, KitmanClientError> {
+    return this.request('listVisions', `/workspaces/${segment(workspaceId)}/visions`, {
       headers: this.headers()
     })
   }
 
-  createInitiative(workspaceId: string, input: InitiativeCreate): Effect.Effect<Initiative, KitmanClientError> {
-    return this.request('createInitiative', `/workspaces/${segment(workspaceId)}/initiatives`, {
+  createVision(workspaceId: string, input: VisionCreate): Effect.Effect<Vision, KitmanClientError> {
+    return this.request('createVision', `/workspaces/${segment(workspaceId)}/visions`, {
       method: 'POST',
       headers: this.headers(true),
       body: JSON.stringify(input)
     })
   }
 
-  getInitiative(workspaceId: string, initiativeId: string): Effect.Effect<Initiative, KitmanClientError> {
-    return this.request('getInitiative', `/workspaces/${segment(workspaceId)}/initiatives/${segment(initiativeId)}`, {
+  getVision(workspaceId: string, visionId: string): Effect.Effect<Vision, KitmanClientError> {
+    return this.request('getVision', `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}`, {
       headers: this.headers()
     })
   }
 
-  updateInitiative(
-    workspaceId: string,
-    initiativeId: string,
-    input: InitiativeUpdate
-  ): Effect.Effect<Initiative, KitmanClientError> {
-    return this.request(
-      'updateInitiative',
-      `/workspaces/${segment(workspaceId)}/initiatives/${segment(initiativeId)}`,
-      { method: 'PATCH', headers: this.headers(true), body: JSON.stringify(input) }
-    )
+  updateVision(workspaceId: string, visionId: string, input: VisionUpdate): Effect.Effect<Vision, KitmanClientError> {
+    return this.request('updateVision', `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}`, {
+      method: 'PATCH',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
   }
 
-  deleteInitiative(workspaceId: string, initiativeId: string): Effect.Effect<InitiativeList, KitmanClientError> {
-    return this.request(
-      'deleteInitiative',
-      `/workspaces/${segment(workspaceId)}/initiatives/${segment(initiativeId)}`,
-      { method: 'DELETE', headers: this.headers() }
-    )
+  deleteVision(workspaceId: string, visionId: string): Effect.Effect<VisionList, KitmanClientError> {
+    return this.request('deleteVision', `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
   }
 
-  linkInitiativeProject(
+  linkVisionProject(
     workspaceId: string,
-    initiativeId: string,
+    visionId: string,
     projectId: string
-  ): Effect.Effect<Initiative, KitmanClientError> {
+  ): Effect.Effect<Vision, KitmanClientError> {
     return this.request(
-      'linkInitiativeProject',
-      `/workspaces/${segment(workspaceId)}/initiatives/${segment(initiativeId)}/projects/${segment(projectId)}`,
+      'linkVisionProject',
+      `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/projects/${segment(projectId)}`,
       { method: 'PUT', headers: this.headers() }
     )
   }
 
-  unlinkInitiativeProject(
+  unlinkVisionProject(
     workspaceId: string,
-    initiativeId: string,
+    visionId: string,
     projectId: string
-  ): Effect.Effect<Initiative, KitmanClientError> {
+  ): Effect.Effect<Vision, KitmanClientError> {
     return this.request(
-      'unlinkInitiativeProject',
-      `/workspaces/${segment(workspaceId)}/initiatives/${segment(initiativeId)}/projects/${segment(projectId)}`,
+      'unlinkVisionProject',
+      `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/projects/${segment(projectId)}`,
       { method: 'DELETE', headers: this.headers() }
     )
   }
@@ -1913,26 +1908,22 @@ export class KitmanEffectClient {
     )
   }
 
-  addInitiativeMember(
+  addVisionMember(
     workspaceId: string,
-    initiativeId: string,
+    visionId: string,
     input: { readonly userId: string }
-  ): Effect.Effect<Initiative, KitmanClientError> {
-    return this.request(
-      'addInitiativeMember',
-      `/workspaces/${segment(workspaceId)}/initiatives/${segment(initiativeId)}/members`,
-      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
-    )
+  ): Effect.Effect<Vision, KitmanClientError> {
+    return this.request('addVisionMember', `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/members`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
   }
 
-  removeInitiativeMember(
-    workspaceId: string,
-    initiativeId: string,
-    userId: string
-  ): Effect.Effect<Initiative, KitmanClientError> {
+  removeVisionMember(workspaceId: string, visionId: string, userId: string): Effect.Effect<Vision, KitmanClientError> {
     return this.request(
-      'removeInitiativeMember',
-      `/workspaces/${segment(workspaceId)}/initiatives/${segment(initiativeId)}/members/${segment(userId)}`,
+      'removeVisionMember',
+      `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/members/${segment(userId)}`,
       { method: 'DELETE', headers: this.headers() }
     )
   }

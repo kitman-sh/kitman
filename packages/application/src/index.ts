@@ -8,6 +8,10 @@ export * from './event.service'
 
 export { ProgramEvents, ProgramEventsLive, type ProgramStart } from './program-events'
 
+export { AdmissionsHeld } from './admission-hold'
+
+export * from './held-events'
+
 export * from './schedule-dispatcher'
 
 export * from './schedule-host'

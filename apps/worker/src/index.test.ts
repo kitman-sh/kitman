@@ -1,5 +1,6 @@
 import { Telemetry } from '@kitman/core'
 import {
+  HeldEvents,
   KitmanDb,
   KitStore,
   type KitStoreValue,
@@ -147,6 +148,7 @@ describe('worker readiness', () => {
         unusedDb,
         Layer.succeed(StorageDisposer)({ dispose: Effect.void }),
         Layer.succeed(PushDispatcher)({ dispatch: Effect.void }),
+        Layer.succeed(HeldEvents)({ dispatch: () => Effect.succeed(0) }),
         Layer.succeed(ProgramRunStore)(
           programs(
             () => Effect.succeed(0),
@@ -195,6 +197,7 @@ describe('worker shutdown', () => {
         unusedDb,
         Layer.succeed(StorageDisposer)({ dispose: Effect.void }),
         Layer.succeed(PushDispatcher)({ dispatch: Effect.void }),
+        Layer.succeed(HeldEvents)({ dispatch: () => Effect.succeed(0) }),
         Layer.succeed(ProgramRunStore)(
           programs(
             // A clock tick still running when the worker stops, as one waiting on Postgres would be.

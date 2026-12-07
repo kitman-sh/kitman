@@ -164,7 +164,7 @@ describe('Filter validation', () => {
     for (const grouping of ['none', 'state', 'type', 'assignee', 'priority', 'repository', 'project', 'milestone'])
       expect(Result.isSuccess(validateTaskQuery(query([], 'all', { grouping })))).toBe(true)
 
-    expect(Result.isFailure(validateTaskQuery(query([], 'all', { grouping: 'initiative' })))).toBe(true)
+    expect(Result.isFailure(validateTaskQuery(query([], 'all', { grouping: 'vision' })))).toBe(true)
 
     for (const ordering of ['manual', 'priority', 'created', 'updated', 'key'])
       expect(Result.isSuccess(validateTaskQuery(query([], 'all', { ordering })))).toBe(true)

@@ -37,6 +37,7 @@ import {
   TeamId,
   UserId,
   Visibility,
+  VisionId,
   withVisibility,
   type Actor,
   type Task,
@@ -54,6 +55,7 @@ import {
   TaskRepository,
   TeamDirectory,
   TeamRepository,
+  VisionRepository,
   WorkTransaction
 } from './ports'
 import { TaskView, taskView } from './task-queries'
@@ -64,6 +66,18 @@ export const MilestoneView = Schema.Struct({
   position: Schema.Int,
   targetDate: Schema.optionalKey(Schema.String)
 })
+
+/** A Vision the Project served until it could serve only one. */
+export const RemovedVisionLinkView = Schema.Struct({
+  projectId: ProjectId,
+  projectName: Schema.String,
+  visionId: VisionId,
+  visionName: Schema.String,
+  linkedAt: Schema.String,
+  removedAt: Schema.String
+})
+
+export type RemovedVisionLinkView = typeof RemovedVisionLinkView.Type
 
 export const ProjectView = Schema.Struct({
   id: ProjectId,
@@ -78,6 +92,10 @@ export const ProjectView = Schema.Struct({
   health: Schema.optionalKey(ProjectHealth),
   /** The Teams whose Tasks it holds. */
   teams: Schema.Array(Schema.Struct({ id: TeamId, key: Schema.String, name: Schema.String })),
+  /** The one Vision it serves; left out when it serves none, or one the reader cannot see. */
+  visionId: Schema.optionalKey(VisionId),
+  /** Only those whose Vision the reader can also see. */
+  removedVisionLinks: Schema.Array(RemovedVisionLinkView),
   visibility: Visibility,
   memberIds: Schema.Array(UserId),
   revision: Schema.Int
@@ -163,7 +181,7 @@ export const ProjectEdit = Schema.Struct({
   visibility: Schema.optionalKey(Visibility)
 })
 
-/** A person invited to, or leaving, a Project or Initiative. */
+/** A person invited to, or leaving, a Project or Vision. */
 export const Member = Schema.Struct({ userId: UserId })
 
 export const MilestoneCreate = Schema.Struct({
@@ -186,6 +204,8 @@ type Standing = {
   readonly progress: Progress
   readonly health?: ProjectHealth | undefined
   readonly teams: ProjectView['teams']
+  readonly visionId?: VisionId | undefined
+  readonly removedVisionLinks: readonly RemovedVisionLinkView[]
 }
 
 const milestoneView = (milestone: Milestone) => ({
@@ -195,7 +215,10 @@ const milestoneView = (milestone: Milestone) => ({
   ...(milestone.targetDate === undefined ? undefined : { targetDate: milestone.targetDate })
 })
 
-export const projectView = (project: Project, { progress, health, teams }: Standing): ProjectView => ({
+export const projectView = (
+  project: Project,
+  { progress, health, teams, visionId, removedVisionLinks }: Standing
+): ProjectView => ({
   id: project.id,
   name: project.name,
   ...(project.description === undefined ? undefined : { description: project.description }),
@@ -206,10 +229,22 @@ export const projectView = (project: Project, { progress, health, teams }: Stand
   progress,
   ...(health === undefined ? undefined : { health }),
   teams,
+  ...(visionId === undefined ? undefined : { visionId }),
+  removedVisionLinks,
   visibility: project.visibility,
   memberIds: project.memberIds,
   revision: project.revision
 })
+
+/** The Workspace's removed Vision links the reader can see both sides of. */
+export const removedVisionLinksOf = (visions: typeof VisionRepository.Service, workspaceId: string) =>
+  Effect.map(visions.removedLinks(workspaceId), links =>
+    links.map((link): RemovedVisionLinkView => ({
+      ...link,
+      linkedAt: link.linkedAt.toISOString(),
+      removedAt: link.removedAt.toISOString()
+    }))
+  )
 
 const draftView = (draft: ProjectUpdateDraft): ProjectUpdateDraftView => ({
   id: draft.id,
@@ -338,14 +373,23 @@ export const healthOf = (projects: typeof ProjectRepository.Service, workspaceId
 const viewsIn = (
   projects: typeof ProjectRepository.Service,
   teams: typeof TeamRepository.Service,
+  visions: typeof VisionRepository.Service,
   workspaceId: string
 ) =>
   Effect.map(
-    Effect.all([progressOf(projects, workspaceId), healthOf(projects, workspaceId), teams.inWorkspace(workspaceId)], {
-      concurrency: 'unbounded'
-    }),
-    ([progress, health, found]) => {
+    Effect.all(
+      [
+        progressOf(projects, workspaceId),
+        healthOf(projects, workspaceId),
+        teams.inWorkspace(workspaceId),
+        visions.links(workspaceId),
+        removedVisionLinksOf(visions, workspaceId)
+      ],
+      { concurrency: 'unbounded' }
+    ),
+    ([progress, health, found, links, removed]) => {
       const byId = new Map(found.map(team => [team.id, team]))
+      const visionOf = new Map(links.map(link => [link.projectId, link.visionId]))
 
       return (project: Project) => {
         const tally = progress(project)
@@ -353,6 +397,8 @@ const viewsIn = (
         return projectView(project, {
           progress: tally.overall,
           health: health(project.id),
+          visionId: visionOf.get(project.id),
+          removedVisionLinks: removed.filter(link => link.projectId === project.id),
           teams: tally.teams.flatMap(({ teamId }) => {
             const team = byId.get(TeamId.make(teamId))
 
@@ -369,6 +415,7 @@ export const ProjectQueriesLive = Layer.effect(
     const projects = yield* ProjectRepository
     const tasks = yield* TaskRepository
     const teams = yield* TeamRepository
+    const visions = yield* VisionRepository
     const labels = yield* LabelRepository
     const taskTypes = yield* TaskTypeRepository
     const deliveryRepository = yield* TaskDeliveryRepository
@@ -376,7 +423,7 @@ export const ProjectQueriesLive = Layer.effect(
     return ProjectQueries.of({
       list: Effect.fn('ProjectQueries.list')(function* (input) {
         const [view, found] = yield* Effect.all(
-          [viewsIn(projects, teams, input.workspaceId), projects.inWorkspace(input.workspaceId)],
+          [viewsIn(projects, teams, visions, input.workspaceId), projects.inWorkspace(input.workspaceId)],
           { concurrency: 'unbounded' }
         )
 
@@ -385,7 +432,7 @@ export const ProjectQueriesLive = Layer.effect(
       get: Effect.fn('ProjectQueries.get')(function* (input) {
         const project = yield* projectIn(projects, input.workspaceId, input.projectId)
 
-        return (yield* viewsIn(projects, teams, input.workspaceId))(project)
+        return (yield* viewsIn(projects, teams, visions, input.workspaceId))(project)
       }),
       progress: Effect.fn('ProjectQueries.progress')(function* (input) {
         const project = yield* projectIn(projects, input.workspaceId, input.projectId)
@@ -444,6 +491,7 @@ export const ProjectCommandsLive = Layer.effect(
     const projects = yield* ProjectRepository
     const tasks = yield* TaskRepository
     const teams = yield* TeamRepository
+    const visions = yield* VisionRepository
     const directory = yield* TeamDirectory
     const sink = yield* TaskEventSink
     const transaction = yield* WorkTransaction
@@ -484,7 +532,7 @@ export const ProjectCommandsLive = Layer.effect(
           )
 
     const viewOf = (project: Project) =>
-      Effect.map(viewsIn(projects, teams, project.workspaceId), view => view(project))
+      Effect.map(viewsIn(projects, teams, visions, project.workspaceId), view => view(project))
 
     /** Saves what `change` makes of the Project, one revision on, and gives its view. */
     const revise = <E>(
@@ -589,7 +637,7 @@ export const ProjectCommandsLive = Layer.effect(
             yield* projects.insert(project)
             yield* recorded(input, 'created', project.id)
 
-            return projectView(project, { progress: none, teams: [] })
+            return projectView(project, { progress: none, teams: [], removedVisionLinks: [] })
           })
         )
       }),

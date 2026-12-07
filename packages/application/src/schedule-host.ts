@@ -4,8 +4,8 @@ import {
   type ScheduleCursor,
   type ScheduleVersion
 } from '@kitman/core'
-import { eventLoopStarts, events, runs, scheduleCursors, scheduleVersions } from '@kitman/db'
-import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm'
+import { eventDispatches, eventLoopStarts, events, runs, scheduleCursors, scheduleVersions } from '@kitman/db'
+import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -13,6 +13,10 @@ import { KitmanDb } from './db'
 import { ApplicationError } from './errors'
 import { EventService, type EventAdmission } from './event.service'
 import { scheduleIngressForDecision, ScheduleDispatcher } from './schedule-dispatcher'
+
+/** Taken by a tick and by the worker dispatching a queued fire, so each sees what the other started. */
+export const scheduleBindingLock = (workspaceId: string, bindingId: string) =>
+  `schedule_host:${workspaceId}:${bindingId}`
 
 type ScheduleHostTickInput = {
   readonly now: string
@@ -227,7 +231,7 @@ export const ScheduleHostLive = Layer.effect(
           admitted += yield* db.transaction(tx =>
             Effect.gen(function* () {
               yield* tx.execute(
-                sql`select pg_advisory_xact_lock(hashtextextended(${`schedule_host:${version.workspaceId}:${bindingId}`}, 0))`
+                sql`select pg_advisory_xact_lock(hashtextextended(${scheduleBindingLock(version.workspaceId, bindingId)}, 0))`
               )
               let admittedForSchedule = 0
 
@@ -262,7 +266,27 @@ export const ScheduleHostLive = Layer.effect(
                 )
                 .limit(1)
 
-              const activeBindingRuns = new Set(programActivity.length > 0 ? [bindingId] : [])
+              // A fire the admission gate queued counts as the Run it will start.
+              const queuedFires =
+                programActivity.length > 0
+                  ? []
+                  : yield* tx
+                      .select({ id: events.id })
+                      .from(events)
+                      .innerJoin(eventDispatches, eq(eventDispatches.eventId, events.id))
+                      .where(
+                        and(
+                          eq(events.workspaceId, version.workspaceId),
+                          eq(events.sourceKind, 'schedule'),
+                          sql`${events.sourceJson}->>'scheduleId' = ${version.scheduleId}`,
+                          sql`${events.sourceJson}->>'bindingId' = ${bindingId}`,
+                          isNotNull(eventDispatches.queuedAt),
+                          isNull(eventDispatches.dispatchedAt)
+                        )
+                      )
+                      .limit(1)
+
+              const activeBindingRuns = new Set(programActivity.length + queuedFires.length > 0 ? [bindingId] : [])
 
               const result = yield* dispatcher.dispatch({
                 version,

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, test } from 'vitest'
 import type { Component } from 'vue'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
 import InboxProposal from './inbox/InboxProposal.vue'
-import InitiativeCreateModal from './initiatives/InitiativeCreateModal.vue'
+import VisionCreateModal from './visions/VisionCreateModal.vue'
 import ProjectCreateModal from './projects/ProjectCreateModal.vue'
 import ProjectUpdateModal from './projects/ProjectUpdateModal.vue'
 import NewRunDialog from './runs/NewRunDialog.vue'
@@ -153,10 +153,10 @@ const waitsWith = (waiting: string) => ({
 })
 
 describe('a dialog’s Cancel while its request is sent', () => {
-  test('Cancel on New initiative says it waits for the creation, in the neutral disabled style', async () => {
-    expect(
-      await cancelWhileCreating(InitiativeCreateModal, 'initiative-name', 'create-initiative-form', 'Create initiative')
-    ).toEqual(waitsWith('Wait until the initiative is created'))
+  test('Cancel on New vision says it waits for the creation, in the neutral disabled style', async () => {
+    expect(await cancelWhileCreating(VisionCreateModal, 'vision-name', 'create-vision-form', 'Create vision')).toEqual(
+      waitsWith('Wait until the vision is created')
+    )
   })
 
   test('Cancel on New project says it waits for the creation, in the neutral disabled style', async () => {

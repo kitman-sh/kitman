@@ -18,7 +18,8 @@ import {
   text,
   timestamp,
   uniqueIndex,
-  vector
+  vector,
+  type AnyPgColumn
 } from 'drizzle-orm/pg-core'
 import type {
   InputSource,
@@ -589,11 +590,13 @@ export const projects = pgTable(
     deliveryTarget: text('delivery_target').$type<DeliveryTargetColumn>(),
     /** The branch the Project's work merges into, in each repository; null merges into the default branch. */
     targetBranch: text('target_branch'),
+    visionId: text('vision_id').references((): AnyPgColumn => visions.id, { onDelete: 'set null' }),
     revision: integer('revision').default(1).notNull(),
     ...timestamps
   },
   table => [
     index('projects_workspace_idx').on(table.workspaceId),
+    index('projects_vision_idx').on(table.visionId),
     check('projects_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 120`),
     check('projects_status_check', sql`${table.status} IN ('planned', 'active', 'paused', 'completed', 'canceled')`),
     check(
@@ -684,8 +687,8 @@ export const projectUpdates = pgTable(
 )
 
 /** A goal that groups Projects. */
-export const initiatives = pgTable(
-  'initiatives',
+export const visions = pgTable(
+  'visions',
   {
     id: text('id').primaryKey(),
     workspaceId: text('workspace_id')
@@ -701,45 +704,43 @@ export const initiatives = pgTable(
     ...timestamps
   },
   table => [
-    index('initiatives_workspace_idx').on(table.workspaceId),
-    check('initiatives_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 120`),
-    check('initiatives_status_check', sql`${table.status} IN ('planned', 'active', 'paused', 'completed', 'canceled')`)
+    index('visions_workspace_idx').on(table.workspaceId),
+    check('visions_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 120`),
+    check('visions_status_check', sql`${table.status} IN ('planned', 'active', 'paused', 'completed', 'canceled')`)
   ]
 )
 
-/** Who a private Initiative shows to. */
-export const initiativeMembers = pgTable(
-  'initiative_members',
+/** Who a private Vision shows to. */
+export const visionMembers = pgTable(
+  'vision_members',
   {
-    initiativeId: text('initiative_id')
+    visionId: text('vision_id')
       .notNull()
-      .references(() => initiatives.id, { onDelete: 'cascade' }),
+      .references(() => visions.id, { onDelete: 'cascade' }),
     userId: text('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
   },
-  table => [
-    primaryKey({ columns: [table.initiativeId, table.userId] }),
-    index('initiative_members_user_idx').on(table.userId)
-  ]
+  table => [primaryKey({ columns: [table.visionId, table.userId] }), index('vision_members_user_idx').on(table.userId)]
 )
 
-/** A Project an Initiative groups; deleting either side removes only the link. */
-export const initiativeProjects = pgTable(
-  'initiative_projects',
+/** A Vision a Project served before it could serve only one; shown only to readers who can see both. */
+export const removedVisionLinks = pgTable(
+  'removed_vision_links',
   {
-    initiativeId: text('initiative_id')
-      .notNull()
-      .references(() => initiatives.id, { onDelete: 'cascade' }),
     projectId: text('project_id')
       .notNull()
       .references(() => projects.id, { onDelete: 'cascade' }),
-    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+    visionId: text('vision_id')
+      .notNull()
+      .references(() => visions.id, { onDelete: 'cascade' }),
+    linkedAt: timestamp('linked_at', { withTimezone: true }).notNull(),
+    removedAt: timestamp('removed_at', { withTimezone: true }).notNull()
   },
   table => [
-    primaryKey({ columns: [table.initiativeId, table.projectId] }),
-    index('initiative_projects_project_idx').on(table.projectId)
+    primaryKey({ columns: [table.projectId, table.visionId] }),
+    index('removed_vision_links_vision_idx').on(table.visionId)
   ]
 )
 

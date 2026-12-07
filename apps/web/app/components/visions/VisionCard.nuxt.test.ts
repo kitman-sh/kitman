@@ -1,9 +1,9 @@
-import type { Initiative } from '@kitman-sh/sdk/effect'
+import type { Vision } from '@kitman-sh/sdk/effect'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import type { VueWrapper } from '@vue/test-utils'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import InitiativeCard from './InitiativeCard.vue'
+import VisionCard from './VisionCard.vue'
 
 const brief = [
   '## Scope',
@@ -18,7 +18,7 @@ const brief = [
   '| Launch | Ada |'
 ].join('\n')
 
-const growth: Initiative = {
+const growth: Vision = {
   id: 'growth',
   name: 'Growth',
   description: brief,
@@ -26,14 +26,15 @@ const growth: Initiative = {
   progress: { completed: 0, total: 0 },
   health: { off_track: 0, at_risk: 0, on_track: 0, no_update: 0 },
   projects: [],
+  removedVisionLinks: [],
   visibility: 'workspace',
   memberIds: [],
   revision: 1
 }
 
 const mountCard = async (description = brief) => {
-  const wrapper = await mountSuspended(InitiativeCard, {
-    props: { initiative: { ...growth, description }, nameOf: () => undefined }
+  const wrapper = await mountSuspended(VisionCard, {
+    props: { vision: { ...growth, description }, nameOf: () => undefined }
   })
 
   await flushPromises()
@@ -51,11 +52,11 @@ afterEach(() => vi.restoreAllMocks())
 
 const headingTexts = (wrapper: VueWrapper) => wrapper.findAll('h1, h2, h3, h4, h5, h6').map(heading => heading.text())
 
-describe('InitiativeCard', () => {
-  test('links its name to the Initiative page', async () => {
+describe('VisionCard', () => {
+  test('links its name to the Vision page', async () => {
     const wrapper = await mountCard()
 
-    expect(wrapper.get('h2 a').attributes('href')).toBe('/initiatives/growth')
+    expect(wrapper.get('h2 a').attributes('href')).toBe('/visions/growth')
   })
 
   test('says it has no Projects instead of showing a 0% meter', async () => {
@@ -67,9 +68,9 @@ describe('InitiativeCard', () => {
   })
 
   test('says what its meter counts', async () => {
-    const wrapper = await mountSuspended(InitiativeCard, {
+    const wrapper = await mountSuspended(VisionCard, {
       props: {
-        initiative: {
+        vision: {
           ...growth,
           progress: { completed: 1, total: 2 },
           projects: [{ id: 'launch', name: 'Launch', status: 'active', progress: { completed: 1, total: 2 } }]
@@ -82,7 +83,7 @@ describe('InitiativeCard', () => {
   })
 })
 
-describe('InitiativeCard markdown description', () => {
+describe('VisionCard markdown description', () => {
   test('renders headings, lists, bold, code and tables instead of raw markdown', async () => {
     const wrapper = await mountCard()
 
@@ -138,7 +139,7 @@ describe('InitiativeCard markdown description', () => {
     const wrapper = await mountCard('Ship the growth work.')
 
     expect(wrapper.find('button[aria-expanded]').exists()).toBe(false)
-    await wrapper.setProps({ initiative: { ...growth, description: brief } })
+    await wrapper.setProps({ vision: { ...growth, description: brief } })
     await flushPromises()
 
     expect(wrapper.find('button[aria-expanded="false"]').exists()).toBe(true)
@@ -152,7 +153,7 @@ describe('InitiativeCard markdown description', () => {
     const wrapper = await mountCard()
 
     await wrapper.get('button[aria-expanded="false"]').trigger('click')
-    await wrapper.setProps({ initiative: { ...growth, description: 'Ship the growth work.' } })
+    await wrapper.setProps({ vision: { ...growth, description: 'Ship the growth work.' } })
     await flushPromises()
     await wrapper.get('button[aria-expanded="true"]').trigger('click')
     await flushPromises()

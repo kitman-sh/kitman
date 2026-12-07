@@ -64,6 +64,7 @@ const shared = {
   kit_bundles: 'Content-addressed Kit bundles, shared by every Workspace that installs one.',
   npm_kit_versions: 'Kit versions published to npm, shared by every Workspace.',
   shipped_kits: 'The Kits Kitman ships, shared by every Workspace.',
+  admission_holds: "The control plane's hold on admitting new Runs, which no Workspace owns.",
   kitman_feedback: "Feedback sent to Kitman is Kitman's, filed as a Task in its own Workspace."
 } as const satisfies Record<string, string>
 

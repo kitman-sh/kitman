@@ -6,7 +6,7 @@ const ada = UserId.make('ada')
 
 const bob = UserId.make('bob')
 
-describe('Membership of a Project or Initiative', () => {
+describe('Membership of a Project or Vision', () => {
   test('making it private keeps whoever made it so among its members', () => {
     expect(withVisibility({ visibility: 'workspace', memberIds: [bob] }, 'private', ada)).toEqual({
       visibility: 'private',

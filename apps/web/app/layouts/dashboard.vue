@@ -54,7 +54,7 @@ const createWorkspaceOpen = ref(false);
 
 const shortcutsOpen = ref(false);
 
-const creating = ref<"project" | "initiative">();
+const creating = ref<"project" | "vision">();
 
 const newWork = useNewWork();
 
@@ -863,8 +863,8 @@ onBeforeUnmount(() => {
         :workspace-id="selectedWorkspaceId"
         @update:open="creating = undefined"
       />
-      <LazyInitiativesInitiativeCreateModal
-        v-if="creating === 'initiative'"
+      <LazyVisionsVisionCreateModal
+        v-if="creating === 'vision'"
         :open="true"
         :workspace-id="selectedWorkspaceId"
         @update:open="creating = undefined"

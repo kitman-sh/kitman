@@ -1,10 +1,10 @@
 import {
-  InitiativeCommands,
-  InitiativeCreate,
-  InitiativeList,
-  InitiativeQueries,
-  InitiativeUpdate,
-  InitiativeView,
+  VisionCommands,
+  VisionCreate,
+  VisionList,
+  VisionQueries,
+  VisionUpdate,
+  VisionView,
   Member,
   ProjectCommands,
   ProjectCreate,
@@ -86,7 +86,7 @@ import {
   TriageSnooze
 } from '@kitman/tasks/application'
 import {
-  InitiativeId,
+  VisionId,
   ProjectId,
   ProjectUpdateId,
   LabelId,
@@ -128,8 +128,8 @@ type TaskServices =
   | TaskTypeQueries
   | ProjectCommands
   | ProjectQueries
-  | InitiativeCommands
-  | InitiativeQueries
+  | VisionCommands
+  | VisionQueries
   | SavedViewCommands
   | SavedViewQueries
   | TaskTemplateCommands
@@ -179,18 +179,16 @@ const MilestoneParams = standard(
   Schema.Struct({ workspaceId: Schema.String, projectId: ProjectId, milestoneId: MilestoneId })
 )
 
-const InitiativeParams = standard(Schema.Struct({ workspaceId: Schema.String, initiativeId: InitiativeId }))
+const VisionParams = standard(Schema.Struct({ workspaceId: Schema.String, visionId: VisionId }))
 
 const ProjectMemberParams = standard(
   Schema.Struct({ workspaceId: Schema.String, projectId: ProjectId, userId: UserId })
 )
 
-const InitiativeMemberParams = standard(
-  Schema.Struct({ workspaceId: Schema.String, initiativeId: InitiativeId, userId: UserId })
-)
+const VisionMemberParams = standard(Schema.Struct({ workspaceId: Schema.String, visionId: VisionId, userId: UserId }))
 
-const InitiativeProjectParams = standard(
-  Schema.Struct({ workspaceId: Schema.String, initiativeId: InitiativeId, projectId: ProjectId })
+const VisionProjectParams = standard(
+  Schema.Struct({ workspaceId: Schema.String, visionId: VisionId, projectId: ProjectId })
 )
 
 const TeamParams = standard(Schema.Struct({ workspaceId: Schema.String, teamId: TeamId }))
@@ -1100,93 +1098,91 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
     { params: MilestoneParams, response: { 200: standard(ProjectView) } }
   )
   .get(
-    '/workspaces/:workspaceId/initiatives',
+    '/workspaces/:workspaceId/visions',
     ({ params, ...context }) =>
       asMember(context, params.workspaceId, () =>
-        Effect.flatMap(InitiativeQueries, queries => queries.list({ workspaceId: params.workspaceId }))
+        Effect.flatMap(VisionQueries, queries => queries.list({ workspaceId: params.workspaceId }))
       ),
-    { params: WorkspaceParams, response: { 200: standard(InitiativeList) } }
+    { params: WorkspaceParams, response: { 200: standard(VisionList) } }
   )
   .post(
-    '/workspaces/:workspaceId/initiatives',
+    '/workspaces/:workspaceId/visions',
     ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(InitiativeCommands, commands =>
+        Effect.flatMap(VisionCommands, commands =>
           commands.create({ ...body, workspaceId: params.workspaceId, actor: taskActor(actor) })
         )
       ),
-    { params: WorkspaceParams, body: standard(InitiativeCreate), response: { 200: standard(InitiativeView) } }
+    { params: WorkspaceParams, body: standard(VisionCreate), response: { 200: standard(VisionView) } }
   )
   .get(
-    '/workspaces/:workspaceId/initiatives/:initiativeId',
+    '/workspaces/:workspaceId/visions/:visionId',
     ({ params, ...context }) =>
-      asMember(context, params.workspaceId, () => Effect.flatMap(InitiativeQueries, queries => queries.get(params))),
-    { params: InitiativeParams, response: { 200: standard(InitiativeView) } }
+      asMember(context, params.workspaceId, () => Effect.flatMap(VisionQueries, queries => queries.get(params))),
+    { params: VisionParams, response: { 200: standard(VisionView) } }
   )
   .patch(
-    '/workspaces/:workspaceId/initiatives/:initiativeId',
+    '/workspaces/:workspaceId/visions/:visionId',
     ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(InitiativeCommands, commands => commands.update({ ...body, ...params, actor: taskActor(actor) }))
+        Effect.flatMap(VisionCommands, commands => commands.update({ ...body, ...params, actor: taskActor(actor) }))
       ),
-    { params: InitiativeParams, body: standard(InitiativeUpdate), response: { 200: standard(InitiativeView) } }
+    { params: VisionParams, body: standard(VisionUpdate), response: { 200: standard(VisionView) } }
   )
   .delete(
-    '/workspaces/:workspaceId/initiatives/:initiativeId',
+    '/workspaces/:workspaceId/visions/:visionId',
     ({ params, ...context }) =>
       asMember(context, params.workspaceId, actor =>
         Effect.gen(function* () {
-          yield* (yield* InitiativeCommands).delete({ ...params, actor: taskActor(actor) })
+          yield* (yield* VisionCommands).delete({ ...params, actor: taskActor(actor) })
 
-          return yield* (yield* InitiativeQueries).list({ workspaceId: params.workspaceId })
+          return yield* (yield* VisionQueries).list({ workspaceId: params.workspaceId })
         })
       ),
-    { params: InitiativeParams, response: { 200: standard(InitiativeList) } }
+    { params: VisionParams, response: { 200: standard(VisionList) } }
   )
   .post(
-    '/workspaces/:workspaceId/initiatives/:initiativeId/members',
+    '/workspaces/:workspaceId/visions/:visionId/members',
     ({ params, body, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(InitiativeCommands, commands =>
-          commands.addMember({ ...body, ...params, actor: taskActor(actor) })
-        )
+        Effect.flatMap(VisionCommands, commands => commands.addMember({ ...body, ...params, actor: taskActor(actor) }))
       ),
     {
-      params: InitiativeParams,
+      params: VisionParams,
       body: standard(Member),
-      response: { 200: standard(InitiativeView) },
+      response: { 200: standard(VisionView) },
       detail: {
-        description: 'Invite a Workspace member to the Initiative; a private Initiative shows only to its members.'
+        description: 'Invite a Workspace member to the Vision; a private Vision shows only to its members.'
       }
     }
   )
   .delete(
-    '/workspaces/:workspaceId/initiatives/:initiativeId/members/:userId',
+    '/workspaces/:workspaceId/visions/:visionId/members/:userId',
     ({ params, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(InitiativeCommands, commands => commands.removeMember({ ...params, actor: taskActor(actor) }))
+        Effect.flatMap(VisionCommands, commands => commands.removeMember({ ...params, actor: taskActor(actor) }))
       ),
     {
-      params: InitiativeMemberParams,
-      response: { 200: standard(InitiativeView) },
-      detail: { description: 'Take a member out of the Initiative; a private Initiative keeps its last member.' }
+      params: VisionMemberParams,
+      response: { 200: standard(VisionView) },
+      detail: { description: 'Take a member out of the Vision; a private Vision keeps its last member.' }
     }
   )
   .put(
-    '/workspaces/:workspaceId/initiatives/:initiativeId/projects/:projectId',
+    '/workspaces/:workspaceId/visions/:visionId/projects/:projectId',
     ({ params, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(InitiativeCommands, commands => commands.linkProject({ ...params, actor: taskActor(actor) }))
+        Effect.flatMap(VisionCommands, commands => commands.linkProject({ ...params, actor: taskActor(actor) }))
       ),
-    { params: InitiativeProjectParams, response: { 200: standard(InitiativeView) } }
+    { params: VisionProjectParams, response: { 200: standard(VisionView) } }
   )
   .delete(
-    '/workspaces/:workspaceId/initiatives/:initiativeId/projects/:projectId',
+    '/workspaces/:workspaceId/visions/:visionId/projects/:projectId',
     ({ params, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(InitiativeCommands, commands => commands.unlinkProject({ ...params, actor: taskActor(actor) }))
+        Effect.flatMap(VisionCommands, commands => commands.unlinkProject({ ...params, actor: taskActor(actor) }))
       ),
-    { params: InitiativeProjectParams, response: { 200: standard(InitiativeView) } }
+    { params: VisionProjectParams, response: { 200: standard(VisionView) } }
   )
   .get(...myTasks('assigned'))
   .get(...myTasks('created'))

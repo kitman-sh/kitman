@@ -1,8 +1,8 @@
-import type { Initiative } from '@kitman-sh/sdk/effect'
+import type { Vision } from '@kitman-sh/sdk/effect'
 import { describe, expect, it } from 'vitest'
-import { initiativeCard } from './initiatives'
+import { visionCard } from './visions'
 
-const growth: Initiative = {
+const growth: Vision = {
   id: 'growth',
   name: 'Growth',
   status: 'active',
@@ -12,41 +12,42 @@ const growth: Initiative = {
     { id: 'launch', name: 'Launch', status: 'active', progress: { completed: 2, total: 4 }, health: 'on_track' },
     { id: 'docs', name: 'Docs', status: 'planned', targetDate: '2026-12-01', progress: { completed: 0, total: 0 } }
   ],
+  removedVisionLinks: [],
   visibility: 'workspace',
   memberIds: [],
   revision: 1
 }
 
-describe('the Initiative card', () => {
+describe('the Vision card', () => {
   it('fills its meter with the rolled-up progress, saying it counts Tasks', () => {
-    expect(initiativeCard(growth).meter).toEqual({ value: 60, label: '60%', counts: '3 of 5 Tasks done' })
-    expect(initiativeCard({ ...growth, progress: { completed: 0, total: 0 } }).meter).toEqual({
+    expect(visionCard(growth).meter).toEqual({ value: 60, label: '60%', counts: '3 of 5 Tasks done' })
+    expect(visionCard({ ...growth, progress: { completed: 0, total: 0 } }).meter).toEqual({
       value: 0,
       label: '0%',
       counts: '0 of 0 Tasks done'
     })
   })
 
-  it('shows no meter for an Initiative with no Projects', () => {
-    expect(initiativeCard({ ...growth, projects: [], progress: { completed: 0, total: 0 } }).meter).toBeUndefined()
+  it('shows no meter for a Vision with no Projects', () => {
+    expect(visionCard({ ...growth, projects: [], progress: { completed: 0, total: 0 } }).meter).toBeUndefined()
   })
 
   it('links to its own page', () => {
-    expect(initiativeCard({ ...growth, id: 'growth 2' }).to).toBe('/initiatives/growth%202')
+    expect(visionCard({ ...growth, id: 'growth 2' }).to).toBe('/visions/growth%202')
   })
 
   it('shows health chips off track, then at risk, then on track, leaving out empty counts and Projects with no update', () => {
-    expect(initiativeCard(growth).health).toEqual([
+    expect(visionCard(growth).health).toEqual([
       { health: 'off_track', label: '1 off track', color: 'error' },
       { health: 'on_track', label: '2 on track', color: 'success' }
     ])
-    expect(
-      initiativeCard({ ...growth, health: { off_track: 0, at_risk: 3, on_track: 0, no_update: 0 } }).health
-    ).toEqual([{ health: 'at_risk', label: '3 at risk', color: 'warning' }])
+    expect(visionCard({ ...growth, health: { off_track: 0, at_risk: 3, on_track: 0, no_update: 0 } }).health).toEqual([
+      { health: 'at_risk', label: '3 at risk', color: 'warning' }
+    ])
   })
 
   it('gives each Project a row linking to it, with its health in words and its own progress', () => {
-    expect(initiativeCard(growth).projects).toEqual([
+    expect(visionCard(growth).projects).toEqual([
       {
         id: 'launch',
         name: 'Launch',

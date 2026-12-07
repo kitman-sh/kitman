@@ -40,6 +40,7 @@ import { linked } from './change-request-tasks'
 import { KitmanDb } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { storeEventIn } from './event.service'
+import { refuseNewRunIn } from './admission-hold'
 import { defaultedInput, inputDefaultsFor } from './input-defaults'
 import { recordLoopStartIn, roleWhenClausesMatching } from './program-events'
 import type { Transaction } from './program-journal'
@@ -602,7 +603,11 @@ export const releaseProject = (
     if (project === undefined) return yield* new ApplicationNotFoundError('Project not found')
 
     // A Release closing the Project, or another Release now, admits after this one commits, and so sees its Run.
-    if (!request.preview) yield* lockReleaseAdmission(db, workspaceId)
+    if (!request.preview) {
+      yield* lockReleaseAdmission(db, workspaceId)
+      // Before the latest Release Runs are read, so a queued release.due refuses this or has committed its Run.
+      yield* refuseNewRunIn(db)
+    }
 
     const at = yield* currentDate
     const key = createId()

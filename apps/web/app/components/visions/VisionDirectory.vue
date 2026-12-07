@@ -1,20 +1,20 @@
 <script setup lang="ts">
 import { injectRegistry, useAtomValue } from '@effect/atom-vue'
-import { initiativesAtom } from '~/utils/initiatives'
+import { visionsAtom } from '~/utils/visions'
 import { readView } from '~/utils/kitman-atoms'
-import InitiativeCard from './InitiativeCard.vue'
+import VisionCard from './VisionCard.vue'
 
 const props = defineProps<{ workspaceId: string }>()
 
 const emit = defineEmits<{ create: [] }>()
 
-const initiatives = useAtomValue(() => initiativesAtom(props.workspaceId))
+const visions = useAtomValue(() => visionsAtom(props.workspaceId))
 
-const view = computed(() => readView(initiatives.value))
+const view = computed(() => readView(visions.value))
 
 const registry = injectRegistry()
 
-const reload = () => registry.refresh(initiativesAtom(props.workspaceId))
+const reload = () => registry.refresh(visionsAtom(props.workspaceId))
 
 const people = useWorkspacePeople(() => props.workspaceId)
 
@@ -24,7 +24,7 @@ const nameOf = (userId: string | undefined) =>
 
 <template>
   <div class="space-y-4">
-    <div v-if="view.state === 'loading'" class="space-y-3" aria-busy="true" aria-label="Loading Initiatives">
+    <div v-if="view.state === 'loading'" class="space-y-3" aria-busy="true" aria-label="Loading Visions">
       <USkeleton v-for="index in 2" :key="index" class="h-40" />
     </div>
     <UAlert
@@ -32,7 +32,7 @@ const nameOf = (userId: string | undefined) =>
       color="error"
       variant="soft"
       icon="i-lucide-circle-alert"
-      title="Initiatives could not be read"
+      title="Visions could not be read"
       :description="view.message"
       :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: reload }]"
       role="alert"
@@ -40,9 +40,9 @@ const nameOf = (userId: string | undefined) =>
     <UEmpty
       v-else-if="view.value.items.length === 0"
       icon="i-lucide-flag"
-      title="No Initiatives yet"
-      description="An Initiative groups Projects under one goal, so leadership can follow progress without opening a Task."
-      :actions="[{ label: 'New initiative', icon: 'i-lucide-plus', variant: 'soft', onClick: () => emit('create') }]"
+      title="No Visions yet"
+      description="A Vision groups Projects under one goal, so leadership can follow progress without opening a Task."
+      :actions="[{ label: 'New vision', icon: 'i-lucide-plus', variant: 'soft', onClick: () => emit('create') }]"
     />
     <template v-else>
       <UAlert
@@ -50,14 +50,14 @@ const nameOf = (userId: string | undefined) =>
         color="warning"
         variant="soft"
         icon="i-lucide-cloud-off"
-        title="Showing Initiatives as last read"
+        title="Showing Visions as last read"
         :description="view.message"
         :actions="[{ label: 'Try again', color: 'neutral', variant: 'outline', onClick: reload }]"
       />
-      <InitiativeCard
-        v-for="initiative in view.value.items"
-        :key="initiative.id"
-        :initiative="initiative"
+      <VisionCard
+        v-for="vision in view.value.items"
+        :key="vision.id"
+        :vision="vision"
         :name-of="nameOf"
       />
     </template>

@@ -161,16 +161,16 @@ export interface KitmanSdkNamespaces {
     readonly addMember: ClientMethod<'addProjectMember'>
     readonly removeMember: ClientMethod<'removeProjectMember'>
   }
-  readonly initiatives: {
-    readonly list: ClientMethod<'listInitiatives'>
-    readonly create: ClientMethod<'createInitiative'>
-    readonly get: ClientMethod<'getInitiative'>
-    readonly update: ClientMethod<'updateInitiative'>
-    readonly delete: ClientMethod<'deleteInitiative'>
-    readonly linkProject: ClientMethod<'linkInitiativeProject'>
-    readonly unlinkProject: ClientMethod<'unlinkInitiativeProject'>
-    readonly addMember: ClientMethod<'addInitiativeMember'>
-    readonly removeMember: ClientMethod<'removeInitiativeMember'>
+  readonly visions: {
+    readonly list: ClientMethod<'listVisions'>
+    readonly create: ClientMethod<'createVision'>
+    readonly get: ClientMethod<'getVision'>
+    readonly update: ClientMethod<'updateVision'>
+    readonly delete: ClientMethod<'deleteVision'>
+    readonly linkProject: ClientMethod<'linkVisionProject'>
+    readonly unlinkProject: ClientMethod<'unlinkVisionProject'>
+    readonly addMember: ClientMethod<'addVisionMember'>
+    readonly removeMember: ClientMethod<'removeVisionMember'>
   }
   readonly myTasks: {
     readonly assigned: ClientMethod<'listMyAssignedTasks'>

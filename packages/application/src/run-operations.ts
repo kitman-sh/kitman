@@ -74,6 +74,7 @@ import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import { AdmissionsHeld } from './admission-hold'
 import { readMyTeams } from './my-teams'
 import { readReviewQueue } from './review-queue'
 import {
@@ -2032,7 +2033,12 @@ export const RunOperationsLive = Layer.effect(
               Effect.succeed({
                 task,
                 refused: {
-                  code: error instanceof ApplicationError ? error.code : 'start_refused',
+                  code:
+                    error instanceof ApplicationError
+                      ? error.code
+                      : Schema.is(AdmissionsHeld)(error)
+                        ? error._tag
+                        : 'start_refused',
                   reason: error.message
                 }
               })

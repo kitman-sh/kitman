@@ -1,0 +1,289 @@
+import { AtomRegistry, registryKey } from '@effect/atom-vue'
+import type { Vision } from '@kitman-sh/sdk/effect'
+import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
+import VisionsPage from '~/pages/visions/index.vue'
+import VisionRoutePage from '~/pages/visions/[id].vue'
+import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
+import { afterEach, describe, expect, test } from 'vitest'
+import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
+import { visionAtom } from '~/utils/visions'
+import VisionPage from './VisionPage.vue'
+
+mockNuxtImport('useSelectedWorkspaceId', () => () => ref('ws-1'))
+
+const growth: Vision = {
+  id: 'growth',
+  name: 'Growth',
+  status: 'active',
+  progress: { completed: 3, total: 4 },
+  health: { off_track: 0, at_risk: 0, on_track: 1, no_update: 0 },
+  projects: [
+    { id: 'launch', name: 'Launch', status: 'active', progress: { completed: 3, total: 4 }, health: 'on_track' }
+  ],
+  removedVisionLinks: [],
+  visibility: 'workspace',
+  memberIds: [],
+  revision: 1
+}
+
+const projectOf = (id: string, name: string) => ({
+  id,
+  name,
+  status: 'planned',
+  milestones: [],
+  progress: { completed: 0, total: 0 },
+  teams: [],
+  removedVisionLinks: [],
+  visibility: 'workspace',
+  memberIds: [],
+  revision: 1
+})
+
+type Sent = { method: string; path: string; body: unknown }
+
+const sent = new Array<Sent>()
+
+let visionStatus = 200
+
+const registryFor = (vision: Vision) => {
+  const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init)
+    const path = new URL(request.url).pathname
+
+    if (request.method !== 'GET') {
+      const text = await request.text()
+
+      sent.push({ method: request.method, path, body: text === '' ? undefined : JSON.parse(text) })
+
+      return Response.json(vision)
+    }
+
+    if (path === `/v1/workspaces/ws-1/visions/${vision.id}`)
+      return visionStatus === 200
+        ? Response.json(vision)
+        : Response.json({ message: 'Vision not read' }, { status: visionStatus })
+
+    if (path.endsWith('/projects'))
+      return Response.json({
+        items: [
+          projectOf('launch', 'Launch'),
+          projectOf('docs', 'Docs'),
+          { ...projectOf('api', 'API'), visionId: 'quality' }
+        ]
+      })
+
+    return Response.json({ items: [] })
+  }
+
+  return AtomRegistry.make({
+    initialValues: [[kitmanRuntime.layer, kitmanRuntimeLayer(kitmanApiLayer('http://api.test', respond))]]
+  })
+}
+
+// SAFETY: an InjectionKey is the symbol Vue provides the value under.
+const providing = (registry: AtomRegistry.AtomRegistry) => ({ provide: { [registryKey as symbol]: registry } })
+
+const mountVision = async (vision: Vision = growth) => {
+  const registry = registryFor(vision)
+
+  const wrapper = await mountSuspended(VisionPage, {
+    props: { workspaceId: 'ws-1', visionId: vision.id },
+    attachTo: document.body,
+    global: providing(registry)
+  })
+
+  await flushPromises()
+
+  return Object.assign(wrapper, { registry })
+}
+
+const readAgainAnswering = async (wrapper: Awaited<ReturnType<typeof mountVision>>, status: number) => {
+  visionStatus = status
+  wrapper.registry.refresh(visionAtom('ws-1')('growth'))
+  await flushPromises()
+}
+
+afterEach(() => {
+  visionStatus = 200
+  sent.length = 0
+  document.body.innerHTML = ''
+})
+
+enableAutoUnmount(afterEach)
+
+describe('a Vision page', () => {
+  test('saves a new name, sending only the name', async () => {
+    const wrapper = await mountVision()
+    const name = wrapper.get('input#vision-name')
+
+    await name.setValue('Growth 2027')
+    await flushPromises()
+
+    expect(sent).toEqual([
+      { method: 'PATCH', path: '/v1/workspaces/ws-1/visions/growth', body: { name: 'Growth 2027' } }
+    ])
+  })
+
+  test('labels its status, owner and target date', async () => {
+    const wrapper = await mountVision()
+    const labels = wrapper.findAll('label').map(label => label.text())
+
+    expect(labels).toEqual(expect.arrayContaining(['Status', 'Owner', 'Target date']))
+  })
+
+  test('says what its progress counts', async () => {
+    const wrapper = await mountVision()
+
+    expect(wrapper.text()).toContain('3 of 4 Tasks done')
+  })
+
+  test('links each of its Projects to the Project page, and takes one out', async () => {
+    const wrapper = await mountVision()
+    const launch = wrapper.get('ul[aria-label="Projects in Growth"] a')
+
+    expect(launch.attributes('href')).toBe('/projects/launch')
+
+    await wrapper.get('button[aria-label="Take Launch out of Growth"]').trigger('click')
+    await flushPromises()
+
+    expect(sent).toEqual([
+      { method: 'DELETE', path: '/v1/workspaces/ws-1/visions/growth/projects/launch', body: undefined }
+    ])
+  })
+
+  test('offers only the Projects not in it to add, saying adding one moves it from another Vision', async () => {
+    const wrapper = await mountVision()
+
+    expect(wrapper.get('#vision-add-replaces').text()).toBe(
+      'A Project serves one Vision, so adding one here takes it out of any other.'
+    )
+
+    await wrapper.get('button[aria-label="Add a Project"]').trigger('click')
+    await flushPromises()
+
+    const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+
+    expect(options.map(option => option.textContent?.trim())).toEqual(['Docs', 'APILeaves the Vision it serves'])
+
+    options[0]?.click()
+    await flushPromises()
+
+    expect(sent).toEqual([{ method: 'PUT', path: '/v1/workspaces/ws-1/visions/growth/projects/docs', body: undefined }])
+  })
+
+  test('shows an empty state, not a 0% meter, when it has no Projects', async () => {
+    const wrapper = await mountVision({ ...growth, projects: [], progress: { completed: 0, total: 0 } })
+
+    expect(wrapper.text()).toContain('No Projects in this Vision yet')
+    expect(wrapper.text()).not.toContain('0%')
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+  })
+
+  test('lists the removed links the API shows its reader, each to its Project', async () => {
+    const wrapper = await mountVision({
+      ...growth,
+      removedVisionLinks: [
+        {
+          projectId: 'docs',
+          projectName: 'Docs',
+          visionId: 'growth',
+          visionName: 'Growth',
+          linkedAt: '2026-01-01T00:00:00.000Z',
+          removedAt: '2026-02-01T00:00:00.000Z'
+        }
+      ]
+    })
+
+    const removed = wrapper.get('ul[aria-labelledby="vision-removed-links"]')
+
+    expect(removed.text()).toBe('Docs')
+    expect(removed.get('a').attributes('href')).toBe('/projects/docs')
+  })
+
+  test('stops showing the Vision and its removed links once the API no longer shows it, even after another failure', async () => {
+    const wrapper = await mountVision({
+      ...growth,
+      removedVisionLinks: [
+        {
+          projectId: 'docs',
+          projectName: 'Docs',
+          visionId: 'growth',
+          visionName: 'Growth',
+          linkedAt: '2026-01-01T00:00:00.000Z',
+          removedAt: '2026-02-01T00:00:00.000Z'
+        }
+      ]
+    })
+
+    expect(wrapper.find('#vision-removed-links').exists()).toBe(true)
+
+    await readAgainAnswering(wrapper, 404)
+
+    expect(wrapper.find('#vision-removed-links').exists()).toBe(false)
+    expect(wrapper.text()).toContain('The Vision could not be read')
+
+    await readAgainAnswering(wrapper, 503)
+
+    expect(wrapper.find('#vision-removed-links').exists()).toBe(false)
+    expect(wrapper.text()).toContain('The Vision could not be read')
+  })
+
+  test('shows no removed links from a Vision as last read, when reading it again failed', async () => {
+    const wrapper = await mountVision({
+      ...growth,
+      removedVisionLinks: [
+        {
+          projectId: 'docs',
+          projectName: 'Docs',
+          visionId: 'growth',
+          visionName: 'Growth',
+          linkedAt: '2026-01-01T00:00:00.000Z',
+          removedAt: '2026-02-01T00:00:00.000Z'
+        }
+      ]
+    })
+
+    await readAgainAnswering(wrapper, 503)
+
+    expect(wrapper.text()).toContain('Showing the Vision as last read')
+    expect(wrapper.find('#vision-removed-links').exists()).toBe(false)
+  })
+
+  test('shows nothing of removed links when the API shows the reader none', async () => {
+    const wrapper = await mountVision()
+
+    expect(wrapper.find('#vision-removed-links').exists()).toBe(false)
+  })
+})
+
+describe('the Vision routes', () => {
+  test('serve the Vision list and page under /visions, and /initiatives is no route', () => {
+    const router = useRouter()
+
+    expect(router.resolve('/visions').matched.map(route => route.path)).toEqual(['/visions'])
+    expect(router.resolve('/visions/growth').matched.map(route => route.path)).toEqual(['/visions/:id()'])
+    expect(router.resolve('/initiatives').matched).toEqual([])
+    expect(router.resolve('/initiatives/growth').matched).toEqual([])
+  })
+
+  test('renders the Vision the API gives for /visions/growth in the selected Workspace', async () => {
+    const wrapper = await mountSuspended(VisionRoutePage, {
+      route: '/visions/growth',
+      global: providing(registryFor(growth))
+    })
+
+    await flushPromises()
+
+    expect(wrapper.get<HTMLInputElement>('input#vision-name').element.value).toBe('Growth')
+    expect(wrapper.get('ul[aria-label="Projects in Growth"] a').attributes('href')).toBe('/projects/launch')
+  })
+
+  test('renders the Vision list page', async () => {
+    const wrapper = await mountSuspended(VisionsPage, {
+      route: '/visions',
+      global: providing(registryFor(growth))
+    })
+
+    expect(wrapper.get('h1').text()).toBe('Visions')
+  })
+})

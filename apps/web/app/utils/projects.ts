@@ -70,7 +70,7 @@ export const projectFilters = [
 
 export type ProjectFilter = (typeof projectFilters)[number]['value']
 
-type Grouping = { readonly name: string; readonly projects: readonly { readonly id: string }[] }
+type VisionName = { readonly id: string; readonly name: string }
 
 const kept = (project: Project, filter: ProjectFilter, me: string | undefined) =>
   filter === 'all' ? true : filter === 'mine' ? me !== undefined && project.leadId === me : project.status === filter
@@ -82,10 +82,10 @@ export const projectFilterChips = (projects: readonly Project[], me: string | un
     count: projects.filter(project => kept(project, filter.value, me)).length
   }))
 
-/** The Projects table: those the filter keeps, "I lead" meaning `me` is the lead, each with its Initiatives. */
+/** The Projects table: those the filter keeps, "I lead" meaning `me` is the lead, each with its Vision. */
 export const projectRows = (
   projects: readonly Project[],
-  initiatives: readonly Grouping[],
+  visions: readonly VisionName[],
   filter: ProjectFilter,
   me: string | undefined
 ) =>
@@ -96,11 +96,7 @@ export const projectRows = (
             id: project.id,
             name: project.name,
             to: `/projects/${encodeURIComponent(project.id)}`,
-            initiatives: initiatives
-              .flatMap(initiative =>
-                initiative.projects.some(grouped => grouped.id === project.id) ? [initiative.name] : []
-              )
-              .join(' · '),
+            vision: visions.find(vision => vision.id === project.visionId)?.name,
             health: healthChip(project.health),
             teams: project.teams.map(team => team.key),
             meter: meter(project.progress),
@@ -117,7 +113,7 @@ export const latestUpdateCard = (updates: readonly ProjectUpdate[], nameOf: (use
   const [latest] = updates
 
   return latest === undefined
-    ? { empty: 'No update yet. Leads post one a week; Initiatives show the latest.' }
+    ? { empty: 'No update yet. Leads post one a week; Visions show the latest.' }
     : {
         latest: {
           author: nameOf(latest.authorId),
@@ -264,7 +260,7 @@ export const draftProjectUpdateAtom = kitmanRuntime.fn((input: OfProject) =>
 export const postProjectDraftAtom = kitmanRuntime.fn(
   (input: OfProject & { readonly draftId: string; readonly update: ProjectUpdatePost }) =>
     withApi(api => api.postProjectDraft(input.workspaceId, input.projectId, input.draftId, input.update)).pipe(
-      Reactivity.mutation([projectsKey(input.workspaceId), `workspace:${input.workspaceId}:initiatives`])
+      Reactivity.mutation([projectsKey(input.workspaceId), `workspace:${input.workspaceId}:visions`])
     )
 )
 
@@ -299,10 +295,10 @@ export const removeProjectMemberAtom = kitmanRuntime.fn((input: OfProject & { re
   )
 )
 
-/** Its Project and the Initiatives grouping it show the new health. */
+/** Its Project and the Visions grouping it show the new health. */
 export const postProjectUpdateAtom = kitmanRuntime.fn((input: OfProject & { readonly update: ProjectUpdatePost }) =>
   withApi(api => api.postProjectUpdate(input.workspaceId, input.projectId, input.update)).pipe(
-    Reactivity.mutation([projectsKey(input.workspaceId), `workspace:${input.workspaceId}:initiatives`])
+    Reactivity.mutation([projectsKey(input.workspaceId), `workspace:${input.workspaceId}:visions`])
   )
 )
 

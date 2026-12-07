@@ -1,31 +1,25 @@
-import { readdirSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 
 const sourceRoots = ['packages', 'apps', 'kits', 'scripts']
 
-const skipped = new Set(['node_modules', '.nuxt', '.output', 'dist', '.repos'])
-
 const taggedErrorName = /TaggedError(?:<\w+>\(\))?\(\s*'(\w+)'/g
 
-const sourceFiles = (directory: string): string[] =>
-  readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
-    if (skipped.has(entry.name)) return []
-    const path = join(directory, entry.name)
-
-    if (entry.isDirectory()) return sourceFiles(path)
-
-    return /\.(ts|vue)$/.test(entry.name) && !/\.(test|fixture)\.ts$/.test(entry.name) ? [path] : []
-  })
+/** The repository's tracked sources only, so files a build or test writes into the tree never change the catalog. */
+const sourceFiles = (repositoryRoot: string): string[] =>
+  execFileSync('git', ['ls-files', '-z', '--', ...sourceRoots], { cwd: repositoryRoot, encoding: 'utf8' })
+    .split('\0')
+    .filter(path => /\.(ts|vue)$/.test(path) && !/\.(test|fixture)\.ts$/.test(path))
+    .map(path => join(repositoryRoot, path))
 
 /** Every tagged error Kitman's source defines, sorted; the catalog has no Run failure codes because none is set. */
 export const scanErrorClasses = (repositoryRoot: string) => {
-  const tags = sourceRoots
-    .flatMap(root => sourceFiles(join(repositoryRoot, root)))
-    .flatMap(path =>
-      [...readFileSync(path, 'utf8').matchAll(taggedErrorName)].flatMap(match =>
-        match[1] === undefined ? [] : [match[1]]
-      )
+  const tags = sourceFiles(repositoryRoot).flatMap(path =>
+    [...readFileSync(path, 'utf8').matchAll(taggedErrorName)].flatMap(match =>
+      match[1] === undefined ? [] : [match[1]]
     )
+  )
 
   return [...new Set(tags)].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
 }
