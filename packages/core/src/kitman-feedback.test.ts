@@ -1,6 +1,33 @@
 import * as Effect from 'effect/Effect'
 import { describe, expect, it } from 'vitest'
-import { FeedbackRefused, refuseCredentials } from './kitman-feedback'
+import { canonicalFailure, FeedbackRefused, refuseCredentials } from './kitman-feedback'
+
+describe('canonicalFailure', () => {
+  const failure = (runId: string, errorClass: 'StepFailed' | 'unknown') =>
+    ({ runId, stepKind: 'ask', harnessKind: 'none', errorClass }) as const
+
+  const bug = (failures: readonly ReturnType<typeof failure>[]) =>
+    ({
+      kind: 'bug',
+      evidence: { kitmanVersion: '0.12.3', failures },
+      kitmanVersion: '0.12.3',
+      hosting: 'cloud'
+    }) as const
+
+  it("is the evidence's earliest failure, without its Run or the Kitman version", () => {
+    expect(canonicalFailure(bug([failure('a', 'StepFailed'), failure('b', 'unknown')]))).toEqual({
+      errorClass: 'StepFailed',
+      stepKind: 'ask',
+      harnessKind: 'none'
+    })
+  })
+
+  it('is none for an unknown earliest failure, a bug with no Run, and an idea', () => {
+    expect(canonicalFailure(bug([failure('a', 'unknown'), failure('b', 'StepFailed')]))).toBeUndefined()
+    expect(canonicalFailure({ kind: 'bug', text: 'Hangs', kitmanVersion: '0.12.3', hosting: 'cloud' })).toBeUndefined()
+    expect(canonicalFailure({ ...bug([failure('a', 'StepFailed')]), kind: 'idea', text: 'Pin a Loop' })).toBeUndefined()
+  })
+})
 
 const refusal = (text: string) =>
   Effect.runSync(Effect.flip(refuseCredentials(text)).pipe(Effect.orElseSucceed(() => undefined)))

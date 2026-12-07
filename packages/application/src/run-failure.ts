@@ -52,6 +52,7 @@ export const readRunFailure = (db: KitmanDbValue, runId: string) =>
 
     return {
       run: { id: run.id, workspaceId: run.workspaceId, teamId: run.teamId ?? undefined, status: run.status },
+      failedAt: (run.completedAt ?? run.updatedAt).getTime(),
       outline: manifestOutline(manifest),
       failedEntries: failedEntries.map(({ name, exit, source }) => ({ name, exit, source })),
       // A Step's launch names its first choice until a claim records the Harness it launched.

@@ -66,6 +66,13 @@ const compare = (a: Semver, b: Semver) => {
   return a.prerelease.length - b.prerelease.length
 }
 
+/** Whether `version` is `tag`'s Release or a later one; never for either not semver. */
+export const versionContains = (version: string, tag: string) => {
+  const [of, release] = [parsed(version), parsed(tag)]
+
+  return of !== undefined && release !== undefined && compare(of, release) >= 0
+}
+
 /** `''` and `v` are one family, as the Runner reads versions with no prefix set. */
 const prefixFamily = (prefix: string) => (prefix === 'v' ? '' : prefix)
 

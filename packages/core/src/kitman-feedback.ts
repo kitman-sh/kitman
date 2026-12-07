@@ -134,6 +134,18 @@ export const personFeedbackPayload = (input: {
   hosting: input.hosting
 })
 
+/**
+ * The failure a bug folds by: its evidence's first, the earliest across its Runs. None for an idea, a bug with no Run
+ * evidence, or one whose earliest failure's error class is unknown: such a bug is never folded.
+ */
+export const canonicalFailure = (payload: FeedbackPayload) => {
+  const earliest = payload.kind === 'bug' ? payload.evidence?.failures[0] : undefined
+
+  return earliest === undefined || earliest.errorClass === 'unknown'
+    ? undefined
+    : { errorClass: earliest.errorClass, stepKind: earliest.stepKind, harnessKind: earliest.harnessKind }
+}
+
 export const feedbackTaskTitle = (kind: FeedbackKind) =>
   kind === 'bug' ? 'Bug from Kitman Feedback' : 'Idea from Kitman Feedback'
 

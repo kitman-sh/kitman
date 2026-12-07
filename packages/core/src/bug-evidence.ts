@@ -73,6 +73,8 @@ export type RunFailureRecord = {
   readonly agentAttempts: readonly AgentAttemptLaunch[]
   /** The Run's `RunResult` failure code; no platform writer sets one yet. */
   readonly failureCode?: string
+  /** When the Run failed, in epoch milliseconds; evidence lists its Runs' failures earliest first. */
+  readonly failedAt?: number
 }
 
 const stepKindOfPrefix: ReadonlyMap<string, Exclude<BugStepKind, 'none'>> = new Map(
@@ -191,7 +193,7 @@ export const buildBugEvidence = <R, E>(
 ): Effect.Effect<BugEvidence, BugEvidenceRefused | E, R> =>
   Effect.gen(function* () {
     if (input.runIds.length === 0) return yield* new BugEvidenceRefused({ reason: 'no_runs' })
-    const failures: BugFailure[] = []
+    const failures: { readonly failure: BugFailure; readonly failedAt: number }[] = []
 
     for (const runId of new Set(input.runIds)) {
       const record = isRunId(runId) ? yield* reader.read(runId) : undefined
@@ -205,8 +207,14 @@ export const buildBugEvidence = <R, E>(
 
       if (!evidenceStatuses.includes(record.run.status))
         return yield* new BugEvidenceRefused({ reason: 'not_failed', runId })
-      failures.push(bugFailure(record))
+      failures.push({ failure: bugFailure(record), failedAt: record.failedAt ?? Number.POSITIVE_INFINITY })
     }
 
-    return { kitmanVersion: input.kitmanVersion, failures }
+    // A stable sort: Runs failed at one time keep the order of runIds.
+    return {
+      kitmanVersion: input.kitmanVersion,
+      failures: failures
+        .toSorted((a, b) => (a.failedAt === b.failedAt ? 0 : a.failedAt - b.failedAt))
+        .map(({ failure }) => failure)
+    }
   })

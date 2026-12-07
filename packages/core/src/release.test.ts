@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { previousPrereleaseTag, previousFullTag, tagVersion } from './release'
+import { previousPrereleaseTag, previousFullTag, tagVersion, versionContains } from './release'
+
+describe('versionContains', () => {
+  it("holds for the tag's Release and later ones, never an earlier one or one that is not semver", () => {
+    expect(versionContains('0.12.3', '0.12.3')).toBe(true)
+    expect(versionContains('0.13.0', 'v0.12.3')).toBe(true)
+    expect(versionContains('0.12.2', '0.12.3')).toBe(false)
+    expect(versionContains('0.12.3', 'nightly')).toBe(false)
+  })
+})
 
 describe('tagVersion', () => {
   it('reads the version past a prefix, and a semver prerelease part as a prerelease', () => {

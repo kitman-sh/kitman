@@ -95,6 +95,19 @@ describe('bug evidence', () => {
     expect(Exit.match(exit, { onFailure: () => false, onSuccess: isBugEvidence })).toBe(true)
   })
 
+  it('lists its Runs earliest failed first, keeping the order of runIds for Runs failed at one time', () => {
+    const later = failedRun([settled('verify/checks', { _tag: 'StepFailed' })], { failedAt: 2_000 })
+    const earliest = failedRun([settled('ask/approve', { _tag: 'StepFailed' })], { failedAt: 1_000 })
+    const alsoLater = failedRun([settled('command/release', { _tag: 'StepFailed' })], { failedAt: 2_000 })
+    const runIds = [later, alsoLater, earliest].map(record => record.run.id)
+
+    expect(failuresOf(build(runIds, reader([later, earliest, alsoLater]))).map(failure => failure.runId)).toEqual([
+      earliest.run.id,
+      later.run.id,
+      alsoLater.run.id
+    ])
+  })
+
   it('names a Run the platform failed before any Step none and unknown, and never carries its summary', () => {
     const summary = 'Admission refused: quota for ws_1 at /srv/secret'
     const id = createId()

@@ -393,6 +393,14 @@ export const kitmanFeedback = pgTable(
   ]
 )
 
+/** The Bug Task Kitman Feedback bugs with one fingerprint fold into now; locked to find or make it. */
+export const feedbackFingerprints = pgTable('feedback_fingerprints', {
+  fingerprint: text('fingerprint').primaryKey(),
+  // No reference: a fingerprint outlives its Task's deletion and gets a new Task.
+  currentTaskId: text('current_task_id'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+})
+
 export type StateCategoryColumn =
   | 'triage'
   | 'backlog'

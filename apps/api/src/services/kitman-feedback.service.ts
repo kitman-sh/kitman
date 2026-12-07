@@ -1,5 +1,5 @@
 import { KitmanDb } from '@kitman/application'
-import { BugEvidenceRefused, type BugEvidence } from '@kitman/core/bug-evidence'
+import { BugEvidenceRefused, type BugEvidence, type BugFailure } from '@kitman/core/bug-evidence'
 import { hmacSha256, timingSafeEqualText, digestSha256 } from '@kitman/core/crypto'
 import {
   type AgentBugPayload,
@@ -14,6 +14,7 @@ import {
   type SentFeedback,
   type SentFeedbackList,
   type SentFeedbackListQuery,
+  canonicalFailure,
   feedbackStatus,
   feedbackPayloadText,
   feedbackTaskTitle,
@@ -30,12 +31,21 @@ import {
   type KitmanHosting,
   type TaskStateCategory
 } from '@kitman/core'
-import { kitmanFeedback, tasks as taskRows, teamMembers, teams, workspaceFeedbackSettings } from '@kitman/db'
+import {
+  feedbackFingerprints,
+  kitmanFeedback,
+  tasks as taskRows,
+  taskThreadEntries,
+  teamMembers,
+  teams,
+  workspaceFeedbackSettings
+} from '@kitman/db'
+import { versionContains } from '@kitman/core/release'
 import { isUtcCursorInstant, utcCursorInstantOf } from '@kitman/db/cursor-instant'
 import { readableTeam } from '@kitman/db/team-reader'
 import { TaskCommands } from '@kitman/tasks/application'
-import { TeamId } from '@kitman/tasks/domain'
-import { and, desc, eq, or, sql, type SQL } from 'drizzle-orm'
+import { TaskId, TeamId } from '@kitman/tasks/domain'
+import { and, desc, eq, isNotNull, or, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -288,6 +298,31 @@ export class KitmanFeedbackService extends Context.Service<KitmanFeedbackService
   'KitmanFeedbackService'
 ) {}
 
+type Transaction = Parameters<Parameters<KitmanDb['Service']['transaction']>[0]>[0]
+
+type Destination = NonNullable<AppConfig['Service']['feedback']>
+
+type PublishedResolution = { readonly resolution: string | null; readonly fixReleaseTag: string | null }
+
+const feedbackActor = { type: 'system', id: 'kitman_feedback' } as const
+
+/** Taken without the Kitman version, so one failure folds across versions. */
+const fingerprintOf = (failure: NonNullable<ReturnType<typeof canonicalFailure>>) =>
+  digestSha256(`kitman-feedback-fingerprint.v1:${failure.errorClass}:${failure.stepKind}:${failure.harnessKind}`, 'hex')
+
+const FiledEvidence = Schema.Struct({
+  evidence: Schema.Struct({ failures: Schema.Array(Schema.Struct({ runId: Schema.String })) })
+})
+
+/** A folded bug's evidence on its Task: only Runs not already there, and never its sender's text. */
+const foldedBugNote = (payload: FeedbackPayload, failures: readonly BugFailure[], workspacesHit: number) =>
+  [
+    `Another Kitman Feedback bug folded into this Task. Workspaces hit: ${workspacesHit}.`,
+    ...(failures.length === 0
+      ? []
+      : [JSON.stringify({ kitmanVersion: payload.kitmanVersion, hosting: payload.hosting, failures }, null, 2)])
+  ].join('\n\n')
+
 const toError = (cause: unknown) => (cause instanceof Error ? cause : new Error(String(cause)))
 
 export const KitmanFeedbackServiceLive = Layer.effect(
@@ -301,61 +336,189 @@ export const KitmanFeedbackServiceLive = Layer.effect(
     const hosting = config.hosting ?? DefaultKitmanHosting
     const destination = config.feedback
 
-    const existing = (submissionId: string) =>
-      db
-        .select({ id: kitmanFeedback.id })
-        .from(kitmanFeedback)
-        .where(eq(kitmanFeedback.submissionId, submissionId))
-        .pipe(Effect.map(rows => rows[0]))
+    const fileAs = (tx: Transaction, to: Destination, feedback: FiledFeedback, feedbackId: string, related?: string) =>
+      Effect.gen(function* () {
+        const task = yield* tasks.create({
+          workspaceId: to.workspaceId,
+          teamId: TeamId.make(to.teamId),
+          title: feedbackTaskTitle(feedback.payload.kind),
+          description: feedbackPayloadText(feedback.payload),
+          ...(feedback.payload.kind === 'bug' ? { outcome: 'bug' as const } : undefined),
+          origin: { kind: 'manual' },
+          actor: feedbackActor,
+          fromTriage: true
+        })
+
+        if (related !== undefined)
+          yield* tasks.addRelation({
+            workspaceId: to.workspaceId,
+            taskId: task.id,
+            kind: 'related',
+            relatedTaskId: TaskId.make(related),
+            actor: feedbackActor
+          })
+
+        yield* tx.update(kitmanFeedback).set({ taskId: task.id }).where(eq(kitmanFeedback.id, feedbackId))
+
+        return task.id
+      })
+
+    const foldInto = (
+      tx: Transaction,
+      to: Destination,
+      feedback: FiledFeedback,
+      feedbackId: string,
+      taskId: string,
+      published: PublishedResolution | undefined
+    ) =>
+      Effect.gen(function* () {
+        // Its sender sees the resolution already published for the Task.
+        yield* tx
+          .update(kitmanFeedback)
+          .set({ taskId, resolution: published?.resolution ?? null, fixReleaseTag: published?.fixReleaseTag ?? null })
+          .where(eq(kitmanFeedback.id, feedbackId))
+
+        const folded = yield* tx
+          .select({ id: kitmanFeedback.id, payload: kitmanFeedback.payload })
+          .from(kitmanFeedback)
+          .where(eq(kitmanFeedback.taskId, taskId))
+
+        const [hit] = yield* tx
+          .select({ workspaces: sql<number>`count(distinct ${kitmanFeedback.senderWorkspaceId})::int` })
+          .from(kitmanFeedback)
+          .where(eq(kitmanFeedback.taskId, taskId))
+
+        const workspacesHit = hit?.workspaces ?? 1
+
+        const reported = new Set(
+          folded
+            .filter(row => row.id !== feedbackId)
+            .flatMap(row =>
+              Schema.is(FiledEvidence)(row.payload) ? row.payload.evidence.failures.map(f => f.runId) : []
+            )
+        )
+
+        const failures = feedback.payload.kind === 'bug' ? (feedback.payload.evidence?.failures ?? []) : []
+        const newFailures = failures.filter(failure => !reported.has(failure.runId))
+
+        yield* tx.insert(taskThreadEntries).values({
+          id: createId(),
+          workspaceId: to.workspaceId,
+          taskId,
+          kind: 'note',
+          content: foldedBugNote(feedback.payload, newFailures, workspacesHit),
+          metadataJson: { kitmanFeedbackId: feedbackId, workspacesHit },
+          actorType: feedbackActor.type,
+          actorId: feedbackActor.id
+        })
+      })
+
+    /** Finds the fingerprint's current Bug Task or makes one, with its row locked so concurrent bugs make one Task. */
+    const fileByFingerprint = (
+      tx: Transaction,
+      to: Destination,
+      feedback: FiledFeedback,
+      feedbackId: string,
+      fingerprint: string
+    ) =>
+      Effect.gen(function* () {
+        yield* tx.insert(feedbackFingerprints).values({ fingerprint }).onConflictDoNothing()
+
+        const [row] = yield* tx
+          .select({ currentTaskId: feedbackFingerprints.currentTaskId })
+          .from(feedbackFingerprints)
+          .where(eq(feedbackFingerprints.fingerprint, fingerprint))
+          .for('update')
+
+        const makeCurrent = (related?: string) =>
+          fileAs(tx, to, feedback, feedbackId, related).pipe(
+            Effect.tap(taskId =>
+              tx
+                .update(feedbackFingerprints)
+                .set({ currentTaskId: taskId })
+                .where(eq(feedbackFingerprints.fingerprint, fingerprint))
+            )
+          )
+
+        const current = row?.currentTaskId ?? undefined
+
+        if (current === undefined) return yield* makeCurrent()
+
+        // Locked as resolve locks it, so a resolution published meanwhile reaches this bug too.
+        const [task] = yield* tx
+          .select({ stateCategory: taskRows.stateCategory })
+          .from(taskRows)
+          .where(and(eq(taskRows.id, current), eq(taskRows.workspaceId, to.workspaceId)))
+          .for('no key update')
+
+        // Its Task was deleted.
+        if (task === undefined) return yield* makeCurrent()
+
+        const [published] = yield* tx
+          .select({ resolution: kitmanFeedback.resolution, fixReleaseTag: kitmanFeedback.fixReleaseTag })
+          .from(kitmanFeedback)
+          .where(and(eq(kitmanFeedback.taskId, current), isNotNull(kitmanFeedback.resolution)))
+          .limit(1)
+
+        const fixTag = task.stateCategory === 'completed' ? published?.fixReleaseTag : null
+
+        // A recurrence on a version that has the fix is a new bug; an older version has not had the fix yet.
+        if (fixTag != null && versionContains(feedback.payload.kitmanVersion, fixTag))
+          return yield* makeCurrent(current)
+
+        yield* foldInto(tx, to, feedback, feedbackId, current, published)
+
+        return current
+      })
 
     const file = (feedback: FiledFeedback) =>
       Effect.gen(function* () {
-        if (destination === undefined) return yield* refuse('not_configured')
+        const to = destination
+
+        if (to === undefined) return yield* refuse('not_configured')
 
         // The filing path checks again before it writes, whatever reached it.
         if ('text' in feedback.payload) yield* refuseCredentials(feedback.payload.text)
 
-        const id = createId()
+        const failure = canonicalFailure(feedback.payload)
+        const fingerprint = failure === undefined ? undefined : fingerprintOf(failure)
 
-        const inserted = yield* db
-          .insert(kitmanFeedback)
-          .values({
-            id,
-            submissionId: feedback.submissionId,
-            kind: feedback.payload.kind,
-            // SAFETY: a payload is plain JSON by its schema.
-            payload: feedback.payload as never,
-            senderWorkspaceId: feedback.workspaceId,
-            senderType: feedback.sender.type,
-            senderId: feedback.sender.id,
-            senderRunId: feedback.sender.type === 'agent' ? (feedback.sender.runId ?? null) : null,
-            status: 'received'
+        return yield* db.transaction(tx =>
+          Effect.gen(function* () {
+            const id = createId()
+
+            const inserted = yield* tx
+              .insert(kitmanFeedback)
+              .values({
+                id,
+                submissionId: feedback.submissionId,
+                kind: feedback.payload.kind,
+                // SAFETY: a payload is plain JSON by its schema.
+                payload: feedback.payload as never,
+                senderWorkspaceId: feedback.workspaceId,
+                senderType: feedback.sender.type,
+                senderId: feedback.sender.id,
+                senderRunId: feedback.sender.type === 'agent' ? (feedback.sender.runId ?? null) : null,
+                status: 'received'
+              })
+              .onConflictDoNothing()
+              .returning({ id: kitmanFeedback.id })
+
+            if (inserted.length === 0) {
+              const [first] = yield* tx
+                .select({ id: kitmanFeedback.id })
+                .from(kitmanFeedback)
+                .where(eq(kitmanFeedback.submissionId, feedback.submissionId))
+
+              return { id: first?.id ?? id }
+            }
+
+            if (fingerprint === undefined) yield* fileAs(tx, to, feedback, id)
+            else yield* fileByFingerprint(tx, to, feedback, id, fingerprint)
+
+            return { id }
           })
-          .onConflictDoNothing()
-          .returning({ id: kitmanFeedback.id })
-
-        if (inserted.length === 0) {
-          const first = yield* existing(feedback.submissionId)
-
-          return { id: first?.id ?? id }
-        }
-
-        const task = yield* tasks
-          .create({
-            workspaceId: destination.workspaceId,
-            teamId: TeamId.make(destination.teamId),
-            title: feedbackTaskTitle(feedback.payload.kind),
-            description: feedbackPayloadText(feedback.payload),
-            ...(feedback.payload.kind === 'bug' ? { outcome: 'bug' as const } : undefined),
-            origin: { kind: 'manual' },
-            actor: { type: 'system', id: 'kitman_feedback' },
-            fromTriage: true
-          })
-          .pipe(Effect.tapError(() => db.delete(kitmanFeedback).where(eq(kitmanFeedback.id, id)).pipe(Effect.ignore)))
-
-        yield* db.update(kitmanFeedback).set({ taskId: task.id }).where(eq(kitmanFeedback.id, id))
-
-        return { id }
+        )
       }).pipe(Effect.mapError(toError))
 
     const deps: KitmanFeedbackDeps = {
@@ -515,17 +678,28 @@ export const KitmanFeedbackServiceLive = Layer.effect(
         if (person === undefined) return yield* refuse('not_triager')
 
         // Authority is checked in the write itself, so a change after any read cannot slip past it.
-        const updated = yield* db
-          .update(kitmanFeedback)
-          .set({ resolution: input.resolution, fixReleaseTag: input.fixReleaseTag ?? null })
-          .where(
-            and(
-              eq(kitmanFeedback.taskId, taskId),
-              triagerIn(person, destination.teamId, destination.workspaceId),
-              linkedTaskReadable(person, destination.workspaceId)
-            )
-          )
-          .returning({ id: kitmanFeedback.id })
+        const updated = yield* db.transaction(tx =>
+          Effect.gen(function* () {
+            // Taken before folding a bug into the Task reads its resolution; see fileByFingerprint.
+            yield* tx
+              .select({ id: taskRows.id })
+              .from(taskRows)
+              .where(and(eq(taskRows.id, taskId), eq(taskRows.workspaceId, destination.workspaceId)))
+              .for('no key update')
+
+            return yield* tx
+              .update(kitmanFeedback)
+              .set({ resolution: input.resolution, fixReleaseTag: input.fixReleaseTag ?? null })
+              .where(
+                and(
+                  eq(kitmanFeedback.taskId, taskId),
+                  triagerIn(person, destination.teamId, destination.workspaceId),
+                  linkedTaskReadable(person, destination.workspaceId)
+                )
+              )
+              .returning({ id: kitmanFeedback.id })
+          })
+        )
 
         if (updated.length > 0) return { taskId, feedback: updated.length }
 
