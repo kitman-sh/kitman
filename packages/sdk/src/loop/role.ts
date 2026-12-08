@@ -85,6 +85,8 @@ export const ReleaseRoleStatus = Schema.Literals([
   'deploy_failed',
   /** The deploy failed after production changed, and so did the rollback: production may be broken. */
   'rollback_failed',
+  /** Production runs the tag, but the deploy script's export of it afterwards failed. */
+  'export_failed',
   'timed_out',
   /** The Deploy Loop's guard found the target runs ChangeRequests the tag lacks, and nobody chose to deploy over them. */
   'not_deployed',

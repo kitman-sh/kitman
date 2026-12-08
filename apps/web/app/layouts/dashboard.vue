@@ -600,6 +600,7 @@ onBeforeUnmount(() => {
             v-if="item.to === '/runners'"
             :to="health?.to ?? item.to"
             :label="health?.label ?? item.label"
+            :summary="health?.summary"
             :active="item.active"
             :collapsed="sidebarCollapsed"
             class="kitman-runner-chip"

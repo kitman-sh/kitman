@@ -531,6 +531,28 @@ describe('release', () => {
       })
     ))
 
+  it('ends export_failed when the tag deployed but its export failed, carrying the export error and reporting it', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { stored, activities } = host()
+
+        const detail =
+          'v1.4.0 at gated-1 deployed, but its public export failed: export: private terms left in the public copy'
+
+        const run = yield* releaseRun({
+          input: {},
+          fullAuto: true,
+          outputs: { 'notes/draft': drafted },
+          children: { 'deploy/deploy': deployed('v1.4.0', 'export_failed', detail) },
+          verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
+          activities
+        })
+
+        expect(value(run.result)).toMatchObject({ status: 'export_failed', reason: detail, tag: 'v1.4.0' })
+        expect(stored.map(artifact => artifact.title)).toContain('v1.4.0 deployed, but its export failed')
+      })
+    ))
+
   it('ends a release candidate the Deploy Loop published, not deployed, as published, saying so', () =>
     Effect.runPromise(
       Effect.gen(function* () {

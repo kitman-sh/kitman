@@ -6,7 +6,7 @@ import * as Effect from 'effect/Effect'
 import * as Terminal from 'effect/Terminal'
 import { readAuthStore, storeSession, writeAuthStore } from './auth'
 import { runEffect } from './commands'
-import { Login, ServiceManager } from './init'
+import { Login, ServiceManager, unitInSlice } from './init'
 import { Git } from './repo-binding-setup'
 import {
   chdirScoped,
@@ -385,4 +385,34 @@ describe('kitman init', () => {
       env
     )
   )
+})
+
+describe("a unit's Slice=", () => {
+  const slice = 'kitman\\x2drunner\\x2drunner\\x2d1.slice'
+
+  it('replaces a Slice= written with spaces around its =', () => {
+    expect(unitInSlice('[Service]\nExecStart=/bin/kitman\nSlice = app.slice\n', slice)).toBe(
+      `[Service]\nSlice=${slice}\nExecStart=/bin/kitman\n`
+    )
+  })
+
+  it('keeps a line that continues another directive, even one that reads as Slice=', () => {
+    const definition = '[Service]\nEnvironment=A=1 \\\nSlice=debug\nRestart=always\n'
+
+    expect(unitInSlice(definition, slice)).toBe(
+      `[Service]\nSlice=${slice}\nEnvironment=A=1 \\\nSlice=debug\nRestart=always\n`
+    )
+  })
+
+  it('removes every line of a continued Slice=, and keeps comments inside it', () => {
+    expect(unitInSlice('[Service]\nSlice=app\\\n# note\n.slice\nRestart=always\n', slice)).toBe(
+      `[Service]\nSlice=${slice}\n# note\nRestart=always\n`
+    )
+  })
+
+  it('leaves a Slice= outside [Service] as it is', () => {
+    expect(unitInSlice('[Unit]\nSlice=x.slice\n[Service]\nExecStart=/bin/kitman\n', slice)).toBe(
+      `[Unit]\nSlice=x.slice\n[Service]\nSlice=${slice}\nExecStart=/bin/kitman\n`
+    )
+  })
 })

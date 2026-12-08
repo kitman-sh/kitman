@@ -403,6 +403,38 @@ describe('deploying', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.effect('names exit 4 export_failed only when the script reports it, even with stderr after its line', () =>
+    Effect.gen(function* () {
+      const reported = yield* deploy(
+        yield* deployForge({
+          main: script(
+            'echo "kitman-deploy: export_failed $1 deployed, but its export failed"; echo "push rejected" >&2; exit 4'
+          ),
+          tag: null
+        })
+      )
+
+      expect(reported.evidence?.deployed).toEqual({
+        status: 'export_failed',
+        exitCode: 4,
+        detail: 'v2 deployed, but its export failed'
+      })
+
+      const indented = yield* deploy(
+        yield* deployForge({
+          main: script('echo "  kitman-deploy: export_failed $1 deployed, but its export failed"; exit 4'),
+          tag: null
+        })
+      )
+
+      expect(indented.evidence?.deployed).toEqual(reported.evidence?.deployed)
+
+      const unreported = yield* deploy(yield* deployForge({ main: script('echo "no such target"; exit 4'), tag: null }))
+
+      expect(unreported.evidence?.deployed).toMatchObject({ status: 'failed', exitCode: 4 })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.effect("runs the tag's own script from the tag when the base branch head has none", () =>
     Effect.gen(function* () {
       const outcome = yield* deploy(

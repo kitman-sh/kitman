@@ -702,6 +702,8 @@ export const releaseMission = (
                       continuing.input[field] === undefined ? [] : [[field, continuing.input[field]]]
                     )
                   ),
+                  // A promotion skips a target that runs the tag, so it would skip the export left to do.
+                  ...(continuing.run.outcome === 'export_failed' ? { deployPromote: false } : undefined),
                   continues: {
                     runId: publication.runId,
                     tag: publication.tag,

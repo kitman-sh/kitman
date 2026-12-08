@@ -361,7 +361,7 @@ export class Deployed extends Schema.TaggedClass<Deployed>()('Deployed', {
 export class NotDeployed extends Schema.TaggedError<NotDeployed>()('NotDeployed', { reason: Schema.String }) {}
 
 export class DeployFailed extends Schema.TaggedError<DeployFailed>()('DeployFailed', {
-  status: Schema.Literals(['rolled_back', 'deploy_failed', 'rollback_failed', 'timed_out']),
+  status: Schema.Literals(['rolled_back', 'deploy_failed', 'rollback_failed', 'export_failed', 'timed_out']),
   reason: Schema.String,
   leftUndeployed: Schema.optionalKey(Schema.Literal(true))
 }) {}
@@ -443,6 +443,7 @@ const outcomeWords: Record<DeployOutput['status'], string> = {
   rolled_back: 'rolled back',
   deploy_failed: 'failed to deploy',
   rollback_failed: 'failed to deploy, and the rollback failed too',
+  export_failed: 'deployed, but its export failed',
   timed_out: 'did not report a deploy in time',
   not_deployed: 'not deployed'
 }
@@ -977,6 +978,8 @@ export const deployStep = step('deploy', {
           return yield* new DeployFailed({ status: 'deploy_failed', reason, ...left })
         case 'rollback_failed':
           return yield* new DeployFailed({ status: 'rollback_failed', reason, ...left })
+        case 'export_failed':
+          return yield* new DeployFailed({ status: 'export_failed', reason, ...left })
         case 'timed_out':
           return yield* new DeployFailed({ status: 'timed_out', reason, ...left })
       }
@@ -1008,11 +1011,11 @@ const landTarget = (input: Input, defaultBranch: () => string | undefined) =>
 export const releaseWith = (versioning: ReleaseVersioning = {}) =>
   defineLoop({
     id: 'release',
-    version: '5.3.0',
+    version: '5.4.0',
     intent: {
       goal: "Release the merged work it was started for: cut the next version, publish it, and deploy it where the repository's Deploy Targets say, or say why it stopped.",
       doneWhen: [
-        "The Output's `status` is one of `drafted`, `gate_failed`, `not_mergeable`, `rejected`, `deployed`, `published`, `rolled_back`, `deploy_failed`, `rollback_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
+        "The Output's `status` is one of `drafted`, `gate_failed`, `not_mergeable`, `rejected`, `deployed`, `published`, `rolled_back`, `deploy_failed`, `rollback_failed`, `export_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
         "When `status` is `deployed` or `published`, the Output's `tag` names the version. When `status` is `drafted`, the Output has `drafted`."
       ]
     },
@@ -1173,6 +1176,7 @@ export const releaseWith = (versioning: ReleaseVersioning = {}) =>
                 rolled_back: 'rolled_back',
                 deploy_failed: 'deploy_failed',
                 rollback_failed: 'rollback_failed',
+                export_failed: 'export_failed',
                 timed_out: 'timed_out'
               } as const
             )[deployed.status]

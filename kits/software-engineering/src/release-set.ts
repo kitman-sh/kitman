@@ -117,6 +117,7 @@ const taggedStatuses = new Set([
   'rolled_back',
   'deploy_failed',
   'rollback_failed',
+  'export_failed',
   'timed_out',
   'not_deployed'
 ])
@@ -226,7 +227,8 @@ const resultOf = (repository: SetRepository, release: ReleaseEnd): RepositoryRes
   reason: release.reason,
   ...(release.tag === undefined ? undefined : { tag: release.tag }),
   tagged: release.status === failedStatus ? 'unknown' : taggedStatuses.has(release.status),
-  deployed: release.status === 'deployed'
+  // An export that failed after the deploy leaves the target running the tag.
+  deployed: release.status === 'deployed' || release.status === 'export_failed'
 })
 
 const untagged = (repository: SetRepository, status: string, reason: string): RepositoryResult => ({

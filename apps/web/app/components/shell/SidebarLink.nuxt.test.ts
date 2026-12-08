@@ -16,7 +16,7 @@ function labelWidths(scrollWidth: number, clientWidth: number) {
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(clientWidth)
 }
 
-async function tooltipOf(props: { label: string; collapsed: boolean }) {
+async function mounted(props: { label: string; summary?: string; collapsed: boolean }) {
   const wrapper = await mountSuspended(SidebarLink, {
     props: { to: '/work/teams/KIT', ...props },
     global: { stubs: { UTooltip: TooltipProps } }
@@ -24,7 +24,11 @@ async function tooltipOf(props: { label: string; collapsed: boolean }) {
 
   await wrapper.get('a').trigger('pointerenter')
 
-  return wrapper.get('div').attributes('data-tooltip')
+  return wrapper
+}
+
+async function tooltipOf(props: { label: string; summary?: string; collapsed: boolean }) {
+  return (await mounted(props)).get('div').attributes('data-tooltip')
 }
 
 afterEach(() => {
@@ -50,5 +54,18 @@ describe('SidebarLink', () => {
     labelWidths(80, 120)
 
     expect(await tooltipOf({ label: 'Kitman', collapsed: true })).toBe('Kitman')
+  })
+
+  test('shows its summary, not only its label, as its tooltip and accessible name when it has one', async () => {
+    labelWidths(80, 120)
+
+    const props = {
+      label: '1 needs attention',
+      summary: '1 needs attention: 1 online (1 with a problem)',
+      collapsed: true
+    }
+
+    expect(await tooltipOf(props)).toBe(props.summary)
+    expect((await mounted(props)).get('a').attributes('aria-label')).toBe(props.summary)
   })
 })

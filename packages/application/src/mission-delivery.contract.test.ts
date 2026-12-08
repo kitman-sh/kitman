@@ -863,8 +863,20 @@ contract('A Project page says where its work is, what waits and what it released
 
       expect(fourth.repositories[0]?.continues).toEqual({ runId: second, tag: '0.15.0', revision: sha('head') })
 
+      // Its export failed after it deployed: a promotion would skip production, which runs the tag, and export nothing.
+      yield* settle(third, { status: 'export_failed', tag: '0.15.0' })
+
+      const exportAgain = yield* releaseNow({ preview: true })
+      const fifth = (yield* releaseNow({ preview: false, confirm: exportAgain.plan })).repositories[0]?.runId
+
+      expect((yield* runRow(fifth))?.inputJson).toMatchObject({
+        continues: { runId: second, tag: '0.15.0', revision: sha('head') },
+        deployTarget: 'staging',
+        deployPromote: false
+      })
+
       // Once it is deployed, the Project's next Release cuts the next patch rather than 0.15.0 again.
-      yield* settle(third, { status: 'deployed', tag: '0.15.0' })
+      yield* settle(fifth, { status: 'deployed', tag: '0.15.0' })
 
       const released = yield* releaseNow({ preview: true })
 

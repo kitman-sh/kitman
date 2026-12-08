@@ -196,9 +196,11 @@ keeps. The weight is on the slice, so it covers the Steps already running. The R
 applied, or none before it applied one; its page shows that. Kitman sets no other property on
 the slice and chooses no CPU, IO or memory number.
 
-A Runner whose service runs outside its slice, as one installed before the slice was, reports the
-`service_outside_slice` Runner Problem: `kitman runner install --runner <runner-id>` sets its unit's `Slice=`,
-keeping the rest of it, and restarts it. A Runner started from a terminal reports no Problem; its page notes that its own process and
+A Runner that starts as its Kitman-installed service outside its slice, as one installed before the slice was, sets
+its unit's `Slice=` itself, keeping the rest of it, reloads systemd and restarts into the slice, without enabling the
+unit. It reports the `service_outside_slice` Runner Problem only when that fails or systemd still names another slice,
+as a drop-in can: the Problem's fix is `kitman runner install --runner <runner-id>`, which makes the same change, or, for
+a drop-in, the `systemctl --user cat` command that shows it. A Runner started from a terminal reports no Problem; its page notes that its own process and
 Verifications are outside the slice (`appliedSettings.outsideSlice`), so Priority reaches only its agent Steps.
 
 Memory and IO limits stay with the machine's owner. Set them on the slice; they cover the Runner, its Verifications

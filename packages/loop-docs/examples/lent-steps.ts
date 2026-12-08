@@ -72,8 +72,14 @@ export const deployOnce = (tag: string) =>
     if (running?.tag !== tag) {
       const { status, detail } = yield* runDeploy('deploy', { tag })
 
-      if (status === 'deployed' || status === 'failed')
-        yield* recordDeploy('record', { target: 'production', tag, status, detail })
+      // An export that failed after the deploy leaves production running the tag.
+      if (status === 'deployed' || status === 'export_failed' || status === 'failed')
+        yield* recordDeploy('record', {
+          target: 'production',
+          tag,
+          status: status === 'export_failed' ? 'deployed' : status,
+          detail
+        })
     }
     // #endregion
   })

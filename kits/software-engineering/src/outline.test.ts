@@ -290,6 +290,7 @@ describe('the shipped Loops read for their outlines', () => {
         'rolled_back',
         'deploy_failed',
         'rollback_failed',
+        'export_failed',
         'timed_out',
         'deployed'
       ])

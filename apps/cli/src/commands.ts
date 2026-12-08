@@ -218,8 +218,17 @@ import {
   readReply,
   valueLines
 } from './question-prompt'
-import { initCommand, pairCommand, restartRunnerService, runnerServiceName, runnerServiceState } from './init'
+import {
+  initCommand,
+  pairCommand,
+  restartRunnerService,
+  runnerServiceIntoSlice,
+  runnerServiceName,
+  runnerServiceState,
+  ServiceManager
+} from './init'
 import { machineRunnerCommand } from './machine-runners'
+import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import { scaffoldKit } from './scaffold'
 import { Git, repoBindingInputFromCurrentRepo } from './repo-binding-setup'
 import type { buildKit } from '@kitman-sh/sdk/build'
@@ -2754,6 +2763,36 @@ export const RunnerProcCgroupFile = Context.Reference<string>('kitman/cli/Runner
   defaultValue: () => '/proc/self/cgroup'
 })
 
+/**
+ * systemd reads `Slice=` only when it starts a unit, so a service installed before Runners had slices is moved by a
+ * restart; the Problem to report when it was not restarted.
+ */
+const moveRunnerServiceIntoSlice = (runnerId: string) =>
+  Effect.gen(function* () {
+    if ((yield* ServiceManager).platform !== 'linux') return runnerServiceOutsideSlice(runnerId)
+
+    return yield* runnerServiceIntoSlice(runnerServiceName(runnerId), runnerSliceName(runnerId), {
+      enable: false,
+      managedOnly: true
+    }).pipe(
+      Effect.timeout('1 minute'),
+      Effect.flatMap(outcome =>
+        outcome === 'running' || outcome === 'overridden' || outcome === 'unmanaged'
+          ? Effect.as(
+              Effect.logWarning('runner_service_not_moved_into_slice', { outcome }),
+              runnerServiceOutsideSlice(runnerId, outcome === 'overridden' ? 'overridden' : 'unit')
+            )
+          : Effect.as(Effect.logInfo('runner_service_moved_into_slice', { outcome }), undefined)
+      ),
+      Effect.catch(error =>
+        Effect.as(
+          Effect.logWarning('runner_service_not_moved_into_slice', { error: String(error) }),
+          runnerServiceOutsideSlice(runnerId)
+        )
+      )
+    )
+  })
+
 /** What the Runner's Docker says of where its containers go: `probe` asks it; tests substitute an answer. */
 export const RunnerDockerDaemon = Context.Reference<DockerProbe | 'probe'>('kitman/cli/RunnerDockerDaemon', {
   defaultValue: () => 'probe'
@@ -2889,7 +2928,6 @@ function startCanonicalHerdrRunnerCommand(input: {
       checkThreadBudget,
       runnerVerificationCap,
       readBytes,
-      runnerServiceOutsideSlice,
       runnerSlicePlacement,
       makeRunnerContainers,
       probeDocker,
@@ -2979,6 +3017,12 @@ function startCanonicalHerdrRunnerCommand(input: {
       for (const warning of deprecationWarnings(hostSettings.environment.variables, runner.settings))
         yield* Console.error(`Runner start: ${warning}`)
 
+    // Where its own process and Verifications run, whether or not it can put Steps in its slice.
+    const placement = runnerSlicePlacement(readBytes(yield* RunnerProcCgroupFile), input.runnerId)
+
+    const outsideSlice =
+      placement === 'service_outside_slice' ? yield* moveRunnerServiceIntoSlice(input.runnerId) : undefined
+
     const host = yield* startupStep(
       'check the sandbox',
       '30 seconds',
@@ -3004,7 +3048,12 @@ function startCanonicalHerdrRunnerCommand(input: {
       startupStep(
         'report the Runner Problem',
         '30 seconds',
-        stopOnRefusal(controlPlane.client.heartbeatRunner(input.runnerId, { ...reported, problems: [problem] }))
+        stopOnRefusal(
+          controlPlane.client.heartbeatRunner(input.runnerId, {
+            ...reported,
+            problems: [problem, ...(outsideSlice === undefined ? [] : [outsideSlice])]
+          })
+        )
       ).pipe(Effect.andThen(Effect.fail(new RunnerStopped({ problem }))))
 
     // Only a machine with no sandbox it can run, where a personal Runner can run nothing.
@@ -3052,10 +3101,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const stepProcesses = makeStepProcesses(yield* systemProcessTable, { scopes, containers: stepContainers })
 
-    // Where its own process and Verifications run: its service is in its slice once `kitman runner install` wrote it so.
-    const slicePlacement = stepProcesses.scoped
-      ? runnerSlicePlacement(readBytes(yield* RunnerProcCgroupFile), input.runnerId)
-      : undefined
+    const slicePlacement = stepProcesses.scoped ? placement : undefined
 
     const unready = yield* startupStep(
       'connect to herdr-core',
@@ -3185,7 +3231,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       return [
         ...coreProblems,
         ...(uncontained === undefined ? [] : [uncontained]),
-        ...(slicePlacement === 'service_outside_slice' ? [runnerServiceOutsideSlice(input.runnerId)] : []),
+        ...(outsideSlice === undefined ? [] : [outsideSlice]),
         ...(live.sandboxProblem === undefined ? [] : [live.sandboxProblem]),
         ...(live.sandbox === 'host' && ownerLogin.expired() ? [cliSessionExpired] : [])
       ]

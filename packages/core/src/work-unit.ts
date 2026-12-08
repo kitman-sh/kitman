@@ -322,11 +322,19 @@ export const DeployWork = Schema.Struct({
 /**
  * What `.kitman/deploy` did, by its exit code: 0 deployed, or published a release candidate without deploying it when
  * its last line says `published`; 1 failed before production changed, 2 failed and rolled back, 3 failed and the
- * rollback failed too; any other exit, or none, is failed. none: the base branch head and the tag both lack an
- * executable `.kitman/deploy`.
+ * rollback failed too; 4 with an `export_failed` line deployed, but the export after it failed; any other exit, or
+ * none, is failed. none: the base branch head and the tag both lack an executable `.kitman/deploy`.
  */
 export const DeployOutcome = Schema.Struct({
-  status: Schema.Literals(['deployed', 'published', 'failed', 'rolled_back', 'rollback_failed', 'none']),
+  status: Schema.Literals([
+    'deployed',
+    'published',
+    'failed',
+    'rolled_back',
+    'rollback_failed',
+    'export_failed',
+    'none'
+  ]),
   /** Left out when it did not run, or did not exit in time. */
   exitCode: Schema.optionalKey(Schema.Int),
   /** The detail of its last `kitman-deploy: <status> <detail>` line, else how it ended and its output's redacted end. */

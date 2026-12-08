@@ -204,6 +204,34 @@ describe('release-set', () => {
       })
     ))
 
+  it('counts a Release whose export failed as deployed, yet starts no later repository', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const ran = yield* run({
+          input: { repositories },
+          answers: { 'setApproved/ask': 'Approve' },
+          children: {
+            ...bothDrafted,
+            'setReleased[repo-api]/release': ended('export_failed', 'v2.0.0', 'v2.0.0 deployed, but its export failed')
+          }
+        })
+
+        expect(value(ran.result)).toMatchObject({
+          status: 'partly_released',
+          reason: 'tagged and deployed: acme/api v2.0.0; not tagged: acme/web',
+          repositories: [
+            { repoBindingId: 'repo-api', status: 'export_failed', tagged: true, deployed: true },
+            {
+              repoBindingId: 'repo-web',
+              status: 'not_started',
+              reason: 'Not started, as acme/api before it ended export_failed',
+              tagged: false
+            }
+          ]
+        })
+      })
+    ))
+
   it('says which repositories tagged when the second Release fails outright after the first deployed', () =>
     Effect.runPromise(
       Effect.gen(function* () {

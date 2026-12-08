@@ -653,21 +653,87 @@ export function runnerServiceState(name: string) {
   })
 }
 
-/** A systemd unit with its `Slice=` set to `slice`, every other line as the person left it. */
+/**
+ * A systemd unit with its `[Service]` `Slice=` set to `slice`, every other line as the person left it. A line ending in
+ * a backslash continues on the next, and comment lines inside a continuation do not end it.
+ */
 export const unitInSlice = (definition: string, slice: string) => {
-  const lines = definition.split('\n').filter(line => !/^\s*Slice=/u.test(line))
-  const service = lines.findIndex(line => line.trim() === '[Service]')
+  const kept: string[] = []
+  let service: number | undefined
+  let section = ''
+  let continued = false
+  let inSliceAssignment = false
 
-  if (service < 0) return [...lines, '[Service]', `Slice=${slice}`, ''].join('\n')
+  for (const line of definition.split('\n')) {
+    const comment = /^\s*[#;]/u.test(line)
+    const header = continued || comment ? undefined : /^\s*(\[[^\]]*\])\s*$/u.exec(line)?.[1]
 
-  return [...lines.slice(0, service + 1), `Slice=${slice}`, ...lines.slice(service + 1)].join('\n')
+    if (header !== undefined) section = header
+
+    if (!continued && !comment) inSliceAssignment = section === '[Service]' && /^\s*Slice\s*=/u.test(line)
+
+    if (!comment) continued = line.trimEnd().endsWith('\\')
+
+    if (comment || !inSliceAssignment) kept.push(line)
+
+    if (header === '[Service]') service ??= kept.length
+  }
+
+  if (service === undefined) return [...kept, '[Service]', `Slice=${slice}`, ''].join('\n')
+
+  return [...kept.slice(0, service), `Slice=${slice}`, ...kept.slice(service)].join('\n')
 }
 
+/** Replaces `file` with `content` whole, so a failed write leaves it as it was. */
+const replaceFile = (file: string, content: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const { mode } = yield* fs.stat(file)
+    const temporary = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`)
+
+    yield* fs.writeFileString(temporary, content, { mode: mode & 0o7777 }).pipe(
+      Effect.andThen(fs.rename(temporary, file)),
+      Effect.tapError(() => Effect.ignore(fs.remove(temporary, { force: true })))
+    )
+  })
+
 /**
- * Moves the existing systemd unit `name` into `slice`, changing only its `Slice=` line, and restarts it when that
- * changed it or it is not running.
+ * What systemd has loaded of the user unit `name`: whether it is active, whether its files changed since, the slice
+ * its loaded definition names, the slice it runs in now, and the file it loaded it from. `Slice` changes on a reload; the process moves only on a
+ * restart.
  */
-export const runnerServiceIntoSlice = (name: string, slice: string) =>
+const loadedRunnerService = (name: string) =>
+  Effect.gen(function* () {
+    const shown = yield* (yield* ServiceManager).run('systemctl', [
+      '--user',
+      'show',
+      `${name}.service`,
+      '--property=ActiveState,NeedDaemonReload,Slice,ControlGroup,FragmentPath'
+    ])
+
+    const property = (key: string) => new RegExp(`^${key}=(.*)$`, 'mu').exec(shown)?.[1]?.trim()
+
+    return {
+      active: property('ActiveState') === 'active',
+      needsReload: property('NeedDaemonReload') === 'yes',
+      slice: property('Slice'),
+      runsIn: property('ControlGroup')?.split('/').at(-2),
+      fragment: property('FragmentPath')
+    }
+  })
+
+/**
+ * Moves the existing systemd unit `name` into `slice`, changing only its `Slice=` line, and restarts it unless it
+ * already runs there. `overridden`: once loaded, it still names another slice, as a drop-in sets it, so it is left
+ * as it runs. `enable` also starts it at login. `managedOnly`: `unmanaged`, untouched, unless systemd loaded it from
+ * the file Kitman writes and that file is one Kitman wrote.
+ */
+export const runnerServiceIntoSlice = (
+  name: string,
+  slice: string,
+  options: { readonly enable: boolean; readonly managedOnly?: boolean }
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const manager = yield* ServiceManager
@@ -675,14 +741,31 @@ export const runnerServiceIntoSlice = (name: string, slice: string) =>
     const definition = yield* fs.readFileString(file)
     const rewritten = unitInSlice(definition, slice)
     const changed = rewritten !== definition
+    const before = yield* loadedRunnerService(name)
 
-    if (changed) yield* fs.writeFileString(file, rewritten)
-    else if ((yield* runnerServiceState(name)) === 'systemd: active') return 'running' as const
-    yield* manager.run('systemctl', ['--user', 'daemon-reload'])
-    yield* manager.run('systemctl', ['--user', 'enable', `${name}.service`])
+    if (
+      options.managedOnly === true &&
+      (before.fragment !== file || !/^Description=Kitman Runner\b/mu.test(definition))
+    )
+      return 'unmanaged' as const
+
+    if (changed) yield* replaceFile(file, rewritten)
+
+    const reload = changed || before.needsReload
+
+    if (reload) yield* manager.run('systemctl', ['--user', 'daemon-reload'])
+
+    const loaded = reload ? yield* loadedRunnerService(name) : before
+
+    if (loaded.slice !== slice) return 'overridden' as const
+
+    if (loaded.active && loaded.runsIn === slice) return 'running' as const
+
+    if (options.enable) yield* manager.run('systemctl', ['--user', 'enable', `${name}.service`])
+
     yield* manager.run('systemctl', ['--user', 'restart', `${name}.service`])
 
-    return changed ? ('rewritten' as const) : ('started' as const)
+    return changed ? ('rewritten' as const) : loaded.active ? ('restarted' as const) : ('started' as const)
   })
 
 /** Writes the service definition, and (re)starts it when the definition changed or it is not running. */

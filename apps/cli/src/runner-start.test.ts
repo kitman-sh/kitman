@@ -20,6 +20,7 @@ import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
+import * as PlatformError from 'effect/PlatformError'
 import { ChildProcess } from 'effect/process'
 import * as Schema from 'effect/Schema'
 import * as TestClock from 'effect/testing/TestClock'
@@ -39,11 +40,13 @@ import {
 import { RunnerRpcError, UpdateAvailable } from '@kitman/live/rpc/runner'
 import { OpenHerdrCore, UpdateHerdrCore } from './runner-startup'
 import { CliError } from './errors'
+import { ServiceManager } from './init'
 import { generateAgentKeyPair } from './mcp-auth'
 import {
   cliTest,
   failureMessage,
   fakeFetch,
+  fakeServiceManager,
   loggedErrors,
   makeDir,
   plainMachine,
@@ -1567,7 +1570,6 @@ describe('kitman runner start on herdr-core', () => {
     { runs: 'from a terminal', cgroup: `${userManager}/app.slice/app-term.scope`, problem: false, outsideSlice: true }
   ]
 
-  // It reads where it runs only where it can put its Steps in its slice.
   describe('with a systemd user manager', () => {
     for (const { runs, cgroup, problem, outsideSlice } of placements)
       it.live(
@@ -1605,6 +1607,314 @@ describe('kitman runner start on herdr-core', () => {
 
               expect(first?.problems.some(each => each.code === 'service_outside_slice')).toBe(problem)
               expect(first?.appliedSettings.outsideSlice === true).toBe(outsideSlice)
+            })
+          )
+      )
+
+    const ownSlice = runnerSliceName('runner-1')
+    const unitName = 'kitman-runner-runner-1.service'
+    const restart = `systemctl --user restart ${unitName}`
+    const runsIn = (slice: string) => `ControlGroup=${userManager.slice('0::'.length)}/${slice}/${unitName}\n`
+
+    const installedBeforeSlices = (home: string) =>
+      [
+        '[Unit]',
+        'Description=Kitman Runner runner-1',
+        '',
+        '[Service]',
+        `ExecStart=${home}/.local/bin/kitman runner start runner-1 --api-url ${apiUrl}`,
+        'Environment=HTTPS_PROXY=http://proxy.test:3128',
+        'Restart=always',
+        '',
+        '[Install]',
+        'WantedBy=default.target',
+        ''
+      ].join('\n')
+
+    const namingItsSlice = (home: string) =>
+      [
+        '[Unit]',
+        'Description=Kitman Runner',
+        '',
+        '[Service]',
+        `Slice=${ownSlice}`,
+        `ExecStart=${home}/.local/bin/kitman runner start runner-1`,
+        ''
+      ].join('\n')
+
+    const ProblemFixes = Schema.Struct({
+      problems: Schema.Array(Schema.Struct({ code: Schema.String, fix: Schema.String }))
+    })
+
+    /**
+     * `kitman runner start` as its service outside its slice, its unit file `unit`, systemd showing `shown` for it, until
+     * it restarts that service or reports a Problem.
+     */
+    const startOutsideSlice = (
+      home: string,
+      options: {
+        readonly unit?: string
+        readonly shown: string
+        readonly active?: boolean
+        readonly machine?: RunnerMachineValue
+        readonly probe?: HostProbe
+        /** Its unit's directory refuses new files, even to root. */
+        readonly locked?: boolean
+        /** The file systemd loaded its unit from; its own unit file by default. */
+        readonly fragment?: string
+      }
+    ) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const cgroupFile = `${home}/cgroup`
+        const unitDirectory = `${home}/.config/systemd/user`
+        const unitFile = `${unitDirectory}/${unitName}`
+
+        yield* writeText(cgroupFile, `${placements[0]?.cgroup}\n`)
+        yield* makeDir(unitDirectory, { recursive: true })
+
+        if (options.unit !== undefined) yield* writeText(unitFile, options.unit)
+
+        const runnerFs: FileSystem.FileSystem =
+          options.locked === true
+            ? {
+                ...fs,
+                writeFileString: (path, data, writeOptions) =>
+                  path.startsWith(`${unitDirectory}/`)
+                    ? Effect.fail(
+                        PlatformError.badArgument({
+                          module: 'FileSystem',
+                          method: 'writeFileString',
+                          description: `${path} is read-only`
+                        })
+                      )
+                    : fs.writeFileString(path, data, writeOptions)
+              }
+            : fs
+
+        const services = fakeServiceManager('linux')
+
+        if (options.active === true) yield* services.manager.run('systemctl', ['--user', 'restart', unitName])
+
+        services.shown.set(unitName, `FragmentPath=${options.fragment ?? unitFile}\n${options.shown}`)
+        services.calls.length = 0
+        const core = makeFakeHerdrCore()
+        yield* storeRunnerCredential
+
+        const rpc = yield* fakeRunnerRpc(undefined)
+        const kitman = fakeKitman(options.probe === undefined ? withSettings(() => ({})) : undefined)
+
+        const problems = () =>
+          kitman.calls.flatMap(({ route, body }) =>
+            route === 'POST /v1/runners/runner-1/heartbeat'
+              ? Option.toArray(Schema.decodeUnknownOption(ProblemFixes)(body)).flatMap(each => each.problems)
+              : []
+          )
+
+        const runner = yield* Effect.forkChild(
+          start(kitman.fetch, rpc.open, options.probe).pipe(
+            onCore(core),
+            Effect.provideService(RunnerMachine, Effect.succeed(options.machine ?? scopedMachine())),
+            Effect.provideService(RunnerProcCgroupFile, cgroupFile),
+            Effect.provideService(ServiceManager, services.manager),
+            Effect.provideService(FileSystem.FileSystem, runnerFs)
+          )
+        )
+
+        yield* Effect.sleep('100 millis').pipe(
+          Effect.repeat({ until: () => services.calls.includes(restart) || problems().length > 0, times: 400 })
+        )
+        yield* Fiber.interrupt(runner)
+
+        return {
+          calls: services.calls,
+          files: yield* fs.readDirectory(unitDirectory),
+          unit: options.unit === undefined ? undefined : yield* readText(unitFile),
+          outsideSlice: problems().find(each => each.code === 'service_outside_slice')
+        }
+      })
+
+    const machines = [
+      { machine: 'a systemd user manager', value: scopedMachine() },
+      { machine: 'no systemd user manager it can scope Steps with', value: plainMachine }
+    ]
+
+    for (const { machine, value } of machines)
+      it.live(
+        `on a machine with ${machine}, started as the service it was installed as before it had a slice, it moves that service into its slice`,
+        () =>
+          cliTest(home =>
+            Effect.gen(function* () {
+              const started = yield* startOutsideSlice(home, {
+                unit: installedBeforeSlices(home),
+                shown: `Slice=${ownSlice}\n${runsIn('app.slice')}`,
+                active: true,
+                machine: value
+              })
+
+              expect(started.unit).toBe(
+                installedBeforeSlices(home).replace('[Service]\n', `[Service]\nSlice=${ownSlice}\n`)
+              )
+              expect(started.calls).toEqual([
+                expect.stringContaining(' show '),
+                'systemctl --user daemon-reload',
+                expect.stringContaining(' show '),
+                restart
+              ])
+            })
+          )
+      )
+
+    it.live('a personal Runner with no sandbox it can run still moves its service into its slice before it stops', () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          const started = yield* startOutsideSlice(home, {
+            unit: installedBeforeSlices(home),
+            shown: `Slice=${ownSlice}\n`,
+            probe: () => Effect.succeed(false)
+          })
+
+          expect(started.calls).toContain(restart)
+        })
+      )
+    )
+
+    it.live(
+      'started as its service outside its slice with no unit it can read, it reports service_outside_slice and the command that moves it',
+      () =>
+        cliTest(home =>
+          Effect.gen(function* () {
+            const started = yield* startOutsideSlice(home, { shown: `Slice=${ownSlice}\n` })
+
+            expect(started.outsideSlice?.fix).toContain('kitman runner install --runner runner-1')
+            expect(started.calls).toEqual([])
+          })
+        )
+    )
+
+    it.live(
+      'started as its service outside its slice when it cannot write its unit, it keeps that unit whole and reports service_outside_slice',
+      () =>
+        cliTest(home =>
+          Effect.gen(function* () {
+            const started = yield* startOutsideSlice(home, {
+              unit: installedBeforeSlices(home),
+              shown: `Slice=${ownSlice}\n`,
+              locked: true
+            })
+
+            expect(started.unit).toBe(installedBeforeSlices(home))
+            expect(started.files).toEqual([unitName])
+            expect(started.outsideSlice?.fix).toContain('kitman runner install --runner runner-1')
+            expect(started.calls).not.toContain('systemctl --user daemon-reload')
+          })
+        )
+    )
+
+    it.live(
+      'started outside its slice while its unit names that slice, which systemd loaded without restarting it, it restarts onto it',
+      () =>
+        cliTest(home =>
+          Effect.gen(function* () {
+            const started = yield* startOutsideSlice(home, {
+              unit: namingItsSlice(home),
+              shown: `NeedDaemonReload=no\nSlice=${ownSlice}\n${runsIn('app.slice')}`,
+              active: true
+            })
+
+            expect(started.calls).toEqual([expect.stringContaining(' show '), restart])
+          })
+        )
+    )
+
+    it.live(
+      'started outside its slice while its unit names that slice and systemd has not reloaded it, it reloads and restarts onto it',
+      () =>
+        cliTest(home =>
+          Effect.gen(function* () {
+            const started = yield* startOutsideSlice(home, {
+              unit: namingItsSlice(home),
+              shown: `NeedDaemonReload=yes\nSlice=${ownSlice}\n${runsIn('app.slice')}`,
+              active: true
+            })
+
+            expect(started.calls).toContain('systemctl --user daemon-reload')
+            expect(started.calls.at(-1)).toBe(restart)
+          })
+        )
+    )
+
+    it.live(
+      'started outside its slice while systemd says it runs in it, it reports service_outside_slice rather than claiming it moved',
+      () =>
+        cliTest(home =>
+          Effect.gen(function* () {
+            const started = yield* startOutsideSlice(home, {
+              unit: namingItsSlice(home),
+              shown: `NeedDaemonReload=no\nSlice=${ownSlice}\n${runsIn(ownSlice)}`,
+              active: true
+            })
+
+            expect(started.outsideSlice).toBeDefined()
+            expect(started.calls).not.toContain(restart)
+          })
+        )
+    )
+
+    const strangers = [
+      {
+        unit: 'loaded from another file than the one Kitman writes',
+        definition: installedBeforeSlices,
+        fragment: () => `/etc/systemd/user/${unitName}`
+      },
+      {
+        unit: 'a person wrote',
+        definition: (home: string) =>
+          installedBeforeSlices(home).replace('Description=Kitman Runner runner-1', 'Description=My Runner'),
+        fragment: (home: string) => `${home}/.config/systemd/user/${unitName}`
+      }
+    ]
+
+    for (const { unit, definition, fragment } of strangers)
+      it.live(
+        `started outside its slice as a service ${unit}, it leaves that unit as it is and reports service_outside_slice`,
+        () =>
+          cliTest(home =>
+            Effect.gen(function* () {
+              const started = yield* startOutsideSlice(home, {
+                unit: definition(home),
+                shown: `NeedDaemonReload=no\nSlice=app.slice\n${runsIn('app.slice')}`,
+                active: true,
+                fragment: fragment(home)
+              })
+
+              expect(started.unit).toBe(definition(home))
+              expect(started.outsideSlice?.fix).toContain('kitman runner install --runner runner-1')
+              expect(started.calls).toEqual([expect.stringContaining(' show ')])
+            })
+          )
+      )
+
+    const overrides = [
+      { unit: 'already naming its slice', definition: namingItsSlice },
+      { unit: 'installed before it had a slice', definition: installedBeforeSlices }
+    ]
+
+    for (const { unit, definition } of overrides)
+      it.live(
+        `started outside its slice with a unit ${unit} that a drop-in overrides, it reports the drop-in to fix and does not restart`,
+        () =>
+          cliTest(home =>
+            Effect.gen(function* () {
+              const started = yield* startOutsideSlice(home, {
+                unit: definition(home),
+                shown: `NeedDaemonReload=no\nSlice=app.slice\n${runsIn('app.slice')}`,
+                active: true
+              })
+
+              expect(started.unit).toContain(`[Service]\nSlice=${ownSlice}\n`)
+              expect(started.outsideSlice?.fix).toContain(`systemctl --user cat ${unitName}`)
+              expect(started.calls).not.toContain(restart)
             })
           )
       )

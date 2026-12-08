@@ -209,7 +209,7 @@ const serviceFor = (runnerId: string | undefined) =>
 
 /**
  * Moves the service of this machine's Runner `runnerId` into the Runner's slice, keeping everything else in it, and
- * restarts it when that changed it.
+ * restarts it unless it already runs there.
  */
 const reinstallRunnerService = (runnerId: string | undefined) =>
   Effect.gen(function* () {
@@ -223,13 +223,17 @@ const reinstallRunnerService = (runnerId: string | undefined) =>
 
     const outcome = yield* runnerServiceIntoSlice(
       runnerServiceName(service.runnerId),
-      runnerSliceName(service.runnerId)
+      runnerSliceName(service.runnerId),
+      { enable: true }
     )
 
     const said = {
       running: `its service already runs in its slice ${slice}`,
       rewritten: `moved its service into its slice ${slice} and restarted it`,
-      started: `started its service, already in its slice ${slice}`
+      restarted: `restarted its service into its slice ${slice}, which it already named`,
+      started: `started its service, already in its slice ${slice}`,
+      unmanaged: `its service is not one Kitman installed, so it is left as it is`,
+      overridden: `its service names its slice ${slice}, but a drop-in sets another Slice=, so it is left as it is: remove that line from the drop-in \`systemctl --user cat ${runnerServiceName(service.runnerId)}.service\` shows, then run this again`
     }
 
     return yield* Console.log(`Runner ${service.runnerId}: ${said[outcome]}`)

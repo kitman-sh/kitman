@@ -12,20 +12,30 @@ export const deployTimeout: Duration.Input = '3 hours'
 
 const detailLimit = 1200
 
+const reportedStatus = /^kitman-deploy: (deployed|published|failed|rolled_back|rollback_failed|export_failed) /u
+
+/** The script's last `kitman-deploy: <status> <detail>` line, which the other stream's output can follow. */
+const reportLine = (output: string) =>
+  output
+    .split('\n')
+    .map(line => line.trim())
+    .findLast(line => reportedStatus.test(line)) ?? ''
+
 /**
- * The script's documented exit codes: 0 succeeded, deploying unless its last line says it only `published` a release
- * candidate; 1 failed before production changed; any other exit, or none, is a failure too.
+ * The script's documented exit codes: 0 succeeded, deploying unless it reports it only `published` a release
+ * candidate; 1 failed before production changed; 4 deployed when it reports `export_failed`; any other exit, or none,
+ * is a failure too.
  */
 const statusOfExit = (exitCode: number | undefined, output: string): DeployOutcome['status'] => {
   switch (exitCode) {
     case 0:
-      return (output.trimEnd().split('\n').at(-1) ?? '').startsWith('kitman-deploy: published ')
-        ? 'published'
-        : 'deployed'
+      return reportLine(output).startsWith('kitman-deploy: published ') ? 'published' : 'deployed'
     case 2:
       return 'rolled_back'
     case 3:
       return 'rollback_failed'
+    case 4:
+      return reportLine(output).startsWith('kitman-deploy: export_failed ') ? 'export_failed' : 'failed'
     default:
       return 'failed'
   }
@@ -50,10 +60,11 @@ const headOf = (checkout: string) =>
     ([revision, tree]) => ({ revision: revision.trim(), tree: tree.trim(), checks: [] })
   )
 
-/** The detail of the script's last `kitman-deploy: <status> <detail>` line, or how it ended and its output's end. */
+/** The detail of the script's `kitman-deploy: <status> <detail>` line, or how it ended and its output's end. */
 export const deployDetail = (output: string, exitCode: number | undefined) => {
-  const last = output.trimEnd().split('\n').at(-1) ?? ''
-  const reported = /^kitman-deploy: \S+ (.+)$/u.exec(last)?.[1]?.trim()
+  const last = output.trimEnd().split('\n').at(-1)?.trim() ?? ''
+  const report = reportedStatus.test(last) ? last : reportLine(output) || last
+  const reported = /^kitman-deploy: \S+ (.+)$/u.exec(report)?.[1]?.trim()
 
   if (reported !== undefined && reported !== '') return redactedOutputTail(reported, detailLimit)
 

@@ -347,7 +347,8 @@ contract('Runner Problems on real PostgreSQL', () => {
 
         expect(reported?.state).toMatchObject({
           kind: 'needs_attention',
-          problems: [{ code: 'sandbox_missing', fix: 'Start Docker, then run `kitman runner restart`.' }]
+          problems: [{ code: 'sandbox_missing', fix: 'Start Docker, then run `kitman runner restart`.' }],
+          online: true
         })
         expect(reported?.credentialStatus).toBe('active')
         expect(yield* runnerProblemNotifications(laptop)).toEqual([

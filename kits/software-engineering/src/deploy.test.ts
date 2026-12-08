@@ -318,6 +318,62 @@ describe('deploy', () => {
         expect(yield* outcome(2, 'rolled back')).toBe('rolled_back')
         expect(yield* outcome(3, 'rollback failed')).toBe('rollback_failed')
         expect(yield* outcome(0, 'kitman-deploy: published v1.4.0-rc.1 to npm')).toBe('published')
+        expect(yield* outcome(4, 'no such cluster')).toBe('deploy_failed')
+        expect(yield* outcome(4, 'kitman-deploy: failed no such cluster')).toBe('deploy_failed')
+      })
+    ))
+
+  it('reads the export_failed line before output that followed it on the other stream', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* deployRun({
+          input: { tag: 'v1.4.0' },
+          hostSteps: runs('v1.4.0'),
+          commands: {
+            'run/command': {
+              status: 'exited',
+              exitCode: 4,
+              lastLine: 'error: failed to push some refs',
+              outputTail:
+                'kitman-deploy: export_failed v1.4.0 deployed, but its export failed: rejected\nerror: failed to push some refs',
+              durationMs: 1000
+            }
+          }
+        })
+
+        expect(value(run.result)).toMatchObject({
+          status: 'export_failed',
+          reason: 'v1.4.0 deployed, but its export failed: rejected'
+        })
+      })
+    ))
+
+  it('ends a deploy whose export failed as export_failed with its detail, recording the target as running the tag', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const recorded: unknown[] = []
+
+        const detail =
+          'v1.4.0 at abc deployed, but its public export failed: export: private terms left in the public copy: src/a.ts:1: Acme'
+
+        const run = yield* deployRun({
+          input: { tag: 'v1.4.0' },
+          hostSteps: runs('v1.3.9'),
+          comparisons: { 'guard/compare': comparison() },
+          commands: { 'run/command': exited(4, `kitman-deploy: export_failed ${detail}`) },
+          activities: { deploy: { record: recording(recorded) } }
+        })
+
+        expect(value(run.result)).toMatchObject({
+          status: 'export_failed',
+          reason: detail,
+          tag: 'v1.4.0',
+          unsettled: [`Export failed: ${detail}`]
+        })
+        expect(run.questions).toEqual([])
+        expect(recorded).toEqual([
+          expect.objectContaining({ target: 'production', tag: 'v1.4.0', status: 'deployed', detail })
+        ])
       })
     ))
 
@@ -815,6 +871,62 @@ describe('deploy', () => {
               { target: 'staging', status: 'deployed' },
               { target: 'production', status: 'deploy_failed' }
             ]
+          })
+        })
+      ))
+
+    it('goes on past a target whose export failed, ending export_failed when the last export failed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const failedExport = (target: string) =>
+            exited(4, `kitman-deploy: export_failed v1.4.0 deployed to ${target}, but its export failed`)
+
+          const repository = listing(['staging', 'production'])
+
+          const run = yield* deployRun({
+            input: { tag: 'v1.4.0', target: 'production', promote: true },
+            activities: repository.activities,
+            commands: { 'promote[staging]/run/command': failedExport('staging'), ...deploys('production') },
+            answers: { 'promote:production': 'Deploy to production' }
+          })
+
+          expect(run.questions[0]?.prompt).toBe('v1.4.0 deployed to staging. Deploy it to production next?')
+          expect(repository.running.get('production')).toBe('v1.4.0')
+          expect(value(run.result)).toMatchObject({
+            status: 'deployed',
+            target: 'production',
+            promoted: [
+              { target: 'staging', status: 'export_failed' },
+              { target: 'production', status: 'deployed' }
+            ]
+          })
+          expect(value(run.result)).not.toHaveProperty('unsettled')
+
+          const failedLast = yield* deployRun({
+            input: { tag: 'v1.4.0', target: 'production', promote: true },
+            activities: listing(['staging', 'production']).activities,
+            commands: { ...deploys('staging'), 'promote[production]/run/command': failedExport('production') },
+            fullAuto: true
+          })
+
+          expect(value(failedLast.result)).toMatchObject({
+            status: 'export_failed',
+            target: 'production',
+            reason: 'v1.4.0 deployed to production, but its export failed',
+            unsettled: ['Export failed: v1.4.0 deployed to production, but its export failed']
+          })
+
+          const stopped = yield* deployRun({
+            input: { tag: 'v1.4.0', target: 'production', promote: true },
+            activities: listing(['staging', 'production']).activities,
+            commands: { 'promote[staging]/run/command': failedExport('staging') },
+            answers: { 'promote:production': 'Stop here' }
+          })
+
+          expect(value(stopped.result)).toMatchObject({
+            status: 'export_failed',
+            target: 'staging',
+            stoppedBefore: 'production'
           })
         })
       ))

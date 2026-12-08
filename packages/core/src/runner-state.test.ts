@@ -35,14 +35,20 @@ describe('What a Runner is doing', () => {
     expect(runnerState({ problems: [] }, now)).toEqual({ kind: 'offline' })
   })
 
-  test('any open Problem needs attention, whatever the heartbeat age', () => {
-    for (const lastHeartbeatAt of [secondsAgo(5), secondsAgo(3 * 24 * 60 * 60), undefined])
+  test('any open Problem needs attention, online while it heartbeats', () => {
+    const heartbeats = [
+      { lastHeartbeatAt: secondsAgo(5), online: true },
+      { lastHeartbeatAt: secondsAgo(3 * 24 * 60 * 60), online: false },
+      { lastHeartbeatAt: undefined, online: false }
+    ]
+
+    for (const { lastHeartbeatAt, online } of heartbeats)
       expect(
         runnerState(
           { ...(lastHeartbeatAt === undefined ? undefined : { lastHeartbeatAt }), problems: [sandboxMissing] },
           now
         )
-      ).toEqual({ kind: 'needs_attention', problems: [sandboxMissing] })
+      ).toEqual({ kind: 'needs_attention', problems: [sandboxMissing], online })
   })
 })
 

@@ -315,6 +315,32 @@ describe('shepherd', () => {
     ])
   })
 
+  it('asks a person, with the export error, when the Release it started deployed but its export failed', async () => {
+    const reason =
+      'v1.4.0 at merged-1 deployed, but its public export failed: export: private terms left in the public copy: src/a.ts:1: Acme'
+
+    const run = await Effect.runPromise(
+      shepherdOn([green('h1')], {
+        fullAuto: true,
+        events: {
+          'looked/mergeable': event('change_request.mergeable', { changeRequestId: 'cr-1', mergeable: true }),
+          'looked/approved': event('change_request.approval', {
+            changeRequestId: 'cr-1',
+            approved: true,
+            source: 'kitman'
+          })
+        },
+        children: { 'released/release': { status: 'export_failed', reason, tag: 'v1.4.0' } },
+        answers: { 'released/release-failed': 'Taken over' }
+      })
+    )
+
+    expect(output(run.result)).toMatchObject({ status: 'merged', release: { runStatus: 'export_failed', reason } })
+    expect(run.questions.find(question => question.step === 'released/release-failed')?.prompt).toBe(
+      `Merged at merged-1, but its Release ended export_failed: ${reason}`
+    )
+  })
+
   it('asks a person when the Release it started did not deploy, and still reports the merge', async () => {
     const run = await Effect.runPromise(
       shepherdOn([green('h1')], {

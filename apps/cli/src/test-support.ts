@@ -191,10 +191,14 @@ export function readJsonFile<FileContent>(path: string) {
   )
 }
 
-/** systemd (linux) or launchd (darwin) as a user-service manager that records each command it is given. */
+/**
+ * systemd (linux) or launchd (darwin) as a user-service manager that records each command it is given. `shown`: what
+ * `systemctl show` prints for a unit beside its `ActiveState`.
+ */
 export function fakeServiceManager(platform: 'linux' | 'darwin') {
   const calls: string[] = []
   const loaded = new Set<string>()
+  const shown = new Map<string, string>()
   const service = (target: string) => target.replace(/^gui\/501\//u, '').replace(/^.*\/(.+)\.plist$/u, '$1')
 
   const run = (command: string, args: readonly string[]) =>
@@ -214,6 +218,9 @@ export function fakeServiceManager(platform: 'linux' | 'darwin') {
 
       if (verb === 'is-active') return loaded.has(target) ? Effect.succeed('active\n') : notLoaded
 
+      if (verb === 'show')
+        return Effect.succeed(`ActiveState=${loaded.has(target) ? 'active' : 'inactive'}\n${shown.get(target) ?? ''}`)
+
       if (verb === 'print') return loaded.has(service(target)) ? Effect.succeed('\tstate = running\n') : notLoaded
 
       return Effect.succeed('')
@@ -221,6 +228,7 @@ export function fakeServiceManager(platform: 'linux' | 'darwin') {
 
   return {
     calls,
+    shown,
     manager: { platform, run, attach: (command: string, args: readonly string[]) => Effect.asVoid(run(command, args)) }
   }
 }

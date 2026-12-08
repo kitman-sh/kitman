@@ -277,7 +277,7 @@ const declaredIntents = {
   deploy: {
     goal: 'Deploy the released tag it was given to its Deploy Target, or say why the target does not run it.',
     doneWhen: [
-      "The Output's `status` is one of `deployed`, `published`, `rolled_back`, `deploy_failed`, `rollback_failed`, `timed_out` and `not_deployed`, and its `reason` says what happened.",
+      "The Output's `status` is one of `deployed`, `published`, `rolled_back`, `deploy_failed`, `rollback_failed`, `export_failed`, `timed_out` and `not_deployed`, and its `reason` says what happened.",
       "The Output's `tag` and `target` name the tag and the Deploy Target."
     ]
   },
@@ -330,7 +330,7 @@ const declaredIntents = {
   release: {
     goal: "Release the merged work it was started for: cut the next version, publish it, and deploy it where the repository's Deploy Targets say, or say why it stopped.",
     doneWhen: [
-      "The Output's `status` is one of `drafted`, `gate_failed`, `not_mergeable`, `rejected`, `deployed`, `published`, `rolled_back`, `deploy_failed`, `rollback_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
+      "The Output's `status` is one of `drafted`, `gate_failed`, `not_mergeable`, `rejected`, `deployed`, `published`, `rolled_back`, `deploy_failed`, `rollback_failed`, `export_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
       "When `status` is `deployed` or `published`, the Output's `tag` names the version. When `status` is `drafted`, the Output has `drafted`."
     ]
   },
@@ -479,9 +479,16 @@ const endings = {
       ['`tag` and `target` are present', output => filled(output.tag) && filled(output.target)]
     ],
     outputs: Object.fromEntries(
-      ['deployed', 'published', 'rolled_back', 'deploy_failed', 'rollback_failed', 'timed_out', 'not_deployed'].map(
-        status => [status, { status, reason: `1.2.0 ${status}`, tag: '1.2.0', target: 'production' }]
-      )
+      [
+        'deployed',
+        'published',
+        'rolled_back',
+        'deploy_failed',
+        'rollback_failed',
+        'export_failed',
+        'timed_out',
+        'not_deployed'
+      ].map(status => [status, { status, reason: `1.2.0 ${status}`, tag: '1.2.0', target: 'production' }])
     )
   }),
   errand: endingsOf({
@@ -664,6 +671,7 @@ const endings = {
           'rolled_back',
           'deploy_failed',
           'rollback_failed',
+          'export_failed',
           'timed_out',
           'not_deployed',
           'not_due',

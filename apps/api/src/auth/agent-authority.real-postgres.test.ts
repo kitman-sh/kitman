@@ -502,23 +502,24 @@ contract('Each Runner signs in as its own identity', () => {
             })
           ).pipe(Effect.flatMap(outcome))
 
-        const updateRequired = {
+        const updateRequired = (online: boolean) => ({
           kind: 'needs_attention',
+          online,
           problems: [
             expect.objectContaining({
               code: 'update_required',
               message: expect.stringContaining(`client protocol ${RunnerRpcProtocolVersion - 2}`)
             })
           ]
-        }
+        })
 
         expect(yield* heartbeatOn(String(RunnerRpcProtocolVersion - 2), {})).toBe('client_protocol_outdated')
-        expect((yield* shownRunner(workspace, laptop.runnerId))?.state).toEqual(updateRequired)
+        expect((yield* shownRunner(workspace, laptop.runnerId))?.state).toEqual(updateRequired(false))
 
         // Kitman takes the heartbeats that keep the leases of the work it holds live, and they leave the Problem open.
         expect(yield* heartbeatOn(older, { problems: [] })).toBe('ok')
         expect(yield* heartbeatOn(older, { problems: [] })).toBe('ok')
-        expect((yield* shownRunner(workspace, laptop.runnerId))?.state).toEqual(updateRequired)
+        expect((yield* shownRunner(workspace, laptop.runnerId))?.state).toEqual(updateRequired(true))
 
         expect(yield* heartbeatOn(String(RunnerRpcProtocolVersion), { problems: [] })).toBe('ok')
         expect((yield* shownRunner(workspace, laptop.runnerId))?.state.kind).toBe('online')
@@ -557,6 +558,7 @@ contract('Each Runner signs in as its own identity', () => {
 
         const refused = {
           kind: 'needs_attention',
+          online: true,
           problems: [
             expect.objectContaining({
               code: 'update_required',

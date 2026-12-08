@@ -74,7 +74,12 @@ export const RunnerProblem = Schema.Struct({ ...RunnerProblemReport.fields, star
 export const RunnerState = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('online') }),
   Schema.Struct({ kind: Schema.Literal('offline'), since: Schema.optionalKey(Timestamp) }),
-  Schema.Struct({ kind: Schema.Literal('needs_attention'), problems: Schema.Array(RunnerProblem) })
+  Schema.Struct({
+    kind: Schema.Literal('needs_attention'),
+    problems: Schema.Array(RunnerProblem),
+    /** It still heartbeats, by the control plane's clock; absent from a control plane from before it said so. */
+    online: Schema.optionalKey(Schema.Boolean)
+  })
 ])
 
 const RunnerVersion = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80))
@@ -2805,15 +2810,17 @@ function exceedsLimit(value: number | undefined, limit: number) {
   return value !== undefined && value > limit
 }
 
-/** Needs attention while any Runner Problem is open; otherwise online, or offline since its last heartbeat. */
+/** Needs attention while any Runner Problem is open, online or not; otherwise online, or offline since its last heartbeat. */
 export function runnerState(
   runner: { readonly lastHeartbeatAt?: string; readonly problems: readonly RunnerProblem[] },
   now: Date,
   staleAfterSeconds = DefaultRunnerHeartbeatStaleAfterSeconds
 ): RunnerState {
-  if (runner.problems.length > 0) return { kind: 'needs_attention', problems: runner.problems }
+  const online = !isHeartbeatStale(runner.lastHeartbeatAt, now, staleAfterSeconds)
 
-  if (!isHeartbeatStale(runner.lastHeartbeatAt, now, staleAfterSeconds)) return { kind: 'online' }
+  if (runner.problems.length > 0) return { kind: 'needs_attention', problems: runner.problems, online }
+
+  if (online) return { kind: 'online' }
 
   return runner.lastHeartbeatAt === undefined ? { kind: 'offline' } : { kind: 'offline', since: runner.lastHeartbeatAt }
 }

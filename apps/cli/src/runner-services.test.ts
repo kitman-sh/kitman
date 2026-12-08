@@ -228,6 +228,13 @@ describe('adopting the Runner services on this machine', () => {
 })
 
 describe('kitman runner install', () => {
+  const ownSlice = 'kitman\\x2drunner\\x2drunner\\x2d1.slice'
+  const unitName = 'kitman-runner-runner-1.service'
+  const runsIn = (slice: string) => `ControlGroup=/user.slice/user-1000.slice/user@1000.service/${slice}/${unitName}\n`
+
+  const namingItsSlice = (home: string) =>
+    unit(managedCommand(home, 'runner-1')).replace('[Service]\n', `[Service]\nSlice=${ownSlice}\n`)
+
   it.live(
     "moves a Runner's existing service into its slice, keeping every other line, and a second run changes nothing",
     () =>
@@ -242,27 +249,86 @@ describe('kitman runner install', () => {
 
           yield* writeText(unitPath(home, 'runner-1'), installed)
           const { services, kitman } = setup([runner('runner-1', 'laptop')])
+          services.shown.set(unitName, `Slice=${ownSlice}\n${runsIn(ownSlice)}`)
 
           yield* kitman(['runner', 'install', '--runner', 'runner-1'])
 
           const rewritten = yield* readText(unitPath(home, 'runner-1'))
 
           expect(rewritten).toBe(
-            installed
-              .replace('\nSlice=app.slice', '')
-              .replace('[Service]\n', '[Service]\nSlice=kitman\\x2drunner\\x2drunner\\x2d1.slice\n')
+            installed.replace('\nSlice=app.slice', '').replace('[Service]\n', `[Service]\nSlice=${ownSlice}\n`)
           )
           expect(services.calls).toContain('systemctl --user daemon-reload')
-          expect(services.calls).toContain('systemctl --user restart kitman-runner-runner-1.service')
+          expect(services.calls).toContain(`systemctl --user enable ${unitName}`)
+          expect(services.calls).toContain(`systemctl --user restart ${unitName}`)
 
           services.calls.length = 0
           yield* kitman(['runner', 'install', 'runner-1'])
 
           expect(yield* readText(unitPath(home, 'runner-1'))).toBe(rewritten)
-          expect(services.calls.filter(call => !call.includes(' is-active '))).toEqual([])
+          expect(services.calls.filter(call => !/ (is-active|show) /u.test(call))).toEqual([])
+          expect(yield* logged).toContain('already runs in its slice')
         })
       )
   )
+
+  const loadedElsewhere = [
+    { systemd: 'has not reloaded', shown: 'NeedDaemonReload=yes\n', reload: true },
+    { systemd: 'loaded without restarting', shown: 'NeedDaemonReload=no\n', reload: false }
+  ]
+
+  for (const { systemd, shown, reload } of loadedElsewhere)
+    it.live(`restarts into its slice a running service whose unit names it, which systemd ${systemd}`, () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          yield* machine(home, ['runner-1'])
+          yield* writeText(unitPath(home, 'runner-1'), namingItsSlice(home))
+          const { services, kitman } = setup([runner('runner-1', 'laptop')])
+          yield* services.manager.run('systemctl', ['--user', 'restart', unitName])
+          services.shown.set(unitName, `${shown}Slice=${ownSlice}\n${runsIn('app.slice')}`)
+          services.calls.length = 0
+
+          yield* kitman(['runner', 'install', '--runner', 'runner-1'])
+
+          expect(yield* readText(unitPath(home, 'runner-1'))).toBe(namingItsSlice(home))
+          expect(services.calls.includes('systemctl --user daemon-reload')).toBe(reload)
+          expect(services.calls).toContain(`systemctl --user restart ${unitName}`)
+          expect(yield* logged).toContain('restarted its service into its slice')
+        })
+      )
+    )
+
+  const overridden = [
+    { unit: 'already names its slice', shown: 'NeedDaemonReload=no\n', definition: namingItsSlice },
+    { unit: 'names its slice, newly overridden', shown: 'NeedDaemonReload=yes\n', definition: namingItsSlice },
+    {
+      unit: 'has no Slice=',
+      shown: 'NeedDaemonReload=no\n',
+      definition: (home: string) => unit(managedCommand(home, 'runner-1'))
+    }
+  ]
+
+  for (const { unit: what, shown, definition } of overridden)
+    it.live(
+      `leaves a running service whose unit ${what} but a drop-in sets another Slice=, and says how to find it`,
+      () =>
+        cliTest(home =>
+          Effect.gen(function* () {
+            yield* machine(home, ['runner-1'])
+            yield* writeText(unitPath(home, 'runner-1'), definition(home))
+            const { services, kitman } = setup([runner('runner-1', 'laptop')])
+            yield* services.manager.run('systemctl', ['--user', 'restart', unitName])
+            services.shown.set(unitName, `${shown}Slice=app.slice\n${runsIn('app.slice')}`)
+            services.calls.length = 0
+
+            yield* kitman(['runner', 'install', '--runner', 'runner-1'])
+
+            expect(yield* readText(unitPath(home, 'runner-1'))).toBe(namingItsSlice(home))
+            expect(services.calls.some(call => / (restart|enable) /u.test(call))).toBe(false)
+            expect(yield* logged).toContain(`systemctl --user cat ${unitName}`)
+          })
+        )
+    )
 
   it.live('refuses a Runner this machine runs no service for', () =>
     cliTest(home =>

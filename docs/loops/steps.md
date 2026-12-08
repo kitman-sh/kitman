@@ -230,7 +230,7 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `{ status: 'deployed' \| 'published' \| 'rolled_back' \| 'deploy_failed' \| 'rollback_failed' \| 'timed_out' \| 'not_deployed'; reason: string; tag: string; target: string; previous?: string \| null; rollback?: boolean \| null; takesAway?: ({ number, title, url })[] \| null; leftUndeployed?: boolean \| null; promoted?: ({ target, status })[] \| null; stoppedBefore?: string \| null }` |
+| (untagged) | result | `{ status: 'deployed' \| 'published' \| 'rolled_back' \| 'deploy_failed' \| 'rollback_failed' \| 'export_failed' \| 'timed_out' \| 'not_deployed'; reason: string; tag: string; target: string; previous?: string \| null; rollback?: boolean \| null; takesAway?: ({ number, title, url })[] \| null; leftUndeployed?: boolean \| null; promoted?: ({ target, status })[] \| null; stoppedBefore?: string \| null; unsettled?: string[] \| null }` |
 
 ### `gate`
 

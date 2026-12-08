@@ -4,11 +4,18 @@ import { onboardingPath } from '~~/shared/types/auth-session'
 export interface RunnerHealth {
   readonly label: string
   readonly detail: string
+  /** The label and detail together, for where only one line shows. */
+  readonly summary: string
   readonly tone: 'success' | 'warning' | 'error' | 'neutral'
   readonly to: string
 }
 
-/** The sidebar's summary of the Runners a person can use; a disabled Runner is not one. */
+const withProblems = (count: number) => (count > 0 ? ` (${count} with a problem)` : '')
+
+/**
+ * The sidebar's summary of the Runners a person can use; a disabled Runner is not one. A Runner that needs attention
+ * is online with a problem while the control plane says it heartbeats.
+ */
 export function runnerHealth(runners: readonly Runner[]): RunnerHealth {
   const usable = runners.filter(runner => runner.status === 'active')
 
@@ -16,28 +23,42 @@ export function runnerHealth(runners: readonly Runner[]): RunnerHealth {
     return {
       label: 'No Runner',
       detail: 'Nothing is running. Pair your machine',
+      summary: 'No Runner. Nothing is running. Pair your machine',
       tone: 'neutral',
       to: `${onboardingPath}?step=machine`
     }
 
-  const count = (kind: Runner['state']['kind']) => usable.filter(runner => runner.state.kind === kind).length
-  const online = count('online')
-  const offline = count('offline')
-  const attention = count('needs_attention')
+  const attention = usable.flatMap(runner => (runner.state.kind === 'needs_attention' ? [runner.state] : []))
+  const attentionOnline = attention.filter(state => state.online === true).length
+  const online = usable.filter(runner => runner.state.kind === 'online').length + attentionOnline
+  const offline = usable.length - online
 
-  if (online === usable.length)
-    return { label: 'All Runners online', detail: `${online} online`, tone: 'success', to: '/runners' }
+  if (online === usable.length && attention.length === 0)
+    return {
+      label: 'All Runners online',
+      detail: `${online} online`,
+      summary: `All Runners online: ${online} online`,
+      tone: 'success',
+      to: '/runners'
+    }
+
+  const label =
+    attention.length > 0
+      ? `${attention.length} need${attention.length === 1 ? 's' : ''} attention`
+      : `${offline} offline`
+
+  const detail = [
+    `${online} online${withProblems(attentionOnline)}`,
+    offline > 0 ? `${offline} offline${withProblems(attention.length - attentionOnline)}` : ''
+  ]
+    .filter(Boolean)
+    .join(' · ')
 
   return {
-    label: attention > 0 ? `${attention} need${attention === 1 ? 's' : ''} attention` : `${offline} offline`,
-    detail: [
-      `${online} online`,
-      offline > 0 ? `${offline} offline` : '',
-      attention > 0 ? `${attention} need attention` : ''
-    ]
-      .filter(Boolean)
-      .join(' · '),
-    tone: online === 0 || attention > 0 ? 'error' : 'warning',
+    label,
+    detail,
+    summary: `${label}: ${detail}`,
+    tone: online === 0 || attention.length > 0 ? 'error' : 'warning',
     to: '/runners'
   }
 }

@@ -66,6 +66,8 @@ const DeployStatus = Schema.Literals([
   'deploy_failed',
   /** The deploy failed after the target changed, and so did the rollback: the target may be broken. */
   'rollback_failed',
+  /** The target runs the tag, but the deploy script's export of it afterwards failed. */
+  'export_failed',
   'timed_out',
   /** The target runs ChangeRequests the tag lacks, and nobody chose to deploy over them. */
   'not_deployed'
@@ -97,6 +99,9 @@ export const DeployOutput = Schema.Struct({
   }),
   stoppedBefore: Schema.optional(Schema.String).annotate({
     description: 'With `promote`, the target a person chose not to go on to.'
+  }),
+  unsettled: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: 'With `export_failed`, the export left to do, so the Run shows it.'
   })
 })
 
@@ -180,8 +185,8 @@ export const claimed = step('claim', {
 })
 
 export class Ran extends Schema.TaggedClass<Ran>()('Ran', {
-  /** By the deploy script's exit code: 0 deployed (or published), 1 failed, 2 rolled back, 3 the rollback failed. */
-  status: Schema.Literals(['deployed', 'published', 'rolled_back', 'failed', 'rollback_failed']),
+  /** By the deploy script's exit code; `export_failed` leaves the target running the tag. */
+  status: Schema.Literals(['deployed', 'published', 'rolled_back', 'failed', 'rollback_failed', 'export_failed']),
   detail: Schema.String
 }) {}
 
@@ -190,14 +195,31 @@ export class Reported extends Schema.TaggedClass<Reported>()('Reported', {
   status: Schema.Literals(['deployed', 'failed', 'rolled_back', 'rollback_failed', 'timed_out'])
 }) {}
 
-const scriptStatus = (exitCode: number, lastLine: string) => {
+const reportedStatus = /^kitman-deploy: (deployed|published|failed|rolled_back|rollback_failed|export_failed) /u
+
+/**
+ * The script's `kitman-deploy: <status> <detail>` line: its last line, else the last such line of its output's end, as a
+ * Runner can pass on a stream's last lines after the other's.
+ */
+const reportLine = (lastLine: string, outputTail: string) =>
+  reportedStatus.test(lastLine.trim())
+    ? lastLine.trim()
+    : (outputTail
+        .split('\n')
+        .map(line => line.trim())
+        .findLast(line => reportedStatus.test(line)) ?? lastLine)
+
+const scriptStatus = (exitCode: number, report: string) => {
   switch (exitCode) {
     case 0:
-      return lastLine.startsWith('kitman-deploy: published ') ? 'published' : 'deployed'
+      return report.startsWith('kitman-deploy: published ') ? 'published' : 'deployed'
     case 2:
       return 'rolled_back'
     case 3:
       return 'rollback_failed'
+    // Only a script that says so deployed before its export failed; another exit 4 is a failure.
+    case 4:
+      return report.startsWith('kitman-deploy: export_failed ') ? 'export_failed' : 'failed'
     default:
       return 'failed'
   }
@@ -205,9 +227,9 @@ const scriptStatus = (exitCode: number, lastLine: string) => {
 
 const detailLimit = 1000
 
-/** The detail of the script's last `kitman-deploy: <status> <detail>` line, or how it exited and its output's end. */
-const scriptDetail = (exitCode: number, lastLine: string, outputTail: string) => {
-  const reported = /^kitman-deploy: \S+ (.+)$/u.exec(lastLine.trim())?.[1]?.trim()
+/** The detail of the script's `kitman-deploy: <status> <detail>` line, or how it exited and its output's end. */
+const scriptDetail = (exitCode: number, report: string, outputTail: string) => {
+  const reported = /^kitman-deploy: \S+ (.+)$/u.exec(report.trim())?.[1]?.trim()
 
   if (reported !== undefined && reported !== '') return reported.slice(0, detailLimit)
 
@@ -263,9 +285,11 @@ export const ran = step('run', {
           detail: 'Its Runner stopped while the deploy command ran; it did not run again'
         })
 
+      const report = reportLine(result.lastLine, result.outputTail)
+
       return new Ran({
-        status: scriptStatus(result.exitCode, result.lastLine),
-        detail: scriptDetail(result.exitCode, result.lastLine, result.outputTail)
+        status: scriptStatus(result.exitCode, report),
+        detail: scriptDetail(result.exitCode, report, result.outputTail)
       })
     })
 })
@@ -377,7 +401,8 @@ const runOutcome = {
   published: 'published',
   rolled_back: 'rolled_back',
   failed: 'deploy_failed',
-  rollback_failed: 'rollback_failed'
+  rollback_failed: 'rollback_failed',
+  export_failed: 'export_failed'
 } as const
 
 /** A rollback that deployed ends `rolled_back`; one the script undid left the target where it was, so it failed. */
@@ -386,7 +411,8 @@ const rollbackOutcome = {
   published: 'published',
   rolled_back: 'deploy_failed',
   deploy_failed: 'deploy_failed',
-  rollback_failed: 'rollback_failed'
+  rollback_failed: 'rollback_failed',
+  export_failed: 'export_failed'
 } as const
 
 const takenAway = (changes: readonly ComparedChange[]) =>
@@ -456,7 +482,8 @@ const deployTo = ({ tag, target, rollback, repository, ...one }: OneDeploy, prom
     if (deployed._tag === 'Ran') {
       const status = runOutcome[deployed.status]
 
-      if (deployed.status === 'deployed') yield* recorded({ target, tag, status: recordedAs, detail: deployed.detail })
+      if (deployed.status === 'deployed' || deployed.status === 'export_failed')
+        yield* recorded({ target, tag, status: recordedAs, detail: deployed.detail })
       // With no tag known before it, nothing says what the target runs after the script undid it.
       else if (deployed.status === 'rolled_back') {
         if (previous !== undefined)
@@ -562,7 +589,8 @@ type Promoted = typeof Promoted.Type
 /**
  * Deploys `tag` to each Deploy Target the repository lists up to `through`, in order, starting after the last that runs
  * it already, and asking before each but the first of the list. A deploy that does not leave its target running the tag
- * stops it there, leaving the targets before as they are.
+ * stops it there, leaving the targets before as they are. An export that failed after a deploy does not stop it, and it
+ * ends `export_failed` when the export after its last deploy failed.
  */
 const promote = (one: Omit<OneDeploy, 'target'>, through: string) =>
   Effect.gen(function* () {
@@ -601,7 +629,8 @@ const promote = (one: Omit<OneDeploy, 'target'>, through: string) =>
       ended = yield* promotedTo({ ...one, target })
       promoted.push({ target, status: ended.status })
 
-      if (ended.status !== done) break
+      // The target runs the tag, so the promotion goes on.
+      if (ended.status !== done && ended.status !== 'export_failed') break
     }
 
     if (ended === undefined)
@@ -628,11 +657,11 @@ const promote = (one: Omit<OneDeploy, 'target'>, through: string) =>
  */
 export const deployLoop = defineLoop({
   id: 'deploy',
-  version: '1.2.0',
+  version: '1.3.0',
   intent: {
     goal: 'Deploy the released tag it was given to its Deploy Target, or say why the target does not run it.',
     doneWhen: [
-      "The Output's `status` is one of `deployed`, `published`, `rolled_back`, `deploy_failed`, `rollback_failed`, `timed_out` and `not_deployed`, and its `reason` says what happened.",
+      "The Output's `status` is one of `deployed`, `published`, `rolled_back`, `deploy_failed`, `rollback_failed`, `export_failed`, `timed_out` and `not_deployed`, and its `reason` says what happened.",
       "The Output's `tag` and `target` name the tag and the Deploy Target."
     ]
   },
@@ -661,7 +690,9 @@ export const deployLoop = defineLoop({
 
       const target = input.target ?? defaultTarget
 
-      return yield* input.promote === true ? promote(one, target) : deployTo({ ...one, target })
+      const ended = yield* input.promote === true ? promote(one, target) : deployTo({ ...one, target })
+
+      return ended.status === 'export_failed' ? { ...ended, unsettled: [`Export failed: ${ended.reason}`] } : ended
     })
 })
 

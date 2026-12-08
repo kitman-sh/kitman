@@ -49,11 +49,20 @@ export const runnerSlicePlacement = (procCgroup: string | undefined, runnerId: s
 
 export type RunnerSlicePlacement = ReturnType<typeof runnerSlicePlacement>
 
-/** The Runner Problem for a Runner whose service was installed before it had a slice. */
-export const runnerServiceOutsideSlice = (runnerId: string): RunnerProblemReport => ({
+/**
+ * The Runner Problem for a Runner whose service runs outside its slice: installed before it had one, or, when
+ * `overridden`, with a drop-in that sets another `Slice=`.
+ */
+export const runnerServiceOutsideSlice = (
+  runnerId: string,
+  cause: 'unit' | 'overridden' = 'unit'
+): RunnerProblemReport => ({
   code: 'service_outside_slice',
   message: `The Runner's service runs outside its slice ${runnerSliceTitle(runnerId)}, so its Priority and any limit set on that slice miss the Runner's own process and its Verifications.`,
-  fix: `On the Runner's machine, run \`kitman runner install --runner ${runnerId}\`, which moves its service into its slice, keeping the rest of it, and restarts it.`
+  fix:
+    cause === 'overridden'
+      ? `On the Runner's machine, remove the Slice= line from the drop-in that \`systemctl --user cat ${runnerSliceTitle(runnerId)}.service\` shows, then run \`kitman runner install --runner ${runnerId}\`.`
+      : `On the Runner's machine, run \`kitman runner install --runner ${runnerId}\`, which moves its service into its slice, keeping the rest of it, and restarts it.`
 })
 
 /** The Priority a Runner runs at, none when it cannot tell, and why it is not the one its settings say. */
