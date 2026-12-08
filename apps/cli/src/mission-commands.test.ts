@@ -140,6 +140,38 @@ const continues = { runId: 'run-7', tag: '0.15.0', revision: 'abc' }
 const routes = (released: (body: JsonObject | undefined) => Response) => ({
   'GET /v1/workspaces/workspace-1/missions': () => Response.json({ items: [project] }),
   'GET /v1/workspaces/workspace-1/missions/project-1': () => Response.json(detail),
+  'GET /v1/workspaces/workspace-1/missions/project-1/updates': () =>
+    Response.json({
+      items: [
+        {
+          id: 'update-1',
+          projectId: 'project-1',
+          authorId: 'ada',
+          draftedBy: { kind: 'agent', agent: 'PM', runId: 'run-1' },
+          approvedBy: 'ada',
+          health: 'at_risk',
+          note: 'Two Runs failed; retrying.',
+          postedAt: '2026-11-27T10:00:00.000Z'
+        },
+        {
+          id: 'update-0',
+          projectId: 'project-1',
+          authorId: 'bob',
+          draftedBy: { kind: 'person', userId: 'bob' },
+          approvedBy: 'bob',
+          health: 'on_track',
+          note: 'Started.',
+          postedAt: '2026-11-20T10:00:00.000Z'
+        }
+      ]
+    }),
+  'GET /v1/workspaces/workspace-1/teams': () =>
+    Response.json({ items: [{ id: 'team-1', key: 'PLATFORM', name: 'Platform', memberCount: 1, isMember: true }] }),
+  'GET /v1/workspaces/workspace-1/teams/team-1': () =>
+    Response.json({
+      members: [{ id: 'ada', name: 'Ada Lovelace', email: 'ada@example.com' }],
+      nonMembers: [{ id: 'bob', name: 'Bob', email: 'bob@example.com' }]
+    }),
   'POST /v1/workspaces/workspace-1/missions/project-1/release': released
 })
 
@@ -193,6 +225,23 @@ describe('kitman mission', () => {
         )
         expect(output).toContain('Nothing merged into main waits for a Release')
         expect(output).toContain('No Releases yet')
+      })
+    )
+  )
+
+  it.live('updates says who drafted and who approved each posted Update', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi(routes(() => new Response('unused', { status: 500 })))
+
+        yield* kitman(['mission', 'updates', 'project-1'], api.fetch)
+
+        expect(yield* logged).toContain(
+          '2026-11-27T10:00:00.000Z at_risk\nDrafted by PM, approved by Ada Lovelace\nTwo Runs failed; retrying.\n\n' +
+            '2026-11-20T10:00:00.000Z on_track\nDrafted by Bob, approved by Bob\nStarted.'
+        )
       })
     )
   )

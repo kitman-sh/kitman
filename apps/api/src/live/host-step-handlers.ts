@@ -267,7 +267,7 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
 
         return yield* call(readProject(program.as, program.runnerId, lease, missionId))
       }),
-    draftUpdate: ({ writtenFrom: { since, ...writtenFrom }, missionId, ...request }, { lease, options }) =>
+    draftUpdate: ({ writtenFrom: { since, ...writtenFrom }, missionId, ...request }, { lease, step, options }) =>
       Effect.gen(function* () {
         const program = yield* programCaller(options.clientId)
         const draftUpdate = yield* required(runners.draftUpdate)
@@ -276,6 +276,7 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
           draftUpdate(program.as, program.runnerId, lease, {
             ...request,
             projectId: missionId,
+            step,
             writtenFrom: { ...writtenFrom, ...(since === undefined ? undefined : { since }) }
           })
         )
@@ -305,6 +306,7 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
         journal(options.clientId, lease, store =>
           store.recordRevert(lease, { step, ...revert, ...(reason === undefined ? undefined : { reason }) })
         )
-      )
+      ),
+    taskCriteria: (_request, { lease, options }) => journal(options.clientId, lease, store => store.taskCriteria(lease))
   } satisfies HostStepHandlers<KitmanHostStep, StepCaller, never>
 }

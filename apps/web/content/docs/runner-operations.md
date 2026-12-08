@@ -51,7 +51,9 @@ Kitman chooses no memory, IO or CPU limit for your Runner. To set one, set it on
 systemctl --user set-property "$(systemd-escape kitman-runner-<runner-id>).slice" MemoryHigh=16G IOWeight=50
 ```
 
-A CPU limit on the slice, such as `CPUQuota=800%`, also lowers the cores `auto` Verification concurrency counts. Docker containers your Steps and checks start run under Docker's own daemon, outside the slice.
+A CPU limit on the slice, such as `CPUQuota=800%`, also lowers the cores `auto` Verification concurrency counts.
+
+Docker containers your Steps and checks start, such as a Postgres, a kind cluster or a check's Docker daemon, join the slice when your Runner's own user runs [rootless Docker](https://docs.docker.com/engine/security/rootless/) on the Runner's machine, reached through a Unix socket that user owns, with systemd's cgroup driver on cgroup v2, and the Runner reaches that user's systemd user manager, so Priority and the slice's limits cover them too. Under the usual Docker daemon, which runs as root in `system.slice/docker.service`, or a daemon reached over TCP or SSH, even one on the same machine, they cannot. Even in the slice, `docker build`'s builds through Docker's built-in BuildKit run inside the daemon, a buildx builder your Steps and checks did not create runs its builds wherever it was started, and a container made elsewhere keeps its cgroup when a Step starts it again. The Runner's page says, for each of its replicas, which containers its slice does not limit, and why.
 
 ### The sandbox
 

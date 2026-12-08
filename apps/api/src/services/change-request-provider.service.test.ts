@@ -260,57 +260,64 @@ function createDb(input: {
 
   const dbCore = {
     select: () => ({
-      from: <TableType>(table: TableType) => ({
-        where: <ConditionType>(condition: ConditionType) => {
-          input.readTables?.push(table)
+      from: <TableType>(table: TableType) => {
+        const joined = {
+          innerJoin: () => joined,
+          leftJoin: () => joined,
+          where: <ConditionType>(condition: ConditionType) => {
+            input.readTables?.push(table)
 
-          const selectedRows = () => {
-            if (table === changeRequests && input.requireTargetedChangeRequestLookup === true) {
-              const firstChange = changeRows[0]
+            const selectedRows = () => {
+              if (table === changeRequests && input.requireTargetedChangeRequestLookup === true) {
+                const firstChange = changeRows[0]
 
-              if (firstChange === undefined) return []
+                if (firstChange === undefined) return []
+                const values = queryParamValues(condition)
+
+                const required = [
+                  firstChange.workspaceId,
+                  firstChange.provider,
+                  firstChange.host,
+                  firstChange.owner,
+                  firstChange.repositoryName,
+                  firstChange.providerRepositoryId,
+                  firstChange.externalId
+                ]
+
+                // A read by id, or within one repository, as for approved revisions, scans no Workspace.
+                const scoped = values.includes(firstChange.id) || values.includes(firstChange.repoBindingId)
+
+                if (!scoped && !required.every(value => values.includes(value)))
+                  throw new Error('ChangeRequest lookup must include provider identity filters')
+              }
+
+              const rows = rowsFor(table)
+
               const values = queryParamValues(condition)
 
-              const required = [
-                firstChange.workspaceId,
-                firstChange.provider,
-                firstChange.host,
-                firstChange.owner,
-                firstChange.repositoryName,
-                firstChange.providerRepositoryId,
-                firstChange.externalId
-              ]
+              // A lookup by provider identity, not by id: only the repository it names.
+              if (table === changeRequests && values.length > 1)
+                return rows.filter(row => 'providerRepositoryId' in row && values.includes(row.providerRepositoryId))
 
-              // A read by id, or within one repository, as for approved revisions, scans no Workspace.
-              const scoped = values.includes(firstChange.id) || values.includes(firstChange.repoBindingId)
+              // The Tasks the ChangeRequests named deliver, unlinked ones left out.
+              if (table === changeRequestTasks)
+                return rows.filter(
+                  row => 'unlinkedAt' in row && row.unlinkedAt === null && values.includes(row.changeRequestId)
+                )
 
-              if (!scoped && !required.every(value => values.includes(value)))
-                throw new Error('ChangeRequest lookup must include provider identity filters')
+              return rows
             }
 
-            const rows = rowsFor(table)
-
-            const values = queryParamValues(condition)
-
-            // A lookup by provider identity, not by id: only the repository it names.
-            if (table === changeRequests && values.length > 1)
-              return rows.filter(row => 'providerRepositoryId' in row && values.includes(row.providerRepositoryId))
-
-            // The Tasks the ChangeRequests named deliver, unlinked ones left out.
-            if (table === changeRequestTasks)
-              return rows.filter(
-                row => 'unlinkedAt' in row && row.unlinkedAt === null && values.includes(row.changeRequestId)
-              )
-
-            return rows
+            return Object.assign(Effect.sync(selectedRows), {
+              limit: (limit: number) => Effect.sync(() => selectedRows().slice(0, limit)),
+              orderBy: () => Effect.sync(selectedRows),
+              for: () => Effect.sync(selectedRows)
+            })
           }
-
-          return Object.assign(Effect.sync(selectedRows), {
-            limit: (limit: number) => Effect.sync(() => selectedRows().slice(0, limit)),
-            orderBy: () => Effect.sync(selectedRows)
-          })
         }
-      })
+
+        return joined
+      }
     }),
     selectDistinct: () => dbCore.select(),
     update: <TableType>(table: TableType) => ({

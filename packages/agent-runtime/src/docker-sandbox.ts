@@ -7,6 +7,7 @@ import * as FileSystem from 'effect/FileSystem'
 import { ChildProcessSpawner } from 'effect/process'
 import { runCommand, runProcess, type OutputSink, type ProcessResult } from './command'
 import { helperScriptPath } from './helper-scripts'
+import { type CgroupParent, cgroupParentArgs } from './runner-slice'
 import { srtCacheEnvironment } from './srt-sandbox'
 
 export const RunnerLabel = 'kitman.runner'
@@ -76,84 +77,89 @@ export interface ContainerRunner {
 // A container's first run on a Runner pulls its image, a transfer as long as the image is large.
 const imagePull = { timeout: '30 minutes' } as const
 
-/** The docker CLI on this host. */
-export const dockerContainerRunner = Effect.map(ChildProcessSpawner.ChildProcessSpawner, (spawner): ContainerRunner => {
-  const docker = (args: readonly string[], options: { readonly timeout?: Duration.Input } = {}) =>
-    runCommand('docker', args, options).pipe(
-      Effect.mapError(error => new ContainerError({ message: error.message })),
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
-    )
-
-  const labelArgs = (labels: readonly ContainerLabel[]) =>
-    labels.flatMap(([key, value]) => ['--label', `${key}=${value}`])
-
-  const ids = (output: string) => output.split('\n').filter(id => id.trim().length > 0)
-
-  return {
-    createInternalNetwork: input =>
-      Effect.asVoid(docker(['network', 'create', '--internal', ...labelArgs(input.labels), input.name])),
-    run: input =>
-      Effect.asVoid(
-        docker(
-          [
-            'run',
-            '--detach',
-            '--name',
-            input.name,
-            ...labelArgs(input.labels),
-            ...(input.network === undefined ? [] : ['--network', input.network]),
-            ...(input.alias === undefined ? [] : ['--network-alias', input.alias]),
-            ...(input.user === undefined ? [] : ['--user', input.user]),
-            ...input.mounts.flatMap(mount => [
-              '--volume',
-              `${mount.source}:${mount.target}${mount.readOnly === true ? ':ro' : ''}`
-            ]),
-            ...(input.workdir === undefined ? [] : ['--workdir', input.workdir]),
-            ...Object.entries(input.env).flatMap(([key, value]) => ['--env', `${key}=${value}`]),
-            input.image,
-            ...input.command
-          ],
-          imagePull
-        )
-      ),
-    exec: input =>
-      runProcess(
-        [
-          'docker',
-          'exec',
-          ...(input.stdin === undefined ? [] : ['--interactive']),
-          '--workdir',
-          input.workdir,
-          ...Object.keys(input.env).flatMap(name => ['--env', name]),
-          input.container,
-          ...input.command
-        ],
-        {
-          env: input.env,
-          timeout: input.timeout,
-          ...(input.stdin === undefined ? undefined : { stdin: input.stdin }),
-          ...(input.onOutput === undefined ? undefined : { onOutput: input.onOutput })
-        }
-      ).pipe(
+/** The docker CLI on this host, which runs each container in `cgroupParent`. */
+export const dockerContainerRunnerIn = (options: { readonly cgroupParent?: CgroupParent }) =>
+  Effect.map(ChildProcessSpawner.ChildProcessSpawner, (spawner): ContainerRunner => {
+    const docker = (args: readonly string[], options: { readonly timeout?: Duration.Input } = {}) =>
+      runCommand('docker', args, options).pipe(
         Effect.mapError(error => new ContainerError({ message: error.message })),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
-      ),
-    connect: input =>
-      Effect.asVoid(docker(['network', 'connect', '--alias', input.alias, input.network, input.container])),
-    disconnect: input => Effect.ignore(docker(['network', 'disconnect', '--force', input.network, input.container])),
-    removeLabelled: ([key, value]) =>
-      Effect.gen(function* () {
-        const filter = ['--filter', `label=${key}=${value}`]
-        const containers = ids(yield* docker(['ps', '--all', '--quiet', ...filter]))
+      )
 
-        if (containers.length > 0) yield* docker(['rm', '--force', '--volumes', ...containers])
+    const labelArgs = (labels: readonly ContainerLabel[]) =>
+      labels.flatMap(([key, value]) => ['--label', `${key}=${value}`])
 
-        const networks = ids(yield* docker(['network', 'ls', '--quiet', ...filter]))
+    const ids = (output: string) => output.split('\n').filter(id => id.trim().length > 0)
 
-        if (networks.length > 0) yield* docker(['network', 'rm', ...networks])
-      }).pipe(Effect.catch(error => Effect.logWarning('runner_container_removal_failed', error.message)))
-  }
-})
+    return {
+      createInternalNetwork: input =>
+        Effect.asVoid(docker(['network', 'create', '--internal', ...labelArgs(input.labels), input.name])),
+      run: input =>
+        Effect.flatMap(options.cgroupParent ?? Effect.undefined, cgroupParent =>
+          docker(
+            [
+              'run',
+              '--detach',
+              ...cgroupParentArgs(cgroupParent),
+              '--name',
+              input.name,
+              ...labelArgs(input.labels),
+              ...(input.network === undefined ? [] : ['--network', input.network]),
+              ...(input.alias === undefined ? [] : ['--network-alias', input.alias]),
+              ...(input.user === undefined ? [] : ['--user', input.user]),
+              ...input.mounts.flatMap(mount => [
+                '--volume',
+                `${mount.source}:${mount.target}${mount.readOnly === true ? ':ro' : ''}`
+              ]),
+              ...(input.workdir === undefined ? [] : ['--workdir', input.workdir]),
+              ...Object.entries(input.env).flatMap(([key, value]) => ['--env', `${key}=${value}`]),
+              input.image,
+              ...input.command
+            ],
+            imagePull
+          ).pipe(Effect.asVoid)
+        ),
+      exec: input =>
+        runProcess(
+          [
+            'docker',
+            'exec',
+            ...(input.stdin === undefined ? [] : ['--interactive']),
+            '--workdir',
+            input.workdir,
+            ...Object.keys(input.env).flatMap(name => ['--env', name]),
+            input.container,
+            ...input.command
+          ],
+          {
+            env: input.env,
+            timeout: input.timeout,
+            ...(input.stdin === undefined ? undefined : { stdin: input.stdin }),
+            ...(input.onOutput === undefined ? undefined : { onOutput: input.onOutput })
+          }
+        ).pipe(
+          Effect.mapError(error => new ContainerError({ message: error.message })),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
+        ),
+      connect: input =>
+        Effect.asVoid(docker(['network', 'connect', '--alias', input.alias, input.network, input.container])),
+      disconnect: input => Effect.ignore(docker(['network', 'disconnect', '--force', input.network, input.container])),
+      removeLabelled: ([key, value]) =>
+        Effect.gen(function* () {
+          const filter = ['--filter', `label=${key}=${value}`]
+          const containers = ids(yield* docker(['ps', '--all', '--quiet', ...filter]))
+
+          if (containers.length > 0) yield* docker(['rm', '--force', '--volumes', ...containers])
+
+          const networks = ids(yield* docker(['network', 'ls', '--quiet', ...filter]))
+
+          if (networks.length > 0) yield* docker(['network', 'rm', ...networks])
+        }).pipe(Effect.catch(error => Effect.logWarning('runner_container_removal_failed', error.message)))
+    }
+  })
+
+/** The docker CLI on this host. */
+export const dockerContainerRunner = dockerContainerRunnerIn({})
 
 export type DockerService = { readonly container: string; readonly alias: string }
 

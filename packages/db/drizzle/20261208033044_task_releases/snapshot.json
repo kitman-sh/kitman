@@ -1,0 +1,600 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "9a455b81-a309-4064-b8b2-a7f98b920005",
+  "prevIds": [
+    "20d44b74-07e7-4bac-8c68-d7d4479e22d2"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_releases"
+      ],
+      "writes": [
+        "s|tbl|public.task_releases",
+        "n|tbl|public.task_releases",
+        "e|tbl|public.task_releases",
+        "n|rel|public.task_releases",
+        "n|type|public.task_releases",
+        "n|rel|public.task_releases_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_releases",
+        "task_releases_task_released_uidx"
+      ],
+      "writes": [
+        "s|idx|public.task_releases_task_released_uidx",
+        "n|idx|public.task_releases_task_released_uidx",
+        "e|idx|public.task_releases_task_released_uidx",
+        "n|rel|public.task_releases_task_released_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.task_releases",
+        "n|sch|public",
+        "n|col|public.task_releases.task_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "task_releases",
+        "task_releases_workspace_released_idx"
+      ],
+      "writes": [
+        "s|idx|public.task_releases_workspace_released_idx",
+        "n|idx|public.task_releases_workspace_released_idx",
+        "e|idx|public.task_releases_workspace_released_idx",
+        "n|rel|public.task_releases_workspace_released_idx"
+      ],
+      "reads": [
+        "n|tbl|public.task_releases",
+        "n|sch|public",
+        "n|col|public.task_releases.workspace_id",
+        "n|col|public.task_releases.released_at"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_releases"
+      ],
+      "writes": [
+        "s|fk|public.task_releases.task_releases_workspace_id_organizations_id_fkey",
+        "n|fk|public.task_releases.task_releases_workspace_id_organizations_id_fkey",
+        "e|fk|public.task_releases.task_releases_workspace_id_organizations_id_fkey",
+        "n|con|public.task_releases.task_releases_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_releases",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.task_releases.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_releases"
+      ],
+      "writes": [
+        "s|fk|public.task_releases.task_releases_task_id_tasks_id_fkey",
+        "n|fk|public.task_releases.task_releases_task_id_tasks_id_fkey",
+        "e|fk|public.task_releases.task_releases_task_id_tasks_id_fkey",
+        "n|con|public.task_releases.task_releases_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_releases",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.task_releases.task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_releases"
+      ],
+      "writes": [
+        "s|fk|public.task_releases.task_releases_mission_id_missions_id_fkey",
+        "n|fk|public.task_releases.task_releases_mission_id_missions_id_fkey",
+        "e|fk|public.task_releases.task_releases_mission_id_missions_id_fkey",
+        "n|con|public.task_releases.task_releases_mission_id_missions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_releases",
+        "n|sch|public",
+        "n|tbl|public.missions",
+        "n|sch|public",
+        "n|col|public.task_releases.mission_id",
+        "n|col|public.missions.id",
+        "e|uniqueness|public.missions.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_releases"
+      ],
+      "writes": [
+        "s|fk|public.task_releases.task_releases_vision_id_visions_id_fkey",
+        "n|fk|public.task_releases.task_releases_vision_id_visions_id_fkey",
+        "e|fk|public.task_releases.task_releases_vision_id_visions_id_fkey",
+        "n|con|public.task_releases.task_releases_vision_id_visions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_releases",
+        "n|sch|public",
+        "n|tbl|public.visions",
+        "n|sch|public",
+        "n|col|public.task_releases.vision_id",
+        "n|col|public.visions.id",
+        "e|uniqueness|public.visions.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_releases"
+      ],
+      "writes": [
+        "s|fk|public.task_releases.task_releases_release_id_releases_id_fkey",
+        "n|fk|public.task_releases.task_releases_release_id_releases_id_fkey",
+        "e|fk|public.task_releases.task_releases_release_id_releases_id_fkey",
+        "n|con|public.task_releases.task_releases_release_id_releases_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_releases",
+        "n|sch|public",
+        "n|tbl|public.releases",
+        "n|sch|public",
+        "n|col|public.task_releases.release_id",
+        "n|col|public.releases.id",
+        "e|uniqueness|public.releases.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "task_releases"
+      ],
+      "writes": [
+        "s|fk|public.task_releases.task_releases_release_run_id_runs_id_fkey",
+        "n|fk|public.task_releases.task_releases_release_run_id_runs_id_fkey",
+        "e|fk|public.task_releases.task_releases_release_run_id_runs_id_fkey",
+        "n|con|public.task_releases.task_releases_release_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.task_releases",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.task_releases.release_run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "task_releases",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "mission_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "vision_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "release_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "release_run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "release_tag",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "released_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "reverted_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "backfilled",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "task_releases_task_released_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"reverted_at\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "task_releases_workspace_released_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "workspace_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "released_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "task_releases_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "task_releases_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "task_releases_mission_id_missions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "mission_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "missions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "task_releases_vision_id_visions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "vision_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "visions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "task_releases_release_id_releases_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "release_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "releases",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "task_releases_release_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "release_run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "task_releases",
+        "name": "task_releases_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

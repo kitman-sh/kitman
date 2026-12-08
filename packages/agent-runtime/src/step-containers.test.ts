@@ -1,15 +1,19 @@
 import { describe, expect, it } from '@effect/vitest'
 import * as BunServices from '@effect/platform-bun/BunServices'
+import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as PlatformError from 'effect/PlatformError'
 import * as net from 'node:net'
 import {
   diskSpaceFromDf,
   diskSpaceMeter,
   diskSpaceProblem,
+  dockerStepContainers,
   labelDockerRequests,
   serveStepDocker
 } from './step-containers'
+import type { DockerTarget, RunnerContainers } from './runner-slice'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
 
 const labels = { 'kitman.step-attempt.a1': '', 'kitman.step-runner.r1': '' }
@@ -47,6 +51,91 @@ describe('labelDockerRequests', () => {
     expect(out).not.toContain('chunked')
     expect(bodyOf(forwarded([request('POST /v1.47/networks/create HTTP/1.1', '{"Name":"n"}')])).Labels).toEqual(labels)
     expect(bodyOf(forwarded([request('POST /volumes/create HTTP/1.1', '{"Name":"v"}')])).Labels).toEqual(labels)
+  })
+
+  it('puts each container the agent creates, handed on or not, in the cgroup parent it is given, over its own', () => {
+    const labeller = labelDockerRequests(labels, undefined, { cgroupParent: 'kitman-runner.slice' })
+    const through = (message: string) => bodyOf(Buffer.concat(labeller.push(Buffer.from(message))).toString())
+
+    expect(
+      through(
+        request(
+          'POST /v1.47/containers/create HTTP/1.1',
+          '{"Image":"kindest/node","HostConfig":{"Privileged":true,"CgroupParent":"/"}}'
+        )
+      )
+    ).toEqual({
+      Image: 'kindest/node',
+      HostConfig: { Privileged: true, CgroupParent: 'kitman-runner.slice' },
+      Labels: labels
+    })
+    expect(through(request('POST /containers/create HTTP/1.1', '{"Labels":{"kitman.handed-on":"review"}}'))).toEqual({
+      Labels: { 'kitman.handed-on': 'review' },
+      HostConfig: { CgroupParent: 'kitman-runner.slice' }
+    })
+    expect(through(request('POST /networks/create HTTP/1.1', '{"Name":"n"}'))).toEqual({ Name: 'n', Labels: labels })
+    expect(through(request('POST /containers/create HTTP/1.1', '{"HostConfig":null}'))).toEqual({
+      HostConfig: { CgroupParent: 'kitman-runner.slice' },
+      Labels: labels
+    })
+  })
+
+  it('leaves a create Docker would refuse, for a HostConfig, CgroupParent or Labels of the wrong type, for Docker to refuse', () => {
+    const labeller = labelDockerRequests(labels, undefined, { cgroupParent: 'kitman-runner.slice' })
+
+    const refused = [
+      ...['"privileged"', '[]', '7'].map(hostConfig => `{"Image":"x","HostConfig":${hostConfig}}`),
+      '{"Image":"x","HostConfig":{"CgroupParent":7}}',
+      '{"Image":"x","Labels":"kitman"}'
+    ]
+
+    for (const body of refused) {
+      const create = request('POST /containers/create HTTP/1.1', body)
+
+      expect(Buffer.concat(labeller.push(Buffer.from(create))).toString()).toBe(create)
+    }
+  })
+
+  it('labels a network or volume whatever HostConfig it carries, which Docker ignores there', () => {
+    const labeller = labelDockerRequests(labels, undefined, { cgroupParent: 'kitman-runner.slice' })
+    const through = (message: string) => bodyOf(Buffer.concat(labeller.push(Buffer.from(message))).toString())
+
+    expect(through(request('POST /networks/create HTTP/1.1', '{"Name":"n","HostConfig":7}'))).toEqual({
+      Name: 'n',
+      HostConfig: 7,
+      Labels: labels
+    })
+  })
+
+  it("puts a build's containers in the cgroup parent it is given, over the client's", () => {
+    const labeller = labelDockerRequests(labels, undefined, { cgroupParent: 'kitman-runner.slice' })
+    const build = 'POST /v1.47/build?t=app&cgroupparent=%2F HTTP/1.1\r\nHost: docker\r\nContent-Length: 3\r\n\r\ntar'
+
+    expect(Buffer.concat(labeller.push(Buffer.from(build))).toString()).toBe(
+      'POST /v1.47/build?t=app&cgroupparent=kitman-runner.slice HTTP/1.1\r\nHost: docker\r\nContent-Length: 3\r\n\r\ntar'
+    )
+    expect(Buffer.concat(labelDockerRequests(labels).push(Buffer.from(build))).toString()).toBe(build)
+  })
+
+  it("replaces only a build's cgroup parent, leaving the rest of its request line as the client sent it", () => {
+    const labeller = labelDockerRequests(labels, undefined, { cgroupParent: 'kitman-runner.slice' })
+    const build = 'POST /build?t=a+b&x;y=1&cgroup%70arent=%2F&q=%41\r\nContent-Length: 0\r\n\r\n'
+
+    expect(Buffer.concat(labeller.push(Buffer.from(build))).toString()).toBe(
+      'POST /build?t=a+b&x;y=1&q=%41&cgroupparent=kitman-runner.slice\r\nContent-Length: 0\r\n\r\n'
+    )
+  })
+
+  it('places what a check creates without labelling it, so no Step cleanup reaps it', () => {
+    const labeller = labelDockerRequests({}, undefined, { cgroupParent: 'kitman-runner.slice' })
+    const through = (message: string) => Buffer.concat(labeller.push(Buffer.from(message))).toString()
+    const network = request('POST /networks/create HTTP/1.1', '{"Name":"n"}')
+
+    expect(bodyOf(through(request('POST /containers/create HTTP/1.1', '{"Image":"x"}')))).toEqual({
+      Image: 'x',
+      HostConfig: { CgroupParent: 'kitman-runner.slice' }
+    })
+    expect(through(network)).toBe(network)
   })
 
   it('leaves a container the agent hands on, and every other request, as it is', () => {
@@ -166,6 +255,126 @@ describe('diskSpaceProblem', () => {
       ])
     ).toBeUndefined()
   })
+})
+
+const placedAt = (target: DockerTarget, noted: string[] = []): RunnerContainers => ({
+  target: Effect.sync(() => target),
+  cgroupParent: Effect.sync(() => target.cgroupParent),
+  noteOutside: ({ containers, reason }) => Effect.sync(() => void noted.push(`${containers}: ${reason}`)),
+  refresh: Effect.void,
+  outsideSlice: () => []
+})
+
+describe('dockerStepContainers', () => {
+  it.effect(
+    "notes on the Runner's report a Step whose Docker proxy failed to open, so what it starts is not placed",
+    () =>
+      Effect.gen(function* () {
+        const noted: string[] = []
+        const placement = placedAt({ socket: '/run/user/1000/docker.sock', cgroupParent: 'kitman-runner.slice' }, noted)
+
+        const failingFs = FileSystem.makeNoop({
+          makeTempDirectory: () =>
+            Effect.fail(PlatformError.badArgument({ module: 'FileSystem', method: 'makeTempDirectory' }))
+        })
+
+        const containers = yield* dockerStepContainers(placement).pipe(
+          Effect.provideService(FileSystem.FileSystem, failingFs)
+        )
+
+        expect(yield* Effect.scoped(containers.environment('runner-1', 'attempt-1'))).toEqual({})
+        expect(noted).toEqual([
+          expect.stringMatching(
+            /^The containers its Steps and checks may have started with Docker after their Docker proxy failed to open: they reach Docker directly/
+          )
+        ])
+      }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.effect('opens no proxy, and notes nothing, for a check whose containers it neither labels nor places', () =>
+    Effect.gen(function* () {
+      const noted: string[] = []
+      const placement = placedAt({ socket: '/run/docker.sock', cgroupParent: undefined }, noted)
+
+      const failingFs = FileSystem.makeNoop({
+        makeTempDirectory: () =>
+          Effect.fail(PlatformError.badArgument({ module: 'FileSystem', method: 'makeTempDirectory' }))
+      })
+
+      const containers = yield* dockerStepContainers(placement).pipe(
+        Effect.provideService(FileSystem.FileSystem, failingFs)
+      )
+
+      expect(yield* Effect.scoped(containers.checkEnvironment('check-1'))).toEqual({})
+      expect(noted).toEqual([])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+
+  it.effect(
+    'leaves Steps reaching Docker other than on a Unix socket to it directly, which the placement reports',
+    () =>
+      Effect.gen(function* () {
+        const containers = yield* dockerStepContainers()
+
+        expect(yield* Effect.scoped(containers.environment('runner-1', 'attempt-1'))).toEqual({})
+      }).pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { DOCKER_HOST: 'tcp://127.0.0.1:2375' } })
+        ),
+        Effect.provide(BunServices.layer)
+      )
+  )
+})
+
+describe.skipIf(!unixSocketsAllowed)('dockerStepContainers on a switched Docker', () => {
+  it.live('sends a Step started after the Docker context changed to the daemon now found, in its slice', () =>
+    Effect.gen(function* () {
+      const dir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({ prefix: 'kitman-docker-test-' })
+
+      const daemon = (name: string) =>
+        Effect.gen(function* () {
+          const received: Buffer[] = []
+
+          const server = net.createServer(socket =>
+            socket.on('data', data => {
+              received.push(Buffer.from(data))
+
+              if (Buffer.concat(received).toString().includes('}'))
+                socket.end('HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\n{}')
+            })
+          )
+
+          yield* Effect.acquireRelease(
+            Effect.callback<void>(resume => void server.listen(`${dir}/${name}.sock`, () => resume(Effect.void))),
+            () => Effect.sync(() => server.close())
+          )
+
+          return { socket: `${dir}/${name}.sock`, received }
+        })
+
+      const root = yield* daemon('root')
+      const rootless = yield* daemon('rootless')
+      let target: DockerTarget = { socket: root.socket, cgroupParent: undefined }
+      const containers = yield* dockerStepContainers({ ...placedAt(target), target: Effect.sync(() => target) })
+
+      target = { socket: rootless.socket, cgroupParent: 'kitman-runner.slice' }
+      const environment = yield* containers.environment('r1', 'a1')
+
+      yield* Effect.callback<void>(resume => {
+        const client = net.connect((environment['DOCKER_HOST'] ?? '').slice('unix://'.length))
+
+        client.on('data', () => undefined)
+        client.on('end', () => resume(Effect.void))
+        client.write(request('POST /containers/create HTTP/1.1', '{"Image":"kindest/node"}'))
+      })
+
+      expect(root.received).toEqual([])
+      expect(bodyOf(Buffer.concat(rootless.received).toString())).toMatchObject({
+        HostConfig: { CgroupParent: 'kitman-runner.slice' }
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
 })
 
 describe.skipIf(!unixSocketsAllowed)('serveStepDocker', () => {

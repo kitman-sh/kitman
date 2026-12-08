@@ -154,8 +154,37 @@ reads a plain `-` in a slice name as nesting, which would put every Runner insid
 service `kitman pair` and `kitman init` write, or `kitman runner install` moves there, runs the Runner in it (`Slice=`), so its own
 process and its Verifications are there, and on Linux with a systemd user manager every agent Step scope it starts
 (`systemd-run --user --scope --slice=…`) is too, even for a Runner started from a terminal. One place governs
-everything the Runner itself starts; Docker containers its Steps and checks start run under the system Docker daemon,
-outside it.
+everything the Runner itself starts.
+
+The Docker containers its Steps and checks start, the ones its agents and host checks create through Docker, its
+`docker` sandbox's agent containers, and its checks' Postgres and Docker daemons, join the slice where the Docker
+daemon can put them there. The Runner finds its daemon as its `docker` does, from `DOCKER_HOST` or the current context,
+and asks it with `docker info`. Only a rootless Docker run by the Runner's own user, on a Unix socket that user owns on
+the Runner's machine, naming the Runner's machine as its own, with systemd's cgroup driver on cgroup v2, starts a container under the user's systemd manager,
+which holds the slice; there the Runner gives each container it starts `--cgroup-parent=<slice>`. Agents, host
+checks and deploy scripts reach Docker through the Runner's Docker proxy, which sets the parent on every container they
+create, and on the build containers of a build through Docker's classic builder, over any they set, so a kind cluster or a Postgres an agent starts counts against the slice, and what runs inside those
+containers, such as a check's Docker daemon's own containers, does too.
+
+Each replica reports what its slice does not limit, and why, in `appliedSettings.containersOutsideSlice`, and the
+Runner's page shows the reports of its live replicas:
+
+- Under a root daemon, the usual `docker.service` under `system.slice`, a rootless daemon of another user or another
+  machine, a daemon reached over TCP or SSH, a driver other than systemd's or cgroup v1, every container stays outside
+  the slice.
+- Even in the slice, the builds `docker build` runs through Docker's built-in BuildKit run inside the daemon, a buildx
+  builder its Steps and checks did not create, one already running or a remote or Kubernetes one, runs its builds
+  wherever it was started, and a container made before, or by anything but its Steps and checks, keeps the parent it was created with when one of them
+  starts it again.
+- A Step or check whose Docker proxy failed to open reaches Docker directly, so the Runner notes that its containers
+  may be outside until it restarts.
+- While Docker does not answer, it cannot tell where a container goes: it asks again before it starts one and every
+  minute, and notes that any container it started meanwhile may be outside until it restarts.
+
+The page marks what the Runner cannot confirm as what may be outside. A stopped replica's report goes when it stops, a
+silent one's when another replica next reports, and all of them while the Runner is offline.
+
+Without Docker it reports nothing.
 
 `priority` `background` gives the slice `CPUWeight=idle`: its work runs only on CPU nothing else on the machine wants,
 and still on every core while the machine is idle. `normal` resets the weight to systemd's default. The Runner applies a

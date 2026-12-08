@@ -614,6 +614,7 @@ describe('build', () => {
         })
         expect(run.steps.map(step => step.name)).toEqual([
           'write-back:started',
+          'criteria:start',
           'implemented/implement',
           'rallied/reviewed/sync',
           'rallied/reviewed/verify',
@@ -1282,8 +1283,9 @@ describe('build', () => {
         const reproduced = yield* testLoop(build, script(verified('r0', [check('regression', 'failed')])))
         const unreproduced = yield* testLoop(build, script(verified('r0', [check('regression', 'passed')])))
 
-        expect(reproduced.steps.map(step => step.name).slice(0, 4)).toEqual([
+        expect(reproduced.steps.map(step => step.name).slice(0, 5)).toEqual([
           'write-back:started',
+          'criteria:start',
           'reproduced/reproduce',
           'reproduced/verify',
           'implemented/implement'
@@ -1731,8 +1733,9 @@ describe('build', () => {
           activities
         })
 
-        expect(run.steps.map(step => step.name).slice(0, 4)).toEqual([
+        expect(run.steps.map(step => step.name).slice(0, 5)).toEqual([
           'write-back:started',
+          'criteria:start',
           'implemented/implement',
           'implemented/criteria',
           'rallied/reviewed/sync'
@@ -2033,6 +2036,393 @@ describe('build', () => {
       })
     ))
 
+  describe('of a Task whose acceptance criteria a person edits during the Run', () => {
+    const kept = { criterion: 'Prints totals', status: 'met', detail: 'src/totals.test.ts' }
+
+    const moved = {
+      criterion: 'The top costs in the report are filed as Tasks in the 0.12.0 Project',
+      status: 'not_met',
+      detail: 'no Tasks filed'
+    }
+
+    const criteriaNow = (...criteria: readonly string[]) => ({ acceptanceCriteria: criteria })
+
+    const answered = {
+      ...synced,
+      'implemented/implement': { ...implemented, criteria: [kept, moved] },
+      'implemented/criteria': { criteria: [kept, moved] }
+    }
+
+    const movedUnmet = review([], [], { met: false, unmet: [moved.criterion] })
+
+    const output = (run: { readonly result: Exit.Exit<BuildOutput, unknown> }) => {
+      if (Exit.isFailure(run.result)) throw new Error(String(run.result.cause))
+
+      return changed(run.result.value)
+    }
+
+    const inputOf = (
+      run: { readonly childLaunches: readonly { readonly step: string; readonly input: unknown }[] },
+      step: string
+    ) => run.childLaunches.find(child => child.step === step)?.input
+
+    it('judges the criteria the Task has at its end afresh, and lands past one a person removed after the last review', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const building = (final: ReturnType<typeof criteriaNow>) => {
+            const { opened, approvals, activities } = host()
+
+            return Effect.map(
+              testLoop(build, {
+                context: buildContext,
+                input: { taskId: 'task-1', outcome: 'feature', land: false, maxRounds: 1 },
+                outputs: {
+                  ...answered,
+                  'rallied#2/reviewed/sync': upToDate,
+                  'reanswered/reanswer': { criteria: [kept, moved] }
+                },
+                hostSteps: {
+                  'criteria:start': criteriaNow(kept.criterion, moved.criterion),
+                  'rallied/reviewed/criteria': criteriaNow(kept.criterion, moved.criterion),
+                  'currentCriteria/read': final,
+                  'rallied#2/reviewed/criteria': final,
+                  'currentCriteria#2/read': final
+                },
+                verifications: {
+                  'rallied/reviewed/verify': passing('r1'),
+                  'rallied#2/reviewed/verify': passing('r1')
+                },
+                children: { 'rallied/reviewed/review': movedUnmet, 'rallied#2/reviewed/review': review([]) },
+                activities
+              }),
+              run => ({ run, opened, approvals })
+            )
+          }
+
+          const edited = yield* building(criteriaNow(kept.criterion))
+
+          expect(output(edited.run)).toMatchObject({
+            settled: true,
+            unsettled: [],
+            criteria: [kept],
+            judgedCriteria: [kept.criterion]
+          })
+          expect(edited.opened[0]?.body).not.toContain(moved.criterion)
+          // The approval names the fresh review, whose stored Output judged the criteria the Task has now.
+          expect(edited.approvals).toEqual([
+            { changeRequestId: 'cr-1', head: 'r1', review: 'rallied#2/reviewed/review' }
+          ])
+
+          const fresh = inputOf(edited.run, 'rallied#2/reviewed/review')
+
+          expect(fresh).not.toHaveProperty('scope')
+          expect(fresh).toMatchObject({ criteriaEdited: true })
+          expect(JSON.stringify(fresh)).not.toContain(moved.criterion)
+          expect(edited.run.agentLaunches.find(launch => launch.step === 'reanswered/reanswer')?.prompt).toContain(
+            `- ${kept.criterion}`
+          )
+
+          const unedited = yield* building(criteriaNow(kept.criterion, moved.criterion))
+
+          expect(output(unedited.run)?.unsettled).toEqual(
+            expect.arrayContaining([
+              `Criterion not met: ${moved.criterion} (${moved.detail})`,
+              `Review found the scope unmet: ${moved.criterion}`
+            ])
+          )
+          expect(unedited.run.steps.map(step => step.name)).not.toContain('rallied#2/reviewed/review')
+          expect(unedited.approvals).toEqual([])
+        })
+      ))
+
+    it('reads the criteria of the Task the Run is on when its Input names none', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(build, {
+            context: buildContext,
+            input: { ...words, maxRounds: 1 },
+            outputs: { ...answered, 'rallied#2/reviewed/sync': upToDate, 'reanswered/reanswer': { criteria: [kept] } },
+            hostSteps: {
+              'criteria:start': criteriaNow(kept.criterion, moved.criterion),
+              'rallied/reviewed/criteria': criteriaNow(kept.criterion, moved.criterion),
+              'currentCriteria/read': criteriaNow(kept.criterion),
+              'rallied#2/reviewed/criteria': criteriaNow(kept.criterion),
+              'currentCriteria#2/read': criteriaNow(kept.criterion)
+            },
+            verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied#2/reviewed/verify': passing('r1') },
+            children: { 'rallied/reviewed/review': movedUnmet, 'rallied#2/reviewed/review': review([]) },
+            activities: host().activities
+          })
+
+          expect(output(run)).toMatchObject({ settled: true, unsettled: [], criteria: [kept] })
+        })
+      ))
+
+    it('judges again a criterion a person put back after a review judged the Task without it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const both = criteriaNow(kept.criterion, moved.criterion)
+          const { approvals, activities } = host()
+
+          const run = yield* testLoop(build, {
+            context: buildContext,
+            input: { taskId: 'task-1', outcome: 'feature', land: false, maxRounds: 1 },
+            outputs: {
+              ...synced,
+              'implemented/implement': { ...implemented, criteria: [kept, { ...moved, status: 'met' }] },
+              'rallied#2/reviewed/sync': upToDate
+            },
+            hostSteps: {
+              'criteria:start': both,
+              'rallied/reviewed/criteria': criteriaNow(kept.criterion),
+              'currentCriteria/read': both,
+              'rallied#2/reviewed/criteria': both,
+              'currentCriteria#2/read': both
+            },
+            verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied#2/reviewed/verify': passing('r1') },
+            children: { 'rallied/reviewed/review': review([]), 'rallied#2/reviewed/review': movedUnmet },
+            activities
+          })
+
+          expect(inputOf(run, 'rallied/reviewed/review')).toMatchObject({ criteriaEdited: true })
+          // The implementer answered the criteria the Task has again, so it is not asked again.
+          expect(run.steps.map(step => step.name)).not.toContain('reanswered/reanswer')
+          expect(output(run)).toMatchObject({ settled: false })
+          expect(output(run).unsettled).toContain(`Review found the scope unmet: ${moved.criterion}`)
+          expect(approvals).toEqual([])
+        })
+      ))
+
+    it('stops having a criterion removed during its rally judged, and counts its convergence from then', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(build, {
+            context: buildContext,
+            input: { taskId: 'task-1', outcome: 'feature', land: false, taskOutOfScope: ['Exports to PDF'] },
+            outputs: { ...answered, 'rallied/fixed/fix': fixed(), 'reanswered/reanswer': { criteria: [kept] } },
+            hostSteps: {
+              'criteria:start': criteriaNow(kept.criterion, moved.criterion),
+              'rallied/reviewed/criteria': criteriaNow(kept.criterion, moved.criterion),
+              'rallied/reviewed#2/criteria': criteriaNow(kept.criterion),
+              'currentCriteria/read': criteriaNow(kept.criterion),
+              'currentCriteria#2/read': criteriaNow(kept.criterion)
+            },
+            verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
+            children: { 'rallied/reviewed/review': movedUnmet, 'rallied/reviewed#2/review': review([]) },
+            activities: host().activities
+          })
+
+          expect(inputOf(run, 'rallied/reviewed/review')).toMatchObject({ unmetCriteria: [moved.criterion] })
+
+          const second = inputOf(run, 'rallied/reviewed#2/review')
+
+          expect(second).toMatchObject({ criteriaEdited: true, metCriteria: [kept.criterion] })
+          expect(second).not.toHaveProperty('scope')
+          expect(second).not.toHaveProperty('unmetCriteria')
+          expect(output(run)).toMatchObject({ settled: true, unsettled: [], blockingCounts: [0] })
+        })
+      ))
+
+    it('lands nothing while the criteria keep changing after each review', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { approvals, activities } = host()
+          const reads = [kept.criterion, moved.criterion, 'Prints totals per region', 'Prints totals in EUR']
+
+          const run = yield* testLoop(build, {
+            context: buildContext,
+            input: { taskId: 'task-1', outcome: 'feature', land: false, maxRounds: 1 },
+            outputs: {
+              ...answered,
+              'rallied#2/reviewed/sync': upToDate,
+              'rallied#3/reviewed/sync': upToDate,
+              'reanswered/reanswer': { criteria: [kept] },
+              'reanswered#2/reanswer': { criteria: [kept] }
+            },
+            hostSteps: {
+              'criteria:start': criteriaNow(kept.criterion, moved.criterion),
+              'rallied/reviewed/criteria': criteriaNow(kept.criterion, moved.criterion),
+              'currentCriteria/read': criteriaNow(kept.criterion, reads[2] ?? ''),
+              'rallied#2/reviewed/criteria': criteriaNow(kept.criterion, reads[2] ?? ''),
+              'currentCriteria#2/read': criteriaNow(kept.criterion, reads[3] ?? ''),
+              'rallied#3/reviewed/criteria': criteriaNow(kept.criterion, reads[3] ?? ''),
+              'currentCriteria#3/read': criteriaNow(kept.criterion)
+            },
+            verifications: {
+              'rallied/reviewed/verify': passing('r1'),
+              'rallied#2/reviewed/verify': passing('r1'),
+              'rallied#3/reviewed/verify': passing('r1')
+            },
+            children: {
+              'rallied/reviewed/review': review([]),
+              'rallied#2/reviewed/review': review([]),
+              'rallied#3/reviewed/review': review([])
+            },
+            activities
+          })
+
+          expect(output(run)).toMatchObject({
+            settled: false,
+            unsettled: [expect.stringContaining("The Task's acceptance criteria changed again after each review")]
+          })
+          expect(approvals).toEqual([])
+        })
+      ))
+
+    const blocker = merged('major', 'src/cache.ts', 4, 'The key misses the locale')
+
+    const waiting = (answer: string, waited: ReturnType<typeof criteriaNow>) => {
+      const maxRebuilds = answer === 'Mark blocked' ? 0 : 1
+      const { activities, noted } = host()
+      const both = criteriaNow(kept.criterion, moved.criterion)
+      const landedShepherd = { status: 'merged' as const, reason: 'Merged at m1', fixRounds: 0, replies: 0 }
+
+      const rejudged = {
+        changeRequest: { id: 'cr-1', number: '7', url: 'https://code.example/acme/app/pull/7' },
+        revision: 'r2',
+        tree: 'tree-r2',
+        settled: true,
+        unsettled: [],
+        rounds: 1,
+        stopped: 'settled',
+        criteria: [kept],
+        judgedCriteria: [kept.criterion],
+        next: { changeRequestId: 'cr-1' }
+      }
+
+      return Effect.map(
+        testLoop(build, {
+          context: buildContext,
+          input: { taskId: 'task-1', outcome: 'feature', maxRounds: 1, maxRebuilds },
+          outputs: answered,
+          hostSteps: {
+            'criteria:start': both,
+            'rallied/reviewed/criteria': both,
+            'currentCriteria/read': both,
+            'standing/criteria': waited
+          },
+          answers: { 'standing/unsettled': answer },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: {
+            'rallied/reviewed/review': { ...review([blocker]), scope: { met: false, unmet: [moved.criterion] } },
+            'standing/rejudge': rejudged,
+            'standing/rebuild': scriptedFailure('stop here'),
+            'landed/land': landedShepherd
+          },
+          activities
+        }),
+        run => ({ run, noted })
+      )
+    }
+
+    it('judges the change again, given nothing that stood, when a criterion is removed while its Question waits', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          for (const answer of ['Mark blocked', 'Build again']) {
+            const { run, noted } = yield* waiting(answer, criteriaNow(kept.criterion))
+            const rejudge = run.childLaunches.find(child => child.step === 'standing/rejudge')
+
+            expect(run.questions.find(question => question.step === 'standing/unsettled')?.prompt).toContain(
+              moved.criterion
+            )
+            expect(rejudge).toMatchObject({
+              loop: 'build',
+              input: { taskId: 'task-1', changeRequestId: 'cr-1', land: false }
+            })
+            expect(rejudge?.constraints ?? []).toEqual([])
+            expect(rejudge?.input).not.toHaveProperty('scope')
+            expect(rejudge?.input).not.toHaveProperty('earlier')
+            expect(rejudge?.input).not.toHaveProperty('reviewed')
+            expect(noted).toEqual([])
+            expect(run.childLaunches.map(child => child.step)).not.toContain('standing/rebuild')
+            expect(output(run)).toMatchObject({ settled: true, unsettled: [], landed: { status: 'merged' } })
+          }
+        })
+      ))
+
+    it('has a review after an edit judge afresh the findings an earlier review judged on other criteria', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(build, {
+            context: buildContext,
+            input: { taskId: 'task-1', outcome: 'feature', land: false, maxRounds: 1 },
+            outputs: { ...answered, 'rallied#2/reviewed/sync': upToDate, 'reanswered/reanswer': { criteria: [kept] } },
+            hostSteps: {
+              'criteria:start': criteriaNow(kept.criterion, moved.criterion),
+              'rallied/reviewed/criteria': criteriaNow(kept.criterion, moved.criterion),
+              'currentCriteria/read': criteriaNow(kept.criterion),
+              'rallied#2/reviewed/criteria': criteriaNow(kept.criterion),
+              'currentCriteria#2/read': criteriaNow(kept.criterion)
+            },
+            verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied#2/reviewed/verify': passing('r1') },
+            children: { 'rallied/reviewed/review': review([blocker]), 'rallied#2/reviewed/review': review([]) },
+            activities: host().activities
+          })
+
+          expect(inputOf(run, 'rallied#2/reviewed/review')).toMatchObject({
+            criteriaEdited: true,
+            earlier: [expect.objectContaining({ id: blocker.id })]
+          })
+        })
+      ))
+
+    it('has a rebuild judge afresh what the earlier review judged on criteria the Task no longer has', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(build, {
+            context: buildContext,
+            input: {
+              taskId: 'task-1',
+              outcome: 'feature',
+              land: false,
+              maxRounds: 1,
+              reviewed: 'r0',
+              earlier: [blocker],
+              scope: { met: false, unmet: [moved.criterion] },
+              judgedCriteria: [kept.criterion, moved.criterion]
+            },
+            outputs: { ...synced, 'implemented/implement': { ...implemented, criteria: [kept] } },
+            hostSteps: {
+              'criteria:start': criteriaNow(kept.criterion),
+              'rallied/reviewed/criteria': criteriaNow(kept.criterion),
+              'currentCriteria/read': criteriaNow(kept.criterion)
+            },
+            verifications: { 'rallied/reviewed/verify': passing('r1') },
+            children: { 'rallied/reviewed/review': review([]) },
+            activities: host().activities
+          })
+
+          const first = inputOf(run, 'rallied/reviewed/review')
+
+          expect(first).toMatchObject({ criteriaEdited: true, earlier: [expect.objectContaining({ id: blocker.id })] })
+          expect(first).not.toHaveProperty('scope')
+          expect(output(run)).toMatchObject({ settled: true, unsettled: [] })
+        })
+      ))
+
+    it('tells a Build again the criteria the review it fixes judged', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* waiting('Build again', criteriaNow(kept.criterion, moved.criterion))
+
+          expect(inputOf(run, 'standing/rebuild')).toMatchObject({
+            judgedCriteria: [kept.criterion, moved.criterion]
+          })
+        })
+      ))
+
+    it('acts on the answer when the criteria are as the last review judged them', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, noted } = yield* waiting('Mark blocked', criteriaNow(moved.criterion, kept.criterion))
+
+          expect(run.childLaunches.map(child => child.step)).not.toContain('standing/rejudge')
+          expect(noted).toEqual([{ kind: 'blocker', text: expect.stringContaining(moved.criterion) }])
+          expect(Exit.isFailure(run.result)).toBe(true)
+        })
+      ))
+  })
+
   it('retries an implementer Output that does not decode once, with the error in its brief', () =>
     Effect.runPromise(
       Effect.gen(function* () {
@@ -2207,7 +2597,14 @@ describe('build', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           const { run, opened, approvals } = yield* building(
-            { children: { 'rallied/reviewed/review': waiving(unmet.criterion) } },
+            {
+              children: {
+                'rallied/reviewed/review': {
+                  ...waiving(unmet.criterion),
+                  scope: { ...waiving(unmet.criterion).scope, afterMerge: ['Scales'] }
+                }
+              }
+            },
             [
               inSaml,
               { criterion: 'Works', status: 'met', detail: 'a test' },
@@ -3005,8 +3402,9 @@ describe('build', () => {
           activities: host().activities
         })
 
-        expect(run.steps.map(step => step.name).slice(0, 3)).toEqual([
+        expect(run.steps.map(step => step.name).slice(0, 4)).toEqual([
           'write-back:started',
+          'criteria:start',
           'reproduced/verify',
           'implemented/implement'
         ])
@@ -3055,6 +3453,7 @@ describe('build', () => {
 
           expect(run.steps.map(step => step.name)).toEqual([
             'write-back:started',
+            'criteria:start',
             'implemented/careful',
             'rallied/reviewed/sync',
             'rallied/reviewed/verify',
@@ -3686,6 +4085,242 @@ describe('build', () => {
             settled: false,
             unsettled: ['Review has not judged the scope']
           })
+        })
+      ))
+  })
+})
+
+describe('build, of a criterion the implementer answered after merge', () => {
+  const scales = { criterion: 'Scales', status: 'after_merge', detail: 'needs production traffic' }
+
+  const confirmed = {
+    met: true,
+    unmet: [],
+    criteria: [{ criterion: 'Scales', status: 'after_merge' as const }],
+    afterMerge: ['Scales']
+  }
+
+  const openScales = { met: false, unmet: ['Scales'], criteria: [{ criterion: 'Scales', status: 'open' as const }] }
+  const metScales = { met: true, unmet: [], criteria: [{ criterion: 'Scales', status: 'met' as const }] }
+  const carried = { met: true, unmet: [], afterMerge: ['Scales'] }
+
+  const notConfirmed = 'Criterion not confirmed as after merge: Scales (needs production traffic)'
+
+  const building = (script: Partial<TestLoopScript>, criteria: readonly Schema.Json[] = [scales]) => {
+    const { opened, approvals, activities } = host()
+
+    return Effect.map(
+      testLoop(build, {
+        context: buildContext,
+        input: { taskId: 'task-1', land: false, outcome: 'feature' },
+        verifications: { 'rallied/reviewed/verify': passing('r1') },
+        children: { 'rallied/reviewed/review': review([], [], confirmed) },
+        activities,
+        ...script,
+        outputs: { ...synced, 'implemented/implement': { ...implemented, criteria }, ...script.outputs }
+      }),
+      run => ({ run, opened, approvals, output: Exit.isSuccess(run.result) ? changed(run.result.value) : undefined })
+    )
+  }
+
+  it('gives it to Review for a Task without an Out of scope list, and lists it once Review confirms it', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, opened, approvals, output } = yield* building({})
+
+        expect(run.childLaunches.find(child => child.step === 'rallied/reviewed/review')?.input).toMatchObject({
+          afterMergeCriteria: ['Scales']
+        })
+        expect(output).toMatchObject({
+          settled: true,
+          unsettled: [],
+          afterMerge: [{ criterion: 'Scales', detail: 'needs production traffic' }]
+        })
+        expect(approvals).toHaveLength(1)
+        expect(opened[0]?.body).toContain('- Scales: after merge, as Review confirmed (needs production traffic)')
+      })
+    ))
+
+  it('leaves one Review did not confirm unsettled, and one it found not done unsettled once', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const silent = yield* building({ children: { 'rallied/reviewed/review': review([]) } })
+
+        expect(silent.output).toMatchObject({ settled: false, unsettled: [notConfirmed] })
+        expect(silent.output).not.toHaveProperty('afterMerge')
+        expect(silent.approvals).toEqual([])
+
+        const notDone = yield* building({
+          input: { taskId: 'task-1', land: false, outcome: 'feature', maxRounds: 1 },
+          children: {
+            'rallied/reviewed/review': review([], [], openScales)
+          }
+        })
+
+        expect(notDone.output?.unsettled.filter(item => item.includes('Scales'))).toEqual([
+          'Review found the scope unmet: Scales'
+        ])
+        expect(notDone.approvals).toEqual([])
+
+        const noOutcome = yield* building({
+          input: { taskId: 'task-1', land: false, maxRounds: 1 },
+          children: { 'rallied/reviewed/review': review([], [], openScales) }
+        })
+
+        expect(noOutcome.output?.unsettled.filter(item => item.includes('Scales'))).toEqual([
+          'Review found the scope unmet: Scales'
+        ])
+
+        const another = yield* building({
+          input: { taskId: 'task-1', land: false, maxRounds: 1 },
+          children: { 'rallied/reviewed/review': review([], [], { met: false, unmet: ['Scales', 'Scales: memory'] }) }
+        })
+
+        expect(another.output?.unsettled.filter(item => item.includes('Scales'))).toEqual([
+          'Unresolved blocker at scope: Scales: memory: The reviewer found this part of the Task not done.',
+          'Review found the scope unmet: Scales'
+        ])
+
+        const met = yield* building({
+          children: {
+            'rallied/reviewed/review': review([], [], metScales)
+          }
+        })
+
+        expect(met.output).toMatchObject({ settled: true, unsettled: [] })
+        expect(met.output).not.toHaveProperty('afterMerge')
+      })
+    ))
+
+  it('takes a criterion answered two ways as the less settled answer, once', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const notMet = { criterion: 'Scales', status: 'not_met' as const, detail: 'not built' }
+
+        const { run, opened, output } = yield* building(
+          { outputs: { 'implemented/criteria': { criteria: [scales, notMet] } } },
+          [scales, notMet]
+        )
+
+        expect(run.childLaunches.find(child => child.step === 'rallied/reviewed/review')?.input).not.toHaveProperty(
+          'afterMergeCriteria'
+        )
+        expect(output).toMatchObject({ settled: false, unsettled: ['Criterion not met: Scales (not built)'] })
+        expect(output?.criteria).toEqual([notMet])
+        expect(output).not.toHaveProperty('afterMerge')
+        expect(opened[0]?.body.match(/- Scales:/g)).toHaveLength(1)
+
+        const twice = yield* building(
+          { input: { taskId: 'task-1', land: false }, children: { 'rallied/reviewed/review': review([]) } },
+          [scales, { ...scales, detail: 'needs real users' }]
+        )
+
+        expect(twice.output?.unsettled).toEqual([notConfirmed])
+      })
+    ))
+
+  it('reports each answer as not confirmed when its last review gave no scope', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { output } = yield* building({
+          input: { taskId: 'task-1', land: false },
+          children: { 'rallied/reviewed/review': Struct.omit(review([]), ['scope']) }
+        })
+
+        expect(output?.unsettled).toEqual([notConfirmed])
+      })
+    ))
+
+  describe('as a Rebuild, from the scope its parent gave it', () => {
+    const parent = { taskId: 'task-1', land: false, outcome: 'feature', reviewed: 'r0', scope: confirmed }
+
+    const rebuildContext = {
+      ...buildContext,
+      startedBy: { kind: 'run' as const, runId: 'parent-run', attended: false }
+    }
+
+    it('keeps the confirmation when its implementer answers it after merge in the same words', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, output } = yield* building({
+            context: rebuildContext,
+            input: parent,
+            children: {
+              'rallied/reviewed/review': review([], [], carried)
+            }
+          })
+
+          expect(run.childLaunches.find(child => child.step === 'rallied/reviewed/review')?.input).toMatchObject({
+            afterMergeCriteria: ['Scales'],
+            scope: { afterMerge: ['Scales'] }
+          })
+          expect(output).toMatchObject({
+            unsettled: [],
+            afterMerge: [{ criterion: 'Scales', detail: 'needs production traffic' }]
+          })
+        })
+      ))
+
+    it('lists nothing after merge when its implementer answers it met', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, output } = yield* building(
+            { context: rebuildContext, input: parent, children: { 'rallied/reviewed/review': review([]) } },
+            [{ criterion: 'Scales', status: 'met', detail: 'a load test' }]
+          )
+
+          expect(run.childLaunches.find(child => child.step === 'rallied/reviewed/review')?.input).not.toHaveProperty(
+            'afterMergeCriteria'
+          )
+          expect(output).toMatchObject({ settled: true, unsettled: [] })
+          expect(output).not.toHaveProperty('afterMerge')
+        })
+      ))
+
+    it('gives its review the confirmation of the scope a person continuing the ChangeRequest gives it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, output } = yield* building({
+            context: { ...buildContext, startedBy: { kind: 'person' as const, userId: 'user-1', attended: true } },
+            input: parent,
+            children: { 'rallied/reviewed/review': review([], [], carried) }
+          })
+
+          expect(run.childLaunches.find(child => child.step === 'rallied/reviewed/review')?.input).toMatchObject({
+            afterMergeCriteria: ['Scales'],
+            scope: { afterMerge: ['Scales'] }
+          })
+          expect(output).toMatchObject({ unsettled: [], afterMerge: [scales].map(Struct.omit(['status'])) })
+        })
+      ))
+
+    it('is what its parent Build reports, `afterMerge` included', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const afterMerge = [{ criterion: 'Scales', detail: 'needs production traffic' }]
+
+          const { output } = yield* building({
+            input: { taskId: 'task-1', outcome: 'feature', maxRounds: 1 },
+            children: {
+              'rallied/reviewed/review': review([]),
+              'standing/rebuild': {
+                changeRequest: { id: 'cr-1', number: '7', url: 'https://code.example/acme/app/pull/7' },
+                revision: 'r2',
+                tree: 'tree-r2',
+                settled: true,
+                unsettled: [],
+                rounds: 1,
+                stopped: 'settled',
+                criteria: [scales],
+                afterMerge,
+                next: { changeRequestId: 'cr-1' }
+              },
+              'landed/land': { status: 'merged', reason: 'Merged at m1', fixRounds: 0, replies: 0 }
+            },
+            fullAuto: true
+          })
+
+          expect(output).toMatchObject({ settled: true, revision: 'r2', afterMerge })
         })
       ))
   })

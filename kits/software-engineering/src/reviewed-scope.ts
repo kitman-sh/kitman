@@ -5,7 +5,7 @@ import * as Schema from 'effect/Schema'
 export const CriterionDisposition = Schema.Struct({
   /** The criterion in the implementer's exact words. */
   criterion: Schema.String,
-  status: Schema.Literals(['met', 'open', 'out_of_scope', 'reported']),
+  status: Schema.Literals(['met', 'open', 'out_of_scope', 'reported', 'after_merge']),
   /** The Task's out-of-scope case, when it is out of scope. */
   item: Schema.optionalKey(Schema.String)
 })
@@ -18,7 +18,9 @@ export const ReviewedScope = Schema.Struct({
   reported: Schema.optional(Schema.Array(Schema.String)),
   outOfScope: Schema.optional(Schema.Array(Schema.Struct({ part: Schema.String, item: Schema.String }))),
   /** Only the review that gave them judged these, so a scope carried to a later head has none. */
-  criteria: Schema.optional(Schema.Array(CriterionDisposition))
+  criteria: Schema.optional(Schema.Array(CriterionDisposition)),
+  /** The criteria answered after merge that a review confirmed by the code, in the implementer's words; carried until judged otherwise. */
+  afterMerge: Schema.optional(Schema.Array(Schema.String))
 })
 
 export type ReviewedScope = typeof ReviewedScope.Type

@@ -528,6 +528,6 @@ export const systemStepProcessesLayer = Layer.effect(
   Effect.gen(function* () {
     const table = yield* systemProcessTable
 
-    return makeStepProcesses(table, { scopes: yield* systemdScopes, containers: yield* dockerStepContainers })
+    return makeStepProcesses(table, { scopes: yield* systemdScopes, containers: yield* dockerStepContainers() })
   })
 )

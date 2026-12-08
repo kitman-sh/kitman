@@ -1,10 +1,11 @@
-import { ask, call, ChangeRequestResult, MergedFinding, note, step } from '@kitman-sh/sdk/loop'
+import { ask, call, ChangeRequestResult, MergedFinding, note, step, taskCriteria } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import * as SchemaTransformation from 'effect/SchemaTransformation'
 import * as Struct from 'effect/Struct'
 import { BuildInput, BuildOutput, Built, isNothingToDo, NothingToDo } from './build-schemas'
 import { rebuildRefusal } from './convergence'
+import { sameCriteria } from './current-criteria'
 import { ownDeliveryTarget } from './delivery'
 import { OutOfScopeFinding } from './out-of-scope'
 import { ReviewedScope } from './reviewed-scope'
@@ -39,8 +40,14 @@ const unjournaled = <Item extends Schema.Codec<unknown, unknown>>(item: Item, de
 /** A person takes the ChangeRequest from here. */
 export class TakenOver extends Schema.TaggedClass<TakenOver>()('TakenOver', {}) {}
 
-/** Another Build ran on the ChangeRequest; `built` is what it made. */
-export class Rebuilt extends Schema.TaggedClass<Rebuilt>()('Rebuilt', { built: Built }) {}
+/**
+ * Another Build ran on the ChangeRequest; `built` is what it made. `rejudged` when it ran because a person edited the
+ * Task's acceptance criteria while the Question waited, so it judged them afresh, given nothing that stood before.
+ */
+export class Rebuilt extends Schema.TaggedClass<Rebuilt>()('Rebuilt', {
+  built: Built,
+  rejudged: Schema.optionalKey(Schema.Boolean)
+}) {}
 
 /** A rebuild left the branch at its target, so the ChangeRequest has no change left to land; `built` is what it found. */
 export class RebuildUnchanged extends Schema.TaggedClass<RebuildUnchanged>()('RebuildUnchanged', {
@@ -75,6 +82,10 @@ export const standing = step('standing', {
     blockingCounts: Schema.optional(Schema.Array(Schema.Int)).annotate({
       description: "Each Review round's blocking count, first to last: none builds again when they are not converging."
     }),
+    criteria: Schema.optional(Schema.Array(Schema.String)).annotate({
+      description:
+        "The Task's acceptance criteria the last review judged; left out for a Build without a Task. When the Task has others once the Question is answered, what stands is judged again, not acted on."
+    }),
     again: Schema.Boolean.annotate({
       description:
         'Whether it may build again, unless its Review rounds were not converging; when not, it may be marked blocked instead.'
@@ -93,6 +104,7 @@ export const standing = step('standing', {
     outOfScopeFindings,
     scope,
     blockingCounts = [],
+    criteria,
     build,
     ...given
   }) =>
@@ -127,6 +139,28 @@ export const standing = step('standing', {
 
       if (answer === takenOverAnswer) return new TakenOver()
 
+      const rebuilding = {
+        ...(build.words === undefined ? undefined : { words: build.words }),
+        ...(build.taskId === undefined ? undefined : { taskId: build.taskId }),
+        ...(build.repoBindingId === undefined ? undefined : { repoBindingId: build.repoBindingId }),
+        ...(build.outcome === undefined ? undefined : { outcome: build.outcome }),
+        ...(build.maxRounds === undefined ? undefined : { maxRounds: build.maxRounds }),
+        changeRequestId: changeRequest.id,
+        land: false,
+        ...ownDeliveryTarget(build)
+      }
+
+      // The Question can wait for hours: what stood was judged on criteria the Task may no longer have.
+      const now = criteria === undefined ? undefined : (yield* taskCriteria('criteria')).acceptanceCriteria
+
+      if (criteria !== undefined && now !== undefined && !sameCriteria(criteria, now)) {
+        const rejudged = yield* call('rejudge', { id: 'build', input: BuildInput, output: BuildOutput }, rebuilding)
+
+        if (isNothingToDo(rejudged)) return new RebuildUnchanged({ built: { ...rejudged, changeRequest } })
+
+        return new Rebuilt({ built: Struct.omit(rejudged, ['changeRequest', 'landed', 'next']), rejudged: true })
+      }
+
       if (answer === blockedAnswer) {
         if (build.taskId !== undefined)
           yield* note('blocked', {
@@ -148,19 +182,13 @@ export const standing = step('standing', {
         'rebuild',
         { id: 'build', input: BuildInput, output: BuildOutput },
         {
-          ...(build.words === undefined ? undefined : { words: build.words }),
-          ...(build.taskId === undefined ? undefined : { taskId: build.taskId }),
-          ...(build.repoBindingId === undefined ? undefined : { repoBindingId: build.repoBindingId }),
-          ...(build.outcome === undefined ? undefined : { outcome: build.outcome }),
-          ...(build.maxRounds === undefined ? undefined : { maxRounds: build.maxRounds }),
-          changeRequestId: changeRequest.id,
-          land: false,
+          ...rebuilding,
           // Its first review reviews the fix of what the last review read.
           reviewed: revision,
           ...(findings === undefined ? undefined : { earlier: findings }),
           ...(outOfScopeFindings === undefined || outOfScopeFindings.length === 0 ? undefined : { outOfScopeFindings }),
           ...(scope === undefined ? undefined : { scope }),
-          ...ownDeliveryTarget(build)
+          ...(criteria === undefined ? undefined : { judgedCriteria: criteria })
         },
         { constraints: unsettled.map(standingConstraint) }
       )

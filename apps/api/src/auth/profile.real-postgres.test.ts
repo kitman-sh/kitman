@@ -10,7 +10,20 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 
 const db = createBetterAuthDb(testPostgresUrl ?? 'postgres://unused')
 
-const auth = createAuth({ db, secret: testBetterAuthSecret, baseURL: 'http://localhost:3000' })
+const departures: { readonly userId: string; readonly organizationId: string }[] = []
+
+const auth = createAuth({
+  db,
+  secret: testBetterAuthSecret,
+  baseURL: 'http://localhost:3000',
+  departure: {
+    current: member => {
+      departures.push(member)
+
+      return Promise.resolve()
+    }
+  }
+})
 
 const emails: string[] = []
 
@@ -220,6 +233,10 @@ contract('Leaving a Workspace', () => {
 
       expect(retried).toBe(400)
       expect(afterRetry.map(row => row.missionId)).toEqual([keptProject])
+      expect(departures.filter(departure => departure.userId === leaver.userId)).toEqual([
+        { userId: leaver.userId, organizationId: created.id },
+        { userId: leaver.userId, organizationId: created.id }
+      ])
     })
   )
 })

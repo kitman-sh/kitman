@@ -1839,7 +1839,7 @@ describe('verificationExecutor', () => {
     )
 
     it.effect(
-      'on the host, gets its own daemon and a Docker and gitlab-ci-local config of its own, and none of the Runner’s',
+      'on the host, gets its own daemon and a Docker and gitlab-ci-local config of its own, and none of the Runner’s, while a plain check gets the Runner’s Docker proxy',
       () =>
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem
@@ -1855,7 +1855,8 @@ describe('verificationExecutor', () => {
           const outcome = yield* verificationExecutor({
             rootDir,
             known: () => Effect.succeed([]),
-            docker: fake.docker
+            docker: fake.docker,
+            hostDocker: checkId => Effect.succeed({ DOCKER_HOST: `unix:///run/kitman/${checkId}/docker.sock` })
           })({
             ...work(host.origin, host.revision),
             checks: [
@@ -1875,7 +1876,7 @@ describe('verificationExecutor', () => {
 
           expect(line).toBe('tcp://127.0.0.1:23751|unset|unset|')
           expect(decodeJsonStringSync(config ?? '')).toEqual({})
-          expect(plain?.outputTail).toBe('unix:///var/run/docker.sock')
+          expect(plain?.outputTail).toBe('unix:///run/kitman/verification-1/docker.sock')
           // The pipeline runs on the head alone.
           expect(fake.started).toEqual([{ id: 'verification-1', network: 'open' }])
           expect(fake.stopped).toEqual(['verification-1'])

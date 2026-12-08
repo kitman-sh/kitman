@@ -92,6 +92,7 @@ import { WorkspaceSetupServiceLive } from './services/workspace-setup.service'
 import { PairingServiceLive } from './services/pairing.service'
 import { SignInOnboardingLive } from './services/sign-in-onboarding'
 import { PersonErasureLive } from './services/person-erasure'
+import { MemberDepartureLive } from './services/member-departure'
 import { ScopeDirectoryServiceLive } from './services/scope-directory.service'
 import { RunServiceLive } from './services/run.service'
 import { DeliveryOperationServiceLive } from './services/delivery-operation.service'
@@ -309,7 +310,11 @@ const TranscriptStoreAppLive = TranscriptStoreLive.pipe(
   Layer.provide(Layer.merge(ApplicationDbLive, SecretStoreAppLive))
 )
 
-const PersonErasureAppLive = PersonErasureLive.pipe(Layer.provide(Layer.merge(BetterAuthLive, TranscriptStoreAppLive)))
+const PersonErasureAppLive = PersonErasureLive.pipe(
+  Layer.provide(Layer.mergeAll(BetterAuthLive, TranscriptStoreAppLive, TasksAppLive))
+)
+
+const MemberDepartureAppLive = MemberDepartureLive.pipe(Layer.provide(Layer.merge(BetterAuthLive, TasksAppLive)))
 
 const ForgeContentAccessAppLive = ForgeContentAccessLive.pipe(Layer.provide(WorkspaceAccessAppLive))
 
@@ -512,6 +517,7 @@ const AppServices = Layer.mergeAll(
   PairingServiceAppLive,
   SignInOnboardingAppLive,
   PersonErasureAppLive,
+  MemberDepartureAppLive,
   RunServiceAppLive,
   WorkspaceAccessAppLive,
   TranscriptStoreAppLive,

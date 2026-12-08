@@ -17,6 +17,7 @@ import { claimOrderStore, type ClaimOrderStore } from './program-run/claim-order
 import { deploysStore, type DeploysStore } from './program-run/deploys'
 import { mergedChangesStore, type MergedChangesStore } from './program-run/merged-changes'
 import { revertsStore, type RevertsStore } from './program-run/reverts'
+import { taskCriteriaStore, type TaskCriteriaStore } from './program-run/task-criteria'
 import { storeContext } from './program-run/shared'
 
 export { maxProgramCrashes, requireLease, type ProgramLease } from './program-run/shared'
@@ -66,7 +67,8 @@ export type ProgramRunStoreValue = AdmissionStore &
   ClaimOrderStore &
   DeploysStore &
   MergedChangesStore &
-  RevertsStore
+  RevertsStore &
+  TaskCriteriaStore
 
 export class ProgramRunStore extends Context.Service<ProgramRunStore, ProgramRunStoreValue>()('ProgramRunStore') {}
 
@@ -89,7 +91,8 @@ export const ProgramRunStoreLive = Layer.effect(
       ...claimsStore(context),
       ...deploysStore(context),
       ...mergedChangesStore(context),
-      ...revertsStore(context)
+      ...revertsStore(context),
+      ...taskCriteriaStore(context)
     })
   )
 )

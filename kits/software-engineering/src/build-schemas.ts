@@ -64,6 +64,10 @@ export const BuildInput = Schema.Struct({
   scope: Schema.optional(ReviewedScope).annotate({
     description: "That earlier review's scope judgement, whose unmet items this Build's first review judges again."
   }),
+  judgedCriteria: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description:
+      "The Task's acceptance criteria that earlier review judged; when the Task has others, this Build's first review judges them afresh."
+  }),
   planReviewed: Schema.optional(Schema.Boolean).annotate({
     description:
       'Plan review passed the Task, and this is its first implementation, which the `planned-implementer` makes; Kitman sets it when the Run starts.'
@@ -103,6 +107,12 @@ export const ChangeBuilt = Schema.Struct({
   notRun: Schema.optional(Schema.Array(Schema.String)).annotate({
     description: 'Why each head test verify never ran is unverified; absent when it ran them all.'
   }),
+  afterMerge: Schema.optional(
+    Schema.Array(Schema.Struct({ criterion: Schema.String, detail: Schema.String }))
+  ).annotate({
+    description:
+      "Each criterion the implementer answered after merge and the last review confirmed, with the implementer's detail; absent when there is none."
+  }),
   findings: Schema.optional(Schema.Array(MergedFinding)).annotate({
     description: "The last review's code findings still open or disputed, which a Build fixing them takes as `earlier`."
   }),
@@ -114,6 +124,10 @@ export const ChangeBuilt = Schema.Struct({
   }),
   blockingCounts: Schema.optional(Schema.Array(Schema.Int)).annotate({
     description: "Each Review round's blocking count, first to last, which decides whether a Rebuild may follow."
+  }),
+  judgedCriteria: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description:
+      "The Task's acceptance criteria as Kitman read them for the last review, which judged them; absent for a Build without a Task."
   }),
   approval: Schema.optional(ApproveChangeRequestResult).annotate({
     description: "Whether the last Review's approval was recorded, or why not, when nothing was left unsettled."

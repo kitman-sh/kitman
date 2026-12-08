@@ -1,4 +1,4 @@
-import { homedir, tmpdir } from 'node:os'
+import { homedir, hostname, tmpdir } from 'node:os'
 import { currentDate, toIso } from '@kitman/core/time'
 import { waitingOnWords } from '@kitman/core/waiting-on'
 import { queueWords } from '@kitman/core/run-queue'
@@ -122,13 +122,13 @@ import { defaultRunnerCapabilities } from '@kitman/core/runner'
 import type {
   AppliedPriority,
   applyRunnerPriority,
+  DockerProbe,
   HarnessSpend,
   HerdrLoopStepExecutionResult,
   HostProbe,
   KitmanMcpLaunch,
   RepositoryReached,
   RunnerReplicaControl,
-  StepContainers,
   StepScopes
 } from '@kitman/agent-runtime'
 import {
@@ -2640,7 +2640,6 @@ export const SandboxHostProbe = Context.Reference<
 /** How this machine contains a Runner's Steps and gives its slice a Priority. */
 export type RunnerMachineValue = {
   readonly scopes: StepScopes | undefined
-  readonly containers: StepContainers | undefined
   readonly dockerRoot: string | undefined
   readonly applyPriority: typeof applyRunnerPriority
 }
@@ -2654,7 +2653,6 @@ export const RunnerMachine = Context.Reference<
       Effect.all(
         {
           scopes: runtime.systemdScopes,
-          containers: runtime.dockerStepContainers,
           dockerRoot: runtime.dockerRootDirectory,
           applyPriority: Effect.succeed(runtime.applyRunnerPriority)
         },
@@ -2737,6 +2735,11 @@ export const herdrRunnerRootDir = Effect.gen(function* () {
 /** The file that says which cgroup this process runs in, so whether in its service and slice; tests substitute one. */
 export const RunnerProcCgroupFile = Context.Reference<string>('kitman/cli/RunnerProcCgroupFile', {
   defaultValue: () => '/proc/self/cgroup'
+})
+
+/** What the Runner's Docker says of where its containers go: `probe` asks it; tests substitute an answer. */
+export const RunnerDockerDaemon = Context.Reference<DockerProbe | 'probe'>('kitman/cli/RunnerDockerDaemon', {
+  defaultValue: () => 'probe'
 })
 
 /** The files whose presence marks a container; tests substitute their own. */
@@ -2843,7 +2846,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       agentStepSandboxPolicy,
       agentStepExecutionLimit,
       assertHerdrRunnerCapability,
-      dockerContainerRunner,
+      dockerContainerRunnerIn,
       HerdrCore,
       herdrCoreAgentBackendLayer,
       detectHarnesses,
@@ -2862,6 +2865,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       readBytes,
       runnerServiceOutsideSlice,
       runnerSlicePlacement,
+      makeRunnerContainers,
+      probeDocker,
       kitmanBundles,
       kitmanMcpPreflight,
       lacksLoginSecret,
@@ -2872,6 +2877,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       programProcessExecutor,
       removeRunnerTerminals,
       makeStepProcesses,
+      dockerStepContainers,
       diskSpaceProblem,
       diskSpaceMeter,
       StepProcesses,
@@ -3001,11 +3007,26 @@ function startCanonicalHerdrRunnerCommand(input: {
     if (!personal) yield* Effect.addFinalizer(() => core.stopServer.pipe(Effect.timeout('10 seconds'), Effect.ignore))
 
     const machine = yield* yield* RunnerMachine
+    const { scopes } = machine
+    const dockerProbe = yield* RunnerDockerDaemon
 
-    const stepProcesses = makeStepProcesses(yield* systemProcessTable, {
-      scopes: machine.scopes,
-      containers: machine.containers
-    })
+    const containers = yield* makeRunnerContainers(
+      input.runnerId,
+      dockerProbe === 'probe'
+        ? Effect.provideContext(
+            probeDocker,
+            yield* Effect.context<ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem>()
+          )
+        : Effect.succeed(dockerProbe),
+      { scoped: scopes !== undefined, uid: process.getuid?.(), hostname: hostname() }
+    )
+
+    const inSlice = { cgroupParent: containers.cgroupParent }
+    const stepContainers = yield* dockerStepContainers(containers)
+
+    const hostDocker = stepContainers.checkEnvironment
+
+    const stepProcesses = makeStepProcesses(yield* systemProcessTable, { scopes, containers: stepContainers })
 
     // Where its own process and Verifications run: its service is in its slice once `kitman runner install` wrote it so.
     const slicePlacement = stepProcesses.scoped
@@ -3174,7 +3195,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     const docker =
       host.backends.includes('docker') && settings.dockerImage !== null
         ? {
-            containers: yield* dockerContainerRunner,
+            containers: yield* dockerContainerRunnerIn(inSlice),
             image: settings.dockerImage,
             ...(uid === undefined || gid === undefined ? undefined : { user: `${uid}:${gid}` })
           }
@@ -3214,6 +3235,9 @@ function startCanonicalHerdrRunnerCommand(input: {
             ...(priority.notApplied === undefined ? undefined : { priorityNotApplied: priority.notApplied })
           }),
       ...(slicePlacement === 'outside_service' ? { outsideSlice: true } : undefined),
+      containersOutsideSlice: [
+        { replicaId: replica.id, replicaName: replica.name, outside: [...containers.outsideSlice()] }
+      ],
       sandbox: live.sandbox,
       dockerImage: settings.dockerImage,
       checkHosts: live.settings.checkHosts,
@@ -3532,7 +3556,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                 sandbox === undefined
                   ? undefined
                   : { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts },
-                checkThreadBudget(appliedRunnerSettings())
+                checkThreadBudget(appliedRunnerSettings()),
+                hostDocker
               )(work, worktree, command, args)
             },
             runAgent: (work, worktree, session, steered, refused, launched) =>
@@ -3608,6 +3633,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             Effect.forever,
             Effect.forkScoped
           )
+          yield* containers.refresh.pipe(Effect.delay('1 minute'), Effect.forever, Effect.forkScoped)
 
           const checkDocker =
             settings.checkDockerImage === null || settings.checkRegistryImage === null
@@ -3616,7 +3642,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                   runnerId: input.runnerId,
                   replicaId: replica.id,
                   image: settings.checkDockerImage,
-                  registryImage: settings.checkRegistryImage
+                  registryImage: settings.checkRegistryImage,
+                  ...inSlice
                 })
 
           const runVerification = (work: VerificationWorkUnit) => {
@@ -3627,10 +3654,11 @@ function startCanonicalHerdrRunnerCommand(input: {
               known: rpcKnownEvidence(rpc),
               gitCredentials: rpc.gitCredential,
               runFiles: { client: rpc, storage },
-              postgres: dockerCheckPostgres(input.runnerId, replica.id),
+              postgres: dockerCheckPostgres(input.runnerId, replica.id, inSlice),
               ...(checkDocker === undefined ? undefined : { docker: checkDocker }),
               runsDeployScripts: personal,
               threadBudget: checkThreadBudget(appliedRunnerSettings()),
+              hostDocker,
               revokedSecrets: (unit, secrets) =>
                 rpc
                   .heartbeat({ workUnitId: unit.id, lease: leaseOf(unit), secrets: [...secrets] })

@@ -60,12 +60,12 @@ describe('the shipped Loops read for their outlines', () => {
 
     expect(Object.fromEntries([...read].map(([id, outline]) => [id, stepsOf(outline).size]))).toEqual({
       backport: 5,
-      build: 36,
+      build: 45,
       deploy: 24,
       errand: 10,
       'file-tasks': 2,
       firewatch: 11,
-      hillclimb: 36,
+      hillclimb: 37,
       hindsight: 8,
       land: 7,
       'land-epic': 4,
@@ -225,13 +225,16 @@ describe('the shipped Loops read for their outlines', () => {
     expect(new Set(ends)).toEqual(new Set(['Settled', 'DisputeStands', 'FindingsReturned', 'RoundCap', 'Unchanged']))
   })
 
-  it('shows Build as its six Steps, its milestones and every way it ends', async () => {
+  it('shows Build as its Steps, its milestones and every way it ends', async () => {
     const outline = (await outlines).get('build') ?? []
     const own = nodesIn(outline, { intoSteps: false })
 
     expect(own.flatMap(node => (node.kind === 'step' && node.defined === true ? [node.step] : []))).toEqual([
       'reproduced',
       'implemented',
+      'rallied',
+      'currentCriteria',
+      'reanswered',
       'rallied',
       'opened',
       'standing',
@@ -246,6 +249,7 @@ describe('the shipped Loops read for their outlines', () => {
     const ends = own.flatMap(node => (node.kind === 'end' ? [node] : []))
 
     expect(ends.flatMap(end => end.statuses ?? [])).toEqual([
+      'nothing_to_do',
       'nothing_to_do',
       'left_open',
       'taken_over',

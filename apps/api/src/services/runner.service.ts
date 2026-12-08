@@ -14,6 +14,8 @@ import {
   claimedKinds,
   RunnerCapabilitiesUpdate as RunnerCapabilitiesUpdateSchema,
   DefaultRunnerHeartbeatStaleAfterSeconds,
+  mergeContainersOutsideSlice,
+  type RunnerAppliedSettings,
   DetectedHarnessIds,
   runnerCredentialStatus,
   runnerState,
@@ -335,6 +337,10 @@ const WorkUnitReleaseInputValidator = guard(WorkUnitReleaseInputSchema)
 
 const MaxRunnerListLimit = 100
 
+const heartbeatLive = (lastHeartbeatAt: Date | null, now: Date) =>
+  lastHeartbeatAt !== null &&
+  now.getTime() - lastHeartbeatAt.getTime() <= DefaultRunnerHeartbeatStaleAfterSeconds * 1000
+
 const decodeSetupArchive = Schema.decodeEffect(Schema.fromJsonString(SetupArchive))
 
 /** A skill's SKILL.md from the first archive that has it. */
@@ -640,13 +646,15 @@ export interface RunnerServiceValue {
     lease: ProgramLease,
     projectId: string
   ) => ReturnType<ProgramRunStoreValue['readMission']>
-  /** Drafts a Project Update for the person the program's Run acts for, as the Run's agent; a Run drafts once. */
+  /** Drafts a Mission Update as the Run's agent, for whom the addressee rule picks; once per draft key. */
   readonly draftUpdate?: (
     caller: ProgramCaller,
     runnerId: string,
     lease: ProgramLease,
     request: {
       readonly projectId: string
+      /** The Step that drafts it, which keys its replay. */
+      readonly step: string
       readonly health: 'on_track' | 'at_risk' | 'off_track'
       readonly note: string
       readonly writtenFrom: { readonly runs: number; readonly taskChanges: number; readonly since?: string }
@@ -956,6 +964,19 @@ type RunnerViewContext = {
   readonly drainWaits: Pick<RunnerUpdateDrain, 'waitingFor' | 'othersWaitingFor'>
 }
 
+/** A Runner's applied settings; its replicas' container reports ended when it stopped heartbeating. */
+function appliedSettingsOf(
+  applied: RunnerAppliedSettings,
+  heartbeat: { readonly lastHeartbeatAt: string } | undefined,
+  now: Date
+): RunnerAppliedSettings {
+  const { containersOutsideSlice, ...rest } = applied
+
+  return containersOutsideSlice === undefined || runnerState({ ...heartbeat, problems: [] }, now).kind !== 'offline'
+    ? applied
+    : rest
+}
+
 function toRunner(row: RunnerRow, teamGrantIds: readonly string[] = [], view: RunnerViewContext): Runner {
   const lastHeartbeatAt = row.lastHeartbeatAt === null ? undefined : row.lastHeartbeatAt.toISOString()
 
@@ -987,7 +1008,9 @@ function toRunner(row: RunnerRow, teamGrantIds: readonly string[] = [], view: Ru
       : { updateDrain: { ...row.updateDrainJson, ...view.drainWaits } }),
     releaseChannel: view.releaseChannel,
     settings: runnerSettingsOf(row),
-    ...(row.appliedSettingsJson === null ? undefined : { appliedSettings: row.appliedSettingsJson }),
+    ...(row.appliedSettingsJson === null
+      ? undefined
+      : { appliedSettings: appliedSettingsOf(row.appliedSettingsJson, heartbeat, view.now) }),
     ...(lastHeartbeatAt === undefined ? undefined : { lastHeartbeatAt }),
     ...(row.createdByUserId === null ? undefined : { createdByUserId: row.createdByUserId }),
     createdAt: row.createdAt.toISOString(),
@@ -1478,6 +1501,84 @@ export const RunnerServiceLive = Layer.effect(
       Effect.flatMap(runnerViews(database, [row], new Map([[row.id, teamGrantIds]]), readIn), ([runner]) =>
         runner === undefined ? Effect.die('A Runner view is missing') : Effect.succeed(runner)
       )
+
+    /**
+     * `applied` with the container reports of the Runner's live replicas: the sending replica's own replaces its last, and
+     * a replica stopped or silent past the heartbeat window drops out. A replica counts as live while it reports.
+     */
+    const withReplicaContainerReports = (
+      database: Pick<LiveEventTransactionDb, 'select'>,
+      runner: RunnerRow,
+      applied: RunnerAppliedSettings,
+      now: Date
+    ) =>
+      Effect.gen(function* () {
+        const { containersOutsideSlice: reported, ...rest } = applied
+        const kept = runner.appliedSettingsJson?.containersOutsideSlice
+
+        // PostgreSQL text holds no NUL, so such an id matches no replica.
+        const ids = [...new Set([...(kept ?? []), ...(reported ?? [])].map(report => report.replicaId))].filter(
+          id => !id.includes('\u0000')
+        )
+
+        if (ids.length === 0) return rest
+
+        const replicas = yield* database
+          .select({
+            id: runnerReplicas.id,
+            name: runnerReplicas.name,
+            status: runnerReplicas.status,
+            lastHeartbeatAt: runnerReplicas.lastHeartbeatAt
+          })
+          .from(runnerReplicas)
+          .where(
+            and(
+              eq(runnerReplicas.runnerId, runner.id),
+              eq(runnerReplicas.workspaceId, runner.workspaceId),
+              inArray(runnerReplicas.id, ids)
+            )
+          )
+
+        const reporting = new Set((reported ?? []).map(report => report.replicaId))
+
+        const live = new Map(
+          replicas
+            .filter(
+              replica =>
+                replica.status !== 'stopped' &&
+                replica.status !== 'disabled' &&
+                (reporting.has(replica.id) || heartbeatLive(replica.lastHeartbeatAt, now))
+            )
+            .map(replica => [replica.id, replica.name] as const)
+        )
+
+        const reports = mergeContainersOutsideSlice(kept, reported, live)
+
+        return reports.length === 0 ? rest : { ...rest, containersOutsideSlice: reports }
+      })
+
+    const dropReplicaContainerReport = (transactionDb: LiveEventTransactionDb, runnerId: string, replicaId: string) =>
+      Effect.gen(function* () {
+        const [locked] = yield* transactionDb
+          .select({ appliedSettingsJson: runners.appliedSettingsJson })
+          .from(runners)
+          .where(eq(runners.id, runnerId))
+          .for('update')
+          .limit(1)
+
+        const applied = locked?.appliedSettingsJson
+        const reports = applied?.containersOutsideSlice
+
+        if (applied == null || reports === undefined || !reports.some(report => report.replicaId === replicaId)) return
+
+        const { containersOutsideSlice: _, ...rest } = applied
+        const left = reports.filter(report => report.replicaId !== replicaId)
+
+        yield* transactionDb
+          .update(runners)
+          .set({ appliedSettingsJson: left.length === 0 ? rest : { ...rest, containersOutsideSlice: left } })
+          .where(eq(runners.id, runnerId))
+      })
 
     /** Tells the people who can fix a Runner about each of its Problems that was not open before. */
     const notifyOpenedProblems = (
@@ -2699,10 +2800,6 @@ export const RunnerServiceLive = Layer.effect(
 
           const runnerOf = new Map(replicaRows.map(replica => [replica.id, replica.runnerId]))
 
-          const liveSince = (lastHeartbeatAt: Date | null) =>
-            lastHeartbeatAt !== null &&
-            now.getTime() - lastHeartbeatAt.getTime() <= DefaultRunnerHeartbeatStaleAfterSeconds * 1000
-
           const held = [
             ...orchestrationRows.map(row => ({ ...row, stepKey: null })),
             ...stepRows,
@@ -2723,7 +2820,7 @@ export const RunnerServiceLive = Layer.effect(
               // A replica that stopped heartbeating, such as one a restarted Runner left, claims nothing.
               const capacitySlots = runnerCapacitySlots(
                 replicaRows
-                  .filter(replica => replica.runnerId === runnerId && liveSince(replica.lastHeartbeatAt))
+                  .filter(replica => replica.runnerId === runnerId && heartbeatLive(replica.lastHeartbeatAt, now))
                   .map(replica => replica.capacity?.maxConcurrentRuns ?? 0)
               )
 
@@ -3862,6 +3959,11 @@ export const RunnerServiceLive = Layer.effect(
                   ? undefined
                   : adoptedEnvironmentSettings(lockedRunner, input.environmentSettings)
 
+              const appliedSettings =
+                input.appliedSettings === undefined
+                  ? undefined
+                  : yield* withReplicaContainerReports(transactionDb, lockedRunner, input.appliedSettings, now)
+
               const [updated] = yield* transactionDb
                 .update(runners)
                 .set({
@@ -3871,7 +3973,7 @@ export const RunnerServiceLive = Layer.effect(
                   ...(input.capabilities === undefined ? undefined : { capabilitiesJson: input.capabilities }),
                   ...(input.labels === undefined ? undefined : { labels: input.labels }),
                   ...(adopted === undefined ? undefined : { settingsJson: adopted.settingsJson }),
-                  ...(input.appliedSettings === undefined ? undefined : { appliedSettingsJson: input.appliedSettings }),
+                  ...(appliedSettings === undefined ? undefined : { appliedSettingsJson: appliedSettings }),
                   updateDrainJson: input.updateDrain ?? null,
                   lastHeartbeatAt: now,
                   updatedAt: now
@@ -3906,7 +4008,7 @@ export const RunnerServiceLive = Layer.effect(
                     differs(input.version, lockedRunner.reportedVersion) ||
                     differs(input.capabilities, lockedRunner.capabilitiesJson) ||
                     differs(input.labels, lockedRunner.labels) ||
-                    differs(input.appliedSettings, lockedRunner.appliedSettingsJson) ||
+                    differs(appliedSettings, lockedRunner.appliedSettingsJson) ||
                     differs(input.updateDrain ?? null, lockedRunner.updateDrainJson) ||
                     adopted !== undefined,
                   lockedRunner.lastHeartbeatAt,
@@ -4142,6 +4244,8 @@ export const RunnerServiceLive = Layer.effect(
                 .returning()
 
               if (!updated) return yield* new NotFoundError('RunnerReplica not found')
+              // After the replica, the order rescoping and erasure lock them in.
+              yield* dropReplicaContainerReport(transactionDb, runner.id, replicaId)
               const result = toRunnerReplica(updated)
               yield* append(
                 runnerLiveEvent({
@@ -4733,7 +4837,9 @@ export const RunnerServiceLive = Layer.effect(
                 workspaceId: run.workspaceId,
                 projectId: MissionId.make(request.projectId),
                 actor: { type: 'agent', id: `run:${run.id}` },
-                ownerId: UserId.make(run.actsFor),
+                agent: run.loopId,
+                deliveryOwnerId: UserId.make(run.actsFor),
+                draftKey: `run:${run.id}:${request.step}`,
                 health: request.health,
                 note,
                 writtenFrom: request.writtenFrom,

@@ -89,6 +89,7 @@ export interface TranscriptReadsStore {
     make: (run: {
       readonly id: string
       readonly workspaceId: string
+      readonly loopId: string
       readonly actsFor: string
     }) => Effect.Effect<A, Error>
   ) => Effect.Effect<A, Error>
@@ -362,6 +363,11 @@ export const transcriptReadsStore = ({ db, redactorFor }: StoreContext): Transcr
     Effect.gen(function* () {
       const run = yield* db.transaction(tx => requireGranted(tx, lease, 'draft_update'))
 
-      return yield* make({ id: run.id, workspaceId: run.workspaceId, actsFor: yield* actsForOf(run) })
+      return yield* make({
+        id: run.id,
+        workspaceId: run.workspaceId,
+        loopId: run.loopId,
+        actsFor: yield* actsForOf(run)
+      })
     })
 })

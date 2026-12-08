@@ -252,7 +252,8 @@ export function runnerSettingsNotApplied(
 
 /**
  * Where Priority does not reach, beyond what `runnerSettingsNotApplied` says: a machine it cannot apply on while it is
- * normal, and a Runner started outside its service, whose own process and Verifications are outside its slice.
+ * normal, a Runner started outside its service, whose own process and host Verifications are outside its slice, and,
+ * per live replica, the Docker containers its slice does not limit.
  */
 export function runnerPriorityNotes(settings: RunnerSettings, applied: RunnerAppliedSettings | undefined) {
   if (applied === undefined) return []
@@ -263,9 +264,16 @@ export function runnerPriorityNotes(settings: RunnerSettings, applied: RunnerApp
       : []),
     ...(applied.outsideSlice === true
       ? [
-          'It was started outside its service, as from a terminal, so its own process and Verifications run outside its slice: Priority, and any limit set on the slice, reach only its agent Steps. Run it as its service, which `kitman pair` writes, to cover them too.'
+          'It was started outside its service, as from a terminal, so its own process and the Verifications it runs on its host run outside its slice: Priority, and any limit set on the slice, do not reach those processes, though they reach its agent Steps and the Docker containers placed in its slice. Run it as its service, which `kitman pair` writes, to cover them too.'
         ]
-      : [])
+      : []),
+    ...(applied.containersOutsideSlice ?? []).flatMap(({ replicaName, outside }) =>
+      outside.map(({ containers, reason, uncertain }) =>
+        uncertain === true
+          ? `On ${replicaName}: ${containers} may run outside its slice, which it cannot confirm, because ${reason}. If they do, Priority, and any limit set on the slice, do not reach them.`
+          : `On ${replicaName}: ${containers} run outside its slice, because ${reason}. Priority, and any limit set on the slice, do not reach them.`
+      )
+    )
   ]
 }
 

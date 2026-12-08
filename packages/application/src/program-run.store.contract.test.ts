@@ -61,6 +61,7 @@ import {
   storageDisposals,
   taskKeys,
   taskRelations,
+  taskReleases,
   taskThreadEntries,
   tasks,
   taskTypes,
@@ -6202,6 +6203,79 @@ contract('ProgramRunStore journal against Postgres', () => {
   )
 
   it.live(
+    "reads the Run's Task's acceptance criteria as the Task has them now, edits since the Run started included, while the Run's Team may see it",
+    () =>
+      Effect.gen(function* () {
+        const taskId = `${id}-criteria-task`
+
+        yield* run(
+          withDb(db =>
+            seedTask(db, {
+              id: taskId,
+              workspaceId,
+              teamId,
+              key: 'GRT',
+              number: 9731,
+              acceptanceCriteria: ['Prints totals', 'Files the top costs as Tasks']
+            })
+          )
+        )
+
+        const admitted = yield* run(
+          withStore(store =>
+            store.admit({
+              workspaceId,
+              teamId,
+              loop: loopSlug,
+              input: { name: 'Ada' },
+              actor: { actorType: 'human', actorId: 'user-1' },
+              requestedByUserId: 'user-1',
+              taskId
+            })
+          )
+        )
+
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        const read = run(withStore(store => store.taskCriteria(lease)))
+
+        expect(yield* read).toEqual({ acceptanceCriteria: ['Prints totals', 'Files the top costs as Tasks'] })
+
+        yield* run(
+          withDb(db =>
+            db
+              .update(tasks)
+              .set({ acceptanceCriteriaJson: [' Prints totals ', '  '] })
+              .where(eq(tasks.id, taskId))
+          )
+        )
+
+        expect(yield* read).toEqual({ acceptanceCriteria: ['Prints totals'] })
+
+        const privateTeamId = `${id}-criteria-private-team`
+
+        yield* run(
+          withDb(db =>
+            Effect.gen(function* () {
+              yield* seedTeam(db, { workspaceId, teamId: privateTeamId, key: 'CRP' })
+              yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privateTeamId))
+              yield* db
+                .update(tasks)
+                .set({ teamId: privateTeamId, stateId: seededStateId(privateTeamId, 'Backlog') })
+                .where(eq(tasks.id, taskId))
+            })
+          )
+        )
+
+        // The Task moved to a Team the Run's Team cannot see, so the Run reads none of what it has now.
+        expect(yield* read).toEqual({})
+
+        const taskless = leaseOf(yield* run(claimRun((yield* run(admit())).id)))
+
+        expect(yield* run(withStore(store => store.taskCriteria(taskless)))).toEqual({})
+      })
+  )
+
+  it.live(
     'lists the Loops a Run may call as they resolve in the Team of the Task it names, leaving out those it could not start',
     () =>
       Effect.gen(function* () {
@@ -6883,6 +6957,15 @@ contract('ProgramRunStore journal against Postgres', () => {
               yield* db
                 .insert(releaseCommits)
                 .values({ releaseId: `${id}-revert-release`, revision: '9901'.repeat(10) })
+              yield* db.insert(taskReleases).values({
+                id: `${id}-reverted-task-release`,
+                workspaceId,
+                taskId,
+                releaseId: `${id}-revert-release`,
+                releaseTag: 'v1.4.0',
+                releasedAt: at(3),
+                createdAt: now
+              })
             })
           )
         )
@@ -6961,6 +7044,12 @@ contract('ProgramRunStore journal against Postgres', () => {
         )
 
         expect(task?.category).toBe('started')
+
+        const [shipped] = yield* run(
+          withDb(db => db.select().from(taskReleases).where(eq(taskReleases.taskId, taskId)))
+        )
+
+        expect(shipped?.revertedAt).toBeInstanceOf(Date)
 
         const notes = yield* run(
           withDb(db =>

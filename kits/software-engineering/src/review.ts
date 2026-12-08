@@ -155,6 +155,10 @@ const Input = Schema.Struct({
     description:
       "The Task's Out of scope list, the only cases a finding or unmet part may be waived for; Kitman sets it when the Run starts."
   }),
+  criteriaEdited: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "A person edited the Task's acceptance criteria since the implementer answered them or the earlier review judged them: the reviewers judge them as the Task in their brief has them."
+  }),
   next: Schema.optional(Schema.Literals(choices)).annotate({
     description: "What to do after a ChangeRequest's review without asking; Done when nobody answers."
   }),
@@ -208,6 +212,8 @@ const SeatScope = Schema.Struct({
       Schema.Struct({
         criterion: Schema.Int,
         met: Schema.optional(Schema.Boolean),
+        /** A criterion answered after merge: the change contains what makes it true once merged. */
+        afterMerge: Schema.optional(Schema.Boolean),
         /** An answer under Answers so far put it out of scope. */
         reported: Schema.optional(Schema.Boolean),
         ...outOfScopeCase
@@ -218,23 +224,52 @@ const SeatScope = Schema.Struct({
 
 type OutOfScopeParts = NonNullable<ReviewedScope['outOfScope']>
 
+/** A waiver, by number or in `reported`, settles no after-merge criterion and is a second judgement beside one that does. */
+const afterMergeDisposition = (
+  criterion: string,
+  entry: NonNullable<(typeof SeatScope.Type)['criteria']>[number],
+  item: string | undefined,
+  reportedApart: boolean
+): CriterionDisposition => {
+  const judgements = [
+    entry.met === true,
+    entry.afterMerge === true,
+    entry.reported === true,
+    item !== undefined,
+    reportedApart
+  ]
+
+  if (judgements.filter(Boolean).length !== 1) return { criterion, status: 'open' }
+
+  return entry.met === true
+    ? { criterion, status: 'met' }
+    : entry.afterMerge === true
+      ? { criterion, status: 'after_merge' }
+      : { criterion, status: 'open' }
+}
+
 /** Each numbered criterion in its exact words, so Build knows which answer it settles; one judged two ways is open. */
 const dispositionsOf = (
   judged: NonNullable<(typeof SeatScope.Type)['criteria']>,
   cases: readonly string[],
   unmetCriteria: readonly string[],
-  reportedByAnswer: readonly string[]
+  reportedByAnswer: readonly string[],
+  afterMergeCriteria: readonly string[]
 ): readonly CriterionDisposition[] => {
   const byCriterion = new Map<string, CriterionDisposition>()
 
   for (const entry of judged) {
     const criterion = unmetCriteria[entry.criterion - 1]
 
-    if (criterion === undefined) continue
+    const confirms = entry.afterMerge === true
+
+    // A confirmation of a criterion not answered after merge is ignored, so the entry judges nothing.
+    if (criterion === undefined || (confirms && !afterMergeCriteria.includes(criterion))) continue
     const item = caseOf(cases, entry)
 
-    const disposition: CriterionDisposition =
-      entry.met === true
+    const disposition: CriterionDisposition = afterMergeCriteria.includes(criterion)
+      ? afterMergeDisposition(criterion, entry, item, reportedByAnswer.includes(criterion))
+      : entry.met === true
         ? { criterion, status: 'met' }
         : entry.reported === true || (item === undefined && reportedByAnswer.includes(criterion))
           ? { criterion, status: 'reported' }
@@ -260,7 +295,8 @@ const agreedScope = (
   { unmet, criteria = [], reported: seatReported = [], ...scope }: typeof SeatScope.Type,
   cases: readonly string[],
   numberedCriteria: readonly string[],
-  earlier: OutOfScopeParts
+  earlier: OutOfScopeParts,
+  afterMergeCriteria: readonly string[]
 ): ReviewedScope => {
   const given = unmet.map(entry =>
     isText(entry)
@@ -273,13 +309,20 @@ const agreedScope = (
 
   const numbered = new Set(numberedCriteria)
   const parts = given.filter(({ part }) => !numbered.has(part))
-  const judgedByNumber = dispositionsOf(criteria, cases, numberedCriteria, seatReported)
+  const judgedByNumber = dispositionsOf(criteria, cases, numberedCriteria, seatReported, afterMergeCriteria)
   const named = given.filter(({ part }) => numbered.has(part))
+
+  const reportedAfterMerge = [...new Set(seatReported)].filter(
+    part =>
+      afterMergeCriteria.includes(part) &&
+      !judgedByNumber.some(entry => entry.criterion === part) &&
+      !named.some(entry => entry.part === part)
+  )
 
   // A numbered criterion's number wins over a line in `unmet` naming it, unless the two disagree on whether it is done.
   const dispositions = [
     ...judgedByNumber.map(entry =>
-      entry.status === 'met' && named.some(({ part }) => part === entry.criterion)
+      (entry.status === 'met' || entry.status === 'after_merge') && named.some(({ part }) => part === entry.criterion)
         ? { criterion: entry.criterion, status: 'open' as const }
         : entry
     ),
@@ -289,7 +332,8 @@ const agreedScope = (
         : named.filter(other => other.part === part).every(other => other.item === item) && item !== undefined
           ? [{ criterion: part, status: 'out_of_scope', item }]
           : [{ criterion: part, status: 'open' }]
-    )
+    ),
+    ...reportedAfterMerge.map((criterion): CriterionDisposition => ({ criterion, status: 'open' }))
   ]
 
   const criteriaApart = dispositions.flatMap(({ criterion, item }) =>
@@ -353,7 +397,8 @@ const carriedScope = (
   judged: typeof SeatScope.Type | undefined,
   earlier: ReviewedScope | undefined,
   cases: readonly string[],
-  numberedCriteria: readonly string[]
+  numberedCriteria: readonly string[],
+  afterMergeCriteria: readonly string[]
 ): ReviewedScope | undefined => {
   if (judged === undefined) {
     if (earlier === undefined) return undefined
@@ -362,7 +407,7 @@ const carriedScope = (
     return carried
   }
 
-  const scope = agreedScope(judged, cases, numberedCriteria, earlier?.outOfScope ?? [])
+  const scope = agreedScope(judged, cases, numberedCriteria, earlier?.outOfScope ?? [], afterMergeCriteria)
 
   const judgedOtherwise = new Set(
     (scope.criteria ?? []).flatMap(entry => (entry.status === 'reported' ? [] : [entry.criterion]))
@@ -375,7 +420,53 @@ const carriedScope = (
   if (earlier === undefined) return scope
   const { reported: _, ...rest } = scope
 
-  return reported.length === 0 ? rest : { ...rest, reported }
+  return {
+    ...rest,
+    ...(reported.length === 0 ? undefined : { reported }),
+    ...(earlier.afterMerge === undefined ? undefined : { afterMerge: earlier.afterMerge })
+  }
+}
+
+/** A criterion answered after merge is never reported or out of scope. */
+const withAfterMerge = (
+  scope: ReviewedScope | undefined,
+  afterMergeCriteria: readonly string[]
+): ReviewedScope | undefined => {
+  if (afterMergeCriteria.length === 0 && scope?.afterMerge === undefined) return scope
+  const criteria = scope?.criteria ?? []
+  const unmet = scope?.unmet ?? []
+  const statusOf = (criterion: string) => criteria.find(entry => entry.criterion === criterion)?.status
+
+  const confirmed = afterMergeCriteria.filter(criterion =>
+    unmet.includes(criterion)
+      ? false
+      : statusOf(criterion) === undefined
+        ? (scope?.afterMerge ?? []).includes(criterion)
+        : statusOf(criterion) === 'after_merge'
+  )
+
+  const open = afterMergeCriteria.filter(criterion => !confirmed.includes(criterion) && statusOf(criterion) !== 'met')
+  const { afterMerge: _, ...rest } = scope ?? { met: false, unmet: [] }
+  const reported = (rest.reported ?? []).filter(item => !afterMergeCriteria.includes(item))
+  const outOfScope = (rest.outOfScope ?? []).filter(({ part }) => !afterMergeCriteria.includes(part))
+
+  const dispositions = [
+    ...criteria.map(entry =>
+      open.includes(entry.criterion) ? { criterion: entry.criterion, status: 'open' as const } : entry
+    ),
+    ...open.flatMap(criterion => (statusOf(criterion) === undefined ? [{ criterion, status: 'open' as const }] : []))
+  ]
+
+  const { reported: _reported, outOfScope: _outOfScope, criteria: _criteria, ...judged } = rest
+
+  return {
+    ...judged,
+    ...(open.length === 0 ? undefined : { met: false, unmet: [...new Set([...unmet, ...open])] }),
+    ...(reported.length === 0 ? undefined : { reported }),
+    ...(outOfScope.length === 0 ? undefined : { outOfScope }),
+    ...(dispositions.length === 0 ? undefined : { criteria: dispositions }),
+    ...(confirmed.length === 0 ? undefined : { afterMerge: confirmed })
+  }
 }
 
 export const SeatOutput = Schema.Struct({
@@ -572,13 +663,12 @@ const casesOf = (input: typeof Input.Type) => listedCases(input.taskOutOfScope)
 
 const unmetCriteriaOf = (input: typeof Input.Type) => (casesOf(input).length === 0 ? [] : (input.unmetCriteria ?? []))
 
-const afterMergeCriteriaOf = (input: typeof Input.Type) =>
-  casesOf(input).length === 0 ? [] : (input.afterMergeCriteria ?? [])
+const afterMergeCriteriaOf = (input: typeof Input.Type) => [...new Set(input.afterMergeCriteria ?? [])]
 
-/** The criteria the scope seat judges by number: the unmet ones first. */
+/** The criteria the scope seat judges by number: the unmet ones first; without an Out of scope list, only those answered after merge. */
 const criteriaOf = (input: typeof Input.Type) =>
   casesOf(input).length === 0
-    ? []
+    ? afterMergeCriteriaOf(input)
     : [...new Set([...unmetCriteriaOf(input), ...(input.metCriteria ?? []), ...afterMergeCriteriaOf(input)])]
 
 const outOfScopePrompt = (cases: readonly string[]) =>
@@ -591,8 +681,13 @@ const outOfScopePrompt = (cases: readonly string[]) =>
 const wholeScopePrompt =
   "If your brief has a Task, judge its scope and give it as `scope`: does the change make the Task's Promise true, if it has one, and do what the Task's description and each of its Acceptance Criteria ask? Judge it against what is still agreed: a criterion or part an answer under your brief's Answers so far put out of scope is reported, not unmet; list each in `reported`, one line each, unless it is a numbered criterion your brief asks you to judge in `criteria`, and leave it out of `unmet`. Set `met` to true only if the change does all the rest, and list in `unmet` one line for the Promise and each other criterion or part of the description that is not done, except a numbered criterion, which you judge in `criteria` alone. If your brief has no Task, leave `scope` out."
 
-const rejudgedScopePrompt = ({ unmet, outOfScope = [] }: ReviewedScope, numbered: readonly string[]) => {
+const rejudgedScopePrompt = (
+  { unmet, outOfScope: apart = [] }: ReviewedScope,
+  numbered: readonly string[],
+  afterMerge: readonly string[]
+) => {
   const shown = unmet.filter(item => !numbered.includes(item))
+  const outOfScope = apart.filter(({ part }) => !afterMerge.includes(part))
 
   return [
     [
@@ -655,9 +750,15 @@ const earlierOpenCriteriaOf = (input: typeof Input.Type) => {
   return criteriaOf(input).filter(criterion => open.has(criterion))
 }
 
-/** The numbered criteria the scope seat must judge in every review: those answered not met, and those found not done. */
+const unconfirmedCriteriaOf = (input: typeof Input.Type) => {
+  const confirmed = earlierScope(input)?.afterMerge ?? []
+
+  return afterMergeCriteriaOf(input).filter(criterion => !confirmed.includes(criterion))
+}
+
+/** The numbered criteria the scope seat must judge in every review: those answered not met, those found not done, and those after merge not yet confirmed. */
 const requiredCriteriaOf = (input: typeof Input.Type) => [
-  ...new Set([...unmetCriteriaOf(input), ...earlierOpenCriteriaOf(input)])
+  ...new Set([...unmetCriteriaOf(input), ...earlierOpenCriteriaOf(input), ...unconfirmedCriteriaOf(input)])
 ]
 
 const numbersOf = (input: typeof Input.Type, criteria: readonly string[]) =>
@@ -666,24 +767,36 @@ const numbersOf = (input: typeof Input.Type, criteria: readonly string[]) =>
 const answeredPrompt = (input: typeof Input.Type) => {
   const notMet = numbersOf(input, unmetCriteriaOf(input))
   const afterMerge = numbersOf(input, afterMergeCriteriaOf(input))
+
   const reopened = numbersOf(input, earlierOpenCriteriaOf(input)).filter(number => !notMet.includes(number))
-  const required = [...notMet, ...reopened].toSorted((left, right) => left - right)
+  const unconfirmed = numbersOf(input, unconfirmedCriteriaOf(input))
+  const confirmed = afterMerge.filter(number => !unconfirmed.includes(number) && !reopened.includes(number))
+
+  const required = [...new Set([...notMet, ...reopened, ...unconfirmed])].toSorted((left, right) => left - right)
+
+  const others = criteriaOf(input).length > notMet.length + afterMerge.length
 
   return [
     notMet.length === 0 && afterMerge.length === 0
       ? 'The implementer answered each of them met.'
       : `The implementer answered ${[
           ...(notMet.length === 0 ? [] : [`${notMet.join(', ')} not met`]),
-          ...(afterMerge.length === 0
-            ? []
-            : [
-                `${afterMerge.join(', ')} after merge, as their result shows only once the change is merged; judge those by the code, never as not done only because that result cannot be seen yet`
-              ])
-        ].join(', and ')}, and the rest met.`,
+          ...(afterMerge.length === 0 ? [] : [`${afterMerge.join(', ')} after merge`])
+        ].join(', and ')}${others ? ', and the rest met' : ''}.`,
+    ...(afterMerge.length === 0
+      ? []
+      : [
+          `The result of ${afterMerge.join(', ')} shows only once the change is merged. Judge each of those by the code, by its number, in one of three ways: \`afterMerge: true\` to confirm the change contains what will make it true once merged; \`met: true\` if it can be shown now and the change does it; or neither, if it is not done, because that part is missing or because it could be shown now and is not. Never judge one not done only because its result cannot be seen yet, and never report one as out of scope.`
+        ]),
     ...(reopened.length === 0 ? [] : [`An earlier round found ${reopened.join(', ')} not done.`]),
+    ...(confirmed.length === 0
+      ? []
+      : [
+          `An earlier round confirmed ${confirmed.join(', ')}, which stands without a new judgement. Judge one again only to give \`met: true\`, if it can be shown now and the change does it, or neither, if the change no longer does it.`
+        ]),
     required.length === 0
-      ? 'Give one only if the change does not do it.'
-      : `Judge ${required.join(', ')} every time, and any other only if the change does not do it.`
+      ? `Give one${confirmed.length === 0 ? '' : ' for any other'} only if the change does not do it.`
+      : `Judge ${required.join(', ')} every time, and any other${confirmed.length === 0 ? '' : ' not confirmed'} only if the change does not do it.`
   ].join(' ')
 }
 
@@ -691,7 +804,9 @@ const scopePrompt = (input: typeof Input.Type) => {
   const earlier = scopeToRejudge(input)
 
   return [
-    earlier === undefined ? wholeScopePrompt : rejudgedScopePrompt(earlier, criteriaOf(input)),
+    earlier === undefined
+      ? wholeScopePrompt
+      : rejudgedScopePrompt(earlier, criteriaOf(input), afterMergeCriteriaOf(input)),
     ...(casesOf(input).length === 0
       ? []
       : [
@@ -702,7 +817,9 @@ const scopePrompt = (input: typeof Input.Type) => {
       : [
           [
             [
-              "The Task's acceptance criteria are numbered below, in the implementer's words. Judge a numbered criterion in `criteria` alone, by its number, as `{ criterion, met }`: `met` true only if the change does it. For one not done only because of a numbered out-of-scope case, also set `outOfScope` to the case's number; for one an answer under your brief's Answers so far put out of scope, set `reported` to true instead. Leave them out of `unmet` and `reported`, even one an answer put out of scope or one you would word as the Task does: Kitman lists them there itself, and a criterion's number wins over any line there that names it. If you still give a line in `unmet` about one, give it as `{ part, criterion }` with the criterion's number.",
+              "The Task's acceptance criteria are numbered below, in the implementer's words. Judge a numbered criterion in `criteria` alone, by its number, as `{ criterion, met }`: `met` true only if the change does it. For one not done only because of a numbered out-of-scope case, also set `outOfScope` to the case's number; for one an answer under your brief's Answers so far put out of scope, set `reported` to true instead" +
+                (afterMergeCriteriaOf(input).length === 0 ? '' : ', but never either for one answered after merge') +
+                ". Leave them out of `unmet` and `reported`, even one an answer put out of scope or one you would word as the Task does: Kitman lists them there itself, and a criterion's number wins over any line there that names it. If you still give a line in `unmet` about one, give it as `{ part, criterion }` with the criterion's number.",
               answeredPrompt(input)
             ].join(' '),
             ...numberedCases(criteriaOf(input))
@@ -740,6 +857,9 @@ const earlierPrompt = (earlier: readonly MergedFinding[], cases: readonly string
     ].join(' '),
     ...earlier.map(finding => `- ${finding.id} (${finding.severity}): ${finding.detail}`)
   ].join('\n')
+
+const editedCriteriaPrompt =
+  "A person edited the Task's acceptance criteria during the Run. Judge the change against them only as the Task in your brief has them now: a claim, a numbered criterion, an earlier unmet line or an earlier finding that rests only on a criterion the Task no longer has no longer counts. Give such an earlier finding as fixed, judge no such criterion, and report nothing that rests only on one."
 
 const outsideFixPrompt = (cases: readonly string[]) =>
   [
@@ -805,6 +925,7 @@ const promptFor = (
     ...(casesOf(input).length === 0 ? [] : [outOfScopePrompt(casesOf(input))]),
     'If the diff is too big to review in one go, review it directory by directory and say so in a finding on the first file you skipped.',
     ...(seat.name === scopeSeat && wholeChange(input) ? [scopePrompt(input)] : []),
+    ...(input.criteriaEdited === true ? [editedCriteriaPrompt] : []),
     ...(earlierOf(input).length === 0 ? [] : [earlierPrompt(earlierOf(input), casesOf(input))]),
     ...(fixRound(input) ? [outsideFixPrompt(casesOf(input))] : []),
     ...(failing.length === 0
@@ -1425,9 +1546,12 @@ export const judged = step('judged', {
       const judgedScope = outputs.find(({ seat }) => seat === scopeSeat)?.output.scope
 
       const scope = wholeChange(input)
-        ? withUnjudged(
-            carriedScope(judgedScope, earlierScope(input), cases, criteriaOf(input)),
-            requiredCriteriaOf(input)
+        ? withAfterMerge(
+            withUnjudged(
+              carriedScope(judgedScope, earlierScope(input), cases, criteriaOf(input), afterMergeCriteriaOf(input)),
+              requiredCriteriaOf(input)
+            ),
+            afterMergeCriteriaOf(input)
           )
         : undefined
 
@@ -1629,7 +1753,7 @@ const outputOf = (
  */
 export default defineLoop({
   id: 'review',
-  version: '4.1.0',
+  version: '4.2.0',
   intent: {
     goal: 'Review the ChangeRequest or revision range it was given and return the findings.',
     doneWhen: [

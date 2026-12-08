@@ -4,6 +4,7 @@ import type { InboxItem } from '@kitman/core'
 import { inboxHeadline, inboxSubjectOf, inboxTask, snoozeMenu, whatChanged } from '~/utils/inbox-view'
 import InboxMcpApproval from './InboxMcpApproval.vue'
 import InboxMemory from './InboxMemory.vue'
+import InboxMissionDraft from './InboxMissionDraft.vue'
 import InboxProposal from './InboxProposal.vue'
 import InboxRunAction from './InboxRunAction.vue'
 import InboxStartAction from './InboxStartAction.vue'
@@ -210,12 +211,12 @@ const snoozeItems = computed(() =>
         :execution-id="subject.executionId"
         :item="item"
       />
-      <MissionsMissionLatestUpdate
+      <InboxMissionDraft
         v-else-if="subject.kind === 'mission_update'"
-        :key="subject.projectId"
+        :key="item.subject.id"
         :workspace-id="workspaceId"
         :project-id="subject.projectId"
-        :project-name="subject.projectName"
+        :draft-id="item.subject.id"
       />
       <InboxProposal
         v-else-if="subject.kind === 'proposal'"

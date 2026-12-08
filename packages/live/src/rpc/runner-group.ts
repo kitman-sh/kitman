@@ -783,7 +783,7 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
     }),
     error: RunnerRpcError
   }),
-  /** Drafts a Project Update for the person the Run acts for, once per Run. */
+  /** Drafts a Mission Update for whom the addressee rule picks, once per Run and Step. */
   Rpc.make('DraftUpdate', {
     payload: {
       lease: ProgramLease,

@@ -54,11 +54,20 @@ export const MissionUpdateNote = Schema.String.check(
   Schema.isMaxLength(10_000)
 )
 
+/** Who drafted an Update: a person, or an agent and the Run it drafted in. */
+export const Drafter = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal('person'), userId: UserId }),
+  Schema.Struct({ kind: Schema.Literal('agent'), agent: Schema.String, runId: Schema.optionalKey(Schema.String) })
+])
+
+export type Drafter = typeof Drafter.Type
+
 /** A person's word on how a Project is going; the latest one is the Project's health. */
 export class MissionUpdate extends Schema.Class<MissionUpdate>('ProjectUpdate')({
   id: MissionUpdateId,
   projectId: MissionId,
   authorId: UserId,
+  drafter: Drafter,
   health: MissionHealth,
   note: MissionUpdateNote,
   postedAt: Schema.Date
@@ -77,12 +86,23 @@ export type WrittenFrom = typeof WrittenFrom.Type
 export class MissionUpdateDraft extends Schema.Class<MissionUpdateDraft>('ProjectUpdateDraft')({
   id: MissionUpdateId,
   projectId: MissionId,
-  ownerId: UserId,
+  /** The person it waits for, who may approve, edit or discard it. */
+  addresseeId: UserId,
+  drafter: Drafter,
+  draftKey: Schema.String,
   health: MissionHealth,
   note: MissionUpdateNote,
   writtenFrom: WrittenFrom,
   draftedAt: Schema.Date
 }) {}
+
+export class NoDraftRecipient extends Schema.TaggedError<NoDraftRecipient>()('NoDraftRecipient', {
+  projectId: Schema.String
+}) {
+  override get message() {
+    return "Nobody who could approve this draft can see its Mission: not its lead, its Vision's owner or the Run's Delivery Owner"
+  }
+}
 
 export class DraftNotFound extends Schema.TaggedError<DraftNotFound>()('DraftNotFound', {
   draftId: Schema.String

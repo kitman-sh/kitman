@@ -153,6 +153,8 @@ describe('Latest update card', () => {
           id: 'u2',
           projectId: 'launch',
           authorId: 'ada',
+          draftedBy: { kind: 'agent', agent: 'PM', runId: 'run-1' },
+          approvedBy: 'ada',
           health: 'off_track',
           note: 'Slipped a week.',
           postedAt: '2026-10-23T16:00:00.000Z'
@@ -161,6 +163,8 @@ describe('Latest update card', () => {
           id: 'u1',
           projectId: 'launch',
           authorId: 'ben',
+          draftedBy: { kind: 'person', userId: 'ben' },
+          approvedBy: 'ben',
           health: 'on_track',
           note: 'Fine.',
           postedAt: '2026-10-16T16:00:00.000Z'
@@ -172,6 +176,7 @@ describe('Latest update card', () => {
     expect(card).toEqual({
       latest: {
         author: 'Ada Lovelace',
+        byline: 'Drafted by PM, approved by Ada Lovelace',
         health: { label: 'Off track', color: 'error' },
         note: 'Slipped a week.',
         postedAt: '2026-10-23T16:00:00.000Z'
@@ -190,7 +195,9 @@ describe('Draft with an agent', () => {
   const draft = {
     id: 'draft-1',
     projectId: 'launch',
-    ownerId: 'ada',
+    addresseeId: 'ada',
+    draftedBy: { kind: 'agent' as const, agent: 'PM', runId: 'run-1' },
+    draftKey: 'run:run-1:draft',
     health: 'at_risk' as const,
     note: 'Rate limiting failed on staging.',
     writtenFrom: { runs: 6, taskChanges: 9, since: '2026-10-20T08:00:00.000Z' },

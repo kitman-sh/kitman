@@ -54,7 +54,6 @@ export function cliTest<A, E>(
 /** A machine with no systemd user manager and no Docker. */
 export const plainMachine: RunnerMachineValue = {
   scopes: undefined,
-  containers: undefined,
   dockerRoot: undefined,
   applyPriority: applyRunnerPriority
 }

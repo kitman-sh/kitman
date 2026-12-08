@@ -243,6 +243,12 @@
           "revision": "merged-change-request-1",
           "tasks": []
         }
+      },
+      "task_criteria/criteria/1": {
+        "_tag": "Success",
+        "value": {
+          "acceptanceCriteria": []
+        }
       }
     },
     "deferreds": {}
@@ -380,6 +386,9 @@
       "revertedAt": "2026-01-01T00:00:00.000Z",
       "revision": "merged-change-request-1",
       "tasks": []
+    },
+    "criteria": {
+      "acceptanceCriteria": []
     }
   },
   "steps": [
@@ -685,6 +694,14 @@
         "revertedAt": "2026-01-01T00:00:00.000Z",
         "revision": "merged-change-request-1",
         "tasks": []
+      }
+    },
+    {
+      "name": "criteria",
+      "kind": "task_criteria",
+      "status": "succeeded",
+      "result": {
+        "acceptanceCriteria": []
       }
     }
   ]

@@ -7,6 +7,7 @@ import {
   type LastMember,
   type PeopleOnly,
   type DraftNotFound,
+  type NoDraftRecipient,
   type MissionChanged,
   type InvalidPlannedVersion,
   type PlannedVersionNotAllowed,
@@ -176,6 +177,7 @@ const domainErrorStatuses: Record<
     | PeopleOnly
     | LastMember
     | DraftNotFound
+    | NoDraftRecipient
     | TaskTypeNameTaken
     | TaskTypeReplacementInvalid
     | TaskTypeIsDefault
@@ -198,6 +200,7 @@ const domainErrorStatuses: Record<
   LabelNotFound: 404,
   ProjectNotFound: 404,
   DraftNotFound: 404,
+  NoDraftRecipient: 409,
   VisionNotFound: 404,
   TaskTypeNotFound: 404,
   TaskRelationNotFound: 404,

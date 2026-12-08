@@ -26,6 +26,8 @@ import {
   MilestoneNotInMission,
   newestFirst,
   DraftNotFound,
+  Drafter,
+  NoDraftRecipient,
   PeopleOnly,
   PlanTask,
   MissionHealth,
@@ -112,6 +114,8 @@ export const MissionUpdateView = Schema.Struct({
   id: MissionUpdateId,
   projectId: MissionId,
   authorId: UserId,
+  draftedBy: Drafter,
+  approvedBy: UserId,
   health: MissionHealth,
   note: Schema.String,
   postedAt: Schema.String
@@ -129,23 +133,27 @@ export const MissionUpdatePost = Schema.Struct({ health: MissionHealth, note: Mi
 export const MissionUpdateDraftView = Schema.Struct({
   id: MissionUpdateId,
   projectId: MissionId,
-  ownerId: UserId,
+  addresseeId: UserId,
+  draftedBy: Drafter,
+  draftKey: Schema.String,
   health: MissionHealth,
   note: Schema.String,
   writtenFrom: WrittenFrom,
-  draftedAt: Schema.String
+  draftedAt: Schema.String,
+  /** Set when the draft under this key was already posted. */
+  postedAt: Schema.optionalKey(Schema.String)
 })
 
 export type MissionUpdateDraftView = typeof MissionUpdateDraftView.Type
 
-/** The viewer's own drafts, oldest first. */
+/** The drafts waiting for the viewer, oldest first. */
 export const MissionUpdateDraftList = Schema.Struct({ items: Schema.Array(MissionUpdateDraftView) })
 
 export type MissionUpdateDraftList = typeof MissionUpdateDraftList.Type
 
-/** An agent's draft for the person it acts for. */
+/** A draft Update; `draftKey` is stable for one draft, such as the Event it answers. */
 export const MissionUpdateDraftCreate = Schema.Struct({
-  ownerId: UserId,
+  draftKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
   health: MissionHealth,
   note: MissionUpdateNote,
   writtenFrom: WrittenFrom
@@ -254,20 +262,25 @@ export const removedVisionLinksOf = (visions: typeof VisionRepository.Service, w
     }))
   )
 
-const draftView = (draft: MissionUpdateDraft): MissionUpdateDraftView => ({
+const draftView = (draft: MissionUpdateDraft, postedAt?: Date): MissionUpdateDraftView => ({
   id: draft.id,
   projectId: draft.projectId,
-  ownerId: draft.ownerId,
+  addresseeId: draft.addresseeId,
+  draftedBy: draft.drafter,
+  draftKey: draft.draftKey,
   health: draft.health,
   note: draft.note,
   writtenFrom: draft.writtenFrom,
-  draftedAt: draft.draftedAt.toISOString()
+  draftedAt: draft.draftedAt.toISOString(),
+  ...(postedAt === undefined ? undefined : { postedAt: postedAt.toISOString() })
 })
 
 const updateView = (update: MissionUpdate): MissionUpdateView => ({
   id: update.id,
   projectId: update.projectId,
   authorId: update.authorId,
+  draftedBy: update.drafter,
+  approvedBy: update.authorId,
   health: update.health,
   note: update.note,
   postedAt: update.postedAt.toISOString()
@@ -294,7 +307,7 @@ export class MissionQueries extends Context.Service<
     readonly tasks: (input: OfProject) => Effect.Effect<MissionTaskList, MissionNotFound>
     readonly updates: (input: OfProject) => Effect.Effect<MissionUpdateList, MissionNotFound>
     readonly drafts: (
-      input: OfProject & { readonly ownerId: UserId }
+      input: OfProject & { readonly addresseeId: UserId }
     ) => Effect.Effect<MissionUpdateDraftList, MissionNotFound>
   }
 >()('@kitman/tasks/ProjectQueries') {}
@@ -322,18 +335,34 @@ export class MissionCommands extends Context.Service<
     readonly postUpdate: (
       input: OfProject & ByActor & typeof MissionUpdatePost.Type
     ) => Effect.Effect<MissionUpdateView, MissionNotFound | PeopleOnly | MemberNotInWorkspace>
-    /** Drafts an Update for its owner, who must be in the Workspace, and puts it in their Inbox; once per `runId`. */
+    /**
+     * Drafts an Update into the Inbox of the first of the Mission's lead, its Vision's owner and the Run's Delivery
+     * Owner who can see it. A draft under an existing `draftKey` is that one, posted or not; a newer one from the same
+     * Run replaces that Run's unposted draft.
+     */
     readonly draftUpdate: (
-      input: OfProject & ByActor & typeof MissionUpdateDraftCreate.Type & { readonly runId?: string }
-    ) => Effect.Effect<MissionUpdateDraftView, MissionNotFound | MemberNotInWorkspace>
-    /** For its owner only, in person; the draft becomes the latest Update. */
+      input: OfProject &
+        ByActor &
+        typeof MissionUpdateDraftCreate.Type & {
+          readonly runId?: string
+          /** The agent that drafts it, shown as its drafter. */
+          readonly agent?: string
+          readonly deliveryOwnerId?: UserId
+        }
+    ) => Effect.Effect<MissionUpdateDraftView, MissionNotFound | NoDraftRecipient>
+    /** For its addressee, or a Workspace admin who can see the Mission, in person; the draft becomes the latest Update. */
     readonly postDraft: (
       input: OfDraft & ByActor & typeof MissionUpdatePost.Type
     ) => Effect.Effect<MissionUpdateView, MissionNotFound | DraftNotFound | PeopleOnly>
-    /** For its owner only, in person. */
+    /** For its addressee, or a Workspace admin who can see the Mission, in person. */
     readonly discardDraft: (
       input: OfDraft & ByActor
     ) => Effect.Effect<void, MissionNotFound | DraftNotFound | PeopleOnly>
+    /** Readdresses the drafts waiting for a person who leaves the Workspace, or every Workspace when none is given. */
+    readonly releaseAddressee: (input: {
+      readonly userId: UserId
+      readonly workspaceId?: string
+    }) => Effect.Effect<void>
     /** Deletes the Project and takes its Tasks out of it, with history. */
     readonly delete: (input: OfProject & ByActor) => Effect.Effect<void, MissionNotFound>
     readonly addMilestone: (
@@ -490,7 +519,7 @@ export const MissionQueriesLive = Layer.effect(
       drafts: Effect.fn('ProjectQueries.drafts')(function* (input) {
         const project = yield* projectIn(missions, input.workspaceId, input.projectId)
 
-        return { items: (yield* missions.draftsOf(project.id, input.ownerId)).map(draftView) }
+        return { items: (yield* missions.draftsOf(project.id, input.addresseeId)).map(draft => draftView(draft)) }
       })
     })
   })
@@ -522,17 +551,93 @@ export const MissionCommandsLive = Layer.effect(
 
     const draftSubject = (draftId: MissionUpdateId) => ({ kind: 'mission_update' as const, id: draftId })
 
-    /** The owner's draft on the Project, in person; anyone else is told there is none. */
-    const ownDraft = (input: OfDraft & ByActor) =>
+    /** The draft on the Mission, for its addressee or an admin who can see the Mission; anyone else is told there is none. */
+    const approvableDraft = (input: OfDraft & ByActor) =>
       Effect.gen(function* () {
         if (input.actor.type !== 'human') return yield* new PeopleOnly({ action: 'post or discard a draft Update' })
+        const person = UserId.make(input.actor.id)
         const project = yield* projectIn(missions, input.workspaceId, input.projectId)
         const draft = Option.getOrUndefined(yield* missions.findDraft(input.draftId))
 
-        if (draft === undefined || draft.projectId !== project.id || draft.ownerId !== input.actor.id)
-          return yield* new DraftNotFound({ draftId: input.draftId })
+        const allowed =
+          draft !== undefined &&
+          draft.projectId === project.id &&
+          (draft.addresseeId === person ||
+            ((yield* directory.adminsOf(project.workspaceId)).includes(person) &&
+              (yield* missions.seenBy(project.id, [person])).length > 0))
 
-        return { project, draft }
+        if (!allowed) return yield* new DraftNotFound({ draftId: input.draftId })
+
+        return { project, draft, approver: person }
+      })
+
+    /** The first of the lead, the Vision's owner and the Delivery Owner who can see the Mission. */
+    const addresseeOf = (project: Mission, deliveryOwnerId: UserId | undefined, leaving?: UserId) =>
+      Effect.gen(function* () {
+        const candidates = [project.leadId, yield* missions.visionOwnerOf(project.id), deliveryOwnerId].flatMap(
+          candidate => (candidate === undefined || candidate === leaving ? [] : [candidate])
+        )
+
+        const seeing = yield* missions.seenBy(project.id, [...new Set(candidates)])
+
+        return candidates.find(candidate => seeing.includes(candidate))
+      })
+
+    const notifyAddressee = (
+      project: Mission,
+      draft: Pick<MissionUpdateDraft, 'id' | 'addresseeId' | 'writtenFrom'>,
+      actor: Actor
+    ) =>
+      Effect.gen(function* () {
+        // Each addressing has its own cause, so a draft that comes back to someone lands in their Inbox again.
+        const addressing = yield* ids.next
+
+        yield* notifications.notify({
+          workspaceId: project.workspaceId,
+          kind: 'update_drafted',
+          owner: draft.addresseeId,
+          subject: draftSubject(draft.id),
+          cause: `${draft.id}:${addressing}`,
+          payload: { projectId: project.id, projectName: project.name, writtenFrom: draft.writtenFrom },
+          actor
+        })
+      })
+
+    const resolveDraftItem = (draftId: MissionUpdateId) =>
+      notifications.resolve({ subject: draftSubject(draftId), kinds: ['update_drafted'] })
+
+    /** The draft comes from its drafter, whoever moved it, so a person who readdresses it to themselves still gets it. */
+    const drafterActor = (drafter: Drafter): Actor =>
+      drafter.kind === 'person'
+        ? { type: 'human', id: drafter.userId }
+        : { type: 'agent', id: drafter.runId === undefined ? drafter.agent : `run:${drafter.runId}` }
+
+    /** Sends each unposted draft to whom the rule picks now, passing over `leaving`; a draft nobody can approve is discarded. */
+    const readdress = (project: Mission, leaving?: UserId) =>
+      Effect.gen(function* () {
+        for (const draft of yield* missions.draftsIn(project.id)) {
+          const runId = draft.drafter.kind === 'agent' ? draft.drafter.runId : undefined
+          const deliveryOwner = runId === undefined ? undefined : yield* missions.deliveryOwnerOf(runId)
+          const addressee = yield* addresseeOf(project, deliveryOwner, leaving)
+
+          if (addressee === draft.addresseeId) continue
+
+          if (addressee === undefined) {
+            if (!(yield* missions.discardDraft(draft.id))) continue
+            yield* resolveDraftItem(draft.id)
+
+            if (runId !== undefined) yield* missions.noteDraftDropped(runId, draft)
+            continue
+          }
+
+          if (!(yield* missions.readdressDraft(draft.id, addressee))) continue
+          yield* resolveDraftItem(draft.id)
+          yield* notifyAddressee(
+            project,
+            { id: draft.id, addresseeId: addressee, writtenFrom: draft.writtenFrom },
+            drafterActor(draft.drafter)
+          )
+        }
       })
 
     const refuseStranger = (workspaceId: string, leadId: UserId | null | undefined) =>
@@ -568,7 +673,8 @@ export const MissionCommandsLive = Layer.effect(
     const revise = <E>(
       input: OfProject & ByActor,
       verb: string,
-      change: (project: Mission) => Effect.Effect<Mission, E>
+      change: (project: Mission) => Effect.Effect<Mission, E>,
+      readdressing: (before: Mission, after: Mission) => boolean = () => false
     ) =>
       transaction.run(
         Effect.gen(function* () {
@@ -580,6 +686,8 @@ export const MissionCommandsLive = Layer.effect(
             return yield* new MissionChanged({ projectId: current.id })
 
           yield* recorded(input, verb, next.id)
+
+          if (readdressing(current, next)) yield* readdress(next)
 
           return yield* viewOf(next)
         })
@@ -677,33 +785,40 @@ export const MissionCommandsLive = Layer.effect(
         if (visibility !== undefined && input.actor.type !== 'human')
           return yield* new PeopleOnly({ action: "change a Project's visibility" })
 
-        return yield* revise(input, 'updated', current =>
-          Effect.gen(function* () {
-            yield* refuseStranger(input.workspaceId, input.leadId)
+        return yield* revise(
+          input,
+          'updated',
+          current =>
+            Effect.gen(function* () {
+              yield* refuseStranger(input.workspaceId, input.leadId)
 
-            if (input.plannedVersion !== undefined) yield* refuseUnplannable(input, current)
+              if (input.plannedVersion !== undefined) yield* refuseUnplannable(input, current)
 
-            const shared =
-              visibility === undefined ? current : withVisibility(current, visibility, UserId.make(input.actor.id))
+              const shared =
+                visibility === undefined ? current : withVisibility(current, visibility, UserId.make(input.actor.id))
 
-            const { description: _, leadId: __, targetDate: ___, plannedVersion: ____, ...rest } = current
-            const plannedVersion = input.plannedVersion === undefined ? current.plannedVersion : input.plannedVersion
-            const description = input.description ?? current.description
-            const leadId = input.leadId === undefined ? current.leadId : input.leadId
-            const targetDate = input.targetDate === undefined ? current.targetDate : input.targetDate
+              const { description: _, leadId: __, targetDate: ___, plannedVersion: ____, ...rest } = current
+              const plannedVersion = input.plannedVersion === undefined ? current.plannedVersion : input.plannedVersion
+              const description = input.description ?? current.description
+              const leadId = input.leadId === undefined ? current.leadId : input.leadId
+              const targetDate = input.targetDate === undefined ? current.targetDate : input.targetDate
 
-            return new Mission({
-              ...rest,
-              visibility: shared.visibility,
-              memberIds: shared.memberIds,
-              ...(input.name === undefined ? undefined : { name: input.name }),
-              ...(input.status === undefined ? undefined : { status: input.status }),
-              ...(description === undefined || description === '' ? undefined : { description }),
-              ...(leadId === undefined || leadId === null ? undefined : { leadId }),
-              ...(targetDate === undefined || targetDate === null ? undefined : { targetDate }),
-              ...(plannedVersion === undefined || plannedVersion === null ? undefined : { plannedVersion })
-            })
-          })
+              return new Mission({
+                ...rest,
+                visibility: shared.visibility,
+                memberIds: shared.memberIds,
+                ...(input.name === undefined ? undefined : { name: input.name }),
+                ...(input.status === undefined ? undefined : { status: input.status }),
+                ...(description === undefined || description === '' ? undefined : { description }),
+                ...(leadId === undefined || leadId === null ? undefined : { leadId }),
+                ...(targetDate === undefined || targetDate === null ? undefined : { targetDate }),
+                ...(plannedVersion === undefined || plannedVersion === null ? undefined : { plannedVersion })
+              })
+            }),
+          (before, after) =>
+            before.leadId !== after.leadId ||
+            before.visibility !== after.visibility ||
+            before.memberIds.length !== after.memberIds.length
         )
       }),
       addMember: Effect.fn('ProjectCommands.addMember')(function* (input) {
@@ -718,10 +833,14 @@ export const MissionCommandsLive = Layer.effect(
         )
       }),
       removeMember: Effect.fn('ProjectCommands.removeMember')(function* (input) {
-        return yield* revise(input, 'member_removed', current =>
-          Effect.map(Effect.fromResult(membersWithout(current, input.userId)), memberIds =>
-            projectWith(current, memberIds)
-          )
+        return yield* revise(
+          input,
+          'member_removed',
+          current =>
+            Effect.map(Effect.fromResult(membersWithout(current, input.userId)), memberIds =>
+              projectWith(current, memberIds)
+            ),
+          () => true
         )
       }),
       postUpdate: Effect.fn('ProjectCommands.postUpdate')(function* (input) {
@@ -739,6 +858,7 @@ export const MissionCommandsLive = Layer.effect(
               id: MissionUpdateId.make(yield* ids.next),
               projectId: project.id,
               authorId,
+              drafter: { kind: 'person', userId: authorId },
               health: input.health,
               note: input.note,
               postedAt: yield* now
@@ -752,43 +872,58 @@ export const MissionCommandsLive = Layer.effect(
         )
       }),
       draftUpdate: Effect.fn('ProjectCommands.draftUpdate')(function* (input) {
-        yield* refuseStranger(input.workspaceId, input.ownerId)
-
         return yield* transaction.run(
           Effect.gen(function* () {
             const project = yield* projectIn(missions, input.workspaceId, input.projectId)
+            const replayed = Option.getOrUndefined(yield* missions.byDraftKey(project.id, input.draftKey))
 
-            const earlier =
-              input.runId === undefined ? undefined : Option.getOrUndefined(yield* missions.draftByRun(input.runId))
+            if (replayed !== undefined) return draftView(replayed.draft, replayed.postedAt)
 
-            if (earlier !== undefined) return draftView(earlier)
+            const addresseeId = yield* addresseeOf(project, input.deliveryOwnerId)
 
-            // A newer draft supersedes the owner's unposted ones, so their Inbox holds one per Project.
-            for (const stale of yield* missions.draftsOf(project.id, input.ownerId))
-              if (yield* missions.discardDraft(stale.id))
-                yield* notifications.resolve({ subject: draftSubject(stale.id), kinds: ['update_drafted'] })
+            if (addresseeId === undefined) return yield* new NoDraftRecipient({ projectId: project.id })
+
+            const drafter: Drafter =
+              input.actor.type === 'human'
+                ? { kind: 'person', userId: UserId.make(input.actor.id) }
+                : {
+                    kind: 'agent',
+                    agent: input.agent ?? input.actor.id,
+                    ...(input.runId === undefined ? undefined : { runId: input.runId })
+                  }
 
             const draft = new MissionUpdateDraft({
               id: MissionUpdateId.make(yield* ids.next),
               projectId: project.id,
-              ownerId: input.ownerId,
+              addresseeId,
+              drafter,
+              draftKey: input.draftKey,
               health: input.health,
               note: input.note,
               writtenFrom: input.writtenFrom,
               draftedAt: yield* now
             })
 
-            yield* missions.insertDraft(project.workspaceId, draft, input.runId)
+            if (!(yield* missions.insertDraft(project.workspaceId, draft))) {
+              const raced = yield* missions.byDraftKey(project.id, input.draftKey)
+
+              return Option.isSome(raced)
+                ? draftView(raced.value.draft, raced.value.postedAt)
+                : yield* Effect.die(new Error(`Draft key ${input.draftKey} conflicted but holds no Update`))
+            }
+
+            if (input.runId !== undefined)
+              for (const stale of yield* missions.draftsIn(project.id))
+                if (
+                  stale.id !== draft.id &&
+                  stale.drafter.kind === 'agent' &&
+                  stale.drafter.runId === input.runId &&
+                  (yield* missions.discardDraft(stale.id))
+                )
+                  yield* resolveDraftItem(stale.id)
+
             yield* recorded(input, 'update_drafted', project.id)
-            yield* notifications.notify({
-              workspaceId: project.workspaceId,
-              kind: 'update_drafted',
-              owner: draft.ownerId,
-              subject: draftSubject(draft.id),
-              cause: draft.id,
-              payload: { projectId: project.id, projectName: project.name, writtenFrom: draft.writtenFrom },
-              actor: input.actor
-            })
+            yield* notifyAddressee(project, draft, input.actor)
 
             return draftView(draft)
           })
@@ -797,12 +932,13 @@ export const MissionCommandsLive = Layer.effect(
       postDraft: Effect.fn('ProjectCommands.postDraft')(function* (input) {
         return yield* transaction.run(
           Effect.gen(function* () {
-            const { project, draft } = yield* ownDraft(input)
+            const { project, draft, approver } = yield* approvableDraft(input)
 
             const update = new MissionUpdate({
               id: draft.id,
               projectId: project.id,
-              authorId: draft.ownerId,
+              authorId: approver,
+              drafter: draft.drafter,
               health: input.health,
               note: input.note,
               postedAt: yield* now
@@ -812,7 +948,7 @@ export const MissionCommandsLive = Layer.effect(
               return yield* new DraftNotFound({ draftId: draft.id })
 
             yield* recorded(input, 'update_posted', project.id)
-            yield* notifications.resolve({ subject: draftSubject(draft.id), kinds: ['update_drafted'] })
+            yield* resolveDraftItem(draft.id)
 
             return updateView(update)
           })
@@ -821,14 +957,26 @@ export const MissionCommandsLive = Layer.effect(
       discardDraft: Effect.fn('ProjectCommands.discardDraft')(function* (input) {
         return yield* transaction.run(
           Effect.gen(function* () {
-            const { project, draft } = yield* ownDraft(input)
+            const { project, draft } = yield* approvableDraft(input)
 
             if (!(yield* missions.discardDraft(draft.id))) return yield* new DraftNotFound({ draftId: draft.id })
 
             yield* recorded(input, 'update_discarded', project.id)
-            yield* notifications.resolve({ subject: draftSubject(draft.id), kinds: ['update_drafted'] })
+            yield* resolveDraftItem(draft.id)
           })
         )
+      }),
+      releaseAddressee: Effect.fn('ProjectCommands.releaseAddressee')(function* (input) {
+        const waiting = yield* missions.draftsAddressedTo(input.userId, input.workspaceId)
+
+        for (const projectId of new Set(waiting.map(draft => draft.projectId)))
+          yield* transaction.run(
+            Effect.gen(function* () {
+              const project = Option.getOrUndefined(yield* missions.find(projectId))
+
+              if (project !== undefined) yield* readdress(project, input.userId)
+            })
+          )
       }),
       delete: Effect.fn('ProjectCommands.delete')(function* (input) {
         return yield* transaction.run(

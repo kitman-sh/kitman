@@ -389,10 +389,32 @@ export class MissionRepository extends Context.Service<
     readonly postUpdate: (workspaceId: string, update: MissionUpdate) => Effect.Effect<void>
     readonly updatesOf: (projectId: MissionId) => Effect.Effect<readonly MissionUpdate[]>
     readonly updatesIn: (workspaceId: string) => Effect.Effect<readonly MissionUpdate[]>
-    readonly insertDraft: (workspaceId: string, draft: MissionUpdateDraft, runId?: string) => Effect.Effect<void>
+    /** False when the Mission already holds an Update under the draft's key. */
+    readonly insertDraft: (workspaceId: string, draft: MissionUpdateDraft) => Effect.Effect<boolean>
     readonly findDraft: (draftId: MissionUpdateId) => Effect.Effect<Option.Option<MissionUpdateDraft>>
-    readonly draftByRun: (runId: string) => Effect.Effect<Option.Option<MissionUpdateDraft>>
-    readonly draftsOf: (projectId: MissionId, ownerId: UserId) => Effect.Effect<readonly MissionUpdateDraft[]>
+    /** The Update or draft the drafter wrote under `draftKey`, posted or not. */
+    readonly byDraftKey: (
+      projectId: MissionId,
+      draftKey: string
+    ) => Effect.Effect<Option.Option<{ readonly draft: MissionUpdateDraft; readonly postedAt?: Date }>>
+    /** The Mission's unposted drafts, oldest first. */
+    readonly draftsIn: (projectId: MissionId) => Effect.Effect<readonly MissionUpdateDraft[]>
+    readonly draftsOf: (projectId: MissionId, addresseeId: UserId) => Effect.Effect<readonly MissionUpdateDraft[]>
+    /** The unposted drafts waiting for this person, in one Workspace or in all of them. */
+    readonly draftsAddressedTo: (
+      addresseeId: UserId,
+      workspaceId?: string
+    ) => Effect.Effect<readonly MissionUpdateDraft[]>
+    /** False when it was posted or discarded first. */
+    readonly readdressDraft: (draftId: MissionUpdateId, addresseeId: UserId) => Effect.Effect<boolean>
+    /** The owner of the Vision the Mission serves, whoever reads. */
+    readonly visionOwnerOf: (projectId: MissionId) => Effect.Effect<UserId | undefined>
+    /** The person the Run acts for. */
+    readonly deliveryOwnerOf: (runId: string) => Effect.Effect<UserId | undefined>
+    /** Those of these people who are in the Mission's Workspace and may see it. */
+    readonly seenBy: (projectId: MissionId, userIds: readonly UserId[]) => Effect.Effect<readonly UserId[]>
+    /** Notes on the drafting Run that its draft was discarded because nobody could approve it. */
+    readonly noteDraftDropped: (runId: string, draft: MissionUpdateDraft) => Effect.Effect<void>
     /** Posts the draft as `update`; false when it was posted or discarded first. */
     readonly publishDraft: (workspaceId: string, update: MissionUpdate) => Effect.Effect<boolean>
     /** False when it was posted or discarded first. */

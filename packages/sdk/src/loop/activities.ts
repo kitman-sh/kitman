@@ -577,7 +577,11 @@ export const ProjectActivityResult = Schema.Struct({
 
 export type ProjectActivityResult = typeof ProjectActivityResult.Type
 
-/** A draft Mission Update for the person the Run acts for, who reviews and posts it. */
+/**
+ * A draft Mission Update for the first of the Mission's lead, its Vision's owner and the person the Run acts for who
+ * can see it. The Step's name keys it: called again under that name it is the same draft, posted or not; under a new
+ * name it replaces the Run's unposted draft.
+ */
 export const DraftUpdateRequest = Schema.Struct({
   missionId: Schema.String,
   health: Health,
@@ -672,6 +676,14 @@ export type LiveBranch = typeof LiveBranch.Type
 export const LiveBranches = Schema.Struct({ branches: Schema.Array(LiveBranch) })
 
 export type LiveBranches = typeof LiveBranches.Type
+
+/**
+ * The Run's Task's acceptance criteria as the Task has them when the Step runs; absent for a Run without a Task, or whose
+ * Task moved to a Team the Workspace cannot see.
+ */
+export const TaskCriteria = Schema.Struct({ acceptanceCriteria: Schema.optionalKey(Schema.Array(Schema.String)) })
+
+export type TaskCriteria = typeof TaskCriteria.Type
 
 export const ChangeRequestStep = defineStep({
   id: 'changeRequest',
@@ -1093,6 +1105,15 @@ export const LiveBranchesStep = defineStep({
   double: () => Effect.succeed({ branches: [] })
 })
 
+export const TaskCriteriaStep = defineStep({
+  id: 'taskCriteria',
+  kind: 'task_criteria',
+  capability: undefined,
+  request: Schema.Struct({}),
+  result: TaskCriteria,
+  double: () => Effect.succeed({})
+})
+
 /** Every Step Kitman performs for a Loop; a Runner and `testLoop` provide each one's service. */
 export const hostSteps = [
   ChangeRequestStep,
@@ -1126,7 +1147,8 @@ export const hostSteps = [
   DeployTargetStep,
   MergedChangeRequestStep,
   LiveBranchesStep,
-  RecordRevertStep
+  RecordRevertStep,
+  TaskCriteriaStep
 ] as const
 
 export type KitmanHostStep = (typeof hostSteps)[number]
@@ -1322,3 +1344,6 @@ export const recordRevert = RecordRevertStep.step
  * branch with a Release cut from it since anything last merged from it into the merged-into branch. By name, each once.
  */
 export const liveBranches = LiveBranchesStep.step
+
+/** The Run's Task's acceptance criteria, read when the Step runs, so they show edits a person made since the Run started. */
+export const taskCriteria = (name: string) => TaskCriteriaStep.step(name, {})

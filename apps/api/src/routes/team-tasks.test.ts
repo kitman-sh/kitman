@@ -56,6 +56,7 @@ import {
   TeamKey,
   TeamNotFound,
   TriageRefused,
+  MissionUpdateId,
   UserId,
   WorkflowStateId,
   TaskBatchFailed
@@ -327,6 +328,7 @@ function testApp(
         draftUpdate: unused,
         postDraft: unused,
         discardDraft: unused,
+        releaseAddressee: unused,
         addMember: unused,
         removeMember: unused,
         ...projectCommands
@@ -1146,6 +1148,27 @@ describe('Task routes', () => {
         '/initiatives/launch/tasks'
       ])
         expect((yield* call('GET', path)).status).toBe(404)
+    })
+  )
+
+  it.effect('an approved draft names its drafter and approver', () =>
+    Effect.gen(function* () {
+      const approved = {
+        id: MissionUpdateId.make('draft-1'),
+        projectId: launch.id,
+        authorId: UserId.make('user_1'),
+        draftedBy: { kind: 'agent' as const, agent: 'PM', runId: 'run-1' },
+        approvedBy: UserId.make('user_1'),
+        health: 'at_risk' as const,
+        note: 'Retrying.',
+        postedAt: '2026-10-25T00:00:00.000Z'
+      }
+
+      const { call } = testApp({}, {}, { postDraft: () => Effect.succeed(approved) })
+
+      expect(
+        yield* call('POST', '/missions/launch/drafts/draft-1/post', { health: 'at_risk', note: 'Retrying.' })
+      ).toEqual({ status: 200, json: approved })
     })
   )
 

@@ -96,6 +96,19 @@ describe('checkDockerDaemonArgs', () => {
   })
 })
 
+describe("A check's Docker containers", () => {
+  it("run in the Runner's slice when given it, and where Docker puts them without", () => {
+    const parent = 'kitman-runner.slice'
+    const daemon = { name: 'd', image: 'docker@sha256:abc', labels: [], network: 'n', mirror: 'http://10.0.0.3:5000' }
+    const mirror = { name: 'm', image: 'registry@sha256:abc', labels: [], network: 'o', volume: 'v' }
+
+    expect(values('--cgroup-parent', checkDockerDaemonArgs({ ...daemon, cgroupParent: parent }))).toEqual([parent])
+    expect(values('--cgroup-parent', checkRegistryMirrorArgs({ ...mirror, cgroupParent: parent }))).toEqual([parent])
+    expect(values('--cgroup-parent', checkDockerDaemonArgs(daemon))).toEqual([])
+    expect(values('--cgroup-parent', checkRegistryMirrorArgs(mirror))).toEqual([])
+  })
+})
+
 describe('checkRegistryMirrorArgs', () => {
   const mirror = checkRegistryMirrorArgs({
     name: 'kitman-check-docker-mirror-1',

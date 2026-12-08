@@ -64,6 +64,7 @@ import {
 import { ApplicationError } from './errors'
 import { decodeInstantCursor, encodeInstantCursor } from './instant-cursor'
 import { storeEventIn } from './event.service'
+import { settleTaskReleasesIn, tasksInRelease } from './task-releases'
 import { intakeIn } from './program-events'
 import type { Transaction } from './program-journal'
 import type { ChangeRequestRepository } from './program-run.store'
@@ -328,7 +329,10 @@ export const recordReleaseIn = (tx: Transaction, facts: ReleaseFacts) =>
 
     yield* announceIn(tx, release)
 
-    if (changed) yield* announceTaskDelivery(tx, release.workspaceId)
+    if (changed) {
+      yield* settleTaskReleasesIn(tx, yield* tasksInRelease(tx, release.id))
+      yield* announceTaskDelivery(tx, release.workspaceId)
+    }
 
     return release
   })
@@ -513,6 +517,7 @@ export const readPendingReleases = Effect.gen(function* () {
                 .values(read.commits.slice(start, start + 1000).map(revision => ({ releaseId: release.id, revision })))
                 .onConflictDoNothing()
 
+            yield* settleTaskReleasesIn(tx, yield* tasksInRelease(tx, updated.id))
             yield* announceIn(tx, updated)
             yield* announceTaskDelivery(tx, updated.workspaceId)
           })
@@ -662,6 +667,8 @@ export const applyReleasedMilestones = Effect.gen(function* () {
       .transaction(tx =>
         Effect.gen(function* () {
           yield* tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, taskId)).for('no key update')
+
+          yield* settleTaskReleasesIn(tx, [taskId])
 
           // The newest Release moves the Task; the older ones are only marked applied.
           for (const { releaseId } of yield* releasedDue(tx, taskId))

@@ -6,6 +6,7 @@ import { and, eq, inArray, isNull } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError } from './errors'
 import type { Transaction } from './program-journal'
+import { settleTaskReleasesIn } from './task-releases'
 
 /** A link that stands: an unlinked one is only a suppression. */
 export const linked = isNull(changeRequestTasks.unlinkedAt)
@@ -64,14 +65,16 @@ const linkable = (db: Transaction, link: Link) =>
   })
 
 /** A merged ChangeRequest's links are part of its Tasks' deliveries. */
-const announceLink = (db: Transaction, changeRequestId: string) =>
+const announceLink = (db: Transaction, changeRequestId: string, taskId: string) =>
   Effect.gen(function* () {
     const [changeRequest] = yield* db
       .select({ workspaceId: changeRequests.workspaceId, status: changeRequests.status })
       .from(changeRequests)
       .where(eq(changeRequests.id, changeRequestId))
 
-    if (changeRequest?.status === 'merged') yield* announceTaskDelivery(db, changeRequest.workspaceId)
+    if (changeRequest?.status !== 'merged') return
+    yield* settleTaskReleasesIn(db, [taskId])
+    yield* announceTaskDelivery(db, changeRequest.workspaceId)
   })
 
 /**
@@ -97,7 +100,7 @@ export const linkBySignal = (db: Transaction, link: Link) =>
       .onConflictDoNothing()
       .returning({ taskId: changeRequestTasks.taskId })
 
-    if (inserted.length > 0) yield* announceLink(db, link.changeRequestId)
+    if (inserted.length > 0) yield* announceLink(db, link.changeRequestId, link.taskId)
 
     return inserted.length > 0
   })
@@ -144,7 +147,7 @@ export const linkByHand = (db: Transaction, link: Link) =>
 
     const linkedNow = before === undefined || before.unlinkedAt !== null
 
-    if (linkedNow) yield* announceLink(db, link.changeRequestId)
+    if (linkedNow) yield* announceLink(db, link.changeRequestId, link.taskId)
 
     return linkedNow
   })
@@ -162,7 +165,7 @@ export const unlink = (db: Transaction, changeRequestId: string, taskId: string)
       )
       .returning({ taskId: changeRequestTasks.taskId })
 
-    if (updated.length > 0) yield* announceLink(db, changeRequestId)
+    if (updated.length > 0) yield* announceLink(db, changeRequestId, taskId)
 
     return updated.length > 0
   })

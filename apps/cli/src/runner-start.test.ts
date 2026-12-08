@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from '@effect/vitest'
+import { hostname } from 'node:os'
 // The CLI loads it on first use, which would run while the test clock moves.
 import { runnerSliceName, type StepScopes } from '@kitman/agent-runtime'
 import {
@@ -26,6 +27,7 @@ import { readAuthStore, storeAgentCredential, writeAuthStore } from './auth'
 import {
   ContainerMarkers,
   OpenRunnerRpc,
+  RunnerDockerDaemon,
   RunnerProcCgroupFile,
   RunnerMachine,
   type RunnerMachineValue,
@@ -1478,7 +1480,18 @@ describe('kitman runner start on herdr-core', () => {
 
   const SliceReport = Schema.Struct({
     problems: Schema.Array(Schema.Struct({ code: Schema.String })),
-    appliedSettings: Schema.Struct({ outsideSlice: Schema.optionalKey(Schema.Boolean) })
+    appliedSettings: Schema.Struct({
+      outsideSlice: Schema.optionalKey(Schema.Boolean),
+      containersOutsideSlice: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            replicaId: Schema.String,
+            replicaName: Schema.String,
+            outside: Schema.Array(Schema.Struct({ containers: Schema.String, reason: Schema.String }))
+          })
+        )
+      )
+    })
   })
 
   const userManager = '0::/user.slice/user-1000.slice/user@1000.service'
@@ -1537,6 +1550,76 @@ describe('kitman runner start on herdr-core', () => {
 
               expect(first?.problems.some(each => each.code === 'service_outside_slice')).toBe(problem)
               expect(first?.appliedSettings.outsideSlice === true).toBe(outsideSlice)
+            })
+          )
+      )
+
+    const daemons = [
+      {
+        daemon: 'root',
+        rootless: false,
+        outside: [
+          {
+            containers: 'The Docker containers its Steps and checks start',
+            reason: expect.stringContaining('system.slice/docker.service')
+          }
+        ]
+      },
+      {
+        daemon: "its user's rootless",
+        rootless: true,
+        outside: [
+          { containers: expect.stringContaining('BuildKit'), reason: expect.any(String) },
+          { containers: expect.stringContaining('buildx builder'), reason: expect.any(String) },
+          { containers: expect.stringContaining('starts again'), reason: expect.any(String) }
+        ]
+      }
+    ]
+
+    for (const { daemon, rootless, outside } of daemons)
+      it.live(
+        `under ${daemon} Docker, it reports ${rootless ? 'only what Docker cannot put in its slice' : 'its containers outside its slice, and why'}`,
+        () =>
+          cliTest(home =>
+            Effect.gen(function* () {
+              const file = `${home}/cgroup`
+              yield* writeText(file, `${placements[1]?.cgroup}\n`)
+              const core = makeFakeHerdrCore()
+              yield* storeRunnerCredential
+
+              const rpc = yield* fakeRunnerRpc(undefined)
+              const kitman = fakeKitman(withSettings(() => ({})))
+
+              const runner = yield* Effect.forkChild(
+                start(kitman.fetch, rpc.open).pipe(
+                  onCore(core),
+                  Effect.provideService(RunnerProcCgroupFile, file),
+                  Effect.provideService(RunnerMachine, Effect.succeed(scopedMachine())),
+                  Effect.provideService(RunnerDockerDaemon, {
+                    kind: 'daemon',
+                    daemon: { cgroupDriver: 'systemd', cgroupVersion: '2', rootless, name: hostname() },
+                    socket: '/run/user/1000/docker.sock',
+                    socketOwner: process.getuid?.()
+                  })
+                )
+              )
+
+              const reported = () =>
+                kitman.calls.flatMap(({ route, body }) =>
+                  route === 'POST /v1/runners/runner-1/heartbeat'
+                    ? Option.toArray(Schema.decodeUnknownOption(SliceReport)(body))
+                    : []
+                )
+
+              yield* Effect.sleep('100 millis').pipe(Effect.repeat({ until: () => reported().length > 0, times: 400 }))
+              yield* Fiber.interrupt(runner)
+
+              const [first] = reported()
+
+              expect(first, 'a heartbeat with its applied settings').toBeDefined()
+              expect(first?.appliedSettings.containersOutsideSlice).toEqual([
+                { replicaId: expect.any(String), replicaName: expect.any(String), outside }
+              ])
             })
           )
       )

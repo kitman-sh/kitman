@@ -98,6 +98,7 @@ describe('Step processes', () => {
 
         const containers: StepContainers = {
           environment: (runnerId, attemptId) => Effect.succeed({ DOCKER_HOST: `unix:///${runnerId}/${attemptId}` }),
+          checkEnvironment: () => Effect.succeed({}),
           remove: label =>
             Effect.sync(() => {
               removed.push(label)
@@ -142,6 +143,7 @@ describe('Step processes', () => {
 
       const containers: StepContainers = {
         environment: () => Effect.succeed({ DOCKER_HOST: 'unix:///docker.sock' }),
+        checkEnvironment: () => Effect.succeed({}),
         remove: () =>
           Effect.andThen(
             Effect.sync(() => (removals += 1)),

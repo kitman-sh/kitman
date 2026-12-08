@@ -107,6 +107,7 @@ type CreateAuthConfig = {
   readonly cookieDomain?: string
   readonly onboarding?: SignInOnboardingSlot['Service']
   readonly erasure?: PersonErasureSlot['Service']
+  readonly departure?: MemberDepartureSlot['Service']
 }
 
 export type SignedInUser = {
@@ -132,6 +133,12 @@ export class PersonErasureSlot extends Context.Service<
   PersonErasureSlot,
   { current: ((userId: string) => Promise<void>) | undefined }
 >()('PersonErasureSlot') {}
+
+/** Filled once the services that act on a person leaving a Workspace exist. */
+export class MemberDepartureSlot extends Context.Service<
+  MemberDepartureSlot,
+  { current: ((member: RemovedMember) => Promise<void>) | undefined }
+>()('MemberDepartureSlot') {}
 
 type CliOAuthProviderConfig = {
   readonly cliOauthClientId?: string
@@ -370,7 +377,10 @@ export function createAuthOptions(config: CreateAuthConfig) {
 
         const member = removed ? removedMember(ctx.context.returned) : undefined
 
-        if (member !== undefined) return removeScopedMemberships(config.db, member)
+        const departed = (member: RemovedMember) =>
+          removeScopedMemberships(config.db, member).then(() => config.departure?.current?.(member))
+
+        if (member !== undefined) return departed(member)
 
         // A leave whose cleanup failed has already removed the member, so its retry finishes the cleanup.
         return ctx.path === '/organization/leave' && isMemberNotFound(ctx.context.returned)
@@ -381,7 +391,7 @@ export function createAuthOptions(config: CreateAuthConfig) {
                   : undefined
 
               return session !== null && RuntimeType.isString(organizationId)
-                ? removeScopedMemberships(config.db, { userId: session.user.id, organizationId })
+                ? departed({ userId: session.user.id, organizationId })
                 : undefined
             })
           : Promise.resolve()
@@ -597,6 +607,7 @@ const BetterAuthServiceLive = Layer.effect(
     const config = yield* AppConfig
     const onboarding = yield* SignInOnboardingSlot
     const erasure = yield* PersonErasureSlot
+    const departure = yield* MemberDepartureSlot
 
     const db = yield* Effect.acquireRelease(
       Effect.sync(() => createBetterAuthDb(Redacted.value(config.postgresUrl))),
@@ -619,7 +630,8 @@ const BetterAuthServiceLive = Layer.effect(
       cliOauthClientId: config.cliOauthClientId,
       ...(config.authCookieDomain ? { cookieDomain: config.authCookieDomain } : undefined),
       onboarding,
-      erasure
+      erasure,
+      departure
     })
 
     yield* encryptStoredOAuthTokens(db, auth)
@@ -632,7 +644,8 @@ export const BetterAuthLive = BetterAuthServiceLive.pipe(
   Layer.provideMerge(
     Layer.mergeAll(
       Layer.sync(SignInOnboardingSlot, () => ({ current: undefined })),
-      Layer.sync(PersonErasureSlot, () => ({ current: undefined }))
+      Layer.sync(PersonErasureSlot, () => ({ current: undefined })),
+      Layer.sync(MemberDepartureSlot, () => ({ current: undefined }))
     )
   )
 )

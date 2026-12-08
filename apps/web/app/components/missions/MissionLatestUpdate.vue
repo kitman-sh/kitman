@@ -119,6 +119,7 @@ const draftWithAgent = () =>
         <UBadge :color="card.latest.health.color" variant="soft" :label="card.latest.health.label" />
         <CommonTimestamp :at="card.latest.postedAt" />
       </p>
+      <p class="text-sm text-muted">{{ card.latest.byline }}</p>
       <p class="kitman-plan-update-note">{{ card.latest.note }}</p>
     </template>
     <p v-else-if="card?.empty" class="text-sm text-muted">{{ card.empty }}</p>

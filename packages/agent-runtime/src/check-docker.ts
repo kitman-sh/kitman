@@ -7,6 +7,7 @@ import type { ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
 import { publishedPort } from './check-postgres'
 import { EgressProxyImage } from './docker-sandbox'
+import { type CgroupParent, cgroupParentArgs } from './runner-slice'
 import { helperScriptPath } from './helper-scripts'
 
 /** The Docker daemon API's port, on the daemon's network and where a check's tunnel listens inside srt. */
@@ -91,9 +92,11 @@ export const checkDockerDaemonArgs = (input: {
   /** The registry mirror's URL, from which the daemon pulls Docker Hub's images. */
   readonly mirror: string
   readonly proxy?: string
+  readonly cgroupParent?: string
 }) => [
   'run',
   '--detach',
+  ...cgroupParentArgs(input.cgroupParent),
   '--name',
   input.name,
   ...input.labels.flatMap(([key, value]) => ['--label', `${key}=${value}`]),
@@ -135,10 +138,12 @@ export const checkRegistryMirrorArgs = (input: {
   readonly labels: readonly (readonly [string, string])[]
   readonly network: string
   readonly volume: string
+  readonly cgroupParent?: string
 }) => [
   'run',
   '--detach',
   '--rm',
+  ...cgroupParentArgs(input.cgroupParent),
   '--name',
   input.name,
   ...input.labels.flatMap(([key, value]) => ['--label', `${key}=${value}`]),
@@ -251,7 +256,7 @@ const randomHex = () =>
  * pinned by digest, whose cache volume the Runner's checks share. When the check's network is not open, the daemon's
  * network is internal and its only other way out is an egress proxy holding the check's allowlist. An API forwarder
  * publishes the daemon's API on the Runner's loopback. The mirror, the proxy and the forwarder reach their own sides
- * through a bridge of the check's own, whose containers cannot reach each other.
+ * through a bridge of the check's own, whose containers cannot reach each other. Each container runs in `cgroupParent`.
  */
 export const dockerCheckDaemon =
   (input: {
@@ -260,9 +265,11 @@ export const dockerCheckDaemon =
     readonly image: string
     readonly registryImage: string
     readonly proxyImage?: string
+    readonly cgroupParent?: CgroupParent
   }): StartCheckDocker =>
   ({ id, network: allowed }) =>
     Effect.gen(function* () {
+      const cgroupParent = input.cgroupParent === undefined ? undefined : yield* input.cgroupParent
       const run = `${dockerName(id)}-${randomHex()}`
       const daemon = `kitman-check-docker-${run}`
       const network = `kitman-check-docker-net-${run}`
@@ -339,7 +346,21 @@ export const dockerCheckDaemon =
         })
 
       const helper = (name: string, args: readonly string[]) =>
-        docker(['run', '--detach', '--rm', '--name', name, ...labelArgs, '--network', outside, ...args], '30 minutes')
+        docker(
+          [
+            'run',
+            '--detach',
+            '--rm',
+            ...cgroupParentArgs(cgroupParent),
+            '--name',
+            name,
+            ...labelArgs,
+            '--network',
+            outside,
+            ...args
+          ],
+          '30 minutes'
+        )
 
       yield* docker(
         checkRegistryMirrorArgs({
@@ -347,7 +368,8 @@ export const dockerCheckDaemon =
           image: input.registryImage,
           labels,
           network: outside,
-          volume: checkRegistryCacheVolume(input.runnerId)
+          volume: checkRegistryCacheVolume(input.runnerId),
+          ...(cgroupParent === undefined ? undefined : { cgroupParent })
         }),
         '30 minutes'
       )
@@ -377,7 +399,8 @@ export const dockerCheckDaemon =
           labels,
           network,
           mirror: mirrorUrl,
-          ...(proxy === undefined ? undefined : { proxy })
+          ...(proxy === undefined ? undefined : { proxy }),
+          ...(cgroupParent === undefined ? undefined : { cgroupParent })
         }),
         '30 minutes'
       )

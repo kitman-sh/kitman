@@ -4,7 +4,19 @@ import type { RunnerPriority } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
-import { applyRunnerPriority, runnerServiceOutsideSlice, runnerSliceName, runnerSlicePlacement } from './runner-slice'
+import {
+  applyRunnerPriority,
+  containersOutsideSlice,
+  dockerDaemonCgroups,
+  dockerEndpointOf,
+  type DockerProbe,
+  makeRunnerContainers,
+  type RunnerContainerOptions,
+  runnerContainerPlacement,
+  runnerServiceOutsideSlice,
+  runnerSliceName,
+  runnerSlicePlacement
+} from './runner-slice'
 
 const systemdScopesRun =
   process.platform === 'linux' &&
@@ -131,4 +143,176 @@ describe("A Runner's slice", () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
   })
+})
+
+describe("A Runner's Docker containers", () => {
+  const rootless = { cgroupDriver: 'systemd', cgroupVersion: '2', rootless: true, name: 'desk' }
+  const uid = 1000
+
+  const ownDaemon = {
+    kind: 'daemon' as const,
+    daemon: rootless,
+    socket: '/run/user/1000/docker.sock',
+    socketOwner: uid
+  }
+
+  const onLinux: RunnerContainerOptions = { scoped: true, platform: 'linux', uid, hostname: 'desk' }
+
+  it('reads the daemon from docker info: its cgroup driver and version, and whether it runs rootless', () => {
+    expect(
+      dockerDaemonCgroups('systemd\t2\t["name=seccomp,profile=builtin","name=rootless","name=cgroupns"]\tdesk\n')
+    ).toEqual(rootless)
+    expect(dockerDaemonCgroups('cgroupfs\t1\t["name=seccomp,profile=builtin"]\tlab')).toEqual({
+      cgroupDriver: 'cgroupfs',
+      cgroupVersion: '1',
+      rootless: false,
+      name: 'lab'
+    })
+    expect(dockerDaemonCgroups('')).toBeUndefined()
+  })
+
+  it('reads where Docker is from its host: a Unix socket, or another scheme', () => {
+    expect(dockerEndpointOf('unix:///run/user/1000/docker.sock')).toEqual({
+      kind: 'unix',
+      path: '/run/user/1000/docker.sock'
+    })
+    expect(dockerEndpointOf('ssh://builder@build-host')).toEqual({ kind: 'other', scheme: 'ssh' })
+    expect(dockerEndpointOf('tcp://127.0.0.1:2375')).toEqual({ kind: 'other', scheme: 'tcp' })
+  })
+
+  it("join its slice under its own user's rootless Docker on its machine, with systemd's driver on cgroup v2", () => {
+    expect(runnerContainerPlacement(runnerId, ownDaemon, onLinux)).toEqual({ kind: 'in_slice', cgroupParent: slice })
+  })
+
+  it('say why they stay outside its slice: a root daemon, another user, another driver, no user manager, another machine or off Linux', () => {
+    const outside = (probe: DockerProbe, options: Partial<RunnerContainerOptions> = {}) =>
+      runnerContainerPlacement(runnerId, probe, { ...onLinux, ...options })
+
+    const reason = (text: string) => ({ kind: 'outside', reason: expect.stringContaining(text) })
+
+    expect(outside({ ...ownDaemon, daemon: { ...rootless, rootless: false } })).toEqual(
+      reason('system.slice/docker.service')
+    )
+    expect(outside({ ...ownDaemon, socketOwner: 1001 })).toEqual(reason('another user'))
+    expect(outside(ownDaemon, { uid: undefined })).toEqual(reason('another user'))
+    expect(outside({ ...ownDaemon, daemon: { ...rootless, cgroupDriver: 'cgroupfs' } })).toEqual(reason('cgroupfs'))
+    expect(outside({ ...ownDaemon, daemon: { ...rootless, cgroupVersion: '1' } })).toEqual(reason('cgroup v1'))
+    expect(outside({ kind: 'other', scheme: 'ssh' })).toEqual(reason('over ssh'))
+    expect(outside({ kind: 'other', scheme: 'tcp' })).toEqual(reason('over tcp'))
+    expect(outside(ownDaemon, { scoped: false })).toEqual(reason('no systemd user manager'))
+    expect(outside(ownDaemon, { platform: 'darwin' })).toEqual(reason('darwin'))
+    expect(outside({ ...ownDaemon, daemon: { ...rootless, name: 'build-host' } })).toEqual(reason('build-host'))
+    expect(outside(ownDaemon, { hostname: undefined })).toEqual(reason('another machine'))
+  })
+
+  it('cannot tell where they go while Docker does not answer, and have nothing to place without Docker', () => {
+    expect(
+      runnerContainerPlacement(
+        runnerId,
+        { kind: 'unanswered', error: 'timed out', socket: '/run/docker.sock' },
+        onLinux
+      )
+    ).toEqual({
+      kind: 'unknown',
+      reason: expect.stringContaining('timed out')
+    })
+    expect(runnerContainerPlacement(runnerId, { kind: 'none' }, onLinux)).toEqual({ kind: 'none' })
+  })
+
+  it("names what Docker leaves outside even in its slice: BuildKit's builds and containers made before or elsewhere", () => {
+    expect(containersOutsideSlice({ kind: 'in_slice', cgroupParent: slice }).map(entry => entry.containers)).toEqual([
+      expect.stringContaining('BuildKit'),
+      expect.stringContaining('buildx builder'),
+      expect.stringContaining('starts again')
+    ])
+    expect(containersOutsideSlice({ kind: 'outside', reason: 'its daemon runs as root' })).toEqual([
+      { containers: 'The Docker containers its Steps and checks start', reason: 'its daemon runs as root' }
+    ])
+    expect(containersOutsideSlice({ kind: 'none' })).toEqual([])
+  })
+
+  it.effect(
+    'asks Docker again before a container starts while it last did not answer, and keeps what started unplaced',
+    () =>
+      Effect.gen(function* () {
+        const answers: DockerProbe[] = [
+          { kind: 'unanswered', error: 'restarting', socket: ownDaemon.socket },
+          { kind: 'unanswered', error: 'restarting', socket: ownDaemon.socket },
+          ownDaemon
+        ]
+
+        let asked = 0
+        const probe = Effect.sync(() => answers[Math.min(asked++, answers.length - 1)] ?? ownDaemon)
+        const containers = yield* makeRunnerContainers(runnerId, probe, onLinux)
+
+        expect(containers.outsideSlice()).toEqual([
+          expect.objectContaining({ reason: expect.stringContaining('restarting') })
+        ])
+
+        // Still no answer: the container starts with no parent, and the report keeps it.
+        expect(yield* containers.cgroupParent).toBeUndefined()
+        expect(containers.outsideSlice()).toContainEqual(
+          expect.objectContaining({
+            containers: 'The containers it may have started while Docker did not answer it',
+            uncertain: true
+          })
+        )
+
+        // Docker is back: the next one joins the slice, and Docker is not asked again while it answers.
+        expect(yield* containers.cgroupParent).toBe(slice)
+        expect(yield* containers.cgroupParent).toBe(slice)
+        expect(asked).toBe(3)
+        expect(containers.outsideSlice().map(entry => entry.containers)).toEqual([
+          expect.stringContaining('BuildKit'),
+          expect.stringContaining('buildx builder'),
+          expect.stringContaining('starts again'),
+          'The containers it may have started while Docker did not answer it'
+        ])
+      })
+  )
+
+  it.effect('moves its containers out of its slice, and says so, once a refresh finds a root daemon', () =>
+    Effect.gen(function* () {
+      let found: DockerProbe = ownDaemon
+
+      const containers = yield* makeRunnerContainers(
+        runnerId,
+        Effect.sync(() => found),
+        onLinux
+      )
+
+      expect(yield* containers.cgroupParent).toBe(slice)
+      found = { ...ownDaemon, daemon: { ...rootless, rootless: false } }
+      yield* containers.refresh
+
+      expect(yield* containers.cgroupParent).toBeUndefined()
+      expect(containers.outsideSlice()).toEqual([
+        { containers: 'The Docker containers its Steps and checks start', reason: expect.stringContaining('root') }
+      ])
+    })
+  )
+
+  it.effect(
+    'sends what it starts to the daemon a refresh found, so a switched Docker context is where it is placed',
+    () =>
+      Effect.gen(function* () {
+        let found: DockerProbe = { ...ownDaemon, socket: '/run/docker.sock', daemon: { ...rootless, rootless: false } }
+
+        const containers = yield* makeRunnerContainers(
+          runnerId,
+          Effect.sync(() => found),
+          onLinux
+        )
+
+        expect(yield* containers.target).toEqual({ socket: '/run/docker.sock', cgroupParent: undefined })
+        found = ownDaemon
+        yield* containers.refresh
+
+        expect(yield* containers.target).toEqual({ socket: ownDaemon.socket, cgroupParent: slice })
+        found = { kind: 'other', scheme: 'ssh' }
+        yield* containers.refresh
+
+        expect(yield* containers.target).toEqual({ socket: undefined, cgroupParent: undefined })
+      })
+  )
 })

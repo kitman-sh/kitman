@@ -3,6 +3,7 @@ import { guard, jsonSchema } from './schema'
 import type { JsonValue } from './runtime-type'
 import { describe, expect, test } from 'vitest'
 import {
+  mergeContainersOutsideSlice,
   runnerCapacitySlots,
   RunnerActivityList,
   runnerTakesAgentSteps,
@@ -1089,5 +1090,71 @@ describe('runnerCapacitySlots', () => {
         items: [{ runnerId: '01a23879-607c-7599-adbc-aab257b6d6e2', working: [], capacitySlots }]
       })
     ).toBe(true)
+  })
+})
+
+describe('mergeContainersOutsideSlice', () => {
+  const outside = [
+    { containers: 'The Docker containers its Steps and checks start', reason: 'its daemon runs as root' }
+  ]
+
+  const rootful = { replicaId: 'replica-1', replicaName: 'replica-desk', outside }
+
+  test("keeps a live replica's report until it sends its own, and drops a report with nothing outside", () => {
+    const live = new Map([
+      ['replica-1', 'replica-desk'],
+      ['replica-2', 'replica-lab']
+    ])
+
+    expect(
+      mergeContainersOutsideSlice(
+        [rootful],
+        [{ replicaId: 'replica-2', replicaName: 'replica-lab', outside: [] }],
+        live
+      )
+    ).toEqual([rootful])
+    expect(mergeContainersOutsideSlice([rootful], undefined, live)).toEqual([rootful])
+    expect(mergeContainersOutsideSlice([rootful], [{ ...rootful, outside: [] }], live)).toEqual([])
+  })
+
+  test('drops the report of a replica no longer live', () => {
+    expect(mergeContainersOutsideSlice([rootful], undefined, new Map([['replica-2', 'replica-lab']]))).toEqual([])
+  })
+
+  test('keeps the order of unchanged reports, one per replica under its registered name, and every live one', () => {
+    const lab = { replicaId: 'replica-2', replicaName: 'replica-lab', outside }
+
+    const live = new Map([
+      ['replica-1', 'replica-desk'],
+      ['replica-2', 'replica-lab']
+    ])
+
+    expect(mergeContainersOutsideSlice([rootful, lab], [rootful], live)).toEqual([rootful, lab])
+    expect(
+      mergeContainersOutsideSlice(
+        [],
+        [
+          { ...lab, replicaName: 'replica-desk' },
+          { ...lab, outside: [] }
+        ],
+        live
+      )
+    ).toEqual([])
+    expect(mergeContainersOutsideSlice([], [{ ...lab, replicaName: 'replica-desk' }], live)).toEqual([lab])
+
+    const many = Array.from({ length: 70 }, (_, index) => ({
+      replicaId: `r${index}`,
+      replicaName: `r${index}`,
+      outside
+    }))
+
+    const merged = mergeContainersOutsideSlice(
+      many,
+      undefined,
+      new Map(many.map(report => [report.replicaId, report.replicaName]))
+    )
+
+    expect(merged).toHaveLength(70)
+    expect(merged[0]?.replicaId).toBe('r0')
   })
 })

@@ -29,6 +29,7 @@ import { linked } from '../change-request-tasks'
 import { reverts } from '../delivery-target'
 import { ApplicationError } from '../errors'
 import { allRead, readersOf } from '../release-trigger'
+import { settleTaskReleasesIn } from '../task-releases'
 import { runManifest } from '../loop-catalog'
 import { deliveryOwnerOf } from '../notifications'
 import type { Transaction } from '../program-journal'
@@ -259,6 +260,11 @@ const recordRevertIn = (
       .update(changeRequests)
       .set({ revertedAt: now, revertedByRevision: revert.mergeRevision, updatedAt: now })
       .where(eq(changeRequests.id, original.id))
+
+    yield* settleTaskReleasesIn(
+      tx,
+      delivered.map(task => task.id)
+    )
 
     const progress = yield* TaskProgress
     const requester = yield* requesterOf(tx, run)

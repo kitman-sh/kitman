@@ -725,8 +725,17 @@ export const missionUpdates = pgTable(
     /** Unset while it is a draft, which only its author sees. */
     postedAt: timestamp('posted_at'),
     draftedAt: timestamp('drafted_at'),
-    /** The Run that drafted it, which drafts once. */
+    /** The Run that drafted it; its newer draft replaces its unposted one. */
     draftedByRunId: text('drafted_by_run_id').references(() => runs.id, { onDelete: 'set null' }),
+    /** The person who drafted it; unset when an agent did. */
+    draftedByUserId: text('drafted_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    /** The agent that drafted it; unset when a person did. */
+    draftedByAgent: text('drafted_by_agent'),
+    approvedByUserId: text('approved_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    /** The drafter's replay key, unique per Mission. */
+    draftKey: text('draft_key'),
+    /** Who may approve, edit or discard it while it is a draft. */
+    addresseeUserId: text('addressee_user_id').references(() => users.id, { onDelete: 'set null' }),
     writtenFromJson: jsonb('written_from_json').$type<{
       readonly runs: number
       readonly taskChanges: number
@@ -735,7 +744,8 @@ export const missionUpdates = pgTable(
   },
   table => [
     index('mission_updates_mission_posted_idx').on(table.missionId, table.postedAt),
-    uniqueIndex('mission_updates_drafted_by_run_uidx').on(table.draftedByRunId),
+    uniqueIndex('mission_updates_draft_key_uidx').on(table.missionId, table.draftKey),
+    index('mission_updates_drafted_by_run_idx').on(table.draftedByRunId),
     check(
       'mission_updates_posted_or_drafted_check',
       sql`${table.postedAt} IS NOT NULL OR ${table.draftedAt} IS NOT NULL`
@@ -2431,6 +2441,40 @@ export const releases = pgTable(
       .where(sql`${table.state} = 'pending'`),
     check('releases_source_check', sql`${table.source} IN ('run', 'forge')`),
     check('releases_state_check', sql`${table.state} IN ('pending', 'read', 'unreadable')`)
+  ]
+)
+
+/**
+ * When a Task became released, by the full Release that made it so, and the Mission and Vision it was in then. Leaving
+ * released, by a revert or a change not yet released, marks the row; becoming released again records another.
+ */
+export const taskReleases = pgTable(
+  'task_releases',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    missionId: text('mission_id').references(() => missions.id, { onDelete: 'set null' }),
+    visionId: text('vision_id').references(() => visions.id, { onDelete: 'set null' }),
+    releaseId: text('release_id').references(() => releases.id, { onDelete: 'set null' }),
+    releaseRunId: text('release_run_id').references(() => runs.id, { onDelete: 'set null' }),
+    releaseTag: text('release_tag').notNull(),
+    /** The full Release's publish time. */
+    releasedAt: timestamp('released_at').notNull(),
+    revertedAt: timestamp('reverted_at'),
+    /** Recorded by the migration for a Task already released then, with the Mission it was in at that time. */
+    backfilled: boolean('backfilled').default(false).notNull(),
+    createdAt: timestamp('created_at').notNull()
+  },
+  table => [
+    uniqueIndex('task_releases_task_released_uidx')
+      .on(table.taskId)
+      .where(sql`${table.revertedAt} IS NULL`),
+    index('task_releases_workspace_released_idx').on(table.workspaceId, table.releasedAt)
   ]
 )
 

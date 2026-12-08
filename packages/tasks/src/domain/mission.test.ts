@@ -70,6 +70,7 @@ const posted = (id: string, health: MissionHealth, at: string, projectId = 'laun
     id: MissionUpdateId.make(id),
     projectId: MissionId.make(projectId),
     authorId: UserId.make('ada'),
+    drafter: { kind: 'person', userId: UserId.make('ada') },
     health,
     note: `${health} at ${at}`,
     postedAt: new Date(at)

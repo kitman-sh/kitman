@@ -16,6 +16,7 @@ import {
   type StepError,
   stepName,
   syncBase,
+  taskCriteria,
   testsNotRunReasons,
   verify,
   VerifyResult
@@ -33,6 +34,7 @@ import {
   withoutOutput
 } from './change-request-body'
 import { blockingCount } from './convergence'
+import { isCriterionOf, sameCriteria } from './current-criteria'
 import { OutOfScopeFinding } from './out-of-scope'
 import review from './review'
 import { ReviewedScope } from './reviewed-scope'
@@ -102,6 +104,8 @@ const rally = {
   }),
   /** The last Review's judgement of the scope, when it made one. */
   scope: Schema.optionalKey(ReviewedScope),
+  /** The Task's acceptance criteria as Kitman read them just before the last Review, when the rally reads them. */
+  criteria: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The Reviews' findings kept apart as out of scope, as the last one left them. */
   outOfScope: Schema.Array(OutOfScopeFinding),
   /** Each Review round's blocking count, first to last, which decides whether a Rebuild may follow. */
@@ -200,6 +204,14 @@ const given = {
   }),
   scope: Schema.optional(ReviewedScope).annotate({
     description: "That earlier review's scope judgement, which the first round judges again."
+  }),
+  answeredCriteria: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description:
+      "The Task's acceptance criteria as Kitman read them when the implementer answered them. With it, each round reads them again before its Review, which judges them as the Task has them then."
+  }),
+  judgedCriteria: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description:
+      "The Task's acceptance criteria the earlier review that gave `earlier` and `scope` judged; when the Task has others now, the first round judges them afresh."
   })
 }
 
@@ -217,6 +229,8 @@ export class Reviewed extends Schema.TaggedClass<Reviewed>()('Reviewed', {
   verdicts: Schema.Array(RebuttalVerdict),
   scope: Schema.optionalKey(ReviewedScope),
   outOfScopeFindings: Schema.optionalKey(Schema.Array(OutOfScopeFinding)),
+  /** The Task's acceptance criteria as Kitman read them just before the Review. */
+  criteria: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The Review's Step. */
   review: Schema.String
 }) {}
@@ -279,10 +293,8 @@ export const reviewed = step('reviewed', {
         rebuttals,
         deliveredBy,
         outOfScopeFindings = [],
-        unmetCriteria = [],
-        metCriteria = [],
-        afterMergeCriteria = [],
-        scope: judged
+        answeredCriteria,
+        judgedCriteria
       } = payload
 
       // Reviewers see what will merge; a conflict the fixer cannot settle is left unsettled, not hidden.
@@ -317,6 +329,26 @@ export const reviewed = step('reviewed', {
       const failing = brokenChecks(head).map(check => check.name)
       const notRun = testsNotRunReasons(head)
 
+      // A person may edit the Task's criteria while the rally runs, so the Review judges them as the Task has them now.
+      const criteria =
+        answeredCriteria === undefined && judgedCriteria === undefined
+          ? undefined
+          : (yield* taskCriteria('criteria')).acceptanceCriteria
+
+      const answersEdited =
+        criteria !== undefined && answeredCriteria !== undefined && !sameCriteria(answeredCriteria, criteria)
+
+      const judgedEdited =
+        criteria !== undefined && judgedCriteria !== undefined && !sameCriteria(judgedCriteria, criteria)
+
+      const current = (named: readonly string[] = []) =>
+        criteria === undefined || !answersEdited ? named : named.filter(item => isCriterionOf(criteria, item))
+
+      const unmetCriteria = current(payload.unmetCriteria)
+      const metCriteria = current(payload.metCriteria)
+      const afterMergeCriteria = current(payload.afterMergeCriteria)
+      const judged = judgedEdited ? undefined : payload.scope
+
       const { findings, verdicts, scope, ...apart } = yield* call('review', review, {
         base: reviewBase,
         head: head.revision,
@@ -329,6 +361,7 @@ export const reviewed = step('reviewed', {
         ...(metCriteria.length === 0 ? undefined : { metCriteria }),
         ...(afterMergeCriteria.length === 0 ? undefined : { afterMergeCriteria }),
         ...(judged === undefined ? undefined : { scope: judged }),
+        ...(answersEdited || judgedEdited ? { criteriaEdited: true } : undefined),
         ...(outcome === undefined ? undefined : { outcome }),
         ...(failing.length === 0 ? undefined : { failing }),
         ...(notRun.length === 0 ? undefined : { notRun }),
@@ -341,6 +374,7 @@ export const reviewed = step('reviewed', {
         verdicts,
         ...(scope === undefined ? undefined : { scope }),
         ...(apart.outOfScopeFindings === undefined ? undefined : { outOfScopeFindings: apart.outOfScopeFindings }),
+        ...(criteria === undefined ? undefined : { criteria }),
         review: yield* stepName('review')
       })
     })
@@ -417,7 +451,7 @@ export const rallied = step('rallied', {
       let earlier = payload.earlier ?? []
       let { verified } = payload
       let previous: readonly string[] | undefined
-      let last: Pick<Settled, 'head' | 'settled' | 'scope' | 'review'> | undefined
+      let last: Pick<Settled, 'head' | 'settled' | 'scope' | 'criteria' | 'review'> | undefined
       const shown: ShownFailure[] = []
 
       for (let round = 1; ; round++) {
@@ -431,6 +465,7 @@ export const rallied = step('rallied', {
           reviewed: last?.head.revision ?? payload.reviewed,
           outOfScopeFindings: outOfScope.length === 0 ? undefined : outOfScope,
           scope: last === undefined ? payload.scope : last.scope,
+          judgedCriteria: last === undefined ? payload.judgedCriteria : last.criteria,
           known:
             fixesOpen && last !== undefined && rebuttals.length === 0 && onlyChecksBlock(last.settled)
               ? { head: last.head, shown: [...shown] }
@@ -475,6 +510,14 @@ export const rallied = step('rallied', {
 
         const settled = settledWith(checks)
 
+        // Rounds that judged other criteria do not say whether this one is converging.
+        if (
+          last?.criteria !== undefined &&
+          found.criteria !== undefined &&
+          !sameCriteria(last.criteria, found.criteria)
+        )
+          blockingCounts.length = 0
+
         blockingCounts.push(blockingCount(settled))
 
         // A dispute that stands stays in front of the reviewers when a broken check carries the rally on past it.
@@ -496,6 +539,7 @@ export const rallied = step('rallied', {
           head: quiet,
           settled: settledWith(checkFindings(quiet)),
           ...(found.scope === undefined ? undefined : { scope: found.scope }),
+          ...(found.criteria === undefined ? undefined : { criteria: found.criteria }),
           review: found.review
         }
 

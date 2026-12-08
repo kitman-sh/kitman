@@ -87,6 +87,7 @@ import { isJsonObject, type JsonValue } from '@kitman/core/runtime-type'
 import { inheritedEnvironment, srtCacheEnvironment, srtInheritedEnv, type SrtCommand } from './srt-sandbox'
 import { programLease, rpcRunFiles, uploadRunFile } from '@kitman-sh/sdk/program'
 import { tempDirectoryScoped } from './temp-directory'
+import type * as Scope from 'effect/Scope'
 import { threadBudgetCollision, threadBudgetEnvironment } from './thread-budget'
 
 /** Evidence Kitman already holds for a tree; that check is not run again. */
@@ -318,13 +319,17 @@ const checkSandboxPolicy = (
  */
 const checkGitEnvironment = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' }
 
+/** The environment that sends a host check's Docker clients through the Runner's Docker proxy, open for the scope. */
+export type HostDocker = (checkId: string) => Effect.Effect<Readonly<Record<string, string>>, never, Scope.Scope>
+
 const checkRunner =
   (
     work: SandboxedWork,
     sandbox: VerificationSandbox | undefined,
     cache: string,
     inherited: Readonly<Record<string, string>>,
-    threadBudget: number | undefined
+    threadBudget: number | undefined,
+    hostDocker: HostDocker | undefined
   ) =>
   (checkout: string) =>
   ({
@@ -359,11 +364,14 @@ const checkRunner =
         const output = onOutput === undefined ? undefined : { onOutput }
 
         if (sandbox === undefined || sandbox.backend === undefined) {
+          const placedDocker = docker === undefined && hostDocker !== undefined ? yield* hostDocker(work.id) : {}
+
           return yield* runShell(command, {
             cwd,
             extendEnv: false,
             env: {
               ...hostCheckEnvironment(docker),
+              ...placedDocker,
               ...env,
               TMPDIR: checkTmp,
               ...(postgres === undefined
@@ -1601,7 +1609,7 @@ const removeUntracked = (worktree: string, files: readonly string[]) =>
  * checks.
  */
 export const afterMergeRunner =
-  (sandbox: VerificationSandbox | undefined, threadBudget?: number): AfterMergeRun =>
+  (sandbox: VerificationSandbox | undefined, threadBudget?: number, hostDocker?: HostDocker): AfterMergeRun =>
   (work, worktree, command, args) =>
     Effect.gen(function* () {
       const { repoBinding } = work
@@ -1627,7 +1635,8 @@ export const afterMergeRunner =
         sandbox,
         cache,
         inherited,
-        threadBudget
+        threadBudget,
+        hostDocker
       )(worktree)
 
       yield* installIn(worktree, run)
@@ -1934,6 +1943,8 @@ export const verificationExecutor =
     readonly revocationEvery?: Duration.Input
     /** The threads each check may use; this host's budget at concurrency 1 by default. */
     readonly threadBudget?: number | undefined
+    /** Where a check or deploy script on the host, other than a pipeline check, sends its Docker clients; the host's Docker by default. */
+    readonly hostDocker?: HostDocker
   }) =>
   (work: VerificationWorkUnit) =>
     Effect.gen(function* () {
@@ -1947,7 +1958,14 @@ export const verificationExecutor =
 
       const threadBudget = input.threadBudget
 
-      const runIn = checkRunner(work, input.sandbox, cache, yield* inheritedEnvironment(srtInheritedEnv), threadBudget)
+      const runIn = checkRunner(
+        work,
+        input.sandbox,
+        cache,
+        yield* inheritedEnvironment(srtInheritedEnv),
+        threadBudget,
+        input.hostDocker
+      )
 
       const checkouts = runCheckouts(input.rootDir, input.gitCredentials)
 
@@ -1958,13 +1976,22 @@ export const verificationExecutor =
       if (work.compare !== undefined) return yield* compareRevisions(work, work.compare, checkouts)
 
       if (work.deploy !== undefined) {
-        const ran = yield* deployTag(
-          work,
-          work.deploy,
-          checkouts,
-          input.runsDeployScripts === true && work.deploy.runsScript === true,
-          threadBudgetEnvironment(threadBudget),
-          input.deployTimeout
+        const { deploy } = work
+        const runsScript = input.runsDeployScripts === true && deploy.runsScript === true
+
+        const ran = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const placedDocker = runsScript && input.hostDocker !== undefined ? yield* input.hostDocker(work.id) : {}
+
+            return yield* deployTag(
+              work,
+              deploy,
+              checkouts,
+              runsScript,
+              { ...threadBudgetEnvironment(threadBudget), ...placedDocker },
+              input.deployTimeout
+            )
+          })
         )
 
         if ('failed' in ran) return { status: 'failed', failureSummary: ran.failed } satisfies WorkUnitOutcome

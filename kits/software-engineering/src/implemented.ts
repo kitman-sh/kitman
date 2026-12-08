@@ -177,6 +177,21 @@ const runnableProofs = (
     }
   })
 
+const caution = { met: 0, after_merge: 1, not_met: 2 } as const
+
+/** One answer per criterion; one answered two ways counts as the less settled. */
+const oneAnswerEach = (criteria: readonly CriterionAnswer[]) => [
+  ...criteria
+    .reduce((answers, answer) => {
+      const known = answers.get(answer.criterion)
+
+      return known === undefined || caution[answer.status] > caution[known.status]
+        ? answers.set(answer.criterion, answer)
+        : answers
+    }, new Map<string, CriterionAnswer>())
+    .values()
+]
+
 /** The change is in the workspace, with the Task's acceptance criteria answered; none when it has none. */
 export class Implemented extends Schema.TaggedClass<Implemented>()('Implemented', {
   ...Change.fields,
@@ -234,6 +249,10 @@ export const implemented = step('implemented', {
           ? { criteria: change.criteria ?? [] }
           : yield* implementer('criteria', { prompt: criteriaPrompt(unanswered, unmet, cases), output: Criteria })
 
-      return new Implemented({ ...change, ...(yield* runnableProofs(outcome, change, reproducing)), criteria })
+      return new Implemented({
+        ...change,
+        ...(yield* runnableProofs(outcome, change, reproducing)),
+        criteria: oneAnswerEach(criteria)
+      })
     })
 })

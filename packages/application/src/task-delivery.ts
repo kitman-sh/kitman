@@ -3,6 +3,7 @@ import type { changeRequests } from '@kitman/db'
 import { announceMissionDelivery, announceTaskDelivery } from '@kitman/tasks/infrastructure'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
+import { settleChangeRequestTaskReleasesIn } from './task-releases'
 
 type ChangeRequestRow = typeof changeRequests.$inferSelect
 
@@ -32,7 +33,7 @@ const deliveryFacts = [
 
 type Delivered = Pick<
   ChangeRequestRow,
-  'workspaceId' | 'status' | 'mergedAfter' | 'providerMetadataJson' | (typeof deliveryFacts)[number]
+  'id' | 'workspaceId' | 'status' | 'mergedAfter' | 'providerMetadataJson' | (typeof deliveryFacts)[number]
 >
 
 /**
@@ -49,7 +50,8 @@ export const announceDelivery = (tx: Transaction, before: Delivered | undefined,
           before?.mergedAfter?.getTime() !== after.mergedAfter?.getTime())
       : true
 
-  if (changed) return announceTaskDelivery(tx, after.workspaceId)
+  if (changed)
+    return Effect.andThen(settleChangeRequestTaskReleasesIn(tx, after.id), announceTaskDelivery(tx, after.workspaceId))
 
   const restated =
     !merged &&

@@ -31,6 +31,7 @@ import {
   reportPipeline,
   rerunPipeline,
   reviewThreads,
+  taskCriteria,
   transcripts,
   writeBack
 } from './index'
@@ -113,7 +114,8 @@ export const hostStepsLoop = defineLoop({
         production: yield* deployTarget('production', { target: 'production' }),
         original: yield* mergedChangeRequest('original', { changeRequestId: 'merged' }),
         live: yield* liveBranches('live', { changeRequestId: 'merged' }),
-        reverted: yield* recordRevert('reverted', { changeRequestId: 'merged', revertedBy: opened.id })
+        reverted: yield* recordRevert('reverted', { changeRequestId: 'merged', revertedBy: opened.id }),
+        criteria: yield* taskCriteria('criteria')
       }
     })
 })

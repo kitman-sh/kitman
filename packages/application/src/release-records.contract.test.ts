@@ -7,13 +7,16 @@ import {
   events,
   liveEvents,
   members,
+  missions,
   organizations,
   releases,
   repoBindings,
   runs,
+  taskReleases,
   tasks,
   teams,
-  users
+  users,
+  visions
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
@@ -40,7 +43,9 @@ import {
   type ReleaseFacts,
   type ReleaseHistory
 } from './release-records'
+import { announceDelivery } from './task-delivery'
 import { TaskEventAdmissionLive } from './task-events'
+import { settleTaskReleasesIn } from './task-releases'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -733,7 +738,7 @@ contract('Release records', () => {
       repoBindingId: string,
       tag: string,
       revision: string,
-      facts: Partial<Pick<ReleaseFacts, 'previousTag' | 'prerelease' | 'runId'>> = {}
+      facts: Partial<Pick<ReleaseFacts, 'previousTag' | 'prerelease' | 'runId' | 'publishedAt'>> = {}
     ) =>
       Effect.flatMap(setUp, ({ workspaceId }) =>
         run(
@@ -1044,6 +1049,272 @@ contract('Release records', () => {
         expect(yield* stateOf(task)).toBe('Released')
         expect(yield* stateOf(closed)).toBe('Backlog')
         expect(yield* stateOf(elsewhere.task)).toBe('Backlog')
+      })
+    )
+
+    /** A Mission of a Vision of its own, with `task` in it. */
+    const inMission = (task: Task, name: string) =>
+      write(db =>
+        Effect.gen(function* () {
+          const now = toDate(wallClockMillis())
+          const visionId = `vision-${createId()}`
+          const missionId = `mission-${createId()}`
+          const workspaceId = task.workspaceId
+
+          yield* db
+            .insert(visions)
+            .values({ id: visionId, workspaceId, name, status: 'active', createdAt: now, updatedAt: now })
+          yield* db
+            .insert(missions)
+            .values({ id: missionId, workspaceId, name, status: 'active', visionId, createdAt: now, updatedAt: now })
+          yield* db.update(tasks).set({ missionId }).where(eq(tasks.id, task.id))
+
+          return { missionId, visionId }
+        })
+      )
+
+    const releasesOf = (task: Task) =>
+      write(db =>
+        db
+          .select()
+          .from(taskReleases)
+          .where(eq(taskReleases.taskId, task.id))
+          .orderBy(taskReleases.releasedAt, taskReleases.createdAt)
+      )
+
+    it.effect(
+      'records once when a Task became released, in the Mission and Vision it was in, and never for a prerelease',
+      () =>
+        Effect.gen(function* () {
+          const { repository, task } = yield* shipping('task-release')
+          const shippedIn = yield* inMission(task, 'Shipped in')
+
+          yield* recordIn(repository, 'v1.1.0-rc.1', 'c5')
+          yield* pass
+          expect(yield* releasesOf(task)).toEqual([])
+
+          const release = yield* recordIn(repository, 'v1.1.0', 'c7')
+          yield* pass
+          yield* pass
+
+          expect(yield* releasesOf(task)).toEqual([
+            expect.objectContaining({
+              missionId: shippedIn.missionId,
+              visionId: shippedIn.visionId,
+              releaseId: release?.id,
+              releaseTag: 'v1.1.0',
+              releasedAt: release?.publishedAt,
+              revertedAt: null,
+              backfilled: false
+            })
+          ])
+
+          // A move after it shipped leaves where it shipped.
+          yield* inMission(task, 'Moved to')
+          expect(yield* releasesOf(task)).toEqual([expect.objectContaining({ missionId: shippedIn.missionId })])
+        })
+    )
+
+    /** Reverts `changeRequestId` as a recorded revert does, settling its Task's record. */
+    const revert = (changeRequestId: string, task: Task) =>
+      write(db =>
+        db.transaction(tx =>
+          Effect.gen(function* () {
+            yield* tx
+              .update(changeRequests)
+              .set({ revertedAt: toDate(wallClockMillis()) })
+              .where(eq(changeRequests.id, changeRequestId))
+            yield* settleTaskReleasesIn(tx, [task.id])
+          })
+        )
+      )
+
+    it.effect('a revert marks its record, and releasing it again records another', () =>
+      Effect.gen(function* () {
+        const { repository, task, mergedIn, changeRequestId } = yield* shipping('re-released')
+
+        yield* recordIn(repository, 'v1.1.0', 'c5')
+        yield* pass
+        yield* revert(changeRequestId, task)
+        expect(yield* releasesOf(task)).toEqual([
+          expect.objectContaining({ releaseTag: 'v1.1.0', revertedAt: expect.any(Date) })
+        ])
+
+        yield* mergedIn('c8', [task])
+        yield* recordIn(repository, 'v1.2.0', 'c9', { previousTag: 'v1.1.0' })
+        yield* pass
+
+        expect(yield* releasesOf(task)).toEqual([
+          expect.objectContaining({ releaseTag: 'v1.1.0', revertedAt: expect.any(Date) }),
+          expect.objectContaining({ releaseTag: 'v1.2.0', revertedAt: null })
+        ])
+      })
+    )
+
+    it.effect('a revert leaves the record of a Task another released change keeps released', () =>
+      Effect.gen(function* () {
+        const { repository, task, mergedIn, changeRequestId } = yield* shipping('kept-released')
+        yield* mergedIn('c4', [task])
+
+        yield* recordIn(repository, 'v1.1.0', 'c5')
+        yield* pass
+        yield* revert(changeRequestId, task)
+
+        expect(yield* releasesOf(task)).toEqual([expect.objectContaining({ revertedAt: null })])
+      })
+    )
+
+    it.effect('a change merged after the Task shipped marks its record, and the Release with it records another', () =>
+      Effect.gen(function* () {
+        const { repository, task, mergedIn } = yield* shipping('follow-up')
+
+        yield* recordIn(repository, 'v1.1.0', 'c5')
+        yield* pass
+        yield* mergedIn('c8', [task])
+        expect(yield* releasesOf(task)).toEqual([
+          expect.objectContaining({ releaseTag: 'v1.1.0', revertedAt: expect.any(Date) })
+        ])
+
+        yield* recordIn(repository, 'v1.2.0', 'c9', { previousTag: 'v1.1.0' })
+        yield* pass
+
+        expect(yield* releasesOf(task)).toEqual([
+          expect.objectContaining({ releaseTag: 'v1.1.0', revertedAt: expect.any(Date) }),
+          expect.objectContaining({ releaseTag: 'v1.2.0', revertedAt: null })
+        ])
+      })
+    )
+
+    /** Merges an open ChangeRequest at `revision` as a forge report does, announcing its delivery. */
+    const mergeOpen = (changeRequestId: string, revision: string) =>
+      write(db =>
+        db.transaction(tx =>
+          Effect.gen(function* () {
+            const [before] = yield* tx.select().from(changeRequests).where(eq(changeRequests.id, changeRequestId))
+
+            const [after] = yield* tx
+              .update(changeRequests)
+              .set({ status: 'merged', mergeRevision: revision })
+              .where(eq(changeRequests.id, changeRequestId))
+              .returning()
+
+            if (before === undefined || after === undefined) return yield* Effect.die('no ChangeRequest')
+
+            yield* announceDelivery(tx, before, after)
+          })
+        )
+      )
+
+    it.effect('a follow-up linked while open marks the record when it merges', () =>
+      Effect.gen(function* () {
+        const { repository, task, mergedIn } = yield* shipping('merged-follow-up')
+
+        yield* recordIn(repository, 'v1.1.0', 'c5')
+        yield* pass
+        const followUp = yield* mergedIn(null, [task], 'open')
+        expect(yield* releasesOf(task)).toEqual([expect.objectContaining({ revertedAt: null })])
+
+        yield* mergeOpen(followUp, 'c8')
+
+        expect(yield* releasesOf(task)).toEqual([
+          expect.objectContaining({ releaseTag: 'v1.1.0', revertedAt: expect.any(Date) })
+        ])
+      })
+    )
+
+    it.effect('a change linked later in a newer full Release leaves the moment the Task shipped', () =>
+      Effect.gen(function* () {
+        const { team, repository, task, mergedIn } = yield* shipping('linked-newer')
+
+        const first = yield* recordIn(repository, 'v1.1.0', 'c5')
+        yield* pass
+        yield* recordIn(repository, 'v1.2.0', 'c9', { previousTag: 'v1.1.0' })
+        yield* pass
+
+        yield* link(yield* mergedIn('c8', []), team.id, task)
+
+        expect(yield* releasesOf(task)).toEqual([
+          expect.objectContaining({
+            releaseId: first?.id,
+            releaseTag: 'v1.1.0',
+            releasedAt: first?.publishedAt,
+            revertedAt: null
+          })
+        ])
+      })
+    )
+
+    it.effect('names the newest Release one of its changes first shipped in, whichever was read last', () =>
+      Effect.gen(function* () {
+        const { repository, task, mergedIn } = yield* shipping('read-out-of-order')
+        yield* mergedIn('c8', [task])
+        const earlier = toDate(wallClockMillis() - 60_000)
+
+        const newest = yield* recordIn(repository, 'v1.2.0', 'c9', { previousTag: 'v1.1.0' })
+        yield* pass
+        expect(yield* releasesOf(task)).toEqual([])
+
+        yield* recordIn(repository, 'v1.1.0', 'c7', { publishedAt: earlier })
+        yield* pass
+
+        expect(yield* releasesOf(task)).toEqual([
+          expect.objectContaining({ releaseId: newest?.id, releaseTag: 'v1.2.0', releasedAt: newest?.publishedAt })
+        ])
+      })
+    )
+
+    it.effect('an earlier full Release read later with the same change becomes the one it shipped in', () =>
+      Effect.gen(function* () {
+        const { repository, task } = yield* shipping('earlier-read-later')
+        const shippedIn = yield* inMission(task, 'Shipped in')
+        const earlier = toDate(wallClockMillis() - 60_000)
+
+        yield* recordIn(repository, 'v1.1.0', 'c7')
+        yield* pass
+        yield* inMission(task, 'Moved to')
+        const first = yield* recordIn(repository, 'v1.0.1', 's1', { publishedAt: earlier })
+        yield* pass
+
+        expect(yield* releasesOf(task)).toEqual([
+          expect.objectContaining({
+            releaseId: first?.id,
+            releaseTag: 'v1.0.1',
+            releasedAt: earlier,
+            missionId: shippedIn.missionId,
+            revertedAt: null
+          })
+        ])
+      })
+    )
+
+    it.effect("a Run's record that makes a full Release a prerelease marks the records it made", () =>
+      Effect.gen(function* () {
+        const { repository, task } = yield* shipping('made-prerelease')
+
+        yield* recordIn(repository, 'v1.1.0', 'c7')
+        yield* pass
+        yield* recordIn(repository, 'v1.1.0', 'c7', { runId: yield* newRun, prerelease: true })
+
+        expect(yield* releasesOf(task)).toEqual([
+          expect.objectContaining({ releaseTag: 'v1.1.0', revertedAt: expect.any(Date) })
+        ])
+      })
+    )
+
+    it.effect('a change linked after a revert, in a Release already applied to the Task, records it again', () =>
+      Effect.gen(function* () {
+        const { team, repository, task, mergedIn, changeRequestId } = yield* shipping('linked-after-revert')
+
+        yield* recordIn(repository, 'v1.1.0', 'c7')
+        yield* pass
+        yield* revert(changeRequestId, task)
+
+        yield* link(yield* mergedIn('c5', []), team.id, task)
+
+        expect(yield* releasesOf(task)).toEqual([
+          expect.objectContaining({ releaseTag: 'v1.1.0', revertedAt: expect.any(Date) }),
+          expect.objectContaining({ releaseTag: 'v1.1.0', revertedAt: null })
+        ])
       })
     )
 

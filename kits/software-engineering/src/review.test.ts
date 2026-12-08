@@ -2803,6 +2803,28 @@ describe('review', () => {
           })
         ))
 
+      it('has every seat judge the criteria as the Task has them now once a person edited them, naming none', () =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const edited = "A person edited the Task's acceptance criteria during the Run."
+
+            const run = yield* reviewing(
+              { code: { ...quiet, scope: { met: true, unmet: [] } }, quality: quiet },
+              { taskOutOfScope, metCriteria: ['Prints totals'], criteriaEdited: true }
+            )
+
+            expect(prompts(run).code).toContain(edited)
+            expect(prompts(run).quality).toContain(edited)
+
+            const unedited = yield* reviewing(
+              { code: { ...quiet, scope: { met: true, unmet: [] } }, quality: quiet },
+              { taskOutOfScope, metCriteria: ['Prints totals'] }
+            )
+
+            expect(prompts(unedited).code).not.toContain(edited)
+          })
+        ))
+
       it('reads a line in `unmet` tied to a criterion by its number as that criterion, whose number wins', () =>
         Effect.runPromise(
           Effect.gen(function* () {
@@ -3967,5 +3989,357 @@ describe("the length limits on a review's agent-written text", () => {
     const schema = toJsonObject({ ...document.schema, $defs: document.definitions })
 
     expect(validateAgentOutput(schema, output)).toEqual({ ok: true })
+  })
+})
+
+describe('a criterion the implementer answered after merge', () => {
+  const head = 'c0ffee'.padEnd(40, '0')
+  const listed = ['Password reset', 'SAML']
+
+  const judging = (scope: Schema.Json | undefined, input: { readonly [field: string]: Schema.Json } = {}) =>
+    Effect.gen(function* () {
+      const asked: string[] = []
+
+      const run = yield* testLoop(review, {
+        input: { changeRequestId: 'cr-123', afterMergeCriteria: ['Scales'], ...input },
+        outputs: panel({ code: scope === undefined ? quiet : { ...quiet, scope } }),
+        activities: {
+          changeRequestRead: {
+            pipeline: () =>
+              Effect.succeed({
+                head,
+                status: 'success' as const,
+                source: 'forge' as const,
+                jobs: [],
+                targetBranch: 'main'
+              })
+          },
+          mergeChangeRequest: {
+            approve: (request: { readonly head: string }) =>
+              Effect.sync(() => {
+                asked.push(request.head)
+
+                return { approved: true as const, reviewId: 'review-1' }
+              })
+          }
+        }
+      })
+
+      return { run, result: value(run.result), asked, prompt: prompts(run).code }
+    })
+
+  const prompts = (run: { readonly agentLaunches: readonly { readonly step: string; readonly prompt: string }[] }) => ({
+    code: run.agentLaunches.find(launch => launch.step === 'seated[code-review]/review')?.prompt ?? ''
+  })
+
+  const notMet = { met: false, unmet: ['Scales'], criteria: [{ criterion: 'Scales', status: 'open' as const }] }
+
+  it('numbers it alone for a Task without an Out of scope list, and asks for one of three judgements', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { prompt } = yield* judging(undefined, { metCriteria: ['Works'] })
+
+        expect(prompt).toContain('1. Scales')
+        expect(prompt).not.toContain('2. Works')
+        expect(prompt).toContain('The implementer answered 1 after merge.')
+        expect(prompt).toContain('The result of 1 shows only once the change is merged')
+        expect(prompt).toContain('`afterMerge: true` to confirm')
+        expect(prompt).toContain('`met: true` if it can be shown now')
+        expect(prompt).toContain('or neither, if it is not done')
+        expect(prompt).toContain('Judge 1 every time')
+
+        const withList = yield* judging(undefined, { taskOutOfScope: listed, metCriteria: ['Works'] })
+
+        expect(withList.prompt).toContain('1. Works\n2. Scales')
+        expect(withList.prompt).toContain('The implementer answered 2 after merge, and the rest met.')
+      })
+    ))
+
+  it('takes a confirmation as after merge, never unmet, and approves the change, with or without a list', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        for (const input of [{}, { taskOutOfScope: listed }]) {
+          const { result, asked } = yield* judging(
+            { met: true, unmet: [], criteria: [{ criterion: 1, afterMerge: true }] },
+            input
+          )
+
+          expect(result.scope).toEqual({
+            met: true,
+            unmet: [],
+            criteria: [{ criterion: 'Scales', status: 'after_merge' as const }],
+            afterMerge: ['Scales']
+          })
+          expect(result.findings).toEqual([])
+          expect(asked).toEqual([head])
+        }
+      })
+    ))
+
+  it('takes met as met, with nothing after merge', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        for (const input of [{}, { taskOutOfScope: listed }]) {
+          const { result, asked } = yield* judging(
+            { met: true, unmet: [], criteria: [{ criterion: 1, met: true }] },
+            input
+          )
+
+          expect(result.scope).toEqual({
+            met: true,
+            unmet: [],
+            criteria: [{ criterion: 'Scales', status: 'met' as const }]
+          })
+          expect(asked).toEqual([head])
+        }
+      })
+    ))
+
+  it('takes neither as not done, and no judgement or two that differ as unmet, approving nothing', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        for (const input of [{}, { taskOutOfScope: listed }]) {
+          const neither = yield* judging({ met: false, unmet: [], criteria: [{ criterion: 1 }] }, input)
+
+          expect(neither.result.scope).toEqual(notMet)
+          expect(neither.asked).toEqual([])
+
+          const none = yield* judging({ met: true, unmet: [] }, input)
+
+          expect(none.result.scope).toEqual({
+            met: false,
+            unmet: ['Scales'],
+            criteria: [{ criterion: 'Scales', status: 'open' as const }]
+          })
+          expect(none.asked).toEqual([])
+
+          const twoWays = yield* judging(
+            {
+              met: true,
+              unmet: [],
+              criteria: [
+                { criterion: 1, afterMerge: true },
+                { criterion: 1, met: true }
+              ]
+            },
+            input
+          )
+
+          expect(twoWays.result.scope).toEqual(notMet)
+          expect(twoWays.asked).toEqual([])
+
+          const seatless = yield* judging(undefined, input)
+
+          expect(seatless.result.scope).toMatchObject({ met: false, unmet: ['Scales'] })
+          expect(seatless.asked).toEqual([])
+        }
+      })
+    ))
+
+  it('keeps a seat that calls the whole scope unmet unmet, though it confirms the criterion', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { result, asked } = yield* judging({
+          met: false,
+          unmet: [],
+          criteria: [{ criterion: 1, afterMerge: true }]
+        })
+
+        expect(result.scope).toEqual({
+          met: false,
+          unmet: [],
+          criteria: [{ criterion: 'Scales', status: 'after_merge' as const }],
+          afterMerge: ['Scales']
+        })
+        expect(asked).toEqual([])
+      })
+    ))
+
+  it('takes two judgements in one entry as two that differ, whichever they are', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        for (const entry of [
+          { criterion: 1, afterMerge: true, met: true },
+          { criterion: 1, afterMerge: true, reported: true },
+          { criterion: 1, afterMerge: true, outOfScope: 2 },
+          { criterion: 1, met: true, reported: true },
+          { criterion: 1, met: true, outOfScope: 2 }
+        ]) {
+          const { result, asked } = yield* judging(
+            { met: true, unmet: [], criteria: [entry] },
+            { taskOutOfScope: listed }
+          )
+
+          expect(result.scope).toEqual(notMet)
+          expect(asked).toEqual([])
+        }
+      })
+    ))
+
+  it('takes a line in `reported` beside a confirmation or met verdict as a second judgement', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        for (const input of [{}, { taskOutOfScope: listed }])
+          for (const entry of [
+            { criterion: 1, afterMerge: true },
+            { criterion: 1, met: true }
+          ]) {
+            const { result, asked } = yield* judging(
+              { met: true, unmet: [], reported: ['Scales'], criteria: [entry] },
+              input
+            )
+
+            expect(result.scope).toEqual(notMet)
+            expect(asked).toEqual([])
+          }
+      })
+    ))
+
+  it('ignores a confirmation of a criterion not answered after merge', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { result } = yield* judging(
+          { met: true, unmet: [], criteria: [{ criterion: 1, afterMerge: true }] },
+          { taskOutOfScope: listed, unmetCriteria: ['Works'], afterMergeCriteria: [] }
+        )
+
+        expect(result.scope).toEqual({ met: false, unmet: ['Works'] })
+        expect(result.scope).not.toHaveProperty('afterMerge')
+      })
+    ))
+
+  it('settles it by no waiver: one the seat reports is unmet, and taken out of `reported`', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { result, asked } = yield* judging(
+          { met: true, unmet: [], reported: ['Scales'], criteria: [{ criterion: 1, reported: true }] },
+          { taskOutOfScope: listed }
+        )
+
+        expect(result.scope).toEqual(notMet)
+        expect(asked).toEqual([])
+
+        const apart = yield* judging(
+          { met: true, unmet: [], criteria: [{ criterion: 1, outOfScope: 2 }] },
+          { taskOutOfScope: listed }
+        )
+
+        expect(apart.result.scope).toEqual(notMet)
+        expect(apart.asked).toEqual([])
+      })
+    ))
+
+  describe('in a fix round', () => {
+    const fix = { reviewed: 'abc', taskOutOfScope: listed }
+
+    it('keeps a confirmation it starts from until a round lists it unmet', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const kept = yield* judging(
+            { met: true, unmet: [] },
+            { ...fix, scope: { met: true, unmet: [], afterMerge: ['Scales'] } }
+          )
+
+          expect(kept.prompt).not.toContain('Judge 1 every time')
+          expect(kept.prompt).toContain('An earlier round confirmed 1')
+          expect(kept.result.scope).toEqual({ met: true, unmet: [], afterMerge: ['Scales'] })
+          expect(kept.asked).toEqual([head])
+
+          const carriedOnly = yield* judging(undefined, {
+            ...fix,
+            scope: { met: true, unmet: [], afterMerge: ['Scales'] }
+          })
+
+          expect(carriedOnly.result.scope).toEqual({ met: true, unmet: [], afterMerge: ['Scales'] })
+
+          const gone = yield* judging(
+            { met: false, unmet: [{ part: 'Scales', criterion: 1 }] },
+            { ...fix, scope: { met: true, unmet: [], afterMerge: ['Scales'] } }
+          )
+
+          expect(gone.result.scope).toEqual(notMet)
+          expect(gone.asked).toEqual([])
+
+          // An implementer that now answers it met is not given it after merge, so nothing carries it.
+          const answeredMet = yield* judging(
+            { met: true, unmet: [] },
+            {
+              ...fix,
+              afterMergeCriteria: [],
+              metCriteria: ['Scales'],
+              scope: { met: true, unmet: [], afterMerge: ['Scales'] }
+            }
+          )
+
+          expect(answeredMet.result.scope).toEqual({ met: true, unmet: [] })
+        })
+      ))
+
+    it('takes a line in `reported` as judging a confirmation it starts from otherwise, never as a waiver', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { result, asked } = yield* judging(
+            { met: false, unmet: [], reported: ['Scales'] },
+            { ...fix, scope: { met: true, unmet: [], afterMerge: ['Scales'] } }
+          )
+
+          expect(result.scope).toEqual(notMet)
+          expect(asked).toEqual([])
+
+          const carriedReport = yield* judging(
+            { met: true, unmet: [] },
+            { ...fix, scope: { met: true, unmet: [], reported: ['Scales'], afterMerge: ['Scales'] } }
+          )
+
+          expect(carriedReport.result.scope).toEqual({ met: true, unmet: [], afterMerge: ['Scales'] })
+        })
+      ))
+
+    it('tells the seat a confirmation stands, that it may still judge it met, and never to waive it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { prompt } = yield* judging(undefined, {
+            ...fix,
+            scope: {
+              met: false,
+              unmet: ['Docs'],
+              outOfScope: [{ part: 'Scales', item: 'SAML' }],
+              afterMerge: ['Scales']
+            }
+          })
+
+          expect(prompt).toContain('Judge one again only to give `met: true`')
+          expect(prompt).toContain('but never either for one answered after merge')
+          expect(prompt).not.toContain('- Scales (Out of scope: SAML)')
+        })
+      ))
+
+    it('asks again for one the scope it starts from has not confirmed, never as found not done', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { prompt } = yield* judging(undefined, { ...fix, scope: { met: true, unmet: [] } })
+
+          expect(prompt).toContain('Judge 1 every time')
+          expect(prompt).not.toContain('An earlier round found 1 not done')
+          expect(prompt).not.toContain('An earlier round confirmed 1')
+        })
+      ))
+
+    it('lists unmet one it starts from in `reported` or `outOfScope` when the seat does not judge it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          for (const scope of [
+            { met: true, unmet: [], reported: ['Scales'] },
+            { met: true, unmet: [], outOfScope: [{ part: 'Scales', item: 'SAML' }] }
+          ]) {
+            const { result, asked } = yield* judging({ met: true, unmet: [] }, { ...fix, scope })
+
+            expect(result.scope).toEqual(notMet)
+            expect(result.scope).not.toHaveProperty('reported')
+            expect(result.scope).not.toHaveProperty('outOfScope')
+            expect(asked).toEqual([])
+          }
+        })
+      ))
   })
 })

@@ -717,6 +717,7 @@ describe('Runner RPC group', () => {
               'draftUpdate',
               {
                 projectId: 'project-1',
+                step: 's',
                 health: 'on_track',
                 note: 'n',
                 writtenFrom: { runs: 1, taskChanges: 2, since: '2026-01-01' }
@@ -773,6 +774,12 @@ describe('Runner RPC group', () => {
             ],
             answer: recordedRevert,
             result: recordedRevert
+          },
+          taskCriteria: {
+            request: {},
+            reaches: ['taskCriteria'],
+            answer: { acceptanceCriteria: ['Prints totals'] },
+            result: { acceptanceCriteria: ['Prints totals'] }
           }
         } satisfies { readonly [Id in KitmanHostStep['id']]: Case }
 

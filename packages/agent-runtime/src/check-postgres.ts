@@ -5,6 +5,7 @@ import type * as Scope from 'effect/Scope'
 import type { ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
 import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
+import { type CgroupParent, cgroupParentArgs } from './runner-slice'
 
 /** CI's service: pgvector on PostgreSQL 16, pinned by digest. */
 export const CheckPostgresImage =
@@ -114,11 +115,12 @@ export const publishedPort = (output: string) => {
   return Number.isInteger(port) && port > 0 ? port : undefined
 }
 
-/** The docker CLI's Postgres, published on 127.0.0.1 only, as CI configures its service. */
+/** The docker CLI's Postgres, published on 127.0.0.1 only, as CI configures its service, run in `cgroupParent`. */
 export const dockerCheckPostgres =
-  (runnerId: string, replicaId: string): StartCheckPostgres =>
+  (runnerId: string, replicaId: string, options: { readonly cgroupParent?: CgroupParent } = {}): StartCheckPostgres =>
   id =>
     Effect.gen(function* () {
+      const cgroupParent = options.cgroupParent === undefined ? undefined : yield* options.cgroupParent
       const superuser = 'postgres'
       const superuserPassword = randomHex()
       const user = 'kitman'
@@ -136,6 +138,7 @@ export const dockerCheckPostgres =
             'run',
             '--detach',
             '--rm',
+            ...cgroupParentArgs(cgroupParent),
             '--name',
             container,
             '--label',

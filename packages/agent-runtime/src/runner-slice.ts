@@ -1,5 +1,13 @@
-import type { RunnerPriority, RunnerProblemReport } from '@kitman/core'
+import {
+  type RunnerContainersOutsideSlice,
+  runnerContainersOutsideSliceMaxLengths,
+  type RunnerPriority,
+  type RunnerProblemReport
+} from '@kitman/core'
+import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+import * as Option from 'effect/Option'
 import type { ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
 
@@ -97,3 +105,300 @@ export const applyRunnerPriority = (
     )
   )
 }
+
+/** The Docker daemon's cgroups, as `docker info` reports them. */
+export type DockerDaemonCgroups = {
+  readonly cgroupDriver: string
+  readonly cgroupVersion: string
+  readonly rootless: boolean
+  /** The name of the machine it runs on. */
+  readonly name: string
+}
+
+export const dockerDaemonCgroupsFormat = '{{.CgroupDriver}}\t{{.CgroupVersion}}\t{{json .SecurityOptions}}\t{{.Name}}'
+
+/** The daemon's cgroups from `docker info --format` {@link dockerDaemonCgroupsFormat}; none from an empty answer. */
+export const dockerDaemonCgroups = (info: string): DockerDaemonCgroups | undefined => {
+  const [cgroupDriver = '', cgroupVersion = '', securityOptions = '', name = ''] = info.trim().split('\t')
+
+  if (cgroupDriver === '') return undefined
+
+  return { cgroupDriver, cgroupVersion, rootless: securityOptions.includes('name=rootless'), name }
+}
+
+/** Where this Runner's `docker` reaches its daemon: a Unix socket on its machine, or another scheme, such as ssh. */
+export type DockerEndpoint =
+  | { readonly kind: 'unix'; readonly path: string }
+  | { readonly kind: 'other'; readonly scheme: string }
+
+export const dockerEndpointOf = (host: string): DockerEndpoint =>
+  host.startsWith('unix://')
+    ? { kind: 'unix', path: host.slice('unix://'.length) }
+    : { kind: 'other', scheme: host.split('://')[0] ?? host }
+
+/** The endpoint this Runner's `docker` reaches: `DOCKER_HOST`, else the current context's; none without the docker CLI. */
+export const dockerEndpoint: Effect.Effect<DockerEndpoint | undefined, never, ChildProcessSpawner.ChildProcessSpawner> =
+  Effect.gen(function* () {
+    const configured = yield* Config.String('DOCKER_HOST').pipe(
+      Config.withDefault(''),
+      Effect.orElseSucceed(() => '')
+    )
+
+    if (configured !== '') return dockerEndpointOf(configured)
+
+    const host = yield* runCommand('docker', ['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'], {
+      timeout: '10 seconds'
+    }).pipe(Effect.option)
+
+    return Option.getOrUndefined(
+      Option.flatMap(host, value => (value.trim() === '' ? Option.none() : Option.some(dockerEndpointOf(value.trim()))))
+    )
+  })
+
+/** What asking this Runner's Docker found: none there, a daemon that did not answer, or the daemon and its endpoint. */
+export type DockerProbe =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'unanswered'; readonly error: string; readonly socket: string }
+  | { readonly kind: 'other'; readonly scheme: string }
+  | {
+      readonly kind: 'daemon'
+      readonly daemon: DockerDaemonCgroups
+      readonly socket: string
+      readonly socketOwner: number | undefined
+    }
+
+/**
+ * Asks the daemon at this Runner's Docker endpoint for its cgroups. No docker CLI, or no socket at its Unix endpoint,
+ * is none; a daemon it reaches another way is not asked.
+ */
+export const probeDocker: Effect.Effect<
+  DockerProbe,
+  never,
+  ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem
+> = Effect.gen(function* () {
+  const endpoint = yield* dockerEndpoint
+
+  if (endpoint === undefined) return { kind: 'none' }
+
+  if (endpoint.kind === 'other') return endpoint
+
+  const socket = yield* Effect.option((yield* FileSystem.FileSystem).stat(endpoint.path))
+
+  if (Option.isNone(socket)) return { kind: 'none' }
+
+  return yield* runCommand(
+    'docker',
+    ['--host', `unix://${endpoint.path}`, 'info', '--format', dockerDaemonCgroupsFormat],
+    { timeout: '10 seconds' }
+  ).pipe(
+    Effect.map((info): DockerProbe => {
+      const daemon = dockerDaemonCgroups(info)
+
+      return daemon === undefined
+        ? { kind: 'unanswered', error: 'it named no cgroup driver', socket: endpoint.path }
+        : { kind: 'daemon', daemon, socket: endpoint.path, socketOwner: Option.getOrUndefined(socket.value.uid) }
+    }),
+    Effect.catch(error =>
+      Effect.as(Effect.logWarning('runner_docker_unanswered', { error: error.message }), {
+        kind: 'unanswered',
+        error: error.reason === 'timed out' ? 'it timed out' : 'it failed',
+        socket: endpoint.path
+      } satisfies DockerProbe)
+    )
+  )
+})
+
+/** What says whether a Runner's containers can join its slice: its user manager, platform, user id and machine name. */
+export type RunnerContainerOptions = {
+  readonly scoped: boolean
+  readonly platform?: NodeJS.Platform
+  readonly uid?: number | undefined
+  readonly hostname?: string | undefined
+}
+
+/** Where the containers a Runner's Steps and checks start go: in its slice, outside it and why, or unknown and why. */
+export type RunnerContainerPlacement =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'in_slice'; readonly cgroupParent: string }
+  | { readonly kind: 'outside'; readonly reason: string }
+  | { readonly kind: 'unknown'; readonly reason: string }
+
+/**
+ * Puts Runner `runnerId`'s containers in its slice where Docker can: a rootless daemon run by the Runner's own user, on
+ * a Unix socket on its machine, naming that machine as its own, with systemd's cgroup driver on cgroup v2, starts them under that user's systemd
+ * manager, which holds the slice. A root daemon puts a container only in its own systemd's slices.
+ */
+export const runnerContainerPlacement = (
+  runnerId: string,
+  probe: DockerProbe,
+  options: RunnerContainerOptions
+): RunnerContainerPlacement => {
+  const platform = options.platform ?? process.platform
+
+  if (probe.kind === 'none') return probe
+
+  if (platform !== 'linux')
+    return { kind: 'outside', reason: `a Runner has a slice only on Linux, and this one runs on ${platform}` }
+
+  if (!options.scoped)
+    return { kind: 'outside', reason: 'its machine has no systemd user manager it can reach to hold its slice' }
+
+  if (probe.kind === 'unanswered')
+    return {
+      kind: 'unknown',
+      reason: `its Docker daemon did not answer \`docker info\` (${probe.error}), so it cannot tell where Docker puts them`
+    }
+
+  if (probe.kind === 'other')
+    return {
+      kind: 'outside',
+      reason: `it reaches Docker over ${probe.scheme}, not a Unix socket on its machine, so the daemon may run on another machine, which its slice is not on`
+    }
+
+  const { daemon } = probe
+
+  if (!daemon.rootless)
+    return {
+      kind: 'outside',
+      reason:
+        "its Docker daemon runs as root, under system.slice/docker.service, and puts a container only in a slice of the system's systemd, never in a user's; a rootless Docker of the Runner's user would put them in its slice"
+    }
+
+  if (options.uid === undefined || probe.socketOwner !== options.uid)
+    return {
+      kind: 'outside',
+      reason: "its rootless Docker daemon runs as another user, whose systemd manager does not hold the Runner's slice"
+    }
+
+  // A socket forwarded from another machine looks local; the daemon's machine name tells them apart.
+  if (options.hostname === undefined || daemon.name !== options.hostname)
+    return {
+      kind: 'outside',
+      reason: `its Docker daemon names its machine ${daemon.name === '' ? 'nothing' : `"${daemon.name}"`}, not this one's${options.hostname === undefined ? '' : ` ("${options.hostname}")`}, so it may run on another machine, whose systemd does not hold the Runner's slice`
+    }
+
+  if (daemon.cgroupDriver !== 'systemd' || daemon.cgroupVersion !== '2')
+    return {
+      kind: 'outside',
+      reason: `its rootless Docker daemon uses the ${daemon.cgroupDriver} cgroup driver on cgroup v${daemon.cgroupVersion}, and puts a container in the Runner's slice only with the systemd driver on cgroup v2`
+    }
+
+  return { kind: 'in_slice', cgroupParent: runnerSliceName(runnerId) }
+}
+
+const allContainers = 'The Docker containers its Steps and checks start'
+
+/** Which containers a placement leaves outside the slice, and why; for one in the slice, what Docker cannot move there. */
+export const containersOutsideSlice = (placement: RunnerContainerPlacement): RunnerContainersOutsideSlice[] => {
+  switch (placement.kind) {
+    case 'none':
+      return []
+    case 'outside':
+      return [{ containers: allContainers, reason: placement.reason }]
+    case 'unknown':
+      return [
+        {
+          containers: `${allContainers} while Docker does not answer it`,
+          reason: `${placement.reason}; it asks again before it starts another`,
+          uncertain: true
+        }
+      ]
+    case 'in_slice':
+      return [
+        {
+          containers: "The builds `docker build` runs through Docker's built-in BuildKit",
+          reason: 'BuildKit runs them inside the Docker daemon, which takes no cgroup parent for them from its client'
+        },
+        {
+          containers:
+            'The builds run by a buildx builder its Steps and checks did not create: one already running, or a remote or Kubernetes one',
+          reason:
+            'buildx runs them in that builder, wherever it was started, without asking Docker to create a container'
+        },
+        {
+          containers:
+            'Containers made before the Runner placed its containers, or by anything but its Steps and checks, that one of them starts again',
+          reason: 'Docker keeps the cgroup parent a container was created with'
+        }
+      ]
+  }
+}
+
+/** The cgroup parent a container started now goes in; none outside the slice. */
+export type CgroupParent = Effect.Effect<string | undefined>
+
+/** The Unix socket of the Docker daemon the Runner last found, and the parent that daemon puts its containers in. */
+export type DockerTarget = { readonly socket: string | undefined; readonly cgroupParent: string | undefined }
+
+/** Where this Runner's containers go as it runs, asked again as Docker changes, with what it found outside its slice. */
+export type RunnerContainers = {
+  /** The daemon a container started now goes to, and its parent there; asks Docker again first unless Docker last answered. */
+  readonly target: Effect.Effect<DockerTarget>
+  readonly cgroupParent: CgroupParent
+  /** Keeps `outside` in its report for as long as it runs. */
+  readonly noteOutside: (outside: RunnerContainersOutsideSlice) => Effect.Effect<void>
+  readonly refresh: Effect.Effect<void>
+  /** Which containers its slice does not limit now, and why. */
+  readonly outsideSlice: () => readonly RunnerContainersOutsideSlice[]
+}
+
+const bounded = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`)
+
+export const makeRunnerContainers = (
+  runnerId: string,
+  probe: Effect.Effect<DockerProbe>,
+  options: RunnerContainerOptions
+): Effect.Effect<RunnerContainers> =>
+  Effect.gen(function* () {
+    let found = yield* probe
+    let placement = runnerContainerPlacement(runnerId, found, options)
+    const noted = new Map<string, RunnerContainersOutsideSlice>()
+    const { containers: containersMax, reason: reasonMax } = runnerContainersOutsideSliceMaxLengths
+
+    const refresh = Effect.map(probe, answer => {
+      found = answer
+      placement = runnerContainerPlacement(runnerId, answer, options)
+    })
+
+    const noteOutside = ({ containers, reason, uncertain }: RunnerContainersOutsideSlice) =>
+      Effect.sync(() => {
+        noted.set(containers, {
+          containers: bounded(containers, containersMax),
+          reason: bounded(reason, reasonMax),
+          ...(uncertain === true ? { uncertain } : undefined)
+        })
+      })
+
+    const target = Effect.gen(function* () {
+      if (placement.kind !== 'in_slice' && placement.kind !== 'outside') yield* refresh
+
+      if (placement.kind === 'unknown')
+        yield* noteOutside({
+          containers: 'The containers it may have started while Docker did not answer it',
+          reason: placement.reason,
+          uncertain: true
+        })
+
+      return {
+        socket: found.kind === 'daemon' || found.kind === 'unanswered' ? found.socket : undefined,
+        cgroupParent: placement.kind === 'in_slice' ? placement.cgroupParent : undefined
+      } satisfies DockerTarget
+    })
+
+    return {
+      target,
+      cgroupParent: Effect.map(target, ({ cgroupParent }) => cgroupParent),
+      noteOutside,
+      refresh,
+      outsideSlice: () => [
+        ...containersOutsideSlice(placement).map(outside => ({
+          ...outside,
+          reason: bounded(outside.reason, reasonMax)
+        })),
+        ...noted.values()
+      ]
+    }
+  })
+
+export const cgroupParentArgs = (cgroupParent: string | undefined) =>
+  cgroupParent === undefined ? [] : ['--cgroup-parent', cgroupParent]

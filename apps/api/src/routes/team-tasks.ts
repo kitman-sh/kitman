@@ -1042,8 +1042,8 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
     '/workspaces/:workspaceId/missions/:missionId/drafts',
     ({ params, ...context }) =>
       asMember(context, params.workspaceId, actor =>
-        Effect.flatMap(personOf(actor, 'Draft Updates belong to a person'), ownerId =>
-          Effect.flatMap(MissionQueries, queries => queries.drafts({ ...params, ownerId }))
+        Effect.flatMap(personOf(actor, 'Draft Updates belong to a person'), addresseeId =>
+          Effect.flatMap(MissionQueries, queries => queries.drafts({ ...params, addresseeId }))
         )
       ),
     { params: ProjectParams, response: { 200: standard(MissionUpdateDraftList) } }
@@ -1065,7 +1065,7 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
 
           return yield* (yield* MissionQueries).drafts({
             ...params,
-            ownerId: yield* personOf(actor, 'Draft Updates belong to a person')
+            addresseeId: yield* personOf(actor, 'Draft Updates belong to a person')
           })
         })
       ),

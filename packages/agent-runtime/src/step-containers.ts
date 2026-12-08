@@ -1,5 +1,4 @@
 import type { RunnerProblemReport } from '@kitman/core'
-import * as Config from 'effect/Config'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
@@ -8,6 +7,7 @@ import type * as Scope from 'effect/Scope'
 import { ChildProcessSpawner } from 'effect/process'
 import * as net from 'node:net'
 import { runCommand } from './command'
+import { dockerEndpoint, type DockerTarget, type RunnerContainers } from './runner-slice'
 import { tempDirectoryScoped } from './temp-directory'
 
 /** The label of what an agent created through Docker in one StepAttempt; removed when the attempt ends. */
@@ -20,6 +20,8 @@ export const stepRunnerDockerLabel = (runnerId: string) => `kitman.step-runner.$
 export const handedOnDockerLabel = 'kitman.handed-on'
 
 const createPath = /^\/(?:v[\d.]+\/)?(?:containers|networks|volumes)\/create(?:\?|$)/
+
+const containerCreatePath = /^\/(?:v[\d.]+\/)?containers\/create(?:\?|$)/
 
 // Docker hijacks an attach's connection for a stream, with or without an Upgrade header, and an exec's unless detached.
 const attachPath = /^\/(?:v[\d.]+\/)?containers\/[^/]+\/attach(?:\?|$)/
@@ -94,17 +96,71 @@ const detached = (body: Buffer) =>
     onSome: parsed => parsed['Detach'] === true
   })
 
-const Labels = Schema.Record(Schema.String, Schema.Unknown)
+const JsonObject = Schema.Record(Schema.String, Schema.Unknown)
 
-const labelled = (body: Buffer, labels: Readonly<Record<string, string>>) => {
+// Docker reads an absent or null object as empty.
+const CreateObject = Schema.NullishOr(JsonObject)
+
+const CgroupParentField = Schema.NullishOr(Schema.String)
+
+const labelledAndPlaced = (
+  body: Buffer,
+  labels: Readonly<Record<string, string>>,
+  cgroupParent: string | undefined
+) => {
   const parsed = Schema.decodeOption(CreateBody)(body.toString())
 
   if (Option.isNone(parsed)) return body
-  const current = Option.getOrElse(Schema.decodeUnknownOption(Labels)(parsed.value['Labels']), () => ({}))
 
-  if (handedOnDockerLabel in current) return body
+  const current = Schema.decodeUnknownOption(CreateObject)(parsed.value['Labels'])
 
-  return Buffer.from(JSON.stringify({ ...parsed.value, Labels: { ...current, ...labels } }))
+  const hostConfig = Schema.decodeUnknownOption(CreateObject)(parsed.value['HostConfig'])
+
+  // Docker refuses these; rewriting them would let the create through.
+  const refused =
+    Option.isNone(current) ||
+    (cgroupParent !== undefined &&
+      (Option.isNone(hostConfig) || !Schema.is(CgroupParentField)(hostConfig.value?.['CgroupParent'])))
+
+  if (refused) return body
+
+  const given = current.value ?? {}
+
+  const labelling = Object.keys(labels).length > 0 && !(handedOnDockerLabel in given)
+
+  if (!labelling && cgroupParent === undefined) return body
+
+  return Buffer.from(
+    JSON.stringify({
+      ...parsed.value,
+      ...(labelling ? { Labels: { ...given, ...labels } } : undefined),
+      ...(cgroupParent === undefined
+        ? undefined
+        : { HostConfig: { ...Option.getOrUndefined(hostConfig), CgroupParent: cgroupParent } })
+    })
+  )
+}
+
+const buildPath = /^\/(?:v[\d.]+\/)?build(?:\?|$)/
+
+/** A build request's head with its build containers in `cgroupParent`, over its own. */
+const buildIn = (head: Head, cgroupParent: string): Head => {
+  const [path = '', query = ''] = head.path.split(/\?(.*)/s)
+
+  const isCgroupParent = (field: string) => {
+    try {
+      return decodeURIComponent((field.split('=')[0] ?? '').replaceAll('+', ' ')) === 'cgroupparent'
+    } catch {
+      return false
+    }
+  }
+
+  const kept = query.split('&').filter(field => field !== '' && !isCgroupParent(field))
+  const placed = `${path}?${[...kept, `cgroupparent=${encodeURIComponent(cgroupParent)}`].join('&')}`
+  const [requestLine = '', ...lines] = head.lines
+  const [method = '', , ...rest] = requestLine.split(' ')
+
+  return { ...head, path: placed, lines: [[method, placed, ...rest].join(' '), ...lines] }
 }
 
 type State =
@@ -113,18 +169,24 @@ type State =
   | { readonly kind: 'chunk-size' }
   | { readonly kind: 'chunk-data'; remaining: number }
   | { readonly kind: 'trailer' }
-  | { readonly kind: 'create' | 'exec'; readonly head: Head; readonly length: number | 'chunked' }
+  | {
+      readonly kind: 'create' | 'container-create' | 'exec'
+      readonly head: Head
+      readonly length: number | 'chunked'
+    }
   | { readonly kind: 'raw' }
 
 /**
  * Reads the Docker API requests a client sends on one connection and returns, read by read, what to send the daemon:
- * each request as it came, except that a container, network or volume it creates carries `labels`. One whose labels
- * hand it on is left as it is. After a request the daemon answers by taking over the connection, the rest passes as it is.
+ * each request as it came, except that a container, network or volume it creates carries `labels`, and a container it
+ * creates, or a build's, is put in `cgroupParent`, over its own. One whose labels hand it on keeps its labels. After a
+ * request the daemon answers by taking over the connection, the rest passes as it is.
  * A request whose body it holds back is answered `100 Continue` through `answer` when its client waits for that.
  */
 export const labelDockerRequests = (
   labels: Readonly<Record<string, string>>,
-  answer: (reply: Buffer) => void = () => undefined
+  answer: (reply: Buffer) => void = () => undefined,
+  options: { readonly cgroupParent?: string } = {}
 ) => {
   let pending: Buffer = Buffer.alloc(0)
   let state: State = { kind: 'head' }
@@ -155,14 +217,23 @@ export const labelDockerRequests = (
           return pending.length > maxHead
         }
 
-        const raw = take(end + 4)
-        const head = parseHead(raw.subarray(0, end).toString('latin1'))
+        const taken = take(end + 4)
+        const asSent = parseHead(taken.subarray(0, end).toString('latin1'))
+
+        const head =
+          asSent.method === 'POST' && buildPath.test(asSent.path) && options.cgroupParent !== undefined
+            ? buildIn(asSent, options.cgroupParent)
+            : asSent
+
+        const raw = head === asSent ? taken : Buffer.from(`${head.lines.join('\r\n')}\r\n\r\n`, 'latin1')
         const chunked = /chunked/i.test(header(head, 'transfer-encoding') ?? '')
         const length = Number(header(head, 'content-length') ?? 0)
 
         const held =
           head.method === 'POST' && createPath.test(head.path)
-            ? 'create'
+            ? containerCreatePath.test(head.path)
+              ? 'container-create'
+              : 'create'
             : head.method === 'POST' && execStartPath.test(head.path)
               ? 'exec'
               : undefined
@@ -225,6 +296,7 @@ export const labelDockerRequests = (
       }
 
       case 'create':
+      case 'container-create':
       case 'exec': {
         const { kind, head, length } = state
 
@@ -237,7 +309,11 @@ export const labelDockerRequests = (
 
         if (decoded === undefined) return false
         take(decoded.consumed)
-        const body = kind === 'create' ? labelled(decoded.body, labels) : decoded.body
+
+        const body =
+          kind === 'exec'
+            ? decoded.body
+            : labelledAndPlaced(decoded.body, labels, kind === 'container-create' ? options.cgroupParent : undefined)
 
         const lines = head.lines.filter(
           (line, index) => index === 0 || !/^(content-length|transfer-encoding)\s*:/i.test(line)
@@ -265,12 +341,13 @@ export const labelDockerRequests = (
 
 /**
  * Serves `socket` as a Docker daemon, forwarding each connection to the daemon at `upstream` with what it creates
- * labelled; closed with its scope.
+ * labelled and its containers in `cgroupParent`; closed with its scope.
  */
 export const serveStepDocker = (input: {
   readonly upstream: string
   readonly socket: string
   readonly labels: Readonly<Record<string, string>>
+  readonly cgroupParent?: string
 }) =>
   Effect.acquireRelease(
     Effect.callback<{ server: net.Server; open: Set<net.Socket> }, Error>(resume => {
@@ -278,7 +355,10 @@ export const serveStepDocker = (input: {
 
       const server = net.createServer({ allowHalfOpen: true }, client => {
         const upstream = net.connect({ path: input.upstream, allowHalfOpen: true })
-        const labeller = labelDockerRequests(input.labels, reply => client.write(reply))
+
+        const labeller = labelDockerRequests(input.labels, reply => client.write(reply), {
+          ...(input.cgroupParent === undefined ? undefined : { cgroupParent: input.cgroupParent })
+        })
 
         for (const connection of [client, upstream]) {
           open.add(connection)
@@ -314,106 +394,121 @@ export type StepContainers = {
     runnerId: string,
     attemptId: string
   ) => Effect.Effect<Readonly<Record<string, string>>, never, Scope.Scope>
+  /** The environment that sends a host check's Docker clients through a socket that places what they create. */
+  readonly checkEnvironment: (checkId: string) => Effect.Effect<Readonly<Record<string, string>>, never, Scope.Scope>
   /** Removes the containers, with their anonymous volumes, networks and volumes labelled `label`; whether all went. */
   readonly remove: (label: string) => Effect.Effect<boolean>
 }
 
-const unixPath = (host: string) => (host.startsWith('unix://') ? host.slice('unix://'.length) : undefined)
-
 /**
- * The Unix socket of the daemon this Runner's `docker` reaches: `DOCKER_HOST`, else the current context's.
- * `undefined` without one, or for a daemon reached another way, which the Runner cannot stand in front of.
+ * The host Docker's StepContainers, which sends what agents and host checks create to the daemon `placement` last
+ * found, where it says, and notes there when one cannot have its proxy. Without a Docker on a Unix socket they reach
+ * Docker directly.
  */
-const dockerSocket = (spawner: ChildProcessSpawner.ChildProcessSpawner['Service']) =>
+export const dockerStepContainers = (
+  placement?: RunnerContainers
+): Effect.Effect<StepContainers, never, FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner> =>
   Effect.gen(function* () {
-    const configured = yield* Config.String('DOCKER_HOST').pipe(
-      Config.withDefault(''),
-      Effect.orElseSucceed(() => '')
-    )
+    const fs = yield* FileSystem.FileSystem
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
-    if (configured !== '') return unixPath(configured)
+    const endpoint = dockerEndpoint.pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner))
 
-    const host = yield* runCommand('docker', ['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'], {
-      timeout: '10 seconds'
-    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner), Effect.option)
+    const target: Effect.Effect<DockerTarget> =
+      placement?.target ??
+      Effect.map(endpoint, found => ({
+        socket: found?.kind === 'unix' ? found.path : undefined,
+        cgroupParent: undefined
+      }))
 
-    return Option.getOrUndefined(Option.flatMap(host, value => Option.fromUndefinedOr(unixPath(value.trim()))))
-  })
+    const docker = (args: readonly string[]) =>
+      runCommand('docker', args, { timeout: '2 minutes' }).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
+      )
 
-/** The host Docker's StepContainers; `undefined` where the Runner has no Docker on a Unix socket. */
-export const dockerStepContainers: Effect.Effect<
-  StepContainers | undefined,
-  never,
-  FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
-> = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  const upstream = yield* dockerSocket(spawner)
+    const ids = (listing: string) =>
+      listing
+        .split('\n')
+        .map(line => line.trim())
+        .filter(line => line !== '')
 
-  if (upstream === undefined) return undefined
-
-  const docker = (args: readonly string[]) =>
-    runCommand('docker', args, { timeout: '2 minutes' }).pipe(
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
-    )
-
-  const ids = (listing: string) =>
-    listing
-      .split('\n')
-      .map(line => line.trim())
-      .filter(line => line !== '')
-
-  const removeAll = (kind: 'container' | 'network' | 'volume', label: string) =>
-    Effect.gen(function* () {
-      const found = ids(
-        yield* docker(
-          [kind, 'ls', '--all', '--quiet', '--filter', `label=${label}`].filter(
-            arg => kind === 'container' || arg !== '--all'
+    const removeAll = (kind: 'container' | 'network' | 'volume', label: string) =>
+      Effect.gen(function* () {
+        const found = ids(
+          yield* docker(
+            [kind, 'ls', '--all', '--quiet', '--filter', `label=${label}`].filter(
+              arg => kind === 'container' || arg !== '--all'
+            )
           )
         )
-      )
 
-      if (found.length === 0) return true
+        if (found.length === 0) return true
 
-      yield* docker(
-        kind === 'container' ? ['container', 'rm', '--force', '--volumes', ...found] : [kind, 'rm', ...found]
-      )
-      yield* Effect.logInfo('step_docker_removed', { of: label, kind, count: found.length })
+        yield* docker(
+          kind === 'container' ? ['container', 'rm', '--force', '--volumes', ...found] : [kind, 'rm', ...found]
+        )
+        yield* Effect.logInfo('step_docker_removed', { of: label, kind, count: found.length })
 
-      return true
-    }).pipe(
-      Effect.catch(error =>
-        Effect.as(Effect.logWarning('step_docker_unremoved', { of: label, kind, error: error.message }), false)
-      )
-    )
-
-  return {
-    environment: (runnerId, attemptId) =>
-      Effect.gen(function* () {
-        const dir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-docker-' })
-
-        const socket = yield* serveStepDocker({
-          upstream,
-          socket: `${dir}/docker.sock`,
-          labels: { [stepAttemptDockerLabel(attemptId)]: '', [stepRunnerDockerLabel(runnerId)]: '' }
-        })
-
-        return { DOCKER_HOST: `unix://${socket}` }
+        return true
       }).pipe(
         Effect.catch(error =>
-          Effect.as(Effect.logWarning('step_docker_unlabelled', { attempt: attemptId, error: String(error) }), {})
+          Effect.as(Effect.logWarning('step_docker_unremoved', { of: label, kind, error: error.message }), false)
         )
-      ),
-    // Networks and volumes after the containers that use them.
-    remove: label =>
-      Effect.map(
-        Effect.all([removeAll('container', label), removeAll('network', label), removeAll('volume', label)], {
-          concurrency: 1
-        }),
-        removed => removed.every(Boolean)
       )
-  }
-})
+
+    const unproxied = (of: string, error: string, placing: boolean) =>
+      Effect.andThen(
+        placement === undefined || !placing
+          ? Effect.void
+          : placement.noteOutside({
+              containers:
+                'The containers its Steps and checks may have started with Docker after their Docker proxy failed to open',
+              reason: 'they reach Docker directly, without the proxy that places them; its log has the error',
+              uncertain: true
+            }),
+        Effect.as(Effect.logWarning('step_docker_unlabelled', { of, error }), {})
+      )
+
+    // The daemon is asked for at each launch, so a Docker context switched as the Runner runs takes the next one there.
+    const proxied = (labels: Readonly<Record<string, string>>, of: string) =>
+      Effect.gen(function* () {
+        const { socket: upstream, cgroupParent } = yield* target
+
+        if (upstream === undefined || (Object.keys(labels).length === 0 && cgroupParent === undefined)) return {}
+
+        return yield* Effect.gen(function* () {
+          const dir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-docker-' })
+
+          const socket = yield* serveStepDocker({
+            upstream,
+            socket: `${dir}/docker.sock`,
+            labels,
+            ...(cgroupParent === undefined ? undefined : { cgroupParent })
+          })
+
+          return { DOCKER_HOST: `unix://${socket}` }
+        }).pipe(Effect.catch(error => unproxied(of, String(error), cgroupParent !== undefined)))
+      })
+
+    return {
+      environment: (runnerId, attemptId) =>
+        proxied({ [stepAttemptDockerLabel(attemptId)]: '', [stepRunnerDockerLabel(runnerId)]: '' }, attemptId),
+      // Unlabelled: a check's and a deploy's containers are not a Step's to reap.
+      checkEnvironment: checkId => proxied({}, checkId),
+      // Networks and volumes after the containers that use them.
+      remove: label =>
+        Effect.flatMap(endpoint, found =>
+          found === undefined
+            ? Effect.succeed(true)
+            : Effect.map(
+                Effect.all([removeAll('container', label), removeAll('network', label), removeAll('volume', label)], {
+                  concurrency: 1
+                }),
+                removed => removed.every(Boolean)
+              )
+        )
+    }
+  })
 
 /** Where the host Docker keeps its images, containers and volumes; `undefined` without Docker. */
 export const dockerRootDirectory = runCommand('docker', ['info', '--format', '{{.DockerRootDir}}'], {

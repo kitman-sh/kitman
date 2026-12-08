@@ -13,6 +13,7 @@ import * as Schedule from 'effect/Schedule'
 import { TestClock } from 'effect/testing'
 import {
   InboxQueries,
+  Notifications,
   VisionCommands,
   VisionQueries,
   MissionCommands,
@@ -87,14 +88,26 @@ contract('Private Projects and Visions on Postgres', () => {
         })
 
         yield* (yield* TaskCommands).plan({ workspaceId, taskId: task.id, actor, projectId: stealth.id })
-        yield* missions.draftUpdate({
+
+        const draft = yield* missions.draftUpdate({
           workspaceId,
           projectId: stealth.id,
-          ownerId: cy,
+          draftKey: 'quiet',
           health: 'on_track',
           note: 'Going quietly',
           writtenFrom: { runs: 0, taskChanges: 0 },
           actor: { type: 'agent', id: 'agent-1' }
+        })
+
+        // An Inbox item for Cy about a draft on a Mission Cy cannot see, as one left after losing sight of it.
+        yield* (yield* Notifications).notify({
+          workspaceId,
+          kind: 'update_drafted',
+          owner: cy,
+          subject: { kind: 'mission_update', id: draft.id },
+          cause: 'stale',
+          payload: { projectId: stealth.id, projectName: stealth.name, writtenFrom: draft.writtenFrom },
+          actor
         })
 
         const seen = asCy(

@@ -1,6 +1,18 @@
-import { missionMembers, missions, missionUpdates, milestones, tasks } from '@kitman/db'
+import { createId } from '@kitman/core'
+import * as RuntimeType from '@kitman/core/runtime-type'
+import {
+  members,
+  missionMembers,
+  missions,
+  missionUpdates,
+  milestones,
+  runEvents,
+  runs,
+  tasks,
+  visions
+} from '@kitman/db'
 import { readableMission, TeamReader } from '@kitman/db/team-reader'
-import { and, asc, eq, inArray, isNotNull, isNull, not, notInArray, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, not, notInArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
@@ -12,6 +24,7 @@ import {
   MissionUpdateDraft,
   MissionUpdateId,
   Milestone,
+  type Drafter,
   MilestoneId,
   TeamId,
   UserId,
@@ -59,7 +72,8 @@ const updatesFromRows = (rows: readonly (typeof missionUpdates.$inferSelect)[]) 
           new MissionUpdate({
             id: MissionUpdateId.make(row.id),
             projectId: MissionId.make(row.missionId),
-            authorId: UserId.make(row.authorId),
+            authorId: UserId.make(row.approvedByUserId ?? row.authorId),
+            drafter: drafterOf(row),
             health: row.health,
             note: row.note,
             postedAt: row.postedAt
@@ -67,13 +81,40 @@ const updatesFromRows = (rows: readonly (typeof missionUpdates.$inferSelect)[]) 
         ]
   )
 
+/** A row written before drafters were kept names its author, or an agent. */
+const drafterOf = (row: typeof missionUpdates.$inferSelect): Drafter =>
+  row.draftedByUserId !== null
+    ? { kind: 'person', userId: UserId.make(row.draftedByUserId) }
+    : row.draftedByAgent === null && row.draftedAt === null
+      ? { kind: 'person', userId: UserId.make(row.authorId) }
+      : {
+          kind: 'agent',
+          agent: row.draftedByAgent ?? 'agent',
+          ...(row.draftedByRunId === null ? undefined : { runId: row.draftedByRunId })
+        }
+
+const anyDraftFromRow = (row: typeof missionUpdates.$inferSelect) =>
+  new MissionUpdateDraft({
+    id: MissionUpdateId.make(row.id),
+    projectId: MissionId.make(row.missionId),
+    addresseeId: UserId.make(row.addresseeUserId ?? row.authorId),
+    drafter: drafterOf(row),
+    draftKey: row.draftKey ?? row.id,
+    health: row.health,
+    note: row.note,
+    writtenFrom: row.writtenFromJson ?? { runs: 0, taskChanges: 0 },
+    draftedAt: row.draftedAt ?? row.postedAt ?? new Date(0)
+  })
+
 const draftFromRow = (row: typeof missionUpdates.$inferSelect) =>
   row.postedAt !== null || row.draftedAt === null
     ? undefined
     : new MissionUpdateDraft({
         id: MissionUpdateId.make(row.id),
         projectId: MissionId.make(row.missionId),
-        ownerId: UserId.make(row.authorId),
+        addresseeId: UserId.make(row.addresseeUserId ?? row.authorId),
+        drafter: drafterOf(row),
+        draftKey: row.draftKey ?? row.id,
         health: row.health,
         note: row.note,
         writtenFrom: row.writtenFromJson ?? { runs: 0, taskChanges: 0 },
@@ -82,6 +123,11 @@ const draftFromRow = (row: typeof missionUpdates.$inferSelect) =>
 
 const draftsFromRows = (rows: readonly (typeof missionUpdates.$inferSelect)[]) =>
   rows.flatMap(row => draftFromRow(row) ?? [])
+
+const drafterColumns = (drafter: Drafter) =>
+  drafter.kind === 'person'
+    ? { draftedByUserId: drafter.userId }
+    : { draftedByAgent: drafter.agent, draftedByRunId: drafter.runId ?? null }
 
 const columns = (project: Mission) => ({
   name: project.name,
@@ -257,6 +303,8 @@ export const MissionRepositoryLive = Layer.effect(
             workspaceId,
             missionId: update.projectId,
             authorId: update.authorId,
+            approvedByUserId: update.authorId,
+            ...drafterColumns(update.drafter),
             health: update.health,
             note: update.note,
             postedAt: update.postedAt
@@ -276,20 +324,31 @@ export const MissionRepositoryLive = Layer.effect(
           .from(missionUpdates)
           .where(and(eq(missionUpdates.workspaceId, workspaceId), isNotNull(missionUpdates.postedAt)))
           .pipe(Effect.map(updatesFromRows), Effect.orDie),
-      insertDraft: (workspaceId, draft, runId) =>
+      insertDraft: (workspaceId, draft) =>
         Effect.gen(function* () {
-          yield* db.insert(missionUpdates).values({
-            id: draft.id,
-            workspaceId,
-            missionId: draft.projectId,
-            authorId: draft.ownerId,
-            health: draft.health,
-            note: draft.note,
-            draftedAt: draft.draftedAt,
-            draftedByRunId: runId ?? null,
-            writtenFromJson: draft.writtenFrom
-          })
+          const inserted = yield* db
+            .insert(missionUpdates)
+            .values({
+              id: draft.id,
+              workspaceId,
+              missionId: draft.projectId,
+              authorId: draft.addresseeId,
+              addresseeUserId: draft.addresseeId,
+              ...drafterColumns(draft.drafter),
+              draftKey: draft.draftKey,
+              health: draft.health,
+              note: draft.note,
+              draftedAt: draft.draftedAt,
+              writtenFromJson: draft.writtenFrom
+            })
+            .onConflictDoNothing({ target: [missionUpdates.missionId, missionUpdates.draftKey] })
+            .returning({ id: missionUpdates.id })
+
+          if (inserted.length === 0) return false
+
           yield* drafted(workspaceId)
+
+          return true
         }).pipe(Effect.orDie),
       findDraft: draftId =>
         db
@@ -300,23 +359,139 @@ export const MissionRepositoryLive = Layer.effect(
             Effect.map(rows => Option.fromUndefinedOr(draftsFromRows(rows)[0])),
             Effect.orDie
           ),
-      draftByRun: runId =>
+      byDraftKey: (projectId, draftKey) =>
         db
           .select()
           .from(missionUpdates)
-          .where(and(eq(missionUpdates.draftedByRunId, runId), isNull(missionUpdates.postedAt)))
+          .where(and(eq(missionUpdates.missionId, projectId), eq(missionUpdates.draftKey, draftKey)))
           .pipe(
-            Effect.map(rows => Option.fromUndefinedOr(draftsFromRows(rows)[0])),
+            Effect.map(([row]) =>
+              row === undefined
+                ? Option.none()
+                : Option.some({
+                    draft: anyDraftFromRow(row),
+                    ...(row.postedAt === null ? undefined : { postedAt: row.postedAt })
+                  })
+            ),
             Effect.orDie
           ),
-      draftsOf: (projectId, ownerId) =>
+      draftsIn: projectId =>
+        db
+          .select()
+          .from(missionUpdates)
+          .where(and(eq(missionUpdates.missionId, projectId), isNull(missionUpdates.postedAt)))
+          .orderBy(asc(missionUpdates.draftedAt), asc(missionUpdates.id))
+          .pipe(Effect.map(draftsFromRows), Effect.orDie),
+      readdressDraft: (draftId, addresseeId) =>
+        db
+          .update(missionUpdates)
+          .set({ addresseeUserId: addresseeId, authorId: addresseeId })
+          .where(and(eq(missionUpdates.id, draftId), isNull(missionUpdates.postedAt)))
+          .returning({ workspaceId: missionUpdates.workspaceId })
+          .pipe(
+            Effect.flatMap(rows =>
+              Effect.as(
+                Effect.forEach(rows, row => drafted(row.workspaceId), { discard: true }),
+                rows.length > 0
+              )
+            ),
+            Effect.orDie
+          ),
+      visionOwnerOf: projectId =>
+        db
+          .select({ ownerId: visions.ownerId })
+          .from(missions)
+          .innerJoin(visions, eq(visions.id, missions.visionId))
+          .where(eq(missions.id, projectId))
+          .pipe(
+            Effect.map(([row]) => (row?.ownerId == null ? undefined : UserId.make(row.ownerId))),
+            Effect.orDie
+          ),
+      deliveryOwnerOf: runId =>
+        db
+          .select({ triggerJson: runs.triggerJson })
+          .from(runs)
+          .where(eq(runs.id, runId))
+          .pipe(
+            Effect.map(([row]) => {
+              const requestedBy = row?.triggerJson.metadata?.requestedByUserId
+
+              return RuntimeType.isString(requestedBy) ? UserId.make(requestedBy) : undefined
+            }),
+            Effect.orDie
+          ),
+      seenBy: (projectId, userIds) =>
+        Effect.forEach(userIds, userId =>
+          db
+            .select({ id: missions.id })
+            .from(missions)
+            .innerJoin(members, and(eq(members.organizationId, missions.workspaceId), eq(members.userId, userId)))
+            .where(and(eq(missions.id, projectId), readableMission(missions.id, { person: userId })))
+            .pipe(Effect.map(rows => (rows.length > 0 ? [userId] : [])))
+        ).pipe(
+          Effect.map(found => found.flat()),
+          Effect.orDie
+        ),
+      noteDraftDropped: (runId, draft) =>
+        Effect.gen(function* () {
+          const [run] = yield* db
+            .select({ workspaceId: runs.workspaceId, teamId: runs.teamId })
+            .from(runs)
+            .where(eq(runs.id, runId))
+            .for('no key update')
+
+          if (run === undefined) return
+
+          const [last] = yield* db
+            .select({ sequence: runEvents.sequence })
+            .from(runEvents)
+            .where(eq(runEvents.streamId, runId))
+            .orderBy(desc(runEvents.sequence))
+            .limit(1)
+
+          const type = 'run.update_draft_discarded'
+
+          yield* db.insert(runEvents).values({
+            id: createId(),
+            streamId: runId,
+            sequence: (last?.sequence ?? 0) + 1,
+            workspaceId: run.workspaceId,
+            teamId: run.teamId,
+            subjectJson: { kind: 'run', id: runId },
+            rootRunId: runId,
+            type,
+            occurredAt: new Date(),
+            dataJson: {
+              type,
+              value: {
+                missionId: draft.projectId,
+                draftId: draft.id,
+                reason:
+                  "Nobody who could approve it can see the Mission: not its lead, its Vision's owner or the Run's Delivery Owner"
+              }
+            }
+          })
+        }).pipe(Effect.orDie),
+      draftsAddressedTo: (addresseeId, workspaceId) =>
+        db
+          .select()
+          .from(missionUpdates)
+          .where(
+            and(
+              eq(missionUpdates.addresseeUserId, addresseeId),
+              isNull(missionUpdates.postedAt),
+              workspaceId === undefined ? undefined : eq(missionUpdates.workspaceId, workspaceId)
+            )
+          )
+          .pipe(Effect.map(draftsFromRows), Effect.orDie),
+      draftsOf: (projectId, addresseeId) =>
         db
           .select()
           .from(missionUpdates)
           .where(
             and(
               eq(missionUpdates.missionId, projectId),
-              eq(missionUpdates.authorId, ownerId),
+              eq(missionUpdates.addresseeUserId, addresseeId),
               isNull(missionUpdates.postedAt)
             )
           )
@@ -326,7 +501,13 @@ export const MissionRepositoryLive = Layer.effect(
         Effect.gen(function* () {
           const saved = yield* db
             .update(missionUpdates)
-            .set({ health: update.health, note: update.note, postedAt: update.postedAt })
+            .set({
+              authorId: update.authorId,
+              approvedByUserId: update.authorId,
+              health: update.health,
+              note: update.note,
+              postedAt: update.postedAt
+            })
             .where(and(eq(missionUpdates.id, update.id), isNull(missionUpdates.postedAt)))
             .returning({ id: missionUpdates.id })
 

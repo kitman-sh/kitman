@@ -533,6 +533,58 @@ export const RunnerSettingsUpdate = Schema.Struct({
 
 export type RunnerSettingsUpdate = (typeof RunnerSettingsUpdate)['Type']
 
+export const runnerContainersOutsideSliceMaxLengths = { containers: 200, reason: 500, replicaName: 160 } as const
+
+const {
+  containers: containersMax,
+  reason: reasonMax,
+  replicaName: replicaNameMax
+} = runnerContainersOutsideSliceMaxLengths
+
+/** Docker containers a Runner's Steps and checks start that its slice does not limit, and why. */
+export const RunnerContainersOutsideSlice = Schema.Struct({
+  containers: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(containersMax)),
+  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(reasonMax)),
+  /** The Runner cannot tell whether they run outside, or whether any started. */
+  uncertain: Schema.optionalKey(Schema.Boolean)
+})
+
+export type RunnerContainersOutsideSlice = (typeof RunnerContainersOutsideSlice)['Type']
+
+/** One replica's report of the containers its Runner's slice does not limit; none outside for a replica with none. */
+export const RunnerReplicaContainersOutsideSlice = Schema.Struct({
+  replicaId: Id,
+  replicaName: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(replicaNameMax)),
+  outside: Schema.Array(RunnerContainersOutsideSlice).check(Schema.isMaxLength(16))
+})
+
+export type RunnerReplicaContainersOutsideSlice = (typeof RunnerReplicaContainersOutsideSlice)['Type']
+
+/**
+ * The reports to keep once a replica of the Runner sends `reported`: each sending replica's latest, in the place of its
+ * last, and the earlier ones of the other replicas, each only while `live` names it, under its registered name. A
+ * report with nothing outside is dropped.
+ */
+export const mergeContainersOutsideSlice = (
+  kept: readonly RunnerReplicaContainersOutsideSlice[] | undefined,
+  reported: readonly RunnerReplicaContainersOutsideSlice[] | undefined,
+  live: ReadonlyMap<string, string>
+): RunnerReplicaContainersOutsideSlice[] => {
+  const merged = new Map<string, RunnerReplicaContainersOutsideSlice>()
+
+  for (const report of kept ?? []) merged.set(report.replicaId, report)
+
+  for (const report of reported ?? []) merged.set(report.replicaId, report)
+
+  return [...merged.values()].flatMap(report => {
+    const name = live.get(report.replicaId)
+
+    return name === undefined || report.outside.length === 0
+      ? []
+      : [{ ...report, replicaName: name.slice(0, replicaNameMax) }]
+  })
+}
+
 /** The settings a Runner applies now, which can differ from its settings until it restarts, and what its machine allows. */
 export const RunnerAppliedSettings = Schema.Struct({
   ...RunnerSettings.fields,
@@ -544,11 +596,21 @@ export const RunnerAppliedSettings = Schema.Struct({
   priorityNotApplied: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
   /** Started outside its service, so its own process and Verifications are outside its slice and Priority. */
   outsideSlice: Schema.optionalKey(Schema.Boolean),
+  /** Per live replica, which Docker containers its Steps and checks start run outside its slice, and why. */
+  containersOutsideSlice: Schema.optionalKey(Schema.Array(RunnerReplicaContainersOutsideSlice)),
   /** Its machine lets it run agents on the host, with `KITMAN_RUNNER_ALLOW_FULL_ACCESS=1`. */
   fullAccessAllowed: Schema.Boolean
 })
 
 export type RunnerAppliedSettings = (typeof RunnerAppliedSettings)['Type']
+
+/** What one replica reports it applies: its own container report, which the control plane keeps beside its other live replicas'. */
+export const RunnerAppliedSettingsReport = Schema.Struct({
+  ...RunnerAppliedSettings.fields,
+  containersOutsideSlice: Schema.optionalKey(
+    Schema.Array(RunnerReplicaContainersOutsideSlice).check(Schema.isMaxLength(1))
+  )
+})
 
 /** The settings of a Runner nobody has set any of: srt for a personal Runner, docker for a shared one. */
 export const defaultRunnerSettings = (personal: boolean): RunnerSettings => ({
@@ -859,7 +921,7 @@ export const RunnerHeartbeatInput = Schema.Struct({
   labels: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMaxLength(50))),
   /** The settings its environment variables still give, adopted for each one nobody has set. */
   environmentSettings: Schema.optionalKey(RunnerSettingsUpdate),
-  appliedSettings: Schema.optionalKey(RunnerAppliedSettings),
+  appliedSettings: Schema.optionalKey(RunnerAppliedSettingsReport),
   /** Its drain for an update; left out while it takes work. */
   updateDrain: Schema.optionalKey(RunnerUpdateDrainReport)
 })

@@ -82,7 +82,7 @@ export const written = step('written', {
     }))
 })
 
-/** Drafts the Update into the Inbox of the person who asked, replacing their unposted draft. */
+/** Drafts the Update for the Mission's lead, its Vision's owner or the person who asked, whoever is first to see the Mission; it replaces this Run's unposted draft. */
 export const posted = step('posted', {
   payload: DraftUpdateRequest,
   success: Schema.Struct({ draftId: Schema.String }),
@@ -91,7 +91,8 @@ export const posted = step('posted', {
 
 /**
  * Reads a Mission's Runs and Task changes since its latest Update, as the person who asked, and drafts the next Update
- * into that person's Inbox, replacing their unposted draft. It never posts one: only a person can. With nothing new it
+ * into the Inbox of the first of the Mission's lead, its Vision's owner and that person who can see the Mission. It
+ * never posts one: only a person can approve it. With nothing new it
  * drafts nothing. A Team that wants one every week schedules it in its own Kit with the Mission's id as input.
  */
 export default defineLoop({

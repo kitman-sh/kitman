@@ -317,7 +317,55 @@ describe('Runner settings form', () => {
       runnerPriorityNotes({ ...settings, priority: 'background' }, { ...applied, priorityNotApplied: reason })
     ).toEqual([])
     expect(runnerPriorityNotes(settings, { ...applied, outsideSlice: true })).toEqual([
-      'It was started outside its service, as from a terminal, so its own process and Verifications run outside its slice: Priority, and any limit set on the slice, reach only its agent Steps. Run it as its service, which `kitman pair` writes, to cover them too.'
+      'It was started outside its service, as from a terminal, so its own process and the Verifications it runs on its host run outside its slice: Priority, and any limit set on the slice, do not reach those processes, though they reach its agent Steps and the Docker containers placed in its slice. Run it as its service, which `kitman pair` writes, to cover them too.'
+    ])
+  })
+
+  test('says, for each replica, which Docker containers its slice does not limit, and why', () => {
+    const applied = { ...settings, fullAccessAllowed: false }
+
+    const containersOutsideSlice = [
+      {
+        replicaId: 'replica-1',
+        replicaName: 'replica-desk',
+        outside: [
+          {
+            containers: 'The Docker containers its Steps and checks start',
+            reason: 'its Docker daemon runs as root, under system.slice/docker.service'
+          }
+        ]
+      },
+      {
+        replicaId: 'replica-2',
+        replicaName: 'replica-lab',
+        outside: [
+          {
+            containers: "The builds `docker build` runs through Docker's built-in BuildKit",
+            reason: 'BuildKit runs them inside the Docker daemon'
+          }
+        ]
+      }
+    ]
+
+    expect(runnerPriorityNotes(settings, { ...applied, containersOutsideSlice })).toEqual([
+      'On replica-desk: The Docker containers its Steps and checks start run outside its slice, because its Docker daemon runs as root, under system.slice/docker.service. Priority, and any limit set on the slice, do not reach them.',
+      "On replica-lab: The builds `docker build` runs through Docker's built-in BuildKit run outside its slice, because BuildKit runs them inside the Docker daemon. Priority, and any limit set on the slice, do not reach them."
+    ])
+
+    const unanswered = {
+      replicaId: 'replica-3',
+      replicaName: 'replica-attic',
+      outside: [
+        {
+          containers: 'The Docker containers its Steps and checks start while Docker does not answer it',
+          reason: 'its Docker daemon did not answer',
+          uncertain: true
+        }
+      ]
+    }
+
+    expect(runnerPriorityNotes(settings, { ...applied, containersOutsideSlice: [unanswered] })).toEqual([
+      'On replica-attic: The Docker containers its Steps and checks start while Docker does not answer it may run outside its slice, which it cannot confirm, because its Docker daemon did not answer. If they do, Priority, and any limit set on the slice, do not reach them.'
     ])
   })
 

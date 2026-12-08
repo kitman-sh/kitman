@@ -339,7 +339,12 @@ contract('Runner settings on real PostgreSQL', () => {
         const reason = 'its machine has no systemd user manager it can reach'
 
         const read = yield* asRunner(laptop).heartbeatRunner(laptop, {
-          appliedSettings: { ...applied, priority: 'normal', priorityNotApplied: reason, outsideSlice: true }
+          appliedSettings: {
+            ...applied,
+            priority: 'normal',
+            priorityNotApplied: reason,
+            outsideSlice: true
+          }
         })
 
         expect(read.settings?.priority).toBe('background')
@@ -365,6 +370,77 @@ contract('Runner settings on real PostgreSQL', () => {
         expect(history.items.map(({ setting, from, to, actorId }) => ({ setting, from, to, actorId }))).toEqual([
           { setting: 'priority', from: 'normal', to: 'background', actorId: ada }
         ])
+      })
+  )
+
+  it.effect(
+    "keeps each live replica's report of the containers its slice does not limit, and drops a stopped replica's",
+    () =>
+      Effect.gen(function* () {
+        const { ada, laptop } = yield* seedWorkspace
+        const runner = asRunner(laptop)
+        const rootful = yield* runner.registerRunnerReplica(laptop, { name: 'rootful' })
+        const rootless = yield* runner.registerRunnerReplica(laptop, { name: 'rootless' })
+
+        const outside = [
+          { containers: 'The Docker containers its Steps and checks start', reason: 'its daemon runs as root' }
+        ]
+
+        const rootfulReport = { replicaId: rootful.id, replicaName: rootful.name, outside }
+
+        const report = (replica: typeof rootful, reported: typeof outside) =>
+          runner.heartbeatRunner(laptop, {
+            appliedSettings: {
+              ...applied,
+              containersOutsideSlice: [{ replicaId: replica.id, replicaName: replica.name, outside: reported }]
+            }
+          })
+
+        expect((yield* report(rootful, outside)).appliedSettings?.containersOutsideSlice).toEqual([rootfulReport])
+        yield* runner.heartbeatRunnerReplica(laptop, rootful.id, { healthStatus: 'healthy' })
+
+        // The rootless replica, with nothing outside, leaves the rootful one's report while it is live.
+        expect((yield* report(rootless, [])).appliedSettings?.containersOutsideSlice).toEqual([rootfulReport])
+
+        // A Runner's heartbeat without reports keeps them too.
+        expect((yield* runner.heartbeatRunner(laptop, { appliedSettings: applied })).appliedSettings).toMatchObject({
+          containersOutsideSlice: [rootfulReport]
+        })
+
+        // A report under another replica's name is kept under its own name.
+        expect(
+          (yield* runner.heartbeatRunner(laptop, {
+            appliedSettings: {
+              ...applied,
+              containersOutsideSlice: [{ ...rootfulReport, replicaName: rootless.name }]
+            }
+          })).appliedSettings?.containersOutsideSlice
+        ).toEqual([rootfulReport])
+
+        // A heartbeat carries its own replica's report only.
+        const twice = yield* runner
+          .heartbeatRunner(laptop, {
+            appliedSettings: { ...applied, containersOutsideSlice: [rootfulReport, rootfulReport] }
+          })
+          .pipe(Effect.flip)
+
+        expect(twice.status).toBe(400)
+
+        // An id PostgreSQL text cannot hold matches no replica, rather than failing the heartbeat.
+        expect(
+          (yield* report({ ...rootless, id: 'replica\u0000' }, outside)).appliedSettings?.containersOutsideSlice
+        ).toEqual([rootfulReport])
+
+        // Stopping the replica drops its report, with no heartbeat after.
+        yield* runner.stopRunnerReplica(laptop, rootful.id)
+
+        expect((yield* as(ada).getRunner(laptop)).appliedSettings).not.toHaveProperty('containersOutsideSlice')
+        expect((yield* report(rootless, [])).appliedSettings).not.toHaveProperty('containersOutsideSlice')
+
+        // A replica id that is none of its replicas' is not kept.
+        expect(
+          (yield* report({ ...rootless, id: `${laptop}-not-a-replica` }, outside)).appliedSettings
+        ).not.toHaveProperty('containersOutsideSlice')
       })
   )
 

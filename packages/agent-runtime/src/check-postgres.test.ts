@@ -262,6 +262,28 @@ const slowDockerRemoval = (seconds: number) =>
     )
   )
 
+describe("A check's Postgres container", () => {
+  it.effect("runs in the Runner's slice when given it", () =>
+    Effect.gen(function* () {
+      const real = yield* ChildProcessSpawner.ChildProcessSpawner
+      const ran: (readonly string[])[] = []
+
+      // Each docker command is recorded and fails, so the start stops after its `docker run`.
+      const spawner = ChildProcessSpawner.make(command => {
+        if (Predicate.isTagged(command, 'StandardCommand')) ran.push(command.args.map(String))
+
+        return real.spawn(ChildProcess.make('false', []))
+      })
+
+      yield* dockerCheckPostgres('runner-1', 'replica-1', { cgroupParent: Effect.succeed('kitman-runner.slice') })(
+        'check-1'
+      ).pipe(Effect.scoped, Effect.flip, Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner))
+
+      expect(ran[0]?.slice(0, 5)).toEqual(['run', '--detach', '--rm', '--cgroup-parent', 'kitman-runner.slice'])
+    }).pipe(Effect.provide(BunServices.layer))
+  )
+})
+
 describe.skipIf(!dockerReachable)('dockerCheckPostgres', () => {
   // Live: its readiness poll sleeps, which the test clock would hold forever.
   it.live(

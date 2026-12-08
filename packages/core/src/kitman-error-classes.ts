@@ -110,6 +110,7 @@ export const kitmanErrorClasses = [
   'MergeRefused',
   'MilestoneNotInProject',
   'MissionCutoverUsage',
+  'NoDraftRecipient',
   'NotDeliveryOwner',
   'NotDeployed',
   'NotLanded',

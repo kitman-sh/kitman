@@ -118,6 +118,7 @@ export const latestUpdateCard = (updates: readonly ProjectUpdate[], nameOf: (use
     : {
         latest: {
           author: nameOf(latest.authorId),
+          byline: `Drafted by ${latest.draftedBy.kind === 'agent' ? latest.draftedBy.agent : nameOf(latest.draftedBy.userId)}, approved by ${nameOf(latest.approvedBy)}`,
           health: healthChip(latest.health),
           note: latest.note,
           postedAt: latest.postedAt
@@ -240,7 +241,7 @@ export const missionUpdatesAtom = Atom.family((workspaceId: string) =>
   )
 )
 
-/** The viewer's own drafts on the Project. */
+/** The drafts on the Mission waiting for the viewer. */
 export const missionDraftsAtom = Atom.family((workspaceId: string) =>
   Atom.family((projectId: string) =>
     kitmanRuntime

@@ -151,11 +151,32 @@ const missionReleaseLines = (result: MissionReleaseResult) =>
 const plannedVersionLine = (mission: { readonly plannedVersion?: string }) =>
   mission.plannedVersion === undefined ? 'Planned version: none' : `Planned version: ${mission.plannedVersion}`
 
+type PostedUpdate = Effect.Success<ReturnType<KitmanEffectClient['listMissionUpdates']>>['items'][number]
+
+/** Who drafted and approved a posted Update. */
+export const draftedAndApproved = (
+  update: Pick<PostedUpdate, 'draftedBy' | 'approvedBy'>,
+  nameOf: (userId: string) => string
+) =>
+  `Drafted by ${update.draftedBy.kind === 'agent' ? update.draftedBy.agent : nameOf(update.draftedBy.userId)}, approved by ${nameOf(update.approvedBy)}`
+
+/** The Workspace's people by id; any Team lists them all, as its members or not. */
+const workspacePeople = (client: KitmanEffectClient, workspaceId: string) =>
+  Effect.gen(function* () {
+    const [team] = (yield* client.listTeams(workspaceId)).items
+
+    if (team === undefined) return new Map<string, string>()
+
+    const detail = yield* client.getTeam(workspaceId, team.id)
+
+    return new Map([...detail.members, ...detail.nonMembers].map(person => [person.id, person.name]))
+  })
+
 export function missionCommand(args: readonly string[]) {
   return Effect.gen(function* () {
     const command = parseCommand(args)
 
-    if (command.action !== 'show' && command.action !== 'release' && command.action !== 'update')
+    if (!['show', 'release', 'update', 'updates'].includes(command.action))
       return yield* new CliError({ message: `Unknown ${missionNoun.command} command: ${command.action}` })
 
     const [named] = command.args
@@ -183,6 +204,25 @@ export function missionCommand(args: readonly string[]) {
       if (command.flags.json) return yield* printJson(updated)
 
       return yield* Console.log(plannedVersionLine(updated))
+    }
+
+    if (command.action === 'updates') {
+      const updates = yield* client.listMissionUpdates(workspaceId, mission.id)
+
+      if (command.flags.json) return yield* printJson(updates)
+
+      if (updates.items.length === 0) return yield* Console.log(`${mission.name} has no Update yet`)
+
+      const people = yield* workspacePeople(client, workspaceId)
+      const nameOf = (userId: string) => people.get(userId) ?? userId
+
+      return yield* Console.log(
+        updates.items
+          .map(update =>
+            [`${update.postedAt} ${update.health}`, draftedAndApproved(update, nameOf), update.note].join('\n')
+          )
+          .join('\n\n')
+      )
     }
 
     if (command.action === 'show') {
