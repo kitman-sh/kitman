@@ -374,8 +374,8 @@ export class MeasureRepository extends Context.Service<
     readonly lock: (visionId: VisionId, measureId: MeasureId) => Effect.Effect<Option.Option<Measure>>
     /** The Vision's measures in the order they were added. */
     readonly ofVision: (visionId: VisionId) => Effect.Effect<readonly Measure[]>
-    /** Locks the Workspace and then the Vision for its deletion, and tells whether the Vision has any measure. */
-    readonly holdForDeletion: (workspaceId: string, visionId: VisionId) => Effect.Effect<boolean>
+    /** Locks the Workspace and then the Vision for its deletion, so a read after it sees its current owner and members. */
+    readonly holdForDeletion: (workspaceId: string, visionId: VisionId) => Effect.Effect<void>
     /** False when the Vision already has a measure by that name. */
     readonly insert: (measure: Measure) => Effect.Effect<boolean>
     /** False when the Vision already has another measure by that name. */
@@ -520,6 +520,17 @@ export class VisionRepository extends Context.Service<
     >
     /** False when the Project did not serve the Vision; not found when the reader can no longer see either side. */
     readonly unlink: (vision: Vision, projectId: MissionId) => Effect.Effect<boolean, VisionNotFound | MissionNotFound>
+    /**
+     * The Project's lead and the Vision it serves with that Vision's owner, whether or not the reader can see that Vision;
+     * locked for the transaction as `link` and `unlink` lock it. Not found when the reader can no longer see either side.
+     */
+    readonly assignment: (
+      vision: Vision,
+      projectId: MissionId
+    ) => Effect.Effect<
+      { readonly leadId?: UserId; readonly served?: { readonly id: VisionId; readonly ownerId?: UserId } },
+      VisionNotFound | MissionNotFound
+    >
     /** The Vision each of the Workspace's Projects serves, among those the reader can see. */
     readonly links: (
       workspaceId: string

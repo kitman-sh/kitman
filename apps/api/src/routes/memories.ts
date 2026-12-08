@@ -2,13 +2,21 @@ import { rawQuery } from '../raw-query'
 import * as Schema from 'effect/Schema'
 import { standard, standardResponse } from '@kitman/core/schema'
 import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
-import { Memory, MemoryEdit, MemoryList, MemoryListQuery, MemoryPropose, MemoryTransitionResult } from '@kitman/core'
+import {
+  Memory,
+  MemoryEdit,
+  MemoryList,
+  MemoryListQuery,
+  MemoryPropose,
+  MemoryTransitionResult,
+  MemoryWithdrawal
+} from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { Elysia } from 'elysia'
 import type { ActorContext } from '../auth/actor-context'
 import type { RunEffect } from '../plugins/effect'
 import type { CitedProposalAccess } from '@kitman/application'
-import { shownTo } from '../services/cited-proposal-visibility'
+import { requireShown, shownTo } from '../services/cited-proposal-visibility'
 import type { ForgeContentAccess } from '../services/forge-content-access.service'
 import { MemoryService } from '../services/memory.service'
 
@@ -32,9 +40,14 @@ export const MemoryRoutes = new Elysia({ tags: ['Memory'] })
             Effect.gen(function* () {
               const service = yield* MemoryService
 
-              const { items } = yield* service.list(actor, params.workspaceId, query)
+              const { items, nextCursor, review } = yield* service.list(actor, params.workspaceId, query)
+              const shown = yield* shownTo(actor, params.workspaceId, 'memory', items)
 
-              return { items: yield* shownTo(actor, params.workspaceId, 'memory', items) }
+              return {
+                items: shown,
+                ...(nextCursor === undefined ? undefined : { nextCursor }),
+                ...(review === undefined ? undefined : { review })
+              }
             })
           )
         },
@@ -43,6 +56,30 @@ export const MemoryRoutes = new Elysia({ tags: ['Memory'] })
           transform: rawQuery,
           query: standard(MemoryListQuery),
           response: { 200: standardResponse(MemoryList) }
+        }
+      )
+      .post(
+        '/',
+        ({ params, body, ...context }) => {
+          const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+          const { actor, run } = parseMemoryRouteContext(actorCandidate, runCandidate)
+
+          return run(
+            Effect.gen(function* () {
+              const service = yield* MemoryService
+
+              return yield* service.propose(actor, params.workspaceId, body)
+            })
+          )
+        },
+        {
+          params: standard(Schema.Struct({ workspaceId: Schema.String })),
+          body: standard(MemoryPropose),
+          response: { 200: standardResponse(Memory) },
+          detail: {
+            description:
+              'Writes Memory about a scope, a Vision or a Mission: accepted at once for one of its reviewers, otherwise proposed for them to review.'
+          }
         }
       )
       .post(
@@ -65,6 +102,29 @@ export const MemoryRoutes = new Elysia({ tags: ['Memory'] })
           response: { 200: standardResponse(Memory) }
         }
       )
+  )
+  .get(
+    '/memories/:memoryId',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseMemoryRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const memory = yield* (yield* MemoryService).get(actor, params.memoryId)
+          yield* requireShown(actor, memory.workspaceId, { kind: 'memory', id: memory.id })
+
+          return memory
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ memoryId: Schema.String })),
+      response: { 200: standardResponse(Memory) },
+      detail: {
+        description: 'One Memory: accepted Memory for those who can see its scope, any other for its reviewers.'
+      }
+    }
   )
   .patch(
     '/memories/:memoryId',
@@ -122,6 +182,25 @@ export const MemoryRoutes = new Elysia({ tags: ['Memory'] })
     {
       params: standard(Schema.Struct({ memoryId: Schema.String })),
       response: { 200: standardResponse(MemoryTransitionResult) }
+    }
+  )
+  .post(
+    '/memories/:memoryId/withdraw',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseMemoryRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* MemoryService
+
+          return yield* service.withdraw(actor, params.memoryId)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ memoryId: Schema.String })),
+      response: { 200: standardResponse(MemoryWithdrawal) }
     }
   )
   .post(

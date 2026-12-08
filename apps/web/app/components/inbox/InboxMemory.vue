@@ -1,15 +1,19 @@
 <script setup lang="ts">
-import { injectRegistry, useAtomValue } from '@effect/atom-vue'
-import { readValue, readView } from '~/utils/kitman-atoms'
-import { proposedMemoryAtom, reviewMemoryAtom } from '~/utils/knowledge'
+import { useAtomValue } from '@effect/atom-vue'
+import { readValue } from '~/utils/kitman-atoms'
+import { memoryAtom, reviewMemoryAtom } from '~/utils/knowledge'
 
 const props = defineProps<{ workspaceId: string; memoryId: string }>()
 
-const proposed = useAtomValue(() => proposedMemoryAtom(props.workspaceId))
+const found = useAtomValue(() => memoryAtom(props.workspaceId)(props.memoryId))
 
-const view = computed(() => readView(proposed.value))
+const view = useReadViewForgettingRefused(() => found.value)
 
-const memory = computed(() => readValue(view.value)?.items.find(item => item.id === props.memoryId))
+const memory = computed(() => {
+  const shown = readValue(view.value)
+
+  return shown?.status === 'proposed' ? shown : undefined
+})
 
 const review = useAtomAction(reviewMemoryAtom)
 
@@ -19,14 +23,11 @@ const pending = ref<'accept' | 'reject'>()
 
 const toast = useToast()
 
-const registry = injectRegistry()
-
 const decide = async (accept: boolean) => {
   pending.value = accept ? 'accept' : 'reject'
 
   if (await review.run({ workspaceId: props.workspaceId, memoryId: props.memoryId, accept })) {
     toast.add({ title: accept ? 'Memory accepted' : 'Memory rejected', color: 'success', icon: 'i-lucide-check' })
-    registry.refresh(proposedMemoryAtom(props.workspaceId))
   }
 
   pending.value = undefined

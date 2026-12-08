@@ -13,6 +13,7 @@ import { TestClock } from 'effect/testing'
 import { MissionCommands, MissionQueries, TaskCommands, TaskQueries, TeamCommands } from './application'
 import {
   InvalidPlannedVersion,
+  LeadTransferNotAllowed,
   PlannedVersionNotAllowed,
   MissionNotFound,
   MemberNotInWorkspace,
@@ -148,6 +149,50 @@ contract('Projects through the application services on Postgres', () => {
         )
         expect((yield* queries.list({ workspaceId })).items.map(item => item.name)).toEqual(['Launch'])
         expect((yield* queries.list({ workspaceId: other.workspaceId })).items).toEqual([])
+      })
+    )
+
+    it.effect('lets anyone set a lead-less Mission a lead, but only its lead or an admin replace one', () =>
+      Effect.gen(function* () {
+        const sql = yield* PgClient.PgClient
+        const { workspaceId, actor, ada } = yield* workspace('Leads')
+        const bob = UserId.make(`${workspaceId}-bob`)
+        const eve = UserId.make(`${workspaceId}-eve`)
+
+        for (const [person, role] of [
+          [bob, 'member'],
+          [eve, 'admin']
+        ] as const) {
+          yield* sql`INSERT INTO users (id, name, email, email_verified, created_at, updated_at)
+            VALUES (${person}, ${person}, ${`${person}@example.com`}, true, now(), now())`
+          yield* sql`INSERT INTO members (id, organization_id, user_id, role, created_at)
+            VALUES (${`${person}-member`}, ${workspaceId}, ${person}, ${role}, now())`
+        }
+
+        const commands = yield* MissionCommands
+        const bobActs: Actor = { type: 'human', id: bob }
+        const launch = yield* commands.create({ workspaceId, name: 'Lead-less', actor: bobActs, leadId: bob })
+        const projectId = launch.id
+
+        expect(yield* Effect.flip(commands.update({ workspaceId, projectId, leadId: ada, actor }))).toEqual(
+          new LeadTransferNotAllowed({ projectId })
+        )
+        expect(yield* Effect.flip(commands.update({ workspaceId, projectId, leadId: null, actor }))).toEqual(
+          new LeadTransferNotAllowed({ projectId })
+        )
+        expect(yield* commands.update({ workspaceId, projectId, leadId: ada, actor: bobActs })).toMatchObject({
+          leadId: ada
+        })
+        expect(
+          yield* commands.update({ workspaceId, projectId, leadId: bob, actor: { type: 'human', id: eve } })
+        ).toMatchObject({ leadId: bob })
+
+        const unled = yield* commands.create({ workspaceId, name: 'Unled', actor: bobActs })
+
+        const unledLead = (yield* commands.update({ workspaceId, projectId: unled.id, leadId: ada, actor: bobActs }))
+          .leadId
+
+        expect(unledLead).toBe(ada)
       })
     )
 

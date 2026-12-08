@@ -264,6 +264,8 @@ async function describe(current: Vision) {
 
     <VisionMeasures :workspace-id="workspaceId" :vision-id="visionId" :activated-at="view.value.activatedAt" />
 
+    <MemorySubjectMemory :workspace-id="workspaceId" subject="vision" :subject-id="visionId" />
+
     <section v-if="removedVisionLinks.length > 0" class="space-y-2" aria-labelledby="vision-removed-links">
       <h2 id="vision-removed-links" class="kitman-section-title">Removed when a {{ missionCopy.noun }} came to serve one Vision</h2>
       <ul class="flex flex-wrap gap-2" aria-labelledby="vision-removed-links">

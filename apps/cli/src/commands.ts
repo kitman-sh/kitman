@@ -281,6 +281,8 @@ type CommandFlags = {
   apiUrl?: string
   /** `loop input`'s Project, by id or name. */
   project?: string
+  vision?: string
+  mission?: string
   /** `loop input`'s When Clause, by name. */
   when?: string
   /** `project release --milestone`: the Milestone whose close Release now acts as, by name or id. */
@@ -640,6 +642,13 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
 
       if (arg === missionNoun.flag) flags.project = value
       else flags.when = value
+    } else if (group === 'memory' && (arg === '--vision' || arg === missionNoun.flag)) {
+      const value = args[++index]
+
+      if (!value) throw new Error(`${arg} requires a value`)
+
+      if (arg === '--vision') flags.vision = value
+      else flags.mission = value
     } else if (arg === '--constraint' || arg === '--add-constraint' || arg === '--remove-constraint') {
       const value = args[++index]
 
@@ -4342,22 +4351,61 @@ function memoryCommand(args: readonly string[]) {
 
     if (command.action === 'list') {
       const workspaceId = yield* activeWorkspaceId(command.flags)
+      const subject = yield* memorySubject(client, workspaceId, command, false)
 
       const options: MemoryListQuery = {
+        ...subject,
         ...(command.flags.status ? { status: validateMemoryStatus(command.flags.status) } : undefined),
         ...(command.flags.scopeType ? { scopeType: validateMemoryScope(command.flags.scopeType) } : undefined),
         ...(command.flags.scopeId ? { scopeId: command.flags.scopeId } : undefined),
-        ...(command.flags.limit === undefined ? undefined : { limit: command.flags.limit })
+        ...(command.flags.limit === undefined ? undefined : { limit: command.flags.limit }),
+        ...(command.flags.after === undefined ? undefined : { cursor: command.flags.after })
       }
 
       const response = yield* client.listMemories(workspaceId, options)
 
       if (command.flags.json) return yield* printJson(response)
 
-      return yield* printRows(response.items.map(memoryRow), false)
+      yield* printRows(response.items.map(memoryRow), false)
+
+      if (response.nextCursor !== undefined) yield* Console.log(`Older Memory: --after ${response.nextCursor}`)
+
+      return
+    }
+
+    if (command.action === 'add') {
+      if (command.flags.scopeType !== undefined || command.flags.scopeId !== undefined) {
+        return yield* new CliError({
+          message: `memory add takes --vision or ${missionNoun.flag}; use memory propose for --scope-type and --scope-id`
+        })
+      }
+
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+      const subject = yield* memorySubject(client, workspaceId, command, true)
+      const content = yield* memoryContent(command)
+      const memory = yield* client.createMemory(workspaceId, { ...subject, content })
+
+      if (command.flags.json) return yield* printJson(memory)
+
+      return yield* printRows([memoryRow(memory)], false)
+    }
+
+    if (command.action === 'withdraw') {
+      const response = yield* client.withdrawMemory(requiredArg(command, 'memory'))
+
+      if (command.flags.json) return yield* printJson(response)
+      yield* Console.log(`Memory withdrawn: ${response.id}`)
+
+      return
     }
 
     if (command.action === 'propose') {
+      if (command.flags.vision !== undefined || command.flags.mission !== undefined) {
+        return yield* new CliError({
+          message: `memory propose takes --scope-type and --scope-id; use memory add for --vision or ${missionNoun.flag}`
+        })
+      }
+
       const workspaceId = yield* activeWorkspaceId(command.flags)
 
       if (!command.flags.scopeType) return yield* new CliError({ message: 'memory propose requires --scope-type' })
@@ -7646,6 +7694,62 @@ function taskThreadContent(command: ParsedCommand) {
   })
 }
 
+/** The one item whose id is `ref`, else the one whose name it is; refuses a name several items share. */
+function uniquelyNamed<Item extends { readonly id: string; readonly name: string }>(
+  items: readonly Item[],
+  named: string,
+  noun: string
+) {
+  return Effect.gen(function* () {
+    const ref = named.trim()
+    const byId = items.find(item => item.id === ref)
+
+    if (byId !== undefined) return byId
+
+    const byName = items.filter(item => item.name.toLowerCase() === ref.toLowerCase())
+    const [only] = byName
+
+    if (only === undefined) return yield* new CliError({ message: `No ${noun} named ${ref}` })
+
+    if (byName.length > 1)
+      return yield* new CliError({ message: `${byName.length} ${noun}s are named ${ref}; name one by its id` })
+
+    return only
+  })
+}
+
+function memorySubject(client: KitmanEffectClient, workspaceId: string, command: ParsedCommand, required: boolean) {
+  return Effect.gen(function* () {
+    const { vision, mission } = command.flags
+
+    if (vision !== undefined && mission !== undefined) {
+      return yield* new CliError({
+        message: `memory ${command.action} takes --vision or ${missionNoun.flag}, not both`
+      })
+    }
+
+    if (mission !== undefined) {
+      const found = yield* uniquelyNamed((yield* client.listMissions(workspaceId)).items, mission, missionNoun.noun)
+
+      return { missionId: found.id }
+    }
+
+    if (vision !== undefined) {
+      const found = yield* uniquelyNamed((yield* client.listVisions(workspaceId)).items, vision, 'Vision')
+
+      return { visionId: found.id }
+    }
+
+    if (required) {
+      return yield* new CliError({
+        message: `memory ${command.action} requires --vision <vision> or ${missionNoun.flag} <mission>`
+      })
+    }
+
+    return {}
+  })
+}
+
 function memoryContent(command: ParsedCommand) {
   return Effect.gen(function* () {
     const positional = command.args.join(' ').trim()
@@ -7658,7 +7762,7 @@ function memoryContent(command: ParsedCommand) {
 
     if (selected !== 1)
       return yield* new CliError({
-        message: 'memory propose requires exactly one content source: positional text, --content, or --stdin'
+        message: `memory ${command.action} requires exactly one content source: positional text, --content, or --stdin`
       })
 
     if (positional.length > 0) return positional
@@ -7667,7 +7771,7 @@ function memoryContent(command: ParsedCommand) {
 
     const content = yield* readStdin
 
-    if (!content.trim()) return yield* new CliError({ message: 'memory propose requires non-empty content' })
+    if (!content.trim()) return yield* new CliError({ message: `memory ${command.action} requires non-empty content` })
 
     return content
   })

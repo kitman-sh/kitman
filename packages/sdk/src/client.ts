@@ -215,6 +215,7 @@ import type {
   MemoryEdit,
   MemoryPropose,
   MemoryTransitionResult,
+  MemoryWithdrawal,
   OwnerChange,
   OwnerMoved,
   Proposal,
@@ -2054,6 +2055,14 @@ export class KitmanClient {
     return this.run(this.effectClient.listMemories(workspaceId, options))
   }
 
+  getMemory(memoryId: string): Promise<Memory> {
+    return this.run(this.effectClient.getMemory(memoryId))
+  }
+
+  createMemory(workspaceId: string, input: MemoryPropose): Promise<Memory> {
+    return this.run(this.effectClient.createMemory(workspaceId, input))
+  }
+
   proposeMemory(workspaceId: string, input: MemoryPropose): Promise<Memory> {
     return this.run(this.effectClient.proposeMemory(workspaceId, input))
   }
@@ -2072,6 +2081,10 @@ export class KitmanClient {
 
   deprecateMemory(memoryId: string): Promise<MemoryTransitionResult> {
     return this.run(this.effectClient.deprecateMemory(memoryId))
+  }
+
+  withdrawMemory(memoryId: string): Promise<MemoryWithdrawal> {
+    return this.run(this.effectClient.withdrawMemory(memoryId))
   }
 
   createSession(taskId: string, input: SessionCreate): Promise<Session> {

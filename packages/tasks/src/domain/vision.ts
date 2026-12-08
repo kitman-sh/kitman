@@ -27,6 +27,22 @@ export class VisionNotFound extends Schema.TaggedError<VisionNotFound>()('Vision
   }
 }
 
+export class VisionDeleteNotAllowed extends Schema.TaggedError<VisionDeleteNotAllowed>()('VisionDeleteNotAllowed', {
+  visionId: Schema.String
+}) {
+  override get message() {
+    return "Only the Vision's owner or a Workspace admin, in person, can delete it"
+  }
+}
+
+export class MissionLinkNotAllowed extends Schema.TaggedError<MissionLinkNotAllowed>()('MissionLinkNotAllowed', {
+  projectId: Schema.String
+}) {
+  override get message() {
+    return "Only the Mission's lead, its Vision's owner or a Workspace admin can change the Vision it serves"
+  }
+}
+
 export class VisionChanged extends Schema.TaggedError<VisionChanged>()('VisionChanged', {
   visionId: Schema.String
 }) {

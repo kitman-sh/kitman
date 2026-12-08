@@ -1,5 +1,6 @@
 import { createId, pushEventOf, readableNotificationPayload } from '@kitman/core'
 import {
+  memories,
   notifications,
   missionUpdates,
   pushOutbox,
@@ -10,6 +11,7 @@ import {
   workflowStates,
   workFollows
 } from '@kitman/db'
+import { memorySubjectReviewer } from '@kitman/db/memory-reviewer'
 import { readableMission, readableTeam } from '@kitman/db/team-reader'
 import { and, desc, eq, inArray, isNull, not, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -73,6 +75,9 @@ const unresolvedOf = (recipient: { readonly workspaceId: string; readonly userId
     isNull(notifications.resolvedAt)
   )
 
+/** Proposed Memory about a Vision or Mission shows to its current reviewers alone. */
+const reviewsMemory = sql`(${notifications.kind} <> 'memory_proposed' OR EXISTS (SELECT 1 FROM ${memories} WHERE ${memories.id} = ${notifications.subjectId} AND ${memories.workspaceId} = ${notifications.workspaceId} AND ${memorySubjectReviewer(memories.scopeType, memories.scopeId, memories.workspaceId, notifications.recipientUserId)}))`
+
 /** Leaves out Tasks and Runs of private Teams the recipient is not in, and private Projects they are not a member of. */
 const readableSubject = (userId: string) => {
   const reader = { person: userId }
@@ -83,7 +88,12 @@ const readableSubject = (userId: string) => {
 const shownTo = (recipient: { readonly workspaceId: string; readonly userId: string; readonly hidden?: Hidden }) => {
   const hidden = aboutSubjects(recipient.hidden ?? [])
 
-  return and(unresolvedOf(recipient), readableSubject(recipient.userId), hidden === undefined ? undefined : not(hidden))
+  return and(
+    unresolvedOf(recipient),
+    readableSubject(recipient.userId),
+    reviewsMemory,
+    hidden === undefined ? undefined : not(hidden)
+  )
 }
 
 const taskFollow = (taskId: string) => `task:${encodeURIComponent(taskId)}`

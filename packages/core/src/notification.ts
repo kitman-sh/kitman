@@ -11,6 +11,7 @@ export const NotificationKinds = [
   'review_ready',
   'no_runner',
   'proposal_waiting',
+  'memory_proposed',
   'approval_waiting',
   'assigned',
   'mentioned',
@@ -319,6 +320,13 @@ export const renderNotification = (notification: {
         title: payload.proposalTitle ?? 'A Proposal',
         body: 'A Proposal is waiting on your decision.',
         link: '/knowledge?tab=proposals'
+      }
+    case 'memory_proposed':
+      return {
+        title:
+          payload.proposalTitle === undefined ? 'Proposed Memory' : `Proposed Memory about ${payload.proposalTitle}`,
+        body: 'Proposed Memory is waiting on your review.',
+        link: `/inbox?item=${encodeURIComponent(`memory:${subject.id}`)}`
       }
     case 'approval_waiting':
       return {

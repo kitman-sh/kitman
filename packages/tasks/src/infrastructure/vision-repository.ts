@@ -205,6 +205,30 @@ export const VisionRepositoryLive = Layer.effect(
 
           return true
         }),
+      assignment: (vision, projectId) =>
+        Effect.gen(function* () {
+          yield* assignableProject(vision, projectId)
+
+          const [row] = yield* Effect.orDie(
+            db
+              .select({ leadId: missions.leadId, visionId: missions.visionId, ownerId: visions.ownerId })
+              .from(missions)
+              .leftJoin(visions, eq(visions.id, missions.visionId))
+              .where(eq(missions.id, projectId))
+          )
+
+          return {
+            ...(row?.leadId == null ? undefined : { leadId: UserId.make(row.leadId) }),
+            ...(row?.visionId == null
+              ? undefined
+              : {
+                  served: {
+                    id: VisionId.make(row.visionId),
+                    ...(row.ownerId === null ? undefined : { ownerId: UserId.make(row.ownerId) })
+                  }
+                })
+          }
+        }),
       links: workspaceId =>
         Effect.flatMap(TeamReader, reader =>
           db

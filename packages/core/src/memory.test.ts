@@ -10,6 +10,7 @@ import {
   MemoryList,
   MemoryListQuery,
   MemoryPropose,
+  memoryScopeOf,
   MemoryTransitionResult
 } from './memory'
 
@@ -55,7 +56,8 @@ describe('Memory core contracts', () => {
     // SAFETY: TypeBox string schemas carry these JSON Schema keywords.
     const content = properties.content as { minLength?: number; maxLength?: number }
 
-    expect(requiredFields(MemoryPropose)).toEqual(expect.arrayContaining(['scopeType', 'scopeId', 'content']))
+    expect(requiredFields(MemoryPropose)).toEqual(['content'])
+    expect(Object.keys(properties)).toEqual(expect.arrayContaining(['scopeType', 'scopeId', 'visionId', 'missionId']))
     expect(content.minLength).toBe(1)
     expect(content.maxLength).toBe(MaxMemoryContentLength)
     expect(Object.keys(properties)).toEqual(expect.arrayContaining(['confidence', 'sourceType', 'sourceId']))
@@ -76,7 +78,20 @@ describe('Memory core contracts', () => {
   })
 
   test('exports list and transition response schemas', () => {
-    expect(Object.keys(schemaProperties(MemoryList))).toEqual(['items'])
+    expect(Object.keys(schemaProperties(MemoryList))).toEqual(['items', 'nextCursor', 'review'])
     expect(Object.keys(schemaProperties(MemoryTransitionResult))).toEqual(['memory'])
+  })
+})
+
+describe('memoryScopeOf', () => {
+  test('reads a Vision or Mission as its scope', () => {
+    expect(memoryScopeOf({ visionId: 'v1' })).toEqual({ scopeType: 'vision', scopeId: 'v1' })
+    expect(memoryScopeOf({ missionId: 'm1' })).toEqual({ scopeType: 'mission', scopeId: 'm1' })
+    expect(memoryScopeOf({ scopeType: 'team', scopeId: 't1' })).toEqual({ scopeType: 'team', scopeId: 't1' })
+  })
+
+  test('refuses naming more than one subject', () => {
+    expect(memoryScopeOf({ visionId: 'v1', missionId: 'm1' })).toBeUndefined()
+    expect(memoryScopeOf({ scopeType: 'team', scopeId: 't1', visionId: 'v1' })).toBeUndefined()
   })
 })

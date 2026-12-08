@@ -13,7 +13,15 @@ export const MemoryStatus = Schema.Union([
   Schema.Literal('deprecated')
 ])
 
-export const MemoryScopes = ['workspace', 'repository', 'loop', 'kit', 'team', 'task'] as const
+export const MemoryScopes = ['workspace', 'repository', 'loop', 'kit', 'team', 'task', 'vision', 'mission'] as const
+
+/** Memory about a Vision or a Mission, which its own reviewers accept, edit and deprecate. */
+export const MemorySubjectScopes = ['vision', 'mission'] as const
+
+export type MemorySubjectScope = (typeof MemorySubjectScopes)[number]
+
+export const isMemorySubjectScope = (scope: string): scope is MemorySubjectScope =>
+  scope === 'vision' || scope === 'mission'
 
 export const MemoryScope = Schema.Literals(MemoryScopes)
 
@@ -54,16 +62,19 @@ export const Memory = Schema.Struct({
   updatedAt: Timestamp
 })
 
+/** Either a scope, or the Vision or Mission the Memory is about. */
 export const MemoryPropose = Schema.Struct({
-  scopeType: MemoryScope,
-  scopeId: Id,
+  scopeType: Schema.optionalKey(MemoryScope),
+  scopeId: Schema.optionalKey(Id),
+  visionId: Schema.optionalKey(Id),
+  missionId: Schema.optionalKey(Id),
   content: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MaxMemoryContentLength)),
   confidence: Schema.optionalKey(MemoryConfidence),
   sourceType: Schema.optionalKey(MemorySourceType),
   sourceId: Schema.optionalKey(Id)
 })
 
-/** New words for proposed Memory, before it is reviewed. */
+/** New words for proposed Memory, or for accepted Memory about a Vision or Mission. */
 export const MemoryEdit = Schema.Struct({
   content: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MaxMemoryContentLength))
 })
@@ -72,14 +83,53 @@ export const MemoryListQuery = Schema.Struct({
   status: Schema.optionalKey(MemoryStatus),
   scopeType: Schema.optionalKey(MemoryScope),
   scopeId: Schema.optionalKey(Id),
+  visionId: Schema.optionalKey(Id),
+  missionId: Schema.optionalKey(Id),
   limit: Schema.optionalKey(
     Numeric.check(isWholeNumber, Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(MaxMemoryListLimit))
-  )
+  ),
+  /** A previous page's `nextCursor`. */
+  cursor: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)))
 })
 
-export const MemoryList = Schema.Struct({ items: Schema.Array(Memory) })
+/** Who may review Memory about the listed Vision or Mission: the reader, and whether anyone. */
+export const MemorySubjectReview = Schema.Struct({ reviewer: Schema.Boolean, hasReviewer: Schema.Boolean })
+
+export const MemoryList = Schema.Struct({
+  items: Schema.Array(Memory),
+  /** Lists the older Memory past this page; absent on the last page. */
+  nextCursor: Schema.optionalKey(Schema.String),
+  review: Schema.optionalKey(MemorySubjectReview)
+})
+
+/** The scope a proposal or list names, from its scope or its visionId or missionId: empty when it names none, undefined when it names several. */
+export function memoryScopeOf(input: {
+  readonly scopeType?: MemoryScope | undefined
+  readonly scopeId?: string | undefined
+  readonly visionId?: string | undefined
+  readonly missionId?: string | undefined
+}): { readonly scopeType?: MemoryScope; readonly scopeId?: string } | undefined {
+  const named = [
+    input.scopeType !== undefined || input.scopeId !== undefined,
+    input.visionId !== undefined,
+    input.missionId !== undefined
+  ]
+
+  if (named.filter(Boolean).length > 1) return undefined
+
+  if (input.visionId !== undefined) return { scopeType: 'vision', scopeId: input.visionId }
+
+  if (input.missionId !== undefined) return { scopeType: 'mission', scopeId: input.missionId }
+
+  return {
+    ...(input.scopeType === undefined ? undefined : { scopeType: input.scopeType }),
+    ...(input.scopeId === undefined ? undefined : { scopeId: input.scopeId })
+  }
+}
 
 export const MemoryTransitionResult = Schema.Struct({ memory: Memory })
+
+export const MemoryWithdrawal = Schema.Struct({ id: Id, withdrawn: Schema.Literal(true) })
 
 export type MemoryStatus = (typeof MemoryStatus)['Type']
 
@@ -99,4 +149,8 @@ export type MemoryListQuery = (typeof MemoryListQuery)['Type']
 
 export type MemoryList = (typeof MemoryList)['Type']
 
+export type MemorySubjectReview = (typeof MemorySubjectReview)['Type']
+
 export type MemoryTransitionResult = (typeof MemoryTransitionResult)['Type']
+
+export type MemoryWithdrawal = (typeof MemoryWithdrawal)['Type']

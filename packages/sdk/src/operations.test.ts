@@ -205,6 +205,7 @@ describe('public SDK operation descriptors', () => {
     ).toEqual({
       createWorkspace: 'authority',
       updateWorkspace: 'authority',
+      withdrawMemory: 'destructive',
       mintPairingCode: 'authority',
       redeemPairingCode: 'authority',
       completeGithubConnection: 'authority',

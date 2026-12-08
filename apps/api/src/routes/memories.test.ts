@@ -77,7 +77,8 @@ describe('Memory routes', () => {
             propose: () => Effect.fail(new TestFailure({ message: 'not used' })),
             approve: () => Effect.fail(new TestFailure({ message: 'not used' })),
             reject: () => Effect.fail(new TestFailure({ message: 'not used' })),
-            deprecate: () => Effect.fail(new TestFailure({ message: 'not used' }))
+            deprecate: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            withdraw: () => Effect.fail(new TestFailure({ message: 'not used' }))
           })
         )
       )
@@ -121,6 +122,28 @@ describe('Memory routes', () => {
     })
   )
 
+  it.effect('returns the cursor to older Memory with the page', () =>
+    Effect.gen(function* () {
+      const context = Context.empty().pipe(
+        Context.add(
+          MemoryService,
+          // SAFETY: test double; only the members this test exercises are provided.
+          MemoryService.of({
+            list: () => Effect.succeed({ items: [memory()], nextCursor: 'older' })
+          } as never)
+        )
+      )
+
+      const app = yield* createTestApp(context)
+
+      const response = yield* Effect.promise(() =>
+        app.handle(new Request('http://localhost/v1/workspaces/ws_1/memories?missionId=mission-1'))
+      )
+
+      yield* Effect.promise(() => expect(response.json()).resolves.toEqual({ items: [memory()], nextCursor: 'older' }))
+    })
+  )
+
   it.effect('passes review queue filters to the Memory service', () =>
     Effect.gen(function* () {
       let receivedStatus: string | undefined
@@ -140,7 +163,8 @@ describe('Memory routes', () => {
             propose: () => Effect.fail(new TestFailure({ message: 'not used' })),
             approve: () => Effect.fail(new TestFailure({ message: 'not used' })),
             reject: () => Effect.fail(new TestFailure({ message: 'not used' })),
-            deprecate: () => Effect.fail(new TestFailure({ message: 'not used' }))
+            deprecate: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            withdraw: () => Effect.fail(new TestFailure({ message: 'not used' }))
           })
         )
       )
@@ -175,7 +199,8 @@ describe('Memory routes', () => {
             },
             approve: () => Effect.fail(new TestFailure({ message: 'not used' })),
             reject: () => Effect.fail(new TestFailure({ message: 'not used' })),
-            deprecate: () => Effect.fail(new TestFailure({ message: 'not used' }))
+            deprecate: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            withdraw: () => Effect.fail(new TestFailure({ message: 'not used' }))
           })
         )
       )
@@ -226,7 +251,8 @@ describe('Memory routes', () => {
               })
             },
             reject: () => Effect.fail(new ForbiddenError('Workspace owner or admin required')),
-            deprecate: () => Effect.fail(new TestFailure({ message: 'not used' }))
+            deprecate: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            withdraw: () => Effect.fail(new TestFailure({ message: 'not used' }))
           })
         )
       )
@@ -274,7 +300,8 @@ describe('Memory routes', () => {
                 Effect.sync(() => (edits.push([memoryId, input]), memory({ status: 'proposed', ...input }))),
               approve: () => Effect.fail(new TestFailure({ message: 'not used' })),
               reject: () => Effect.fail(new TestFailure({ message: 'not used' })),
-              deprecate: () => Effect.fail(new TestFailure({ message: 'not used' }))
+              deprecate: () => Effect.fail(new TestFailure({ message: 'not used' })),
+              withdraw: () => Effect.fail(new TestFailure({ message: 'not used' }))
             })
           )
         )

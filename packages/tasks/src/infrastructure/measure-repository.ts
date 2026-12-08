@@ -145,15 +145,11 @@ export const MeasureRepositoryLive = Layer.effect(
       holdForDeletion: (workspaceId, visionId) =>
         Effect.gen(function* () {
           yield* lockWorkspace(workspaceId)
-          yield* db.select({ id: visions.id }).from(visions).where(eq(visions.id, visionId)).for('update')
-
-          const rows = yield* db
-            .select({ id: visionMeasures.id })
-            .from(visionMeasures)
-            .where(eq(visionMeasures.visionId, visionId))
-            .limit(1)
-
-          return rows.length > 0
+          yield* db
+            .select({ id: visions.id })
+            .from(visions)
+            .where(and(eq(visions.id, visionId), eq(visions.workspaceId, workspaceId)))
+            .for('update')
         }).pipe(Effect.orDie),
       insert: measure =>
         Effect.gen(function* () {

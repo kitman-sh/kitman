@@ -6,6 +6,7 @@ import { NotFoundError } from '../http-error'
 import type { DbValue } from '../infra/db'
 import type { ContextInvalidationChange } from './context-pack-invalidation'
 import type { DomainChangeInvalidation } from './domain-change'
+import { createMemorySubjectModule } from './memory-subject'
 
 type MemoryScopeDb = Pick<DbValue, 'select'>
 
@@ -22,6 +23,8 @@ export function toMemoryScope(scope: string): MemoryScope {
 
 /** What a Memory's scope points at, which live events it raises and which ContextPacks it reaches. */
 export function createMemoryScopeModule(db: MemoryScopeDb) {
+  const subjects = createMemorySubjectModule(db)
+
   const findTeam = (teamId: string, workspaceId: string) =>
     Effect.gen(function* () {
       const rows = yield* db
@@ -84,6 +87,9 @@ export function createMemoryScopeModule(db: MemoryScopeDb) {
           return yield* findTeam(scopeId, workspaceId)
         case 'task':
           return yield* findTask(db, scopeId, workspaceId)
+        case 'vision':
+        case 'mission':
+          return yield* subjects.find(workspaceId, scopeType, scopeId, undefined)
       }
     })
 

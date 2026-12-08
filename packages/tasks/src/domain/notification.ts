@@ -8,6 +8,7 @@ export const NotificationKind = Schema.Literals([
   'review_ready',
   'no_runner',
   'proposal_waiting',
+  'memory_proposed',
   'approval_waiting',
   'assigned',
   'mentioned',
@@ -40,6 +41,7 @@ const actions: Partial<Record<NotificationKind, InboxAction>> = {
   question_waiting: 'answer',
   review_ready: 'review',
   proposal_waiting: 'decide',
+  memory_proposed: 'decide',
   approval_waiting: 'decide',
   run_failed: 'retry',
   no_runner: 'runner_offline',
@@ -66,7 +68,7 @@ type RunOutcome =
 export type NotificationCause = { readonly actor?: Actor } & (
   | { readonly kind: 'question_waiting'; readonly deliveryOwner?: UserId; readonly assignee?: UserId }
   | { readonly kind: RunOutcome; readonly deliveryOwner?: UserId }
-  | { readonly kind: 'proposal_waiting' | 'approval_waiting'; readonly deciders: readonly UserId[] }
+  | { readonly kind: 'proposal_waiting' | 'memory_proposed' | 'approval_waiting'; readonly deciders: readonly UserId[] }
   | { readonly kind: 'assigned'; readonly assignee: UserId }
   | { readonly kind: 'mentioned'; readonly mentioned: readonly UserId[] }
   | { readonly kind: TaskNews; readonly subscribers: readonly UserId[] }
@@ -80,6 +82,7 @@ const people = (cause: NotificationCause): readonly (UserId | undefined)[] => {
     case 'question_waiting':
       return [cause.deliveryOwner, cause.assignee]
     case 'proposal_waiting':
+    case 'memory_proposed':
     case 'approval_waiting':
       return cause.deciders
     case 'assigned':

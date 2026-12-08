@@ -951,6 +951,21 @@ describe('KitmanClient', () => {
           body: { scopeType: 'team', scopeId: 'team-1', content: 'Use team vocabulary.' }
         },
         {
+          name: 'createMemory',
+          call: client => client.memories.create('ws_1', { missionId: 'mission-1', content: 'Ship behind a flag.' }),
+          response: memoryResponse({ status: 'accepted' }),
+          url: 'https://api.kitman.test/v1/workspaces/ws_1/memories',
+          method: 'POST',
+          body: { missionId: 'mission-1', content: 'Ship behind a flag.' }
+        },
+        {
+          name: 'getMemory',
+          call: client => client.memories.get('memory-1'),
+          response: memoryResponse({ status: 'proposed' }),
+          url: 'https://api.kitman.test/v1/memories/memory-1',
+          method: 'GET'
+        },
+        {
           name: 'approveMemory',
           call: client => client.approveMemory('memory-1'),
           response: { memory: memoryResponse({ status: 'accepted', approvedByUserId: 'user-1' }) },
@@ -1223,7 +1238,13 @@ describe('KitmanClient', () => {
     const fetchImpl = testFetch(() => Response.json({ items: [memoryResponse()] }))
     const client = new KitmanClient({ baseUrl: 'https://api.kitman.test', fetch: fetchImpl })
 
-    expectTypeOf(client.listMemories('ws_1')).toEqualTypeOf<Promise<{ readonly items: readonly Memory[] }>>()
+    expectTypeOf(client.listMemories('ws_1')).toEqualTypeOf<
+      Promise<{
+        readonly items: readonly Memory[]
+        readonly nextCursor?: string
+        readonly review?: { readonly reviewer: boolean; readonly hasReviewer: boolean }
+      }>
+    >()
     expectTypeOf(
       client.proposeMemory('ws_1', {
         scopeType: 'team',

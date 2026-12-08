@@ -116,9 +116,38 @@ let visionItems: unknown[] = []
 /** The refusal a DELETE of the Project gets, if any. */
 let deleteRefusal: string | undefined
 
+/** Whether the reader reviews Memory about the Mission; undefined when it has none. */
+let memoryReview: { reviewer: boolean; hasReviewer: boolean } | undefined
+
+const missionMemory = (id: string, content: string, status: 'accepted' | 'proposed') => ({
+  id,
+  workspaceId: 'ws-1',
+  scopeType: 'mission',
+  scopeId: 'project-1',
+  content,
+  status,
+  confidence: 'medium',
+  createdByActorType: 'human',
+  createdByActorId: 'user-ada',
+  createdAt: '2026-11-01T00:00:00.000Z',
+  updatedAt: '2026-11-01T00:00:00.000Z'
+})
+
+const memoryOfMission = (url: URL) => {
+  if (url.searchParams.get('missionId') !== 'project-1' || memoryReview === undefined) return
+
+  if (url.searchParams.get('status') === 'proposed')
+    return memoryReview.reviewer
+      ? Response.json({ items: [missionMemory('memory-2', 'Ask support first.', 'proposed')] })
+      : Response.json({ message: 'Only reviewers' }, { status: 403 })
+
+  return Response.json({ items: [missionMemory('memory-1', 'Ship behind a flag.', 'accepted')], review: memoryReview })
+}
+
 const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
   const request = new Request(input, init)
-  const path = new URL(request.url).pathname
+  const url = new URL(request.url)
+  const path = url.pathname
 
   if (request.method === 'DELETE' && path.endsWith('/missions/project-1') && deleteRefusal !== undefined)
     return Response.json({ message: deleteRefusal }, { status: 403 })
@@ -130,7 +159,19 @@ const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
 
     sent.push({ method: request.method, path, body })
 
+    if (path === '/v1/workspaces/ws-1/memories')
+      return Response.json(missionMemory('memory-3', body.content, 'proposed'))
+
+    if (path.startsWith('/v1/memories/'))
+      return Response.json({ memory: missionMemory('memory-2', 'Ask support first.', 'accepted') })
+
     return Response.json(path.endsWith('/target-branch') ? body : project)
+  }
+
+  if (path === '/v1/workspaces/ws-1/memories') {
+    const memory = memoryOfMission(url)
+
+    if (memory !== undefined) return memory
   }
 
   if (path.endsWith('/missions/project-1/target-branch')) return Response.json({ targetBranch: 'release/next' })
@@ -204,11 +245,57 @@ const choose = async (wrapper: Awaited<ReturnType<typeof mountProject>>, name: s
 afterEach(() => {
   vi.unstubAllGlobals()
   sent.length = 0
+  memoryReview = undefined
   vi.restoreAllMocks()
   document.body.innerHTML = ''
 })
 
 enableAutoUnmount(afterEach)
+
+describe('the Memory of a Mission page', () => {
+  test('has a Memory section to add Memory about the Mission', async () => {
+    const wrapper = await mountProject()
+    const section = wrapper.get('section[aria-labelledby="mission-memory"]')
+
+    expect(section.text()).toContain('No Memory about this Mission yet.')
+    expect(section.find('textarea#mission-memory-new').exists()).toBe(true)
+  })
+
+  test("lists the Mission's Memory, adds to it and lets its reviewer accept a proposal", async () => {
+    memoryReview = { reviewer: true, hasReviewer: true }
+    const wrapper = await mountProject()
+    const section = wrapper.get('section[aria-labelledby="mission-memory"]')
+
+    expect(section.get('ul[aria-label="Memory"]').text()).toContain('Ship behind a flag.')
+    expect(section.get('ul[aria-label="Proposed Memory"]').text()).toContain('Ask support first.')
+
+    await section.get('textarea#mission-memory-new').setValue('Measure activation weekly.')
+    await section.get('form').trigger('submit')
+    await flushPromises()
+    await section.get('button[aria-label="Accept Memory: Ask support first."]').trigger('click')
+    await flushPromises()
+
+    expect(sent.filter(request => request.path.includes('memories'))).toEqual([
+      {
+        method: 'POST',
+        path: '/v1/workspaces/ws-1/memories',
+        body: { missionId: 'project-1', content: 'Measure activation weekly.' }
+      },
+      { method: 'POST', path: '/v1/memories/memory-2/approve', body: undefined }
+    ])
+  })
+
+  test('lets a member who does not review propose, with no review actions', async () => {
+    memoryReview = { reviewer: false, hasReviewer: true }
+    const wrapper = await mountProject()
+    const section = wrapper.get('section[aria-labelledby="mission-memory"]')
+
+    expect(section.get('ul[aria-label="Memory"]').text()).toContain('Ship behind a flag.')
+    expect(section.find('ul[aria-label="Proposed Memory"]').exists()).toBe(false)
+    expect(section.find('button[aria-label^="Accept"]').exists()).toBe(false)
+    expect(section.get('button[type="submit"]').text()).toBe('Propose Memory')
+  })
+})
 
 describe('the Milestones of a Mission page', () => {
   test('says in its Task list where each merged Task’s change is', async () => {

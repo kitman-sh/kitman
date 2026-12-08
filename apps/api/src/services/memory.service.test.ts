@@ -426,7 +426,9 @@ describe('MemoryServiceLive', () => {
 
       yield* service.approve(humanActor, memory.id)
 
-      expect(resolved).toEqual([{ subject: { kind: 'memory', id: memory.id }, kinds: ['proposal_waiting'] }])
+      expect(resolved).toEqual([
+        { subject: { kind: 'memory', id: memory.id }, kinds: ['proposal_waiting', 'memory_proposed'] }
+      ])
     })
   )
 
@@ -537,7 +539,7 @@ describe('MemoryServiceLive', () => {
     })
   )
 
-  it.effect('reads every proposed Memory for a reviewer, past any list limit, and none for a member', () =>
+  it.effect('reads every proposed Memory for a reviewer, past any list limit', () =>
     Effect.gen(function* () {
       const listedMemories = Array.from({ length: 101 }, (_, index) =>
         memoryRow({ id: `memory-${index}`, status: 'proposed' })
@@ -550,9 +552,6 @@ describe('MemoryServiceLive', () => {
         )
 
       expect((yield* proposals('admin')).length).toBe(101)
-      expect(Cause.squash(yield* Effect.flip(Effect.sandbox(proposals('member'))))).toMatchObject({
-        message: expect.stringContaining('Workspace owner or admin required')
-      })
     })
   )
 

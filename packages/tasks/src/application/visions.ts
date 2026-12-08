@@ -7,6 +7,8 @@ import {
   HealthCounts,
   Vision,
   VisionChanged,
+  VisionDeleteNotAllowed,
+  MissionLinkNotAllowed,
   VisionId,
   VisionNotFound,
   VisionOwnerNotAllowed,
@@ -25,7 +27,6 @@ import {
   UserId,
   Visibility,
   withVisibility,
-  MeasuresNotAllowed,
   type Actor,
   type Mission
 } from '../domain'
@@ -132,10 +133,15 @@ export class VisionCommands extends Context.Service<
     readonly removeMember: (
       input: OfVision & ByActor & typeof Member.Type
     ) => Effect.Effect<VisionView, VisionError | LastMember>
-    /** Deletes the Vision and its measures; the Projects it grouped stay. */
-    readonly delete: (input: OfVision & ByActor) => Effect.Effect<void, VisionNotFound | MeasuresNotAllowed>
-    readonly linkProject: (input: OfLink) => Effect.Effect<VisionView, VisionNotFound | MissionNotFound>
-    readonly unlinkProject: (input: OfLink) => Effect.Effect<VisionView, VisionNotFound | MissionNotFound>
+    /** Deletes the Vision and its measures; the Projects it grouped stay. For its owner or an admin, in person. */
+    readonly delete: (input: OfVision & ByActor) => Effect.Effect<void, VisionNotFound | VisionDeleteNotAllowed>
+    /** Changing the Vision of a Mission that has a lead or serves a Vision is for its lead, that Vision's owner or an admin. */
+    readonly linkProject: (
+      input: OfLink
+    ) => Effect.Effect<VisionView, VisionNotFound | MissionNotFound | MissionLinkNotAllowed>
+    readonly unlinkProject: (
+      input: OfLink
+    ) => Effect.Effect<VisionView, VisionNotFound | MissionNotFound | MissionLinkNotAllowed>
   }
 >()('@kitman/tasks/VisionCommands') {}
 
@@ -252,6 +258,32 @@ export const VisionCommandsLive = Layer.effect(
         : Effect.flatMap(directory.peopleAmong(workspaceId, [ownerId]), people =>
             people.length > 0 ? Effect.void : Effect.fail(new MemberNotInWorkspace({ userId: ownerId }))
           )
+
+    /** Deleting unlinks its Missions, and a Mission left with no lead and no Vision is open for anyone to link to their own. */
+    const refuseDelete = (input: ByActor & { readonly workspaceId: string }, vision: Vision) =>
+      Effect.gen(function* () {
+        if (!(yield* mayChangeMeasures(directory, input.workspaceId, vision, input.actor)))
+          return yield* new VisionDeleteNotAllowed({ visionId: vision.id })
+      })
+
+    /** The Vision's owner reviews its Missions' Memory, so a Mission already led or served keeps who it serves unless they agree. */
+    const refuseRelink = (input: OfLink, vision: Vision, change: 'link' | 'unlink') =>
+      Effect.gen(function* () {
+        const { leadId, served } = yield* visions.assignment(vision, input.projectId)
+        const changes = change === 'link' ? served?.id !== vision.id : served?.id === vision.id
+
+        if (!changes || (leadId === undefined && served === undefined)) return
+
+        const person = input.actor.type === 'human' ? input.actor.id : input.actor.onBehalfOf
+
+        if (person !== undefined) {
+          if (person === leadId || person === served?.ownerId) return
+
+          if ((yield* directory.adminsOf(input.workspaceId)).includes(UserId.make(person))) return
+        }
+
+        return yield* new MissionLinkNotAllowed({ projectId: input.projectId })
+      })
 
     const viewOf = (vision: Vision) => Effect.map(viewsIn(visions, missions, vision.workspaceId), view => view(vision))
 
@@ -373,14 +405,11 @@ export const VisionCommandsLive = Layer.effect(
       delete: Effect.fn('VisionCommands.delete')(function* (input) {
         return yield* transaction.run(
           Effect.gen(function* () {
+            yield* measures.holdForDeletion(input.workspaceId, input.visionId)
+
             const vision = yield* visionIn(visions, input.workspaceId, input.visionId)
 
-            if (
-              (yield* measures.holdForDeletion(input.workspaceId, vision.id)) &&
-              !(yield* mayChangeMeasures(directory, input.workspaceId, vision, input.actor))
-            )
-              return yield* new MeasuresNotAllowed({ visionId: vision.id })
-
+            yield* refuseDelete(input, vision)
             yield* visions.delete(vision)
             yield* recorded(input, 'deleted', vision.id)
           })
@@ -392,6 +421,7 @@ export const VisionCommandsLive = Layer.effect(
             const vision = yield* visionIn(visions, input.workspaceId, input.visionId)
 
             yield* projectIn(input.workspaceId, input.projectId)
+            yield* refuseRelink(input, vision, 'link')
 
             const linked = yield* visions.link(vision, input.projectId)
 
@@ -412,6 +442,7 @@ export const VisionCommandsLive = Layer.effect(
             const vision = yield* visionIn(visions, input.workspaceId, input.visionId)
 
             yield* projectIn(input.workspaceId, input.projectId)
+            yield* refuseRelink(input, vision, 'unlink')
 
             if (yield* visions.unlink(vision, input.projectId)) yield* recorded(input, 'project_unlinked', vision.id)
 

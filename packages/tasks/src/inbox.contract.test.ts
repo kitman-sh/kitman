@@ -76,6 +76,37 @@ const subjectOf = (task: Task) => [{ kind: 'task' as const, id: task.id }]
 
 contract('The Inbox through the application services on Postgres', () => {
   layer(Layer.provideMerge(TasksLive, client), { timeout: 60_000 })(it => {
+    it.effect("shows proposed Memory about a Mission only to the Mission's current reviewers", () =>
+      Effect.gen(function* () {
+        const sql = yield* PgClient.PgClient
+        const { workspaceId, ada, bob, cy, as, inbox } = yield* workspace('Memory review')
+        const missionId = `${workspaceId}-mission`
+        const memoryId = `${workspaceId}-memory`
+
+        yield* sql`INSERT INTO missions (id, workspace_id, name, lead_id, status) VALUES (${missionId}, ${workspaceId}, 'Launch', ${bob}, 'active')`
+        yield* sql`INSERT INTO memories (id, workspace_id, scope_type, scope_id, content, status, created_by_actor_type, created_by_actor_id)
+          VALUES (${memoryId}, ${workspaceId}, 'mission', ${missionId}, 'Ship behind a flag.', 'proposed', 'human', ${ada})`
+
+        yield* (yield* Notifications).notify({
+          workspaceId,
+          subject: { kind: 'memory', id: memoryId },
+          kind: 'memory_proposed',
+          deciders: [bob, cy],
+          cause: 'proposed',
+          payload: { proposalTitle: 'Launch' },
+          actor: as(ada)
+        })
+
+        expect(yield* inbox(bob)).toEqual([[memoryId, ['memory_proposed']]])
+        expect(yield* inbox(cy)).toEqual([])
+
+        yield* sql`UPDATE missions SET lead_id = ${cy} WHERE id = ${missionId}`
+
+        expect(yield* inbox(bob)).toEqual([])
+        expect(yield* inbox(cy)).toEqual([[memoryId, ['memory_proposed']]])
+      })
+    )
+
     it.effect('tells the assignee, but not someone who assigns a Task to themselves', () =>
       Effect.gen(function* () {
         const { workspaceId, ada, bob, as, create, inbox } = yield* workspace('Assigned')

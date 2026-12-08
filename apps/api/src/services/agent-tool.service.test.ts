@@ -742,8 +742,8 @@ function createService(
               input.memory ?? {
                 ...memory,
                 workspaceId,
-                scopeType: proposeInput.scopeType,
-                scopeId: proposeInput.scopeId,
+                scopeType: proposeInput.scopeType ?? 'workspace',
+                scopeId: proposeInput.scopeId ?? workspaceId,
                 content: proposeInput.content,
                 confidence: proposeInput.confidence ?? 'medium'
               }
@@ -752,7 +752,8 @@ function createService(
         edit: () => Effect.fail(new TestFailure({ message: 'not used' })),
         approve: () => Effect.fail(new TestFailure({ message: 'not used' })),
         reject: () => Effect.fail(new TestFailure({ message: 'not used' })),
-        deprecate: () => Effect.fail(new TestFailure({ message: 'not used' }))
+        deprecate: () => Effect.fail(new TestFailure({ message: 'not used' })),
+        withdraw: () => Effect.fail(new TestFailure({ message: 'not used' }))
       })
     ),
     Context.add(

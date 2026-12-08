@@ -64,7 +64,7 @@ export interface ContextPackKitSnapshot {
 
 interface ContextPackMemorySnapshot {
   readonly id: string
-  readonly scopeType: 'workspace' | 'repository' | 'loop' | 'kit' | 'team' | 'task'
+  readonly scopeType: 'workspace' | 'repository' | 'loop' | 'kit' | 'team' | 'task' | 'vision' | 'mission'
   readonly scopeId: string
   readonly status: string
   readonly content: string

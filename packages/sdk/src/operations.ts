@@ -2781,6 +2781,15 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['memories', 'list'],
     tags: ['memories']
   },
+  { name: 'getMemory', parameters: ['memoryId'], namespacePath: ['memories', 'get'], tags: ['memories'] },
+  {
+    name: 'createMemory',
+    parameters: ['workspaceId', 'input'],
+    namespacePath: ['memories', 'create'],
+    tags: ['memories'],
+    summary:
+      'Write Memory about a scope, or a Vision or Mission by `visionId` or `missionId`: accepted at once for its reviewers, otherwise proposed.'
+  },
   {
     name: 'proposeMemory',
     parameters: ['workspaceId', 'input'],
@@ -2793,11 +2802,24 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['memories', 'edit'],
     tags: ['memories'],
     summary:
-      'Change the `content` of proposed Memory before it is accepted or rejected; Workspace owners and admins only.'
+      'Change the `content` of proposed Memory before it is reviewed, or of accepted Memory about a Vision or Mission; its reviewers only.'
   },
   { name: 'approveMemory', parameters: ['memoryId'], namespacePath: ['memories', 'approve'], tags: ['memories'] },
   { name: 'rejectMemory', parameters: ['memoryId'], namespacePath: ['memories', 'reject'], tags: ['memories'] },
   { name: 'deprecateMemory', parameters: ['memoryId'], namespacePath: ['memories', 'deprecate'], tags: ['memories'] },
+  {
+    name: 'withdrawMemory',
+    parameters: ['memoryId'],
+    namespacePath: ['memories', 'withdraw'],
+    tags: ['memories'],
+    summary: 'Withdraw your own proposed Memory, deleting it; its author only.',
+    destructive: true,
+    approvalPolicy: {
+      mode: 'pause',
+      category: 'destructive',
+      reason: 'This operation permanently deletes a proposed Memory.'
+    }
+  },
   { name: 'createSession', parameters: ['taskId', 'input'], namespacePath: ['sessions', 'create'], tags: ['sessions'] },
   { name: 'listSessions', parameters: ['taskId'], namespacePath: ['sessions', 'listForTask'], tags: ['sessions'] },
   {

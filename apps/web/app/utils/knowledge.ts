@@ -5,6 +5,8 @@ import * as Reactivity from 'effect/reactivity/Reactivity'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { knowledgeTabs, type NavigationQuery } from '~~/shared/types/route-contract'
 import { kitmanRuntime, withApi } from './kitman-atoms'
+import { missionsKey } from './missions'
+import { visionsKey } from './visions'
 
 export type KnowledgeTab = (typeof knowledgeTabs)[number]['value']
 
@@ -37,7 +39,9 @@ export const memoryScopeFilters: readonly { readonly label: string; readonly val
   { label: 'Loops', value: 'loop' },
   { label: 'Kits', value: 'kit' },
   { label: 'Teams', value: 'team' },
-  { label: 'Tasks', value: 'task' }
+  { label: 'Tasks', value: 'task' },
+  { label: 'Visions', value: 'vision' },
+  { label: 'Missions', value: 'mission' }
 ]
 
 /** Proposed Memory to review, newest first, then accepted Memory; of one scope when `scope` is given. */
@@ -137,6 +141,93 @@ export const reviewMemoryAtom = kitmanRuntime.fn((input: OfMemory & { readonly a
   withApi(api => (input.accept ? api.approveMemory(input.memoryId) : api.rejectMemory(input.memoryId))).pipe(
     Reactivity.mutation([memoriesKey(input.workspaceId)])
   )
+)
+
+export type MemorySubject = 'vision' | 'mission'
+
+const aboutSubject = (subject: MemorySubject, subjectId: string) =>
+  subject === 'vision' ? { visionId: subjectId } : { missionId: subjectId }
+
+const subjectOf = (subject: `${MemorySubject}:${string}`) => {
+  const [kind, ...rest] = subject.split(':')
+
+  return aboutSubject(kind === 'vision' ? 'vision' : 'mission', rest.join(':'))
+}
+
+/** One page of a Memory list, with the cursor of the next when there is one. */
+export type MemoryPage = { readonly items: readonly Memory[]; readonly nextCursor?: string }
+
+const pageOf = (list: MemoryPage): MemoryPage => ({
+  items: list.items,
+  ...(list.nextCursor === undefined ? undefined : { nextCursor: list.nextCursor })
+})
+
+/**
+ * Memory about a Vision or Mission: the newest accepted, and proposed when the reader reviews it, with who may review
+ * it. A change of lead, owner or Vision link changes who reviews, so those refresh it too.
+ */
+export const subjectMemoryAtom = Atom.family((workspaceId: string) =>
+  Atom.family((subject: `${MemorySubject}:${string}`) => {
+    const about = subjectOf(subject)
+
+    return kitmanRuntime
+      .atom(
+        withApi(api =>
+          Effect.gen(function* () {
+            const accepted = yield* api.listMemories(workspaceId, { ...about, limit: 100 })
+            const review = accepted.review ?? { reviewer: false, hasReviewer: false }
+
+            const proposed: MemoryPage = review.reviewer
+              ? yield* api.listMemories(workspaceId, { ...about, status: 'proposed', limit: 100 })
+              : { items: [] }
+
+            return { accepted: pageOf(accepted), proposed: pageOf(proposed), review }
+          })
+        )
+      )
+      .pipe(Atom.withReactivity([memoriesKey(workspaceId), missionsKey(workspaceId), visionsKey(workspaceId)]))
+  })
+)
+
+/** The page of accepted or proposed Memory about the subject after `cursor`. */
+export const olderSubjectMemoryAtom = kitmanRuntime.fn(
+  (input: {
+    readonly workspaceId: string
+    readonly subject: `${MemorySubject}:${string}`
+    readonly status: 'accepted' | 'proposed'
+    readonly cursor: string
+  }) =>
+    withApi(api =>
+      api.listMemories(input.workspaceId, {
+        ...subjectOf(input.subject),
+        status: input.status,
+        cursor: input.cursor,
+        limit: 100
+      })
+    ).pipe(Effect.map(pageOf))
+)
+
+/** One Memory the reader may see, such as a proposal they review. */
+export const memoryAtom = Atom.family((workspaceId: string) =>
+  Atom.family((memoryId: string) =>
+    kitmanRuntime.atom(withApi(api => api.getMemory(memoryId))).pipe(Atom.withReactivity([memoriesKey(workspaceId)]))
+  )
+)
+
+export const addSubjectMemoryAtom = kitmanRuntime.fn(
+  (input: {
+    readonly workspaceId: string
+    readonly subject: MemorySubject
+    readonly subjectId: string
+    readonly content: string
+  }) =>
+    withApi(api =>
+      api.createMemory(input.workspaceId, { ...aboutSubject(input.subject, input.subjectId), content: input.content })
+    ).pipe(Reactivity.mutation([memoriesKey(input.workspaceId)]))
+)
+
+export const deprecateMemoryAtom = kitmanRuntime.fn((input: OfMemory) =>
+  withApi(api => api.deprecateMemory(input.memoryId)).pipe(Reactivity.mutation([memoriesKey(input.workspaceId)]))
 )
 
 /** The Workspace's Decisions and, once one is chosen, the Team's own. */

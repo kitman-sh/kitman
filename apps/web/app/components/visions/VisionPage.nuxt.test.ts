@@ -177,6 +177,14 @@ describe('a Vision page', () => {
     ])
   })
 
+  test('has a Memory section to add Memory about the Vision', async () => {
+    const wrapper = await mountVision()
+    const section = wrapper.get('section[aria-labelledby="vision-memory"]')
+
+    expect(section.text()).toContain('No Memory about this Vision yet.')
+    expect(section.find('textarea#vision-memory-new').exists()).toBe(true)
+  })
+
   test('labels its status, owner and target date', async () => {
     const wrapper = await mountVision()
     const labels = wrapper.findAll('label').map(label => label.text())

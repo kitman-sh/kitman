@@ -5,7 +5,9 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import { assertDurableSurfaceClean, createId, type AuditEventList as AuditEventListSchema } from '@kitman/core'
 import { auditEvents } from '@kitman/db'
 import { cursorInstantOf, isCursorInstant } from '@kitman/db/cursor-instant'
-import { and, desc, eq, getTableColumns, gte, or, sql, type SQLWrapper } from 'drizzle-orm'
+import { goneMemorySubjectForAdmin, readableMemorySubject } from '@kitman/db/memory-reviewer'
+import type { TeamReaderValue } from '@kitman/db/team-reader'
+import { and, desc, eq, getTableColumns, gte, ne, or, sql, type SQLWrapper } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -27,6 +29,7 @@ export type AuditAction =
   | 'memory_approved'
   | 'memory_rejected'
   | 'memory_deprecated'
+  | 'memory_withdrawn'
   | 'session_update_recorded'
   | 'context_pack_generated'
   | 'agent_identity_assigned'
@@ -109,6 +112,8 @@ interface AuditListInput {
   readonly createdAfter?: string
   readonly cursor?: string
   readonly limit?: number
+  /** Leaves out Memory about a Vision or Mission this reader cannot see. */
+  readonly reader?: TeamReaderValue
 }
 
 type AuditEventListValue = (typeof AuditEventListSchema)['Type']
@@ -304,6 +309,23 @@ export function listAuditEvents(database: Pick<DbValue, 'select'>, input: AuditL
         ? undefined
         : or(eq(metadataText('risk'), input.risk), eq(metadataText('riskLevel'), input.risk)),
       after === undefined ? undefined : gte(auditEvents.createdAt, after),
+      input.reader === undefined
+        ? undefined
+        : or(
+            ne(auditEvents.entityType, 'memory'),
+            readableMemorySubject(
+              sql`coalesce(${metadataText('scopeType')}, '')`,
+              metadataText('scopeId'),
+              auditEvents.workspaceId,
+              input.reader
+            ),
+            goneMemorySubjectForAdmin(
+              sql`coalesce(${metadataText('scopeType')}, '')`,
+              metadataText('scopeId'),
+              auditEvents.workspaceId,
+              input.reader
+            )
+          ),
       // A row comparison, so the index starts at the cursor rather than filtering every newer event.
       cursor === undefined
         ? undefined

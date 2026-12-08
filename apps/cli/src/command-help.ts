@@ -216,9 +216,10 @@ const moreUsage: readonly (readonly [heading: string, lines: readonly string[]])
   [
     'Memory, Proposals and Decisions:',
     [
-      '  kitman memory list [--status <status>] [--scope-type <scope>] [--scope-id <id>] [--limit <n>]',
+      '  kitman memory list [--status <status>] [--scope-type <scope>] [--scope-id <id>] [--vision <vision>|--mission <mission>] [--limit <n>] [--after <cursor>]',
+      '  kitman memory add "<text>"|--content <text>|--stdin --vision <vision>|--mission <mission>',
       '  kitman memory propose "<text>"|--content <text>|--stdin --scope-type <scope> --scope-id <id>',
-      '  kitman memory approve|reject|deprecate <memory>',
+      '  kitman memory approve|reject|deprecate|withdraw <memory>',
       '  kitman proposal list [--team <team>] [--status <status>] [--target-type <type>] [--limit <n>]',
       '  kitman proposal show <proposal>',
       '  kitman proposal approve <proposal>',
@@ -388,6 +389,7 @@ const examples: readonly string[] = [
   'kitman repo move platform/api --to workspace',
   'kitman memory list --status proposed --scope-type team',
   'kitman memory propose "Run the API tests with a disposable Postgres" --scope-type repository --scope-id platform/api',
+  'kitman memory add "Grow through referrals before paid ads" --vision Growth',
   'kitman memory approve 01a1e9e8-7a2d-7b6c-91f3-4e8a1d0c6b77',
   'kitman memory move 01a1e9e8-7a2d-7b6c-91f3-4e8a1d0c6b77 --to platform',
   'kitman proposal list --status in_review',

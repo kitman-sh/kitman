@@ -238,7 +238,7 @@ contract('Mission Update drafts on Postgres', () => {
         })
 
         yield* commands.update({ ...target, leadId: ben, actor: asAda })
-        yield* commands.update({ ...target, leadId: ada, actor: asAda })
+        yield* commands.update({ ...target, leadId: ada, actor: { type: 'human', id: ben } })
 
         expect((yield* inboxOf(workspaceId, ada)).map(item => item.subject)).toEqual([
           { kind: 'mission_update', id: draft.id }

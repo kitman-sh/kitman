@@ -59,7 +59,8 @@ import * as Layer from 'effect/Layer'
 import * as Result from 'effect/Result'
 import * as Schedule from 'effect/Schedule'
 import * as Semaphore from 'effect/Semaphore'
-import type { ActorContext } from '../auth/actor-context'
+import { teamReaderOf, type ActorContext } from '../auth/actor-context'
+import { isMemorySubjectScopeSql, memorySubjectReviewer, readableMemorySubject } from '@kitman/db/memory-reviewer'
 import { BadRequestError, ForbiddenError, HttpError, InternalError, NotFoundError, toApiError } from '../http-error'
 import { Db, type DbValue } from '../infra/db'
 import {
@@ -953,6 +954,31 @@ export const LiveEventServiceLive = Layer.effect(
 
     const taskAccess = createDbTaskAccessModule(db, workspaceAccess)
 
+    /** Of the Memory ids, those about a Vision or Mission the actor sees: accepted while they see the subject, otherwise as its reviewer. */
+    const visibleSubjectMemory = (actor: ActorContext, memoryIds: readonly string[]) =>
+      memoryIds.length === 0
+        ? Effect.succeed(new Set<string>())
+        : db
+            .select({ id: memories.id })
+            .from(memories)
+            .where(
+              and(
+                inArray(memories.id, [...memoryIds]),
+                isMemorySubjectScopeSql(memories.scopeType),
+                readableMemorySubject(memories.scopeType, memories.scopeId, memories.workspaceId, teamReaderOf(actor)),
+                or(
+                  eq(memories.status, 'accepted'),
+                  actor.actorType === 'human'
+                    ? memorySubjectReviewer(memories.scopeType, memories.scopeId, memories.workspaceId, actor.userId)
+                    : sql`false`
+                )
+              )
+            )
+            .pipe(Effect.map(rows => new Set(rows.map(row => row.id))))
+
+    const aboutSubject = (memory: { readonly scopeType: string }) =>
+      memory.scopeType === 'vision' || memory.scopeType === 'mission'
+
     // ponytail: a private-Team check per event and connection; cache per connection if fan-out grows.
     const canViewEvent = (actor: ActorContext, row: LiveEventRow) =>
       Effect.gen(function* () {
@@ -963,6 +989,8 @@ export const LiveEventServiceLive = Layer.effect(
         const [memory] = yield* db.select().from(memories).where(eq(memories.id, row.memoryId)).limit(1)
 
         if (!memory || memory.workspaceId !== row.workspaceId) return false
+
+        if (aboutSubject(memory)) return (yield* visibleSubjectMemory(actor, [memory.id])).has(memory.id)
 
         if (memory.status === 'accepted') return true
 
@@ -1463,7 +1491,12 @@ export const LiveEventServiceLive = Layer.effect(
           memoryIds.length === 0 ? [] : yield* db.select().from(memories).where(inArray(memories.id, memoryIds))
 
         const memoryById = new Map(memoryRows.map(memory => [memory.id, memory]))
-        const hasUnacceptedMemory = memoryRows.some(memory => memory.status !== 'accepted')
+        const hasUnacceptedMemory = memoryRows.some(memory => memory.status !== 'accepted' && !aboutSubject(memory))
+
+        const subjectMemory = yield* visibleSubjectMemory(
+          actor,
+          memoryRows.filter(aboutSubject).map(memory => memory.id)
+        )
 
         const canViewUnacceptedMemory = hasUnacceptedMemory
           ? yield* requireWorkspaceAccess(actor, scope.workspaceId).pipe(
@@ -1484,7 +1517,9 @@ export const LiveEventServiceLive = Layer.effect(
 
             if (memory === undefined || memory.workspaceId !== row.workspaceId) continue
 
-            if (memory.status !== 'accepted' && !canViewUnacceptedMemory) continue
+            if (aboutSubject(memory)) {
+              if (!subjectMemory.has(memory.id)) continue
+            } else if (memory.status !== 'accepted' && !canViewUnacceptedMemory) continue
           }
 
           visible.push(event)

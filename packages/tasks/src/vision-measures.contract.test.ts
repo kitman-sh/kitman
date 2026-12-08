@@ -3,7 +3,9 @@ import { describe, expect, layer } from '@effect/vitest'
 import { createId } from '@kitman/core'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
 import * as Redacted from 'effect/Redacted'
 import { TestClock } from 'effect/testing'
@@ -16,6 +18,7 @@ import {
   MeasureValueInFuture,
   UserId,
   VisionNotFound,
+  VisionDeleteNotAllowed,
   VisionOwnerNotAllowed,
   type Actor
 } from './domain'
@@ -180,8 +183,8 @@ contract('Vision measures on Postgres', () => {
 
         yield* visions.update({ ...of, actor: bob, ownerId: UserId.make(ada.id) })
 
-        expect(yield* Effect.flip(visions.delete({ ...of, actor: bob }))).toBeInstanceOf(MeasuresNotAllowed)
-        expect(yield* Effect.flip(visions.delete({ ...of, actor: agent }))).toBeInstanceOf(MeasuresNotAllowed)
+        expect(yield* Effect.flip(visions.delete({ ...of, actor: bob }))).toBeInstanceOf(VisionDeleteNotAllowed)
+        expect(yield* Effect.flip(visions.delete({ ...of, actor: agent }))).toBeInstanceOf(VisionDeleteNotAllowed)
         expect((yield* measures.list(of)).items).toHaveLength(2)
 
         yield* visions.delete({ ...of, actor: ada })
@@ -190,7 +193,10 @@ contract('Vision measures on Postgres', () => {
 
         const empty = yield* visions.create({ workspaceId, name: 'Empty', actor: ada })
 
-        yield* visions.delete({ workspaceId, visionId: empty.id, actor: agent })
+        expect(yield* Effect.flip(visions.delete({ workspaceId, visionId: empty.id, actor: agent }))).toBeInstanceOf(
+          VisionDeleteNotAllowed
+        )
+        yield* visions.delete({ workspaceId, visionId: empty.id, actor: ada })
       })
     )
 
@@ -354,6 +360,40 @@ contract('Vision measures on Postgres', () => {
             WHERE workspace_id = ${workspaceId} AND entity_type = 'vision_measure'`
 
           expect(audited).toEqual([])
+        })
+      )
+    )
+
+    it.effect('refuses deletion by an owner whose transfer commits while the deletion waits for the Vision', () =>
+      TestClock.withLive(
+        Effect.gen(function* () {
+          const { workspaceId, ada, bob, visionId } = yield* workspace('Transferred')
+          const sql = yield* PgClient.PgClient
+          const visions = yield* VisionCommands
+          const transferred = yield* Deferred.make<void>()
+          const commit = yield* Deferred.make<void>()
+
+          const transfer = yield* sql
+            .withTransaction(
+              Effect.gen(function* () {
+                yield* sql`UPDATE visions SET owner_id = ${bob.id} WHERE id = ${visionId}`
+                yield* Deferred.succeed(transferred, undefined)
+                yield* Deferred.await(commit)
+              })
+            )
+            .pipe(Effect.forkChild)
+
+          yield* Deferred.await(transferred)
+
+          const deletion = yield* Effect.flip(visions.delete({ workspaceId, visionId, actor: ada })).pipe(
+            Effect.forkChild
+          )
+
+          yield* Effect.sleep('200 millis')
+          yield* Deferred.succeed(commit, undefined)
+          yield* Fiber.join(transfer)
+
+          expect(yield* Fiber.join(deletion)).toBeInstanceOf(VisionDeleteNotAllowed)
         })
       )
     )

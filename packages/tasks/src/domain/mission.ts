@@ -161,6 +161,14 @@ export class PlannedVersionNotAllowed extends Schema.TaggedError<PlannedVersionN
   }
 }
 
+export class LeadTransferNotAllowed extends Schema.TaggedError<LeadTransferNotAllowed>()('LeadTransferNotAllowed', {
+  projectId: Schema.String
+}) {
+  override get message() {
+    return "Only the Mission's lead, its Vision's owner or a Workspace admin can change its lead"
+  }
+}
+
 export class MissionChanged extends Schema.TaggedError<MissionChanged>()('ProjectChanged', {
   projectId: Schema.String
 }) {

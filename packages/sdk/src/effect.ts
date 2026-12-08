@@ -166,6 +166,7 @@ import type {
   MemoryListQuery,
   MemoryPropose,
   MemoryTransitionResult,
+  MemoryWithdrawal,
   Proposal,
   ProposalCheck,
   ProposalComment,
@@ -687,7 +688,13 @@ export type TaskLinkDeleteResult = { readonly deleted: true }
 
 export type MemoryListOptions = MemoryListQuery
 
-export type MemoryList = { readonly items: readonly Memory[] }
+export type MemoryList = {
+  readonly items: readonly Memory[]
+  /** Lists the older Memory past this page; absent on the last page. */
+  readonly nextCursor?: string
+  /** Present when the list names a Vision or Mission. */
+  readonly review?: { readonly reviewer: boolean; readonly hasReviewer: boolean }
+}
 
 export type SessionList = { readonly items: readonly Session[] }
 
@@ -4124,6 +4131,18 @@ export class KitmanEffectClient {
     })
   }
 
+  getMemory(memoryId: string): Effect.Effect<Memory, KitmanClientError> {
+    return this.request('getMemory', `/memories/${segment(memoryId)}`, { headers: this.headers() })
+  }
+
+  createMemory(workspaceId: string, input: MemoryPropose): Effect.Effect<Memory, KitmanClientError> {
+    return this.request('createMemory', `/workspaces/${segment(workspaceId)}/memories`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
   proposeMemory(workspaceId: string, input: MemoryPropose): Effect.Effect<Memory, KitmanClientError> {
     return this.request('proposeMemory', `/workspaces/${segment(workspaceId)}/memories/propose`, {
       method: 'POST',
@@ -4150,6 +4169,13 @@ export class KitmanEffectClient {
 
   deprecateMemory(memoryId: string): Effect.Effect<MemoryTransitionResult, KitmanClientError> {
     return this.memoryTransition('deprecateMemory', memoryId, 'deprecate')
+  }
+
+  withdrawMemory(memoryId: string): Effect.Effect<MemoryWithdrawal, KitmanClientError> {
+    return this.request('withdrawMemory', `/memories/${segment(memoryId)}/withdraw`, {
+      method: 'POST',
+      headers: this.headers()
+    })
   }
 
   createSession(taskId: string, input: SessionCreate): Effect.Effect<Session, KitmanClientError> {
@@ -4508,7 +4534,13 @@ function memoryQuery(options: MemoryListOptions): string {
 
   if (options.scopeId !== undefined) search.set('scopeId', options.scopeId)
 
+  if (options.visionId !== undefined) search.set('visionId', options.visionId)
+
+  if (options.missionId !== undefined) search.set('missionId', options.missionId)
+
   if (options.limit !== undefined) search.set('limit', String(options.limit))
+
+  if (options.cursor !== undefined) search.set('cursor', options.cursor)
 
   return search.size === 0 ? '' : `?${search.toString()}`
 }

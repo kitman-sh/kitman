@@ -14,7 +14,16 @@ import {
   TaskCommands,
   TeamCommands
 } from './application'
-import { VisionNotFound, MissionNotFound, UserId, type Actor, type StateCategory } from './domain'
+import {
+  MissionLinkNotAllowed,
+  VisionDeleteNotAllowed,
+  VisionOwnerNotAllowed,
+  VisionNotFound,
+  MissionNotFound,
+  UserId,
+  type Actor,
+  type StateCategory
+} from './domain'
 import { TasksLive } from './infrastructure'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
@@ -68,6 +77,113 @@ const workspace = (name: string) =>
 
 contract('Visions grouping Projects on Postgres', () => {
   layer(Layer.provideMerge(TasksLive, client), { timeout: 60_000 })(it => {
+    it.effect('lets only its owner or an admin replace or remove its owner', () =>
+      Effect.gen(function* () {
+        const sql = yield* PgClient.PgClient
+        const { workspaceId, ada, actor } = yield* workspace('Owners')
+        const bob = UserId.make(`${workspaceId}-bob`)
+        const eve = UserId.make(`${workspaceId}-eve`)
+
+        for (const [person, role] of [
+          [bob, 'member'],
+          [eve, 'admin']
+        ] as const) {
+          yield* sql`INSERT INTO users (id, name, email, email_verified, created_at, updated_at)
+            VALUES (${person}, ${person}, ${`${person}@example.com`}, true, now(), now())`
+          yield* sql`INSERT INTO members (id, organization_id, user_id, role, created_at)
+            VALUES (${`${person}-member`}, ${workspaceId}, ${person}, ${role}, now())`
+        }
+
+        const commands = yield* VisionCommands
+        const bobActs: Actor = { type: 'human', id: bob }
+        const growth = yield* commands.create({ workspaceId, name: 'Growth', actor: bobActs })
+        const visionId = growth.id
+
+        expect(yield* Effect.flip(commands.update({ workspaceId, visionId, ownerId: ada, actor }))).toEqual(
+          new VisionOwnerNotAllowed({ visionId })
+        )
+        expect(yield* Effect.flip(commands.update({ workspaceId, visionId, ownerId: null, actor }))).toEqual(
+          new VisionOwnerNotAllowed({ visionId })
+        )
+        expect(yield* commands.update({ workspaceId, visionId, ownerId: ada, actor: bobActs })).toMatchObject({
+          ownerId: ada
+        })
+        expect(
+          yield* commands.update({ workspaceId, visionId, ownerId: bob, actor: { type: 'human', id: eve } })
+        ).toMatchObject({ ownerId: bob })
+      })
+    )
+
+    it.effect(
+      "lets only a Mission's lead, its Vision's owner or an admin change the Vision a led or served Mission serves",
+      () =>
+        Effect.gen(function* () {
+          const sql = yield* PgClient.PgClient
+          const { workspaceId, actor, project } = yield* workspace('Relinks')
+          const bob = UserId.make(`${workspaceId}-bob`)
+          const eve = UserId.make(`${workspaceId}-eve`)
+
+          for (const [person, role] of [
+            [bob, 'member'],
+            [eve, 'admin']
+          ] as const) {
+            yield* sql`INSERT INTO users (id, name, email, email_verified, created_at, updated_at)
+            VALUES (${person}, ${person}, ${`${person}@example.com`}, true, now(), now())`
+            yield* sql`INSERT INTO members (id, organization_id, user_id, role, created_at)
+            VALUES (${`${person}-member`}, ${workspaceId}, ${person}, ${role}, now())`
+          }
+
+          const commands = yield* VisionCommands
+          const bobActs: Actor = { type: 'human', id: bob }
+          const eveActs: Actor = { type: 'human', id: eve }
+          const loneAgent: Actor = { type: 'agent', id: 'agent-1' }
+          const projectId = project.id
+          const growth = yield* commands.create({ workspaceId, name: 'Growth', actor })
+          const takeover = yield* commands.create({ workspaceId, name: 'Takeover', actor: bobActs })
+          const refused = new MissionLinkNotAllowed({ projectId })
+
+          const servedBy = Effect.map(
+            sql<{ readonly vision_id: string | null }>`SELECT vision_id FROM missions WHERE id = ${projectId}`,
+            ([row]) => row?.vision_id
+          )
+
+          for (const someone of [bobActs, loneAgent])
+            expect(
+              yield* Effect.flip(
+                commands.linkProject({ workspaceId, visionId: takeover.id, projectId, actor: someone })
+              )
+            ).toEqual(refused)
+
+          yield* commands.linkProject({ workspaceId, visionId: growth.id, projectId, actor })
+          expect(yield* servedBy).toBe(growth.id)
+          expect(
+            yield* Effect.flip(commands.unlinkProject({ workspaceId, visionId: growth.id, projectId, actor: bobActs }))
+          ).toEqual(refused)
+
+          yield* commands.linkProject({ workspaceId, visionId: takeover.id, projectId, actor: eveActs })
+          expect(yield* servedBy).toBe(takeover.id)
+
+          yield* (yield* MissionCommands).update({ workspaceId, projectId, leadId: null, actor })
+
+          expect(
+            yield* Effect.flip(commands.linkProject({ workspaceId, visionId: growth.id, projectId, actor }))
+          ).toEqual(refused)
+          expect(yield* servedBy).toBe(takeover.id)
+
+          yield* commands.unlinkProject({ workspaceId, visionId: takeover.id, projectId, actor: bobActs })
+          expect(yield* servedBy).toBe(null)
+
+          yield* commands.linkProject({ workspaceId, visionId: takeover.id, projectId, actor: bobActs })
+          yield* commands.unlinkProject({
+            workspaceId,
+            visionId: takeover.id,
+            projectId,
+            actor: { type: 'agent', id: 'agent-1', onBehalfOf: bob }
+          })
+          expect(yield* servedBy).toBe(null)
+        })
+    )
+
     it.effect('rolls up progress from the Tasks of the Projects it groups', () =>
       Effect.gen(function* () {
         const { workspaceId, ada, actor, project } = yield* workspace('Goals')
@@ -163,6 +279,53 @@ contract('Visions grouping Projects on Postgres', () => {
 
         expect((yield* (yield* MissionQueries).get({ workspaceId, projectId: project.id })).visionId).toBeUndefined()
       })
+    )
+
+    it.effect(
+      'lets only its owner or an admin, in person, delete a Vision, and only an admin delete an ownerless one',
+      () =>
+        Effect.gen(function* () {
+          const sql = yield* PgClient.PgClient
+          const { workspaceId, ada, actor } = yield* workspace('Deletes')
+          const bob = UserId.make(`${workspaceId}-bob`)
+          const eve = UserId.make(`${workspaceId}-eve`)
+
+          for (const [person, role] of [
+            [bob, 'member'],
+            [eve, 'admin']
+          ] as const) {
+            yield* sql`INSERT INTO users (id, name, email, email_verified, created_at, updated_at)
+            VALUES (${person}, ${person}, ${`${person}@example.com`}, true, now(), now())`
+            yield* sql`INSERT INTO members (id, organization_id, user_id, role, created_at)
+            VALUES (${`${person}-member`}, ${workspaceId}, ${person}, ${role}, now())`
+          }
+
+          const commands = yield* VisionCommands
+          const bobActs: Actor = { type: 'human', id: bob }
+          const eveActs: Actor = { type: 'human', id: eve }
+          const loneAgent: Actor = { type: 'agent', id: 'tool-1' }
+          const agentForAda: Actor = { type: 'agent', id: 'tool-2', onBehalfOf: ada }
+          const agentForBob: Actor = { type: 'agent', id: 'tool-3', onBehalfOf: bob }
+          const owned = yield* commands.create({ workspaceId, name: 'Owned', actor: bobActs })
+          const ownerless = yield* commands.create({ workspaceId, name: 'Ownerless', actor: loneAgent })
+
+          for (const someone of [actor, loneAgent, agentForAda, agentForBob])
+            expect(yield* Effect.flip(commands.delete({ workspaceId, visionId: owned.id, actor: someone }))).toEqual(
+              new VisionDeleteNotAllowed({ visionId: owned.id })
+            )
+
+          for (const someone of [actor, bobActs, loneAgent])
+            expect(
+              yield* Effect.flip(commands.delete({ workspaceId, visionId: ownerless.id, actor: someone }))
+            ).toEqual(new VisionDeleteNotAllowed({ visionId: ownerless.id }))
+
+          yield* commands.delete({ workspaceId, visionId: owned.id, actor: bobActs })
+          yield* commands.delete({ workspaceId, visionId: ownerless.id, actor: eveActs })
+
+          expect((yield* (yield* VisionQueries).list({ workspaceId })).items.map(vision => vision.name)).not.toContain(
+            'Owned'
+          )
+        })
     )
 
     it.effect('deleting a Vision leaves its Projects; deleting a Project removes its links', () =>

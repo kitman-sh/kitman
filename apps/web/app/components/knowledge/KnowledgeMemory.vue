@@ -49,6 +49,10 @@ const scope = (memory: Pick<Memory, 'scopeType' | 'scopeId'>) => {
 
   if (memory.scopeType === 'kit') return `Kit ${memory.scopeId}`
 
+  if (memory.scopeType === 'vision') return 'A Vision'
+
+  if (memory.scopeType === 'mission') return 'A Mission'
+
   return 'One Task'
 }
 

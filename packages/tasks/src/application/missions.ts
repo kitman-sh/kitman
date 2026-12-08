@@ -12,6 +12,7 @@ import {
   InvalidPlannedVersion,
   isPlannedVersion,
   PlannedVersionNotAllowed,
+  LeadTransferNotAllowed,
   Mission,
   MissionChanged,
   MissionId,
@@ -322,7 +323,12 @@ export class MissionCommands extends Context.Service<
       input: OfProject & ByActor & typeof MissionEdit.Type
     ) => Effect.Effect<
       MissionView,
-      ProjectError | MemberNotInWorkspace | PeopleOnly | InvalidPlannedVersion | PlannedVersionNotAllowed
+      | ProjectError
+      | MemberNotInWorkspace
+      | PeopleOnly
+      | InvalidPlannedVersion
+      | PlannedVersionNotAllowed
+      | LeadTransferNotAllowed
     >
     readonly addMember: (
       input: OfProject & ByActor & typeof Member.Type
@@ -666,6 +672,30 @@ export const MissionCommandsLive = Layer.effect(
           return yield* new InvalidPlannedVersion({ plannedVersion: input.plannedVersion })
       })
 
+    /** Replacing or removing a lead, who reviews the Mission's Memory, is for its lead, its Vision's owner or an admin. */
+    const refuseLeadTransfer = (
+      input: ByActor & { readonly workspaceId: string; readonly leadId?: UserId | null },
+      project: Mission
+    ) =>
+      Effect.gen(function* () {
+        if (input.leadId === undefined || project.leadId === undefined || input.leadId === project.leadId) return
+
+        const person = input.actor.type === 'human' ? input.actor.id : input.actor.onBehalfOf
+
+        if (person !== undefined) {
+          if (person === project.leadId) return
+
+          if ((yield* directory.adminsOf(input.workspaceId)).includes(UserId.make(person))) return
+
+          const link = (yield* visions.links(input.workspaceId)).find(found => found.projectId === project.id)
+          const vision = link === undefined ? undefined : Option.getOrUndefined(yield* visions.find(link.visionId))
+
+          if (vision?.ownerId === person) return
+        }
+
+        return yield* new LeadTransferNotAllowed({ projectId: project.id })
+      })
+
     const viewOf = (project: Mission) =>
       Effect.map(viewsIn(missions, teams, visions, project.workspaceId), view => view(project))
 
@@ -791,6 +821,7 @@ export const MissionCommandsLive = Layer.effect(
           current =>
             Effect.gen(function* () {
               yield* refuseStranger(input.workspaceId, input.leadId)
+              yield* refuseLeadTransfer(input, current)
 
               if (input.plannedVersion !== undefined) yield* refuseUnplannable(input, current)
 

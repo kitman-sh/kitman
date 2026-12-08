@@ -17,6 +17,9 @@ import {
   type MissionChanged,
   type InvalidPlannedVersion,
   type PlannedVersionNotAllowed,
+  type LeadTransferNotAllowed,
+  type VisionDeleteNotAllowed,
+  type MissionLinkNotAllowed,
   type LabelNameTaken,
   type RelationError,
   type SavedViewNotFound,
@@ -178,6 +181,9 @@ const domainErrorStatuses: Record<
     | MissionChanged
     | InvalidPlannedVersion
     | PlannedVersionNotAllowed
+    | LeadTransferNotAllowed
+    | VisionDeleteNotAllowed
+    | MissionLinkNotAllowed
     | VisionNotFound
     | VisionChanged
     | MeasureNotFound
@@ -211,6 +217,9 @@ const domainErrorStatuses: Record<
   CatalogMeasureRecorded: 422,
   MeasureValueInFuture: 422,
   PlannedVersionNotAllowed: 403,
+  LeadTransferNotAllowed: 403,
+  VisionDeleteNotAllowed: 403,
+  MissionLinkNotAllowed: 403,
   NotTeamMember: 403,
   TeamNotFound: 404,
   TaskNotFound: 404,

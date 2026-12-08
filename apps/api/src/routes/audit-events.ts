@@ -5,7 +5,7 @@ import { createAuthenticatedRouteContextParser, routeContextCandidates } from '.
 import { AuditEventList, AuditEventListQuery } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { Elysia } from 'elysia'
-import type { ActorContext } from '../auth/actor-context'
+import { teamReaderOf, type ActorContext } from '../auth/actor-context'
 import { BadRequestError, ForbiddenError, NotFoundError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { AuditService } from '../services/audit.service'
@@ -60,9 +60,11 @@ export const AuditEventRoutes = new Elysia({ prefix: '/workspaces/:workspaceId/a
         }
 
         const service = yield* AuditService
+        const reader = teamReaderOf(actor)
 
         const result = yield* service.list({
           workspaceId: params.workspaceId,
+          ...(reader === undefined ? undefined : { reader }),
           ...(query.entityType === undefined ? undefined : { entityType: query.entityType }),
           ...(query.entityId === undefined ? undefined : { entityId: query.entityId }),
           ...(query.action === undefined ? undefined : { action: query.action }),

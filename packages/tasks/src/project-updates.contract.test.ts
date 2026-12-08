@@ -48,7 +48,10 @@ const workspace = (name: string) =>
 
     const project = yield* (yield* MissionCommands).create({ workspaceId, name: 'Launch', leadId: ben, actor })
 
-    return { workspaceId, ada, eve, actor, project }
+    /** Ben leads the Project, so he puts it in a Vision. */
+    const lead: Actor = { type: 'human', id: ben }
+
+    return { workspaceId, ada, eve, actor, lead, project }
   })
 
 const notificationsIn = (workspaceId: string) =>
@@ -66,7 +69,7 @@ contract('Project Updates on Postgres', () => {
   layer(Layer.provideMerge(TasksLive, client), { timeout: 60_000 })(it => {
     it.effect("a member's Update is the Project's health, on its read and its Vision's, and notifies nobody", () =>
       Effect.gen(function* () {
-        const { workspaceId, ada, actor, project } = yield* workspace('Posted')
+        const { workspaceId, ada, actor, lead, project } = yield* workspace('Posted')
         const commands = yield* MissionCommands
         const queries = yield* MissionQueries
         const target = { workspaceId, projectId: project.id }
@@ -77,7 +80,7 @@ contract('Project Updates on Postgres', () => {
           workspaceId,
           visionId: goals.id,
           projectId: project.id,
-          actor
+          actor: lead
         })
 
         expect((yield* queries.get(target)).health).toBeUndefined()

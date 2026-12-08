@@ -279,6 +279,18 @@ describe('command parser', () => {
       args: [],
       flags: { scopeType: 'kit', scopeId: 'kit-1', stdin: true }
     })
+    expect(parseCommand(['memory', 'add', 'Remember this', '--vision', 'growth'])).toEqual({
+      group: 'memory',
+      action: 'add',
+      args: ['Remember this'],
+      flags: { vision: 'growth' }
+    })
+    expect(parseCommand(['memory', 'list', '--mission', 'launch'])).toEqual({
+      group: 'memory',
+      action: 'list',
+      args: [],
+      flags: { mission: 'launch' }
+    })
     expect(() => parseCommand(['memory', 'list', '--limit', '0'])).toThrow('Invalid limit: 0')
     expect(() => parseCommand(['memory', 'list', '--limit', '101'])).toThrow('Invalid limit: 101')
   })
@@ -2075,6 +2087,126 @@ describe('CLI commands', () => {
         ])
         expect(yield* logged).toContain('Moved memory-1 to the Workspace')
         expect(yield* logged).toContain('Moved repo-binding-1 to PLT')
+      })
+    )
+  )
+
+  it.live('memory add writes Memory about a Vision or a Mission named by id or name', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; method: string; body?: unknown }> = []
+
+        const fetch = fakeFetch((input, init) => {
+          const url = input.toString()
+          const method = init?.method ?? 'GET'
+          requests.push({ url, method, ...withBody(init) })
+
+          if (url.endsWith('/v1/workspaces/ws-2/visions'))
+            return Response.json({
+              items: [
+                { id: 'vision-1', name: 'Growth' },
+                { id: 'vision-2', name: 'Twin' },
+                { id: 'vision-3', name: 'twin' },
+                { id: 'vision-4', name: 'vision-1' }
+              ]
+            })
+
+          if (url.endsWith('/v1/workspaces/ws-2/missions'))
+            return Response.json({ items: [{ id: 'mission-1', name: 'Launch' }] })
+
+          if (url.endsWith('/v1/workspaces/ws-2/memories'))
+            return Response.json({
+              id: 'memory-1',
+              workspaceId: 'ws-2',
+              scopeType: 'vision',
+              scopeId: 'vision-1',
+              content: 'Grow by referral.',
+              status: 'proposed',
+              confidence: 'medium',
+              createdByActorType: 'human',
+              createdByActorId: 'user-1',
+              createdAt: '2026-01-01T00:00:00.000Z',
+              updatedAt: '2026-01-01T00:00:00.000Z'
+            })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(
+          ['memory', 'add', 'Grow by referral.', '--vision', 'growth', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+        yield* run(
+          ['memory', 'add', 'Ship behind a flag.', '--mission', 'mission-1', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+
+        expect(
+          yield* Effect.flip(run(['memory', 'add', 'Nowhere.', '--api-url', 'https://api.kitman.test'], fetch))
+        ).toMatchObject({ message: 'memory add requires --vision <vision> or --mission <mission>' })
+        expect(
+          yield* Effect.flip(
+            run(['memory', 'add', 'Lost.', '--vision', 'Nope', '--api-url', 'https://api.kitman.test'], fetch)
+          )
+        ).toMatchObject({ message: 'No Vision named Nope' })
+        expect(
+          yield* Effect.flip(
+            run(['memory', 'add', 'Which?', '--vision', 'twin', '--api-url', 'https://api.kitman.test'], fetch)
+          )
+        ).toMatchObject({ message: '2 Visions are named twin; name one by its id' })
+        expect(
+          yield* Effect.flip(
+            run(
+              [
+                'memory',
+                'add',
+                'Old flags.',
+                '--mission',
+                'Launch',
+                '--scope-type',
+                'team',
+                '--scope-id',
+                'team-1'
+              ].concat(['--api-url', 'https://api.kitman.test']),
+              fetch
+            )
+          )
+        ).toMatchObject({ message: expect.stringContaining('memory add takes --vision or --mission') })
+        expect(
+          yield* Effect.flip(
+            run(
+              [
+                'memory',
+                'propose',
+                'New flags.',
+                '--vision',
+                'Growth',
+                '--scope-type',
+                'team',
+                '--scope-id',
+                'team-1'
+              ].concat(['--api-url', 'https://api.kitman.test']),
+              fetch
+            )
+          )
+        ).toMatchObject({ message: expect.stringContaining('memory propose takes --scope-type and --scope-id') })
+        yield* run(
+          ['memory', 'add', 'By id, not name.', '--vision', 'vision-1', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+
+        expect(
+          requests.flatMap(request =>
+            request.method === 'POST' ? [[new URL(request.url).pathname, request.body]] : []
+          )
+        ).toEqual([
+          ['/v1/workspaces/ws-2/memories', { visionId: 'vision-1', content: 'Grow by referral.' }],
+          ['/v1/workspaces/ws-2/memories', { missionId: 'mission-1', content: 'Ship behind a flag.' }],
+          ['/v1/workspaces/ws-2/memories', { visionId: 'vision-1', content: 'By id, not name.' }]
+        ])
       })
     )
   )

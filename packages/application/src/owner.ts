@@ -1,7 +1,7 @@
 import { createId, type ActorType, type OwnerMoved } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { auditEvents, decisions, memories, repoBindings, secrets, teamMembers, teams } from '@kitman/db'
-import { and, eq, isNull, notExists } from 'drizzle-orm'
+import { and, eq, isNull, notExists, notInArray } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -134,7 +134,14 @@ export const OwnersLive = Layer.effect(
             const [row] = yield* tx
               .select({ scopeType: memories.scopeType, scopeId: memories.scopeId })
               .from(memories)
-              .where(and(eq(memories.id, ref.id), eq(memories.workspaceId, workspaceId)))
+              .where(
+                and(
+                  eq(memories.id, ref.id),
+                  eq(memories.workspaceId, workspaceId),
+                  // Memory about a Vision or Mission never moves; it is not found rather than named.
+                  notInArray(memories.scopeType, ['vision', 'mission'])
+                )
+              )
 
             const from = yield* scopedOwner(row, 'Memory')
 

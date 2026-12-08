@@ -743,5 +743,6 @@ const groups = computed(() =>
       </div>
     </section>
 
+    <MemorySubjectMemory :workspace-id="workspaceId" subject="mission" :subject-id="projectId" />
   </article>
 </template>
