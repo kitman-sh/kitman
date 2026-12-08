@@ -8,7 +8,7 @@ import { members, organizations, scheduleVersions, users } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { seedTeam } from '@kitman/db/test-tasks'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
-import { asc, eq } from 'drizzle-orm'
+import { asc, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
@@ -171,6 +171,29 @@ contract('Kit-owned Schedules against Postgres', () => {
         adopted: [{ key: 'nightly', id: adoptable }]
       })
       expect((yield* versions(adoptable)).map(version => version.status)).toEqual(['published'])
+    })
+  )
+
+  it.live('a later deploy over a stored version that no longer decodes adopts no web-made Schedule', () =>
+    Effect.gen(function* () {
+      const name = `@acme/undecodable-${createId()}`
+      yield* deploy(name, {})
+      yield* run(
+        KitmanDb.use(db =>
+          db.execute(
+            sql`UPDATE kit_versions SET declarations_json = '{"loops": "renamed"}'::jsonb
+              WHERE kit_id IN (SELECT id FROM kits WHERE name = ${name} AND workspace_id = ${workspaceId})`
+          )
+        )
+      )
+
+      const outsider = `outsider-${createId()}`
+      yield* webSchedule(outsider, 'Not adopted')
+
+      const plan = yield* deploy(name, { nightly: nightly('Not adopted') })
+
+      expect(plan.schedules).toEqual({ created: ['nightly'], changed: [], removed: [], adopted: [] })
+      expect((yield* versions(outsider)).map(version => version.status)).toEqual(['published'])
     })
   )
 

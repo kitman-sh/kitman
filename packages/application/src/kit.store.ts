@@ -459,7 +459,13 @@ const planIn = (db: Reader, input: KitPlanRequest & KitScopeRef, lock = false, i
     const existing = yield* findKit(db, input, lock)
     const current = existing === undefined ? undefined : yield* currentVersion(db, existing.id)
 
-    const previous = current === undefined ? undefined : yield* decodeDeclarations(current.declarationsJson)
+    // A version stored under names since renamed no longer decodes; planning against an empty one keeps it from blocking the move without making it a first deploy.
+    const previous: KitDeclarations | undefined =
+      current === undefined
+        ? undefined
+        : yield* decodeDeclarations(current.declarationsJson).pipe(
+            Effect.orElseSucceed((): KitDeclarations => ({ loops: [], agents: {} }))
+          )
 
     const claimed = yield* db
       .select({

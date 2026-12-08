@@ -1067,4 +1067,60 @@ export default defineKit({ extends: [base] })
       }),
     120_000
   )
+  it.live(
+    'moves an unpinned install whose current version declares a capability that no longer exists to the release its channel follows',
+    () =>
+      Effect.gen(function* () {
+        const name = '@fixture/pre-rename'
+
+        const missionReader = (version: string): FixtureKit => ({
+          name,
+          version,
+          config: `import { defineKit } from '@kitman-sh/sdk/loop'
+import reader from './reader'
+
+export default defineKit({ loops: [reader] })
+`,
+          files: {
+            'reader.ts': `import { defineLoop } from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+
+export default defineLoop({
+  id: 'pre-rename-reader',
+  title: 'Pre-rename reader',
+  input: Schema.Struct({}),
+  output: Schema.Struct({}),
+  agents: {},
+  checkout: 'none',
+  capabilities: ['read_mission'],
+  when: [],
+  run: () => Effect.succeed({})
+})
+`
+          }
+        })
+
+        yield* publish(missionReader('1.0.0'))
+        yield* install(team, name)
+
+        // As a version stored before the Mission rename declares it.
+        yield* run(
+          KitmanDb.use(db =>
+            db.execute(
+              sql`UPDATE kit_versions SET declarations_json = replace(declarations_json::text, 'read_mission', 'read_project')::jsonb
+                WHERE kit_id IN (SELECT id FROM kits WHERE name = ${name} AND workspace_id = ${workspaceId})`
+            )
+          )
+        )
+
+        yield* publish(missionReader('1.1.0'))
+        yield* follow()
+
+        const moved = (yield* installed(team)).find(kit => kit.name === name)
+
+        expect([moved?.version, moved?.problem]).toEqual(['1.1.0', undefined])
+      }),
+    120_000
+  )
 })
