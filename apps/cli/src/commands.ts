@@ -122,13 +122,16 @@ import { defaultRunnerCapabilities } from '@kitman/core/runner'
 import type {
   AppliedPriority,
   applyRunnerPriority,
+  DiskSpace,
   DockerProbe,
   HarnessSpend,
   HerdrLoopStepExecutionResult,
   HostProbe,
   KitmanMcpLaunch,
   RepositoryReached,
+  RunnerContainers,
   RunnerReplicaControl,
+  StepContainers,
   StepScopes
 } from '@kitman/agent-runtime'
 import {
@@ -2732,6 +2735,17 @@ export const herdrRunnerRootDir = Effect.gen(function* () {
   return root
 })
 
+/** Measures the free space of the filesystems paths are on; tests substitute a disk, so the host's own cannot show. */
+export const RunnerDiskSpaceMeter = Context.Reference<
+  Effect.Effect<
+    (paths: readonly string[]) => Effect.Effect<DiskSpace[]>,
+    never,
+    FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
+  >
+>('kitman/cli/RunnerDiskSpaceMeter', {
+  defaultValue: () => Effect.flatMap(agentRuntime, runtime => runtime.diskSpaceMeter)
+})
+
 /** The file that says which cgroup this process runs in, so whether in its service and slice; tests substitute one. */
 export const RunnerProcCgroupFile = Context.Reference<string>('kitman/cli/RunnerProcCgroupFile', {
   defaultValue: () => '/proc/self/cgroup'
@@ -2740,6 +2754,15 @@ export const RunnerProcCgroupFile = Context.Reference<string>('kitman/cli/Runner
 /** What the Runner's Docker says of where its containers go: `probe` asks it; tests substitute an answer. */
 export const RunnerDockerDaemon = Context.Reference<DockerProbe | 'probe'>('kitman/cli/RunnerDockerDaemon', {
   defaultValue: () => 'probe'
+})
+
+/** What the Runner's Steps and checks reach Docker through, which it asks for its leftovers as it starts; tests substitute one. */
+export const RunnerStepContainers = Context.Reference<
+  (
+    placement: RunnerContainers
+  ) => Effect.Effect<StepContainers, never, FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner>
+>('kitman/cli/RunnerStepContainers', {
+  defaultValue: () => placement => Effect.flatMap(agentRuntime, runtime => runtime.dockerStepContainers(placement))
 })
 
 /** The files whose presence marks a container; tests substitute their own. */
@@ -2877,9 +2900,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       programProcessExecutor,
       removeRunnerTerminals,
       makeStepProcesses,
-      dockerStepContainers,
       diskSpaceProblem,
-      diskSpaceMeter,
       StepProcesses,
       stepProcessesUncontained,
       systemProcessTable,
@@ -3022,7 +3043,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     )
 
     const inSlice = { cgroupParent: containers.cgroupParent }
-    const stepContainers = yield* dockerStepContainers(containers)
+    const stepContainers = yield* (yield* RunnerStepContainers)(containers)
 
     const hostDocker = stepContainers.checkEnvironment
 
@@ -3088,7 +3109,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     }
 
     const { dockerRoot } = machine
-    const measureDiskSpace = yield* diskSpaceMeter
+    const measureDiskSpace = yield* yield* RunnerDiskSpaceMeter
 
     // What checks and Steps fill: their checkouts, temp files, and Docker's images and volumes.
     const diskProblems = Effect.map(

@@ -19,7 +19,7 @@ import release from './release'
 import sweep from './sweep'
 import tidy from './tidy'
 
-// A read takes many times longer by the clock on a busy machine; its cost is held in CPU time below.
+// A read takes many times longer by the clock on a busy machine; scripts/benchmark-outline.ts holds its cost.
 setDefaultTimeout(60_000)
 
 const nodesIn = (outline: LoopOutline, { intoSteps = true } = {}): OutlineNode[] =>
@@ -342,27 +342,6 @@ describe('the shipped Loops read for their outlines', () => {
 
     expect(names.length).toBeGreaterThan(10)
     expect(names.filter(name => /\$\{|:\d/u.test(name))).toEqual([])
-  })
-
-  it('reads every shipped Loop in under 2 seconds of CPU time', async () => {
-    await outlines
-
-    const started = process.cpuUsage()
-    const startedAt = performance.now()
-
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const path = yield* Path.Path
-
-        return yield* readOutlines(path.resolve(import.meta.dir, '..'))
-      }).pipe(Effect.provide(BunServices.layer))
-    )
-
-    const { user, system } = process.cpuUsage(started)
-
-    expect((user + system) / 1000).toBeLessThan(2000)
-    // Far above what load adds; holds a read that waits, whose CPU time stays low.
-    expect(performance.now() - startedAt).toBeLessThan(20_000)
   })
 
   it.each([

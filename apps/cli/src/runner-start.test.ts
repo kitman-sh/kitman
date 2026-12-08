@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from '@effect/vitest'
 import { hostname } from 'node:os'
 // The CLI loads it on first use, which would run while the test clock moves.
-import { runnerSliceName, type StepScopes } from '@kitman/agent-runtime'
+import { dockerStepContainers, runnerSliceName, type StepScopes } from '@kitman/agent-runtime'
 import {
   HerdrCore,
   HerdrCoreIncompatible,
@@ -31,6 +31,7 @@ import {
   RunnerProcCgroupFile,
   RunnerMachine,
   type RunnerMachineValue,
+  RunnerStepContainers,
   RunningKitmanVersion,
   runEffect,
   SandboxHostProbe
@@ -249,6 +250,53 @@ describe('kitman runner start', () => {
         expect(kitman.calls[2]?.body).toMatchObject({ problems: [] })
 
         for (const call of kitman.calls) expect(call.authorization).toMatch(/^Bearer ey/)
+      })
+    )
+  )
+
+  it.live('reports no problems as it starts however full the disk of the machine running the tests is', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* makeDir(`${home}/bin`)
+        yield* writeText(
+          `${home}/bin/df`,
+          "#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho '/dev/host 1000000000 999000000 1000000 100% /'\n",
+          { mode: 0o755 }
+        )
+
+        yield* Effect.acquireRelease(
+          Effect.sync(() => prependToPath(`${home}/bin`)),
+          previous => Effect.sync(() => setPath(previous))
+        )
+
+        const kitman = fakeKitman()
+        yield* storeRunnerCredential
+
+        yield* failureMessage(start(kitman.fetch))
+
+        expect(kitman.calls[2]?.body).toMatchObject({ problems: [] })
+      })
+    )
+  )
+
+  it.live('asks the Docker of the machine running the tests nothing as it starts, however slowly that answers', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* makeDir(`${home}/bin`)
+        yield* writeText(`${home}/bin/docker`, `#!/bin/sh\necho "docker $*" >> "${home}/docker.log"\nexec sleep 60\n`, {
+          mode: 0o755
+        })
+
+        yield* Effect.acquireRelease(
+          Effect.sync(() => prependToPath(`${home}/bin`)),
+          previous => Effect.sync(() => setPath(previous))
+        )
+
+        yield* storeRunnerCredential
+
+        yield* failureMessage(start(fakeKitman().fetch))
+
+        expect(yield* readText(`${home}/docker.log`).pipe(Effect.orElseSucceed(() => ''))).toBe('')
       })
     )
   )
@@ -1465,7 +1513,14 @@ describe('kitman runner start on herdr-core', () => {
 
         const rpc = yield* fakeRunnerRpc(undefined)
         const kitman = fakeKitman(withSettings(nth => ({ concurrency: nth <= 2 ? 1 : 3 })))
-        const runner = yield* Effect.forkChild(start(kitman.fetch, rpc.open).pipe(onCore(core)))
+
+        const runner = yield* Effect.forkChild(
+          start(kitman.fetch, rpc.open).pipe(
+            onCore(core),
+            Effect.provideService(RunnerDockerDaemon, 'probe'),
+            Effect.provideService(RunnerStepContainers, dockerStepContainers)
+          )
+        )
 
         const capacities = () => replicaCapacities(kitman.calls)
 

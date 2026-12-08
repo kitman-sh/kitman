@@ -106,12 +106,12 @@ test("the agent-backend renewal tests pass when the renewal's processes start la
 
 const runnerStart = vitest(
   'apps/cli/src/runner-start.test.ts',
-  'gives up on a Runner RPC that never opens within its bound|when the Runner RPC refuses it with 403 as it opens|from a heartbeat at once'
+  'gives up on a Runner RPC that never opens within its bound|when the Runner RPC refuses it with 403 as it opens|from a heartbeat at once|signs in with its own credential|reports the version it runs on every heartbeat|starts again 10 minutes later'
 )
 
 // Later than the heartbeat tests wait, so a Runner start test that asked this machine's systemd or Docker would fail.
 test('the runner-start tests pass when systemd and Docker answer late', () => {
-  expectPasses(runnerStart, vitestPassed, 4, {
+  expectPasses(runnerStart, vitestPassed, 8, {
     BUN_OPTIONS: '--no-env-file',
     ...withSlow(['systemd-run', 'systemctl', 'docker'], 45)
   })
@@ -147,5 +147,5 @@ for (const name of ['access', 'mkdir', 'readFile', 'readdir', 'realpath', 'stat'
 `
   )
 
-  expectPasses(runnerStart, vitestPassed, 4, { BUN_OPTIONS: `--no-env-file --preload=${preload}` })
-}, 120_000)
+  expectPasses(runnerStart, vitestPassed, 8, { BUN_OPTIONS: `--no-env-file --preload=${preload}` })
+}, 240_000)
