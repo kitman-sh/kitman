@@ -597,6 +597,20 @@ export type DraftUpdateRequest = typeof DraftUpdateRequest.Type
 
 export const DraftUpdateResult = Schema.Struct({ id: Schema.String })
 
+/** A value of a Vision's measure as at `at`, now when left out, recorded for the person the Run acts for. */
+export const RecordMeasureRequest = Schema.Struct({
+  visionId: Schema.String,
+  measureId: Schema.String,
+  value: Schema.Finite,
+  at: Schema.optional(Schema.String)
+})
+
+export type RecordMeasureRequest = typeof RecordMeasureRequest.Type
+
+export const RecordMeasureResult = Schema.Struct({ at: Schema.String, recordedAt: Schema.String })
+
+export type RecordMeasureResult = typeof RecordMeasureResult.Type
+
 /** The Loops a Run may call by id, each with what it takes, gives, needs and how it can end. */
 export const CallableLoops = Schema.Struct({ loops: Schema.Array(CallableLoop) })
 
@@ -999,6 +1013,19 @@ export const DraftUpdateStep = defineStep({
   double: (_request, step) => Effect.succeed({ id: `draft-${step}` })
 })
 
+export const RecordMeasureStep = defineStep({
+  id: 'recordMeasure',
+  kind: 'record_measure',
+  capability: 'record_measure',
+  request: RecordMeasureRequest,
+  result: RecordMeasureResult,
+  double: request => {
+    const at = request.at ?? '1970-01-01T00:00:00.000Z'
+
+    return Effect.succeed({ at, recordedAt: at })
+  }
+})
+
 export const CallableLoopsStep = defineStep({
   id: 'callableLoops',
   kind: 'callable_loops',
@@ -1142,6 +1169,7 @@ export const hostSteps = [
   OpenChangeRequestsStep,
   OwnChangeRequestsStep,
   DraftUpdateStep,
+  RecordMeasureStep,
   CallableLoopsStep,
   RecordDeployStep,
   DeployTargetStep,
@@ -1312,6 +1340,12 @@ export const ownChangeRequests = (name: string) => OwnChangeRequestsStep.step(na
 
 /** Drafts a Mission Update for the person the Run acts for; a Run drafts once. Nothing a Loop calls posts one. */
 export const draftUpdate = DraftUpdateStep.step
+
+/**
+ * Records a value of a Vision's measure, once per Step, as the Run's agent for the person it acts for, who must be able
+ * to see the Vision. A newest value that differs from the one before it records `vision.measure_moved`.
+ */
+export const recordMeasure = RecordMeasureStep.step
 
 /** The Loops this Run may call with `call(name, { id }, input)`, in its Team or in `request.taskId`'s. */
 export const callableLoops = (name: string, request: CallableLoopsRequest = {}) => CallableLoopsStep.step(name, request)

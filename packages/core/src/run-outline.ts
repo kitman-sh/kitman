@@ -1607,6 +1607,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     propose: ['propose'],
     project_activity: ['projectActivity'],
     draft_update: ['draftUpdate'],
+    record_measure: ['recordMeasure'],
     pipeline_status: ['pipelineStatus'],
     review_threads: ['reviewThreads'],
     open_change_requests: ['openChangeRequests'],

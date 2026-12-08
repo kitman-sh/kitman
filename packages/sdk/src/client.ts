@@ -111,6 +111,12 @@ import {
   type VisionList,
   type VisionCreate,
   type VisionUpdate,
+  type Measure,
+  type MeasureList,
+  type MeasureAdd,
+  type MeasureUpdate,
+  type MeasureRecord,
+  type MeasureRecording,
   type Project,
   type ProjectDetail,
   type ProjectList,
@@ -471,6 +477,12 @@ export type {
   VisionList,
   VisionCreate,
   VisionUpdate,
+  Measure,
+  MeasureList,
+  MeasureAdd,
+  MeasureUpdate,
+  MeasureRecord,
+  MeasureRecording,
   Project,
   ProjectDetail,
   ProjectList,
@@ -969,6 +981,36 @@ export class KitmanClient {
 
   removeVisionMember(workspaceId: string, visionId: string, userId: string): Promise<Vision> {
     return this.run(this.effectClient.removeVisionMember(workspaceId, visionId, userId))
+  }
+
+  listVisionMeasures(workspaceId: string, visionId: string): Promise<MeasureList> {
+    return this.run(this.effectClient.listVisionMeasures(workspaceId, visionId))
+  }
+
+  addVisionMeasure(workspaceId: string, visionId: string, input: MeasureAdd): Promise<Measure> {
+    return this.run(this.effectClient.addVisionMeasure(workspaceId, visionId, input))
+  }
+
+  updateVisionMeasure(
+    workspaceId: string,
+    visionId: string,
+    measureId: string,
+    input: MeasureUpdate
+  ): Promise<Measure> {
+    return this.run(this.effectClient.updateVisionMeasure(workspaceId, visionId, measureId, input))
+  }
+
+  deleteVisionMeasure(workspaceId: string, visionId: string, measureId: string): Promise<MeasureList> {
+    return this.run(this.effectClient.deleteVisionMeasure(workspaceId, visionId, measureId))
+  }
+
+  recordVisionMeasure(
+    workspaceId: string,
+    visionId: string,
+    measureId: string,
+    input: MeasureRecord
+  ): Promise<MeasureRecording> {
+    return this.run(this.effectClient.recordVisionMeasure(workspaceId, visionId, measureId, input))
   }
 
   reorderTeamTask(workspaceId: string, taskId: string, input: TeamTaskReorder): Promise<TeamTask> {

@@ -24,6 +24,7 @@ import type {
   LiveBranchesStep,
   MergedChangeRequestStep,
   DraftUpdateStep,
+  RecordMeasureStep,
   FileStep,
   IntegrationBranchStep,
   MergeChangeRequestStep,
@@ -158,6 +159,7 @@ export type HostActivities = {
   readonly propose: { readonly run: RunOf<typeof ProposeStep> }
   readonly projectActivity: { readonly run: RunOf<typeof ProjectActivityStep> }
   readonly draftUpdate: { readonly run: RunOf<typeof DraftUpdateStep> }
+  readonly recordMeasure: { readonly run: RunOf<typeof RecordMeasureStep> }
   readonly loopCatalog: { readonly callable: RunOf<typeof CallableLoopsStep> }
   readonly deploy: {
     readonly record: RunOf<typeof RecordDeployStep>
@@ -202,6 +204,7 @@ const overriddenSteps = (
     propose: overrides.propose?.run,
     projectActivity: overrides.projectActivity?.run,
     draftUpdate: overrides.draftUpdate?.run,
+    recordMeasure: overrides.recordMeasure?.run,
     callableLoops: overrides.loopCatalog?.callable,
     recordDeploy: overrides.deploy?.record,
     deployTarget: overrides.deploy?.target,

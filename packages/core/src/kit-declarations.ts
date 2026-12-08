@@ -47,6 +47,7 @@ export const LoopCapabilities = [
   'propose',
   ReadProjectCapability.literal,
   'draft_update',
+  'record_measure',
   'run_command'
 ] as const
 

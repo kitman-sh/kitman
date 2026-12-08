@@ -1,4 +1,10 @@
 import type {
+  MeasureAdd as MeasureAddSchema,
+  MeasureList as MeasureListSchema,
+  MeasureRecord as MeasureRecordSchema,
+  MeasureRecording as MeasureRecordingSchema,
+  MeasureUpdate as MeasureUpdateSchema,
+  MeasureView as MeasureViewSchema,
   VisionCreate as VisionCreateSchema,
   VisionList as VisionListSchema,
   VisionUpdate as VisionUpdateSchema,
@@ -535,6 +541,18 @@ export type VisionList = (typeof VisionListSchema)['Encoded']
 export type VisionCreate = (typeof VisionCreateSchema)['Encoded']
 
 export type VisionUpdate = (typeof VisionUpdateSchema)['Encoded']
+
+export type Measure = (typeof MeasureViewSchema)['Encoded']
+
+export type MeasureList = (typeof MeasureListSchema)['Encoded']
+
+export type MeasureAdd = (typeof MeasureAddSchema)['Encoded']
+
+export type MeasureUpdate = (typeof MeasureUpdateSchema)['Encoded']
+
+export type MeasureRecord = (typeof MeasureRecordSchema)['Encoded']
+
+export type MeasureRecording = (typeof MeasureRecordingSchema)['Encoded']
 
 export type MilestoneCreate = (typeof MilestoneCreateSchema)['Encoded']
 
@@ -2010,6 +2028,64 @@ export class KitmanEffectClient {
       'removeVisionMember',
       `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/members/${segment(userId)}`,
       { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  listVisionMeasures(workspaceId: string, visionId: string): Effect.Effect<MeasureList, KitmanClientError> {
+    return this.request(
+      'listVisionMeasures',
+      `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/measures`,
+      { headers: this.headers() }
+    )
+  }
+
+  addVisionMeasure(
+    workspaceId: string,
+    visionId: string,
+    input: MeasureAdd
+  ): Effect.Effect<Measure, KitmanClientError> {
+    return this.request(
+      'addVisionMeasure',
+      `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/measures`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  updateVisionMeasure(
+    workspaceId: string,
+    visionId: string,
+    measureId: string,
+    input: MeasureUpdate
+  ): Effect.Effect<Measure, KitmanClientError> {
+    return this.request(
+      'updateVisionMeasure',
+      `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/measures/${segment(measureId)}`,
+      { method: 'PATCH', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  deleteVisionMeasure(
+    workspaceId: string,
+    visionId: string,
+    measureId: string
+  ): Effect.Effect<MeasureList, KitmanClientError> {
+    return this.request(
+      'deleteVisionMeasure',
+      `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/measures/${segment(measureId)}`,
+      { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  recordVisionMeasure(
+    workspaceId: string,
+    visionId: string,
+    measureId: string,
+    input: MeasureRecord
+  ): Effect.Effect<MeasureRecording, KitmanClientError> {
+    return this.request(
+      'recordVisionMeasure',
+      `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/measures/${segment(measureId)}/values`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
     )
   }
 

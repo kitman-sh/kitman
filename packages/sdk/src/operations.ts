@@ -1229,6 +1229,48 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'Take a member out of a Vision; a private Vision keeps its last member.'
   },
   {
+    name: 'listVisionMeasures',
+    parameters: ['workspaceId', 'visionId'],
+    namespacePath: ['visions', 'measures', 'list'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary:
+      "List a Vision's measures, each with its latest value, target, direction and values since the Vision first became active."
+  },
+  {
+    name: 'addVisionMeasure',
+    parameters: ['workspaceId', 'visionId', 'input'],
+    namespacePath: ['visions', 'measures', 'add'],
+    tags: ['tasks'],
+    summary:
+      "Add a measure to a Vision: a name unique within it, a unit, a direction (up or down is better), a target, an optional baseline and a source, recorded unless a catalog key. The Vision's owner or a Workspace admin only, in person."
+  },
+  {
+    name: 'updateVisionMeasure',
+    parameters: ['workspaceId', 'visionId', 'measureId', 'input'],
+    namespacePath: ['visions', 'measures', 'update'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary:
+      "Change a measure's name, unit, direction, target or baseline; a null baseline removes it. The Vision's owner or a Workspace admin only, in person."
+  },
+  {
+    name: 'deleteVisionMeasure',
+    parameters: ['workspaceId', 'visionId', 'measureId'],
+    namespacePath: ['visions', 'measures', 'remove'],
+    tags: ['tasks'],
+    destructive: true,
+    summary: "Remove a measure and its values from a Vision. The Vision's owner or a Workspace admin only, in person."
+  },
+  {
+    name: 'recordVisionMeasure',
+    parameters: ['workspaceId', 'visionId', 'measureId', 'input'],
+    namespacePath: ['visions', 'measures', 'record'],
+    tags: ['tasks'],
+    summary:
+      'Record a value of a recorded measure as at a time no later than now, now when left out. A value that becomes the newest and differs from the one before it records vision.measure_moved, toward or away from the target.'
+  },
+  {
     name: 'reorderTeamTask',
     parameters: ['workspaceId', 'taskId', 'input'],
     namespacePath: ['teamTasks', 'reorder'],

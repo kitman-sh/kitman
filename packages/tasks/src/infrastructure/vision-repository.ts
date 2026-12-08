@@ -20,6 +20,7 @@ const visionFromRow = (row: typeof visions.$inferSelect, members: readonly (type
     ...(row.targetDate === null ? undefined : { targetDate: row.targetDate }),
     visibility: row.visibility,
     memberIds: members.flatMap(member => (member.visionId === row.id ? [UserId.make(member.userId)] : [])),
+    ...(row.activatedAt === null ? undefined : { activatedAt: row.activatedAt }),
     revision: row.revision
   })
 
@@ -30,6 +31,7 @@ const columns = (vision: Vision) => ({
   status: vision.status,
   targetDate: vision.targetDate ?? null,
   visibility: vision.visibility,
+  activatedAt: vision.activatedAt ?? null,
   revision: vision.revision
 })
 

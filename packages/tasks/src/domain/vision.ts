@@ -14,6 +14,8 @@ export class Vision extends Schema.Class<Vision>('Vision')({
   targetDate: Schema.optionalKey(TargetDate),
   visibility: Visibility,
   memberIds: Schema.Array(UserId),
+  /** When it first became active. */
+  activatedAt: Schema.optionalKey(Schema.Date),
   revision: Schema.Int
 }) {}
 
@@ -63,3 +65,11 @@ export const visionRollup = (missions: readonly GroupedMission[]): VisionRollup 
     no_update: missions.filter(project => project.health === undefined).length
   }
 })
+
+export class VisionOwnerNotAllowed extends Schema.TaggedError<VisionOwnerNotAllowed>()('VisionOwnerNotAllowed', {
+  visionId: Schema.String
+}) {
+  override get message() {
+    return "Only the Vision's owner or a Workspace admin, in person, can change its owner"
+  }
+}

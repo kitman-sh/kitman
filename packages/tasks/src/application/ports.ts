@@ -5,6 +5,9 @@ import * as Schema from 'effect/Schema'
 import {
   UserId,
   type Actor,
+  type Measure,
+  type MeasureId,
+  type MeasureValue,
   type Vision,
   type VisionId,
   type VisionNotFound,
@@ -325,6 +328,72 @@ export type RecordedTaskEvent = { readonly id: string; readonly event: TaskEvent
 export const TaskEventAdmission = Context.Reference<{
   readonly admit: (events: readonly RecordedTaskEvent[]) => Effect.Effect<void>
 }>('@kitman/tasks/TaskEventAdmission', { defaultValue: () => ({ admit: () => Effect.void }) })
+
+/** A measure's newest value moved toward or away from its target, as `vision.measure_moved` carries it. */
+export type MeasureMoved = {
+  readonly workspaceId: string
+  readonly visionId: VisionId
+  readonly measureId: MeasureId
+  readonly valueId: string
+  readonly previous: number
+  readonly value: number
+  readonly target: number
+  readonly moved: 'toward' | 'away'
+  readonly onTarget: boolean
+  readonly recordedAt: Date
+}
+
+/** Records Vision Events as Kitman Events in the transaction of the change. Without orchestration it records nothing. */
+export const VisionEventAdmission = Context.Reference<{
+  readonly measureMoved: (event: MeasureMoved) => Effect.Effect<void>
+}>('@kitman/tasks/VisionEventAdmission', {
+  defaultValue: () => ({ measureMoved: () => Effect.void })
+})
+
+export type MeasuredVision = {
+  readonly id: VisionId
+  readonly ownerId?: UserId
+  readonly visibility: Visibility
+  readonly activatedAt?: Date
+}
+
+export type OrderedMeasureValue = MeasureValue & { readonly sequence: number }
+
+export type MeasureHistory = { readonly latest?: MeasureValue; readonly values: readonly MeasureValue[] }
+
+/** Visions' measures and their values. Infrastructure failures are defects. */
+export class MeasureRepository extends Context.Service<
+  MeasureRepository,
+  {
+    /**
+     * Holds the Workspace and then the Vision until the transaction ends, so its visibility, members and owner stay as
+     * read; none when the TeamReader cannot see it.
+     */
+    readonly holdVision: (workspaceId: string, visionId: VisionId) => Effect.Effect<Option.Option<MeasuredVision>>
+    /** Locks the Vision's measure until the transaction ends and reads it, after `holdVision`. */
+    readonly lock: (visionId: VisionId, measureId: MeasureId) => Effect.Effect<Option.Option<Measure>>
+    /** The Vision's measures in the order they were added. */
+    readonly ofVision: (visionId: VisionId) => Effect.Effect<readonly Measure[]>
+    /** Locks the Workspace and then the Vision for its deletion, and tells whether the Vision has any measure. */
+    readonly holdForDeletion: (workspaceId: string, visionId: VisionId) => Effect.Effect<boolean>
+    /** False when the Vision already has a measure by that name. */
+    readonly insert: (measure: Measure) => Effect.Effect<boolean>
+    /** False when the Vision already has another measure by that name. */
+    readonly update: (measure: Measure) => Effect.Effect<boolean>
+    readonly delete: (measureId: MeasureId) => Effect.Effect<void>
+    /** The measure's value kept under `id`. */
+    readonly valueOf: (measureId: MeasureId, id: string) => Effect.Effect<Option.Option<MeasureValue>>
+    /** The newest value of a measure locked with `lock`. */
+    readonly newest: (measureId: MeasureId) => Effect.Effect<Option.Option<OrderedMeasureValue>>
+    /** Keeps the value as the next recorded of a measure locked with `lock`, and gives where it sorts. */
+    readonly addValue: (measureId: MeasureId, id: string, value: MeasureValue) => Effect.Effect<OrderedMeasureValue>
+    /** Each measure's newest value and its values from `since` on, all of them without it. */
+    readonly histories: (
+      measureIds: readonly MeasureId[],
+      since: Date | undefined
+    ) => Effect.Effect<ReadonlyMap<MeasureId, MeasureHistory>>
+  }
+>()('@kitman/tasks/MeasureRepository') {}
 
 /**
  * Why pickup launches: the Task entered a pickup state, its last open blocker finished while it sat in one, or it sits

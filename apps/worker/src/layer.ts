@@ -27,6 +27,7 @@ import {
   ScheduleHostLive,
   StorageDisposerLive,
   TaskEventAdmissionLive,
+  VisionEventAdmissionLive,
   unconfiguredObjectStorage
 } from '@kitman/application'
 
@@ -40,9 +41,11 @@ export const PgClientLive = Layer.unwrap(
 
 const WorkerKitmanDbLive = KitmanDbLive.pipe(Layer.provide(PgClientLive))
 
-const WorkerOrchestrationPortsLive = Layer.merge(TaskEventAdmissionLive, RunLauncherLive).pipe(
-  Layer.provide(Layer.merge(WorkerKitmanDbLive, NotificationsPgLive.pipe(Layer.provide(PgClientLive))))
-)
+const WorkerOrchestrationPortsLive = Layer.mergeAll(
+  TaskEventAdmissionLive,
+  VisionEventAdmissionLive,
+  RunLauncherLive
+).pipe(Layer.provide(Layer.merge(WorkerKitmanDbLive, NotificationsPgLive.pipe(Layer.provide(PgClientLive)))))
 
 const WorkerDatabaseLive = Layer.merge(
   WorkerKitmanDbLive,

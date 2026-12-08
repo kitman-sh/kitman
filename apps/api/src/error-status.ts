@@ -4,6 +4,12 @@ import {
   TaskBatchFailed,
   type VisionChanged,
   type VisionNotFound,
+  type CatalogMeasureRecorded,
+  type MeasureNameTaken,
+  type MeasureNotFound,
+  type MeasuresNotAllowed,
+  type MeasureValueInFuture,
+  type VisionOwnerNotAllowed,
   type LastMember,
   type PeopleOnly,
   type DraftNotFound,
@@ -174,6 +180,12 @@ const domainErrorStatuses: Record<
     | PlannedVersionNotAllowed
     | VisionNotFound
     | VisionChanged
+    | MeasureNotFound
+    | MeasureNameTaken
+    | MeasuresNotAllowed
+    | VisionOwnerNotAllowed
+    | CatalogMeasureRecorded
+    | MeasureValueInFuture
     | PeopleOnly
     | LastMember
     | DraftNotFound
@@ -192,6 +204,12 @@ const domainErrorStatuses: Record<
   403 | 404 | 409 | 422
 > = {
   PeopleOnly: 403,
+  MeasuresNotAllowed: 403,
+  VisionOwnerNotAllowed: 403,
+  MeasureNotFound: 404,
+  MeasureNameTaken: 409,
+  CatalogMeasureRecorded: 422,
+  MeasureValueInFuture: 422,
   PlannedVersionNotAllowed: 403,
   NotTeamMember: 403,
   TeamNotFound: 404,

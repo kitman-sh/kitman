@@ -9,6 +9,7 @@ import {
   boolean,
   check,
   date,
+  doublePrecision,
   foreignKey,
   index,
   integer,
@@ -770,6 +771,8 @@ export const visions = pgTable(
     status: text('status').$type<'planned' | 'active' | 'paused' | 'completed' | 'canceled'>().notNull(),
     targetDate: date('target_date', { mode: 'string' }),
     visibility: text('visibility').$type<'workspace' | 'private'>().default('workspace').notNull(),
+    /** When the Vision first became active; its measures are charted from then. */
+    activatedAt: timestamp('activated_at', { withTimezone: true }),
     revision: integer('revision').default(1).notNull(),
     ...timestamps
   },
@@ -811,6 +814,57 @@ export const removedVisionLinks = pgTable(
   table => [
     primaryKey({ columns: [table.missionId, table.visionId] }),
     index('removed_vision_links_vision_idx').on(table.visionId)
+  ]
+)
+
+/** A number a Vision tracks toward a target: recorded by people and agents, or by Kitman from its catalog. */
+export const visionMeasures = pgTable(
+  'vision_measures',
+  {
+    id: text('id').primaryKey(),
+    visionId: text('vision_id')
+      .notNull()
+      .references(() => visions.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    unit: text('unit').notNull(),
+    direction: text('direction').$type<'up' | 'down'>().notNull(),
+    target: doublePrecision('target').notNull(),
+    baseline: doublePrecision('baseline'),
+    source: text('source').notNull(),
+    /** Values recorded so far; the next value's `sequence` is one more, taken under this row's lock. */
+    valueCount: integer('value_count').default(0).notNull(),
+    ...timestamps
+  },
+  table => [
+    uniqueIndex('vision_measures_vision_name_uidx').on(table.visionId, table.name),
+    check('vision_measures_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 120`),
+    check('vision_measures_direction_check', sql`${table.direction} IN ('up', 'down')`),
+    check(
+      'vision_measures_source_check',
+      sql`${table.source} IN ('recorded', 'build_finish_rate', 'task_lead_time', 'open_bugs', 'released_tasks')`
+    )
+  ]
+)
+
+/** A measure's value as at `at`, kept with when and by whom it was recorded. */
+export const visionMeasureValues = pgTable(
+  'vision_measure_values',
+  {
+    id: text('id').primaryKey(),
+    measureId: text('measure_id')
+      .notNull()
+      .references(() => visionMeasures.id, { onDelete: 'cascade' }),
+    value: doublePrecision('value').notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull(),
+    /** The order values were recorded in, which breaks a tie on `at` and `recorded_at`. */
+    sequence: integer('sequence').notNull(),
+    recorderType: text('recorder_type').$type<'human' | 'agent' | 'system'>().notNull(),
+    recorderId: text('recorder_id').notNull()
+  },
+  table => [
+    index('vision_measure_values_measure_at_idx').on(table.measureId, table.at, table.recordedAt, table.sequence),
+    uniqueIndex('vision_measure_values_measure_sequence_uidx').on(table.measureId, table.sequence)
   ]
 )
 

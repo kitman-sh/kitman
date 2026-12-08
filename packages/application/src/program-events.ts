@@ -27,6 +27,7 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { admissionGateIn, lockedDispatchIn, markDispatchedIn, queueDispatchIn } from './admission-hold'
 import { ApplicationError } from './errors'
+import { eventSeenIn } from './event-audience'
 import { KitmanDb } from './db'
 import { filterMatches, resolveEventWaits, valueAt } from './event-waits'
 import { loopListings, type LoopListing, type resolveProgramLoop } from './loop-catalog'
@@ -317,6 +318,9 @@ const startFromRow = (row: typeof eventLoopStarts.$inferSelect): ProgramStart =>
 export const startProgramLoops = (tx: Transaction, event: Event, read: ListingsRead = new Map()) =>
   Effect.gen(function* () {
     const starts: ProgramStart[] = []
+
+    // Its Runs would show what it carries to everyone who can see them.
+    if (!(yield* eventSeenIn(tx, event, event.teamId))) return starts
 
     for (const candidate of yield* candidatesFor(tx, event, read)) {
       const actsFor = candidate.scheduledBy ?? candidate.deployed.deployedForUserId

@@ -265,6 +265,7 @@ import {
   missionTargetBranchCommand
 } from './mission-commands'
 import { missionNoun } from './mission-noun'
+import { visionCommand } from './vision-commands'
 import type * as TuiModule from './tui/index'
 
 type CommandFlags = {
@@ -527,6 +528,8 @@ export function runEffect(args: readonly string[]) {
     if (command === 'release') return yield* releaseTriggerCommand(args)
 
     if (command === missionNoun.command) return yield* missionCommand(args)
+
+    if (command === 'vision') return yield* visionCommand(args)
 
     if (command === 'deploy-target') return yield* deployTargetCommand(args)
 

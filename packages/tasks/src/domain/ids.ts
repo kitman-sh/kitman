@@ -29,6 +29,10 @@ export const VisionId = Schema.String.pipe(Schema.brand('VisionId'))
 
 export type VisionId = typeof VisionId.Type
 
+export const MeasureId = Schema.String.pipe(Schema.brand('MeasureId'))
+
+export type MeasureId = typeof MeasureId.Type
+
 export const MissionUpdateId = Schema.String.pipe(Schema.brand('ProjectUpdateId'))
 
 export type MissionUpdateId = typeof MissionUpdateId.Type

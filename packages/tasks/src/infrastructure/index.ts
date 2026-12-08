@@ -9,6 +9,7 @@ import {
   InboxQueriesLive,
   VisionCommandsLive,
   VisionQueriesLive,
+  VisionMeasuresLive,
   MissionCommandsLive,
   MissionQueriesLive,
   LabelCommandsLive,
@@ -33,6 +34,7 @@ import {
 import { AuditLogLive } from './audit-log'
 import { TasksDbLive } from './db'
 import { VisionRepositoryLive } from './vision-repository'
+import { MeasureRepositoryLive } from './measure-repository'
 import { MissionRepositoryLive } from './mission-repository'
 import { LabelRepositoryLive } from './label-repository'
 import { NotificationRepositoryLive } from './notification-repository'
@@ -75,6 +77,7 @@ const Records = Layer.mergeAll(
   TaskTemplateRepositoryLive,
   MissionRepositoryLive,
   VisionRepositoryLive,
+  MeasureRepositoryLive,
   NotificationRepositoryLive,
   SavedViewRepositoryLive,
   TriageRuleRepositoryLive,
@@ -106,6 +109,7 @@ const Services = Layer.mergeAll(
   MissionCommandsLive,
   VisionQueriesLive,
   VisionCommandsLive,
+  VisionMeasuresLive,
   SavedViewCommandsLive,
   TriageRulesLive,
   PickupRetryLive

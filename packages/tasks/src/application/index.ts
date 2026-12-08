@@ -6,6 +6,8 @@ export * from './missions'
 
 export * from './labels'
 
+export * from './measures'
+
 export * from './ports'
 
 export * from './saved-views'

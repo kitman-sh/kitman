@@ -102,6 +102,8 @@ export * from './delivery-target'
 
 export * from './target-branch'
 
+export * from './vision-events'
+
 export * from './run-context'
 
 export * from './task-outcome'

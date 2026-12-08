@@ -11,6 +11,7 @@ export {
   LiveBranchesStep,
   MergedChangeRequestStep,
   RecordDeployStep,
+  RecordMeasureStep,
   RecordRevertStep,
   type KitmanHostStep
 } from '../loop/activities'

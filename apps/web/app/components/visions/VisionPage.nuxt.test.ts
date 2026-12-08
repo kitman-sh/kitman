@@ -1,12 +1,12 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
-import type { Vision } from '@kitman-sh/sdk/effect'
+import type { Measure, Vision } from '@kitman-sh/sdk/effect'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import VisionsPage from '~/pages/visions/index.vue'
 import VisionRoutePage from '~/pages/visions/[id].vue'
 import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, test } from 'vitest'
 import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
-import { visionAtom } from '~/utils/visions'
+import { measureChart, visionAtom, visionMeasuresAtom } from '~/utils/visions'
 import VisionPage from './VisionPage.vue'
 
 mockNuxtImport('useSelectedWorkspaceId', () => () => ref('ws-1'))
@@ -23,6 +23,7 @@ const growth: Vision = {
   removedVisionLinks: [],
   visibility: 'workspace',
   memberIds: [],
+  activatedAt: '2026-01-05T09:00:00.000Z',
   revision: 1
 }
 
@@ -39,11 +40,56 @@ const projectOf = (id: string, name: string) => ({
   revision: 1
 })
 
+const weeklyUsers: Measure = {
+  id: 'users',
+  visionId: 'growth',
+  name: 'Weekly users',
+  unit: 'users',
+  direction: 'up',
+  target: 100,
+  source: 'recorded',
+  latest: {
+    value: 60,
+    at: '2026-12-02T00:00:00.000Z',
+    recordedAt: '2026-12-02T00:00:00.000Z',
+    recorder: { type: 'human', id: 'ada' }
+  },
+  values: [
+    {
+      value: 40,
+      at: '2026-12-01T00:00:00.000Z',
+      recordedAt: '2026-12-01T00:00:00.000Z',
+      recorder: { type: 'human', id: 'ada' }
+    },
+    {
+      value: 60,
+      at: '2026-12-02T00:00:00.000Z',
+      recordedAt: '2026-12-02T00:00:00.000Z',
+      recorder: { type: 'agent', id: 'agent-1' }
+    }
+  ]
+}
+
+const openBugs: Measure = {
+  id: 'bugs',
+  visionId: 'growth',
+  name: 'Open bugs',
+  unit: 'bugs',
+  direction: 'down',
+  target: 0,
+  source: 'open_bugs',
+  values: []
+}
+
+let measures: Measure[] = [weeklyUsers, openBugs]
+
 type Sent = { method: string; path: string; body: unknown }
 
 const sent = new Array<Sent>()
 
 let visionStatus = 200
+
+let measuresStatus = 200
 
 const registryFor = (vision: Vision) => {
   const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -55,8 +101,13 @@ const registryFor = (vision: Vision) => {
 
       sent.push({ method: request.method, path, body: text === '' ? undefined : JSON.parse(text) })
 
-      return Response.json(vision)
+      return Response.json(path.endsWith('/values') ? { recorded: weeklyUsers.latest, measure: weeklyUsers } : vision)
     }
+
+    if (path === `/v1/workspaces/ws-1/visions/${vision.id}/measures`)
+      return measuresStatus === 200
+        ? Response.json({ items: measures })
+        : Response.json({ message: 'Measures not read' }, { status: measuresStatus })
 
     if (path === `/v1/workspaces/ws-1/visions/${vision.id}`)
       return visionStatus === 200
@@ -105,6 +156,8 @@ const readAgainAnswering = async (wrapper: Awaited<ReturnType<typeof mountVision
 
 afterEach(() => {
   visionStatus = 200
+  measuresStatus = 200
+  measures = [weeklyUsers, openBugs]
   sent.length = 0
   document.body.innerHTML = ''
 })
@@ -285,5 +338,122 @@ describe('the Vision routes', () => {
     })
 
     expect(wrapper.get('h1').text()).toBe('Visions')
+  })
+
+  test('shows each measure with its latest value, target, direction and a chart of its values', async () => {
+    const wrapper = await mountVision()
+    const list = wrapper.get('ul[aria-label="Measures"]')
+
+    expect(list.text()).toContain('Weekly users')
+    expect(list.text()).toContain('Latest: 60 users')
+    expect(list.text()).toContain('Target: 100')
+    expect(list.text()).toContain('Higher is better')
+    expect(list.find('svg[aria-label="Weekly users: 2 values since the Vision first became active"]').exists()).toBe(
+      true
+    )
+    expect(list.text()).toContain('Open bugs')
+    expect(list.text()).toContain('Latest: none yet')
+    expect(list.text()).toContain('Lower is better')
+    expect(list.text()).toContain('Kitman records this')
+    expect(wrapper.find('input#measure-value-bugs').exists()).toBe(false)
+  })
+
+  test('records a value inline, sending only the value', async () => {
+    const wrapper = await mountVision()
+
+    await wrapper.get('input#measure-value-users').setValue('75')
+    await wrapper.get('ul[aria-label="Measures"] form').trigger('submit')
+    await flushPromises()
+
+    expect(sent).toEqual([
+      { method: 'POST', path: '/v1/workspaces/ws-1/visions/growth/measures/users/values', body: { value: 75 } }
+    ])
+  })
+
+  test('says so when the Vision has no measures yet', async () => {
+    measures = []
+
+    const wrapper = await mountVision()
+
+    expect(wrapper.text()).toContain('No measures yet')
+  })
+
+  test('charts a measure with one value, marking it', async () => {
+    measures = [{ ...weeklyUsers, values: weeklyUsers.values.slice(1) }]
+
+    const wrapper = await mountVision()
+    const chart = wrapper.get('svg[aria-label="Weekly users: 1 value since the Vision first became active"]')
+
+    expect(chart.find('circle').exists()).toBe(true)
+  })
+
+  test('counts the values it charts without dating them from activation, for a Vision never active', async () => {
+    const { activatedAt: _, ...neverActive } = growth
+    const wrapper = await mountVision({ ...neverActive, status: 'planned' })
+
+    expect(wrapper.find('svg[aria-label="Weekly users: 2 values"]').exists()).toBe(true)
+  })
+
+  test('offers to read the measures again when reading them failed, rather than saying there are none', async () => {
+    measuresStatus = 503
+
+    const wrapper = await mountVision()
+
+    expect(wrapper.text()).toContain('The measures could not be read')
+    expect(wrapper.text()).not.toContain('No measures yet')
+    expect(wrapper.find('button').exists()).toBe(true)
+  })
+
+  test('stops showing the measures once the API refuses them, even after another failure', async () => {
+    const wrapper = await mountVision()
+
+    expect(wrapper.find('ul[aria-label="Measures"]').exists()).toBe(true)
+
+    for (const status of [403, 503]) {
+      measuresStatus = status
+      wrapper.registry.refresh(visionMeasuresAtom('ws-1')('growth'))
+      await flushPromises()
+
+      expect(wrapper.find('ul[aria-label="Measures"]').exists()).toBe(false)
+      expect(wrapper.find('input#measure-value-users').exists()).toBe(false)
+      expect(wrapper.text()).toContain('The measures could not be read')
+    }
+  })
+})
+
+describe('a measure chart', () => {
+  const value = (number: number, at: string) => ({
+    value: number,
+    at,
+    recordedAt: at,
+    recorder: { type: 'human' as const, id: 'ada' }
+  })
+
+  test('marks a value, and values that all fall on one point', () => {
+    const one = measureChart({ ...weeklyUsers, values: [value(60, '2026-12-01T00:00:00.000Z')] })
+
+    const same = measureChart({
+      ...weeklyUsers,
+      target: 60,
+      values: [value(60, '2026-12-01T00:00:00.000Z'), value(60, '2026-12-01T00:00:00.000Z')]
+    })
+
+    expect(one?.newest).toEqual({ x: 80, y: expect.any(Number) })
+    expect(same?.newest).toEqual({ x: 80, y: 20 })
+  })
+
+  test('keeps finite coordinates for the widest finite range', () => {
+    const chart = measureChart({
+      ...weeklyUsers,
+      target: 0,
+      values: [value(-1e308, '2026-12-01T00:00:00.000Z'), value(1e308, '2026-12-02T00:00:00.000Z')]
+    })
+
+    expect(chart?.points).toBe('0,40 160,0')
+    expect(chart?.targetY).toBe(20)
+  })
+
+  test('draws nothing for a measure with no value', () => {
+    expect(measureChart(openBugs)).toBeUndefined()
   })
 })

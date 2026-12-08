@@ -1,6 +1,6 @@
 import { missionPath } from '~~/shared/types/mission-copy'
 import { Atom } from '@effect/atom-vue'
-import type { Vision, VisionCreate, VisionUpdate } from '@kitman-sh/sdk/effect'
+import type { Measure, MeasureRecord, Vision, VisionCreate, VisionUpdate } from '@kitman-sh/sdk/effect'
 import * as Reactivity from 'effect/reactivity/Reactivity'
 import { kitmanRuntime, withApi } from './kitman-atoms'
 import { healthChip, meter, missionHealths, missionsKey, tasksDone } from './missions'
@@ -80,3 +80,71 @@ export const unlinkVisionMissionAtom = kitmanRuntime.fn((input: OfLink) =>
     changesVisionsAndMissions(input.workspaceId)
   )
 )
+
+export const visionMeasuresKey = (visionId: string) => `vision:${visionId}:measures`
+
+export const visionMeasuresAtom = Atom.family((workspaceId: string) =>
+  Atom.family((visionId: string) =>
+    kitmanRuntime
+      .atom(withApi(api => api.listVisionMeasures(workspaceId, visionId)))
+      .pipe(Atom.withReactivity([visionMeasuresKey(visionId), visionsKey(workspaceId)]))
+  )
+)
+
+export const recordMeasureAtom = kitmanRuntime.fn(
+  (input: {
+    readonly workspaceId: string
+    readonly visionId: string
+    readonly measureId: string
+    readonly value: MeasureRecord
+  }) =>
+    withApi(api => api.recordVisionMeasure(input.workspaceId, input.visionId, input.measureId, input.value)).pipe(
+      Reactivity.mutation([visionMeasuresKey(input.visionId)])
+    )
+)
+
+const chartWidth = 160
+
+const chartHeight = 40
+
+const round = (value: number) => Math.round(value * 10) / 10
+
+/**
+ * A measure's values and target as SVG coordinates in a chart box, oldest on the left, with the newest marked so a
+ * single value or values that all coincide still show; undefined without a value.
+ */
+export const measureChart = (measure: Measure) => {
+  if (measure.values.length === 0) return undefined
+
+  const times = measure.values.map(value => Date.parse(value.at))
+  let [first, last, low, high] = [Infinity, -Infinity, measure.target, measure.target]
+
+  for (const [index, value] of measure.values.entries()) {
+    const time = times[index] ?? 0
+
+    first = Math.min(first, time)
+    last = Math.max(last, time)
+    low = Math.min(low, value.value)
+    high = Math.max(high, value.value)
+  }
+
+  // Halved, so finite values of opposite sign cannot overflow the span.
+  const span = high / 2 - low / 2
+  const x = (time: number) => (last === first ? chartWidth / 2 : ((time - first) / (last - first)) * chartWidth)
+
+  const y = (value: number) =>
+    span === 0 ? chartHeight / 2 : chartHeight - ((value / 2 - low / 2) / span) * chartHeight
+
+  const points = measure.values.map((value, index) => ({ x: round(x(times[index] ?? 0)), y: round(y(value.value)) }))
+
+  return {
+    width: chartWidth,
+    height: chartHeight,
+    points: points.map(point => `${point.x},${point.y}`).join(' '),
+    newest: points.at(-1) ?? { x: 0, y: 0 },
+    targetY: round(y(measure.target))
+  }
+}
+
+export const measureDirectionLabel = (measure: Pick<Measure, 'direction'>) =>
+  measure.direction === 'up' ? 'Higher is better' : 'Lower is better'

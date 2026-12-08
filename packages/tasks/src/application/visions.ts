@@ -9,6 +9,7 @@ import {
   VisionChanged,
   VisionId,
   VisionNotFound,
+  VisionOwnerNotAllowed,
   visionRollup,
   type LastMember,
   MemberNotInWorkspace,
@@ -24,10 +25,21 @@ import {
   UserId,
   Visibility,
   withVisibility,
+  MeasuresNotAllowed,
   type Actor,
   type Mission
 } from '../domain'
-import { AuditLog, Ids, VisionRepository, MissionRepository, TeamDirectory, WorkTransaction } from './ports'
+import {
+  AuditLog,
+  Ids,
+  MeasureRepository,
+  VisionRepository,
+  MissionRepository,
+  TeamDirectory,
+  WorkTransaction
+} from './ports'
+import { mayChangeMeasures } from './measures'
+import { currentDate } from './clock'
 import { healthOf, progressOf, RemovedVisionLinkView, removedVisionLinksOf, type Member } from './missions'
 
 export const GroupedMissionView = Schema.Struct({
@@ -56,6 +68,8 @@ export const VisionView = Schema.Struct({
   removedVisionLinks: Schema.Array(RemovedVisionLinkView),
   visibility: Visibility,
   memberIds: Schema.Array(UserId),
+  /** When it first became active; its measures are charted from then. */
+  activatedAt: Schema.optionalKey(Schema.String),
   revision: Schema.Int
 })
 
@@ -110,7 +124,7 @@ export class VisionCommands extends Context.Service<
     ) => Effect.Effect<VisionView, MemberNotInWorkspace>
     readonly update: (
       input: OfVision & ByActor & typeof VisionUpdate.Type
-    ) => Effect.Effect<VisionView, VisionError | MemberNotInWorkspace | PeopleOnly>
+    ) => Effect.Effect<VisionView, VisionError | MemberNotInWorkspace | PeopleOnly | VisionOwnerNotAllowed>
     readonly addMember: (
       input: OfVision & ByActor & typeof Member.Type
     ) => Effect.Effect<VisionView, VisionError | MemberNotInWorkspace>
@@ -118,8 +132,8 @@ export class VisionCommands extends Context.Service<
     readonly removeMember: (
       input: OfVision & ByActor & typeof Member.Type
     ) => Effect.Effect<VisionView, VisionError | LastMember>
-    /** Deletes the Vision; the Projects it grouped stay. */
-    readonly delete: (input: OfVision & ByActor) => Effect.Effect<void, VisionNotFound>
+    /** Deletes the Vision and its measures; the Projects it grouped stay. */
+    readonly delete: (input: OfVision & ByActor) => Effect.Effect<void, VisionNotFound | MeasuresNotAllowed>
     readonly linkProject: (input: OfLink) => Effect.Effect<VisionView, VisionNotFound | MissionNotFound>
     readonly unlinkProject: (input: OfLink) => Effect.Effect<VisionView, VisionNotFound | MissionNotFound>
   }
@@ -173,6 +187,7 @@ const viewsIn = (
           removedVisionLinks: removed.filter(link => link.visionId === vision.id),
           visibility: vision.visibility,
           memberIds: vision.memberIds,
+          ...(vision.activatedAt === undefined ? undefined : { activatedAt: vision.activatedAt.toISOString() }),
           revision: vision.revision
         }
       }
@@ -221,6 +236,7 @@ export const VisionCommandsLive = Layer.effect(
     const transaction = yield* WorkTransaction
     const ids = yield* Ids
     const audit = yield* AuditLog
+    const measures = yield* MeasureRepository
 
     const recorded = (input: InWorkspace & ByActor, verb: string, visionId: VisionId) =>
       audit.record({
@@ -283,6 +299,7 @@ export const VisionCommandsLive = Layer.effect(
               ...(input.targetDate === undefined ? undefined : { targetDate: input.targetDate }),
               visibility: 'workspace',
               memberIds: input.actor.type === 'human' ? [UserId.make(input.actor.id)] : [],
+              ...(input.status === 'active' ? { activatedAt: yield* currentDate } : undefined),
               revision: 1
             })
 
@@ -303,6 +320,14 @@ export const VisionCommandsLive = Layer.effect(
           Effect.gen(function* () {
             yield* refuseStranger(input.workspaceId, input.ownerId)
 
+            // The owner may change the Vision's measures, so only someone who may already can hand that on.
+            if (
+              (input.ownerId ?? undefined) !== current.ownerId &&
+              input.ownerId !== undefined &&
+              !(yield* mayChangeMeasures(directory, input.workspaceId, current, input.actor))
+            )
+              return yield* new VisionOwnerNotAllowed({ visionId: current.id })
+
             const shared =
               visibility === undefined ? current : withVisibility(current, visibility, UserId.make(input.actor.id))
 
@@ -317,6 +342,9 @@ export const VisionCommandsLive = Layer.effect(
               memberIds: shared.memberIds,
               ...(input.name === undefined ? undefined : { name: input.name }),
               ...(input.status === undefined ? undefined : { status: input.status }),
+              ...(input.status === 'active' && current.activatedAt === undefined
+                ? { activatedAt: yield* currentDate }
+                : undefined),
               ...(description === undefined || description === '' ? undefined : { description }),
               ...(ownerId === undefined || ownerId === null ? undefined : { ownerId }),
               ...(targetDate === undefined || targetDate === null ? undefined : { targetDate })
@@ -346,6 +374,12 @@ export const VisionCommandsLive = Layer.effect(
         return yield* transaction.run(
           Effect.gen(function* () {
             const vision = yield* visionIn(visions, input.workspaceId, input.visionId)
+
+            if (
+              (yield* measures.holdForDeletion(input.workspaceId, vision.id)) &&
+              !(yield* mayChangeMeasures(directory, input.workspaceId, vision, input.actor))
+            )
+              return yield* new MeasuresNotAllowed({ visionId: vision.id })
 
             yield* visions.delete(vision)
             yield* recorded(input, 'deleted', vision.id)

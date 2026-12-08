@@ -5,6 +5,7 @@ import type { JsonValue } from '@kitman/core/runtime-type'
 import { changeRequests, events, runEventWaits, runs, type EventWaitAlternative } from '@kitman/db'
 import { and, desc, eq, gte, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import { eventSeenIn } from '../event-audience'
 import { awaitsPersonApproval, closedEvent, filterMatches, lockEventWaits } from '../event-waits'
 import { notifyAwaitingApproval } from '../notifications'
 import { settleDeferred, type Transaction } from '../program-journal'
@@ -91,7 +92,8 @@ type Watch = {
 
 /**
  * The Event already received that settles `watch`: for a state Event, the latest per ChangeRequest
- * (and per head, for a pipeline) when it matches; for any other, the latest matching one received since `since`.
+ * (and per head, for a pipeline) when it matches; for any other, the latest matching one received since `since`
+ * that everyone who can see the Run may see.
  */
 const settledBefore = (
   tx: Transaction,
@@ -110,7 +112,7 @@ const settledBefore = (
       .map(field => sql`${events.payloadJson} ->> ${field} = ${text(filter[field])}`)
 
     const recent = yield* tx
-      .select({ id: events.id, data: events.payloadJson })
+      .select({ id: events.id, data: events.payloadJson, subject: events.subjectJson })
       .from(events)
       .where(
         and(
@@ -136,7 +138,15 @@ const settledBefore = (
         seen.add(key)
       }
 
-      if (filterMatches(watch.filter, event.data)) return { id: event.id, type: watch.event, data }
+      if (!filterMatches(watch.filter, event.data)) continue
+
+      const visible = yield* eventSeenIn(
+        tx,
+        { workspaceId: run.workspaceId, ...(event.subject === null ? undefined : { subject: event.subject }) },
+        run.teamId
+      )
+
+      if (visible) return { id: event.id, type: watch.event, data }
     }
 
     return undefined

@@ -171,6 +171,13 @@ export interface KitmanSdkNamespaces {
     readonly unlinkMission: ClientMethod<'unlinkVisionMission'>
     readonly addMember: ClientMethod<'addVisionMember'>
     readonly removeMember: ClientMethod<'removeVisionMember'>
+    readonly measures: {
+      readonly list: ClientMethod<'listVisionMeasures'>
+      readonly add: ClientMethod<'addVisionMeasure'>
+      readonly update: ClientMethod<'updateVisionMeasure'>
+      readonly remove: ClientMethod<'deleteVisionMeasure'>
+      readonly record: ClientMethod<'recordVisionMeasure'>
+    }
   }
   readonly myTasks: {
     readonly assigned: ClientMethod<'listMyAssignedTasks'>

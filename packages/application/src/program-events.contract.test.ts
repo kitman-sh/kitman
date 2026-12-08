@@ -18,7 +18,8 @@ import {
   runners,
   runs,
   scheduleVersions,
-  users
+  users,
+  visions
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
@@ -1415,6 +1416,90 @@ contract('Program Loops start on Events and Schedules, and waitFor resumes on Ev
         commented('changes_requested')
       )
     })
+  )
+
+  it.live(
+    "settles a wait at once on no Event received before it about a private Vision its Run's Team cannot see",
+    () =>
+      Effect.gen(function* () {
+        const watched = createId()
+        const visionId = `${id}-secret-vision`
+        const now = toDate(wallClockMillis())
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.insert(visions).values({
+              id: visionId,
+              workspaceId,
+              name: 'Secret',
+              status: 'active',
+              visibility: 'private',
+              createdAt: now,
+              updatedAt: now
+            })
+          )
+        )
+
+        const ingress = labelled('secret-comment', { changeRequestId: watched }, toDate(wallClockMillis() - 10_000))
+
+        yield* ingest({
+          event: { ...ingress.event, eventType: 'change_request.comment', subject: { kind: 'vision', id: visionId } }
+        })
+
+        const admitted = yield* run(
+          Effect.flatMap(ProgramRunStore, programs =>
+            programs.admit({
+              workspaceId,
+              teamId,
+              loop: watcherSlug,
+              input: {},
+              actor: { actorType: 'human', actorId: ownerId },
+              requestedByUserId: ownerId
+            })
+          )
+        )
+
+        const claimed = yield* claimOn(sharedRunnerId, admitted.id)
+
+        if (claimed === undefined) return yield* Effect.die('the watcher Run was not offered')
+
+        const wait = (name: string) =>
+          Effect.gen(function* () {
+            const startedAt = toDate(wallClockMillis())
+
+            yield* run(
+              Effect.flatMap(ProgramRunStore, programs =>
+                programs.awaitEvent(leaseOf(claimed), {
+                  step: name,
+                  deferredName: `wait_for/${name}`,
+                  event: 'change_request.closed',
+                  filter: { changeRequestId: watched },
+                  or: [
+                    {
+                      event: 'change_request.comment',
+                      filter: { changeRequestId: watched },
+                      since: toDate(startedAt.getTime() - 60_000).toISOString()
+                    }
+                  ],
+                  startedAt,
+                  timeoutAt: toDate(startedAt.getTime() + 60_000)
+                })
+              )
+            )
+
+            return (yield* run(Effect.flatMap(ProgramRunStore, programs => programs.journal(admitted.id)))).deferreds
+          })
+
+        expect(yield* wait('hidden')).not.toHaveProperty('wait_for/hidden')
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.update(visions).set({ visibility: 'workspace' }).where(eq(visions.id, visionId))
+          )
+        )
+
+        expect(yield* wait('shown')).toHaveProperty('wait_for/shown')
+      })
   )
 
   it.live("takes a `first`'s losing wait for a person's approval out of their Inbox", () =>

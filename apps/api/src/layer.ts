@@ -30,6 +30,7 @@ import {
   ScheduleHostLive,
   ScheduleVersionStoreLive,
   TaskEventAdmissionLive,
+  VisionEventAdmissionLive,
   TranscriptStoreLive,
   ReleaseTriggersLive,
   ReleaseRecordsLive,
@@ -103,9 +104,11 @@ const ApplicationDbLive = KitmanDbFromApiDbLive.pipe(Layer.provide(InfraLive))
 
 const KitStoreAppLive = KitStoreLive.pipe(Layer.provide(ApplicationDbLive))
 
-const OrchestrationPortsAppLive = Layer.merge(TaskEventAdmissionLive, RunLauncherLive).pipe(
-  Layer.provide(Layer.merge(ApplicationDbLive, NotificationsPgLive.pipe(Layer.provide(PgClientLive))))
-)
+const OrchestrationPortsAppLive = Layer.mergeAll(
+  TaskEventAdmissionLive,
+  VisionEventAdmissionLive,
+  RunLauncherLive
+).pipe(Layer.provide(Layer.merge(ApplicationDbLive, NotificationsPgLive.pipe(Layer.provide(PgClientLive)))))
 
 const TasksAppLive = TasksLive.pipe(
   Layer.provide(OrchestrationPortsAppLive),

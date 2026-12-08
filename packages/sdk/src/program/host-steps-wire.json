@@ -2210,6 +2210,7 @@
                       "propose",
                       "read_mission",
                       "draft_update",
+                      "record_measure",
                       "run_command"
                     ]
                   }
@@ -2625,6 +2626,55 @@
             }
           }
         },
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "recordMeasure": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "visionId": {
+            "type": "string"
+          },
+          "measureId": {
+            "type": "string"
+          },
+          "value": {
+            "type": "number"
+          },
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["visionId", "measureId", "value"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "recordedAt": {
+            "type": "string"
+          }
+        },
+        "required": ["at", "recordedAt"],
         "additionalProperties": true
       },
       "definitions": {}

@@ -93,6 +93,15 @@ export interface TranscriptReadsStore {
       readonly actsFor: string
     }) => Effect.Effect<A, Error>
   ) => Effect.Effect<A, Error>
+  /** Checks the lease and `record_measure`; `make` records the value for the person the Run acts for. */
+  readonly recordMeasure: <A>(
+    lease: ProgramLease,
+    make: (run: {
+      readonly id: string
+      readonly workspaceId: string
+      readonly actsFor: string
+    }) => Effect.Effect<A, Error>
+  ) => Effect.Effect<A, Error>
 }
 
 /** An open finding of an earlier Run: a waiting proposal or an open Task filed under a key. */
@@ -369,5 +378,11 @@ export const transcriptReadsStore = ({ db, redactorFor }: StoreContext): Transcr
         loopId: run.loopId,
         actsFor: yield* actsForOf(run)
       })
+    }),
+  recordMeasure: (lease, make) =>
+    Effect.gen(function* () {
+      const run = yield* db.transaction(tx => requireGranted(tx, lease, 'record_measure'))
+
+      return yield* make({ id: run.id, workspaceId: run.workspaceId, actsFor: yield* actsForOf(run) })
     })
 })

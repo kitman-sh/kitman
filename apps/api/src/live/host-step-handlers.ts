@@ -12,12 +12,15 @@ import {
   LiveBranchesStep,
   MergedChangeRequestStep,
   RecordDeployStep,
+  RecordMeasureStep,
   RecordRevertStep,
   type HostStepHandlers,
   type KitmanHostStep
 } from '@kitman-sh/sdk/program'
+import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import { isDateTime } from '@kitman/core/schema'
 import type { ProgramCaller, RunnerService } from '../services/runner.service'
 
 /**
@@ -45,6 +48,8 @@ export const unnamed = ''
 
 const unconfirmedFor = <A>(caller: StepCaller, effect: Effect.Effect<A, Error>) =>
   caller.waitsWhenUnconfirmed ? effect : refusedWhenUnconfirmed(effect)
+
+const isDateTimeString = Schema.is(Schema.String.check(isDateTime))
 
 /** Holds a request to its schema's checks, which RunHostStep leaves unchecked. */
 const checked = <Request>(schema: Schema.Codec<Request, unknown>, request: Request) =>
@@ -278,6 +283,28 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
             projectId: missionId,
             step,
             writtenFrom: { ...writtenFrom, ...(since === undefined ? undefined : { since }) }
+          })
+        )
+      }),
+    recordMeasure: (request, { lease, step, options }) =>
+      Effect.gen(function* () {
+        const { at, ...value } = yield* checked(RecordMeasureStep.request, request)
+
+        if (at !== undefined && !isDateTimeString(at))
+          return yield* new RunnerRpcError({
+            code: 'host_step_request_invalid',
+            message: `Kitman cannot take this Step's request: at is not an RFC 3339 date-time`,
+            status: 400
+          })
+
+        const program = yield* programCaller(options.clientId)
+        const recordMeasure = yield* required(runners.recordMeasure)
+
+        return yield* call(
+          recordMeasure(program.as, program.runnerId, lease, {
+            ...value,
+            step,
+            ...(at === undefined ? undefined : { at: DateTime.toDateUtc(DateTime.makeUnsafe(at)) })
           })
         )
       }),

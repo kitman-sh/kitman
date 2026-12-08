@@ -164,7 +164,7 @@ import { errorStatus, isDeliberate } from '../error-status'
 import { BadRequestError, ConflictError, ForbiddenError, InternalError, NotFoundError, toApiError } from '../http-error'
 import { loggedFailure } from '../logged-failure'
 import { Db } from '../infra/db'
-import { readableTeam } from '@kitman/db/team-reader'
+import { readableTeam, TeamReader } from '@kitman/db/team-reader'
 import {
   humanUserIdForSelfJoin,
   requireTeamContentAccessForActor,
@@ -182,8 +182,8 @@ import { bindingForgeConnection } from './repo-binding.service'
 import { MemoryService } from './memory.service'
 import { programProposals, type ProposeInput } from './program-proposals'
 import { ProposalService } from './proposal.service'
-import { MissionCommands } from '@kitman/tasks/application'
-import { MissionId, UserId } from '@kitman/tasks/domain'
+import { MissionCommands, VisionMeasures } from '@kitman/tasks/application'
+import { MeasureId, MissionId, UserId, VisionId } from '@kitman/tasks/domain'
 import { ContextPackService } from './context-pack.service'
 import {
   HostEffects,
@@ -660,6 +660,22 @@ export interface RunnerServiceValue {
       readonly writtenFrom: { readonly runs: number; readonly taskChanges: number; readonly since?: string }
     }
   ) => Effect.Effect<{ readonly id: string }, Error>
+  /**
+   * Records a value of a Vision's measure as the Run's agent, once per Step, seeing the Vision as the person the Run acts
+   * for sees it.
+   */
+  readonly recordMeasure?: (
+    caller: ProgramCaller,
+    runnerId: string,
+    lease: ProgramLease,
+    request: {
+      readonly step: string
+      readonly visionId: string
+      readonly measureId: string
+      readonly value: number
+      readonly at?: Date
+    }
+  ) => Effect.Effect<{ readonly at: string; readonly recordedAt: string }, Error>
   /** Checks the Runner holds the orchestration lease and hands back the host effects it may make. */
   readonly programHostEffects?: (
     caller: ProgramCaller,
@@ -1326,6 +1342,7 @@ export const RunnerServiceLive = Layer.effect(
     const memoryService = Option.getOrUndefined(yield* Effect.serviceOption(MemoryService))
     const proposalService = Option.getOrUndefined(yield* Effect.serviceOption(ProposalService))
     const projectCommands = Option.getOrUndefined(yield* Effect.serviceOption(MissionCommands))
+    const visionMeasures = Option.getOrUndefined(yield* Effect.serviceOption(VisionMeasures))
 
     const proposing =
       forgeContent === undefined || memoryService === undefined || proposalService === undefined
@@ -4847,6 +4864,28 @@ export const RunnerServiceLive = Layer.effect(
               }),
               draft => ({ id: draft.id })
             )
+          )
+        }),
+      recordMeasure: (caller, runnerId, lease, request) =>
+        Effect.gen(function* () {
+          if (visionMeasures === undefined) return yield* new BadRequestError('Measures are not available')
+          const programs = yield* authorizeProgramLease(caller, runnerId, lease)
+
+          return yield* programs.recordMeasure(lease, run =>
+            visionMeasures
+              .record({
+                workspaceId: run.workspaceId,
+                visionId: VisionId.make(request.visionId),
+                measureId: MeasureId.make(request.measureId),
+                actor: { type: 'agent', id: `run:${run.id}` },
+                value: request.value,
+                ...(request.at === undefined ? undefined : { at: request.at }),
+                valueId: `run:${run.id}:${request.step}`
+              })
+              .pipe(
+                Effect.map(({ recorded }) => ({ at: recorded.at, recordedAt: recorded.recordedAt })),
+                Effect.provideService(TeamReader, { person: run.actsFor })
+              )
           )
         }),
       programHostEffects: (caller, runnerId, lease) =>

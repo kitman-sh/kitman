@@ -6,6 +6,7 @@ import { runEventWaits, runs } from '@kitman/db'
 import { and, asc, eq, isNull, like, lte, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { Notifications } from '@kitman/tasks/application'
+import { eventSeenIn } from './event-audience'
 import { settleDeferred, type Transaction } from './program-journal'
 
 export const valueAt = (data: JsonValue, path: string) =>
@@ -87,7 +88,7 @@ export const resolveEventWaits = (tx: Transaction, event: Event, now: Date, star
     const closing = event.eventType === closedEvent
 
     const open = yield* tx
-      .select({ wait: runEventWaits })
+      .select({ wait: runEventWaits, teamId: runs.teamId })
       .from(runEventWaits)
       .innerJoin(runs, eq(runs.id, runEventWaits.runId))
       .where(
@@ -109,13 +110,18 @@ export const resolveEventWaits = (tx: Transaction, event: Event, now: Date, star
 
     const payload = RuntimeType.isJsonObject(event.payload.data) ? event.payload.data : { value: event.payload.data }
 
+    const seenIn = new Map<string | null, boolean>()
+
+    for (const { teamId } of open) if (!seenIn.has(teamId)) seenIn.set(teamId, yield* eventSeenIn(tx, event, teamId))
+
     const matched = open.filter(
-      ({ wait }) =>
-        (wait.eventType === event.eventType && filterMatches(wait.filterJson, event.payload.data)) ||
-        (wait.orJson ?? []).some(
-          other => other.event === event.eventType && filterMatches(other.filter, event.payload.data)
-        ) ||
-        (closing && closes(event.payload.data, wait))
+      ({ wait, teamId }) =>
+        seenIn.get(teamId) === true &&
+        ((wait.eventType === event.eventType && filterMatches(wait.filterJson, event.payload.data)) ||
+          (wait.orJson ?? []).some(
+            other => other.event === event.eventType && filterMatches(other.filter, event.payload.data)
+          ) ||
+          (closing && closes(event.payload.data, wait)))
     )
 
     for (const { wait } of matched) {

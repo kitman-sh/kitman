@@ -11,6 +11,7 @@ import {
 } from '~/utils/visions'
 import { readValue, readView, revalidatedValue } from '~/utils/kitman-atoms'
 import { missionStatuses, missionsAtom } from '~/utils/missions'
+import VisionMeasures from './VisionMeasures.vue'
 
 const props = defineProps<{ workspaceId: string; visionId: string }>()
 
@@ -260,6 +261,8 @@ async function describe(current: Vision) {
         </li>
       </ul>
     </section>
+
+    <VisionMeasures :workspace-id="workspaceId" :vision-id="visionId" :activated-at="view.value.activatedAt" />
 
     <section v-if="removedVisionLinks.length > 0" class="space-y-2" aria-labelledby="vision-removed-links">
       <h2 id="vision-removed-links" class="kitman-section-title">Removed when a {{ missionCopy.noun }} came to serve one Vision</h2>

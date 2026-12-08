@@ -5,6 +5,7 @@ import {
   assertBoundedRunData,
   canonicalSha256,
   deliveryEvents,
+  measureMovedEvent,
   type TriggerIngress,
   type Event,
   type RunActorRef
@@ -127,6 +128,18 @@ function validateAndAuthorize(input: { ingress: TriggerIngress; authorization: A
     throw new ApplicationError(
       'trigger_unauthorized',
       `Only Kitman records ${occurrence.eventType}, from what the forge told it`
+    )
+  }
+
+  if (
+    occurrence.eventType === measureMovedEvent &&
+    (occurrence.source.kind !== 'domain' ||
+      occurrence.source.producer.kind !== 'task_management' ||
+      occurrence.subject?.kind !== 'vision')
+  ) {
+    throw new ApplicationError(
+      'trigger_unauthorized',
+      `Only Kitman records ${measureMovedEvent}, from a recorded value`
     )
   }
 

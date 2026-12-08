@@ -1,0 +1,721 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "373f932b-4892-4bc4-84f4-2b92912132d4",
+  "prevIds": [
+    "9a455b81-a309-4064-b8b2-a7f98b920005"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "vision_measure_values"
+      ],
+      "writes": [
+        "s|tbl|public.vision_measure_values",
+        "n|tbl|public.vision_measure_values",
+        "e|tbl|public.vision_measure_values",
+        "n|rel|public.vision_measure_values",
+        "n|type|public.vision_measure_values",
+        "n|rel|public.vision_measure_values_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "vision_measures"
+      ],
+      "writes": [
+        "s|tbl|public.vision_measures",
+        "n|tbl|public.vision_measures",
+        "e|tbl|public.vision_measures",
+        "n|rel|public.vision_measures",
+        "n|type|public.vision_measures",
+        "n|rel|public.vision_measures_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "visions",
+        "activated_at"
+      ],
+      "writes": [
+        "s|col|public.visions.activated_at",
+        "n|col|public.visions.activated_at",
+        "e|col|public.visions.activated_at"
+      ],
+      "reads": [
+        "n|tbl|public.visions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "vision_measure_values",
+        "vision_measure_values_measure_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.vision_measure_values_measure_at_idx",
+        "n|idx|public.vision_measure_values_measure_at_idx",
+        "e|idx|public.vision_measure_values_measure_at_idx",
+        "n|rel|public.vision_measure_values_measure_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.vision_measure_values",
+        "n|sch|public",
+        "n|col|public.vision_measure_values.measure_id",
+        "n|col|public.vision_measure_values.at",
+        "n|col|public.vision_measure_values.recorded_at",
+        "n|col|public.vision_measure_values.sequence"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "vision_measure_values",
+        "vision_measure_values_measure_sequence_uidx"
+      ],
+      "writes": [
+        "s|idx|public.vision_measure_values_measure_sequence_uidx",
+        "n|idx|public.vision_measure_values_measure_sequence_uidx",
+        "e|idx|public.vision_measure_values_measure_sequence_uidx",
+        "n|rel|public.vision_measure_values_measure_sequence_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.vision_measure_values",
+        "n|sch|public",
+        "n|col|public.vision_measure_values.measure_id",
+        "n|col|public.vision_measure_values.sequence"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "vision_measures",
+        "vision_measures_vision_name_uidx"
+      ],
+      "writes": [
+        "s|idx|public.vision_measures_vision_name_uidx",
+        "n|idx|public.vision_measures_vision_name_uidx",
+        "e|idx|public.vision_measures_vision_name_uidx",
+        "n|rel|public.vision_measures_vision_name_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.vision_measures",
+        "n|sch|public",
+        "n|col|public.vision_measures.vision_id",
+        "n|col|public.vision_measures.name"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "vision_measure_values"
+      ],
+      "writes": [
+        "s|fk|public.vision_measure_values.vision_measure_values_measure_id_vision_measures_id_fkey",
+        "n|fk|public.vision_measure_values.vision_measure_values_measure_id_vision_measures_id_fkey",
+        "e|fk|public.vision_measure_values.vision_measure_values_measure_id_vision_measures_id_fkey",
+        "n|con|public.vision_measure_values.vision_measure_values_measure_id_vision_measures_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.vision_measure_values",
+        "n|sch|public",
+        "n|tbl|public.vision_measures",
+        "n|sch|public",
+        "n|col|public.vision_measure_values.measure_id",
+        "n|col|public.vision_measures.id",
+        "e|uniqueness|public.vision_measures.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "vision_measures"
+      ],
+      "writes": [
+        "s|fk|public.vision_measures.vision_measures_vision_id_visions_id_fkey",
+        "n|fk|public.vision_measures.vision_measures_vision_id_visions_id_fkey",
+        "e|fk|public.vision_measures.vision_measures_vision_id_visions_id_fkey",
+        "n|con|public.vision_measures.vision_measures_vision_id_visions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.vision_measures",
+        "n|sch|public",
+        "n|tbl|public.visions",
+        "n|sch|public",
+        "n|col|public.vision_measures.vision_id",
+        "n|col|public.visions.id",
+        "e|uniqueness|public.visions.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "vision_measure_values",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "vision_measures",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measure_values",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measure_values",
+        "name": "measure_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measure_values",
+        "name": "value",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measure_values",
+        "name": "at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measure_values",
+        "name": "recorded_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measure_values",
+        "name": "sequence",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measure_values",
+        "name": "recorder_type",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measure_values",
+        "name": "recorder_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "vision_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "unit",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "direction",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "target",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "baseline",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "source",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "value_count",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "created_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "updated_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "visions",
+        "name": "activated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measure_values",
+        "name": "vision_measure_values_measure_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "measure_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "recorded_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "sequence",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measure_values",
+        "name": "vision_measure_values_measure_sequence_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "measure_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "sequence",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "vision_measures_vision_name_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "vision_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "name",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measure_values",
+        "name": "vision_measure_values_measure_id_vision_measures_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "measure_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "vision_measures",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "vision_measures_vision_id_visions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "vision_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "visions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measure_values",
+        "name": "vision_measure_values_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "vision_measures_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "vision_measures_name_check",
+        "value": "char_length(\"name\") BETWEEN 1 AND 120",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "vision_measures_direction_check",
+        "value": "\"direction\" IN ('up', 'down')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "vision_measures_source_check",
+        "value": "\"source\" IN ('recorded', 'build_finish_rate', 'task_lead_time', 'open_bugs', 'released_tasks')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

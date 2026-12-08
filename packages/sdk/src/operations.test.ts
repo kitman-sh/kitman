@@ -223,6 +223,7 @@ describe('public SDK operation descriptors', () => {
       deleteMission: 'destructive',
       deleteMilestone: 'destructive',
       deleteVision: 'destructive',
+      deleteVisionMeasure: 'destructive',
       addMissionMember: 'authority',
       removeMissionMember: 'authority',
       addVisionMember: 'authority',

@@ -14,6 +14,7 @@ import {
   deliveryBase,
   deployTarget,
   draftUpdate,
+  recordMeasure,
   file,
   integrationBranch,
   liveBranches,
@@ -59,6 +60,7 @@ export const hostStepsLoop = defineLoop({
     'read_mission',
     'read_change_request',
     'draft_update',
+    'record_measure',
     'call'
   ],
   run: () =>
@@ -115,7 +117,8 @@ export const hostStepsLoop = defineLoop({
         original: yield* mergedChangeRequest('original', { changeRequestId: 'merged' }),
         live: yield* liveBranches('live', { changeRequestId: 'merged' }),
         reverted: yield* recordRevert('reverted', { changeRequestId: 'merged', revertedBy: opened.id }),
-        criteria: yield* taskCriteria('criteria')
+        criteria: yield* taskCriteria('criteria'),
+        measured: yield* recordMeasure('measured', { visionId: 'vision', measureId: 'measure', value: 42 })
       }
     })
 })

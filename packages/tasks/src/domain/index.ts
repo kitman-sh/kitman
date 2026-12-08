@@ -6,6 +6,8 @@ export * from './ids'
 
 export * from './vision'
 
+export * from './measure'
+
 export * from './mission'
 
 export * from './label'

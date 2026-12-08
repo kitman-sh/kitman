@@ -26,6 +26,7 @@ import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core/errors'
 import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
+import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
@@ -726,6 +727,21 @@ describe('Runner RPC group', () => {
             answer: { id: 'update-1' },
             result: { id: 'update-1' }
           },
+          recordMeasure: {
+            request: { visionId: 'vision-1', measureId: 'measure-1', value: 12, at: '2026-01-01T00:00:00Z' },
+            reaches: [
+              'recordMeasure',
+              {
+                visionId: 'vision-1',
+                measureId: 'measure-1',
+                value: 12,
+                step: 's',
+                at: DateTime.toDateUtc(DateTime.makeUnsafe('2026-01-01T00:00:00Z'))
+              }
+            ],
+            answer: { at: '2026-01-01T00:00:00.000Z', recordedAt: '2026-01-02T00:00:00.000Z' },
+            result: { at: '2026-01-01T00:00:00.000Z', recordedAt: '2026-01-02T00:00:00.000Z' }
+          },
           callableLoops: {
             request: { taskId: 'task-1' },
             reaches: ['callableLoops', { taskId: 'task-1' }],
@@ -801,6 +817,7 @@ describe('Runner RPC group', () => {
           propose: answering('propose', 3),
           readProject: answering('readProject', 3),
           draftUpdate: answering('draftUpdate', 3),
+          recordMeasure: answering('recordMeasure', 3),
           // SAFETY: test double; each method records what it was given and answers the case's answer.
           programHostEffects: () => Effect.succeed(recorder() as never),
           // SAFETY: test double; its store records what each method was given and answers the case's answer.
