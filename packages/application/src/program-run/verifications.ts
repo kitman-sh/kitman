@@ -1364,6 +1364,7 @@ export const verificationChecks = (
         check,
         head,
         preExisting: head?.status === 'failed' && baseline?.status === 'failed' && !notStarted(baseline),
+        ...(baseline === undefined ? undefined : { baseline: baseline.status }),
         notRun: testsNotRun(head?.testsJson ?? undefined, baseline?.testsJson ?? undefined, ranAtHead)
       }
     })
@@ -1387,7 +1388,7 @@ const verifyResult = (
         `No evidence at tree ${headTree} for: ${missing.join(', ')}`
       )
 
-    const recorded = checks.flatMap(({ check, head, preExisting, notRun }) =>
+    const recorded = checks.flatMap(({ check, head, preExisting, baseline, notRun }) =>
       head === undefined
         ? []
         : [
@@ -1396,6 +1397,7 @@ const verifyResult = (
               command: head.command,
               status: head.status,
               preExisting,
+              ...(baseline === undefined ? undefined : { baseline }),
               durationMs: head.durationMs,
               evidenceId: head.id,
               ...(head.status === 'failed'

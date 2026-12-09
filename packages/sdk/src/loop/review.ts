@@ -4,12 +4,20 @@ export const Severity = Schema.Literals(['blocker', 'major', 'minor'])
 
 export type Severity = typeof Severity.Type
 
+/** What a blocker or a major breaks: one of the Task's acceptance criteria, a repository file's rule, a regression or a security problem. */
+export const Basis = Schema.Literals(['criterion', 'rule', 'regression', 'security'])
+
+export type Basis = typeof Basis.Type
+
 /** What one reviewer seat found. */
 export const Finding = Schema.Struct({
   severity: Severity,
   file: Schema.String,
   line: Schema.Int,
-  detail: Schema.String
+  detail: Schema.String,
+  basis: Schema.optionalKey(Basis),
+  /** What the basis names: the criterion in the Task's words, the file and its rule, what worked at the base, or what an attacker can do. */
+  cites: Schema.optionalKey(Schema.String)
 })
 
 export type Finding = typeof Finding.Type
@@ -33,7 +41,7 @@ export const RebuttalVerdict = Schema.Struct({ findingId: Schema.String, accepte
 
 export type RebuttalVerdict = typeof RebuttalVerdict.Type
 
-/** Whether a change does what its Task asks; `unmet` names each criterion or part of the description not done. */
+/** Whether a change does what its Task asks; `unmet` names each acceptance criterion not done. */
 export const ScopeJudgement = Schema.Struct({ met: Schema.Boolean, unmet: Schema.Array(Schema.String) })
 
 export type ScopeJudgement = typeof ScopeJudgement.Type
@@ -43,6 +51,18 @@ export type Disputed = { readonly finding: MergedFinding; readonly rebuttal: Reb
 const rank = { blocker: 0, major: 1, minor: 2 } as const satisfies Record<Severity, number>
 
 export const isBlocking = (finding: Pick<Finding, 'severity'>) => finding.severity !== 'minor'
+
+/** Whether a basis and its citation let a finding block; `isCriterion` says whether a text names one of the Task's criteria. */
+export const isFounded = ({ basis, cites }: Pick<Finding, 'basis' | 'cites'>, isCriterion: (text: string) => boolean) =>
+  basis !== undefined && cites !== undefined && cites.trim() !== '' && (basis !== 'criterion' || isCriterion(cites))
+
+/** A blocker or major with no basis that counts is a minor, with its detail and without the basis. */
+export const grounded = (finding: Finding, isCriterion: (text: string) => boolean): Finding => {
+  if (!isBlocking(finding) || isFounded(finding, isCriterion)) return finding
+  const { basis: _, cites: _cites, ...rest } = finding
+
+  return { ...rest, severity: 'minor' }
+}
 
 /** One finding per file and line; the worst severity's detail wins, and every seat that raised it is kept. */
 export const mergeFindings = (bySeat: { readonly [seat: string]: readonly Finding[] }): readonly MergedFinding[] => {
@@ -56,7 +76,16 @@ export const mergeFindings = (bySeat: { readonly [seat: string]: readonly Findin
       const seats = [...new Set([...(known?.seats ?? []), seat])]
       const worst = known === undefined || rank[finding.severity] < rank[known.severity] ? finding : known
 
-      merged.set(id, { id, severity: worst.severity, file: worst.file, line: worst.line, detail: worst.detail, seats })
+      merged.set(id, {
+        id,
+        severity: worst.severity,
+        file: worst.file,
+        line: worst.line,
+        detail: worst.detail,
+        ...(worst.basis === undefined ? undefined : { basis: worst.basis }),
+        ...(worst.cites === undefined ? undefined : { cites: worst.cites }),
+        seats
+      })
 
       if (isBlocking(finding)) blocking.set(id, new Set([...(blocking.get(id) ?? []), seat]))
     }

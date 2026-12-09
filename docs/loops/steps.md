@@ -591,7 +591,7 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `subject` | `string` | yes |  |
-| `blocking` | `({ id, severity, file, line, detail, seats, blockingSeats? })[]` | yes |  |
+| `blocking` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats? })[]` | yes |  |
 | `files` | `boolean` | yes | It fixes what a review of the files a catch-up changed found. |
 
 | Outcome | Kind | Carries |
@@ -876,14 +876,14 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 | `extra` | `({ name, command, workingDirectory? })[]` | no | Checks to run on every head besides the approved ones, such as a bug's reproducing check. |
 | `fixer` | `string` | yes | The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in. |
 | `reviewed` | `string` | no | The head an earlier review read, whose fix the first round reviews. |
-| `earlier` | `({ id, severity, file, line, detail, seats, blockingSeats? })[]` | no | That earlier review's open findings, which the first round checks. |
+| `earlier` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats? })[]` | no | That earlier review's open findings, which the first round checks. |
 | `verified` | `{ revision, tree, passed, unchanged?, checks, runnable? }` | no | A head the caller verified, which the first round reviews as it is: it merges no target in and verifies nothing, so `base` is required. |
 | `deliveredBy` | `string` | no | The ChangeRequest the change delivers, for Review to read its Task's Out of scope list. |
-| `outOfScopeFindings` | `({ id, severity, file, line, detail, seats, blockingSeats?, item, problem? })[]` | no | Earlier reviews' findings kept apart as out of scope. |
+| `outOfScopeFindings` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats?, item, problem? })[]` | no | Earlier reviews' findings kept apart as out of scope. |
 | `unmetCriteria` | `string[]` | no | The acceptance criteria the implementer answered not met, for the scope seat to judge. |
 | `metCriteria` | `string[]` | no | The acceptance criteria the implementer answered met. |
 | `afterMergeCriteria` | `string[]` | no | The acceptance criteria the implementer answered can only be seen once merged. |
-| `scope` | `{ met, unmet, reported?, outOfScope?, criteria?, afterMerge? }` | no | That earlier review's scope judgement, which the first round judges again. |
+| `scope` | `{ met, unmet, reported?, outOfScope?, criteria?, afterMerge?, gaps?, judged? }` | no | That earlier review's scope judgement, which the first round judges again. |
 | `answeredCriteria` | `string[]` | no | The Task's acceptance criteria as Kitman read them when the implementer answered them. With it, each round reads them again before its Review, which judges them as the Task has them then. |
 | `judgedCriteria` | `string[]` | no | The Task's acceptance criteria the earlier review that gave `earlier` and `scope` judged; when the Task has others now, the first round judges them afresh. |
 | `round` | `number` | yes |  |
@@ -938,14 +938,14 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `extra` | `({ name, command, workingDirectory? })[]` | no | Checks to run on every head besides the approved ones, such as a bug's reproducing check. |
 | `fixer` | `string` | yes | The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in. |
 | `reviewed` | `string` | no | The head an earlier review read, whose fix the first round reviews. |
-| `earlier` | `({ id, severity, file, line, detail, seats, blockingSeats? })[]` | no | That earlier review's open findings, which the first round checks. |
+| `earlier` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats? })[]` | no | That earlier review's open findings, which the first round checks. |
 | `verified` | `{ revision, tree, passed, unchanged?, checks, runnable? }` | no | A head the caller verified, which the first round reviews as it is: it merges no target in and verifies nothing, so `base` is required. |
 | `deliveredBy` | `string` | no | The ChangeRequest the change delivers, for Review to read its Task's Out of scope list. |
-| `outOfScopeFindings` | `({ id, severity, file, line, detail, seats, blockingSeats?, item, problem? })[]` | no | Earlier reviews' findings kept apart as out of scope. |
+| `outOfScopeFindings` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats?, item, problem? })[]` | no | Earlier reviews' findings kept apart as out of scope. |
 | `unmetCriteria` | `string[]` | no | The acceptance criteria the implementer answered not met, for the scope seat to judge. |
 | `metCriteria` | `string[]` | no | The acceptance criteria the implementer answered met. |
 | `afterMergeCriteria` | `string[]` | no | The acceptance criteria the implementer answered can only be seen once merged. |
-| `scope` | `{ met, unmet, reported?, outOfScope?, criteria?, afterMerge? }` | no | That earlier review's scope judgement, which the first round judges again. |
+| `scope` | `{ met, unmet, reported?, outOfScope?, criteria?, afterMerge?, gaps?, judged? }` | no | That earlier review's scope judgement, which the first round judges again. |
 | `answeredCriteria` | `string[]` | no | The Task's acceptance criteria as Kitman read them when the implementer answered them. With it, each round reads them again before its Review, which judges them as the Task has them then. |
 | `judgedCriteria` | `string[]` | no | The Task's acceptance criteria the earlier review that gave `earlier` and `scope` judged; when the Task has others now, the first round judges them afresh. |
 | `maxRounds` | `number` | yes | Review rounds before the rally stops. |
@@ -988,9 +988,9 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `changeRequest` | `{ id, number, url }` | yes | The open ChangeRequest. |
 | `unsettled` | `string[] \| null` | yes | What still stands on it, one line each. The journal holds null for it. |
 | `revision` | `string` | yes | The head the last review read, whose fix a rebuild's first review reviews. |
-| `findings` | `({ id, severity, file, line, detail, seats, blockingSeats? })[] \| null` | no |  |
-| `outOfScopeFindings` | `({ id, severity, file, line, detail, seats, blockingSeats?, item, problem? })[] \| null` | no |  |
-| `scope` | `{ met, unmet, reported?, outOfScope?, criteria?, afterMerge? }` | no | That review's scope judgement, which a rebuild's first review judges again. |
+| `findings` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats? })[] \| null` | no |  |
+| `outOfScopeFindings` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats?, item, problem? })[] \| null` | no |  |
+| `scope` | `{ met, unmet, reported?, outOfScope?, criteria?, afterMerge?, gaps?, judged? }` | no | That review's scope judgement, which a rebuild's first review judges again. |
 | `blockingCounts` | `number[]` | no | Each Review round's blocking count, first to last: none builds again when they are not converging. |
 | `criteria` | `string[]` | no | The Task's acceptance criteria the last review judged; left out for a Build without a Task. When the Task has others once the Question is answered, what stands is judged again, not acted on. |
 | `again` | `boolean` | yes | Whether it may build again, unless its Review rounds were not converging; when not, it may be marked blocked instead. |
@@ -1009,7 +1009,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskOutOfScope?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -1024,7 +1024,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskOutOfScope?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
 | `range` | `Ranged` | yes |  |
 
 | Outcome | Kind | Carries |
@@ -1037,7 +1037,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskOutOfScope?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
 | `range` | `Ranged` | yes |  |
 | `checks` | `Checked` | yes |  |
 | `seat` | `{ name, skill, focus }` | yes |  |
@@ -1045,7 +1045,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `{ summary: string; findings: ({ severity, file, line, detail, approvedCode?, rule?, checked?, outsideFix?, outOfScope? })[]; verdicts?: ({ findingId, accepted })[] \| null; scope?: { met, unmet, reported?, criteria? } \| null; followUps?: ({ id, status, severity?, outOfScope? })[] \| null }` |
+| (untagged) | result | `{ summary: string; findings: ({ severity, file, line, detail, basis?, cites?, approvedCode?, rule?, checked?, outsideFix?, outOfScope? })[]; verdicts?: ({ findingId, accepted })[] \| null; scope?: { met, unmet, reported?, criteria? } \| null; followUps?: ({ id, status, severity?, basis?, cites?, outOfScope? })[] \| null }` |
 
 ### `judged`
 
@@ -1053,7 +1053,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskOutOfScope?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
 | `range` | `Ranged` | yes |  |
 | `checks` | `Checked` | yes |  |
 | `outputs` | `({ seat, output })[]` | yes | Each seat's review, in the seats' order. |
@@ -1068,7 +1068,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskOutOfScope?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
 | `range` | `Ranged` | yes |  |
 | `checks` | `Checked` | yes |  |
 | `changeRequestId` | `string` | yes |  |
@@ -1094,10 +1094,10 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `unreviewed` | `{ files, caughtUp, sync }` | no | The files a catch-up merge settled or rewrote, as `level`'s `CaughtUp` names them. |
 | `which` | `string` | no | What the head is, as the Question to review it names it, such as "the head whose pipeline passed". |
 | `notRun` | `string[]` | no | Why each test verify never ran is unverified, besides those verify at the head finds. |
-| `earlier` | `({ id, severity, file, line, detail, seats, blockingSeats? })[]` | no | An earlier review's findings, for a Review of the fix for them. |
+| `earlier` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats? })[]` | no | An earlier review's findings, for a Review of the fix for them. |
 | `reviewed` | `string` | no | The head that earlier review read. |
-| `scope` | `{ met, unmet, reported?, outOfScope?, criteria?, afterMerge? }` | no | That earlier review's scope judgement, for a Review of the whole change or what changed since. |
-| `outOfScopeFindings` | `({ id, severity, file, line, detail, seats, blockingSeats?, item, problem? })[]` | no | Earlier reviews' findings kept apart as out of scope. |
+| `scope` | `{ met, unmet, reported?, outOfScope?, criteria?, afterMerge?, gaps?, judged? }` | no | That earlier review's scope judgement, for a Review of the whole change or what changed since. |
+| `outOfScopeFindings` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats?, item, problem? })[]` | no | Earlier reviews' findings kept apart as out of scope. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |

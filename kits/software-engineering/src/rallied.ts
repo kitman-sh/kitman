@@ -36,7 +36,7 @@ import {
 import { blockingCount } from './convergence'
 import { isCriterionOf, sameCriteria } from './current-criteria'
 import { OutOfScopeFinding } from './out-of-scope'
-import review from './review'
+import review, { basisNote } from './review'
 import { ReviewedScope } from './reviewed-scope'
 import { SuggestedCheck } from './suggested-check'
 import { ChangeRequestSummary, OneSentence, Reason, ShortStatement } from './text-limits'
@@ -51,7 +51,8 @@ const FixOrRebuttal = Schema.Struct({
 
 const FixOnly = Schema.Struct({ summary: OneSentence })
 
-const findingLine = (finding: MergedFinding) => `- **${finding.severity}** \`${finding.id}\` ${finding.detail}`
+const findingLine = (finding: MergedFinding) =>
+  `- **${finding.severity}** \`${finding.id}\` ${finding.detail}${basisNote(finding)}`
 
 const disputeLine = ({ finding, rebuttal }: Disputed) => `${findingLine(finding)}\n  You rebutted: ${rebuttal.reason}`
 
@@ -65,7 +66,7 @@ const fixPrompt = (settled: SettledRound, guidance: string | undefined) => {
     ...(checks.length === 0
       ? []
       : [
-          'These checks fail on your head and pass on the base. Only the check passing closes one. If you are sure the change did not cause it, such as a flaky test, rebut it with your reason: the ChangeRequest reports that as your claim and the check stays open. If you change nothing, a check runs again only when it reads the target branch; when only these are open and they fail as you were shown, the rally ends.',
+          'These checks fail on your head and are not known to fail on the base. Only the check passing closes one. If you are sure the change did not cause it, such as a flaky test, rebut it with your reason: the ChangeRequest reports that as your claim and the check stays open. If you change nothing, a check runs again only when it reads the target branch; when only these are open and they fail as you were shown, the rally ends.',
           ...checks.map(findingLine),
           'Read the full output of a failed check with the Kitman tool check_output, by its name.'
         ]),

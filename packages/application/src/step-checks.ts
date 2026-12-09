@@ -97,8 +97,8 @@ const failedChecks = (db: KitmanDbValue, runId: string) =>
           verification.baselineTreeFingerprint ?? undefined
         ),
         checks =>
-          checks.flatMap(({ head, preExisting }) =>
-            head?.status === 'failed' ? [{ evidence: head, step: verification.step, preExisting }] : []
+          checks.flatMap(({ head, preExisting, baseline }) =>
+            head?.status === 'failed' ? [{ evidence: head, step: verification.step, preExisting, baseline }] : []
           )
       )
     )
@@ -110,12 +110,13 @@ const failedChecks = (db: KitmanDbValue, runId: string) =>
 
 type FailedCheck = Effect.Success<ReturnType<typeof failedChecks>>[number]
 
-const toStepFailedCheck = ({ evidence, step, preExisting }: FailedCheck): StepFailedCheck => ({
+const toStepFailedCheck = ({ evidence, step, preExisting, baseline }: FailedCheck): StepFailedCheck => ({
   evidenceId: evidence.id,
   step,
   name: evidence.name,
   command: evidence.command,
   preExisting,
+  ...(baseline === undefined ? undefined : { baseline }),
   tree: evidence.treeFingerprint,
   revision: evidence.revision,
   ...failedTestsField(evidence)

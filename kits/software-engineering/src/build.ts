@@ -69,8 +69,13 @@ const reviewedAs = (answer: CriterionAnswer, cases: readonly string[], scope: Re
   const { criterion } = answer
   const afterMerge = answer.status === 'after_merge'
 
-  if ((cases.length === 0 && !afterMerge) || scope === undefined) return undefined
+  if (scope === undefined) return undefined
   const judged = scope.criteria?.find(entry => entry.criterion === criterion)
+
+  // A line that is no acceptance criterion of the Task holds nothing, with or without an Out of scope list.
+  if (judged?.status === 'gap') return { status: 'gap' } as const
+
+  if (cases.length === 0 && !afterMerge) return undefined
 
   if (judged?.status === 'open' || scope.unmet.includes(criterion)) return { status: 'open' } as const
 
@@ -96,6 +101,9 @@ const criterionLine = (answer: CriterionAnswer, cases: readonly string[], scope:
     return answer.status === 'not_met'
       ? answerLine(answer, cases)
       : `${answer.criterion}: not met, as Review judged it (${answered})`
+
+  if (final.status === 'gap')
+    return `${answer.criterion}: not an acceptance criterion of the Task, reported as a gap (${answered})`
 
   if (final.status === 'met') return `${answer.criterion}: met, as Review judged it (${answered})`
 
@@ -302,7 +310,7 @@ const outputOf = (
  */
 const build = defineLoop({
   id: 'build',
-  version: '4.1.0',
+  version: '4.2.0',
   title: 'Build',
   intent: 'task',
   description: 'Implements a Task or words, reviews and fixes the change, and opens a ChangeRequest with its evidence.',

@@ -26,6 +26,7 @@ import build, { SuggestedCheck } from './build'
 import { type BuildOutput, isNothingToDo } from './build-schemas'
 import { loops } from './index'
 import reviewLoop from './review'
+import { checkFindings } from './change-request-body'
 
 /** The Output of a Build that opened a ChangeRequest. */
 const changed = (output: BuildOutput) => {
@@ -4324,4 +4325,119 @@ describe('build, of a criterion the implementer answered after merge', () => {
         })
       ))
   })
+})
+
+describe('a Build gated on what its last review holds', () => {
+  const taskOutOfScope = ['SAML']
+  const line = 'The description says it is fast'
+  const answer = { criterion: line, status: 'not_met', detail: 'not measured' }
+
+  const building = (script: Partial<TestLoopScript>, criteria: readonly Schema.Json[] = []) => {
+    const { opened, activities } = host()
+
+    return Effect.map(
+      testLoop(build, {
+        context: buildContext,
+        input: { taskId: 'task-1', land: false, taskOutOfScope, maxRounds: 1 },
+        verifications: { 'rallied/reviewed/verify': passing('r1') },
+        children: { 'rallied/reviewed/review': review([]) },
+        activities,
+        ...script,
+        outputs: {
+          ...synced,
+          'implemented/implement': { ...implemented, criteria },
+          'implemented/criteria': { criteria },
+          ...script.outputs
+        }
+      }),
+      run => ({ run, opened })
+    )
+  }
+
+  const unsettledOf = (run: { readonly result: Exit.Exit<BuildOutput, unknown> }) =>
+    Exit.isSuccess(run.result) ? changed(run.result.value).unsettled : ['the Build failed']
+
+  it('has nothing unsettled when its review leaves only a gap from a plain line', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const gap = {
+          id: 'gap: Reads well',
+          severity: 'minor' as const,
+          file: '',
+          line: 0,
+          detail: 'No acceptance criterion states it.',
+          seats: ['code-review']
+        }
+
+        const { run } = yield* building({
+          input: { ...words, maxRounds: 1 },
+          children: {
+            'rallied/reviewed/review': { ...review([gap]), scope: { met: true, unmet: [], gaps: ['Reads well'] } }
+          }
+        })
+
+        expect(unsettledOf(run)).toEqual([])
+      })
+    ))
+
+  it('discards a not met answer on a line the review gives the disposition gap, and holds one on an unmet criterion', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const gapped = yield* building(
+          {
+            children: {
+              'rallied/reviewed/review': {
+                ...review([]),
+                scope: { met: true, unmet: [], gaps: [line], criteria: [{ criterion: line, status: 'gap' }] }
+              }
+            }
+          },
+          [answer]
+        )
+
+        expect(unsettledOf(gapped.run)).toEqual([])
+        expect(gapped.opened[0]?.body).toContain(
+          `- ${line}: not an acceptance criterion of the Task, reported as a gap (answered not met: not measured)`
+        )
+
+        const unmet = yield* building(
+          { children: { 'rallied/reviewed/review': review([], [], { met: false, unmet: [line] }) } },
+          [answer]
+        )
+
+        expect(unsettledOf(unmet.run)).toContain(`Criterion not met: ${line} (not measured)`)
+      })
+    ))
+
+  it('blocks on a check that fails on the head as a regression only where it passed on the base', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const failing = (baseline: { readonly baseline?: 'passed' }) =>
+          verified('r1', [{ ...check('test', 'failed'), ...baseline }])
+
+        const regressed = checkFindings(failing({ baseline: 'passed' }))
+        const unknown = checkFindings(failing({}))
+
+        expect(regressed).toMatchObject([
+          {
+            id: 'check: test',
+            severity: 'blocker',
+            basis: 'regression',
+            cites: '`bun run test` fails on the head and passed on the base.'
+          }
+        ])
+        expect(unknown).toMatchObject([{ id: 'check: test', severity: 'blocker' }])
+        expect(unknown[0]).not.toHaveProperty('basis')
+        expect(unknown[0]?.detail).toContain('no result on the base is recorded')
+
+        for (const baseline of [{ baseline: 'passed' as const }, {}]) {
+          const { run } = yield* building({
+            input: { ...words, maxRounds: 1 },
+            verifications: { 'rallied/reviewed/verify': failing(baseline) }
+          })
+
+          expect(unsettledOf(run)).toContain('test fails on the head tree tree-r1')
+        }
+      })
+    ))
 })

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mergeFindings, rallyStop, settleRound, splitDisputed, type Finding } from './review'
+import { grounded, mergeFindings, rallyStop, settleRound, splitDisputed, type Finding } from './review'
 
 const finding = (severity: Finding['severity'], file: string, line: number, detail = `${file} breaks`): Finding => ({
   severity,
@@ -127,3 +127,39 @@ describe('rally', () => {
 function withId(entry: Finding) {
   return { ...entry, id: `${entry.file}:${entry.line}`, seats: ['correctness'] }
 }
+
+describe('grounded', () => {
+  const criteria = ['Exports CSV']
+  const isCriterion = (text: string) => criteria.includes(text.trim())
+
+  it('takes a blocker or major with no basis, or a blank citation, as a minor with its detail', () => {
+    expect(grounded(finding('blocker', 'src/a.ts', 1, 'Unsafe'), isCriterion)).toEqual(
+      finding('minor', 'src/a.ts', 1, 'Unsafe')
+    )
+    expect(grounded({ ...finding('major', 'src/a.ts', 1), basis: 'rule', cites: ' ' }, isCriterion)).toEqual(
+      finding('minor', 'src/a.ts', 1)
+    )
+  })
+
+  it("keeps a major on a rule, and one citing a criterion only when it is one of the Task's", () => {
+    const rule = { ...finding('major', 'src/a.ts', 1), basis: 'rule' as const, cites: 'AGENTS.md: no any' }
+
+    expect(grounded(rule, isCriterion)).toEqual(rule)
+
+    const onPromise = { ...finding('major', 'src/a.ts', 1), basis: 'criterion' as const, cites: 'The Promise' }
+
+    expect(grounded(onPromise, isCriterion).severity).toBe('minor')
+    expect(grounded({ ...onPromise, cites: 'Exports CSV' }, isCriterion).severity).toBe('major')
+  })
+})
+
+describe('mergeFindings with a basis', () => {
+  it('keeps the basis and citation of the finding that gave the worst severity', () => {
+    const [merged] = mergeFindings({
+      correctness: [finding('minor', 'src/a.ts', 1, 'Nit')],
+      security: [{ ...finding('major', 'src/a.ts', 1, 'Leaks'), basis: 'security', cites: 'Any user reads it' }]
+    })
+
+    expect(merged).toMatchObject({ severity: 'major', detail: 'Leaks', basis: 'security', cites: 'Any user reads it' })
+  })
+})

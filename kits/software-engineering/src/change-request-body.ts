@@ -19,6 +19,8 @@ export const scopeFindings = (scope: ScopeJudgement | undefined): readonly Merge
     file: '',
     line: 0,
     detail: 'The reviewer found this part of the Task not done.',
+    basis: 'criterion',
+    cites: item,
     seats: ['code-review']
   }))
 
@@ -55,18 +57,30 @@ export const verifyHead = (name: string, revision: string) =>
 
 export const isCheckFinding = (id: string) => id.startsWith('check: ')
 
+/** A part of the Task no acceptance criterion states, which Review reports as a minor each time. */
+export const isGapFinding = (id: string) => id.startsWith('gap: ')
+
 const failedTestLines = (tests: readonly string[] = []) =>
   tests.length === 0 ? [] : ['Failing tests:', ...tests.map(test => `- ${test}`)]
 
-/** Each check the change broke, as a blocker with its failing tests and output, which only the check passing closes. */
+/** What the evidence says of a check that fails on the head: a regression only where it passed on the base. */
+const baseLine = (check: VerifyResult['checks'][number]) =>
+  check.baseline === 'passed'
+    ? `\`${check.command}\` fails on the head and passed on the base.`
+    : check.baseline === undefined
+      ? `\`${check.command}\` fails on the head, and no result on the base is recorded, so Kitman cannot say the change broke it.`
+      : `\`${check.command}\` fails on the head and did not start on the base, so Kitman cannot say the change broke it.`
+
+/** Each check that fails on the head and is not known to fail on the base, as a blocker only the check passing closes. */
 export const checkFindings = (head: VerifyResult): readonly MergedFinding[] =>
   brokenChecks(head).map(check => ({
     id: `check: ${check.name}`,
     severity: 'blocker',
     file: '',
     line: 0,
+    ...(check.baseline === 'passed' ? { basis: 'regression' as const, cites: baseLine(check) } : undefined),
     detail: [
-      `\`${check.command}\` fails on the head and passes on the base.`,
+      baseLine(check),
       ...failedTestLines(check.failedTests),
       ...(check.outputTail === undefined ? [] : ['It printed:', '```', check.outputTail, '```'])
     ].join('\n'),
@@ -76,7 +90,7 @@ export const checkFindings = (head: VerifyResult): readonly MergedFinding[] =>
 /** The review's findings still open or disputed, less the scope's and the checks', which each round finds again. */
 export const codeFindings = (settled: SettledRound): readonly MergedFinding[] =>
   [...settled.open, ...settled.standing.map(entry => entry.finding)].filter(
-    finding => !finding.id.startsWith('scope: ') && !isCheckFinding(finding.id)
+    finding => !finding.id.startsWith('scope: ') && !isGapFinding(finding.id) && !isCheckFinding(finding.id)
   )
 
 /** The findings that still block, open or disputed. */

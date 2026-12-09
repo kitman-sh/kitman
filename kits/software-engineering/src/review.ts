@@ -9,13 +9,13 @@ import {
   type CalledLoop,
   Finding,
   isBlocking,
+  type Basis,
   LoopOutcome,
   MergedFinding,
   mergeFindings,
   Rebuttal,
   RebuttalVerdict,
   pipelineStatus,
-  type Severity,
   resolveRevisions,
   ResolvedDeliveryTarget,
   ReviewRoleInput,
@@ -131,7 +131,8 @@ const Input = Schema.Struct({
     description: "In a review of a fix, the earlier review's scope judgement: what it found unmet is judged again."
   }),
   failing: Schema.optional(Schema.Array(Schema.String)).annotate({
-    description: 'The checks that fail on the head and pass on the base, which the implementer is already told.'
+    description:
+      'The checks that fail on this head and are not known to fail on the base, which the implementer is already told.'
   }),
   notRun: Schema.optional(Schema.Array(Schema.String)).annotate({
     description: "Why each head test verify never ran is unverified; a ChangeRequest's head is verified here too."
@@ -150,6 +151,10 @@ const Input = Schema.Struct({
   afterMergeCriteria: Schema.optional(Schema.Array(Schema.String)).annotate({
     description:
       'The criteria the implementer answered can only be seen once merged, in its words, numbered after the met ones.'
+  }),
+  taskCriteria: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description:
+      "The Task's acceptance criteria, the only lines a finding may cite as a criterion or the scope may hold unmet; Kitman sets it when the Run starts, and leaves it out when it cannot tell them."
   }),
   taskOutOfScope: Schema.optional(Schema.Array(Schema.String)).annotate({
     description:
@@ -173,6 +178,9 @@ const SeatFollowUp = Schema.Struct({
   ...FollowUp.fields,
   /** The problem's severity now, when it is not fixed and the fix changed it. */
   severity: Schema.optional(Finding.fields.severity),
+  /** Why it still blocks, when it is not fixed and is a blocker or major. */
+  basis: Finding.fields.basis,
+  cites: Finding.fields.cites,
   ...outOfScopeCase
 })
 
@@ -198,9 +206,46 @@ const SeatUnmet = Schema.Union([
     part: Schema.String,
     /** The numbered criterion it is, which its number's judgement in `criteria` settles. */
     criterion: Schema.optional(Schema.Int),
+    /** The Task's acceptance criterion it is, copied from the list Kitman gives. */
+    quotes: Schema.optional(Schema.String),
     ...outOfScopeCase
   })
 ])
+
+const collapsed = (text: string) => text.trim().replaceAll(/\s+/gu, ' ')
+
+/** The criteria a text names: the one it equals once trimmed, else each it equals with whitespace collapsed. */
+export const criteriaNamed = (text: string, criteria: readonly string[]): readonly string[] => {
+  const exact = criteria.find(criterion => criterion.trim() === text.trim())
+
+  if (exact !== undefined) return [exact]
+
+  return [...new Set(criteria.filter(criterion => collapsed(criterion) === collapsed(text)))]
+}
+
+type Based = { readonly basis: Basis; readonly cites: string }
+
+/** A basis that counts, with a criterion cited in its own words; undefined when it gives none that counts. */
+const basedOn = (entry: Pick<Finding, 'basis' | 'cites'>, criteria: readonly string[]): Based | undefined => {
+  const { basis, cites } = entry
+
+  if (basis === undefined || cites === undefined || cites.trim() === '') return undefined
+
+  if (basis !== 'criterion') return { basis, cites }
+  const [named] = criteriaNamed(cites, criteria)
+
+  return named === undefined ? undefined : { basis, cites: named }
+}
+
+/** A seat's blocker or major without a basis that counts is a minor with its detail. */
+const groundedSeat = (finding: SeatFinding, criteria: readonly string[]): SeatFinding => {
+  const { basis: _, cites: _cites, ...plain } = finding
+
+  if (!isBlocking(finding)) return finding
+  const based = basedOn(finding, criteria)
+
+  return based === undefined ? { ...plain, severity: 'minor' } : { ...plain, ...based }
+}
 
 const SeatScope = Schema.Struct({
   ...ScopeJudgement.fields,
@@ -296,16 +341,21 @@ const agreedScope = (
   cases: readonly string[],
   numberedCriteria: readonly string[],
   earlier: OutOfScopeParts,
-  afterMergeCriteria: readonly string[]
+  afterMergeCriteria: readonly string[],
+  taskCriteria: readonly string[] | undefined
 ): ReviewedScope => {
-  const given = unmet.map(entry =>
-    isText(entry)
-      ? { part: entry, item: undefined }
-      : {
-          part: (entry.criterion === undefined ? undefined : numberedCriteria[entry.criterion - 1]) ?? entry.part,
-          item: caseOf(cases, entry)
-        }
-  )
+  const given = unmet.flatMap(entry => {
+    if (isText(entry)) return [{ part: entry, item: undefined }]
+    const item = caseOf(cases, entry)
+    const numbered = entry.criterion === undefined ? undefined : numberedCriteria[entry.criterion - 1]
+
+    if (numbered !== undefined) return [{ part: numbered, item }]
+
+    const quoted =
+      entry.quotes === undefined || taskCriteria === undefined ? [] : criteriaNamed(entry.quotes, taskCriteria)
+
+    return quoted.length === 0 ? [{ part: entry.part, item }] : quoted.map(part => ({ part, item }))
+  })
 
   const numbered = new Set(numberedCriteria)
   const parts = given.filter(({ part }) => !numbered.has(part))
@@ -398,7 +448,8 @@ const carriedScope = (
   earlier: ReviewedScope | undefined,
   cases: readonly string[],
   numberedCriteria: readonly string[],
-  afterMergeCriteria: readonly string[]
+  afterMergeCriteria: readonly string[],
+  taskCriteria: readonly string[] | undefined
 ): ReviewedScope | undefined => {
   if (judged === undefined) {
     if (earlier === undefined) return undefined
@@ -407,7 +458,14 @@ const carriedScope = (
     return carried
   }
 
-  const scope = agreedScope(judged, cases, numberedCriteria, earlier?.outOfScope ?? [], afterMergeCriteria)
+  const scope = agreedScope(
+    judged,
+    cases,
+    numberedCriteria,
+    earlier?.outOfScope ?? [],
+    afterMergeCriteria,
+    taskCriteria
+  )
 
   const judgedOtherwise = new Set(
     (scope.criteria ?? []).flatMap(entry => (entry.status === 'reported' ? [] : [entry.criterion]))
@@ -466,6 +524,53 @@ const withAfterMerge = (
     ...(outOfScope.length === 0 ? undefined : { outOfScope }),
     ...(dispositions.length === 0 ? undefined : { criteria: dispositions }),
     ...(confirmed.length === 0 ? undefined : { afterMerge: confirmed })
+  }
+}
+
+/**
+ * Only the Review's criteria stay unmet; every other line is a gap. With `taskCriteria`, a numbered line that is none of
+ * them is a gap unless judged met, and holds nothing.
+ */
+const withGaps = (
+  scope: ReviewedScope | undefined,
+  criteria: readonly string[],
+  numbered: readonly string[],
+  given: boolean
+): ReviewedScope | undefined => {
+  if (scope === undefined) return undefined
+  const isCriterion = (line: string) => criteriaNamed(line, criteria).length > 0
+  const statusOf = (line: string) => scope.criteria?.find(entry => entry.criterion === line)?.status
+  const numberedGaps = given ? numbered.filter(line => !isCriterion(line) && statusOf(line) !== 'met') : []
+  const moved = scope.unmet.filter(line => !isCriterion(line))
+  const gaps = [...new Set([...(scope.gaps ?? []), ...moved, ...numberedGaps])]
+
+  if (gaps.length === 0) return scope
+  const unmet = scope.unmet.filter(isCriterion)
+  const isGap = (line: string) => numberedGaps.includes(line)
+  const reported = (scope.reported ?? []).filter(line => !isGap(line))
+  const outOfScope = (scope.outOfScope ?? []).filter(({ part }) => !isGap(part))
+  const afterMerge = (scope.afterMerge ?? []).filter(line => !isGap(line))
+
+  const dispositions: readonly CriterionDisposition[] = [
+    ...(scope.criteria ?? []).map(entry =>
+      isGap(entry.criterion) ? { criterion: entry.criterion, status: 'gap' as const } : entry
+    ),
+    ...numberedGaps.flatMap(criterion =>
+      statusOf(criterion) === undefined ? [{ criterion, status: 'gap' as const }] : []
+    )
+  ]
+
+  const { reported: _, outOfScope: _outOfScope, afterMerge: _afterMerge, criteria: _criteria, ...rest } = scope
+
+  return {
+    ...rest,
+    unmet,
+    met: unmet.length === 0 ? given || scope.met || moved.length > 0 || scope.unmet.some(isGap) : scope.met,
+    ...(reported.length === 0 ? undefined : { reported }),
+    ...(outOfScope.length === 0 ? undefined : { outOfScope }),
+    ...(dispositions.length === 0 ? undefined : { criteria: dispositions }),
+    ...(afterMerge.length === 0 ? undefined : { afterMerge }),
+    gaps
   }
 }
 
@@ -671,6 +776,9 @@ const criteriaOf = (input: typeof Input.Type) =>
     ? afterMergeCriteriaOf(input)
     : [...new Set([...unmetCriteriaOf(input), ...(input.metCriteria ?? []), ...afterMergeCriteriaOf(input)])]
 
+/** The lines that can hold a change: the Task's criteria Kitman gave, or without them the numbered entries. */
+const reviewCriteriaOf = (input: typeof Input.Type) => input.taskCriteria ?? criteriaOf(input)
+
 const outOfScopePrompt = (cases: readonly string[]) =>
   [
     "The Task's Out of scope list is these numbered cases, and no other list in your brief is. The change need not handle them, so a case it does not handle is not missing scope:",
@@ -720,7 +828,7 @@ const fixRound = (input: typeof Input.Type) => (input.earlier?.length ?? 0) > 0 
 const earlierScope = (input: typeof Input.Type): ReviewedScope | undefined => {
   if (!fixRound(input) || input.scope === undefined) return undefined
 
-  const { outOfScope = [], ...scope } = input.scope
+  const { outOfScope = [], judged: _, ...scope } = input.scope
   const listed = outOfScope.filter(({ item }) => casesOf(input).includes(item))
   const unlisted = outOfScope.flatMap(entry => (listed.includes(entry) ? [] : [entry.part]))
 
@@ -800,6 +908,13 @@ const answeredPrompt = (input: typeof Input.Type) => {
   ].join(' ')
 }
 
+const taskCriteriaPrompt = (criteria: readonly string[]) =>
+  [
+    "The Task's acceptance criteria, as Kitman gives them:",
+    ...(criteria.length === 0 ? ['None: the Task has no acceptance criteria.'] : criteria.map(item => `- ${item}`)),
+    'For one of these that is not done and has no number, give it in `unmet` as `{ part, quotes }`, with the criterion copied from this list into `quotes`. A part of the Promise or the description that no criterion states is reported as a gap and holds nothing.'
+  ].join('\n')
+
 const scopePrompt = (input: typeof Input.Type) => {
   const earlier = scopeToRejudge(input)
 
@@ -825,6 +940,7 @@ const scopePrompt = (input: typeof Input.Type) => {
             ...numberedCases(criteriaOf(input))
           ].join('\n')
         ]),
+    ...(input.taskCriteria === undefined ? [] : [taskCriteriaPrompt(input.taskCriteria)]),
     ...(input.outcome === undefined ? [] : [`The Outcome to prove is ${input.outcome}.`]),
     ...(input.claims === undefined || input.claims.length === 0
       ? []
@@ -847,6 +963,7 @@ const earlierPrompt = (earlier: readonly MergedFinding[], cases: readonly string
   [
     [
       'Earlier rounds, by both reviewers, left these findings open. Give each as a `followUps` entry with its id: fixed, changed (the code moved but the problem stands) or still_there. Do not report them again as findings.',
+      'For each blocker or major you find not fixed, give on its entry the `basis` and `cites` it breaks, as for a finding: without them it is carried as a minor, and a severity you raise to major or blocker counts only with them.',
       ...(cases.length === 0
         ? []
         : [
@@ -919,7 +1036,8 @@ const promptFor = (
     `${panelOf(reviewers, fixRound(input))} Follow your \`${seat.skill}\` skill; if you do not have it: ${seat.focus}`,
     `Review ${fixRound(input) ? fixTargetOf(input, range) : targetOf(input, range)}`,
     'Give `summary`: one sentence on whether it can merge and what matters most.',
-    'Report each problem as a finding: severity blocker (must not ship), major (fix before merge) or minor (optional); the file path from the repository root; the line; and the detail. When it is one instance of a class of bug, name every other instance in the diff in its detail. Report nothing you have not checked in the code.',
+    'Report each problem as a finding: its severity; the file path from the repository root; the line; and the detail. When it is one instance of a class of bug, name every other instance in the diff in its detail. Report nothing you have not checked in the code.',
+    severityPrompt,
     exhaustivePrompt(fixRound(input) ? 'the fix' : 'the change'),
     "What an answer under your brief's Answers so far put out of scope is reported, not missing: do not report it as a finding.",
     ...(casesOf(input).length === 0 ? [] : [outOfScopePrompt(casesOf(input))]),
@@ -931,7 +1049,7 @@ const promptFor = (
     ...(failing.length === 0
       ? []
       : [
-          `These checks fail on this head and pass on the base: ${failing.join(', ')}. The implementer has their output, so do not report them as findings, and do not say it can merge while they fail.`
+          `These checks fail on this head and are not known to fail on the base: ${failing.join(', ')}. The implementer has their output, so do not report them as findings, and do not say it can merge while they fail.`
         ]),
     ...(notRun.length === 0
       ? []
@@ -949,6 +1067,15 @@ const promptFor = (
         ])
   ].join('\n\n')
 
+const severityPrompt = [
+  'A finding is a blocker (must not ship) or a major (fix before merge) only when it breaks one of these, given as `basis` with `cites`:',
+  "- `criterion`: one of the Task's acceptance criteria, quoted in `cites` in the Task's words. The Promise, the title and the description are not acceptance criteria.",
+  '- `rule`: a rule a file in the repository states, such as AGENTS.md, CLAUDE.md, a doc, an ADR, CONTEXT.md, or lint or compiler configuration; `cites` names the file and gives the rule in its words. A constraint or instruction in your own brief is no basis.',
+  '- `regression`: behaviour that worked at the base; `cites` says what worked and how the change breaks it.',
+  '- `security`: `cites` says what an attacker can do, or what data is exposed or lost.',
+  "Anything else is a minor, however sure you are: a convention you prefer, an edge case no criterion names, a hardening idea. Kitman reports a blocker or major without a basis and a citation, or citing as a criterion a line that is none of the Task's criteria, as a minor."
+].join('\n')
+
 const rank = { still_there: 0, changed: 1, fixed: 2 } as const
 
 type SeatFinding = typeof SeatFinding.Type
@@ -962,7 +1089,10 @@ const outsideFixAsMinor = (finding: SeatFinding): SeatFinding =>
  * open finding's line keeps an id of its own, so a rebuttal of the open one does not settle it.
  */
 const earlierOf = (input: typeof Input.Type): readonly MergedFinding[] => {
-  const followed = new Map((input.earlier ?? []).map(finding => [finding.id, finding]))
+  // A gap is reported again by each review that finds it, so it is never followed up.
+  const followed = new Map(
+    (input.earlier ?? []).flatMap(finding => (finding.id.startsWith('gap: ') ? [] : [[finding.id, finding] as const]))
+  )
 
   for (const { item, problem: _, ...finding } of input.outOfScopeFindings ?? []) {
     if (casesOf(input).includes(item)) continue
@@ -1140,7 +1270,9 @@ const groupedByRule = (
           severity: finding.severity,
           file: finding.file,
           line: finding.line,
-          detail: detailed(finding)
+          detail: detailed(finding),
+          ...(finding.basis === undefined ? undefined : { basis: finding.basis }),
+          ...(finding.cites === undefined ? undefined : { cites: finding.cites })
         }))
       ])
     )
@@ -1148,12 +1280,21 @@ const groupedByRule = (
 
   for (const finding of findings) taken.add(finding.id)
 
-  const apart = distinct.map(({ file, line, severity, detail, seats, id }) => {
+  const apart = distinct.map(({ file, line, severity, detail, seats, id, basis, cites }) => {
     const own = ownId(id, taken)
 
     taken.add(own)
 
-    return { id: own, severity, file, line, detail, seats }
+    return {
+      id: own,
+      severity,
+      file,
+      line,
+      detail,
+      ...(basis === undefined ? undefined : { basis }),
+      ...(cites === undefined ? undefined : { cites }),
+      seats
+    }
   })
 
   // Groups keep the order of their worst finding, as mergeFindings sorts by severity.
@@ -1181,35 +1322,65 @@ const followUpsOf = (earlier: readonly MergedFinding[], answers: readonly (typeo
 type SeatedFollowUp = typeof SeatFollowUp.Type & { readonly seat: string }
 
 /**
- * An earlier finding at the worst severity the seats that find it not fixed say it has now, which may be less than
- * before, with the seats that judged it blocking.
+ * An earlier finding as it stands now. A blocker or major keeps blocking only with a basis that counts, its own or one a
+ * follow-up that finds it not fixed gives; a follow-up's severity counts when it lowers it, or raises it with a basis.
  */
-const currentOf = (finding: MergedFinding, answers: readonly SeatedFollowUp[]): MergedFinding => {
-  const judging = answers.flatMap(({ id, status, severity, seat }) =>
-    id === finding.id && status !== 'fixed' && severity !== undefined ? [{ seat, severity }] : []
-  )
+const currentOf = (
+  finding: MergedFinding,
+  answers: readonly SeatedFollowUp[],
+  criteria: readonly string[]
+): MergedFinding => {
+  const unfixed = answers.filter(({ id, status }) => id === finding.id && status !== 'fixed')
+  const { blockingSeats: _, basis: _basis, cites: _cites, ...plain } = finding
+  const own = basedOn(finding, criteria)
+  const given = unfixed.flatMap(answer => basedOn(answer, criteria) ?? [])[0]
 
-  const now = judging.reduce<Severity | undefined>(
-    (worst, { severity }) => (worst === undefined || severityRank[severity] < severityRank[worst] ? severity : worst),
+  const base: MergedFinding = !isBlocking(finding)
+    ? finding
+    : own !== undefined
+      ? { ...plain, ...own }
+      : given === undefined
+        ? { ...plain, severity: 'minor' }
+        : { ...plain, ...given }
+
+  const judging = unfixed.flatMap(({ severity, seat, ...answer }) => {
+    if (severity === undefined) return []
+    const based = basedOn(answer, criteria)
+
+    return severityRank[severity] < severityRank[base.severity] && based === undefined
+      ? []
+      : [{ seat, severity, based }]
+  })
+
+  const worst = judging.reduce<(typeof judging)[number] | undefined>(
+    (known, entry) =>
+      known === undefined || severityRank[entry.severity] < severityRank[known.severity] ? entry : known,
     undefined
   )
 
-  if (now === undefined || now === finding.severity) return finding
-  const { blockingSeats: _, ...current } = finding
+  if (base === finding && (worst === undefined || worst.severity === finding.severity)) return finding
+  const severity = worst?.severity ?? base.severity
+
+  const raised =
+    worst !== undefined && severityRank[worst.severity] < severityRank[base.severity] ? worst.based : undefined
+
+  const { basis, cites } = base
+  const kept = raised ?? (basis === undefined || cites === undefined ? undefined : { basis, cites })
   const seats = [...new Set([...finding.seats, ...judging.map(({ seat }) => seat)])]
 
-  const blockingSeats = isBlocking({ severity: now })
+  const blockingSeats = isBlocking({ severity })
     ? [
         ...new Set([
           ...blockingSeatsOf(finding),
-          ...judging.flatMap(({ seat, severity }) => (isBlocking({ severity }) ? [seat] : []))
+          ...judging.flatMap(entry => (isBlocking({ severity: entry.severity }) ? [entry.seat] : []))
         ])
       ]
     : []
 
   return {
-    ...current,
-    severity: now,
+    ...plain,
+    severity,
+    ...(isBlocking({ severity }) ? kept : undefined),
     seats,
     ...(blockingSeats.length === 0 || blockingSeats.length === seats.length ? undefined : { blockingSeats })
   }
@@ -1224,9 +1395,29 @@ const earlierCaseOf = (finding: MergedFinding, answers: readonly SeatedFollowUp[
   return finding.severity === 'blocker' || items.includes(undefined) ? undefined : items[0]
 }
 
-const findingLines = (findings: readonly MergedFinding[]) =>
+/** Each part of the Task no acceptance criterion states that the scope seat found not done, as a minor. */
+const gapFindings = (scope: ReviewedScope | undefined): readonly MergedFinding[] =>
+  (scope?.gaps ?? []).map(line => ({
+    id: `gap: ${line}`,
+    severity: 'minor',
+    file: '',
+    line: 0,
+    detail:
+      'The reviewer found this part of the Task not done; no acceptance criterion states it, so it is reported, not blocking.',
+    seats: [scopeSeat]
+  }))
+
+/** What a blocking finding breaks, as the review and the fix show it. */
+export const basisNote = (finding: MergedFinding) =>
+  !isBlocking(finding) || finding.basis === undefined ? '' : ` (breaks ${finding.basis}: ${finding.cites ?? ''})`
+
+/** Each finding as a line; `based` shows what a blocking one breaks, which a finding kept apart never is. */
+const findingLines = (findings: readonly MergedFinding[], based = false) =>
   findings
-    .map(finding => `- **${finding.severity}** \`${finding.id}\` ${finding.detail} _(${finding.seats.join(', ')})_`)
+    .map(
+      finding =>
+        `- **${finding.severity}** \`${finding.id}\` ${finding.detail}${based ? basisNote(finding) : ''} _(${finding.seats.join(', ')})_`
+    )
     .join('\n')
 
 type ReviewedParts = Pick<
@@ -1255,7 +1446,7 @@ const reviewText = (
     ...(notRun.length === 0
       ? []
       : [`Verify never ran these tests, so they are unverified:\n${notRun.map(item => `- ${item}`).join('\n')}`]),
-    ...(findings.length === 0 ? [] : [findingLines(findings)]),
+    ...(findings.length === 0 ? [] : [findingLines(findings, true)]),
     ...(approvedFindings.length === 0
       ? []
       : [
@@ -1370,6 +1561,7 @@ export const judged = step('judged', {
     Effect.gen(function* () {
       const earlier = earlierOf(input)
       const cases = casesOf(input)
+      const criteria = reviewCriteriaOf(input)
       const earlierById = new Map(earlier.map(finding => [finding.id, finding]))
 
       const answers = outputs.flatMap(({ seat, output }) =>
@@ -1388,7 +1580,7 @@ export const judged = step('judged', {
 
       const open = new Map(
         [...earlierById].flatMap(([id, finding]) =>
-          standing.has(id) && !withdrawn.has(id) ? [[id, currentOf(finding, answers)] as const] : []
+          standing.has(id) && !withdrawn.has(id) ? [[id, currentOf(finding, answers, criteria)] as const] : []
         )
       )
 
@@ -1472,6 +1664,7 @@ export const judged = step('judged', {
           outputs.map(({ seat, output }) => [
             seat,
             output.findings
+              .map(finding => groundedSeat(finding, criteria))
               .map(finding => (fixRound(input) && !keepsSeverity(finding) ? outsideFixAsMinor(finding) : finding))
               .filter(holds)
           ])
@@ -1518,6 +1711,8 @@ export const judged = step('judged', {
                   file: finding.file,
                   line: finding.line,
                   detail: detailOf(finding.detail, finding.rule, finding.checked ?? []),
+                  ...(finding.basis === undefined ? undefined : { basis: finding.basis }),
+                  ...(finding.cites === undefined ? undefined : { cites: finding.cites }),
                   seats: [seat],
                   problem: finding.detail
                 },
@@ -1535,25 +1730,44 @@ export const judged = step('judged', {
 
       const outOfScopeFindings = distinctApart([...listedApart, ...apartOf('outOfScope')])
 
-      const findings = [...[...open.values()].filter(finding => !freshIds.has(finding.id)), ...fresh]
+      const reviewedFindings = [...[...open.values()].filter(finding => !freshIds.has(finding.id)), ...fresh]
 
       // An accepted rebuttal settles the earlier finding, not the new one that shares its id.
       const verdicts = given.map(verdict =>
         freshIds.has(verdict.findingId) ? { ...verdict, accepted: false } : verdict
       )
 
-      const blockers = findings.filter(isBlocking)
       const judgedScope = outputs.find(({ seat }) => seat === scopeSeat)?.output.scope
 
-      const scope = wholeChange(input)
-        ? withAfterMerge(
-            withUnjudged(
-              carriedScope(judgedScope, earlierScope(input), cases, criteriaOf(input), afterMergeCriteriaOf(input)),
-              requiredCriteriaOf(input)
+      const gapped = wholeChange(input)
+        ? withGaps(
+            withAfterMerge(
+              withUnjudged(
+                carriedScope(
+                  judgedScope,
+                  earlierScope(input),
+                  cases,
+                  criteriaOf(input),
+                  afterMergeCriteriaOf(input),
+                  input.taskCriteria
+                ),
+                requiredCriteriaOf(input)
+              ),
+              afterMergeCriteriaOf(input)
             ),
-            afterMergeCriteriaOf(input)
+            criteria,
+            criteriaOf(input),
+            input.taskCriteria !== undefined
           )
         : undefined
+
+      const scope =
+        gapped === undefined || input.taskCriteria === undefined || judgedScope === undefined
+          ? gapped
+          : { ...gapped, judged: { head: range.head, criteria: input.taskCriteria } }
+
+      const findings = [...reviewedFindings, ...gapFindings(scope)]
+      const blockers = findings.filter(isBlocking)
 
       // A seat's own summary is kept only when nothing blocks, so it cannot contradict the verdict.
       const summary =
@@ -1753,7 +1967,7 @@ const outputOf = (
  */
 export default defineLoop({
   id: 'review',
-  version: '4.2.0',
+  version: '4.3.0',
   intent: {
     goal: 'Review the ChangeRequest or revision range it was given and return the findings.',
     doneWhen: [
