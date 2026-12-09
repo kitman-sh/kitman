@@ -770,6 +770,7 @@ const statusColor = (status: string) => {
                 <NuxtLink class="hover:underline" :to="`/loops/${encodeURIComponent(run.loopId)}`"><strong>{{ facts.loop }}</strong>&nbsp;Loop<template v-if="run.loopVersion">&nbsp;{{ run.loopVersion }}</template></NuxtLink>
               </li>
               <li v-if="facts.startedBy"><UIcon name="i-lucide-user" /><span>{{ facts.startedBy }}</span></li>
+              <li v-if="run.purpose"><UIcon name="i-lucide-target" /><span>Purpose: <span class="font-mono">{{ run.purpose }}</span></span></li>
               <li v-if="facts.branch">
                 <UIcon name="i-lucide-git-branch" />
                 <span class="font-mono break-all" :title="facts.branch.name">{{ facts.branch.label }}</span>

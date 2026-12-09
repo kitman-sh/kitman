@@ -1,0 +1,196 @@
+import { canonicalSha256, runFailedEvent, runQuestionAskedEvent, type Event, type RunContext } from '@kitman/core'
+import { runFailureStep } from '@kitman/core/bug-evidence'
+import type { JsonObject } from '@kitman/core/runtime-type'
+import { missions, runs, tasks } from '@kitman/db'
+import { and, eq } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import { storeEventIn } from './event.service'
+import { intakeIn } from './program-events'
+import type { Transaction } from './program-journal'
+import { readRunFailure } from './run-failure'
+
+type RunRow = typeof runs.$inferSelect
+
+type Subjects = { readonly missionId?: string; readonly visionId?: string }
+
+/** How far up its parents a Child Run looks for the Mission or Vision it works for. */
+const ancestorDepth = 32
+
+const missionVision = (tx: Transaction, workspaceId: string, missionId: string) =>
+  Effect.map(
+    tx
+      .select({ visionId: missions.visionId })
+      .from(missions)
+      .where(and(eq(missions.id, missionId), eq(missions.workspaceId, workspaceId)))
+      .limit(1),
+    ([row]): Subjects => ({ missionId, ...(row?.visionId == null ? undefined : { visionId: row.visionId }) })
+  )
+
+const ownSubjects = (
+  tx: Transaction,
+  run: Pick<RunRow, 'workspaceId' | 'taskId'> & { readonly context: RunContext | null }
+) =>
+  Effect.gen(function* () {
+    if (run.taskId !== null) {
+      const [task] = yield* tx
+        .select({ missionId: tasks.missionId })
+        .from(tasks)
+        .where(eq(tasks.id, run.taskId))
+        .limit(1)
+
+      if (task?.missionId != null) return yield* missionVision(tx, run.workspaceId, task.missionId)
+    }
+
+    if (run.context?.mission !== undefined) return yield* missionVision(tx, run.workspaceId, run.context.mission.id)
+
+    return run.context?.vision === undefined ? {} : { visionId: run.context.vision.id }
+  })
+
+/**
+ * The Mission and Vision a Run works for: its Task's Mission, else its Run Context's mission, with that Mission's
+ * Vision, else its Run Context's vision; a Child Run with none of its own takes its nearest ancestor's.
+ */
+export const runSubjectsIn = (tx: Transaction, run: RunRow) =>
+  Effect.gen(function* () {
+    let current: Pick<RunRow, 'workspaceId' | 'taskId' | 'parentRunId'> & { readonly context: RunContext | null } = {
+      ...run,
+      context: run.contextJson
+    }
+
+    for (let depth = 0; depth < ancestorDepth; depth++) {
+      const subjects = yield* ownSubjects(tx, current)
+
+      if (subjects.missionId !== undefined || subjects.visionId !== undefined || current.parentRunId === null)
+        return subjects
+
+      const [parent] = yield* tx
+        .select({
+          workspaceId: runs.workspaceId,
+          taskId: runs.taskId,
+          parentRunId: runs.parentRunId,
+          context: runs.contextJson
+        })
+        .from(runs)
+        .where(eq(runs.id, current.parentRunId))
+        .limit(1)
+
+      if (parent === undefined) return subjects
+      current = parent
+    }
+
+    return {}
+  })
+
+const runEvent = (
+  run: RunRow,
+  of: {
+    readonly eventType: string
+    readonly at: Date
+    readonly occurrence: string
+    readonly subjects: Subjects
+    readonly data: JsonObject
+  }
+): Event => {
+  const time = of.at.toISOString()
+  const scope = `${of.eventType}:${run.id}`
+  const id = `${scope}:${of.occurrence}`
+  const producer = { kind: 'run', id: run.id }
+
+  return {
+    contractVersion: 'run.v1',
+    id,
+    workspaceId: run.workspaceId,
+    ...(run.teamId === null ? undefined : { teamId: run.teamId }),
+    sourceKind: 'domain',
+    eventType: of.eventType,
+    source: {
+      kind: 'domain',
+      producer,
+      transactionId: id,
+      eventId: id,
+      aggregate: { kind: 'run', id: run.id },
+      aggregateVersion: run.resourceVersion
+    },
+    auth: { mode: 'transactional_outbox', producer, transactionId: id },
+    subject: { kind: 'run', id: run.id },
+    correlation: { ...of.subjects },
+    occurredAt: time,
+    receivedAt: time,
+    ordering: { key: `run:${run.id}`, guarantee: 'transaction', gapPolicy: 'process_arrival' },
+    payload: {
+      schema: {
+        kind: 'typebox_ref',
+        name: of.eventType,
+        version: '1',
+        sha256: canonicalSha256({ eventType: of.eventType, version: '1' })
+      },
+      data: of.data,
+      digest: canonicalSha256(of.data)
+    },
+    deduplication: { scope, keyDigest: canonicalSha256(of.occurrence), basis: 'transaction_event' },
+    createdAt: time
+  }
+}
+
+/** Records the Event for a Run in a Mission or Vision; one in neither records none. */
+const recordFor = (tx: Transaction, run: RunRow, event: (subjects: Subjects) => Effect.Effect<Event, Error>) =>
+  Effect.gen(function* () {
+    const subjects = yield* runSubjectsIn(tx, run)
+
+    if (subjects.missionId === undefined && subjects.visionId === undefined) return
+
+    yield* intakeIn(tx, yield* storeEventIn(tx, yield* event(subjects)))
+  })
+
+/** Records `run.failed` for a Run, or Child Run, that just ended failed. */
+export const runFailedIn = (tx: Transaction, run: RunRow) =>
+  run.status !== 'failed'
+    ? Effect.void
+    : recordFor(tx, run, subjects =>
+        Effect.gen(function* () {
+          const record = yield* readRunFailure(tx, run.id)
+          const failed = record === undefined ? { stepKind: 'none', errorClass: 'unknown' } : runFailureStep(record)
+          const at = run.completedAt ?? run.updatedAt
+
+          return runEvent(run, {
+            eventType: runFailedEvent,
+            at,
+            // A resumed Run that fails again fails anew.
+            occurrence: String(at.getTime()),
+            subjects,
+            data: {
+              runId: run.id,
+              loop: run.loopId,
+              ...(run.taskId === null ? undefined : { taskId: run.taskId }),
+              ...(run.purpose === null ? undefined : { purpose: run.purpose }),
+              ...failed,
+              ...subjects
+            }
+          })
+        })
+      )
+
+/** Records `run.question_asked` for a Question that opened in a Run. */
+export const runQuestionAskedIn = (
+  tx: Transaction,
+  run: RunRow,
+  question: { readonly id: string; readonly name: string; readonly at: Date }
+) =>
+  recordFor(tx, run, subjects =>
+    Effect.succeed(
+      runEvent(run, {
+        eventType: runQuestionAskedEvent,
+        at: question.at,
+        occurrence: question.id,
+        subjects,
+        data: {
+          runId: run.id,
+          questionId: question.id,
+          name: question.name,
+          // Until Questions are classified human-only.
+          humanOnly: false,
+          ...subjects
+        }
+      })
+    )
+  )

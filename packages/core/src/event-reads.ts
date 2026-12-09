@@ -12,13 +12,29 @@ export type EventSubject = {
   readonly kind: EventSubjectKind
   readonly key: string
   readonly drop?: readonly string[]
+  /** An Event that names no such subject is not checked for it; one that names it is. */
+  readonly optional?: true
 }
 
 export type ReadableEventType = { readonly subjects: readonly EventSubject[] }
 
+/** A Run in a Mission or Vision ended failed; only Kitman records it. */
+export const runFailedEvent = 'run.failed'
+
+/** A Question opened in a Run in a Mission or Vision; only Kitman records it. */
+export const runQuestionAskedEvent = 'run.question_asked'
+
+const runInMission: readonly EventSubject[] = [
+  { kind: 'run', key: 'runId' },
+  { kind: 'mission', key: 'missionId', optional: true },
+  { kind: 'vision', key: 'visionId', optional: true }
+]
+
 /** The Event types a Loop may read with `nextEvents`, each with the subjects its reader must see. */
 const readableEventTypes = {
-  'task.state_changed': { subjects: [{ kind: 'task', key: 'taskId' }] }
+  'task.state_changed': { subjects: [{ kind: 'task', key: 'taskId' }] },
+  [runFailedEvent]: { subjects: runInMission },
+  [runQuestionAskedEvent]: { subjects: runInMission }
 } satisfies Record<string, ReadableEventType>
 
 const registry = new Map<string, ReadableEventType>(Object.entries(readableEventTypes))

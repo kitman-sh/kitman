@@ -6,6 +6,8 @@ import {
   canonicalSha256,
   deliveryEvents,
   measureMovedEvent,
+  runFailedEvent,
+  runQuestionAskedEvent,
   type TriggerIngress,
   type Event,
   type RunActorRef
@@ -180,6 +182,24 @@ function validateAndAuthorize(input: { ingress: TriggerIngress; authorization: A
       'trigger_unauthorized',
       `Only Kitman records ${missionGateReadyEvent}, as a Mission's gate Task becomes ready`
     )
+  }
+
+  const runEventType = [runFailedEvent, runQuestionAskedEvent].find(
+    type =>
+      occurrence.eventType === type ||
+      occurrence.deduplication.scope.startsWith(`${type}:`) ||
+      occurrence.id.startsWith(`${type}:`)
+  )
+
+  if (
+    runEventType !== undefined &&
+    (occurrence.source.kind !== 'domain' ||
+      occurrence.source.producer.kind !== 'run' ||
+      occurrence.eventType !== runEventType ||
+      occurrence.subject?.kind !== 'run' ||
+      occurrence.subject.id !== occurrence.source.producer.id)
+  ) {
+    throw new ApplicationError('trigger_unauthorized', `Only Kitman records ${runEventType}, from its Runs`)
   }
 
   assertBoundedRunData(occurrence.payload.data)

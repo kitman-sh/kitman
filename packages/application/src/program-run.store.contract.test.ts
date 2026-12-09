@@ -11,6 +11,9 @@ import {
   JournalStepFailed,
   journalSuccess,
   JournalWaitTimedOut,
+  runFailedEvent,
+  runQuestionAskedEvent,
+  UnsupportedEventType,
   LiveEventTypes,
   nextEventsWait,
   mintStepCredential,
@@ -42,6 +45,7 @@ import {
   runJudgements,
   runMessages,
   members,
+  missions,
   notifications,
   organizations,
   pushOutbox,
@@ -71,6 +75,7 @@ import {
   taskTypes,
   teamDeliverySettings,
   users,
+  visions,
   workSessionUpdates,
   workUnits
 } from '@kitman/db'
@@ -90,6 +95,7 @@ import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Path from 'effect/Path'
 import * as Redacted from 'effect/Redacted'
 import * as Schedule from 'effect/Schedule'
+import * as Schema from 'effect/Schema'
 import { KitmanDb, KitmanDbLive, type KitmanDbValue } from './db'
 import { JudgeLauncher } from '@kitman/oversight'
 import { TasksLive } from '@kitman/tasks/infrastructure'
@@ -13328,6 +13334,206 @@ contract('ProgramRunStore journal against Postgres', () => {
         ])
       })
     )
+
+    describe('Run Events of Runs in a Mission or Vision', () => {
+      const visionId = `${id}-run-events-vision`
+      const missionId = `${id}-run-events-mission`
+      const otherMissionId = `${id}-run-events-other-mission`
+
+      const seedSubjects = withDb(db =>
+        Effect.gen(function* () {
+          yield* db
+            .insert(visions)
+            .values({ id: visionId, workspaceId, name: 'Calm delivery', status: 'active' })
+            .onConflictDoNothing()
+          yield* db
+            .insert(missions)
+            .values([
+              { id: missionId, workspaceId, name: 'Run events', status: 'active', visionId },
+              { id: otherMissionId, workspaceId, name: 'Elsewhere', status: 'active' }
+            ])
+            .onConflictDoNothing()
+        })
+      )
+
+      const admitWith = (more: {
+        readonly taskId?: string
+        readonly missionId?: string
+        readonly visionId?: string
+        readonly purpose?: string
+      }) =>
+        withStore(store =>
+          store.admit({
+            workspaceId,
+            teamId,
+            loop: loopSlug,
+            input: { name: 'Ada' },
+            actor: { actorType: 'human', actorId: 'user-1' },
+            requestedByUserId: 'user-1',
+            ...more
+          })
+        )
+
+      /** Fails the Run at its agent Step `implement` with an UnsupportedEventType. */
+      const failAtImplement = (runId: string) =>
+        Effect.gen(function* () {
+          const lease = leaseOf(yield* claimRun(runId))
+
+          const refused = yield* Schema.encodeEffect(UnsupportedEventType)(
+            UnsupportedEventType.make({ eventType: 'task.unknown' })
+          )
+
+          yield* withStore(store =>
+            store.deferredDone(lease, { name: 'agent_work/implement', exit: journalFailure(refused) })
+          )
+          yield* withStore(store => store.finish(lease, { status: 'failed', failureSummary: 'The agent gave up' }))
+        })
+
+      const readerAt = Effect.gen(function* () {
+        const admitted = yield* admitWith({})
+        const lease = leaseOf(yield* claimRun(admitted.id))
+        let batch = yield* readAfter(lease, 0, { types: [runFailedEvent, runQuestionAskedEvent] })
+
+        while (batch.more === true)
+          batch = yield* readAfter(lease, batch.cursor, { types: [runFailedEvent, runQuestionAskedEvent] })
+
+        return { lease, cursor: batch.cursor }
+      })
+
+      it.live('records run.failed with its purpose, Step, error class, Mission and Vision for a Run in a Mission', () =>
+        Effect.gen(function* () {
+          yield* run(seedSubjects)
+          const reader = yield* run(readerAt)
+          const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86650))
+
+          yield* run(withDb(db => db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId))))
+
+          const build = yield* run(admitWith({ taskId, purpose: 'pm:retry' }))
+
+          yield* run(failAtImplement(build.id))
+
+          const batch = yield* run(
+            readAfter(reader.lease, reader.cursor, { types: [runFailedEvent], correlate: { missionId } })
+          )
+
+          expect(
+            batch.events.map(event => ({ type: event.type, correlation: event.correlation, data: event.data }))
+          ).toEqual([
+            {
+              type: 'run.failed',
+              correlation: { missionId, visionId },
+              data: {
+                runId: build.id,
+                loop: build.loopId,
+                taskId,
+                purpose: 'pm:retry',
+                step: 'implement',
+                stepKind: 'agent',
+                errorClass: 'UnsupportedEventType',
+                missionId,
+                visionId
+              }
+            }
+          ])
+          expect(
+            (yield* run(
+              readAfter(reader.lease, reader.cursor, {
+                types: [runFailedEvent],
+                correlate: { missionId: otherMissionId }
+              })
+            )).events
+          ).toEqual([])
+          expect((yield* run(Effect.flatMap(RunService, runs => runs.get(build.id)))).purpose).toBe('pm:retry')
+        })
+      )
+
+      it.live('records run.question_asked as a Question opens in a Run started for a Mission', () =>
+        Effect.gen(function* () {
+          yield* run(seedSubjects)
+          const reader = yield* run(readerAt)
+          const asking = yield* run(admitWith({ missionId }))
+          const lease = leaseOf(yield* run(claimRun(asking.id)))
+
+          const question = yield* run(
+            withStore(store =>
+              store.putQuestion(lease, { step: 'scope', prompt: 'Which scope?', deferredName: 'ask/scope' })
+            )
+          )
+
+          yield* run(
+            withStore(store =>
+              store.putQuestion(lease, { step: 'scope', prompt: 'Which scope?', deferredName: 'ask/scope' })
+            )
+          )
+
+          const batch = yield* run(
+            readAfter(reader.lease, reader.cursor, { types: [runQuestionAskedEvent], correlate: { missionId } })
+          )
+
+          expect(batch.events.map(event => event.data)).toEqual([
+            { runId: asking.id, questionId: question.id, name: 'scope', humanOnly: false, missionId, visionId }
+          ])
+        })
+      )
+
+      it.live("records a Vision-only Run's Events with its Vision alone, and none for a Run in neither", () =>
+        Effect.gen(function* () {
+          yield* run(seedSubjects)
+          const reader = yield* run(readerAt)
+          const forVision = yield* run(admitWith({ visionId }))
+          const forNothing = yield* run(admitWith({}))
+
+          yield* run(failAtImplement(forVision.id))
+          yield* run(failAtImplement(forNothing.id))
+
+          const batch = yield* run(readAfter(reader.lease, reader.cursor, { types: [runFailedEvent] }))
+
+          const ours = batch.events.filter(
+            event => event.data.runId === forVision.id || event.data.runId === forNothing.id
+          )
+
+          expect(
+            ours.map(event => ({
+              correlation: event.correlation,
+              runId: event.data.runId,
+              missionId: event.data.missionId
+            }))
+          ).toEqual([{ correlation: { visionId }, runId: forVision.id, missionId: undefined }])
+        })
+      )
+
+      it.live(
+        "skips run.failed of a Run in a Team its reader's Delivery Owner cannot read, though its Mission is public",
+        () =>
+          Effect.gen(function* () {
+            yield* run(seedSubjects)
+            const privateTeamId = `${id}-run-events-private`
+
+            yield* run(
+              withDb(db =>
+                Effect.gen(function* () {
+                  yield* seedTeam(db, { workspaceId, teamId: privateTeamId, key: 'REP' })
+                  yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privateTeamId))
+                })
+              )
+            )
+
+            const reader = yield* run(readerAt)
+            const hidden = yield* run(admitWith({ missionId }))
+            const shown = yield* run(admitWith({ missionId }))
+
+            yield* run(withDb(db => db.update(runs).set({ teamId: privateTeamId }).where(eq(runs.id, hidden.id))))
+            yield* run(failAtImplement(hidden.id))
+            yield* run(failAtImplement(shown.id))
+
+            const batch = yield* run(
+              readAfter(reader.lease, reader.cursor, { types: [runFailedEvent], correlate: { missionId } })
+            )
+
+            expect(batch.events.map(event => event.data.runId)).toEqual([shown.id])
+          })
+      )
+    })
   })
 })
 

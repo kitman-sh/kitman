@@ -2086,6 +2086,8 @@ export const runs = pgTable(
     resumeRequested: boolean('resume_requested').default(false).notNull(),
     /** What the program may ask for: its declared capabilities as granted at admission. */
     grantedCapabilities: text('granted_capabilities').array(),
+    /** Why the Run was launched, such as `pm:retry`; a resume keeps it. */
+    purpose: text('purpose'),
     /** A Child Run's parent, and the deferred its result resolves there. */
     parentRunId: text('parent_run_id'),
     parentDeferredName: text('parent_deferred_name'),

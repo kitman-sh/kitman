@@ -1,4 +1,4 @@
-import { measureMovedEvent, type Event } from '@kitman/core'
+import { measureMovedEvent, runFailedEvent, runQuestionAskedEvent, type Event } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { missions, visionMeasureValues, visions } from '@kitman/db'
@@ -16,6 +16,15 @@ type Seen = Pick<Event, 'workspaceId' | 'eventType' | 'subject'> & { readonly pa
 const namedIn = (tx: Transaction, event: Seen) =>
   Effect.gen(function* () {
     if (event.subject?.kind === 'vision') return { missionId: undefined, visionIds: [event.subject.id] }
+
+    if (event.eventType === runFailedEvent || event.eventType === runQuestionAskedEvent) {
+      const data = RuntimeType.isJsonObject(event.payload?.data) ? event.payload.data : {}
+
+      return {
+        missionId: RuntimeType.isString(data.missionId) ? data.missionId : undefined,
+        visionIds: RuntimeType.isString(data.visionId) ? [data.visionId] : []
+      }
+    }
 
     if (
       (event.eventType !== missionCompletedEvent && event.eventType !== missionGateReadyEvent) ||

@@ -127,15 +127,8 @@ const failedTag = (exit: Schema.Json): string | undefined =>
     onSome: ({ cause }) => cause.flatMap(reason => (Schema.is(FailedReason)(reason) ? [reason.error._tag] : []))[0]
   })
 
-/** One Run's failure reduced to ADR-0111's structured facts; the newest failed Step is the one that failed the Run. */
-export const bugFailure = ({
-  run,
-  outline = [],
-  failedEntries,
-  agentAttempts,
-  failureCode
-}: RunFailureRecord): BugFailure => {
-  const failed = failedEntries
+const failedStepOf = ({ outline = [], failedEntries }: RunFailureRecord) =>
+  failedEntries
     .flatMap(entry => {
       const step = stepOf(outline, entry)
 
@@ -143,18 +136,39 @@ export const bugFailure = ({
     })
     .at(-1)
 
+const errorClassOf = (failed: ReturnType<typeof failedStepOf>, failureCode: string | undefined) => {
+  const chosen = failed === undefined ? failureCode : failedTag(failed.exit)
+
+  return isErrorClass(chosen) ? chosen : 'unknown'
+}
+
+/** The Step that failed the Run, by its name in the Loop, with its kind and error class; no step when none did. */
+export const runFailureStep = (record: RunFailureRecord) => {
+  const failed = failedStepOf(record)
+  const name = failed?.deferredName
+
+  return {
+    ...(name === undefined ? undefined : { step: agentRoundOf(name)?.step ?? name.slice(name.indexOf('/') + 1) }),
+    stepKind: failed?.kind ?? 'none',
+    errorClass: errorClassOf(failed, record.failureCode)
+  }
+}
+
+/** One Run's failure reduced to ADR-0111's structured facts; the newest failed Step is the one that failed the Run. */
+export const bugFailure = (record: RunFailureRecord): BugFailure => {
+  const { run, agentAttempts, failureCode } = record
+  const failed = failedStepOf(record)
+
   const harness =
     failed?.kind === 'agent'
       ? agentAttempts.findLast(attempt => attempt.deferredName === failed.deferredName)?.launchedHarness
       : undefined
 
-  const chosen = failed === undefined ? failureCode : failedTag(failed.exit)
-
   return {
     runId: run.id,
     stepKind: failed?.kind ?? 'none',
     harnessKind: isHarnessKind(harness) ? harness : 'none',
-    errorClass: isErrorClass(chosen) ? chosen : 'unknown'
+    errorClass: errorClassOf(failed, failureCode)
   }
 }
 

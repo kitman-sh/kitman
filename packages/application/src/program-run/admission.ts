@@ -85,6 +85,8 @@ export interface AdmissionStore {
     /** The Mission or Vision a Run with no Task works for; the caller has checked the requester can see it. */
     readonly missionId?: string
     readonly visionId?: string
+    /** Why the Run was launched, such as `pm:retry`. */
+    readonly purpose?: string
     /** The id the Run gets, when it was chosen before it was admitted. */
     readonly runId?: string
     /** The requester's dev version to run the Loop from, instead of resolving it. */
@@ -1011,6 +1013,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         ),
         contextJson: context,
         grantedCapabilities: granted,
+        ...(input.purpose === undefined ? undefined : { purpose: input.purpose }),
         ...(input.parent === undefined
           ? undefined
           : { parentRunId: input.parent.runId, parentDeferredName: input.parent.deferredName }),

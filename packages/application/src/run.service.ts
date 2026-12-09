@@ -1,3 +1,4 @@
+import { runQuestionAskedIn } from './run-events'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { redactCredentials } from '@kitman/core/redaction'
 import { currentDate } from '@kitman/core/time'
@@ -148,6 +149,7 @@ export function runFromRow(row: typeof runs.$inferSelect): Run {
     ...(row.loopVersion === null ? undefined : { loopVersion: row.loopVersion }),
     ...(row.continuesRunId === null ? undefined : { continuesRunId: row.continuesRunId }),
     ...(row.parentRunId === null ? undefined : { parentRunId: row.parentRunId }),
+    ...(row.purpose === null ? undefined : { purpose: row.purpose }),
     ...(row.outputJson === null ? undefined : { output: row.outputJson }),
     ...(row.failureSummary === null ? undefined : { failureSummary: safeFailureSummary(row.failureSummary) }),
     ...(row.latestClosureJson === null ? undefined : { closure: row.latestClosureJson }),
@@ -518,8 +520,10 @@ export const RunServiceLive = Layer.effect(
         if (endsStep) return questionFromRow(stored)
         const taken = yield* takeDueDefault(tx, stored, now)
 
-        if (taken === undefined)
+        if (taken === undefined) {
+          yield* runQuestionAskedIn(tx, run, { id: stored.id, name: stored.stepKey, at: now })
           yield* notify(tx, { run, kind: 'question_waiting', cause: asked.waitId, shown: row.stepKey })
+        }
 
         // Last, as the Task's row comes after the Run's rows that taking a default locks.
         if (split !== undefined) yield* confirmSplit(tx, run, split)

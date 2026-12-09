@@ -12,7 +12,7 @@ export const nextEventsDeferred = (step: string) =>
   DurableDeferred.make(nextEventsDeferredName(step), { success: LoopEvent, error: WaitTimedOut })
 
 export type NextEvents = {
-  /** Registered Event types only, such as `task.state_changed`; any other is refused with `UnsupportedEventType`. */
+  /** Registered Event types only, such as `task.state_changed`, `run.failed` or `run.question_asked`; any other is refused with `UnsupportedEventType`. */
   readonly types: readonly string[]
   readonly correlate?: { readonly missionId?: string; readonly visionId?: string; readonly parentRunId?: string }
   /** The cursor the last read returned; 0 reads from the Workspace's first Event. */

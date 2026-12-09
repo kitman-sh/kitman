@@ -1544,6 +1544,7 @@ export const RunOperationsLive = Layer.effect(
       readonly taskId?: string
       readonly missionId?: string | undefined
       readonly visionId?: string | undefined
+      readonly purpose?: string | undefined
       readonly runId?: string
       readonly actor: Actor
       readonly requestedByUserId: string
@@ -1564,6 +1565,7 @@ export const RunOperationsLive = Layer.effect(
         ...(input.taskId === undefined ? undefined : { taskId: input.taskId }),
         ...(input.missionId === undefined ? undefined : { missionId: input.missionId }),
         ...(input.visionId === undefined ? undefined : { visionId: input.visionId }),
+        ...(input.purpose === undefined ? undefined : { purpose: input.purpose }),
         ...(input.runId === undefined ? undefined : { runId: input.runId }),
         ...(input.devVersionId === undefined ? undefined : { devVersionId: input.devVersionId }),
         ...(input.launchWords === undefined ? undefined : { launchWords: input.launchWords }),
@@ -1825,6 +1827,7 @@ export const RunOperationsLive = Layer.effect(
               input: wantsTask && task !== undefined ? { taskId: task.id, ...launch.input } : launch.input,
               ...(task === undefined ? undefined : { taskId: task.id }),
               ...subject,
+              purpose: input.purpose,
               runId,
               actor: input.actor,
               requestedByUserId: input.requestedByUserId,

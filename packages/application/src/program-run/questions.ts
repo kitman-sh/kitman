@@ -23,6 +23,7 @@ import { ApplicationError, ApplicationNotFoundError, refuseClosed } from '../err
 import { notify, resolveRun } from '../notifications'
 import { offerResume, resolveDeferred, type Transaction } from '../program-journal'
 import { questionFromRow, questionRow } from '../run.service'
+import { runQuestionAskedIn } from '../run-events'
 import { teamDelivery } from '../team-delivery'
 import { approveVerificationIn, refuseSuggestedCommandIn } from '../verification.store'
 import { type ProgramLease, type StoreContext, requireGranted, rootRunOf } from './shared'
@@ -242,7 +243,7 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
           const defaultAt =
             question.default === undefined ? undefined : yield* defaultDueAt(tx, run, now, question.timeoutMillis)
 
-          yield* tx
+          const opened = yield* tx
             .insert(questions)
             .values({
               id: createId(),
@@ -268,6 +269,7 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
               }
             })
             .onConflictDoNothing()
+            .returning({ id: questions.id })
 
           const [stored] = yield* tx
             .select()
@@ -292,6 +294,7 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
 
           if (taken !== undefined) return taken
 
+          if (opened.length > 0) yield* runQuestionAskedIn(tx, run, { id: stored.id, name: stored.stepKey, at: now })
           yield* notify(tx, { run, kind: 'question_waiting', cause: stored.waitId, shown: stored.stepKey })
 
           return questionFromRow(stored)

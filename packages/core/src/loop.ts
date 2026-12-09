@@ -992,6 +992,9 @@ export const RunAlignment = Schema.Struct({
 
 export type RunAlignment = (typeof RunAlignment)['Type']
 
+/** Why a Run was launched: a short tag, such as `pm:retry`, `pm:narrowed`, `pm:takeover` or `pm:after-fix`. */
+export const RunPurpose = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80))
+
 export const Run = Schema.Struct({
   id: Id,
   workspaceId: Id,
@@ -1014,6 +1017,8 @@ export const Run = Schema.Struct({
   loopVersion: Schema.optionalKey(Schema.String),
   /** A Child Run's parent. */
   parentRunId: Schema.optionalKey(Id),
+  /** Why the Run was launched, such as `pm:retry`. */
+  purpose: Schema.optionalKey(RunPurpose),
   /** The earlier Run whose branch and ChangeRequest this Run continues. */
   continuesRunId: Schema.optionalKey(Id),
   waiting: Schema.optionalKey(Schema.Array(RunWaiting)),
@@ -1399,6 +1404,8 @@ export const RunStart = Schema.Struct({
   missionId: Schema.optionalKey(Id),
   /** The Vision a Run with no Task and no Mission works for, as a Vision's PM does. */
   visionId: Schema.optionalKey(Id),
+  /** Why the Run was launched, such as `pm:retry`; a resumed Run keeps it. */
+  purpose: Schema.optionalKey(RunPurpose),
   /** The Task Type a Task made from the words gets; the first with the inferred Outcome when left out. */
   taskTypeId: Schema.optionalKey(Id),
   /** Loop Input fields that win over inferred ones. */

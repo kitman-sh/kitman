@@ -2,12 +2,12 @@ import type { RunFailureRecord } from '@kitman/core/bug-evidence'
 import { runJournalActivities, runJournalDeferreds, runs, stepAttempts } from '@kitman/db'
 import { and, asc, eq, isNotNull, sql, type SQLWrapper } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
-import type { KitmanDbValue } from './db'
+import type { Transaction } from './program-journal'
 import { manifestOutline, runManifest } from './loop-catalog'
 
 const failed = (exit: SQLWrapper) => sql`${exit}->>'_tag' = 'Failure'`
 
-export const readRunFailure = (db: KitmanDbValue, runId: string) =>
+export const readRunFailure = (db: Transaction, runId: string) =>
   Effect.gen(function* () {
     const [run] = yield* db.select().from(runs).where(eq(runs.id, runId)).limit(1)
 

@@ -113,6 +113,8 @@ export const visibleEvents = <E extends Readable>(
       for (const subject of readableEventType(event.eventType)?.subjects ?? []) {
         const id = subjectId(subject, event.correlation, event.data)
 
+        if (id === undefined && subject.optional === true) continue
+
         if (id !== undefined && visible.get(subject.kind)?.has(id) === true) continue
 
         if (subject.drop === undefined) return []
