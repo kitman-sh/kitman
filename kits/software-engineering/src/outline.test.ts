@@ -60,7 +60,7 @@ describe('the shipped Loops read for their outlines', () => {
 
     expect(Object.fromEntries([...read].map(([id, outline]) => [id, stepsOf(outline).size]))).toEqual({
       backport: 5,
-      build: 45,
+      build: 48,
       deploy: 24,
       errand: 10,
       'file-tasks': 2,
@@ -238,7 +238,8 @@ describe('the shipped Loops read for their outlines', () => {
       'rallied',
       'opened',
       'standing',
-      'landed'
+      'landed',
+      'show-task'
     ])
     expect(own.flatMap(node => (node.kind === 'step' && node.step === 'writeBack' ? node.names : []))).toEqual([
       'write-back:started',

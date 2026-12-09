@@ -4,9 +4,12 @@ import {
   deliveryBase,
   evidenceGate,
   failsOn,
+  followUp,
   isBlocking,
   type LoopOutcome,
+  note,
   runContext,
+  step,
   taskCriteria,
   testsNotRunReasons,
   writeBack
@@ -291,6 +294,73 @@ const gated = ({
   }
 }
 
+/** Files the "Show: <criterion>" Task of one after-merge criterion; each visit is a Step of its own. */
+const showTask = step('show-task', {
+  payload: {
+    position: Schema.Finite,
+    url: Schema.String,
+    criterion: Schema.String,
+    detail: Schema.String,
+    merge: Schema.String
+  },
+  success: Schema.Struct({ taskId: Schema.String, taskKey: Schema.String }),
+  key: ({ position }) => String(position),
+  run: ({ url, criterion, detail, merge }) =>
+    followUp('file', {
+      kind: 'show',
+      subject: [criterion],
+      title: `Show: ${criterion}`,
+      body: [
+        'This acceptance criterion could only be shown after merge.',
+        `ChangeRequest: ${url}`,
+        `Implementer: ${detail}`,
+        merge
+      ].join('\n\n'),
+      acceptanceCriteria: [criterion],
+      promise: `The merged change shows: ${criterion}`,
+      outcome: 'investigation',
+      existing: 'keep'
+    })
+})
+
+/** Files one "Show: <criterion>" Task per after-merge criterion of a merged change; the followUp Step bounds its identity. */
+const shown = (url: string, built: Built, mergeRevision: string | undefined) =>
+  Effect.gen(function* () {
+    const merge =
+      mergeRevision === undefined
+        ? `The ChangeRequest was merged outside this Run; the last review read head ${built.revision}.`
+        : `Merged as ${mergeRevision}.`
+
+    const filed: { criterion: string; taskId: string; taskKey: string }[] = []
+    const entries = built.afterMerge ?? []
+
+    for (const [index, { criterion, detail }] of entries.entries()) {
+      const task = yield* showTask({ position: index + 1, url, criterion, detail, merge }).pipe(
+        // The Team has no state where a follow-up waits without starting a Run.
+        Effect.catchTag('StepFailed', error =>
+          error.code === 'follow_up_no_parked_state' ? Effect.undefined : Effect.fail(error)
+        )
+      )
+
+      if (task === undefined) {
+        const unfiled = entries.slice(index).map(entry => `- ${entry.criterion}`)
+
+        yield* note('show-tasks:unfiled', {
+          text: [
+            'These criteria can only be shown after merge and got no Show Task, because the Team has no state where a Task waits without starting a Run. They are still to show:',
+            ...unfiled
+          ].join('\n')
+        })
+
+        return filed
+      }
+
+      filed.push({ criterion, taskId: task.taskId, taskKey: task.taskKey })
+    }
+
+    return filed
+  })
+
 const outputOf = (
   input: Input,
   changeRequest: (typeof ChangeBuilt.Type)['changeRequest'],
@@ -310,7 +380,7 @@ const outputOf = (
  */
 const build = defineLoop({
   id: 'build',
-  version: '4.2.0',
+  version: '4.3.0',
   title: 'Build',
   intent: 'task',
   reviewsScope: true,
@@ -325,7 +395,15 @@ const build = defineLoop({
     { id: 'tidy', title: 'Tidy', loop: 'tidy' },
     { id: 'retry', title: 'Retry with a steer', loop: 'build' }
   ],
-  capabilities: ['agent_work', 'verify', 'change_request', 'write_back', 'post_comment', 'approve_change_request'],
+  capabilities: [
+    'agent_work',
+    'verify',
+    'change_request',
+    'write_back',
+    'post_comment',
+    'approve_change_request',
+    'create_tasks'
+  ],
   calls: (): readonly CalledLoop[] => [review, shepherd, build],
   run: input =>
     Effect.gen(function* () {
@@ -497,7 +575,19 @@ const build = defineLoop({
         ...ownDeliveryTarget(input)
       })
 
-      return { status: 'landed', output: { ...outputOf(input, changeRequest, built), landed: shepherded } }
+      const showTasks =
+        shepherded.status === 'merged' && taskId !== undefined
+          ? yield* shown(changeRequest.url, built, shepherded.revision)
+          : []
+
+      return {
+        status: 'landed',
+        output: {
+          ...outputOf(input, changeRequest, built),
+          landed: shepherded,
+          ...(showTasks.length === 0 ? undefined : { showTasks })
+        }
+      }
     }).pipe(
       Effect.map(end => end.output),
       Effect.tapErrorTag('BuildBlocked', () =>

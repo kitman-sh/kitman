@@ -135,6 +135,12 @@ export const ChangeBuilt = Schema.Struct({
   landed: Schema.optional(ShepherdOutput).annotate({
     description: 'What Shepherd did with the ChangeRequest, when the Build was told to land it.'
   }),
+  showTasks: Schema.optional(
+    Schema.Array(Schema.Struct({ criterion: Schema.String, taskId: Schema.String, taskKey: Schema.String }))
+  ).annotate({
+    description:
+      'The "Show: <criterion>" Task filed for each after-merge criterion once the change merged; absent when none was filed.'
+  }),
   next: Schema.Struct({ changeRequestId: Schema.String }).annotate({
     description: 'The input its Shepherd and Review offers start from.'
   }),
@@ -175,7 +181,7 @@ export type BuildOutput = typeof BuildOutput.Type
 export const isNothingToDo = (output: BuildOutput): output is typeof NothingToDo.Type => 'status' in output
 
 /** What a Build made, less its ChangeRequest and landing: a rebuild on that ChangeRequest replaces it. */
-export const Built = Schema.Struct(Struct.omit(ChangeBuilt.fields, ['changeRequest', 'landed', 'next']))
+export const Built = Schema.Struct(Struct.omit(ChangeBuilt.fields, ['changeRequest', 'landed', 'showTasks', 'next']))
 
 export const taskOf = (words: string | undefined) =>
   words === undefined ? 'the Task your brief describes.' : `this: ${words}`

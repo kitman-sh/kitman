@@ -3,6 +3,7 @@ import {
   agent,
   capabilitiesOf,
   defineLoop,
+  FollowUpRequest,
   scriptedFailure,
   StepFailed,
   testLoop,
@@ -4438,6 +4439,212 @@ describe('a Build gated on what its last review holds', () => {
 
           expect(unsettledOf(run)).toContain('test fails on the head tree tree-r1')
         }
+      })
+    ))
+})
+
+describe('build, landing a change with criteria shown after merge', () => {
+  const answer = (criterion: string) => ({
+    criterion,
+    status: 'after_merge',
+    detail: `${criterion.slice(0, 5)} needs traffic`
+  })
+
+  const confirming = (criteria: readonly string[]) => ({
+    met: true,
+    unmet: [],
+    criteria: criteria.map(criterion => ({ criterion, status: 'after_merge' as const })),
+    afterMerge: criteria
+  })
+
+  const mergedAt = (revision?: string) => ({
+    status: 'merged' as const,
+    reason: 'Merged',
+    fixRounds: 0,
+    replies: 0,
+    ...(revision === undefined ? undefined : { revision })
+  })
+
+  /** A followUp double that refuses what the Step would and files once per kind and subject, across Builds. */
+  const tracker = () => {
+    const requests: { readonly step: string; readonly request: typeof FollowUpRequest.Type }[] = []
+    const open = new Map<string, string>()
+
+    const run = (request: typeof FollowUpRequest.Type, step: string) =>
+      Effect.map(Schema.decodeEffect(FollowUpRequest)(request).pipe(Effect.orDie), decoded => {
+        const identity = JSON.stringify([decoded.kind, ...(decoded.subject ?? [])])
+        const known = open.get(identity)
+        const taskKey = known ?? `KIT-${open.size + 1}`
+
+        open.set(identity, taskKey)
+        requests.push({ step, request: decoded })
+
+        return { taskId: `task-${taskKey}`, taskKey, created: known === undefined, added: 0 }
+      })
+
+    return { requests, run }
+  }
+
+  const landing = (
+    criteria: readonly string[],
+    script: Partial<TestLoopScript> & { readonly followUp?: NonNullable<TestLoopScript['activities']>['followUp'] } = {}
+  ) => {
+    const { activities, noted } = host()
+
+    return Effect.map(
+      testLoop(build, {
+        context: buildContext,
+        input: { taskId: 'task-1', outcome: 'feature' },
+        verifications: { 'rallied/reviewed/verify': passing('r1') },
+        children: { 'rallied/reviewed/review': review([], [], confirming(criteria)), 'landed/land': mergedAt('m1') },
+        ...script,
+        activities: { ...activities, ...(script.followUp === undefined ? undefined : { followUp: script.followUp }) },
+        outputs: { ...synced, 'implemented/implement': { ...implemented, criteria: criteria.map(answer) } }
+      }),
+      run => ({ run, noted, output: Exit.isSuccess(run.result) ? changed(run.result.value) : undefined })
+    )
+  }
+
+  it('files one Show Task per criterion, with the merge revision and the detail, and names them in its Output', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const filing = tracker()
+        const { output } = yield* landing(['Scales', 'Hit rate is visible'], { followUp: { run: filing.run } })
+
+        expect(filing.requests.map(entry => entry.step)).toEqual(['show-task[1]/file', 'show-task[2]/file'])
+        expect(filing.requests[0]?.request).toMatchObject({
+          kind: 'show',
+          subject: ['Scales'],
+          title: 'Show: Scales',
+          acceptanceCriteria: ['Scales'],
+          promise: 'The merged change shows: Scales',
+          outcome: 'investigation',
+          existing: 'keep'
+        })
+        expect(filing.requests[0]?.request.body).toContain('m1')
+        expect(filing.requests[0]?.request.body).toContain('Scale needs traffic')
+        expect(filing.requests[0]?.request.body).toContain('https://code.example/acme/app/pull/7')
+        expect(output?.showTasks).toEqual([
+          { criterion: 'Scales', taskId: 'task-KIT-1', taskKey: 'KIT-1' },
+          { criterion: 'Hit rate is visible', taskId: 'task-KIT-2', taskKey: 'KIT-2' }
+        ])
+      })
+    ))
+
+  it('files them for a ChangeRequest merged outside the Run, with the head the last review read', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const filing = tracker()
+
+        const { output } = yield* landing(['Scales'], {
+          followUp: { run: filing.run },
+          children: { 'rallied/reviewed/review': review([], [], confirming(['Scales'])), 'landed/land': mergedAt() }
+        })
+
+        expect(filing.requests).toHaveLength(1)
+        expect(filing.requests[0]?.request.body).toContain('merged outside this Run')
+        expect(filing.requests[0]?.request.body).toContain('r1')
+        expect(output?.showTasks).toHaveLength(1)
+      })
+    ))
+
+  it('sends a long criterion whole, and tells criteria that differ only at their end apart, across Builds too', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const filing = tracker()
+        const huge = 'x'.repeat(25_000)
+        const first = `${'y'.repeat(450)} first`
+        const second = `${'y'.repeat(450)} second`
+
+        const long = yield* landing([huge, first, second], { followUp: { run: filing.run } })
+
+        expect(Exit.isSuccess(long.run.result)).toBe(true)
+        expect(filing.requests.map(entry => entry.request.subject)).toEqual([[huge], [first], [second]])
+        expect(new Set(long.output?.showTasks?.map(task => task.taskKey)).size).toBe(3)
+
+        const later = yield* landing([first], { followUp: { run: filing.run } })
+
+        expect(filing.requests[3]?.request).toMatchObject({ kind: 'show', subject: [first] })
+        expect(later.output?.showTasks).toEqual(long.output?.showTasks?.filter(task => task.criterion === first))
+      })
+    ))
+
+  it('files none when it does not merge, has nothing after merge, or has no Task', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const filing = tracker()
+        const followUp = { run: filing.run }
+
+        const open = yield* landing(['Scales'], {
+          followUp,
+          input: { taskId: 'task-1', outcome: 'feature', land: false }
+        })
+
+        expect(open.output).not.toHaveProperty('showTasks')
+
+        const takenOver = yield* landing(['Scales'], {
+          followUp,
+          children: {
+            'rallied/reviewed/review': review([merged('blocker', 'src/cache.ts', 40, 'The key ignores the locale')])
+          },
+          answers: { 'standing/unsettled': 'Taken over' }
+        })
+
+        expect(takenOver.run.childLaunches.map(child => child.step)).not.toContain('landed/land')
+        expect(takenOver.output).not.toHaveProperty('showTasks')
+
+        for (const status of ['ready', 'needs_you', 'handed_back'] as const) {
+          const unmerged = yield* landing(['Scales'], {
+            followUp,
+            children: {
+              'rallied/reviewed/review': review([], [], confirming(['Scales'])),
+              'landed/land': { ...mergedAt(), status }
+            }
+          })
+
+          expect(unmerged.output).not.toHaveProperty('showTasks')
+        }
+
+        const nothing = yield* landing([], { followUp })
+
+        expect(nothing.output).not.toHaveProperty('showTasks')
+
+        const taskless = yield* landing(['Scales'], { followUp, input: { ...words, land: true } })
+
+        expect(taskless.output).not.toHaveProperty('showTasks')
+        expect(filing.requests).toEqual([])
+      })
+    ))
+
+  it('completes and notes the criteria still to show when the Team has no state to park a Task in', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, noted, output } = yield* landing(['Scales', 'Hit rate is visible'], {
+          followUp: {
+            run: (_request: typeof FollowUpRequest.Type, step: string) =>
+              Effect.fail(new StepFailed({ step, reason: 'no parked state', code: 'follow_up_no_parked_state' }))
+          }
+        })
+
+        expect(Exit.isSuccess(run.result)).toBe(true)
+        expect(output).not.toHaveProperty('showTasks')
+        expect(noted).toHaveLength(1)
+        expect(noted[0]?.text).toContain('- Scales')
+        expect(noted[0]?.text).toContain('- Hit rate is visible')
+      })
+    ))
+
+  it('fails on any other followUp failure', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run } = yield* landing(['Scales'], {
+          followUp: {
+            run: (_request: typeof FollowUpRequest.Type, step: string) =>
+              Effect.fail(new StepFailed({ step, reason: 'down' }))
+          }
+        })
+
+        expect(Exit.isFailure(run.result)).toBe(true)
       })
     ))
 })

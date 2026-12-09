@@ -1003,6 +1003,22 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `RebuildUnchanged` | result | `built` |
 | `BuildBlocked` | error | `message` |
 
+### `show-task`
+
+Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../kits/software-engineering/src/build.ts) calls it. Called by Build.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `position` | `number` | yes |  |
+| `url` | `string` | yes |  |
+| `criterion` | `string` | yes |  |
+| `detail` | `string` | yes |  |
+| `merge` | `string` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ taskId: string; taskKey: string }` |
+
 ### `ranged`
 
 `steps.ranged` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/review.ts`](../../kits/software-engineering/src/review.ts). Called by Review.

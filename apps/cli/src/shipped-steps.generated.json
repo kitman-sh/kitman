@@ -52,6 +52,10 @@
       "name": "landed",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.landed"
+    },
+    {
+      "name": "show-task",
+      "from": "@kitman-sh/software-engineering"
     }
   ],
   "deploy": [
