@@ -1,6 +1,13 @@
-import { measureMovedEvent, runFailedEvent, runQuestionAskedEvent, type Event } from '@kitman/core'
+import {
+  measureMovedEvent,
+  readableEventType,
+  runFailedEvent,
+  runQuestionAskedEvent,
+  type Event,
+  type EventSubjectKind
+} from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import type { JsonValue } from '@kitman/core/runtime-type'
+import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import { missions, visionMeasureValues, visions } from '@kitman/db'
 import { readableMission, readableVision, type TeamReaderValue } from '@kitman/db/team-reader'
 import { valueSeen } from '@kitman/tasks/infrastructure'
@@ -9,8 +16,50 @@ import * as Effect from 'effect/Effect'
 import { missionCompletedEvent, missionGateReadyEvent } from './mission-event-names'
 import type { Transaction } from './program-journal'
 import { allRead, readersOf } from './release-trigger'
+import { readerSees, subjectIds } from './event-visibility'
 
-type Seen = Pick<Event, 'workspaceId' | 'eventType' | 'subject'> & { readonly payload?: { readonly data: JsonValue } }
+type Seen = Pick<Event, 'workspaceId' | 'eventType' | 'subject'> & {
+  readonly payload?: { readonly data: JsonValue }
+  readonly correlation?: JsonValue
+}
+
+const objectOf = (value: JsonValue | undefined): JsonObject => (RuntimeType.isJsonObject(value) ? value : {})
+
+/**
+ * The subjects of a readable Event type that a Run it starts or wakes is handed: every whole-Event and listed one, and
+ * each one whose fields a read would drop that its payload carries.
+ */
+const deliveredSubjects = (event: Seen) => {
+  const correlation = objectOf(event.correlation)
+  const data = objectOf(event.payload?.data)
+  const named = new Map<EventSubjectKind, Set<string>>()
+
+  for (const subject of readableEventType(event.eventType)?.subjects ?? [])
+    for (const id of subjectIds(subject, subject.drop === undefined ? correlation : {}, data))
+      named.set(subject.kind, (named.get(subject.kind) ?? new Set()).add(id))
+
+  return named
+}
+
+/** Whether every reader that is in the Workspace sees every subject named. */
+const subjectsSeenBy = (
+  tx: Transaction,
+  event: Seen,
+  named: ReadonlyMap<EventSubjectKind, ReadonlySet<string>>,
+  readers: readonly TeamReaderValue[]
+) =>
+  Effect.gen(function* () {
+    if (named.size === 0) return true
+
+    for (const reader of readers) {
+      const seen = yield* readerSees(tx, named, event.workspaceId, reader)
+
+      if (seen !== undefined && [...named].some(([kind, ids]) => [...ids].some(id => seen.get(kind)?.has(id) !== true)))
+        return false
+    }
+
+    return true
+  })
 
 /** The Mission and Visions the Event is about; none when they no longer all exist. */
 const namedIn = (tx: Transaction, event: Seen) =>
@@ -68,17 +117,25 @@ const valuesSeenIn = (tx: Transaction, event: Seen) =>
   })
 
 /**
- * Whether everyone who can see a Run in `teamId` (none: the whole Workspace) may see what the Event is about. Only a
- * private Vision's Events, a private Mission's completion and a movement computed from what a reader of its Vision no
- * longer sees are kept from anyone, and those of one deleted since from everyone.
+ * Whether everyone who can see a Run in `teamId` (none: the whole Workspace) may see what the Event is about. A
+ * readable Event naming a Task, Mission, Vision or Run one of them may not see, a private Vision's Events, a private
+ * Mission's completion and a movement computed from what a reader of its Vision no longer sees are kept from anyone,
+ * and those of one deleted since from everyone.
  */
 export const eventSeenIn = (tx: Transaction, event: Seen, teamId: string | null | undefined) =>
   Effect.gen(function* () {
     const named = yield* namedIn(tx, event)
+    const delivered = deliveredSubjects(event)
+
+    if (named === undefined && delivered.size === 0) return true
+
+    if (named !== undefined && 'missing' in named) return false
+
+    const readers = teamId === null || teamId === undefined ? [{ person: undefined }] : yield* readersOf(tx, teamId)
+
+    if (!(yield* subjectsSeenBy(tx, event, delivered, readers))) return false
 
     if (named === undefined) return true
-
-    if ('missing' in named) return false
 
     const found = yield* tx
       .select({ visibility: visions.visibility })
@@ -86,8 +143,6 @@ export const eventSeenIn = (tx: Transaction, event: Seen, teamId: string | null 
       .where(and(inArray(visions.id, named.visionIds), eq(visions.workspaceId, event.workspaceId)))
 
     if (found.length < named.visionIds.length || !(yield* valuesSeenIn(tx, event))) return false
-
-    const readers = teamId === null || teamId === undefined ? [{ person: undefined }] : yield* readersOf(tx, teamId)
 
     const readable = (reader: TeamReaderValue): SQL | undefined =>
       and(

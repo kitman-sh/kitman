@@ -33,11 +33,13 @@ export const filterMatches = (filter: JsonValue | null | undefined, data: JsonVa
     return (Array.isArray(actual) ? actual : [actual]).some(value => wanted.includes(value ?? null))
   })
 
-/** Whether an Event's correlation holds every key `correlate` names. */
+/** Whether an Event's correlation holds every key `correlate` names, as its value or in its list. */
 export const correlates = (correlate: JsonValue | undefined, correlation: JsonValue) =>
-  Object.entries(RuntimeType.isJsonObject(correlate) ? correlate : {}).every(
-    ([key, value]) => RuntimeType.isJsonObject(correlation) && correlation[key] === value
-  )
+  Object.entries(RuntimeType.isJsonObject(correlate) ? correlate : {}).every(([key, value]) => {
+    const held = RuntimeType.isJsonObject(correlation) ? correlation[key] : undefined
+
+    return held === value || (Array.isArray(held) && held.includes(value))
+  })
 
 /** A ChangeRequest closing or merging ends every wait on it, whatever Event the wait was for. */
 export const closedEvent = 'change_request.closed'
@@ -176,8 +178,10 @@ export const resolveEventWaits = (tx: Transaction, event: Event, now: Date, star
       ) ||
       (closing && closes(event.payload.data, wait))
 
-    const wakesRead = ({ wait, run }: (typeof open)[number]) =>
-      correlates(RuntimeType.isJsonObject(wait.filterJson) ? wait.filterJson.correlate : undefined, event.correlation)
+    const wakesRead = ({ wait, run }: (typeof open)[number]) => {
+      const correlate = RuntimeType.isJsonObject(wait.filterJson) ? wait.filterJson.correlate : undefined
+
+      return correlates(correlate, event.correlation)
         ? Effect.map(
             visibleEvents(
               tx,
@@ -185,9 +189,10 @@ export const resolveEventWaits = (tx: Transaction, event: Event, now: Date, star
               event.workspaceId,
               { person: deliveryOwnerOf(run) }
             ),
-            shown => shown.length > 0
+            shown => shown.some(seen => correlates(correlate, seen.correlation))
           )
         : Effect.succeed(false)
+    }
 
     const seenIn = new Map<string | null, boolean>()
 

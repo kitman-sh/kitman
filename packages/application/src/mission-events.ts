@@ -1,10 +1,11 @@
-import { canonicalSha256, type Event } from '@kitman/core'
-import { changeRequests, changeRequestTasks, releaseCommits, type releases } from '@kitman/db'
+import type { Event } from '@kitman/core'
+import { changeRequests, changeRequestTasks, missions, releaseCommits, type releases } from '@kitman/db'
 import {
   MissionEvents,
   Notifications,
   type MissionCompleted,
   type MissionCompletion,
+  type MissionFieldChanged,
   type MissionGateReady
 } from '@kitman/tasks/application'
 import { gatherBeforeCommit, type Gathering } from '@kitman/db/pg'
@@ -22,9 +23,17 @@ import {
   missionCompletedScope,
   missionGateReadyEvent,
   missionGateReadyIdPrefix,
-  missionGateReadyScope
+  missionGateReadyScope,
+  pmEventKeys
 } from './mission-event-names'
 import type { Transaction } from './program-journal'
+import { missionCorrelation, pmEvent } from './pm-event-envelope'
+
+export const missionStatusChangedEvent = 'mission.status_changed'
+
+export const missionLeadChangedEvent = 'mission.lead_changed'
+
+export const missionVisionChangedEvent = 'mission.vision_changed'
 
 export { missionCompletedEvent, missionGateReadyEvent } from './mission-event-names'
 
@@ -32,6 +41,7 @@ type MissionEventOf = {
   readonly eventType: string
   readonly workspaceId: string
   readonly missionId: string
+  readonly visionId?: string | undefined
   readonly at: Date
   /** Unique per occurrence within the Mission. */
   readonly occurrence: string
@@ -46,6 +56,7 @@ const completedEvent = (completed: MissionCompleted): Event =>
     eventType: missionCompletedEvent,
     workspaceId: completed.workspaceId,
     missionId: completed.missionId,
+    visionId: completed.visionId,
     at: completed.at,
     occurrence: String(completed.revision),
     scope: `${missionCompletedScope}${completed.missionId}`,
@@ -65,6 +76,7 @@ const gateReadyEvent = (ready: MissionGateReady): Event => {
     eventType: missionGateReadyEvent,
     workspaceId: ready.workspaceId,
     missionId: ready.missionId,
+    visionId: ready.visionId,
     at: ready.at,
     occurrence,
     scope: `${missionGateReadyScope}${ready.missionId}`,
@@ -74,43 +86,58 @@ const gateReadyEvent = (ready: MissionGateReady): Event => {
   })
 }
 
-const missionEvent = (of: MissionEventOf): Event => {
-  const time = of.at.toISOString()
-  const { scope, id, data } = of
-  const producer = { kind: 'task_management', id: of.workspaceId }
+const missionEvent = (of: MissionEventOf): Event =>
+  pmEvent({
+    eventType: of.eventType,
+    workspaceId: of.workspaceId,
+    producer: 'task_management',
+    subject: { kind: 'mission', id: of.missionId },
+    version: of.version,
+    at: of.at,
+    id: of.id,
+    scope: of.scope,
+    occurrence: of.occurrence,
+    correlation: missionCorrelation(of.missionId, of.visionId),
+    data: of.data
+  })
+
+/** The Vision a Mission serves now, if any. */
+const visionOf = (tx: Transaction, missionId: string) =>
+  Effect.map(
+    tx.select({ visionId: missions.visionId }).from(missions).where(eq(missions.id, missionId)).limit(1),
+    ([row]) => row?.visionId ?? undefined
+  ).pipe(Effect.orDie)
+
+const changedEvent = (eventType: string, changed: MissionFieldChanged, visionId: string | undefined): Event => {
+  const { scope, id } = pmEventKeys(eventType, changed.missionId, changed.occurrence)
+
+  return missionEvent({
+    eventType,
+    workspaceId: changed.workspaceId,
+    missionId: changed.missionId,
+    visionId,
+    at: changed.at,
+    occurrence: changed.occurrence,
+    scope,
+    id,
+    version: changed.at.getTime(),
+    data: {
+      missionId: changed.missionId,
+      ...(visionId === undefined ? undefined : { visionId }),
+      ...(changed.from === undefined ? undefined : { from: changed.from }),
+      ...(changed.to === undefined ? undefined : { to: changed.to })
+    }
+  })
+}
+
+/** `mission.vision_changed`, correlated to the Vision it left and the one it joined. */
+const visionChangedEvent = (changed: MissionFieldChanged): Event => {
+  const event = changedEvent(missionVisionChangedEvent, changed, undefined)
+  const visions = [changed.from, changed.to].filter(visionId => visionId !== undefined)
 
   return {
-    contractVersion: 'run.v1',
-    id,
-    workspaceId: of.workspaceId,
-    sourceKind: 'domain',
-    eventType: of.eventType,
-    source: {
-      kind: 'domain',
-      producer,
-      transactionId: id,
-      eventId: id,
-      aggregate: { kind: 'mission', id: of.missionId },
-      aggregateVersion: of.version
-    },
-    auth: { mode: 'transactional_outbox', producer, transactionId: id },
-    subject: { kind: 'mission', id: of.missionId },
-    correlation: {},
-    occurredAt: time,
-    receivedAt: time,
-    ordering: { key: `mission:${of.missionId}`, guarantee: 'transaction', gapPolicy: 'process_arrival' },
-    payload: {
-      schema: {
-        kind: 'typebox_ref',
-        name: of.eventType,
-        version: '1',
-        sha256: canonicalSha256({ eventType: of.eventType, version: '1' })
-      },
-      data,
-      digest: canonicalSha256(data)
-    },
-    deduplication: { scope, keyDigest: canonicalSha256(of.occurrence), basis: 'transaction_event' },
-    createdAt: time
+    ...event,
+    correlation: { missionId: changed.missionId, ...(visions.length === 0 ? undefined : { visionId: visions }) }
   }
 }
 
@@ -124,6 +151,15 @@ const recorderOn = (tx: Transaction, notifications: typeof Notifications.Service
 
   return {
     completed: (completed: MissionCompleted) => record(completedEvent(completed)),
+    statusChanged: (changed: MissionFieldChanged) =>
+      Effect.flatMap(visionOf(tx, changed.missionId), visionId =>
+        record(changedEvent(missionStatusChangedEvent, changed, visionId))
+      ),
+    leadChanged: (changed: MissionFieldChanged) =>
+      Effect.flatMap(visionOf(tx, changed.missionId), visionId =>
+        record(changedEvent(missionLeadChangedEvent, changed, visionId))
+      ),
+    visionChanged: (changed: MissionFieldChanged) => record(visionChangedEvent(changed)),
     gateReady: (ready: MissionGateReady) =>
       Effect.gen(function* () {
         yield* record(gateReadyEvent(ready))

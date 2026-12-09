@@ -13,3 +13,44 @@ export const missionGateReadyEvent = 'mission.gate_ready'
 export const missionGateReadyScope = 'mission_gate_ready:'
 
 export const missionGateReadyIdPrefix = 'mission-gate-ready:'
+
+/** Who records an Event a PM drives on: Task Management, or Kitman's record of Releases and Deploys. */
+export type PmEventProducer = 'task_management' | 'release_records'
+
+type KitmanRecorded = {
+  readonly producer: PmEventProducer
+  /** Where its deduplication scopes start. */
+  readonly scope: string
+  /** Where its Event IDs start. */
+  readonly idPrefix: string
+}
+
+const recordedBy = (eventType: string, producer: PmEventProducer): readonly [string, KitmanRecorded] => {
+  const name = eventType.replace('.', '_')
+
+  return [eventType, { producer, scope: `${name}:`, idPrefix: `${name.replaceAll('_', '-')}:` }]
+}
+
+/**
+ * The Events a PM drives on that only Kitman records, from its own records, and the deduplication scopes and Event IDs
+ * they start with; Event ingress refuses each from anywhere else, and its scopes and IDs to any other Event.
+ */
+export const kitmanRecordedPmEvents: ReadonlyMap<string, KitmanRecorded> = new Map([
+  recordedBy('milestone.closed', 'task_management'),
+  recordedBy('mission.status_changed', 'task_management'),
+  recordedBy('mission.vision_changed', 'task_management'),
+  recordedBy('mission.lead_changed', 'task_management'),
+  recordedBy('vision.status_changed', 'task_management'),
+  recordedBy('vision.owner_changed', 'task_management'),
+  recordedBy('release.finished', 'release_records'),
+  recordedBy('mission.deploy_finished', 'release_records')
+])
+
+/** The deduplication scope and Event ID of one occurrence of a Kitman-recorded PM Event about `of`. */
+export const pmEventKeys = (eventType: string, of: string, occurrence: string) => {
+  const recorded = kitmanRecordedPmEvents.get(eventType)
+
+  if (recorded === undefined) throw new Error(`${eventType} is not a Kitman-recorded PM Event`)
+
+  return { scope: `${recorded.scope}${of}`, id: `${recorded.idPrefix}${of}:${occurrence}` }
+}

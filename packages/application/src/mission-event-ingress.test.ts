@@ -48,6 +48,27 @@ describe('mission.completed at Event ingress', () => {
   })
 })
 
+describe('Events a PM drives on at Event ingress', () => {
+  test.each([
+    ['milestone.closed', 'milestone_closed:milestone-1', 'milestone-closed:milestone-1:task-1:2'],
+    ['mission.status_changed', 'mission_status_changed:mission-1', 'mission-status-changed:mission-1:2'],
+    ['mission.lead_changed', 'mission_lead_changed:mission-1', 'mission-lead-changed:mission-1:2'],
+    ['mission.vision_changed', 'mission_vision_changed:mission-1', 'mission-vision-changed:mission-1:2'],
+    ['vision.status_changed', 'vision_status_changed:vision-1', 'vision-status-changed:vision-1:2'],
+    ['vision.owner_changed', 'vision_owner_changed:vision-1', 'vision-owner-changed:vision-1:2'],
+    ['release.finished', 'release_finished:run-1', 'release-finished:run-1:mission-1:1'],
+    ['mission.deploy_finished', 'mission_deploy_finished:run-1', 'mission-deploy-finished:run-1:mission-1:1']
+  ])('refuses %s from anyone but Kitman, by its name, its deduplication scope or its ID', (eventType, scope, id) => {
+    expect(ingest(manual(eventType, 'manual'))).toThrow(`Only Kitman records ${eventType}`)
+    expect(ingest(manual('mission.signalled', scope))).toThrow(`Only Kitman records ${eventType}`)
+    expect(ingest(manual('mission.signalled', 'manual', id))).toThrow(`Only Kitman records ${eventType}`)
+  })
+
+  test('leaves deploy.finished to anyone who may post it', () => {
+    expect(ingest(manual('deploy.finished', 'manual'))).not.toThrow()
+  })
+})
+
 describe('run.failed and run.question_asked at Event ingress', () => {
   test('are refused from anyone but a Run, by their name, their deduplication scope or their ID', () => {
     expect(ingest(manual('run.failed', 'manual'))).toThrow('Only Kitman records run.failed')

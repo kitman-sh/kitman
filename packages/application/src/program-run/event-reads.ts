@@ -13,7 +13,7 @@ import { eventSequences, events, runEventWaits } from '@kitman/db'
 import { and, asc, eq, gt, inArray, lte, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError } from '../errors'
-import { lockLeasedEventWaits } from '../event-waits'
+import { correlates, lockLeasedEventWaits } from '../event-waits'
 import { visibleEvents } from '../event-visibility'
 import { deliveryOwnerOf } from '../notifications'
 import { type ProgramLease, type StoreContext, requireRunLease } from './shared'
@@ -96,9 +96,9 @@ export const eventReadsStore = ({ db }: StoreContext): EventReadsStore => ({
             .limit(1))[0]?.last ??
           0
 
-        // Typed, as a wake compares them: a recorded 42 is not the asked-for "42".
+        // Typed, as a wake compares them: a recorded 42 is not the asked-for "42". A recorded list holds each of its ids.
         const correlated = Object.entries(read.correlate ?? {}).flatMap(([key, value]) =>
-          value === undefined ? [] : [sql`${events.correlationJson} -> ${key} = ${encodeJsonStringSync(value)}::jsonb`]
+          value === undefined ? [] : [sql`${events.correlationJson} -> ${key} @> ${encodeJsonStringSync(value)}::jsonb`]
         )
 
         const page = (after: number, limit: number) =>
@@ -148,7 +148,8 @@ export const eventReadsStore = ({ db }: StoreContext): EventReadsStore => ({
           for (const row of rows) {
             const event = shown.get(row.sequence)
 
-            if (event !== undefined) {
+            // A correlation key the reader may not see is left out, so the Event does not answer a read narrowed by it.
+            if (event !== undefined && correlates({ ...read.correlate }, event.correlation)) {
               const readEvent = {
                 sequence: event.sequence,
                 id: event.id,

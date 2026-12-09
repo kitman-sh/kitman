@@ -14,6 +14,34 @@ const subjectId = (subject: EventSubject, correlation: JsonObject, data: JsonObj
   return RuntimeType.isString(id) ? id : undefined
 }
 
+/** The ids an `each` subject lists, in its correlation and its payload. */
+const listedIds = (subject: EventSubject, correlation: JsonObject, data: JsonObject) =>
+  [correlation[subject.key], data[subject.key]].flatMap(listed =>
+    Array.isArray(listed) ? listed.filter(RuntimeType.isString) : []
+  )
+
+/** The ids a subject names: its lists for an `each` subject, else its one id. */
+export const subjectIds = (subject: EventSubject, correlation: JsonObject, data: JsonObject): readonly string[] => {
+  if (subject.each === undefined) {
+    const id = subjectId(subject, correlation, data)
+
+    return id === undefined ? [] : [id]
+  }
+
+  return listedIds(subject, correlation, data)
+}
+
+/** Each subject kind's ids an Event of a readable type names. */
+export const subjectsNamed = (eventType: string, correlation: JsonObject, data: JsonObject) => {
+  const named = new Map<EventSubjectKind, Set<string>>()
+
+  for (const subject of readableEventType(eventType)?.subjects ?? [])
+    for (const id of subjectIds(subject, correlation, data))
+      named.set(subject.kind, (named.get(subject.kind) ?? new Set()).add(id))
+
+  return named
+}
+
 /** Each subject kind's rows, and which of them a reader may see. */
 const subjectTables = {
   task: {
@@ -46,7 +74,7 @@ const subjectTables = {
  * Whether the reader is in the Workspace, and of `wanted`, the subjects of each kind it may see, in one statement, so
  * both are as they stood at one moment.
  */
-const readerSees = (
+export const readerSees = (
   tx: Transaction,
   wanted: ReadonlyMap<EventSubjectKind, ReadonlySet<string>>,
   workspaceId: string,
@@ -96,11 +124,8 @@ export const visibleEvents = <E extends Readable>(
     const wanted = new Map<EventSubjectKind, Set<string>>()
 
     for (const event of recorded)
-      for (const subject of readableEventType(event.eventType)?.subjects ?? []) {
-        const id = subjectId(subject, event.correlation, event.data)
-
-        if (id !== undefined) wanted.set(subject.kind, (wanted.get(subject.kind) ?? new Set()).add(id))
-      }
+      for (const [kind, ids] of subjectsNamed(event.eventType, event.correlation, event.data))
+        for (const id of ids) wanted.set(kind, (wanted.get(kind) ?? new Set()).add(id))
 
     // The subject checks only narrow by private Teams, Missions and Visions, so a former member sees nothing at all.
     const visible = yield* readerSees(tx, wanted, workspaceId, reader)
@@ -108,21 +133,42 @@ export const visibleEvents = <E extends Readable>(
     if (visible === undefined) return []
 
     return recorded.flatMap((event): E[] => {
-      let data = event.data
+      let { correlation, data } = event
 
       for (const subject of readableEventType(event.eventType)?.subjects ?? []) {
+        const seen = visible.get(subject.kind)
+
+        if (subject.each !== undefined) {
+          const narrow = (held: JsonObject): JsonObject => {
+            const listed = held[subject.key]
+
+            return Array.isArray(listed)
+              ? { ...held, [subject.key]: listed.filter(id => RuntimeType.isString(id) && seen?.has(id) === true) }
+              : held
+          }
+
+          correlation = narrow(correlation)
+          data = narrow(data)
+          continue
+        }
+
         const id = subjectId(subject, event.correlation, event.data)
 
         if (id === undefined && subject.optional === true) continue
 
-        if (id !== undefined && visible.get(subject.kind)?.has(id) === true) continue
+        if (id !== undefined && seen?.has(id) === true) continue
 
         if (subject.drop === undefined) return []
+
         const dropped = new Set(subject.drop)
 
-        data = Object.fromEntries(Object.entries(data).filter(([field]) => !dropped.has(field)))
+        const kept = (held: JsonObject) =>
+          Object.fromEntries(Object.entries(held).filter(([field]) => !dropped.has(field)))
+
+        correlation = kept(correlation)
+        data = kept(data)
       }
 
-      return [{ ...event, data }]
+      return [{ ...event, correlation, data }]
     })
   })

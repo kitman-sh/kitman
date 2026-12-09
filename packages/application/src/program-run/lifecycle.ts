@@ -34,6 +34,7 @@ import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'dr
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import { buildEndedIn } from '../catalog-measures'
+import { deployFinishedIn, releaseFinishedIn } from '../release-events'
 import { readyAfterRunIn } from '../change-request-ready-after'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { notifySettled, resolveRun } from '../notifications'
@@ -650,6 +651,8 @@ const stopIn = (
       yield* notifySettled(tx, stopped, byUserId)
       yield* readyAfterRunIn(tx, stopped, now)
       yield* buildEndedIn(tx, stopped)
+      yield* deployFinishedIn(tx, stopped)
+      yield* releaseFinishedIn(tx, stopped)
     }
 
     // Last: it takes the Run's Intent lock, after every Task row this transaction locks.

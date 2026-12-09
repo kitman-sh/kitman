@@ -1,11 +1,45 @@
 import { canonicalSha256, measureMovedEvent, type Event } from '@kitman/core'
-import { Notifications, VisionEventAdmission, type MeasureMoved } from '@kitman/tasks/application'
+import {
+  Notifications,
+  VisionEventAdmission,
+  type MeasureMoved,
+  type VisionFieldChanged
+} from '@kitman/tasks/application'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { KitmanDb } from './db'
 import { storeEventIn } from './event.service'
 import { intakeIn } from './program-events'
 import type { Transaction } from './program-journal'
+import { pmEventKeys } from './mission-event-names'
+import { pmEvent } from './pm-event-envelope'
+
+export const visionStatusChangedEvent = 'vision.status_changed'
+
+export const visionOwnerChangedEvent = 'vision.owner_changed'
+
+/** A change of one of the Vision's fields; it names the Vision only, as no Mission changed. */
+const visionChangedOf = (eventType: string, changed: VisionFieldChanged): Event => {
+  const { scope, id } = pmEventKeys(eventType, changed.visionId, changed.occurrence)
+
+  return pmEvent({
+    eventType,
+    workspaceId: changed.workspaceId,
+    producer: 'task_management',
+    subject: { kind: 'vision', id: changed.visionId },
+    version: changed.at.getTime(),
+    at: changed.at,
+    id,
+    scope,
+    occurrence: changed.occurrence,
+    correlation: { visionId: changed.visionId },
+    data: {
+      visionId: changed.visionId,
+      ...(changed.from === undefined ? undefined : { from: changed.from }),
+      ...(changed.to === undefined ? undefined : { to: changed.to })
+    }
+  })
+}
 
 /** The `vision.measure_moved` Event of one recorded value; the value's id keeps it to one. */
 export const measureMovedOf = (moved: MeasureMoved): Event => {
@@ -41,7 +75,7 @@ export const measureMovedOf = (moved: MeasureMoved): Event => {
     },
     auth: { mode: 'transactional_outbox', producer, transactionId: id },
     subject: { kind: 'vision', id: moved.visionId },
-    correlation: {},
+    correlation: { visionId: moved.visionId },
     occurredAt: time,
     receivedAt: time,
     ordering: { key: `vision:${moved.visionId}`, guarantee: 'transaction', gapPolicy: 'process_arrival' },
@@ -74,11 +108,17 @@ export const VisionEventAdmissionLive = Layer.effect(
 export const visionEventsOn = (
   tx: Transaction,
   notifications: typeof Notifications.Service
-): typeof VisionEventAdmission.Service => ({
-  measureMoved: moved =>
-    Effect.flatMap(storeEventIn(tx, measureMovedOf(moved)), event => intakeIn(tx, event)).pipe(
+): typeof VisionEventAdmission.Service => {
+  const record = (occurrence: Event) =>
+    Effect.flatMap(storeEventIn(tx, occurrence), event => intakeIn(tx, event)).pipe(
       Effect.asVoid,
       Effect.provideService(Notifications, notifications),
       Effect.orDie
     )
-})
+
+  return {
+    measureMoved: moved => record(measureMovedOf(moved)),
+    statusChanged: changed => record(visionChangedOf(visionStatusChangedEvent, changed)),
+    ownerChanged: changed => record(visionChangedOf(visionOwnerChangedEvent, changed))
+  }
+}

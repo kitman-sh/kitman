@@ -10,6 +10,8 @@ type TaskEventFields = {
   readonly data: Event['payload']['data']
   readonly deduplicationScope: string
   readonly at: Date
+  /** What else it correlates with, such as the Task's Mission and Vision. */
+  readonly correlation?: { readonly missionId?: string; readonly visionId?: string }
 }
 
 /** The Kitman Event Task Management records about one Task. */
@@ -35,7 +37,7 @@ export const taskEvent = (fields: TaskEventFields): Event => {
     },
     auth: { mode: 'transactional_outbox', producer, transactionId: id },
     subject: { kind: 'task', id: taskId },
-    correlation: { taskId },
+    correlation: { ...fields.correlation, taskId },
     occurredAt: time,
     receivedAt: time,
     ordering: { key: `task:${taskId}`, guarantee: 'transaction', gapPolicy: 'process_arrival' },

@@ -1,5 +1,5 @@
 import type { Event } from '@kitman/core'
-import { labels } from '@kitman/db'
+import { labels, missions } from '@kitman/db'
 import { gatherBeforeCommit, type Gathering } from '@kitman/db/pg'
 import { Notifications, TaskEventAdmission, type RecordedTaskEvent } from '@kitman/tasks/application'
 import type { Task } from '@kitman/tasks/domain'
@@ -14,6 +14,7 @@ import { storeEventIn } from './event.service'
 import { intakeIn, type ListingsRead } from './program-events'
 import { type Closing, releaseDueIn } from './release-trigger'
 import { epicReadyIn } from './delivery-target'
+import { milestoneClosedIn, type MilestoneClosing } from './milestone-events'
 import type { Transaction } from './program-journal'
 import { Intents } from '@kitman/oversight'
 import { intentsOn } from './oversight'
@@ -85,7 +86,10 @@ const occurrencesOf = (
     Match.orElse((): readonly Occurrence[] => [])
   )
 
-const kitmanEvent = (task: Task, at: Date, occurrence: Occurrence): Event =>
+/** The Mission and Vision a Task's state change correlates with, as the Task stands. */
+type Placed = { readonly missionId?: string; readonly visionId?: string }
+
+const kitmanEvent = (task: Task, at: Date, occurrence: Occurrence, placed: Placed = {}): Event =>
   taskEvent({
     id: occurrence.id,
     workspaceId: task.workspaceId,
@@ -101,8 +105,36 @@ const kitmanEvent = (task: Task, at: Date, occurrence: Occurrence): Event =>
       ...occurrence.changed
     },
     deduplicationScope: 'task_event',
-    at
+    at,
+    ...(occurrence.eventType === 'task.state_changed' ? { correlation: placed } : undefined)
   })
+
+/** Each Mission's Vision, for the Missions these Tasks are in. */
+const visionsOf = (tx: Transaction, recorded: readonly RecordedTaskEvent[]) => {
+  const missionIds = [
+    ...new Set(recorded.flatMap(({ event }) => (event.task.projectId === undefined ? [] : [event.task.projectId])))
+  ]
+
+  return missionIds.length === 0
+    ? Effect.succeed(new Map<string, string>())
+    : Effect.map(
+        tx
+          .select({ id: missions.id, visionId: missions.visionId })
+          .from(missions)
+          .where(inArray(missions.id, missionIds)),
+        rows => new Map(rows.flatMap(row => (row.visionId === null ? [] : [[row.id, row.visionId] as const])))
+      )
+}
+
+const placedIn = (task: Task, visions: ReadonlyMap<string, string>): Placed => {
+  const missionId = task.projectId
+  const visionId = missionId === undefined ? undefined : visions.get(missionId)
+
+  return {
+    ...(missionId === undefined ? undefined : { missionId }),
+    ...(visionId === undefined ? undefined : { visionId })
+  }
+}
 
 const labelNamesOf = (tx: Transaction, recorded: readonly RecordedTaskEvent[]) => {
   const added = recorded.flatMap(({ event }) => (Predicate.isTagged(event, 'TaskLabelsChanged') ? event.added : []))
@@ -123,9 +155,12 @@ export const TaskEventAdmissionLive = Layer.effect(
     const notifications = yield* Notifications
 
     // Every Task a transaction closes, so Milestones closed together each see the others.
-    const closings: Gathering<Closing & { readonly byRelease: boolean }> = {
+    const closings: Gathering<Closing & MilestoneClosing & { readonly byRelease: boolean }> = {
       run: closed =>
         Effect.gen(function* () {
+          for (const closedMilestone of yield* milestoneClosedIn(db, closed))
+            yield* intakeIn(db, yield* storeEventIn(db, closedMilestone))
+
           // What a Release moved has shipped, so it is due no other.
           const unshipped = closed.filter(({ byRelease }) => !byRelease)
 
@@ -158,13 +193,16 @@ export const TaskEventAdmissionLive = Layer.effect(
         ? Effect.void
         : Effect.gen(function* () {
             const labelNames = yield* labelNamesOf(db, recorded)
+            const visions = yield* visionsOf(db, recorded)
             const read: ListingsRead = new Map()
 
             for (const entry of recorded) {
+              const placed = placedIn(entry.event.task, visions)
+
               for (const occurrence of occurrencesOf(entry, labelNames))
                 yield* intakeIn(
                   db,
-                  yield* storeEventIn(db, kitmanEvent(entry.event.task, entry.event.at, occurrence)),
+                  yield* storeEventIn(db, kitmanEvent(entry.event.task, entry.event.at, occurrence, placed)),
                   read
                 )
 
@@ -174,7 +212,13 @@ export const TaskEventAdmissionLive = Layer.effect(
                 if (byRelease && entry.event.fromCategory === 'completed') continue
 
                 // After every Task write in the transaction, and before its live events commit lock.
-                yield* gatherBeforeCommit(closings, { task: entry.event.task, at: entry.event.at, byRelease })
+                yield* gatherBeforeCommit(closings, {
+                  task: entry.event.task,
+                  at: entry.event.at,
+                  byRelease,
+                  fromCategory: entry.event.fromCategory,
+                  revision: entry.event.task.revision
+                })
               }
             }
           }).pipe(Effect.provideService(Notifications, notifications), Effect.orDie)

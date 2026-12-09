@@ -27,7 +27,8 @@ import {
   missionCompletedScope,
   missionGateReadyEvent,
   missionGateReadyIdPrefix,
-  missionGateReadyScope
+  missionGateReadyScope,
+  kitmanRecordedPmEvents
 } from './mission-event-names'
 import { ApplicationError, ApplicationNotFoundError, toApplicationError } from './errors'
 import { lockEventWaits } from './event-waits'
@@ -183,6 +184,18 @@ function validateAndAuthorize(input: { ingress: TriggerIngress; authorization: A
       `Only Kitman records ${missionGateReadyEvent}, as a Mission's gate Task becomes ready`
     )
   }
+
+  for (const [eventType, recorded] of kitmanRecordedPmEvents)
+    if (
+      (occurrence.eventType === eventType ||
+        occurrence.deduplication.scope.startsWith(recorded.scope) ||
+        occurrence.id.startsWith(recorded.idPrefix)) &&
+      (occurrence.source.kind !== 'domain' ||
+        occurrence.source.producer.kind !== recorded.producer ||
+        occurrence.eventType !== eventType)
+    ) {
+      throw new ApplicationError('trigger_unauthorized', `Only Kitman records ${eventType}`)
+    }
 
   const runEventType = [runFailedEvent, runQuestionAskedEvent].find(
     type =>

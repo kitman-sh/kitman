@@ -63,6 +63,7 @@ import {
   CatalogMeasures,
   Ids,
   MissionCompletion,
+  MissionEvents,
   MissionRepository,
   LabelRepository,
   TaskDeliveryRepository,
@@ -583,6 +584,7 @@ export const MissionCommandsLive = Layer.effect(
     const audit = yield* AuditLog
     const notifications = yield* Notifications
     const completion = yield* MissionCompletion
+    const missionEvents = yield* MissionEvents
 
     const recorded = (input: InWorkspace & ByActor, verb: string, projectId: MissionId) =>
       audit.record({
@@ -809,6 +811,19 @@ export const MissionCommandsLive = Layer.effect(
 
           yield* recorded(input, verb, next.id)
 
+          const revised = {
+            workspaceId: next.workspaceId,
+            missionId: next.id,
+            occurrence: String(next.revision),
+            at: yield* now
+          }
+
+          if (current.status !== next.status)
+            yield* missionEvents.statusChanged({ ...revised, from: current.status, to: next.status })
+
+          if (current.leadId !== next.leadId)
+            yield* missionEvents.leadChanged({ ...revised, from: current.leadId, to: next.leadId })
+
           // Who can see the Mission decides whether its work counts toward its Vision's catalog measures.
           if (current.visibility !== next.visibility || !sameMembers(current.memberIds, next.memberIds))
             yield* catalog.recompute(
@@ -936,8 +951,9 @@ export const MissionCommandsLive = Layer.effect(
           'updated',
           current =>
             Effect.gen(function* () {
-              // Gate membership and done-when are read under the lock every change that can complete it takes.
-              if (input.status !== undefined || input.gateTaskId !== undefined)
+              // Gate membership and done-when are read under the lock every change that can complete it takes; a lead
+              // change takes it too, as recording it takes the Event waits lock, which must come before the Mission row.
+              if (input.status !== undefined || input.gateTaskId !== undefined || input.leadId !== undefined)
                 yield* completion.lock(input.workspaceId)
 
               yield* refuseStranger(input.workspaceId, input.leadId)

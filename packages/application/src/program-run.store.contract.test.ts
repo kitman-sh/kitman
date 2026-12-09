@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from '@effect/vi
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import {
+  canonicalSha256,
   createId,
   journalEntryBytes,
   journalEntryMaxBytes,
@@ -38,6 +39,8 @@ import {
   changeRequests,
   changeRequestTasks,
   driftReports,
+  events,
+  missions,
   liveEvents,
   runBoundaries,
   runIntents,
@@ -45,7 +48,6 @@ import {
   runJudgements,
   runMessages,
   members,
-  missions,
   notifications,
   organizations,
   pushOutbox,
@@ -121,6 +123,9 @@ import { storeEventIn } from './event.service'
 import { intakeIn } from './program-events'
 import { expireEventWaits } from './event-waits'
 import { taskEvent } from './task-event-envelope'
+import { deployFinishedIn, releaseFinishedIn } from './release-events'
+import { eventSeenIn } from './event-audience'
+import { pmEvent } from './pm-event-envelope'
 import { updateInputDefault } from './input-defaults'
 import { launchedColumns } from './run-displays'
 import { offerResume } from './program-journal'
@@ -13208,20 +13213,21 @@ contract('ProgramRunStore journal against Postgres', () => {
         const lease = leaseOf(yield* run(claimRun(admitted.id)))
         const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86639))
         const cursor = yield* run(latest(lease))
-        const correlate = { missionId: '42' }
+        // Not a Mission or Vision, which a reader would have to see.
+        const correlate = { parentRunId: '42' }
 
         expect(yield* run(openFor(lease, cursor, { correlate }))).toMatchObject({ waiting: true })
 
         const numbered = stateChanged(taskId, `${id}-team`, 1)
 
-        yield* run(record({ ...numbered, correlation: { ...numbered.correlation, missionId: 42 } }))
+        yield* run(record({ ...numbered, correlation: { ...numbered.correlation, parentRunId: 42 } }))
 
         expect(yield* run(deferredsOf(admitted.id))).toEqual({})
         expect((yield* run(readAfter(lease, cursor, { correlate }))).events).toEqual([])
 
         const named = stateChanged(taskId, `${id}-team`, 2)
 
-        yield* run(record({ ...named, correlation: { ...named.correlation, missionId: '42' } }))
+        yield* run(record({ ...named, correlation: { ...named.correlation, parentRunId: '42' } }))
 
         expect(yield* run(deferredsOf(admitted.id))).toEqual({
           'next_events/events': journalSuccess({ type: nextEventsWait, payload: {} })
@@ -13334,6 +13340,656 @@ contract('ProgramRunStore journal against Postgres', () => {
         ])
       })
     )
+
+    describe('Events a PM drives on', () => {
+      const missionOf = (name: string, more?: { readonly visibility?: 'private'; readonly visionId?: string }) =>
+        Effect.gen(function* () {
+          const missionId = `${id}-mission-${name}-${createId()}`
+
+          yield* withDb(db =>
+            db.insert(missions).values({ id: missionId, workspaceId, name, status: 'active', ...more })
+          )
+
+          return missionId
+        })
+
+      let pmTaskNumber = 87_000
+
+      const taskOf = (missionId: string | undefined, taskTeamId = `${id}-team`, key = 'GRT') =>
+        Effect.gen(function* () {
+          const taskId = yield* seededTask(taskTeamId, key, (pmTaskNumber += 1))
+
+          if (missionId !== undefined)
+            yield* withDb(db => db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId)))
+
+          return taskId
+        })
+
+      const privateTeam = (key: string) =>
+        Effect.gen(function* () {
+          const privateId = `${id}-pm-${key}-${createId()}`
+
+          yield* withDb(db =>
+            Effect.gen(function* () {
+              yield* seedTeam(db, { workspaceId, teamId: privateId, key })
+              yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privateId))
+            })
+          )
+
+          return privateId
+        })
+
+      type EndedRun = {
+        readonly loopId?: string
+        readonly status?: 'completed' | 'failed' | 'canceled' | 'running'
+        readonly input?: JsonObject
+        readonly output?: JsonObject
+        readonly trigger?: { readonly event: string; readonly eventId: string }
+        readonly parentRunId?: string
+      }
+
+      /** A Release Run, or another Loop's, as it stands when it ends. */
+      const releaseRun = (ended: EndedRun = {}) =>
+        Effect.gen(function* () {
+          const runId = `${id}-release-${createId()}`
+          const now = toDate(wallClockMillis())
+          const loopId = ended.loopId ?? 'release'
+          const status = ended.status ?? 'completed'
+
+          const [row] = yield* withDb(db =>
+            db
+              .insert(runs)
+              .values({
+                id: runId,
+                workspaceId,
+                teamId,
+                loopId,
+                resourceVersion: 1,
+                claimable: false,
+                resumeRequested: false,
+                createdAt: now,
+                updatedAt: now,
+                role: loopId === 'release' ? 'release' : null,
+                status,
+                triggerJson: {
+                  event: ended.trigger?.event ?? 'manual',
+                  eventId: ended.trigger?.eventId ?? `${runId}-start`,
+                  occurredAt: now.toISOString(),
+                  metadata: {}
+                },
+                stateJson: { stepStates: [], resultMetadata: {} },
+                inputJson: ended.input ?? {},
+                outputJson: ended.output ?? null,
+                parentRunId: ended.parentRunId ?? null,
+                completedAt: status === 'running' ? null : now
+              })
+              .returning()
+          )
+
+          if (row === undefined) return yield* Effect.die('no Run')
+
+          return row
+        })
+
+      const finished = (row: typeof runs.$inferSelect) =>
+        Effect.flatMap(KitmanDb, db => db.transaction(tx => releaseFinishedIn(tx, row)))
+
+      const recordedOf = (eventType: string, runId: string) =>
+        withDb(db =>
+          db
+            .select({ data: events.payloadJson, correlation: events.correlationJson })
+            .from(events)
+            .where(
+              and(
+                eq(events.workspaceId, workspaceId),
+                eq(events.eventType, eventType),
+                sql`${events.correlationJson} ->> 'runId' = ${runId}`
+              )
+            )
+        ).pipe(
+          Effect.map(rows =>
+            rows
+              .map(row => ({ data: asJsonObject(row.data), correlation: asJsonObject(row.correlation) }))
+              .toSorted((a, b) => JSON.stringify(a.data.missionId).localeCompare(JSON.stringify(b.data.missionId)))
+          )
+        )
+
+      const asJsonObject = (value: JsonValue | null): JsonObject => (RuntimeType.isJsonObject(value) ? value : {})
+
+      const readTypes = (lease: ProgramLease, after: number, types: readonly string[], more?: Partial<EventRead>) =>
+        readAfter(lease, after, { types, ...more })
+
+      const visionOf = (name: string, visibility: 'workspace' | 'private' = 'workspace') =>
+        Effect.gen(function* () {
+          const visionId = `${id}-vision-${name}-${createId()}`
+
+          yield* withDb(db =>
+            db.insert(visions).values({ id: visionId, workspaceId, name, status: 'active', visibility })
+          )
+
+          return visionId
+        })
+
+      /** A Mission change as Kitman records it. */
+      const missionChange = (eventType: string, missionId: string, correlation: JsonObject, data: JsonObject) =>
+        pmEvent({
+          eventType,
+          workspaceId,
+          producer: 'task_management',
+          subject: { kind: 'mission', id: missionId },
+          version: 1,
+          at: toDate(wallClockMillis()),
+          id: `${missionId}-${eventType}-${createId()}`,
+          scope: `${missionId}-${eventType}`,
+          occurrence: createId(),
+          correlation,
+          data
+        })
+
+      it.live(
+        'leaves out the private Mission and Visions a reader may not see, and answers no read narrowed by one',
+        () =>
+          Effect.gen(function* () {
+            const admitted = yield* run(admit())
+            const lease = leaseOf(yield* run(claimRun(admitted.id)))
+            const open = yield* run(visionOf('Open'))
+            const hidden = yield* run(visionOf('Hidden', 'private'))
+            const secret = yield* run(missionOf('Secret', { visibility: 'private', visionId: open }))
+            const shown = yield* run(missionOf('Shown', { visionId: hidden }))
+            const taskId = yield* run(taskOf(secret))
+            const cursor = yield* run(latest(lease))
+            const moved = stateChanged(taskId, `${id}-team`, 1)
+
+            yield* run(record({ ...moved, correlation: { ...moved.correlation, missionId: secret, visionId: open } }))
+            yield* run(
+              record(
+                missionChange(
+                  'mission.status_changed',
+                  shown,
+                  { missionId: shown, visionId: hidden },
+                  { missionId: shown, visionId: hidden, from: 'planned', to: 'active' }
+                )
+              )
+            )
+            yield* run(
+              record(
+                missionChange(
+                  'mission.vision_changed',
+                  shown,
+                  { missionId: shown, visionId: [hidden, open] },
+                  { missionId: shown, from: hidden, to: open }
+                )
+              )
+            )
+
+            const byVision = yield* run(
+              readTypes(lease, cursor, ['task.state_changed'], { correlate: { visionId: open } })
+            )
+
+            expect(byVision.events.map(event => [event.data.taskId, event.correlation])).toEqual([
+              [taskId, { taskId, visionId: open }]
+            ])
+            expect(
+              (yield* run(readTypes(lease, cursor, ['task.state_changed'], { correlate: { missionId: secret } })))
+                .events
+            ).toEqual([])
+
+            const changes = yield* run(
+              readTypes(lease, cursor, ['mission.status_changed', 'mission.vision_changed'], {
+                correlate: { missionId: shown }
+              })
+            )
+
+            expect(changes.events.map(event => [event.type, event.data, event.correlation])).toEqual([
+              ['mission.status_changed', { missionId: shown, from: 'planned', to: 'active' }, { missionId: shown }],
+              ['mission.vision_changed', { missionId: shown, to: open }, { missionId: shown, visionId: [open] }]
+            ])
+            expect(
+              (yield* run(
+                readTypes(lease, cursor, ['mission.status_changed', 'mission.vision_changed'], {
+                  correlate: { visionId: hidden }
+                })
+              )).events
+            ).toEqual([])
+          })
+      )
+
+      it.live(
+        "keeps from a public Team's When Clauses and waits a private Mission's Events and a release.finished naming a private Team's Task",
+        () =>
+          Effect.gen(function* () {
+            const hiddenTeam = yield* run(privateTeam('PMS'))
+            const secret = yield* run(missionOf('Kept', { visibility: 'private' }))
+            const open = yield* run(missionOf('Seen'))
+            const readable = yield* run(taskOf(open))
+            const hidden = yield* run(taskOf(open, hiddenTeam, 'PMS'))
+
+            const seenIn = (eventType: string, data: JsonObject, subject: { kind: string; id: string }) =>
+              run(
+                Effect.flatMap(KitmanDb, db =>
+                  db.transaction(tx =>
+                    eventSeenIn(tx, { workspaceId, eventType, subject, payload: { data }, correlation: data }, teamId)
+                  )
+                )
+              )
+
+            for (const eventType of [
+              'mission.status_changed',
+              'mission.lead_changed',
+              'mission.vision_changed',
+              'milestone.closed',
+              'release.finished',
+              'mission.deploy_finished'
+            ]) {
+              expect([
+                eventType,
+                yield* seenIn(eventType, { missionId: secret }, { kind: 'mission', id: secret })
+              ]).toEqual([eventType, false])
+              expect([eventType, yield* seenIn(eventType, { missionId: open }, { kind: 'mission', id: open })]).toEqual(
+                [eventType, true]
+              )
+            }
+
+            const mission = { kind: 'mission', id: open }
+
+            expect(yield* seenIn('release.finished', { missionId: open, taskIds: [readable, hidden] }, mission)).toBe(
+              false
+            )
+            expect(yield* seenIn('release.finished', { missionId: open, taskIds: [readable] }, mission)).toBe(true)
+            expect(
+              yield* seenIn(
+                'deploy.finished',
+                { deployId: 'deploy-1', tag: 'v1.0.0' },
+                { kind: 'deploy', id: 'deploy-1' }
+              )
+            ).toBe(true)
+          })
+      )
+
+      it.live('reads a Task closing correlated by its Mission, and not one closing in another Mission', () =>
+        Effect.gen(function* () {
+          const admitted = yield* run(admit())
+          const lease = leaseOf(yield* run(claimRun(admitted.id)))
+          const mine = yield* run(missionOf('Mine'))
+          const theirs = yield* run(missionOf('Theirs'))
+          const inMine = yield* run(taskOf(mine))
+          const inTheirs = yield* run(taskOf(theirs))
+          const cursor = yield* run(latest(lease))
+
+          for (const [taskId, missionId] of [
+            [inTheirs, theirs],
+            [inMine, mine]
+          ] as const) {
+            const moved = stateChanged(taskId, `${id}-team`, 1)
+
+            yield* run(record({ ...moved, correlation: { ...moved.correlation, missionId } }))
+          }
+
+          const batch = yield* run(readAfter(lease, cursor, { correlate: { missionId: mine } }))
+
+          expect(batch.events.map(event => [event.data.taskId, event.correlation.missionId])).toEqual([[inMine, mine]])
+        })
+      )
+
+      it.live(
+        'records one release.finished per Mission a Release shipped, each with its own Tasks, and a reader outside the private Mission reads only the public one',
+        () =>
+          Effect.gen(function* () {
+            const admitted = yield* run(admit())
+            const lease = leaseOf(yield* run(claimRun(admitted.id)))
+            const hidden = yield* run(missionOf('Hidden', { visibility: 'private' }))
+            const open = yield* run(missionOf('Open'))
+            const hiddenTask = yield* run(taskOf(hidden))
+            const openTask = yield* run(taskOf(open))
+            const cursor = yield* run(latest(lease))
+
+            const release = yield* run(
+              releaseRun({
+                output: {
+                  status: 'deployed',
+                  reason: 'Shipped',
+                  tag: 'v1.2.0',
+                  changeRequests: [
+                    {
+                      id: 'cr-1',
+                      number: '1',
+                      title: 'One',
+                      url: 'u',
+                      mergedAt: 'm',
+                      tasks: [{ id: hiddenTask, key: 'GRT-1', title: 'h' }]
+                    },
+                    {
+                      id: 'cr-2',
+                      number: '2',
+                      title: 'Two',
+                      url: 'u',
+                      mergedAt: 'm',
+                      tasks: [{ id: openTask, key: 'GRT-2', title: 'o' }]
+                    }
+                  ]
+                }
+              })
+            )
+
+            yield* run(finished(release))
+
+            const recorded = yield* run(recordedOf('release.finished', release.id))
+
+            expect(recorded.map(event => [event.data.missionId, event.data.taskIds, event.data.outcome])).toEqual(
+              [
+                [hidden, [hiddenTask], 'published'],
+                [open, [openTask], 'published']
+              ].toSorted((a, b) => String(a[0]).localeCompare(String(b[0])))
+            )
+
+            const read = yield* run(readTypes(lease, cursor, ['release.finished']))
+
+            expect(read.events.map(event => [event.data.missionId, event.data.taskIds, event.data.tag])).toEqual([
+              [open, [openTask], 'v1.2.0']
+            ])
+            expect(
+              (yield* run(readTypes(lease, cursor, ['release.finished'], { correlate: { missionId: hidden } }))).events
+            ).toEqual([])
+          })
+      )
+
+      it.live(
+        "shows a public Mission's release.finished with only the Tasks the reader's Team may see, and no Task Event of the private Team",
+        () =>
+          Effect.gen(function* () {
+            const admitted = yield* run(admit())
+            const lease = leaseOf(yield* run(claimRun(admitted.id)))
+            const hiddenTeam = yield* run(privateTeam('PMH'))
+            const mission = yield* run(missionOf('Mixed'))
+            const readable = yield* run(taskOf(mission))
+            const hidden = yield* run(taskOf(mission, hiddenTeam, 'PMH'))
+            const cursor = yield* run(latest(lease))
+
+            const release = yield* run(
+              releaseRun({
+                input: {
+                  releaseScope: {
+                    kind: 'mission',
+                    missionId: mission,
+                    tasks: [
+                      { id: readable, key: 'GRT-1', title: 'r' },
+                      { id: hidden, key: 'PMH-1', title: 'h' }
+                    ]
+                  }
+                },
+                output: { status: 'published', reason: 'Published', tag: 'v2.0.0' }
+              })
+            )
+
+            yield* run(finished(release))
+
+            const moved = stateChanged(hidden, hiddenTeam, 1)
+
+            yield* run(record({ ...moved, correlation: { ...moved.correlation, missionId: mission } }))
+
+            const read = yield* run(
+              readTypes(lease, cursor, ['release.finished', 'task.state_changed'], {
+                correlate: { missionId: mission }
+              })
+            )
+
+            expect(read.events.map(event => event.type)).toEqual(['release.finished'])
+            expect(read.events[0]?.data).toEqual({
+              missionId: mission,
+              runId: release.id,
+              outcome: 'published',
+              status: 'published',
+              tag: 'v2.0.0',
+              taskIds: [readable],
+              deploys: []
+            })
+          })
+      )
+
+      it.live('attributes a failed Release whose scope was never known to the Mission its release.due named', () =>
+        Effect.gen(function* () {
+          const mission = yield* run(missionOf('Due'))
+          const dueId = `${id}-due-${createId()}`
+          const due = stateChanged(`${id}-none`, `${id}-team`, 1)
+
+          yield* run(
+            record({
+              ...due,
+              id: dueId,
+              eventType: 'release.due',
+              correlation: {},
+              payload: {
+                ...due.payload,
+                data: { missionId: mission },
+                digest: canonicalSha256({ missionId: mission })
+              },
+              deduplication: { ...due.deduplication, scope: dueId }
+            })
+          )
+
+          const release = yield* run(
+            releaseRun({ status: 'failed', trigger: { event: 'release.due', eventId: dueId } })
+          )
+
+          yield* run(finished(release))
+
+          expect(
+            (yield* run(recordedOf('release.finished', release.id))).map(event => [
+              event.data.missionId,
+              event.data.outcome
+            ])
+          ).toEqual([[mission, 'failed']])
+        })
+      )
+
+      it.live("attributes a merge-triggered Release that failed to its triggering ChangeRequest's Task's Mission", () =>
+        Effect.gen(function* () {
+          const mission = yield* run(missionOf('Merged'))
+          const taskId = yield* run(taskOf(mission))
+          const changeRequestId = `${id}-cr-${createId()}`
+          const now = toDate(wallClockMillis())
+
+          yield* run(
+            withDb(db =>
+              Effect.gen(function* () {
+                yield* db.insert(changeRequests).values({
+                  id: changeRequestId,
+                  workspaceId,
+                  teamId,
+                  repoBindingId: `${id}-repo`,
+                  provider: 'gitlab',
+                  host: 'gitlab.com',
+                  owner: repositoryOwner,
+                  repositoryName: 'platform',
+                  providerRepositoryId: `${repositoryOwner}/platform`,
+                  url: `https://gitlab.com/${repositoryOwner}/platform/-/merge_requests/1`,
+                  externalId: changeRequestId,
+                  title: 'Merged',
+                  sourceBranch: 'merged',
+                  targetBranch: 'master',
+                  status: 'merged',
+                  lastObservedAt: now,
+                  createdByActorType: 'agent',
+                  createdByActorId: 'run:build',
+                  createdAt: now,
+                  updatedAt: now
+                })
+                yield* db.insert(changeRequestTasks).values({
+                  changeRequestId,
+                  taskId,
+                  workspaceId,
+                  linkedByActorType: 'agent',
+                  linkedByActorId: 'run:build'
+                })
+              })
+            )
+          )
+
+          const mergedId = `${id}-merged-${createId()}`
+          const merged = stateChanged(taskId, `${id}-team`, 1)
+
+          yield* run(
+            record({
+              ...merged,
+              id: mergedId,
+              eventType: 'change_request.merged',
+              correlation: { changeRequestId },
+              deduplication: { ...merged.deduplication, scope: mergedId }
+            })
+          )
+
+          const release = yield* run(
+            releaseRun({ status: 'failed', trigger: { event: 'change_request.merged', eventId: mergedId } })
+          )
+
+          yield* run(finished(release))
+
+          expect(
+            (yield* run(recordedOf('release.finished', release.id))).map(event => [
+              event.data.missionId,
+              event.data.taskIds
+            ])
+          ).toEqual([[mission, [taskId]]])
+        })
+      )
+
+      it.live(
+        'attributes a manual Mission Release, each nested scope of a Release Set, and records gate_failed as failed',
+        () =>
+          Effect.gen(function* () {
+            const manual = yield* run(missionOf('Manual'))
+            const first = yield* run(missionOf('First'))
+            const second = yield* run(missionOf('Second'))
+
+            const byHand = yield* run(
+              releaseRun({
+                input: { releaseScope: { kind: 'mission', missionId: manual, tasks: [] } },
+                output: { status: 'gate_failed', reason: 'The checks failed', revision: 'abc' }
+              })
+            )
+
+            yield* run(finished(byHand))
+
+            expect(
+              (yield* run(recordedOf('release.finished', byHand.id))).map(event => [
+                event.data.missionId,
+                event.data.outcome,
+                event.data.failure,
+                event.data.tag
+              ])
+            ).toEqual([[manual, 'failed', 'gate_failed', undefined]])
+
+            const empty = yield* run(
+              releaseRun({
+                input: { releaseScope: { kind: 'mission', missionId: manual, tasks: [] } },
+                output: { status: 'nothing_to_release', reason: 'Nothing merged since v1.0.0' }
+              })
+            )
+
+            yield* run(finished(empty))
+
+            expect(
+              (yield* run(recordedOf('release.finished', empty.id))).map(event => [
+                event.data.outcome,
+                event.data.failure
+              ])
+            ).toEqual([['not_released', undefined]])
+
+            const set = yield* run(
+              releaseRun({
+                loopId: 'release-set',
+                input: {
+                  repositories: [
+                    { repoBindingId: 'repo-a', releaseScope: { kind: 'mission', missionId: first, tasks: [] } },
+                    { repoBindingId: 'repo-b', releaseScope: { kind: 'milestone', missionId: second, tasks: [] } }
+                  ]
+                },
+                output: { status: 'not_released', reason: 'Nothing tagged', repositories: [] }
+              })
+            )
+
+            yield* run(finished(set))
+
+            expect(
+              (yield* run(recordedOf('release.finished', set.id))).map(event => [
+                event.data.missionId,
+                event.data.outcome
+              ])
+            ).toEqual(
+              [
+                [first, 'failed'],
+                [second, 'failed']
+              ].toSorted((a, b) => String(a[0]).localeCompare(String(b[0])))
+            )
+          })
+      )
+
+      it.live(
+        'records mission.deploy_finished for the Mission of the Release that started a pending Deploy as it settles',
+        () =>
+          Effect.gen(function* () {
+            const mission = yield* run(missionOf('Deployed'))
+
+            const release = yield* run(
+              releaseRun({
+                status: 'running',
+                input: { releaseScope: { kind: 'mission', missionId: mission, tasks: [] } }
+              })
+            )
+
+            const pending = yield* run(
+              releaseRun({ loopId: 'deploy', status: 'running', input: { target: 'staging' }, parentRunId: release.id })
+            )
+
+            const [failed] = yield* run(
+              withDb(db =>
+                db
+                  .update(runs)
+                  .set({ status: 'failed', completedAt: toDate(wallClockMillis()) })
+                  .where(eq(runs.id, release.id))
+                  .returning()
+              )
+            )
+
+            if (failed === undefined) return yield* Effect.die('no Release Run')
+
+            const ended = yield* run(finished(failed).pipe(Effect.andThen(recordedOf('release.finished', release.id))))
+
+            expect(ended.map(event => event.data.deploys)).toEqual([
+              [{ runId: pending.id, deployIds: [], status: 'pending' }]
+            ])
+
+            const [settled] = yield* run(
+              withDb(db =>
+                db
+                  .update(runs)
+                  .set({
+                    status: 'completed',
+                    outputJson: { status: 'deployed' },
+                    completedAt: toDate(wallClockMillis())
+                  })
+                  .where(eq(runs.id, pending.id))
+                  .returning()
+              )
+            )
+
+            if (settled === undefined) return yield* Effect.die('no Deploy Run')
+
+            yield* run(Effect.flatMap(KitmanDb, db => db.transaction(tx => deployFinishedIn(tx, settled))))
+
+            expect((yield* run(recordedOf('mission.deploy_finished', release.id))).map(event => event.data)).toEqual([
+              {
+                missionId: mission,
+                runId: release.id,
+                deployRunId: pending.id,
+                deployIds: [],
+                environment: 'staging',
+                status: 'succeeded'
+              }
+            ])
+          })
+      )
+    })
 
     describe('Run Events of Runs in a Mission or Vision', () => {
       const visionId = `${id}-run-events-vision`

@@ -40,6 +40,9 @@ import {
   VisionRepository,
   MissionRepository,
   TeamDirectory,
+  VisionEventAdmission,
+  MissionEvents,
+  MissionCompletion,
   WorkTransaction
 } from './ports'
 import { mayChangeMeasures } from './measures'
@@ -247,6 +250,27 @@ export const VisionCommandsLive = Layer.effect(
     const audit = yield* AuditLog
     const measures = yield* MeasureRepository
     const catalog = yield* CatalogMeasures
+    const visionEvents = yield* VisionEventAdmission
+    const missionEvents = yield* MissionEvents
+    const completion = yield* MissionCompletion
+
+    /** The Mission now serves `to`, or no Vision, in place of `from`. */
+    const relinked = (
+      workspaceId: string,
+      missionId: MissionId,
+      from: VisionId | undefined,
+      to: VisionId | undefined
+    ) =>
+      Effect.flatMap(currentDate, at =>
+        missionEvents.visionChanged({
+          workspaceId,
+          missionId,
+          from,
+          to,
+          occurrence: `${from ?? 'none'}:${to ?? 'none'}:${at.getTime()}`,
+          at
+        })
+      )
 
     const recorded = (input: InWorkspace & ByActor, verb: string, visionId: VisionId) =>
       audit.record({
@@ -303,6 +327,19 @@ export const VisionCommandsLive = Layer.effect(
             return yield* new VisionChanged({ visionId: current.id })
 
           yield* recorded(input, verb, next.id)
+
+          const revised = {
+            workspaceId: next.workspaceId,
+            visionId: next.id,
+            occurrence: String(next.revision),
+            at: yield* currentDate
+          }
+
+          if (current.status !== next.status)
+            yield* visionEvents.statusChanged({ ...revised, from: current.status, to: next.status })
+
+          if (current.ownerId !== next.ownerId)
+            yield* visionEvents.ownerChanged({ ...revised, from: current.ownerId, to: next.ownerId })
 
           const activated = next.status === 'active' && current.status !== 'active'
 
@@ -435,7 +472,15 @@ export const VisionCommandsLive = Layer.effect(
             const vision = yield* visionIn(visions, input.workspaceId, input.visionId)
 
             yield* refuseDelete(input, vision)
+
+            const served = (yield* visions.links(input.workspaceId)).filter(link => link.visionId === vision.id)
+
+            // Before the Mission rows it unlinks, as recording their Vision change takes it.
+            if (served.length > 0) yield* completion.lock(input.workspaceId)
+
             yield* visions.delete(vision)
+
+            for (const link of served) yield* relinked(input.workspaceId, link.projectId, vision.id, undefined)
             yield* recorded(input, 'deleted', vision.id)
           })
         )
@@ -447,6 +492,8 @@ export const VisionCommandsLive = Layer.effect(
 
             yield* projectIn(input.workspaceId, input.projectId)
             yield* refuseRelink(input, vision, 'link')
+            // Before the Mission row it writes, as recording its Vision change takes it.
+            yield* completion.lock(input.workspaceId)
 
             const linked = yield* visions.link(vision, input.projectId)
 
@@ -469,6 +516,7 @@ export const VisionCommandsLive = Layer.effect(
               if (linked.replaced?.visibility === 'workspace')
                 yield* recorded(input, 'project_unlinked', linked.replaced.id)
               yield* recorded(input, 'project_linked', vision.id)
+              yield* relinked(input.workspaceId, input.projectId, linked.replaced?.id, vision.id)
             }
 
             return yield* viewOf(vision)
@@ -482,9 +530,12 @@ export const VisionCommandsLive = Layer.effect(
 
             yield* projectIn(input.workspaceId, input.projectId)
             yield* refuseRelink(input, vision, 'unlink')
+            // Before the Mission row it writes, as recording its Vision change takes it.
+            yield* completion.lock(input.workspaceId)
 
             if (yield* visions.unlink(vision, input.projectId)) {
               yield* recorded(input, 'project_unlinked', vision.id)
+              yield* relinked(input.workspaceId, input.projectId, vision.id, undefined)
               yield* catalog.recompute([{ kind: 'mission', missionId: input.projectId, visionId: vision.id }], {
                 key: `mission:${input.projectId}:unlinked:${yield* ids.next}`,
                 at: yield* currentDate,

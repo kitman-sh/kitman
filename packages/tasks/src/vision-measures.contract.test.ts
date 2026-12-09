@@ -35,7 +35,9 @@ const client = kitmanPgClientLayer({
 const moved: MeasureMoved[] = []
 
 const admission = Layer.succeed(VisionEventAdmission)({
-  measureMoved: event => Effect.sync(() => void moved.push(event))
+  measureMoved: event => Effect.sync(() => void moved.push(event)),
+  statusChanged: () => Effect.void,
+  ownerChanged: () => Effect.void
 })
 
 /** A Workspace with Ada, who owns a Vision, Grace, an admin, and Bob, a member. */

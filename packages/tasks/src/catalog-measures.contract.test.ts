@@ -44,7 +44,9 @@ const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'post
 const moved: MeasureMoved[] = []
 
 const admission = Layer.succeed(VisionEventAdmission)({
-  measureMoved: event => Effect.sync(() => void moved.push(event))
+  measureMoved: event => Effect.sync(() => void moved.push(event)),
+  statusChanged: () => Effect.void,
+  ownerChanged: () => Effect.void
 })
 
 const hours = (n: number) => TestClock.adjust(`${n} hours`)

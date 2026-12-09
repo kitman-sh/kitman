@@ -351,21 +351,43 @@ export type MissionGateReady = {
   readonly missionId: MissionId
   readonly missionName: string
   readonly gateTaskId: TaskId
+  readonly visionId?: VisionId | undefined
   /** Who is told: the Mission's lead, else its Vision's owner; nobody when it has neither. */
   readonly addressee?: UserId | undefined
   readonly at: Date
 }
 
+/** One of a Mission's fields changed, from one value to another; none is a value left unset. */
+export type MissionFieldChanged = {
+  readonly workspaceId: string
+  readonly missionId: MissionId
+  readonly from?: string | undefined
+  readonly to?: string | undefined
+  /** Unique per change of the Mission, such as its new revision. */
+  readonly occurrence: string
+  readonly at: Date
+}
+
 /**
- * Records `mission.completed` in the transaction that completes the Mission, so Loops start from it. Without
- * orchestration it records nothing.
+ * Records `mission.completed` in the transaction that completes the Mission, so Loops start from it, and the Mission's
+ * other changes a PM drives on. Without orchestration it records nothing.
  */
 export const MissionEvents = Context.Reference<{
   readonly completed: (event: MissionCompleted) => Effect.Effect<void>
   /** Records `mission.gate_ready` and tells the addressee, once per transition to ready. */
   readonly gateReady: (event: MissionGateReady) => Effect.Effect<void>
+  readonly statusChanged: (event: MissionFieldChanged) => Effect.Effect<void>
+  readonly leadChanged: (event: MissionFieldChanged) => Effect.Effect<void>
+  /** The Vision it serves changed, from and to a Vision's id. */
+  readonly visionChanged: (event: MissionFieldChanged) => Effect.Effect<void>
 }>('@kitman/tasks/MissionEvents', {
-  defaultValue: () => ({ completed: () => Effect.void, gateReady: () => Effect.void })
+  defaultValue: () => ({
+    completed: () => Effect.void,
+    gateReady: () => Effect.void,
+    statusChanged: () => Effect.void,
+    leadChanged: () => Effect.void,
+    visionChanged: () => Effect.void
+  })
 })
 
 /** The gate Task's Mission and whether the gate may start. */
@@ -431,11 +453,28 @@ export type MeasureMoved = {
   readonly recordedAt: Date
 }
 
+/** One of a Vision's fields changed, from one value to another; none is a value left unset. */
+export type VisionFieldChanged = {
+  readonly workspaceId: string
+  readonly visionId: VisionId
+  readonly from?: string | undefined
+  readonly to?: string | undefined
+  /** Unique per change of the Vision, such as its new revision. */
+  readonly occurrence: string
+  readonly at: Date
+}
+
 /** Records Vision Events as Kitman Events in the transaction of the change. Without orchestration it records nothing. */
 export const VisionEventAdmission = Context.Reference<{
   readonly measureMoved: (event: MeasureMoved) => Effect.Effect<void>
+  readonly statusChanged: (event: VisionFieldChanged) => Effect.Effect<void>
+  readonly ownerChanged: (event: VisionFieldChanged) => Effect.Effect<void>
 }>('@kitman/tasks/VisionEventAdmission', {
-  defaultValue: () => ({ measureMoved: () => Effect.void })
+  defaultValue: () => ({
+    measureMoved: () => Effect.void,
+    statusChanged: () => Effect.void,
+    ownerChanged: () => Effect.void
+  })
 })
 
 /** A fact or Schedule fire; its key identifies the values it records. */

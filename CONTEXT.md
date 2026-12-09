@@ -416,6 +416,8 @@ An optional declarative Event subscription on a Loop. A When Clause matches an E
 
 A typed occurrence that starts or resumes a Run. Events can come from Kitman, schedules, Connections, or custom code and may refer to a Task or another resource.
 
+A [PM](#pm) drives on Events only Kitman records: a Task's state change, correlated to its Mission and Vision; `milestone.closed`; `release.finished` and `mission.deploy_finished`, once per Mission a Release is attributed to; a Mission's status, lead and Vision changes; a Vision's status and owner changes; `mission.completed`, `mission.gate_ready` and `vision.measure_moved`. Each reaches only a Run whose readers may see what it is about: a Mission's or Task's Vision, or a Task's Mission, that a reader may not see is left out of it, and `release.finished` lists only the Tasks of Teams the reader sees. [Loop authoring](docs/loops/authoring.md#events-a-pm-reads) lists them.
+
 _Avoid_: target adapter
 
 ## Connection
@@ -506,7 +508,7 @@ A name in a repository for where its [Releases](#release) go, such as `productio
 
 ## Deploy
 
-The record of one deploy of a tag to a [Deploy Target](#deploy-target): the repository, the target, the tag and revision, how it ended, a detail line, when, and the Run or Event it came from. A `deployed` or `rolled_back` Deploy leaves its target running its tag, for a rollback the tag rolled back to; a `failed` or `rollback_failed` one leaves what it ran unchanged. A Loop's `recordDeploy` Step or a `deploy` Event posted to Kitman, as CI posts one, records it, and Kitman records the `deploy.finished` Event once per Deploy. A [Kit Deploy](#kit-deploy) is another thing: it puts a Kit into an Owner. [Loop authoring](docs/loops/authoring.md#deploys) describes the Steps and Events.
+The record of one deploy of a tag to a [Deploy Target](#deploy-target): the repository, the target, the tag and revision, how it ended, a detail line, when, and the Run or Event it came from. A `deployed` or `rolled_back` Deploy leaves its target running its tag, for a rollback the tag rolled back to; a `failed` or `rollback_failed` one leaves what it ran unchanged. A Loop's `recordDeploy` Step or a `deploy` Event posted to Kitman, as CI posts one, records it, and Kitman records the `deploy.finished` Event once per Deploy, and `mission.deploy_finished` once per Mission the Release that started it is attributed to. A [Kit Deploy](#kit-deploy) is another thing: it puts a Kit into an Owner. [Loop authoring](docs/loops/authoring.md#deploys) describes the Steps and Events.
 
 ## Release Loop
 

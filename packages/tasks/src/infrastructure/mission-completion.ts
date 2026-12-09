@@ -93,6 +93,7 @@ export const makeMissionCompletion = Effect.gen(function* () {
           status: missions.status,
           leadId: missions.leadId,
           visionOwnerId: visions.ownerId,
+          visionId: missions.visionId,
           gateTaskId: missions.gateTaskId,
           gateReadyTaskId: missions.gateReadyTaskId
         })
@@ -123,6 +124,7 @@ export const makeMissionCompletion = Effect.gen(function* () {
         missionId,
         missionName: mission.name,
         gateTaskId: TaskId.make(recorded),
+        ...(mission.visionId === null ? undefined : { visionId: VisionId.make(mission.visionId) }),
         ...(addressee === null ? undefined : { addressee: UserId.make(addressee) }),
         at: yield* currentDate
       })
@@ -132,6 +134,13 @@ export const makeMissionCompletion = Effect.gen(function* () {
   const transition = (missionId: MissionId, from: 'active' | 'open', by: MissionCompletedBy) =>
     Effect.gen(function* () {
       const at = yield* currentDate
+
+      const [before] = yield* db
+        .select({ status: missions.status })
+        .from(missions)
+        .where(eq(missions.id, missionId))
+        .for('no key update')
+        .limit(1)
 
       const [completed] = yield* db
         .update(missions)
@@ -152,6 +161,15 @@ export const makeMissionCompletion = Effect.gen(function* () {
         ...(completed.visionId === null ? undefined : { visionId: VisionId.make(completed.visionId) }),
         by,
         revision: completed.revision,
+        at
+      })
+
+      yield* events.statusChanged({
+        workspaceId: completed.workspaceId,
+        missionId,
+        from: before?.status,
+        to: 'completed',
+        occurrence: String(completed.revision),
         at
       })
 

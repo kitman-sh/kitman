@@ -5,13 +5,15 @@ export type EventSubjectKind = 'mission' | 'vision' | 'task' | 'run'
 
 /**
  * One subject of a readable Event type: the key of the Event's correlation, or else its payload, that holds the
- * subject's id. With `drop`, a reader who may not see the subject gets the Event without those payload fields;
- * without it, the whole Event is skipped.
+ * subject's id. With `drop`, a reader who may not see the subject gets the Event without those correlation and payload
+ * fields; without it, the whole Event is skipped. With `each`, the key holds a list of ids, and a reader gets only the
+ * ids it may see, with no sign of the others.
  */
 export type EventSubject = {
   readonly kind: EventSubjectKind
   readonly key: string
   readonly drop?: readonly string[]
+  readonly each?: true
   /** An Event that names no such subject is not checked for it; one that names it is. */
   readonly optional?: true
 }
@@ -30,9 +32,44 @@ const runInMission: readonly EventSubject[] = [
   { kind: 'vision', key: 'visionId', optional: true }
 ]
 
+const mission: EventSubject = { kind: 'mission', key: 'missionId' }
+
+/** A Mission's Vision, which a reader of the Mission who may not see the Vision is not told of. */
+const missionVision: EventSubject = { kind: 'vision', key: 'visionId', drop: ['visionId'] }
+
+const ofMission: ReadableEventType = { subjects: [mission, missionVision] }
+
+const ofVision: ReadableEventType = { subjects: [{ kind: 'vision', key: 'visionId' }] }
+
 /** The Event types a Loop may read with `nextEvents`, each with the subjects its reader must see. */
 const readableEventTypes = {
-  'task.state_changed': { subjects: [{ kind: 'task', key: 'taskId' }] },
+  'task.state_changed': {
+    subjects: [
+      { kind: 'task', key: 'taskId' },
+      { kind: 'mission', key: 'missionId', drop: ['missionId'] },
+      missionVision
+    ]
+  },
+  'milestone.closed': ofMission,
+  'release.finished': {
+    subjects: [mission, { kind: 'run', key: 'runId' }, missionVision, { kind: 'task', key: 'taskIds', each: true }]
+  },
+  'mission.deploy_finished': { subjects: [mission, { kind: 'run', key: 'runId' }, missionVision] },
+  'mission.status_changed': ofMission,
+  'mission.vision_changed': {
+    subjects: [
+      mission,
+      { kind: 'vision', key: 'from', drop: ['from'] },
+      { kind: 'vision', key: 'to', drop: ['to'] },
+      { kind: 'vision', key: 'visionId', each: true }
+    ]
+  },
+  'mission.lead_changed': ofMission,
+  'mission.completed': ofMission,
+  'mission.gate_ready': ofMission,
+  'vision.status_changed': ofVision,
+  'vision.owner_changed': ofVision,
+  'vision.measure_moved': ofVision,
   [runFailedEvent]: { subjects: runInMission },
   [runQuestionAskedEvent]: { subjects: runInMission }
 } satisfies Record<string, ReadableEventType>
@@ -42,7 +79,7 @@ const registry = new Map<string, ReadableEventType>(Object.entries(readableEvent
 /** How a readable Event type is checked against its reader, or nothing for a type no reader is registered for. */
 export const readableEventType = (type: string) => registry.get(type)
 
-/** The correlation keys `nextEvents` may narrow by. */
+/** The correlation keys `nextEvents` may narrow by; an Event correlated to several of one key holds them as a list. */
 export const eventCorrelationKeys = ['missionId', 'visionId', 'parentRunId'] as const
 
 export type EventCorrelation = { readonly [Key in (typeof eventCorrelationKeys)[number]]?: string }
