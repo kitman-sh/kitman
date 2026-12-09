@@ -7,7 +7,7 @@ import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { DurableDeferred, Workflow, WorkflowEngine } from 'effect/workflow'
-import { DeliveryBaseStep, hostSteps } from './activities'
+import { DeliveryBaseStep, hostSteps, type RecordedEvent } from './activities'
 import { deployTargetOrder } from './deploy-target-order'
 import type {
   ApproveChangeRequestStep,
@@ -40,6 +40,7 @@ import type {
   RerunPipelineStep,
   ReportPipelineStep,
   ReviewThreadsStep,
+  ReadEventsStep,
   TranscriptsStep,
   WriteBackStep,
   KitmanHostStep
@@ -171,9 +172,28 @@ export type HostActivities = {
 
 type ActivityOverrides = { readonly [K in keyof HostActivities]?: Partial<HostActivities[K]> }
 
+/** Reads `recorded` as Kitman reads recorded Events: matching, after the cursor, in sequence order, at most `max`. */
+const readScripted =
+  (recorded: readonly RecordedEvent[]): RunOf<typeof ReadEventsStep> =>
+  request => {
+    const matching = recorded
+      .filter(
+        event =>
+          request.types.includes(event.type) &&
+          event.sequence > request.after &&
+          event.sequence <= (request.through ?? Number.POSITIVE_INFINITY) &&
+          Object.entries(request.correlate ?? {}).every(([key, value]) => event.correlation[key] === value)
+      )
+      .toSorted((a, b) => a.sequence - b.sequence)
+      .slice(0, request.max)
+
+    return Effect.succeed({ events: matching, cursor: matching.at(-1)?.sequence ?? request.after })
+  }
+
 /** The host Steps an `activities` override replaces, by id. */
 const overriddenSteps = (
-  overrides: ActivityOverrides
+  overrides: ActivityOverrides,
+  recordedEvents?: readonly RecordedEvent[]
 ): { readonly [id: string]: HostStepRun<unknown, unknown> | undefined } => {
   const own = overrides.changeRequestRead?.own
   const integrationBranch = overrides.integrationBranch?.run
@@ -212,7 +232,8 @@ const overriddenSteps = (
     recordDeploy: overrides.deploy?.record,
     deployTarget: overrides.deploy?.target,
     mergedChangeRequest: overrides.changeRequestRead?.merged,
-    liveBranches: overrides.changeRequestRead?.liveBranches
+    liveBranches: overrides.changeRequestRead?.liveBranches,
+    nextEvents: recordedEvents === undefined ? undefined : readScripted(recordedEvents)
   } satisfies { readonly [Id in keyof HostStepImplementations]?: HostStepImplementations[Id] | undefined }
 
   return Object.fromEntries(Object.entries(replaced).filter(([, run]) => run !== undefined))
@@ -286,6 +307,11 @@ export type TestLoopScript = {
   readonly grant?: readonly LoopCapability[]
   /** The repository's ordered Deploy Targets, which `deployTarget` reads as its `order`; none by default. */
   readonly deployTargets?: readonly string[]
+  /**
+   * The Events `nextEvents` reads, as recorded, each with its `sequence`. A read that finds none returns an empty batch,
+   * as when its `until` passes, since no time passes here.
+   */
+  readonly recordedEvents?: readonly RecordedEvent[]
   /** Results of host Steps by Step name, decoded against the Step's result; a Step left out runs its double. */
   readonly hostSteps?: { readonly [step: string]: Scripted }
   /** Replaces host Steps by the services they had before, method by method; a method left out keeps its double. */
@@ -1054,7 +1080,7 @@ export const testLoopTaking =
         )
       }
 
-    const overrides = overriddenSteps(script.activities ?? {})
+    const overrides = overriddenSteps(script.activities ?? {}, script.recordedEvents)
 
     const sharedState = new Map<object, unknown>(
       script.deployTargets === undefined ? [] : [[deployTargetOrder, script.deployTargets]]

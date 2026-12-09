@@ -20,6 +20,7 @@ import type {
   AgentEvent,
   CheckTests,
   RepositoryCheck,
+  VerifyRequest,
   MeasureSpec,
   ResolveSpec,
   DeploySpec,
@@ -278,6 +279,8 @@ export const runEventWaits = pgTable(
       .references(() => runs.id, { onDelete: 'cascade' }),
     deferredName: text('deferred_name').notNull(),
     step: text('step').notNull(),
+    /** A `waitFor` on `eventType`, or a `nextEvents` read whose `filterJson` names its types, correlation and cursor. */
+    kind: text('kind').$type<'event' | 'next_events'>().notNull().default('event'),
     eventType: text('event_type').notNull(),
     filterJson: jsonb('filter_json').$type<JsonValue>(),
     /** Other Events that settle the wait too, each with its own filter and `since`. */
@@ -295,7 +298,8 @@ export const runEventWaits = pgTable(
       .where(sql`${table.settledAt} IS NULL`),
     index('run_event_waits_open_timeout_idx')
       .on(table.timeoutAt)
-      .where(sql`${table.settledAt} IS NULL`)
+      .where(sql`${table.settledAt} IS NULL`),
+    check('run_event_waits_kind_chk', sql`${table.kind} IN ('event','next_events')`)
   ]
 )
 
@@ -794,8 +798,10 @@ export const runVerifications = pgTable(
     step: text('step').notNull(),
     deferredName: text('deferred_name').notNull(),
     revision: text('revision').notNull(),
-    /** The approved checks when the Step launched. */
+    /** The checks to run: the approved ones when the Step launched, then those selected from the base's Repository Profile. */
     checksJson: jsonb('checks_json').$type<readonly RepositoryCheck[]>().notNull(),
+    /** What a `verify` asked for, which its checks are selected by once its Runner has read the Repository Profile. */
+    requestJson: jsonb('request_json').$type<VerifyRequest>(),
     /** A `measure` Step's benchmark, which it runs in place of checks. */
     measureJson: jsonb('measure_json').$type<MeasureSpec>(),
     /** A `resolveRevisions` Step's revisions, which it resolves to commits in place of checks. */

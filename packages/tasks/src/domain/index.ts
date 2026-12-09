@@ -8,6 +8,8 @@ export * from './vision'
 
 export * from './measure'
 
+export * from './catalog-measure'
+
 export * from './mission'
 
 export * from './label'

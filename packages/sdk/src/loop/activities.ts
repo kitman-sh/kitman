@@ -3,6 +3,7 @@ import { encodeJsonStringSync } from '@kitman/core/json'
 import { MergedChangeRequest, RecordedRevert } from '@kitman/core/revert'
 import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import * as SchemaTransformation from 'effect/SchemaTransformation'
 import { CallableLoop } from '@kitman/core/kit-declarations'
@@ -94,8 +95,12 @@ export const NoteRequest = Schema.Struct({
   kind: Schema.optional(Schema.Literals(['note', 'blocker']))
 })
 
+/** A plan ticket to file; `hold` files its Task in Backlog, never picked up or built. */
+export const CreateTasksTicket = Schema.Struct({ ...PlanTicket.fields, hold: Schema.optionalKey(Schema.Boolean) })
+
 export const CreateTasksRequest = Schema.Struct({
-  tickets: Schema.Array(PlanTicket),
+  /** The ticket keyed `gate` is the Mission's gate Task, filed held, or appended to the gate the Mission has. */
+  tickets: Schema.Array(CreateTasksTicket),
   /** The Mission the Tasks land in. */
   missionId: Schema.optionalKey(Schema.String),
   /** The calling Loop builds the Tasks as its own Child Runs, so none is picked up for agents. */
@@ -103,7 +108,9 @@ export const CreateTasksRequest = Schema.Struct({
   /** Picks up the Tasks the calling Loop made of these tickets with `builds`, which it will not build after all. */
   releases: Schema.optionalKey(Schema.Boolean),
   /** Plan review passed the tickets, or a person approved them, which each Task made of one records. */
-  planReviewed: Schema.optionalKey(Schema.Boolean)
+  planReviewed: Schema.optionalKey(Schema.Boolean),
+  /** Outcomes only visible once the work merges, which the Mission's gate Task gains as criteria. */
+  afterMerge: Schema.optionalKey(Schema.Array(Schema.String))
 })
 
 /** The Task made for each ticket, by ticket key. */
@@ -1201,6 +1208,69 @@ export const LiveBranchesStep = defineStep({
   double: () => Effect.succeed({ branches: [] })
 })
 
+/** A place among a Workspace's recorded Events; 0 is before the first. */
+const EventSequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+
+/** An Event a Loop read, after its Workspace's Events before it in `sequence`. */
+export const RecordedEvent = Schema.Struct({
+  sequence: EventSequence,
+  id: Schema.String,
+  type: Schema.String,
+  occurredAt: Schema.String,
+  correlation: Schema.Record(Schema.String, Schema.Json),
+  data: Schema.Record(Schema.String, Schema.Json)
+})
+
+export type RecordedEvent = typeof RecordedEvent.Type
+
+/** Which Events a read narrows to, by the correlation keys they name. */
+export const EventCorrelation = Schema.Struct({
+  missionId: Schema.optionalKey(Schema.String),
+  visionId: Schema.optionalKey(Schema.String),
+  parentRunId: Schema.optionalKey(Schema.String)
+})
+
+export const ReadEventsRequest = Schema.Struct({
+  types: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
+  correlate: Schema.optionalKey(EventCorrelation),
+  after: EventSequence,
+  max: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  /** The last Event a read on with a batch cut short takes in, as that batch gave it. */
+  through: Schema.optionalKey(EventSequence),
+  /** An ISO time: a read with `wait` that finds nothing waits until it for the next matching Event. */
+  until: Schema.optionalKey(
+    // The parser Kitman converts it with, so a deadline accepted here is never read as none.
+    Schema.String.check(Schema.makeFilter((until: string) => Option.isSome(DateTime.make(until)) || 'an ISO time'))
+  ),
+  wait: Schema.optionalKey(Schema.Boolean)
+})
+
+export const EventBatch = Schema.Struct({
+  events: Schema.Array(RecordedEvent),
+  cursor: EventSequence,
+  /** Nothing was recorded after the cursor, and a wait now watches for the next matching Event. */
+  waiting: Schema.optionalKey(Schema.Literal(true)),
+  /** The batch stopped where one more Event would not fit one journal entry: more follow the cursor. */
+  more: Schema.optionalKey(Schema.Literal(true)),
+  /** With `more`, the last Event the batch takes in, so reading on adds none recorded since it began. */
+  through: Schema.optionalKey(EventSequence)
+})
+
+export type EventBatch = typeof EventBatch.Type
+
+/** The journal name of the wait a `nextEvents` Step registers when it finds nothing to read. */
+export const nextEventsDeferredName = (step: string) => `next_events/${step}`
+
+/** `nextEvents`' read; `testLoop` reads its scripted `recordedEvents`. */
+export const ReadEventsStep = defineStep({
+  id: 'nextEvents',
+  kind: 'next_events',
+  capability: undefined,
+  request: ReadEventsRequest,
+  result: EventBatch,
+  double: request => Effect.succeed({ events: [], cursor: request.after })
+})
+
 export const TaskCriteriaStep = defineStep({
   id: 'taskCriteria',
   kind: 'task_criteria',
@@ -1246,7 +1316,8 @@ export const hostSteps = [
   MergedChangeRequestStep,
   LiveBranchesStep,
   RecordRevertStep,
-  TaskCriteriaStep
+  TaskCriteriaStep,
+  ReadEventsStep
 ] as const
 
 export type KitmanHostStep = (typeof hostSteps)[number]

@@ -26,7 +26,7 @@ import { heldLeaseWhere, holdsLease, leaseExpiry, nextFencingToken } from '../le
 import type { Transaction } from '../program-journal'
 import { ObjectStorage } from '../object-storage'
 import { SecretStore } from '../secret.store'
-import { Notifications, TaskCommands, TaskProgress } from '@kitman/tasks/application'
+import { MissionGate, Notifications, TaskCommands, TaskProgress } from '@kitman/tasks/application'
 
 /** A journal write's authority: the orchestration Work Unit and the lease it holds. */
 export type ProgramLease = WorkUnitLeaseInput & { readonly workUnitId: string }
@@ -34,6 +34,7 @@ export type ProgramLease = WorkUnitLeaseInput & { readonly workUnitId: string }
 export const storeContext = Effect.gen(function* () {
   const db = yield* KitmanDb
   const taskCommands = yield* TaskCommands
+  const missionGate = yield* MissionGate
   const notifications = yield* Notifications
   const progress = yield* TaskProgress
 
@@ -60,7 +61,7 @@ export const storeContext = Effect.gen(function* () {
       })
     )
 
-  return { db, taskCommands, noticed, redactorFor, cutRedactorFor, storedFailureSummary, objects }
+  return { db, taskCommands, missionGate, noticed, redactorFor, cutRedactorFor, storedFailureSummary, objects }
 })
 
 export const uncheckedFailureSummary =

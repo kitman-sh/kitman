@@ -53,11 +53,14 @@ import {
   withVisibility,
   type Actor,
   type Task,
-  type Team
+  type Team,
+  allCatalogMeasures,
+  sameMembers
 } from '../domain'
 import { Notifications } from './inbox'
 import {
   AuditLog,
+  CatalogMeasures,
   Ids,
   MissionCompletion,
   MissionRepository,
@@ -574,6 +577,7 @@ export const MissionCommandsLive = Layer.effect(
     const visions = yield* VisionRepository
     const directory = yield* TeamDirectory
     const sink = yield* TaskEventSink
+    const catalog = yield* CatalogMeasures
     const transaction = yield* WorkTransaction
     const ids = yield* Ids
     const audit = yield* AuditLog
@@ -804,6 +808,19 @@ export const MissionCommandsLive = Layer.effect(
             return yield* new MissionChanged({ projectId: current.id })
 
           yield* recorded(input, verb, next.id)
+
+          // Who can see the Mission decides whether its work counts toward its Vision's catalog measures.
+          if (current.visibility !== next.visibility || !sameMembers(current.memberIds, next.memberIds))
+            yield* catalog.recompute(
+              [
+                {
+                  kind: 'mission',
+                  missionId: next.id,
+                  before: { visibility: current.visibility, memberIds: current.memberIds }
+                }
+              ],
+              { key: `mission-${next.id}-${next.revision}`, at: yield* now, measures: allCatalogMeasures }
+            )
 
           if (readdressing(current, next)) yield* readdress(next)
 
@@ -1166,6 +1183,12 @@ export const MissionCommandsLive = Layer.effect(
           Effect.gen(function* () {
             const project = yield* projectIn(missions, input.workspaceId, input.projectId)
 
+            // Read while the Mission still names its Vision.
+            yield* catalog.recompute([{ kind: 'mission', missionId: project.id }], {
+              key: `mission-${project.id}-deleted`,
+              at: yield* now,
+              measures: allCatalogMeasures
+            })
             yield* replan(project, input.actor, () => true, {})
             yield* missions.delete(project.id)
             yield* recorded(input, 'deleted', project.id)

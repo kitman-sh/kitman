@@ -122,7 +122,7 @@ const measureLine = (measure: Measure) =>
   ].join(', ')
 
 const usage =
-  'Use kitman vision measure list <vision> | add <vision> <name> --unit <unit> --direction up|down --target <number> [--baseline <number>] [--source <catalog key>] | record <vision> <measure> <value> [--at <time>]'
+  'Use kitman vision measure list <vision> | add <vision> <name> (--unit <unit> --direction up|down | --source <catalog key>) --target <number> [--baseline <number>] | record <vision> <measure> <value> [--at <time>]'
 
 export function visionCommand(args: readonly string[]) {
   return Effect.gen(function* () {
@@ -171,18 +171,20 @@ export function visionCommand(args: readonly string[]) {
       if (sourceGiven !== undefined && source === undefined)
         return yield* new CliError({ message: `--source must be one of ${measureSources.join(', ')}` })
 
+      const catalog = source !== undefined && source !== 'recorded'
+
       if (
         name === undefined ||
-        unit === undefined ||
-        (direction !== 'up' && direction !== 'down') ||
+        (!catalog && unit === undefined) ||
+        (direction === undefined ? !catalog : direction !== 'up' && direction !== 'down') ||
         target === undefined
       )
         return yield* new CliError({ message: usage })
 
       const measure: MeasureAdd = {
         name,
-        unit,
-        direction,
+        ...(unit === undefined ? undefined : { unit }),
+        ...(direction === 'up' || direction === 'down' ? { direction } : undefined),
         target: yield* numberOf('--target', target),
         ...(baseline === undefined ? undefined : { baseline: yield* numberOf('--baseline', baseline) }),
         ...(source === undefined ? undefined : { source })

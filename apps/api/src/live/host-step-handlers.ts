@@ -11,12 +11,15 @@ import {
   DeployTargetStep,
   LiveBranchesStep,
   MergedChangeRequestStep,
+  nextEventsDeferredName,
+  ReadEventsStep,
   RecordDeployStep,
   RecordMeasureStep,
   RecordRevertStep,
   type HostStepHandlers,
   type KitmanHostStep
 } from '@kitman-sh/sdk/program'
+import { parseDate } from '@kitman/core/time'
 import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -338,6 +341,29 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
           store.recordRevert(lease, { step, ...revert, ...(reason === undefined ? undefined : { reason }) })
         )
       ),
-    taskCriteria: (_request, { lease, options }) => journal(options.clientId, lease, store => store.taskCriteria(lease))
+    taskCriteria: (_request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.taskCriteria(lease)),
+    nextEvents: (request, { lease, step, options }) =>
+      Effect.flatMap(checked(ReadEventsStep.request, request), ({ until, wait, ...read }) => {
+        const untilAt = until === undefined ? undefined : parseDate(until)
+
+        if (until !== undefined && untilAt === undefined)
+          return Effect.fail(
+            new RunnerRpcError({
+              code: 'host_step_request_invalid',
+              message: `Kitman cannot take this Step's request: until is not an ISO time`,
+              status: 400
+            })
+          )
+
+        const waitFor = {
+          deferredName: nextEventsDeferredName(step),
+          ...(untilAt === undefined ? undefined : { until: untilAt })
+        }
+
+        return journal(options.clientId, lease, store =>
+          store.readEvents(lease, { step, ...read, ...(wait === true ? { wait: waitFor } : undefined) })
+        )
+      })
   } satisfies HostStepHandlers<KitmanHostStep, StepCaller, never>
 }

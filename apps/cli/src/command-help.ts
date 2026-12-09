@@ -107,7 +107,7 @@ export const Usage = [
   '  kitman release show <tag> | <release id> | <repository> <tag> [--since <tag>] [--json]   (where it is deployed, and the ChangeRequests and Tasks it contains, as read from the forge; --since, those between an earlier Release and it)',
   '  kitman release targets [<repository>] [--json]   (each Deploy Target in its order: the Release it runs and since when, the Releases cut since that have not reached it with their Tasks and how to deploy one, and its deploys, failures and rollbacks with their Runs)',
   '  kitman vision measure list <vision> [--json]   (each measure with its latest value, target, which way is better, and its values since the Vision first became active)',
-  '  kitman vision measure add <vision> <name> --unit <unit> --direction up|down --target <number> [--baseline <number>] [--source <catalog key>] [--json]   (its owner or a Workspace admin only)',
+  '  kitman vision measure add <vision> <name> (--unit <unit> --direction up|down | --source <catalog key>) --target <number> [--baseline <number>] [--json]   (a catalog key sets the unit and direction; its owner or a Workspace admin only)',
   '  kitman vision measure record <vision> <measure> <value> [--at <time>] [--json]   (a value as at that time, now when left out; never in the future)',
   `  kitman ${missionNoun.command} show <${missionNoun.command}> [--json]   (per repository: its target branch and the ChangeRequest delivering it, level, behind or in conflict, its Tasks merged and not released, its Releases and latest Release Run, and the Input Defaults its Releases take)`,
   `  kitman ${missionNoun.command} updates <${missionNoun.command}> [--json]   (its posted Updates, newest first, each with who drafted and who approved it)`,

@@ -33,6 +33,7 @@ import { readableTeam, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
+import { buildEndedIn } from '../catalog-measures'
 import { readyAfterRunIn } from '../change-request-ready-after'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { notifySettled, resolveRun } from '../notifications'
@@ -648,6 +649,7 @@ const stopIn = (
       yield* settleChild(tx, stopped, now)
       yield* notifySettled(tx, stopped, byUserId)
       yield* readyAfterRunIn(tx, stopped, now)
+      yield* buildEndedIn(tx, stopped)
     }
 
     // Last: it takes the Run's Intent lock, after every Task row this transaction locks.

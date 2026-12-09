@@ -250,6 +250,13 @@
           "acceptanceCriteria": []
         }
       },
+      "next_events/events/1": {
+        "_tag": "Success",
+        "value": {
+          "events": [],
+          "cursor": 0
+        }
+      },
       "record_measure/measured/1": {
         "_tag": "Success",
         "value": {
@@ -396,6 +403,10 @@
     },
     "criteria": {
       "acceptanceCriteria": []
+    },
+    "events": {
+      "events": [],
+      "cursor": 0
     },
     "measured": {
       "at": "1970-01-01T00:00:00.000Z",
@@ -713,6 +724,15 @@
       "status": "succeeded",
       "result": {
         "acceptanceCriteria": []
+      }
+    },
+    {
+      "name": "events",
+      "kind": "next_events",
+      "status": "succeeded",
+      "result": {
+        "events": [],
+        "cursor": 0
       }
     },
     {

@@ -1146,6 +1146,7 @@ const fakeRunnerRpc = (
       complete: completion => Deferred.succeed(completed, completion).pipe(Effect.asVoid),
       release: () => Effect.void,
       knownEvidence: unexpected('knownEvidence'),
+      resolveChecks: unexpected('resolveChecks'),
       createRunFile: unexpected('createRunFile'),
       runFileParts: unexpected('runFileParts'),
       completeRunFile: unexpected('completeRunFile'),

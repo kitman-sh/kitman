@@ -378,7 +378,7 @@ describe('agentStepExecutor', () => {
 
   describe('a merge Step', () => {
     /** A Run branch that changed README.md, and a `main` at the forge that has changed it since, as `target`. */
-    const movedOn = (target: string) =>
+    const movedOn = (target: string, files: Readonly<Record<string, string>> = {}) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
         const origin = yield* forge
@@ -400,6 +400,9 @@ describe('agentStepExecutor', () => {
         yield* runCommand('git', ['clone', '--quiet', origin, elsewhere])
         yield* fs.writeFileString(`${elsewhere}/README.md`, target)
         yield* fs.writeFileString(`${elsewhere}/TARGET.md`, 'only on main\n')
+
+        for (const [name, content] of Object.entries(files)) yield* fs.writeFileString(`${elsewhere}/${name}`, content)
+
         yield* git('add', '--all')
         yield* git('commit', '--quiet', '-m', 'main moves on')
         yield* git('push', '--quiet', 'origin', 'main')
@@ -748,6 +751,60 @@ describe('agentStepExecutor', () => {
           truncated: false
         })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    const repositoryConfig = (body: string) =>
+      `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${body})\n`
+
+    it.live("runs the after-merge command of the target's kitman.config.ts in place of the approved one", () =>
+      Effect.gen(function* () {
+        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n', {
+          'kitman.config.ts': repositoryConfig(
+            "{ commands: { 'after-merge': { command: 'make regenerate', directory: 'db' } } }"
+          )
+        })
+
+        const ran: { command: string; workingDirectory?: string; args: readonly string[] }[] = []
+
+        const synced = yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.die('a sync that ran no agent asked for a heartbeat'),
+          runAgent: () => Effect.die('a clean sync started the agent'),
+          runAfterMerge: (_work, _worktree, command, args) =>
+            Effect.sync(() => {
+              ran.push({ ...command, args })
+
+              return { exitCode: 0, output: 'regenerated\n' }
+            })
+        })({ ...mergeStep(origin, branchHead), afterMerge })
+
+        expect(ran).toEqual([{ command: 'make regenerate', workingDirectory: 'db', args: [main] }])
+        expect(synced).toMatchObject({ status: 'completed', cleanSync: 'merged', syncedTarget: main })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live(
+      "fails the sync with its evaluation error, starting nothing, when the target's kitman.config.ts does not evaluate",
+      () =>
+        Effect.gen(function* () {
+          const { origin, rootDir, branchHead } = yield* movedOn('hello\n', {
+            'kitman.config.ts': repositoryConfig("{ commands: { 'after-merge': 7 } }")
+          })
+
+          const synced = yield* agentStepExecutor({
+            rootDir,
+            heartbeat: () => Effect.die('a sync that failed asked for a heartbeat'),
+            runAgent: () => Effect.die('a sync whose target does not evaluate started the agent'),
+            runAfterMerge: () => Effect.die('a sync whose target does not evaluate ran its after-merge')
+          })({ ...mergeStep(origin, branchHead), afterMerge })
+
+          expect(synced).toMatchObject({
+            status: 'failed',
+            failureSummary: expect.stringMatching(
+              /^kitman\.config\.ts does not evaluate to a Repository Profile: commands\["after-merge"\]/u
+            )
+          })
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
     it.effect('starts the agent with the output of a failing after-merge, having put back what it changed', () =>

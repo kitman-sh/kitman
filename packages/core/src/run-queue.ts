@@ -105,7 +105,15 @@ export const drainWaitRunLabel = (run: DrainWaitRun) =>
 export const otherRunsWords = (count: number) => `${count} other Run${count === 1 ? '' : 's'}`
 
 /** What a Runner reports it can do that a Work Unit needs, which a Runner from before it was added lacks. */
-export type RunnerCapability = 'compare' | 'deploy' | 'measure' | 'resolve' | 'versions' | 'command' | 'applyChange'
+export type RunnerCapability =
+  | 'compare'
+  | 'deploy'
+  | 'measure'
+  | 'resolve'
+  | 'versions'
+  | 'command'
+  | 'profile'
+  | 'applyChange'
 
 /** Why an online Runner that reaches a Work Unit cannot run it. */
 export type RunnerLack =
@@ -133,6 +141,7 @@ const capabilityWords: Record<RunnerCapability, string> = {
   resolve: 'revision resolves',
   versions: 'version reads',
   command: 'commands',
+  profile: 'checks from kitman.config.ts',
   applyChange: 'applyChange Steps'
 }
 

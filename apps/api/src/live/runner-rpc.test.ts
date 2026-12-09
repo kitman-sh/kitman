@@ -1,3 +1,4 @@
+import { toDate } from '@kitman/core/time'
 import { describe, expect, it } from '@effect/vitest'
 import {
   ApplicationError,
@@ -813,6 +814,20 @@ describe('Runner RPC group', () => {
             reaches: ['taskCriteria'],
             answer: { acceptanceCriteria: ['Prints totals'] },
             result: { acceptanceCriteria: ['Prints totals'] }
+          },
+          nextEvents: {
+            request: { types: ['task.state_changed'], after: 3, until: '2026-01-01T00:00:00.000Z', wait: true },
+            reaches: [
+              'readEvents',
+              {
+                step: 's',
+                types: ['task.state_changed'],
+                after: 3,
+                wait: { deferredName: 'next_events/s', until: toDate('2026-01-01T00:00:00.000Z') }
+              }
+            ],
+            answer: { events: [], cursor: 3, waiting: true },
+            result: { events: [], cursor: 3, waiting: true }
           }
         } satisfies { readonly [Id in KitmanHostStep['id']]: Case }
 
@@ -864,6 +879,40 @@ describe('Runner RPC group', () => {
             reached: reaches === undefined ? [] : [reaches]
           })
         }
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.each(['next week', 'Tue, 01 Dec 2026 10:00:00 PST'])(
+    'refuses a nextEvents whose until %s Kitman cannot read as a time, before it reads anything',
+    until =>
+      Effect.gen(function* () {
+        const reached: unknown[] = []
+
+        const store: Pick<ProgramRunStoreValue, 'readEvents'> = {
+          readEvents: (_lease, read) => Effect.sync(() => (reached.push(read), { events: [], cursor: 0 }))
+        }
+
+        const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+          // SAFETY: a store double; this call reaches only readEvents.
+          authorizeProgramLease: () => Effect.succeed(store as ProgramRunStoreValue)
+        })
+
+        const client = yield* harness.client
+
+        const refused = yield* RpcClient.withHeaders(
+          Effect.flip(
+            client.RunHostStep({
+              lease: { workUnitId: 'work-1', ...lease },
+              step: 's',
+              hostStep: 'nextEvents',
+              request: { types: ['task.state_changed'], after: 0, until, wait: true }
+            })
+          ),
+          programHeaders
+        )
+
+        expect(refused).toMatchObject({ code: 'host_step_request_invalid', status: 400 })
+        expect(reached).toEqual([])
       }).pipe(Effect.scoped)
   )
 

@@ -6,7 +6,7 @@ import { changeRequests, events, runEventWaits, runs, type EventWaitAlternative 
 import { and, desc, eq, gte, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { eventSeenIn } from '../event-audience'
-import { awaitsPersonApproval, closedEvent, filterMatches, lockEventWaits } from '../event-waits'
+import { awaitsPersonApproval, closedEvent, filterMatches, lockLeasedEventWaits } from '../event-waits'
 import { notifyAwaitingApproval } from '../notifications'
 import { settleDeferred, type Transaction } from '../program-journal'
 import { steeredEvent, steeredSince, steerQueuedSince } from '../steering'
@@ -162,12 +162,12 @@ export const eventWaitsStore = ({ db, noticed }: StoreContext): EventWaitsStore 
     db
       .transaction(tx =>
         Effect.gen(function* () {
+          yield* lockLeasedEventWaits(tx, lease.workUnitId)
           const unit = yield* requireLease(tx, lease)
 
           const [run] = yield* tx.select().from(runs).where(eq(runs.id, unit.runId)).limit(1)
 
           if (run === undefined) return
-          yield* lockEventWaits(tx, run.workspaceId)
 
           const inserted = yield* tx
             .insert(runEventWaits)

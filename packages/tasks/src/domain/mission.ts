@@ -325,6 +325,62 @@ export class GateInMilestone extends Schema.TaggedError<GateInMilestone>()('Gate
   }
 }
 
+/** The gate has left Backlog and Triage, so the Mission is being proved and takes no new work. */
+export class GateInProgress extends Schema.TaggedError<GateInProgress>()('GateInProgress', {
+  taskId: Schema.String,
+  missionId: Schema.String,
+  state: Schema.String
+}) {
+  override get message() {
+    return `The Mission's gate Task ${this.taskId} is ${this.state}: move it back to Backlog to add work, which reopens its proof`
+  }
+}
+
+/** The caller cannot read the Team the Mission's gate is in, so is told neither the gate nor its state. */
+export class GateUnreadable extends Schema.TaggedError<GateUnreadable>()('GateUnreadable', {
+  missionId: Schema.String
+}) {
+  override get message() {
+    return "The Mission's gate Task is in a Team you cannot read: ask the Mission's lead to add this work to it"
+  }
+}
+
+export class GateAdoptionRefused extends Schema.TaggedError<GateAdoptionRefused>()('GateAdoptionRefused', {
+  taskId: Schema.String,
+  missionId: Schema.String,
+  reason: Schema.String
+}) {
+  override get message() {
+    return `Task ${this.taskId} cannot become the Mission's gate: ${this.reason}`
+  }
+}
+
+/** A blocker of the gate that the gate already blocks, directly or through others. */
+export class GateCycle extends Schema.TaggedError<GateCycle>()('GateCycle', {
+  taskId: Schema.String,
+  missionId: Schema.String
+}) {
+  override get message() {
+    return `Task ${this.taskId} cannot block the Mission's gate: the gate already blocks it`
+  }
+}
+
+export class TeamCannotHoldGate extends Schema.TaggedError<TeamCannotHoldGate>()('TeamCannotHoldGate', {
+  teamId: Schema.String
+}) {
+  override get message() {
+    return `Team ${this.teamId} has no Backlog or Triage state to hold the Mission's gate in`
+  }
+}
+
+export class MissionHasNoPromise extends Schema.TaggedError<MissionHasNoPromise>()('MissionHasNoPromise', {
+  missionId: Schema.String
+}) {
+  override get message() {
+    return 'The Mission states no Promise, so it has no gate Task'
+  }
+}
+
 export class GateStartNotAllowed extends Schema.TaggedError<GateStartNotAllowed>()('GateStartNotAllowed', {
   taskId: Schema.String,
   missionId: Schema.String

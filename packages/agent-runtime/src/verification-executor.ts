@@ -24,6 +24,10 @@ import {
   defaultDeployCommand,
   type CommandResult,
   type CommandWork,
+  type ProfileChecks,
+  type RepositoryCheck,
+  type ResolvedChecks,
+  type SecretDestination,
   type VerificationWorkUnit,
   type VersionsSpec,
   type CompareSpec,
@@ -89,6 +93,8 @@ import { programLease, rpcRunFiles, uploadRunFile } from '@kitman-sh/sdk/program
 import { tempDirectoryScoped } from './temp-directory'
 import type * as Scope from 'effect/Scope'
 import { threadBudgetCollision, threadBudgetEnvironment } from './thread-budget'
+import { postgresChecks, profileChecks, profileCommand, readRepositoryProfile } from './repository-profile'
+import { repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
 
 /** Evidence Kitman already holds for a tree; that check is not run again. */
 export type KnownEvidence = {
@@ -564,6 +570,15 @@ class ServicesUnavailable extends Data.TaggedError('ServicesUnavailable')<{ read
  */
 const checkoutPostgres = (worktree: string, services: CheckServices) =>
   Effect.gen(function* () {
+    if (services.postgresChecks !== undefined)
+      return services.postgres === undefined
+        ? yield* new ServicesUnavailable({
+            reason: `${repositoryConfigFile} gives checks a Postgres, and this Runner cannot start one.`
+          })
+        : yield* services
+            .postgres(services.id)
+            .pipe(Effect.mapError(error => new ServicesUnavailable({ reason: error.message })))
+
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const file = path.join(worktree, checkServicesFile)
@@ -594,6 +609,16 @@ type CheckServices = {
   readonly docker: StartCheckDocker | undefined
   /** Where a pipeline check's daemon lets its containers connect: the check's own allowlist. */
   readonly network: 'open' | { readonly hosts: readonly string[] }
+  /** The checks the Repository Profile gives a Postgres; without a Profile, `checkServicesFile` says. */
+  readonly postgresChecks?: readonly string[]
+  readonly secrets?: CheckSecrets
+}
+
+/** The Secrets of a verification's checks: held as references when `sandboxed`, else as values. */
+type CheckSecrets = {
+  readonly values: Readonly<Record<string, string>>
+  readonly destinations: Readonly<Record<string, SecretDestination>>
+  readonly sandboxed: boolean
 }
 
 const decodeListeningPort = Schema.decodeUnknownEffect(Schema.Struct({ port: Schema.Finite }))
@@ -932,9 +957,14 @@ type RanCheck = {
 const startedCheckPostgres = <E, R>(
   worktree: string,
   services: CheckServices,
-  run: (call: CheckCall) => Effect.Effect<ProcessResult, E, R>
+  run: (call: CheckCall) => Effect.Effect<ProcessResult, E, R>,
+  checks: readonly { readonly name: string }[]
 ) =>
   Effect.gen(function* () {
+    const { postgresChecks } = services
+
+    if (postgresChecks !== undefined && !checks.some(check => postgresChecks.includes(check.name))) return undefined
+
     const started = yield* checkoutPostgres(worktree, services)
 
     return started === undefined ? undefined : yield* reachCheckPostgres(started, services, worktree, run)
@@ -973,18 +1003,33 @@ const runCheck = <E, R>(
       Effect.orElseSucceed(() => false)
     )
 
-    const ran: ProcessResult = isDirectory
-      ? yield* run({
-          command: check.command,
-          cwd,
-          filesDir,
-          ...(postgres === undefined ? undefined : { postgres }),
-          ...(check.pipeline === true ? { docker: yield* pipelineDaemon(services, check.name) } : undefined),
-          onOutput: chunk => sink.writeAll(chunk)
-        })
-      : { exitCode: 127, output: `No directory ${check.workingDirectory ?? '.'} in this checkout` }
+    const held = yield* heldSecrets(check, services.secrets)
+
+    const given = services.postgresChecks === undefined || services.postgresChecks.includes(check.name)
+    const database = given ? postgres : undefined
+
+    const ranUnredacted: ProcessResult =
+      'failed' in held
+        ? { exitCode: 1, output: held.failed }
+        : isDirectory
+          ? yield* run({
+              command: check.command,
+              cwd,
+              filesDir,
+              ...(held.env === undefined ? undefined : { env: held.env }),
+              ...(held.secretRegistry === undefined ? undefined : { secretRegistry: held.secretRegistry }),
+              ...(database === undefined ? undefined : { postgres: database }),
+              ...(check.pipeline === true ? { docker: yield* pipelineDaemon(services, check.name) } : undefined),
+              onOutput: chunk => sink.writeAll(chunk)
+            })
+          : { exitCode: 127, output: `No directory ${check.workingDirectory ?? '.'} in this checkout` }
 
     const durationMs = (yield* Clock.currentTimeMillis) - startedAt
+    const exposed = 'exposed' in held ? held.exposed : []
+    const ran = { ...ranUnredacted, output: replacingSecrets(exposed)(ranUnredacted.output) }
+
+    if (exposed.length > 0) yield* redactCheckFiles(output, filesDir, exposed)
+
     const printed = ran.exitCode === 0 ? [] : yield* printedFailures(output)
     const failedInParallel = ran.exitCode === 0 ? [] : yield* parallelFailures(output)
     const { tests: checked, statuses } = yield* checkedTests(filesDir, printed)
@@ -1008,9 +1053,78 @@ const runCheck = <E, R>(
       },
       statuses,
       printed,
-      onPostgres: postgres !== undefined
+      onPostgres: database !== undefined
     } satisfies RanCheck
   }).pipe(Effect.scoped)
+
+/** Rewrites `file` with the Secret `values` it holds replaced, decoded as `text` does. */
+const redactSecretsIn = (file: string, values: readonly string[], text: TextDecoder) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const bytes = yield* fs.readFile(file)
+    const read = yield* Effect.try(() => text.decode(bytes))
+    const redacted = replacingSecrets(values)(read)
+
+    if (redacted !== read) yield* fs.writeFileString(file, redacted)
+  })
+
+/** A check's output and the text files it left, with the Secret values it held on its host replaced. */
+const redactCheckFiles = (output: string, filesDir: string, values: readonly string[]) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+
+    yield* redactSecretsIn(output, values, new TextDecoder())
+
+    // A file that is not text, such as a screenshot, is kept as it is.
+    yield* Effect.forEach(
+      yield* regularFiles(filesDir),
+      name =>
+        Effect.ignore(redactSecretsIn(path.join(filesDir, name), values, new TextDecoder('utf-8', { fatal: true }))),
+      { discard: true }
+    )
+  })
+
+/**
+ * A check's Secrets for its environment: references, with the registry its sandbox's proxy swaps them from, or values on
+ * the host. A Secret Kitman did not deliver, or one that names no host, fails the check before it starts.
+ */
+const heldSecrets = (check: RepositoryCheck, secrets: CheckSecrets | undefined) =>
+  Effect.gen(function* () {
+    const names = check.secrets ?? []
+
+    if (names.length === 0) return {}
+
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const missing = names.filter(name => secrets?.values[name] === undefined)
+
+    if (secrets === undefined || missing.length > 0)
+      return { failed: `Kitman delivered no value for the Secrets ${missing.join(', ')} that ${check.name} names.` }
+
+    const values = Object.fromEntries(names.map(name => [name, secrets.values[name] ?? '']))
+    const reserved = threadBudgetCollision('Secrets', names)
+
+    if (reserved !== undefined) return { failed: reserved }
+
+    const bound = yield* Effect.result(requireSecretHosts(values, secrets.destinations))
+
+    if (Result.isFailure(bound)) return { failed: bound.failure.summary }
+
+    if (!secrets.sandboxed) return { env: values, exposed: Object.values(values) }
+
+    const referenced = secretReferences(values, secrets.destinations)
+
+    const registry = yield* stepSecretRegistry(
+      path.join(yield* tempDirectoryScoped(fs, { prefix: 'kitman-check-secrets-' }), 'registry'),
+      referenced.registry,
+      referenced.references
+    )
+
+    return {
+      env: referenced.references,
+      secretRegistry: { file: registry.file, directory: registry.directory }
+    }
+  })
 
 const runChecks = <E, R>(
   worktree: string,
@@ -1028,7 +1142,7 @@ const runChecks = <E, R>(
 
     if (due.length === 0) return []
     yield* installIn(worktree, run)
-    const postgres = yield* startedCheckPostgres(worktree, services, run)
+    const postgres = yield* startedCheckPostgres(worktree, services, run, due)
 
     return yield* Effect.forEach(due, check => runCheck(worktree, check, run, keeper, services, postgres))
   })
@@ -1739,7 +1853,7 @@ type CommandRan = { readonly result: CommandResult } | { readonly failed: string
 const commandRan = (ran: CommandRan) => ran
 
 /** Whether the file a command runs is in the checkout; a command that names no file always is. */
-const commandFileFound = (command: CommandWork, checkout: string) =>
+const commandFileFound = (command: RunnableCommand, checkout: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -1763,7 +1877,7 @@ const notStarted = (run: string) => (error: { readonly message: string }) =>
  */
 const runApprovedCommand = <E, R>(
   work: VerificationWorkUnit,
-  command: CommandWork,
+  command: RunnableCommand,
   checkout: string,
   sandboxed: boolean,
   run: (call: CheckCall) => Effect.Effect<ProcessResult, E, R>,
@@ -1914,13 +2028,107 @@ const treeOf = (worktree: string) =>
   Effect.map(runCommand('git', ['-C', worktree, 'rev-parse', 'HEAD^{tree}']), tree => tree.trim())
 
 /**
- * Runs a verification: the approved checks at the revision, and at the baseline's head, which marks failures
- * pre-existing. Evidence holds per tree, so checks a tree already has evidence for are skipped. Without
- * `sandbox`, as on a personal Runner, checks run on the host. With `runFiles`, each check's log and what it records are
- * kept as Run Files.
+ * The Repository Profile at the Run's base branch head, the default branch's when its branch is gone; none without a
+ * `kitman.config.ts`. A file that does not evaluate fails with its error.
+ */
+const profileAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
+  Effect.gen(function* () {
+    const at = (baseRevision?: string) =>
+      checkouts.checkout(
+        { runId: work.runId, id: `${work.id}-profile`, ...(baseRevision === undefined ? undefined : { baseRevision }) },
+        work.repoBinding
+      )
+
+    const atBase = yield* Effect.exit(at(work.baseline))
+
+    if (Exit.isSuccess(atBase)) return yield* readRepositoryProfile(atBase.value, work.repoBinding.pathPrefix)
+
+    const { baseline } = work
+
+    // The fetch prunes a deleted branch, so a base the clone still holds failed for another reason.
+    const gone =
+      baseline !== undefined &&
+      Exit.isFailure(
+        yield* Effect.exit(
+          Effect.flatMap(checkouts.clone(work.repoBinding), repository =>
+            runCommand('git', ['-C', repository, 'rev-parse', '--verify', '--quiet', `${baseline}^{commit}`])
+          )
+        )
+      )
+
+    if (!gone) return yield* Effect.failCause(atBase.cause)
+
+    return yield* readRepositoryProfile(yield* at(), work.repoBinding.pathPrefix)
+  })
+
+/** The checks of the Repository Profile at the Run's base branch head; a file that does not evaluate fails. */
+const checksAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
+  Effect.gen(function* () {
+    const read = yield* profileAtBase(work, checkouts)
+
+    if (Option.isNone(read)) return {}
+
+    const checks = yield* profileChecks(read.value)
+
+    return {
+      profile: { file: read.value.file, checks } satisfies ProfileChecks,
+      postgresChecks: postgresChecks(read.value.profile)
+    }
+  }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
+
+/**
+ * The command line a `command` Step runs: the base branch's Repository Profile's command of its name, or without a
+ * `kitman.config.ts` the one Kitman approved. `deploy` is the repository's `.kitman/deploy` until either gives one.
+ * None, so the Step is missing, when neither does; a file that does not evaluate fails.
+ */
+const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkouts: RunCheckouts) =>
+  Effect.gen(function* () {
+    const read = yield* profileAtBase(work, checkouts)
+
+    const given = Option.isNone(read)
+      ? command.command === undefined
+        ? undefined
+        : { command: command.command, workingDirectory: command.workingDirectory }
+      : yield* profileCommand(read.value, command.run)
+
+    const line =
+      given ?? (command.run === defaultDeployCommand.name ? { command: defaultDeployCommand.command } : undefined)
+
+    return line === undefined
+      ? { missing: true as const }
+      : {
+          resolved: {
+            ...command,
+            command: line.command,
+            ...(line.workingDirectory === undefined ? undefined : { workingDirectory: line.workingDirectory })
+          } satisfies RunnableCommand
+        }
+  }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
+
+/** A `command` Step with the command line it runs. */
+type RunnableCommand = CommandWork & { readonly command: string }
+
+/** Without Kitman to select from a Profile, a verification runs the checks it was given, and none from a Profile. */
+const unresolvedChecks = (work: VerificationWorkUnit, profile: ProfileChecks | undefined) =>
+  Effect.succeed<ResolvedChecks>(
+    profile === undefined
+      ? { checks: work.checks }
+      : { refused: `This Runner cannot ask Kitman to select checks from ${profile.file}.` }
+  )
+
+/**
+ * Runs a verification: the checks Kitman selects from the base branch's Repository Profile, or the approved ones, at
+ * the revision, and at the baseline's head, which marks failures pre-existing. Evidence holds per tree, so checks a
+ * tree already has evidence for are skipped. Without `sandbox`, as on a personal Runner, checks run on the host. With
+ * `runFiles`, each check's log and what it records are kept as Run Files.
  */
 export const verificationExecutor =
   (input: {
+    /** Kitman's selection of the checks to run from the base's Repository Profile, or its approved checks without one. */
+    readonly resolveChecks?: (
+      work: VerificationWorkUnit,
+      profile: ProfileChecks | undefined
+    ) => Effect.Effect<ResolvedChecks, Error>
     readonly rootDir: string
     readonly known: (
       work: VerificationWorkUnit,
@@ -2004,7 +2212,11 @@ export const verificationExecutor =
       }
 
       if (work.command !== undefined) {
-        const { command } = work
+        const atBase = yield* commandAtBase(work, work.command, checkouts).pipe(
+          Effect.catch(notStarted(work.command.run))
+        )
+
+        if ('failed' in atBase) return { status: 'failed', failureSummary: atBase.failed } satisfies WorkUnitOutcome
 
         const checkedOut = yield* checkouts
           .checkout({ runId: work.runId, id: work.id, baseRevision: work.revision }, work.repoBinding)
@@ -2016,13 +2228,21 @@ export const verificationExecutor =
               )
             ),
             Effect.map(checkout => ({ checkout })),
-            Effect.catch(notStarted(command.run))
+            Effect.catch(notStarted(work.command.run))
           )
 
         if ('failed' in checkedOut)
           return { status: 'failed', failureSummary: checkedOut.failed } satisfies WorkUnitOutcome
 
         const { head, ranAt } = checkedOut.checkout
+
+        if ('missing' in atBase)
+          return {
+            status: 'completed',
+            evidence: { head: ranAt, commanded: { status: 'missing' } }
+          } satisfies WorkUnitOutcome
+
+        const command = atBase.resolved
 
         if (command.findsOnly === true)
           return {
@@ -2100,6 +2320,22 @@ export const verificationExecutor =
         return outcome
       }
 
+      const atBase = yield* checksAtBase(work, checkouts)
+
+      if ('failed' in atBase) return { status: 'failed', failureSummary: atBase.failed } satisfies WorkUnitOutcome
+
+      const resolved = yield* (input.resolveChecks ?? unresolvedChecks)(work, atBase.profile)
+
+      if ('refused' in resolved) return { status: 'failed', failureSummary: resolved.refused } satisfies WorkUnitOutcome
+
+      const { checks } = resolved
+
+      const checkSecrets: CheckSecrets = {
+        values: resolved.secretValues ?? {},
+        destinations: resolved.secretDestinations ?? {},
+        sandboxed: input.sandbox?.backend !== undefined
+      }
+
       const keep =
         input.runFiles === undefined ? undefined : checkFileKeeper(work, input.runFiles.client, input.runFiles.storage)
 
@@ -2121,12 +2357,12 @@ export const verificationExecutor =
         )
 
       // A pipeline reports its head alone; the agent that fixes a failure compares it with the target itself.
-      const pipelineOnly = work.checks.every(check => check.pipeline === true)
+      const pipelineOnly = checks.every(check => check.pipeline === true)
 
       // A branch merged and deleted since the Run began leaves the default branch to compare with.
       const baseline = pipelineOnly ? head : yield* baselineAt(work.baseline).pipe(Effect.catch(() => baselineAt()))
 
-      if (work.checks.some(check => check.pipeline === true))
+      if (checks.some(check => check.pipeline === true))
         yield* ownRepository(
           head,
           repositoryClone(input.rootDir, work.repoBinding.id),
@@ -2153,13 +2389,15 @@ export const verificationExecutor =
         platform: (input.sandbox?.backend === 'srt' ? input.sandbox.platform : undefined) ?? process.platform,
         postgres: input.postgres,
         docker: input.docker,
-        network: daemonNetwork
+        network: daemonNetwork,
+        secrets: checkSecrets,
+        ...(atBase.postgresChecks === undefined ? undefined : { postgresChecks: atBase.postgresChecks })
       })
 
-      const onServices = yield* checksOnServices(head)
+      const onServices = atBase.postgresChecks ?? (yield* checksOnServices(head))
 
       const usesServices = (check: { readonly name: string; readonly command: string }) =>
-        work.checks.some(
+        checks.some(
           entry =>
             entry.name === check.name &&
             entry.command === check.command &&
@@ -2176,7 +2414,7 @@ export const verificationExecutor =
 
       const firstHead = yield* runChecks(
         head,
-        work.checks,
+        checks,
         headTree,
         headKnown,
         runIn(head),
@@ -2198,7 +2436,7 @@ export const verificationExecutor =
       const baselineRan = comparable
         ? yield* runChecks(
             baseline,
-            work.checks.filter(check => check.pipeline !== true),
+            checks.filter(check => check.pipeline !== true),
             baselineTree,
             known.filter(entry => !rejudged(entry)),
             runIn(baseline),
@@ -2221,7 +2459,7 @@ export const verificationExecutor =
           const fresh = services(`${work.id}-rerun-${attempt}`)
 
           yield* installIn(worktree, run)
-          const postgres = yield* startedCheckPostgres(worktree, fresh, run)
+          const postgres = yield* startedCheckPostgres(worktree, fresh, run, [check])
 
           return postgres === undefined && onPostgres
             ? undefined
@@ -2230,7 +2468,7 @@ export const verificationExecutor =
 
       const headChecks = yield* Effect.forEach(firstHead, (ran, index) =>
         Effect.gen(function* () {
-          const check = work.checks.find(sameCheck(ran.evidence))
+          const check = checks.find(sameCheck(ran.evidence))
           const atBaseline = baselineRan.find(other => sameCheck(other.evidence)(ran.evidence))
 
           if (check === undefined) return ran.evidence
@@ -2304,6 +2542,11 @@ export const verificationExecutor =
 
 const redactCommandError = (command: CommandWork, message: string) =>
   redactedWith(Object.values(command.secretValues ?? {}))(`${command.run} failed on its Runner: ${message}`)
+
+/** Asks Kitman to select a verification's checks, under its lease, from the Profile its Runner read. */
+export const rpcResolveChecks =
+  (rpc: RunnerRpcClient) => (work: VerificationWorkUnit, profile: ProfileChecks | undefined) =>
+    rpc.resolveChecks({ lease: programLease(work), ...(profile === undefined ? undefined : { profile }) })
 
 /** Asks Kitman over the Runner RPC channel, under the verification's lease. */
 export const rpcKnownEvidence = (rpc: RunnerRpcClient) => (work: VerificationWorkUnit, trees: readonly string[]) =>

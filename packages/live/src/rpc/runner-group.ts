@@ -20,6 +20,8 @@ import {
   VersionsSpec,
   CompareSpec,
   CommandSpec,
+  ProfileChecks,
+  ResolvedChecks,
   TranscriptAppendEntry,
   WorkUnitClaimInput,
   WorkUnitClaimResult,
@@ -278,6 +280,15 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
         unjudgedFailure: Schema.optionalKey(Schema.Boolean)
       })
     ),
+    error: RunnerRpcError
+  }),
+  /**
+   * The checks a verification runs, which Kitman selects from the Repository Profile the Runner read at the Run's base
+   * branch head, or from its approved checks when `profile` is left out, with the values of the Secrets they name.
+   */
+  Rpc.make('ResolveChecks', {
+    payload: { lease: ProgramLease, profile: Schema.optionalKey(ProfileChecks) },
+    success: ResolvedChecks,
     error: RunnerRpcError
   })
 ).middleware(RunnerAuthentication) {}

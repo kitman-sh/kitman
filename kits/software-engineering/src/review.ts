@@ -1047,6 +1047,7 @@ const promptFor = (
     "What an answer under your brief's Answers so far put out of scope is reported, not missing: do not report it as a finding.",
     ...(casesOf(input).length === 0 ? [] : [outOfScopePrompt(casesOf(input))]),
     'If the diff is too big to review in one go, review it directory by directory and say so in a finding on the first file you skipped.',
+    gateChangePrompt,
     ...(seat.name === scopeSeat && wholeChange(input) ? [scopePrompt(input)] : []),
     ...(input.criteriaEdited === true ? [editedCriteriaPrompt] : []),
     ...(earlierOf(input).length === 0 ? [] : [earlierPrompt(earlierOf(input), casesOf(input))]),
@@ -1071,6 +1072,11 @@ const promptFor = (
           ...input.rebuttals.map(rebuttal => `- ${rebuttal.findingId}: ${rebuttal.reason}`)
         ])
   ].join('\n\n')
+
+const gateChangePrompt = [
+  "The repository's task runner and toolchain decide what its checks and Repository Commands run, so a change to them is a change to the repository's own gate: mise (`mise.toml`, `.mise.toml`, `.mise/`, `.tool-versions`), just (`justfile`), make (`Makefile`, `*.mk`), the `scripts` of a package.json, or a devcontainer (`.devcontainer/`, `.devcontainer.json`).",
+  'For each such file the change touches, report a finding on it whose detail starts with `Gate change:` and says which checks or commands it changes and how, so a person sees it. Its severity follows the rules above; with nothing wrong in it, it is a minor.'
+].join('\n')
 
 const severityPrompt = [
   'A finding is a blocker (must not ship) or a major (fix before merge) only when it breaks one of these, given as `basis` with `cites`:',

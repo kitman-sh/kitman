@@ -21,6 +21,7 @@ export const lentSteps = new Map<string, LentStep>(
     ask: named,
     suggestVerification: named,
     waitFor: named,
+    nextEvents: named,
     verify: named,
     ...Object.fromEntries(hostStepFunctions.map(id => [id, named])),
     pipelineMoved: named,

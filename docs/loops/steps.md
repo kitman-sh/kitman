@@ -1334,6 +1334,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `tickets` | `({ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome? })[]` | yes |  |
 | `revision` | `number` | yes |  |
 | `missionId` | `string` | no | The Mission the Tasks land in. |
+| `afterMerge` | `string[]` | no | Outcomes only visible once the work merges, which the Mission's gate Task gains as criteria. |
 | `planReviewed` | `boolean` | yes | Plan review passed the tickets, so each Task records it and its first Build runs at lower effort. |
 
 | Outcome | Kind | Carries |

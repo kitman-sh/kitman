@@ -2,6 +2,7 @@ import {
   findForbiddenRepoBindingSecretPath,
   loopSafeTextMaxLength,
   redactCredentials,
+  afterMergeCommandName,
   type AfterMergeCommand,
   type AgentEvent,
   type AttemptTokens,
@@ -64,6 +65,8 @@ import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
 import { controlFailureKind, type HarnessSpend, type ReplicaSignals } from './runner-replica'
 import { DANGEROUS_DIRECTORIES, DANGEROUS_FILES } from '@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js'
 import { tempDirectoryScoped } from './temp-directory'
+import { profileCommand, readRepositoryProfile } from './repository-profile'
+import { repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
 
 const newSessionId = SecureRandom.SecureRandom.pipe(
   Effect.flatMap(random => random.uuidV4()),
@@ -786,6 +789,69 @@ const automergedTree = (worktree: string, conflicted: readonly string[]) =>
     )
   })
 
+/**
+ * The `after-merge` command of the Repository Profile at the head of the branch a base sync merges, or without a
+ * `kitman.config.ts` the one Kitman approved; a file that does not evaluate fails the Step with its error.
+ */
+const afterMergeAtTarget = (
+  checkouts: RunCheckouts,
+  work: AgentStepWorkUnit,
+  repoBinding: RepoBinding,
+  worktree: string,
+  target: string,
+  approved: AfterMergeCommand | undefined
+) =>
+  Effect.gen(function* () {
+    if (!(yield* hasRepositoryConfig(worktree, `origin/${target}`, repoBinding.pathPrefix)))
+      return { command: approved }
+
+    const base = yield* checkouts.checkout(
+      { runId: work.runId, id: `${work.id}-profile`, baseRevision: `origin/${target}` },
+      repoBinding
+    )
+
+    const read = yield* readRepositoryProfile(base, repoBinding.pathPrefix)
+
+    return { command: Option.isNone(read) ? approved : yield* profileCommand(read.value, afterMergeCommandName) }
+  }).pipe(
+    Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })),
+    Effect.catch(error =>
+      Effect.succeed({
+        failed: redactCredentials(`The ${repositoryConfigFile} of origin/${target} could not be read: ${error.message}`)
+      })
+    )
+  )
+
+/** Whether `revision` has a `kitman.config.ts` at `pathPrefix` or above it, as `findRepositoryConfig` looks. */
+const hasRepositoryConfig = (worktree: string, revision: string, pathPrefix: string | undefined) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    const directories: string[] = []
+
+    for (let directory = path.normalize(pathPrefix ?? '.'); ; directory = path.dirname(directory)) {
+      directories.push(directory)
+
+      if (directory === '.' || directory === path.dirname(directory)) break
+    }
+
+    const found = yield* Effect.forEach(directories, directory =>
+      Effect.map(
+        Effect.exit(
+          runCommand('git', [
+            '-C',
+            worktree,
+            'cat-file',
+            '-e',
+            `${revision}:${path.join(directory, repositoryConfigFile)}`
+          ])
+        ),
+        Exit.isSuccess
+      )
+    )
+
+    return found.some(Boolean)
+  })
+
 /** The command line as the agent is told it, with the directory it runs in. */
 const afterMergeLine = (command: AfterMergeCommand, targetCommit: string) =>
   `\`${command.command} ${targetCommit}\`${command.workingDirectory === undefined ? '' : ` in \`${command.workingDirectory}\``}`
@@ -1212,7 +1278,15 @@ const stepAttempt =
         restored ??
         (repoBinding === undefined ? yield* checkouts.scratch(work) : yield* checkouts.checkout(work, repoBinding))
 
-      const merge = merging === undefined ? undefined : yield* mergeTarget(worktree, merging, work.afterMerge)
+      const afterMerge =
+        merging === undefined || repoBinding === undefined
+          ? { command: work.afterMerge }
+          : yield* afterMergeAtTarget(checkouts, work, repoBinding, worktree, merging, work.afterMerge)
+
+      if ('failed' in afterMerge)
+        return { status: 'failed', failureSummary: afterMerge.failed } satisfies WorkUnitOutcome
+
+      const merge = merging === undefined ? undefined : yield* mergeTarget(worktree, merging, afterMerge.command)
 
       const fetchCommit = (commit: string) =>
         Effect.flatMap(checkouts.transferEnv(repoBinding), env =>
@@ -1281,8 +1355,8 @@ const stepAttempt =
         })
 
       const afterMergeFailed =
-        merge?.clean === 'merged' && work.afterMerge !== undefined
-          ? yield* runAfterMerge(work, worktree, merge.target, work.afterMerge, input.runAfterMerge)
+        merge?.clean === 'merged' && afterMerge.command !== undefined
+          ? yield* runAfterMerge(work, worktree, merge.target, afterMerge.command, input.runAfterMerge)
           : undefined
 
       // A change that applied cleanly, or was there already, leaves no agent anything to do.

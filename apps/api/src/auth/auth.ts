@@ -137,7 +137,7 @@ export class PersonErasureSlot extends Context.Service<
 /** Filled once the services that act on a person leaving a Workspace exist. */
 export class MemberDepartureSlot extends Context.Service<
   MemberDepartureSlot,
-  { current: ((member: RemovedMember) => Promise<void>) | undefined }
+  { current: ((member: RemovedMember, visionIds: readonly string[]) => Promise<void>) | undefined }
 >()('MemberDepartureSlot') {}
 
 type CliOAuthProviderConfig = {
@@ -378,7 +378,7 @@ export function createAuthOptions(config: CreateAuthConfig) {
         const member = removed ? removedMember(ctx.context.returned) : undefined
 
         const departed = (member: RemovedMember) =>
-          removeScopedMemberships(config.db, member).then(() => config.departure?.current?.(member))
+          removeScopedMemberships(config.db, member).then(visionIds => config.departure?.current?.(member, visionIds))
 
         if (member !== undefined) return departed(member)
 
@@ -446,7 +446,10 @@ function removedMember<ReturnedType>(returned: ReturnedType): RemovedMember | un
   return RuntimeType.isString(userId) && RuntimeType.isString(organizationId) ? { userId, organizationId } : undefined
 }
 
-/** Better Auth removes a departing member's Team memberships; this removes their Project and Vision ones. */
+/**
+ * Better Auth removes a departing member's Team memberships; this removes their Project and Vision ones, and gives the
+ * Visions they left.
+ */
 function removeScopedMemberships(db: BetterAuthDb, member: RemovedMember) {
   const workspaceProjects = db
     .select({ id: dbSchema.missions.id })
@@ -477,9 +480,10 @@ function removeScopedMemberships(db: BetterAuthDb, member: RemovedMember) {
                 inArray(dbSchema.visionMembers.visionId, workspaceVisions)
               )
             )
+            .returning({ visionId: dbSchema.visionMembers.visionId })
         )
     )
-    .then(() => undefined)
+    .then(left => left.map(row => row.visionId))
 }
 
 function isMemberNotFound<ReturnedType>(returned: ReturnedType) {

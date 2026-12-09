@@ -8,7 +8,7 @@ import {
   type ScheduleMisfirePolicy,
   type ScheduleOverlapPolicy
 } from '@kitman/core'
-import { scheduleVersions } from '@kitman/db'
+import { scheduleVersions, visionMeasures } from '@kitman/db'
 import { and, desc, eq, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -82,7 +82,10 @@ export function scheduleVersionFromRow(row: typeof scheduleVersions.$inferSelect
 }
 
 /** Publishes a Schedule version inside the caller's transaction; an unchanged definition returns the latest. */
-export const publishScheduleVersion = (tx: Transaction, input: PublishScheduleVersionInput) =>
+export const publishScheduleVersion = (
+  tx: Transaction,
+  input: Omit<PublishScheduleVersionInput, 'loopId'> & { readonly loopId?: string }
+) =>
   Effect.gen(function* () {
     const definitionDigest = scheduleDefinitionDigest(input)
 
@@ -101,6 +104,19 @@ export const publishScheduleVersion = (tx: Transaction, input: PublishScheduleVe
       if (latest.workspaceId !== input.workspaceId)
         return yield* new ApplicationError('schedule_scope_mismatch', 'Schedule version is outside the workspace')
 
+      // A catalog measure's Schedule is bound to no Loop and only its settings publish it; a legacy unbound one takes a Loop.
+      const otherKind =
+        input.loopId === undefined
+          ? latest.loopId !== null
+          : (yield* tx
+              .select({ id: visionMeasures.id })
+              .from(visionMeasures)
+              .where(eq(visionMeasures.recordScheduleId, input.scheduleId))
+              .limit(1)).length > 0
+
+      if (otherKind)
+        return yield* new ApplicationError('schedule_scope_mismatch', 'Schedule version is bound to another kind')
+
       if (latest.definitionDigest === definitionDigest && latest.status === (input.status ?? 'published'))
         return scheduleVersionFromRow(latest)
     }
@@ -114,7 +130,7 @@ export const publishScheduleVersion = (tx: Transaction, input: PublishScheduleVe
         scheduleId: input.scheduleId,
         workspaceId: input.workspaceId,
         teamId: input.teamId ?? null,
-        loopId: input.loopId,
+        loopId: input.loopId ?? null,
         name: input.name ?? null,
         version: (latest?.version ?? 0) + 1,
         status: input.status ?? 'published',

@@ -10,6 +10,7 @@ import {
   taskLabels,
   tasks,
   taskTeams,
+  taskTypes,
   workflowStates,
   workFollows
 } from '@kitman/db'
@@ -23,6 +24,7 @@ import * as SqlClient from 'effect/sql/SqlClient'
 import {
   AuditLog,
   auditVerb,
+  CatalogMeasures,
   MissionEvents,
   Notifications,
   TaskChange,
@@ -31,7 +33,8 @@ import {
   TaskEventSink,
   TaskKeyRegistry,
   TaskRepository,
-  type MyTasksRelation
+  type MyTasksRelation,
+  type RecordedTaskEvent
 } from '../application'
 import {
   MissionId,
@@ -54,7 +57,7 @@ import { taskDeliveryRanks } from './task-delivery-sql'
 import { appendToLiveOutbox } from './task-live'
 import { makeMissionCompletion } from './mission-completion'
 import { gatherBeforeCommit, type Gathering } from '@kitman/db/pg'
-import type { TaskEvent } from '../domain'
+import { allCatalogMeasures, isClosedCategory, type CatalogMeasureKey, type TaskEvent } from '../domain'
 import {
   afterCursor,
   cursorOf,
@@ -804,6 +807,97 @@ export const TaskEventSinkLive = Layer.effect(
     const admission = yield* TaskEventAdmission
     const audit = yield* AuditLog
     const completion = yield* Effect.provideService(makeMissionCompletion, MissionEvents, yield* MissionEvents)
+    const catalog = yield* CatalogMeasures
+
+    const bugTypes = (typeIds: readonly string[]) =>
+      Effect.map(
+        db
+          .select({ id: taskTypes.id })
+          .from(taskTypes)
+          .where(and(inArray(taskTypes.id, [...typeIds]), eq(taskTypes.outcome, 'bug'))),
+        rows => new Set(rows.map(row => row.id))
+      )
+
+    const recomputeCatalog = ({ id, event }: RecordedTaskEvent) =>
+      Effect.gen(function* () {
+        const trigger = (measures: readonly CatalogMeasureKey[]) => ({ key: `task-${id}`, at: event.at, measures })
+        const task = { kind: 'task', taskId: event.task.id } as const
+
+        switch (event._tag) {
+          case 'TaskCreated':
+            return yield* catalog.recompute([task], { ...trigger(allCatalogMeasures), readAsOf: true })
+          case 'TaskMovedTeam': {
+            const released = { kind: 'released', taskId: event.task.id } as const
+
+            return yield* catalog.recompute(
+              [task, { ...task, teamId: event.fromTeamId }, released, { ...released, teamId: event.fromTeamId }],
+              trigger(allCatalogMeasures)
+            )
+          }
+
+          case 'TaskPlanned':
+            return event.previousProjectId === event.projectId
+              ? undefined
+              : yield* catalog.recompute(
+                  [
+                    task,
+                    ...(event.previousProjectId === undefined ? [] : [{ ...task, missionId: event.previousProjectId }])
+                  ],
+                  trigger(allCatalogMeasures)
+                )
+          case 'TaskTypeChanged': {
+            const bugs = yield* bugTypes([event.typeId, event.previousTypeId])
+
+            return bugs.has(event.typeId) === bugs.has(event.previousTypeId)
+              ? undefined
+              : yield* catalog.recompute([task], trigger(allCatalogMeasures))
+          }
+
+          case 'TaskStateChanged': {
+            const measures: CatalogMeasureKey[] = []
+
+            if (event.task.stateCategory === 'completed' && event.fromCategory !== 'completed')
+              measures.push('task_lead_time')
+
+            if (
+              isClosedCategory(event.task.stateCategory) !== isClosedCategory(event.fromCategory) &&
+              (yield* bugTypes([event.task.typeId])).size > 0
+            )
+              measures.push('open_bugs')
+
+            return measures.length === 0
+              ? undefined
+              : yield* catalog.recompute([task], { ...trigger(measures), readAsOf: true })
+          }
+
+          default:
+            return undefined
+        }
+      })
+
+    const pickupOf = (stateId: string) =>
+      Effect.map(
+        db.select({ pickup: workflowStates.agentPickup }).from(workflowStates).where(eq(workflowStates.id, stateId)),
+        ([state]) => state?.pickup === true
+      )
+
+    /** The state a move left and entered as they were then, which the catalog reads after the workflow changes. */
+    const stateFacts = (event: TaskEvent) =>
+      Effect.gen(function* () {
+        switch (event._tag) {
+          case 'TaskCreated':
+            return { toCategory: event.task.stateCategory }
+          case 'TaskStateChanged':
+          case 'TaskMovedTeam':
+            return {
+              fromCategory: event.fromCategory,
+              toCategory: event.task.stateCategory,
+              toPickup: yield* pickupOf(event.toStateId)
+            }
+          default:
+            return undefined
+        }
+      })
 
     // Every Mission a transaction's Tasks changed in, settled once after every Task write: a gate that left one is
     // cleared there, in the same transaction.
@@ -836,7 +930,7 @@ export const TaskEventSinkLive = Layer.effect(
               taskId: event.task.id,
               sequence: sql`(SELECT coalesce(max(${taskHistory.sequence}), 0) + 1 FROM ${taskHistory} WHERE ${taskHistory.taskId} = ${event.task.id})`,
               event: event._tag,
-              payloadJson: payload,
+              payloadJson: { ...payload, ...(yield* stateFacts(event)) },
               actorType: event.actor.type,
               actorId: event.actor.id,
               causeJson: cause,
@@ -854,6 +948,7 @@ export const TaskEventSinkLive = Layer.effect(
         ).pipe(
           Effect.orDie,
           Effect.tap(notifications.taskEvents(events)),
+          Effect.tap(recorded => Effect.orDie(Effect.forEach(recorded, recomputeCatalog, { discard: true }))),
           Effect.flatMap(admission.admit),
           Effect.tap(settleMissions(events)),
           // Queued for the end of the transaction, which may be a caller's: it takes the live commit lock.

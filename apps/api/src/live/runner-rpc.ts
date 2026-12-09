@@ -570,6 +570,13 @@ export const runnerRpcLayer = Effect.gen(function* () {
         return yield* call(
           Effect.flatMap(authorize(runner.actor, runner.runnerId, lease), store => store.knownEvidence(lease, trees))
         )
+      }),
+    ResolveChecks: ({ lease, profile }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const resolve = yield* required(runners.resolveVerificationChecks)
+
+        return yield* call(resolve(runner.actor, runner.runnerId, lease, profile))
       })
   })
 

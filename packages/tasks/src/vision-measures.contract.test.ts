@@ -213,8 +213,6 @@ contract('Vision measures on Postgres', () => {
             ...of,
             actor: ada,
             name: 'Bugs',
-            unit: 'bugs',
-            direction: 'down',
             target: 0,
             source: 'open_bugs'
           })

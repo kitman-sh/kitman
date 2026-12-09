@@ -41,10 +41,12 @@ import {
   type TeamNotFound,
   Visibility,
   type WorkflowChangeRefused,
-  type WorkflowStateDeleted
+  type WorkflowStateDeleted,
+  allCatalogMeasures
 } from '../domain'
 import {
   AuditLog,
+  CatalogMeasures,
   auditVerb,
   Ids,
   TaskEventSink,
@@ -198,6 +200,7 @@ export const TeamCommandsLive = Layer.effect(
     const taskKeys = yield* TaskKeyRegistry
     const tasks = yield* TaskRepository
     const sink = yield* TaskEventSink
+    const catalog = yield* CatalogMeasures
     const pickUp = yield* taskPickup
     const lockForRelease = yield* lockReleased
     const audit = yield* AuditLog
@@ -258,6 +261,18 @@ export const TeamCommandsLive = Layer.effect(
         const state = Option.getOrUndefined(yield* teams.find(command.teamId))
         const events = yield* Effect.fromResult(decide(state, command, yield* factsFor(command)))
 
+        // Who can see the Team decides whether its work counts toward a Vision's catalog measures.
+        const readers =
+          state !== undefined &&
+          events.some(
+            event =>
+              event._tag === 'TeamMemberAdded' ||
+              event._tag === 'TeamMemberRemoved' ||
+              (event._tag === 'TeamUpdated' && event.team.visibility !== state.visibility)
+          )
+            ? { visibility: state.visibility, memberIds: yield* directory.membersOf(command.workspaceId, state.id) }
+            : undefined
+
         for (const event of events)
           switch (event._tag) {
             case 'TeamCreated':
@@ -285,6 +300,13 @@ export const TeamCommandsLive = Layer.effect(
             case 'TeamMemberRemoved':
               yield* directory.removeMember(event.teamId, event.userId)
           }
+
+        if (readers !== undefined)
+          yield* catalog.recompute([{ kind: 'team', teamId: command.teamId, before: readers }], {
+            key: `team-${command.teamId}-${yield* ids.next}`,
+            at: yield* now,
+            measures: allCatalogMeasures
+          })
 
         const team = events.reduce(evolve, state)
 

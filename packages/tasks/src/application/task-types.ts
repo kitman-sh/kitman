@@ -25,10 +25,12 @@ import {
   type TaskTypeIsDefault,
   type TaskTypeReplacementInvalid,
   type Team,
-  type TeamId
+  type TeamId,
+  allCatalogMeasures
 } from '../domain'
 import {
   AuditLog,
+  CatalogMeasures,
   Ids,
   TaskEventSink,
   TaskRepository,
@@ -146,6 +148,7 @@ export const TaskTypeCommandsLive = Layer.effect(
     const transaction = yield* WorkTransaction
     const ids = yield* Ids
     const audit = yield* AuditLog
+    const catalog = yield* CatalogMeasures
 
     const recorded = (input: ByActor, verb: string, typeId: TaskTypeId) =>
       audit.record({
@@ -263,6 +266,14 @@ export const TaskTypeCommandsLive = Layer.effect(
             })
 
             yield* recorded(input, 'updated', next.id)
+
+            // Its Tasks become Bugs, or stop being ones.
+            if ((type.outcome === 'bug') !== (next.outcome === 'bug'))
+              yield* catalog.recompute([{ kind: 'taskType', typeId: next.id }], {
+                key: `task-type-${next.id}-${yield* ids.next}`,
+                at: yield* currentDate,
+                measures: allCatalogMeasures
+              })
 
             return yield* save(input.workspaceId, [next], next)
           })

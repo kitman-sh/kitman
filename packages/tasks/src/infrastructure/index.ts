@@ -11,6 +11,7 @@ import {
   VisionQueriesLive,
   VisionMeasuresLive,
   MissionCommandsLive,
+  MissionGateLive,
   MissionQueriesLive,
   LabelCommandsLive,
   LabelQueriesLive,
@@ -37,6 +38,7 @@ import { VisionRepositoryLive } from './vision-repository'
 import { MeasureRepositoryLive } from './measure-repository'
 import { MissionRepositoryLive } from './mission-repository'
 import { MissionCompletionLive } from './mission-completion'
+import { CatalogMeasuresLive } from './catalog-measures'
 import { LabelRepositoryLive } from './label-repository'
 import { NotificationRepositoryLive } from './notification-repository'
 import { SavedViewRepositoryLive } from './saved-view-repository'
@@ -56,6 +58,10 @@ export { announceMissionDelivery, announceTaskDelivery } from './task-live'
 export { taskFromRow } from './task-repository'
 
 export { makeMissionCompletion } from './mission-completion'
+
+export { makeCatalogMeasures } from './catalog-measures'
+
+export { valueSeen } from './catalog-audience'
 
 const WorkTransactionLive = Layer.effect(
   WorkTransaction,
@@ -92,7 +98,12 @@ export const NotificationsPgLive = NotificationsLive.pipe(Layer.provide(Records)
 
 const Adapters = Layer.mergeAll(
   Records,
-  TaskEventSinkLive.pipe(Layer.provide(AuditLogLive), Layer.provide(TasksDbLive)),
+  TaskEventSinkLive.pipe(
+    Layer.provide(AuditLogLive),
+    Layer.provide(CatalogMeasuresLive.pipe(Layer.provide(TasksDbLive))),
+    Layer.provide(TasksDbLive)
+  ),
+  CatalogMeasuresLive.pipe(Layer.provide(TasksDbLive)),
   MissionCompletionLive.pipe(Layer.provide(TasksDbLive))
 ).pipe(Layer.provideMerge(NotificationsPgLive))
 
@@ -120,4 +131,6 @@ const Services = Layer.mergeAll(
 ).pipe(Layer.provideMerge(TaskKeysLive), Layer.provideMerge(Layer.mergeAll(Adapters, WorkTransactionLive, IdsLive)))
 
 /** Task management's application services over Postgres; it needs the application's PgClient. */
-export const TasksLive = Layer.mergeAll(TaskProgressLive, SavedViewQueriesLive).pipe(Layer.provideMerge(Services))
+export const TasksLive = Layer.mergeAll(TaskProgressLive, SavedViewQueriesLive, MissionGateLive).pipe(
+  Layer.provideMerge(Services)
+)

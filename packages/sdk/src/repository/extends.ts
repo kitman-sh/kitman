@@ -1,0 +1,305 @@
+import { digestSha256 } from '@kitman/core/crypto'
+import * as Config from 'effect/Config'
+import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+import * as Option from 'effect/Option'
+import * as Path from 'effect/Path'
+import * as Schema from 'effect/Schema'
+import {
+  DeclarationsInvalid,
+  fetchGit,
+  fetchNpm,
+  GitSourceLocation,
+  readTree,
+  run,
+  SourceFetchFailed
+} from '../build/fetch'
+import { isRelativeSpecifier, locateInCheckout } from './checkout'
+import { repositoryConfigFile } from './discover'
+import type { RepositoryCheck, RepositoryConfigFile, RepositoryProfile } from './schema'
+
+/** Where an extends entry's files come from: the repository's checkout, or a fetched npm package or git source. */
+export type ExtendsEntry =
+  | { readonly kind: 'relative'; readonly path: string }
+  | { readonly kind: 'npm'; readonly name: string; readonly version: string }
+  | { readonly kind: 'git'; readonly url: string; readonly ref: string; readonly path: string }
+
+const exactVersion = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u
+
+const packageName = /^(?:@[a-z0-9][\w.~-]*\/)?[a-z0-9][\w.~-]*$/u
+
+const commit = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u
+
+const forges = { github: 'https://github.com', gitlab: 'https://gitlab.com' } as const
+
+const segmentsOf = (path: string) => path.split('/').filter(segment => segment !== '')
+
+const isSafeSegment = (segment: string) => segment !== '.' && segment !== '..'
+
+/**
+ * The source an extends entry names, or why it is refused: an npm package at an exact version, a `github:` or
+ * `gitlab:` source at a tag or commit, or a relative path. A git source's repository is its first two segments, or
+ * everything before `//` for a nested GitLab group; the rest is a path in it.
+ */
+export const parseExtendsEntry = (entry: string): Effect.Effect<ExtendsEntry, string> => {
+  if (isRelativeSpecifier(entry)) return Effect.succeed({ kind: 'relative', path: entry })
+
+  const git = /^(github|gitlab):([^#]*)(?:#(.*))?$/u.exec(entry)
+
+  if (git !== null) {
+    const [, forge, location = '', ref] = git
+    const nested = location.indexOf('//')
+    const all = segmentsOf(nested === -1 ? location : location.slice(0, nested))
+    const repository = nested === -1 ? all.slice(0, 2) : all
+
+    const path = [
+      ...(nested === -1 ? all.slice(2) : []),
+      ...segmentsOf(nested === -1 ? '' : location.slice(nested + 2))
+    ]
+
+    if (repository.length < 2 || ![...repository, ...path].every(isSafeSegment))
+      return Effect.fail(`extends entry ${entry} names no repository; write ${forge}:owner/repository/path#tag`)
+
+    if (ref === undefined || ref === '')
+      return Effect.fail(`extends entry ${entry} names no tag or commit; pin it with #tag or #commit, never a branch`)
+
+    return Effect.succeed({
+      kind: 'git',
+      url: `${forge === 'gitlab' ? forges.gitlab : forges.github}/${repository.join('/')}.git`,
+      ref,
+      path: path.join('/')
+    })
+  }
+
+  const at = entry.lastIndexOf('@')
+  const name = at > 0 ? entry.slice(0, at) : entry
+  const version = at > 0 ? entry.slice(at + 1) : ''
+
+  if (!packageName.test(name))
+    return Effect.fail(`extends entry ${entry} is not an npm package, a github: or gitlab: source, or a relative path`)
+
+  if (!exactVersion.test(version))
+    return Effect.fail(
+      `extends entry ${entry} does not pin an exact version, so a new release would change the repository's gate without a merge; write ${name}@1.2.3`
+    )
+
+  return Effect.succeed({ kind: 'npm', name, version })
+}
+
+/** The digest of a source's files, by their paths and contents. */
+const treeDigest = (files: Readonly<Record<string, Uint8Array>>) =>
+  digestSha256(
+    Object.keys(files)
+      .toSorted()
+      .map(file => `${file}\0${digestSha256(files[file] ?? new Uint8Array(), 'hex')}\n`),
+    'hex'
+  )
+
+/**
+ * The extends cache: under XDG_CACHE_HOME or HOME, or else a directory removed when the scope closes, so that what one
+ * evaluation fetches lives until it ends.
+ */
+export const extendsCache = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const cacheHome = yield* Config.String('XDG_CACHE_HOME').pipe(Config.withDefault(''))
+  const home = yield* Config.String('HOME').pipe(Config.withDefault(''))
+  const base = cacheHome === '' ? (home === '' ? undefined : path.join(home, '.cache')) : cacheHome
+
+  if (base !== undefined) return path.join(base, 'kitman', 'extends')
+
+  return yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-extends-' })
+}).pipe(Effect.mapError(error => `the extends cache cannot be found: ${error.message}`))
+
+/**
+ * A tag of the git source, after checking that `ref` names one: a branch moves, so it would change the repository's
+ * gate without a merge.
+ */
+const tagOf = (entry: string, url: string, ref: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const located = (yield* GitSourceLocation)({ url, ref })
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-ls-remote-' }).pipe(Effect.orDie)
+
+    const listed = yield* run('git', ['ls-remote', '--tags', '--heads', '--', located.url], directory).pipe(
+      Effect.mapError(error => `extends entry ${entry} does not fetch: ${error.message}`)
+    )
+
+    if (!listed.ok) return yield* Effect.fail(`extends entry ${entry} does not fetch: ${listed.stderr.trim()}`)
+
+    const refs = new Set(listed.stdout.split('\n').map(line => line.split('\t')[1]?.replace(/\^\{\}$/u, '')))
+
+    if (refs.has(`refs/tags/${ref}`)) return `refs/tags/${ref}`
+
+    return yield* Effect.fail(
+      refs.has(`refs/heads/${ref}`)
+        ? `extends entry ${entry} names the branch ${ref}, which moves and would change the repository's gate without a merge; pin a tag or a commit`
+        : `extends entry ${entry} names no tag ${ref}; pin a tag or a full commit sha`
+    )
+  })
+
+const isSourceFetchFailed = Schema.is(SourceFetchFailed)
+
+const isDeclarationsInvalid = Schema.is(DeclarationsInvalid)
+
+const reasonOf = (error: { readonly message: string }) =>
+  isSourceFetchFailed(error) || isDeclarationsInvalid(error) ? error.reason : error.message
+
+const fetchEntry = (entry: string, source: Exclude<ExtendsEntry, { kind: 'relative' }>) =>
+  Effect.gen(function* () {
+    const what = `extends entry ${entry}`
+
+    if (source.kind === 'npm') return yield* fetchNpm(source.name, source.version, what).pipe(Effect.mapError(reasonOf))
+
+    const ref = commit.test(source.ref) ? source.ref : yield* tagOf(entry, source.url, source.ref)
+
+    return yield* fetchGit({ url: source.url, ref }, what).pipe(Effect.mapError(reasonOf))
+  })
+
+/**
+ * The directory in `cache` holding a fetched source's files, from the cache when it holds the pin's digest. A pin is
+ * fetched once per cache, so a tag moved later changes nothing a cache already holds, but an empty cache fetches the
+ * tag where it is then.
+ */
+export const fetchExtended = (cache: string, entry: string, source: Exclude<ExtendsEntry, { kind: 'relative' }>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const pin = source.kind === 'npm' ? `npm:${source.name}@${source.version}` : `git:${source.url}#${source.ref}`
+    const unwritable = (error: { readonly message: string }) => `the extends cache cannot be written: ${error.message}`
+
+    const pinFile = path.join(cache, 'pins', `${digestSha256(pin, 'hex')}`)
+    const cachedDigest = yield* fs.readFileString(pinFile).pipe(Effect.option)
+
+    const holds = (directory: string, digest: string) =>
+      readTree(directory, entry, true).pipe(
+        Effect.map(files => treeDigest(files) === digest),
+        Effect.orElseSucceed(() => false)
+      )
+
+    if (Option.isSome(cachedDigest)) {
+      const directory = path.join(cache, 'trees', cachedDigest.value.trim())
+
+      if (yield* holds(directory, cachedDigest.value.trim())) return directory
+    }
+
+    const fetched = yield* fetchEntry(entry, source)
+    const files = yield* readTree(fetched, entry, true).pipe(Effect.mapError(reasonOf))
+    const digest = treeDigest(files)
+    const directory = path.join(cache, 'trees', digest)
+
+    yield* Effect.gen(function* () {
+      yield* fs.makeDirectory(path.join(cache, 'pins'), { recursive: true })
+      yield* fs.makeDirectory(path.join(cache, 'trees'), { recursive: true })
+
+      const staging = yield* fs.makeTempDirectory({ directory: path.join(cache, 'trees'), prefix: '.staging-' })
+
+      for (const [file, bytes] of Object.entries(files)) {
+        yield* fs.makeDirectory(path.dirname(path.join(staging, file)), { recursive: true })
+        yield* fs.writeFile(path.join(staging, file), bytes)
+      }
+
+      // Another evaluation may be reading a tree already in place, so one that holds the digest is kept.
+      const placed = yield* fs.rename(staging, directory).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false)
+      )
+
+      if (!placed) {
+        if (yield* holds(directory, digest)) yield* fs.remove(staging, { recursive: true })
+        else {
+          yield* fs.remove(directory, { recursive: true, force: true })
+          yield* fs.rename(staging, directory)
+        }
+      }
+
+      const pinStaging = yield* fs.makeTempFile({ directory: path.join(cache, 'pins'), prefix: '.staging-' })
+
+      yield* fs.writeFileString(pinStaging, digest)
+      yield* fs.rename(pinStaging, pinFile)
+    }).pipe(Effect.mapError(unwritable))
+
+    return directory
+  }).pipe(Effect.scoped)
+
+/**
+ * The config file `target` names in the source whose real root is `root`: the file itself, or the
+ * `kitman.config.ts` in the directory it names.
+ */
+export const locateConfig = (root: string, target: string, shown: string) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+
+    const candidates =
+      path.relative(root, target) === ''
+        ? [path.join(target, repositoryConfigFile)]
+        : [target, path.join(target, repositoryConfigFile)]
+
+    for (const candidate of candidates) {
+      const found = yield* locateInCheckout(root, candidate)
+
+      if (Option.isSome(found)) return found.value
+    }
+
+    return yield* Effect.fail(
+      `extends entry ${shown} names no config: ${path.relative(root, target) || '.'} has no ${repositoryConfigFile}`
+    )
+  })
+
+type Layer = Omit<RepositoryConfigFile, 'extends'>
+
+const union = <A>(first: ReadonlyArray<A> | undefined, second: ReadonlyArray<A> | undefined) =>
+  first === undefined && second === undefined ? undefined : [...new Set([...(first ?? []), ...(second ?? [])])]
+
+const withoutRemoved = (checks: NonNullable<Layer['checks']>) => {
+  const kept: Record<string, RepositoryCheck> = {}
+
+  for (const [name, check] of Object.entries(checks)) if (check !== false) kept[name] = check
+
+  return kept
+}
+
+/** `top` over `below`: named checks and commands from `top` replace below's whole, and lists keep both. */
+const overlay = (top: Layer, below: RepositoryProfile): RepositoryProfile => {
+  const checks =
+    top.checks === undefined && below.checks === undefined
+      ? undefined
+      : withoutRemoved({ ...below.checks, ...top.checks })
+
+  const commands =
+    top.commands === undefined && below.commands === undefined ? undefined : { ...below.commands, ...top.commands }
+
+  const constraints = union(top.constraints, below.constraints)
+  const network = union(top.network, below.network)
+  const topServices = top.sandbox?.services ?? []
+
+  const services =
+    top.sandbox?.services === undefined && below.sandbox?.services === undefined
+      ? undefined
+      : [
+          ...topServices,
+          ...(below.sandbox?.services ?? []).filter(service => !topServices.some(own => own.kind === service.kind))
+        ]
+
+  const sandbox =
+    top.sandbox === undefined && below.sandbox === undefined ? undefined : services === undefined ? {} : { services }
+
+  return {
+    ...(checks === undefined ? undefined : { checks }),
+    ...(commands === undefined ? undefined : { commands }),
+    ...(constraints === undefined ? undefined : { constraints }),
+    ...(network === undefined ? undefined : { network }),
+    ...(sandbox === undefined ? undefined : { sandbox })
+  }
+}
+
+/**
+ * A config merged over what it extends: its own entries win, an earlier extends entry wins over a later one, checks
+ * and commands merge by name, and `false` removes an inherited check.
+ */
+export const mergeExtended = (own: RepositoryConfigFile, extended: readonly RepositoryProfile[]): RepositoryProfile => {
+  return overlay(
+    own,
+    extended.reduceRight<RepositoryProfile>((below, top) => overlay(top, below), {})
+  )
+}

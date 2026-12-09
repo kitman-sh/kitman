@@ -4,15 +4,26 @@ import {
   type ScheduleCursor,
   type ScheduleVersion
 } from '@kitman/core'
-import { eventDispatches, eventLoopStarts, events, runs, scheduleCursors, scheduleVersions } from '@kitman/db'
+import {
+  eventDispatches,
+  eventLoopStarts,
+  events,
+  runs,
+  scheduleCursors,
+  scheduleVersions,
+  visionMeasures
+} from '@kitman/db'
 import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
+import { toDate } from '@kitman/core/time'
 import { KitmanDb } from './db'
 import { ApplicationError } from './errors'
 import { EventService, type EventAdmission } from './event.service'
 import { scheduleIngressForDecision, ScheduleDispatcher } from './schedule-dispatcher'
+import { CatalogMeasures } from '@kitman/tasks/application'
+import * as Option from 'effect/Option'
 
 /** Taken by a tick and by the worker dispatching a queued fire, so each sees what the other started. */
 export const scheduleBindingLock = (workspaceId: string, bindingId: string) =>
@@ -116,6 +127,8 @@ export const ScheduleHostLive = Layer.effect(
     const db = yield* KitmanDb
     const dispatcher = yield* ScheduleDispatcher
     const eventService = yield* EventService
+    // Task management records catalog measures; a host without it fires only Loops' Schedules.
+    const catalog = Option.getOrUndefined(yield* Effect.serviceOption(CatalogMeasures))
 
     const test: ScheduleHostValue['test'] = input =>
       Effect.gen(function* () {
@@ -340,7 +353,96 @@ export const ScheduleHostLive = Layer.effect(
           )
         }
 
-        return { checked: schedules.length, admitted }
+        const recorded = catalog === undefined ? 0 : yield* recordMeasures(catalog, latestScheduleVersions(rows), input)
+
+        return { checked: schedules.length + recorded, admitted }
+      })
+
+    /** Records each catalog measure on its recording Schedule's fires that are due; how many Schedules it checked. */
+    const recordMeasures = (
+      catalog: CatalogMeasures['Service'],
+      rows: readonly (typeof scheduleVersions.$inferSelect)[],
+      input: ScheduleHostTickInput
+    ) =>
+      Effect.gen(function* () {
+        const loopless = rows.filter(row => row.status === 'published' && row.loopId === null)
+
+        const live =
+          loopless.length === 0
+            ? new Set<string | null>()
+            : new Set(
+                (yield* db
+                  .select({ scheduleId: visionMeasures.recordScheduleId })
+                  .from(visionMeasures)
+                  .where(
+                    inArray(
+                      visionMeasures.recordScheduleId,
+                      loopless.map(row => row.scheduleId)
+                    )
+                  )).map(row => row.scheduleId)
+              )
+
+        const measureSchedules = loopless.filter(row => live.has(row.scheduleId))
+
+        for (const row of measureSchedules) {
+          const version = fromRow(row)
+          const bindingId = version.id
+
+          yield* db
+            .transaction(tx =>
+              Effect.gen(function* () {
+                yield* tx.execute(
+                  sql`select pg_advisory_xact_lock(hashtextextended(${scheduleBindingLock(version.workspaceId, bindingId)}, 0))`
+                )
+
+                const [cursorRow] = yield* tx
+                  .select()
+                  .from(scheduleCursors)
+                  .where(
+                    and(eq(scheduleCursors.scheduleVersionId, version.id), eq(scheduleCursors.bindingId, bindingId))
+                  )
+                  .limit(1)
+
+                const cursor = cursorFromRow(cursorRow)
+
+                const candidates = enumerateScheduleCandidates({
+                  version,
+                  bindingId,
+                  from: cursor.lastEvaluatedAt ?? version.createdAt,
+                  to: input.now
+                })
+
+                if (candidates.length === 0) return
+
+                const planned = { version, bindingId, candidates, now: input.now, receivedAt: input.receivedAt, cursor }
+                const result = yield* dispatcher.dispatch({ ...planned, advanceCursor: false })
+
+                yield* Effect.forEach(
+                  result.decisions,
+                  decision =>
+                    !decision.shouldIngress || decision.scheduledAt === undefined
+                      ? Effect.void
+                      : catalog.recordScheduled({
+                          scheduleId: version.scheduleId,
+                          versionId: version.id,
+                          fireKey: decision.fireKey,
+                          at: toDate(decision.scheduledAt)
+                        }),
+                  { discard: true }
+                )
+
+                yield* dispatcher.dispatch(planned)
+              })
+            )
+            .pipe(
+              // One Schedule that cannot be read leaves the others to fire.
+              Effect.catchCause(cause =>
+                Effect.logError('A measure recording Schedule failed', { scheduleId: version.scheduleId }, cause)
+              )
+            )
+        }
+
+        return measureSchedules.length
       })
 
     return ScheduleHost.of({ tick, test })

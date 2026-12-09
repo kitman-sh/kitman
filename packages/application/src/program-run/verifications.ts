@@ -4,6 +4,8 @@ import {
   journalFailure,
   type ApprovedCheck,
   type RepositoryCheck,
+  type ProfileChecks,
+  type VerifyRequest,
   type MeasureSpec,
   type ResolveSpec,
   type DeploySpec,
@@ -12,6 +14,7 @@ import {
   type CommandSpec,
   type CommandResult,
   commandTextLimit,
+  checkOutputTailLimit,
   defaultDeployCommand,
   type Redact,
   type VerificationEvidence,
@@ -187,6 +190,8 @@ export interface VerificationsStore {
     readonly compares?: boolean
     /** The Runner reports it runs approved commands; otherwise it is offered no command. */
     readonly runsCommands?: boolean
+    /** The Runner reports it reads the Repository Profile; otherwise it is offered no command or Profile-selected verify. */
+    readonly readsProfiles?: boolean
     /** Takes back only a lease this claim already holds, never offered work. */
     readonly heldOnly?: boolean
   }) => Effect.Effect<VerificationClaim | undefined, Error>
@@ -209,6 +214,14 @@ export interface VerificationsStore {
     }[],
     Error
   >
+  /**
+   * The checks a verification runs, selected from the base branch's Repository Profile its Runner read, or from the
+   * approved checks without one; refused, with why, when the `verify` names one the repository does not have.
+   */
+  readonly resolveChecks: (
+    lease: ProgramLease,
+    profile: ProfileChecks | undefined
+  ) => Effect.Effect<{ readonly checks: readonly RepositoryCheck[] } | { readonly refused: string }, Error>
   /** Records the evidence and resolves the Step with it, or fails the Step. */
   readonly completeVerification: (
     lease: ProgramLease,
@@ -220,6 +233,132 @@ export interface VerificationsStore {
 
 const shownCheck = (check: ApprovedCheck) =>
   `${check.name}: \`${check.command}\`${check.workingDirectory === undefined ? '' : ` in ${check.workingDirectory}`}`
+
+/** Where a verification's checks come from: the checks Kitman approved, or the base branch's Repository Profile. */
+type CheckSource = { readonly profile?: string }
+
+const approvedSource: CheckSource = {}
+
+const approvedCheck = (check: typeof approvedVerifications.$inferSelect): RepositoryCheck => ({
+  name: check.name,
+  command: check.command,
+  ...(check.workingDirectory === null ? undefined : { workingDirectory: check.workingDirectory }),
+  ...(check.pipeline ? { pipeline: true } : undefined),
+  ...(check.readsTarget ? { readsTarget: true } : undefined)
+})
+
+const sameCommand = (one: ApprovedCheck, other: ApprovedCheck) =>
+  one.command === other.command && one.workingDirectory === other.workingDirectory
+
+const distinct = (checks: readonly ApprovedCheck[]) =>
+  checks.filter(
+    (check, index) => checks.findIndex(other => other.name === check.name && sameCommand(other, check)) === index
+  )
+
+/** The names an agent gave two of its suggested and extra checks, which share one name space, with different commands. */
+const namedTwice = (request: VerifyRequest) => {
+  const agentChecks = distinct([...(request.suggested ?? []), ...(request.extra ?? [])])
+
+  return [
+    ...new Set(
+      agentChecks.flatMap((check, index) =>
+        agentChecks.findIndex(other => other.name === check.name) === index ? [] : [check.name]
+      )
+    )
+  ]
+}
+
+/** As many checks as a verification's Work Unit carries. */
+const mostChecksPerVerify = 50
+
+/**
+ * The checks a `verify` runs of the repository's `checks`: those it names, or every one but its pipeline checks, then
+ * its extra checks, each an available check of its name or labelled as suggested. Its suggested checks run in place of
+ * them when the repository has none to run. Refused, with why, when it names one the repository does not have.
+ */
+const selectChecks = (
+  checks: readonly RepositoryCheck[],
+  request: VerifyRequest,
+  source: CheckSource
+): { readonly checks: readonly RepositoryCheck[] } | { readonly refused: string } => {
+  const suggested =
+    checks.every(check => check.pipeline) && request.checks === undefined
+      ? distinct(request.suggested ?? []).map(check => ({ ...check, suggested: true }))
+      : []
+
+  const runnable: readonly RepositoryCheck[] = suggested.length > 0 ? suggested : checks
+  const extraChecks = distinct(request.extra ?? [])
+  const twice = namedTwice(request)
+
+  // An extra check is the repository's check of its name, so it keeps that check's settings.
+  const checkAs = (extra: ApprovedCheck) => checks.find(check => check.name === extra.name)
+
+  const clashing = extraChecks.filter(extra => {
+    const found = checkAs(extra)
+
+    return found !== undefined && !sameCommand(found, extra)
+  })
+
+  if (twice.length > 0 || clashing.length > 0)
+    return {
+      refused: [
+        ...(clashing.length === 0
+          ? []
+          : [
+              `Already a check of this repository with another command: ${clashing.map(check => check.name).join(', ')}`
+            ]),
+        ...(twice.length === 0
+          ? []
+          : [`Two checks named with different commands: ${twice.join(', ')}; give each check its own name`]),
+        checks.length === 0
+          ? source.profile === undefined
+            ? 'The repository approves no checks'
+            : `${source.profile} declares no checks`
+          : `Its checks are ${checks.map(shownCheck).join('; ')}`
+      ].join('. ')
+    }
+
+  const named = [...new Set(request.checks ?? runnable.flatMap(check => (check.pipeline === true ? [] : [check.name])))]
+
+  const runsAnyway = (name: string) => named.includes(name) && runnable.some(check => check.name === name)
+
+  const asChecked = extraChecks.flatMap(extra => {
+    const found = checkAs(extra)
+
+    return found === undefined || runsAnyway(found.name) ? [] : [found]
+  })
+
+  const extras = extraChecks.filter(extra => checkAs(extra) === undefined && !runsAnyway(extra.name))
+  const missing = named.filter(name => !runnable.some(check => check.name === name))
+
+  if ((named.length === 0 && asChecked.length === 0 && extras.length === 0) || missing.length > 0)
+    return {
+      refused:
+        named.length > 0
+          ? source.profile === undefined
+            ? `Not approved for this repository: ${missing.join(', ')}`
+            : `Not a check of ${source.profile}: ${missing.join(', ')}`
+          : source.profile !== undefined
+            ? checks.length === 0
+              ? `${source.profile} declares no checks; add some to its checks`
+              : `${source.profile}'s checks are all pipeline checks, which a verify that names no checks leaves out; name them`
+            : checks.length === 0
+              ? 'The repository has no approved verifications; approve some with kitman verify add'
+              : "The repository's approved verifications are all pipeline checks, which a verify that names no checks leaves out; name them, or approve other checks with kitman verify add"
+    }
+
+  const selected = [
+    ...runnable.filter(check => named.includes(check.name)),
+    ...asChecked,
+    ...extras.map(check => ({ ...check, suggested: true }))
+  ]
+
+  return selected.length > mostChecksPerVerify
+    ? {
+        refused: `A verify runs at most ${mostChecksPerVerify} checks, and this one would run ${selected.length}; name the ones to run`
+      }
+    : { checks: selected }
+}
 
 const isDeployCommand = sql`${runVerifications.commandJson}->>'run' = ${defaultDeployCommand.name}`
 
@@ -237,6 +376,7 @@ export const offeredVerification = (
     readonly readsVersions?: boolean | undefined
     readonly compares?: boolean | undefined
     readonly runsCommands?: boolean | undefined
+    readonly readsProfiles?: boolean | undefined
   },
   now: Date
 ) => {
@@ -304,6 +444,21 @@ export const offeredVerification = (
             .select({ id: runVerifications.id })
             .from(runVerifications)
             .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.commandJson)))
+        ),
+    // A Runner from before Repository Profiles would run a command or verify without the base's Profile, and pass a
+    // verify that Kitman has yet to select checks for.
+    input.readsProfiles === true
+      ? undefined
+      : notExists(
+          q
+            .select({ id: runVerifications.id })
+            .from(runVerifications)
+            .where(
+              and(
+                eq(runVerifications.id, workUnits.id),
+                or(isNotNull(runVerifications.requestJson), isNotNull(runVerifications.commandJson))
+              )
+            )
         ),
     // Any deploying Runner can find there is no script; one found runs with its Runner's own credentials, so only the
     // Run owner's personal Runner is offered it then.
@@ -425,7 +580,7 @@ export const verificationsStore = ({
             step: launch.step,
             deferredName: launch.deferredName,
             revision,
-            // The approved command as it was when the Step launched.
+            // The approved command as it was when the Step launched; its Runner reads the base's Repository Profile first.
             checksJson:
               known === undefined
                 ? []
@@ -441,17 +596,6 @@ export const verificationsStore = ({
                 ? command
                 : { ...command, branch, ...(runBase === undefined ? undefined : { runBase }) }
           })
-
-          if (known === undefined) {
-            const now = yield* currentDate
-
-            yield* settleCommand(
-              tx,
-              { id: verificationId, runId: run.id, deferredName: launch.deferredName },
-              missing,
-              now
-            )
-          }
 
           return { verificationId }
         }
@@ -518,94 +662,22 @@ export const verificationsStore = ({
           return { verificationId }
         }
 
-        const approvedChecks: readonly RepositoryCheck[] = approved.map(check => ({
-          name: check.name,
-          command: check.command,
-          ...(check.workingDirectory === null ? undefined : { workingDirectory: check.workingDirectory }),
-          ...(check.pipeline ? { pipeline: true } : undefined),
-          ...(check.readsTarget ? { readsTarget: true } : undefined)
-        }))
+        const approvedChecks = approved.map(approvedCheck)
 
-        const sameCommand = (one: ApprovedCheck, other: ApprovedCheck) =>
-          one.command === other.command && one.workingDirectory === other.workingDirectory
+        const request: VerifyRequest = {
+          ...(launch.checks === undefined ? undefined : { checks: launch.checks }),
+          ...(launch.suggested === undefined || launch.suggested.length === 0
+            ? undefined
+            : { suggested: launch.suggested }),
+          ...(launch.extra === undefined || launch.extra.length === 0 ? undefined : { extra: launch.extra })
+        }
 
-        const distinct = (checks: readonly ApprovedCheck[]) =>
-          checks.filter(
-            (check, index) =>
-              checks.findIndex(other => other.name === check.name && sameCommand(other, check)) === index
-          )
+        // The Runner selects again once it has read the base branch's Repository Profile, which may hold other checks.
+        const selected = selectChecks(approvedChecks, request, approvedSource)
 
-        const suggested =
-          approved.every(check => check.pipeline) && launch.checks === undefined
-            ? distinct(launch.suggested ?? []).map(check => ({ ...check, suggested: true }))
-            : []
-
-        const runnable: readonly RepositoryCheck[] = suggested.length > 0 ? suggested : approvedChecks
-
-        const extraChecks = distinct(launch.extra ?? [])
-        // The agent's suggested and extra checks share one name space, whether or not its suggestions run.
-        const agentChecks = distinct([...(launch.suggested ?? []), ...extraChecks])
-
-        const namedTwice = [
-          ...new Set(
-            agentChecks.flatMap((check, index) =>
-              agentChecks.findIndex(other => other.name === check.name) === index ? [] : [check.name]
-            )
-          )
-        ]
-
-        // An extra check is the repository's approved check of its name, so it keeps that approval's settings.
-        const approvedAs = (extra: ApprovedCheck) => approvedChecks.find(check => check.name === extra.name)
-
-        const clashing = extraChecks.filter(extra => {
-          const found = approvedAs(extra)
-
-          return found !== undefined && !sameCommand(found, extra)
-        })
-
-        if (namedTwice.length > 0 || clashing.length > 0)
-          return yield* new ApplicationError(
-            'step_refused',
-            [
-              ...(clashing.length === 0
-                ? []
-                : [
-                    `Already a check of this repository with another command: ${clashing.map(check => check.name).join(', ')}`
-                  ]),
-              ...(namedTwice.length === 0
-                ? []
-                : [`Two checks named with different commands: ${namedTwice.join(', ')}; give each check its own name`]),
-              approvedChecks.length === 0
-                ? 'The repository approves no checks'
-                : `Its checks are ${approvedChecks.map(shownCheck).join('; ')}`
-            ].join('. ')
-          )
-
-        const named = [
-          ...new Set(launch.checks ?? runnable.flatMap(check => (check.pipeline === true ? [] : [check.name])))
-        ]
-
-        const runsAnyway = (name: string) => named.includes(name) && runnable.some(check => check.name === name)
-
-        const asApproved = extraChecks.flatMap(extra => {
-          const found = approvedAs(extra)
-
-          return found === undefined || runsAnyway(found.name) ? [] : [found]
-        })
-
-        const extras = extraChecks.filter(extra => approvedAs(extra) === undefined && !runsAnyway(extra.name))
-
-        const unapproved = named.filter(name => !runnable.some(check => check.name === name))
-
-        if ((named.length === 0 && asApproved.length === 0 && extras.length === 0) || unapproved.length > 0)
-          return yield* new ApplicationError(
-            'step_refused',
-            named.length > 0
-              ? `Not approved for this repository: ${unapproved.join(', ')}`
-              : approved.length === 0
-                ? 'The repository has no approved verifications; approve some with kitman verify add'
-                : "The repository's approved verifications are all pipeline checks, which a verify that names no checks leaves out; name them, or approve other checks with kitman verify add"
-          )
+        // Two of the agent's checks under one name are refused whatever the Profile holds.
+        if (namedTwice(request).length > 0 && 'refused' in selected)
+          return yield* new ApplicationError('step_refused', selected.refused)
 
         const verificationId = createId()
 
@@ -626,11 +698,8 @@ export const verificationsStore = ({
           step: launch.step,
           deferredName: launch.deferredName,
           revision,
-          checksJson: [
-            ...runnable.filter(check => named.includes(check.name)),
-            ...asApproved,
-            ...extras.map(check => ({ ...check, suggested: true }))
-          ],
+          checksJson: 'checks' in selected ? selected.checks : [],
+          requestJson: request,
           rerunFailed: launch.rerunFailed === true
         })
 
@@ -766,6 +835,42 @@ export const verificationsStore = ({
         })
       )
     }),
+  resolveChecks: (lease, profile) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const verification = yield* requireVerificationLease(tx, lease)
+
+        // Launched before Repository Profiles, it keeps the approved checks it launched with.
+        if (verification.requestJson === null) return { checks: verification.checksJson }
+
+        const available =
+          profile?.checks ??
+          (yield* tx
+            .select()
+            .from(approvedVerifications)
+            .where(
+              and(
+                eq(approvedVerifications.repoBindingId, verification.repoBindingId),
+                eq(approvedVerifications.kind, 'check')
+              )
+            )
+            .orderBy(asc(approvedVerifications.name))).map(approvedCheck)
+
+        const selected = selectChecks(
+          available,
+          verification.requestJson,
+          profile === undefined ? approvedSource : { profile: profile.file }
+        )
+
+        if ('checks' in selected)
+          yield* tx
+            .update(runVerifications)
+            .set({ checksJson: selected.checks, updatedAt: yield* currentDate })
+            .where(eq(runVerifications.id, verification.id))
+
+        return selected
+      })
+    ),
   knownEvidence: (lease, trees) =>
     db.transaction(tx =>
       Effect.gen(function* () {
@@ -996,7 +1101,12 @@ export const verificationsStore = ({
           )
         }
 
-        const { head, baseline } = outcome.evidence
+        const redact = yield* redactorFor(verification.runId)
+        const head = redactedTreeEvidence(redact, outcome.evidence.head)
+
+        const baseline =
+          outcome.evidence.baseline === undefined ? undefined : redactedTreeEvidence(redact, outcome.evidence.baseline)
+
         yield* requireCheckFiles(tx, verification, outcome.evidence)
         yield* recordEvidence(tx, verification, head)
 
@@ -1128,7 +1238,16 @@ const redactedCommandResult = (redact: Redact, result: CommandResult): CommandRe
   }
 }
 
-const missing: CommandResult = { status: 'missing' }
+/** A tree's evidence redacted of the Run's Secrets, which a check on a Runner without a sandbox holds as values. */
+const redactedTreeEvidence = (redact: Redact, evidence: TreeEvidence): TreeEvidence => {
+  // SAFETY: redacting replaces only Secret values inside strings, so the evidence keeps its shape.
+  const redacted = redact(evidence) as TreeEvidence
+
+  return {
+    ...redacted,
+    checks: redacted.checks.map(check => ({ ...check, outputTail: check.outputTail.slice(-checkOutputTailLimit) }))
+  }
+}
 
 const interrupted: CommandResult = { status: 'interrupted' }
 

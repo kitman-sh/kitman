@@ -18,16 +18,26 @@ import {
   runners,
   runs,
   tasks,
+  taskRelations,
   taskTypes,
   teamMembers,
   users
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
-import { LabelCommands, TaskCommands, TaskQueries, TeamCommands, TriageRules } from '@kitman/tasks/application'
-import { TaskId, TaskTypeId, TeamKey, UserId, type Actor, type Task } from '@kitman/tasks/domain'
+import {
+  LabelCommands,
+  MissionCommands,
+  MissionGate,
+  MissionQueries,
+  TaskCommands,
+  TaskQueries,
+  TeamCommands,
+  TriageRules
+} from '@kitman/tasks/application'
+import { MissionId, TaskId, TaskTypeId, TeamKey, UserId, type Actor, type Task } from '@kitman/tasks/domain'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, or } from 'drizzle-orm'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -1470,5 +1480,185 @@ contract('holding blocked Tasks on Postgres', () => {
 
       expect(yield* run(runsOf(climb))).toMatchObject([{ loopId: 'hillclimb', status: 'running' }])
     })
+  )
+  it.effect("files the gate ticket held in Backlog as the Mission's gate, blocked by every other ticket, once", () =>
+    Effect.gen(function* () {
+      const { workspaceId, ada, team, as, runsOf, stateNamed } = yield* workspace('Gated')
+
+      yield* run(
+        Effect.flatMap(TeamCommands, commands =>
+          commands.setDefaultState({
+            workspaceId,
+            teamId: team.id,
+            stateId: stateNamed('Ready for agents'),
+            actor: as(ada)
+          })
+        ).pipe(Effect.orDie)
+      )
+
+      const mission = yield* run(
+        Effect.flatMap(MissionCommands, commands =>
+          commands.create({ workspaceId, name: 'Sign-in', promise: 'People sign in', actor: as(ada) })
+        ).pipe(Effect.orDie)
+      )
+
+      const { lease } = yield* run(programLease(workspaceId, team.id, ada))
+
+      const fileTasks = Effect.flatMap(ProgramRunStore, store =>
+        store.createPlanTasks(
+          lease,
+          [
+            { key: 'api', title: 'Add the API', body: '', acceptanceCriteria: [], blockedBy: [] },
+            { key: 'web', title: 'Add the page', body: '', acceptanceCriteria: [], blockedBy: ['api'] },
+            {
+              key: 'gate',
+              title: 'Prove sign-in',
+              body: '',
+              acceptanceCriteria: ['Shown live'],
+              blockedBy: [],
+              hold: true
+            }
+          ],
+          mission.id,
+          { afterMerge: ['Sign-ins are measured'] }
+        )
+      )
+
+      const made = yield* run(fileTasks)
+      const taskOf = new Map(made.map(entry => [entry.key, TaskId.make(entry.taskId)]))
+      const gateId = taskOf.get('gate')
+
+      if (gateId === undefined) return expect.fail('the gate ticket was not filed')
+
+      const view = (taskId: TaskId) =>
+        run(Effect.flatMap(TaskQueries, queries => queries.get({ workspaceId, ref: taskId })).pipe(Effect.orDie))
+
+      const gate = yield* view(gateId)
+
+      expect(gate).toMatchObject({
+        title: 'Gate: Sign-in',
+        promise: 'People sign in',
+        acceptanceCriteria: ['Shown live', 'Sign-ins are measured', "The Mission's Promise holds: People sign in"]
+      })
+      expect(gate.state.category).toBe('backlog')
+      expect(yield* run(runsOf({ id: gateId }))).toEqual([])
+      expect(
+        yield* run(Effect.flatMap(MissionQueries, queries => queries.get({ workspaceId, projectId: mission.id })))
+      ).toMatchObject({ gateTaskId: gateId })
+
+      const blockers = () =>
+        run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({ taskId: taskRelations.taskId })
+              .from(taskRelations)
+              .where(and(eq(taskRelations.relatedTaskId, gateId), eq(taskRelations.kind, 'blocks')))
+          ).pipe(Effect.map(rows => rows.map(row => row.taskId).sort()))
+        )
+
+      expect(new Set(yield* blockers())).toEqual(new Set([taskOf.get('api'), taskOf.get('web')]))
+
+      // A replay files no second gate and appends nothing.
+      expect(yield* run(fileTasks)).toEqual(made)
+      expect((yield* view(gateId)).acceptanceCriteria).toEqual(gate.acceptanceCriteria)
+    })
+  )
+
+  it.effect(
+    "files nothing, relates nothing and picks up nothing when the gate refuses a blocker it already blocks, in Plan's builds call too",
+    () =>
+      Effect.gen(function* () {
+        const { workspaceId, ada, team, as, runsOf, stateNamed } = yield* workspace('Cycled')
+
+        yield* run(
+          Effect.flatMap(TeamCommands, commands =>
+            commands.setDefaultState({
+              workspaceId,
+              teamId: team.id,
+              stateId: stateNamed('Ready for agents'),
+              actor: as(ada)
+            })
+          ).pipe(Effect.orDie)
+        )
+
+        const mission = yield* run(
+          Effect.flatMap(MissionCommands, commands =>
+            commands.create({ workspaceId, name: 'Cycle', promise: 'It holds', actor: as(ada) })
+          ).pipe(Effect.orDie)
+        )
+
+        const gate = yield* run(
+          Effect.flatMap(MissionGate, gates =>
+            gates.ensure({
+              workspaceId,
+              missionId: MissionId.make(mission.id),
+              criteria: [],
+              blockerTaskIds: [],
+              actor: as(ada)
+            })
+          ).pipe(Effect.orDie)
+        )
+
+        const { lease } = yield* run(programLease(workspaceId, team.id, ada))
+        const api = { key: 'api', title: 'Add the API', body: '', acceptanceCriteria: [], blockedBy: [] }
+
+        const elsewhere = yield* run(
+          Effect.flatMap(MissionCommands, commands =>
+            commands.create({ workspaceId, name: 'Elsewhere', actor: as(ada) })
+          ).pipe(Effect.orDie)
+        )
+
+        // Filed by the same Run into another Mission, so it gates nothing yet.
+        const [held] = yield* run(
+          Effect.flatMap(ProgramRunStore, store => store.createPlanTasks(lease, [api], elsewhere.id, { builds: true }))
+        )
+
+        if (held === undefined) return expect.fail('the held ticket was not filed')
+
+        // The gate already blocks the Run's earlier Task, so it cannot also block the gate.
+        yield* run(
+          Effect.flatMap(TaskCommands, commands =>
+            commands.addRelation({
+              workspaceId,
+              taskId: gate.id,
+              kind: 'blocks',
+              relatedTaskId: TaskId.make(held.taskId),
+              actor: as(ada)
+            })
+          ).pipe(Effect.orDie)
+        )
+
+        const refused = yield* refusal(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.createPlanTasks(
+              lease,
+              [api, { key: 'web', title: 'Add the page', body: '', acceptanceCriteria: [], blockedBy: ['api'] }],
+              mission.id,
+              { builds: true }
+            )
+          )
+        )
+
+        expect(refused).toBeInstanceOf(ApplicationError)
+        expect(refused?.message).toContain('cannot block the Mission')
+
+        const inMission = yield* run(
+          Effect.flatMap(KitmanDb, db => db.select({ id: tasks.id }).from(tasks).where(eq(tasks.missionId, mission.id)))
+        )
+
+        expect(inMission.map(task => task.id)).toEqual([gate.id])
+
+        const related = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({ id: taskRelations.id })
+              .from(taskRelations)
+              .where(or(eq(taskRelations.taskId, held.taskId), eq(taskRelations.relatedTaskId, held.taskId)))
+          )
+        )
+
+        expect(related).toHaveLength(1)
+        expect(yield* run(runsOf({ id: TaskId.make(held.taskId) }))).toEqual([])
+      })
   )
 })

@@ -1,4 +1,4 @@
-import { check, index, jsonb, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core'
+import { bigint, check, index, jsonb, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
 import type { Event, TriggerSource, TriggerSourceKind } from '@kitman/core'
 import { teams } from './better-auth'
@@ -24,11 +24,14 @@ export const events = pgTable(
     dedupeScope: text('dedupe_scope').notNull(),
     dedupeKeyDigest: text('dedupe_key_digest').notNull(),
     dedupeBasis: text('dedupe_basis').$type<Event['deduplication']['basis']>().notNull(),
-    createdAt: timestamp('created_at').notNull()
+    createdAt: timestamp('created_at').notNull(),
+    /** Its place among its Workspace's Events, taken in the transaction that records it, so it is in commit order. */
+    sequence: bigint('sequence', { mode: 'number' }).notNull()
   },
   table => [
     uniqueIndex('events_dedupe_uidx').on(table.workspaceId, table.dedupeScope, table.dedupeKeyDigest),
     uniqueIndex('events_id_workspace_uidx').on(table.id, table.workspaceId),
+    uniqueIndex('events_workspace_sequence_uidx').on(table.workspaceId, table.sequence),
     // The schedule host's overlap check, on each due fire: a binding's Events, to find a Run of it still going.
     index('events_schedule_binding_idx')
       .on(table.workspaceId, sql`(${table.sourceJson}->>'scheduleId')`, sql`(${table.sourceJson}->>'bindingId')`)
@@ -49,6 +52,12 @@ export const events = pgTable(
   ]
 )
 
-export const triggerDispatchTables = { events } as const
+/** The last Event sequence each Workspace gave out; its row lock orders the Workspace's recordings by commit. */
+export const eventSequences = pgTable('event_sequences', {
+  workspaceId: text('workspace_id').primaryKey(),
+  last: bigint('last', { mode: 'number' }).notNull()
+})
+
+export const triggerDispatchTables = { events, eventSequences } as const
 
 export type EventRow = typeof events.$inferSelect

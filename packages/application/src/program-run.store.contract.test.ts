@@ -4,18 +4,22 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import {
   createId,
+  journalEntryBytes,
   journalEntryMaxBytes,
   journalFailure,
   JournalOutputInvalid,
   JournalStepFailed,
   journalSuccess,
+  JournalWaitTimedOut,
   LiveEventTypes,
+  nextEventsWait,
   mintStepCredential,
   runTicketsPayload,
   type AttemptTokens,
   type BoundaryChange,
   type RunnerAppliedChange,
   type CatchUp,
+  type Event,
   type PushEvent,
   type PushMessage,
   type RunDisplayState
@@ -106,6 +110,11 @@ import { notify, observedChangeRequest } from './notifications'
 import { dispatchPushes, pushDevices, PushSender } from './push'
 import { deployedLoop } from './deployed-loop.test-support'
 import { RunOperations, RunOperationsLive, type RunOperationsValue } from './run-operations'
+import type { EventRead } from './program-run.store'
+import { storeEventIn } from './event.service'
+import { intakeIn } from './program-events'
+import { expireEventWaits } from './event-waits'
+import { taskEvent } from './task-event-envelope'
 import { updateInputDefault } from './input-defaults'
 import { launchedColumns } from './run-displays'
 import { offerResume } from './program-journal'
@@ -12846,6 +12855,480 @@ contract('ProgramRunStore journal against Postgres', () => {
       expect(yield* failure(steer(admitted.id, 'Too late'))).toBe('run_not_running')
     })
   )
+
+  describe('reading recorded Events after a cursor', () => {
+    const stateChanged = (taskId: string, taskTeamId: string, version: number) =>
+      taskEvent({
+        id: `${taskId}:moved:${version}:${createId()}`,
+        workspaceId,
+        teamId: taskTeamId,
+        taskId,
+        eventType: 'task.state_changed',
+        aggregateVersion: version,
+        data: { taskId, teamId: taskTeamId, fromStateId: `state-${version - 1}`, toStateId: `state-${version}` },
+        deduplicationScope: 'task_event',
+        at: toDate(wallClockMillis())
+      })
+
+    const record = (event: Event) =>
+      Effect.flatMap(KitmanDb, db =>
+        db.transaction(tx => Effect.flatMap(storeEventIn(tx, event), stored => intakeIn(tx, stored)))
+      )
+
+    const readAfter = (lease: ProgramLease, after: number, more?: Partial<EventRead>) =>
+      withStore(store => store.readEvents(lease, { step: 'events', types: ['task.state_changed'], after, ...more }))
+
+    /** The cursor past every Event recorded so far, so a test reads only its own. */
+    const latest = (lease: ProgramLease) =>
+      Effect.gen(function* () {
+        let batch = yield* readAfter(lease, 0)
+
+        while (batch.more === true) batch = yield* readAfter(lease, batch.cursor)
+
+        return batch.cursor
+      })
+
+    const seededTask = (taskTeamId: string, key: string, number: number) =>
+      Effect.gen(function* () {
+        const taskId = `${id}-events-${createId()}`
+
+        yield* withDb(db => seedTask(db, { id: taskId, workspaceId, teamId: taskTeamId, key, number }))
+
+        return taskId
+      })
+
+    it.live('returns, in order, every Event recorded while no read waited to the next read after the old cursor', () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86631))
+        const cursor = yield* run(latest(lease))
+
+        for (const version of [1, 2, 3, 4, 5]) yield* run(record(stateChanged(taskId, `${id}-team`, version)))
+
+        const batch = yield* run(readAfter(lease, cursor))
+
+        expect(batch.events.map(event => event.data.toStateId)).toEqual([
+          'state-1',
+          'state-2',
+          'state-3',
+          'state-4',
+          'state-5'
+        ])
+        expect(batch.events.map(event => event.sequence)).toEqual(
+          batch.events.map(event => event.sequence).toSorted((a, b) => a - b)
+        )
+        expect(batch.cursor).toBe(batch.events.at(-1)?.sequence)
+        expect((yield* run(readAfter(lease, batch.cursor))).events).toEqual([])
+        expect((yield* run(readAfter(lease, cursor, { max: 2 }))).events.map(event => event.data.toStateId)).toEqual([
+          'state-1',
+          'state-2'
+        ])
+      })
+    )
+
+    it.live('returns to the next read the Events recorded while its Run was paused', () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86632))
+        const cursor = yield* run(latest(lease))
+
+        // The orchestration keeps its lease while paused.
+        yield* run(withOperations(operations => operations.pause(admitted.id, operator)))
+        yield* run(record(stateChanged(taskId, `${id}-team`, 1)))
+        yield* run(record(stateChanged(taskId, `${id}-team`, 2)))
+        yield* run(withOperations(operations => operations.resume(admitted.id, undefined, operator)))
+
+        expect((yield* run(readAfter(lease, cursor))).events.map(event => event.data.toStateId)).toEqual([
+          'state-1',
+          'state-2'
+        ])
+      })
+    )
+
+    it.live('wakes an open read when a matching Event is recorded, and not on one of another correlation', () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86633))
+        const cursor = yield* run(latest(lease))
+        const until = toDate(wallClockMillis() + 600_000)
+
+        expect(
+          yield* run(
+            readAfter(lease, cursor, {
+              step: 'other',
+              correlate: { missionId: 'elsewhere' },
+              wait: { deferredName: 'next_events/other', until }
+            })
+          )
+        ).toEqual({ events: [], cursor, waiting: true })
+        expect(yield* run(readAfter(lease, cursor, { wait: { deferredName: 'next_events/events', until } }))).toEqual({
+          events: [],
+          cursor,
+          waiting: true
+        })
+
+        const recorded = stateChanged(taskId, `${id}-team`, 1)
+
+        yield* run(record(recorded))
+
+        const { deferreds } = yield* run(withStore(store => store.journal(admitted.id)))
+
+        expect(deferreds).toEqual({
+          'next_events/events': journalSuccess({ type: nextEventsWait, payload: {} })
+        })
+      })
+    )
+
+    it.live('wakes an open read only on an Event its Delivery Owner may see, and waits on past hidden ones', () =>
+      Effect.gen(function* () {
+        const privateTeamId = `${id}-events-unseen`
+
+        yield* run(
+          withDb(db =>
+            Effect.gen(function* () {
+              yield* seedTeam(db, { workspaceId, teamId: privateTeamId, key: 'EVU' })
+              yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privateTeamId))
+            })
+          )
+        )
+
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        const hidden = yield* run(seededTask(privateTeamId, 'EVU', 1))
+        const shown = yield* run(seededTask(`${id}-team`, 'GRT', 86635))
+        const cursor = yield* run(latest(lease))
+        const until = toDate(wallClockMillis() + 600_000)
+
+        yield* run(record(stateChanged(hidden, privateTeamId, 1)))
+        yield* run(record(stateChanged(hidden, privateTeamId, 2)))
+
+        const waiting = yield* run(
+          readAfter(lease, cursor, { max: 1, wait: { deferredName: 'next_events/events', until } })
+        )
+
+        expect(waiting).toMatchObject({ events: [], waiting: true })
+        expect(waiting.cursor).toBeGreaterThan(cursor)
+
+        yield* run(record(stateChanged(hidden, privateTeamId, 3)))
+
+        expect((yield* run(withStore(store => store.journal(admitted.id)))).deferreds).toEqual({})
+
+        yield* run(record(stateChanged(hidden, privateTeamId, 4)))
+        yield* run(record(stateChanged(shown, `${id}-team`, 1)))
+
+        expect((yield* run(withStore(store => store.journal(admitted.id)))).deferreds).toEqual({
+          'next_events/events': journalSuccess({ type: nextEventsWait, payload: {} })
+        })
+        expect(
+          (yield* run(readAfter(lease, waiting.cursor, { max: 1 }))).events.map(event => event.data.taskId)
+        ).toEqual([shown])
+      })
+    )
+
+    it.live('returns an empty batch without waiting once until has passed, and times an open read out at until', () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        const cursor = yield* run(latest(lease))
+        const now = wallClockMillis()
+
+        expect(
+          yield* run(readAfter(lease, cursor, { wait: { deferredName: 'next_events/late', until: toDate(now - 1) } }))
+        ).toEqual({ events: [], cursor })
+        expect(
+          yield* run(
+            readAfter(lease, cursor, { wait: { deferredName: 'next_events/events', until: toDate(now + 50) } })
+          )
+        ).toMatchObject({ waiting: true })
+
+        yield* run(Effect.flatMap(KitmanDb, db => db.transaction(tx => expireEventWaits(tx, toDate(now + 1_000)))))
+
+        expect((yield* run(withStore(store => store.journal(admitted.id)))).deferreds).toEqual({
+          'next_events/events': journalFailure(JournalWaitTimedOut.make({ step: 'events', event: nextEventsWait }))
+        })
+      })
+    )
+
+    it.live(
+      'skips, as a whole, an Event of a Task in a private Team its Delivery Owner cannot read, and moves the cursor past it',
+      () =>
+        Effect.gen(function* () {
+          const privateTeamId = `${id}-events-private`
+
+          yield* run(
+            withDb(db =>
+              Effect.gen(function* () {
+                yield* seedTeam(db, { workspaceId, teamId: privateTeamId, key: 'EVP' })
+                yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privateTeamId))
+              })
+            )
+          )
+
+          const admitted = yield* run(admit())
+          const lease = leaseOf(yield* run(claimRun(admitted.id)))
+          const hidden = yield* run(seededTask(privateTeamId, 'EVP', 1))
+          const shown = yield* run(seededTask(`${id}-team`, 'GRT', 86634))
+          const cursor = yield* run(latest(lease))
+
+          yield* run(record(stateChanged(hidden, privateTeamId, 1)))
+
+          const skipped = yield* run(readAfter(lease, cursor))
+
+          expect(skipped.events).toEqual([])
+          expect(skipped.cursor).toBeGreaterThan(cursor)
+
+          yield* run(record(stateChanged(shown, `${id}-team`, 1)))
+
+          expect((yield* run(readAfter(lease, cursor))).events.map(event => event.data.taskId)).toEqual([shown])
+        })
+    )
+
+    it.live('refuses a type no reader is registered for, before reading anything', () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+
+        expect(
+          yield* failure(
+            withStore(store => store.readEvents(lease, { step: 'events', types: ['change_request.closed'], after: 0 }))
+          )
+        ).toBe('unsupported_event_type')
+      })
+    )
+
+    const deferredsOf = (runId: string) =>
+      Effect.map(
+        withStore(store => store.journal(runId)),
+        journal => journal.deferreds
+      )
+
+    const openFor = (lease: ProgramLease, cursor: number, more?: Partial<EventRead>) =>
+      readAfter(lease, cursor, {
+        wait: { deferredName: 'next_events/events', until: toDate(wallClockMillis() + 600_000) },
+        ...more
+      })
+
+    it.live('neither reads nor wakes on any Event for a Delivery Owner no longer in the Workspace', () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86636))
+        const cursor = yield* run(latest(lease))
+
+        yield* run(
+          withDb(db =>
+            db
+              .update(runs)
+              .set({
+                triggerJson: sql`jsonb_set(${runs.triggerJson}, '{metadata,requestedByUserId}', to_jsonb(${`${id}-former-member`}::text))`
+              })
+              .where(eq(runs.id, admitted.id))
+          )
+        )
+
+        expect(yield* run(openFor(lease, cursor))).toMatchObject({ events: [], waiting: true })
+
+        yield* run(record(stateChanged(taskId, `${id}-team`, 1)))
+
+        expect(yield* run(deferredsOf(admitted.id))).toEqual({})
+        expect((yield* run(readAfter(lease, cursor))).events).toEqual([])
+      })
+    )
+
+    it.live("keeps a nextEvents read and a waitFor on a type named like the read's wait apart", () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86637))
+        const cursor = yield* run(latest(lease))
+
+        expect(yield* run(openFor(lease, cursor))).toMatchObject({ waiting: true })
+        yield* run(
+          withDb(db =>
+            db.insert(runEventWaits).values({
+              runId: admitted.id,
+              deferredName: 'wait_for/custom',
+              step: 'custom',
+              eventType: nextEventsWait,
+              filterJson: { taskId },
+              startedAt: toDate(wallClockMillis() - 1_000),
+              timeoutAt: toDate(wallClockMillis() + 600_000)
+            })
+          )
+        )
+
+        const custom = { ...stateChanged(taskId, `${id}-team`, 1), eventType: nextEventsWait }
+
+        yield* run(record(custom))
+
+        expect(yield* run(deferredsOf(admitted.id))).toEqual({
+          'wait_for/custom': journalSuccess({ type: nextEventsWait, payload: custom.payload.data })
+        })
+      })
+    )
+
+    it.live('does not wake an open read on an Event at or before the cursor it saved', () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86638))
+        const ahead = (yield* run(latest(lease))) + 1_000
+
+        expect(yield* run(openFor(lease, ahead))).toEqual({ events: [], cursor: ahead, waiting: true })
+
+        const [saved] = yield* run(
+          withDb(db =>
+            db
+              .select({ filter: runEventWaits.filterJson, kind: runEventWaits.kind })
+              .from(runEventWaits)
+              .where(eq(runEventWaits.runId, admitted.id))
+          )
+        )
+
+        expect(saved).toMatchObject({ kind: 'next_events', filter: { after: ahead } })
+
+        yield* run(record(stateChanged(taskId, `${id}-team`, 1)))
+
+        expect(yield* run(deferredsOf(admitted.id))).toEqual({})
+      })
+    )
+
+    it.live('reads and wakes on a correlation only when its value is the same JSON value', () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86639))
+        const cursor = yield* run(latest(lease))
+        const correlate = { missionId: '42' }
+
+        expect(yield* run(openFor(lease, cursor, { correlate }))).toMatchObject({ waiting: true })
+
+        const numbered = stateChanged(taskId, `${id}-team`, 1)
+
+        yield* run(record({ ...numbered, correlation: { ...numbered.correlation, missionId: 42 } }))
+
+        expect(yield* run(deferredsOf(admitted.id))).toEqual({})
+        expect((yield* run(readAfter(lease, cursor, { correlate }))).events).toEqual([])
+
+        const named = stateChanged(taskId, `${id}-team`, 2)
+
+        yield* run(record({ ...named, correlation: { ...named.correlation, missionId: '42' } }))
+
+        expect(yield* run(deferredsOf(admitted.id))).toEqual({
+          'next_events/events': journalSuccess({ type: nextEventsWait, payload: {} })
+        })
+        expect((yield* run(readAfter(lease, cursor, { correlate }))).events.map(event => event.data.toStateId)).toEqual(
+          ['state-2']
+        )
+      })
+    )
+
+    it.live('leaves an open read to time out when its matching Event is recorded after until', () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86640))
+        const cursor = yield* run(latest(lease))
+        const until = toDate(wallClockMillis() + 200)
+
+        expect(
+          yield* run(readAfter(lease, cursor, { wait: { deferredName: 'next_events/events', until } }))
+        ).toMatchObject({ waiting: true })
+
+        yield* Effect.sleep('300 millis')
+        yield* run(record(stateChanged(taskId, `${id}-team`, 1)))
+
+        expect(yield* run(deferredsOf(admitted.id))).toEqual({})
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db => db.transaction(tx => expireEventWaits(tx, toDate(wallClockMillis()))))
+        )
+
+        expect(yield* run(deferredsOf(admitted.id))).toEqual({
+          'next_events/events': journalFailure(JournalWaitTimedOut.make({ step: 'events', event: nextEventsWait }))
+        })
+      })
+    )
+
+    it.live('ends a batch before it outgrows one journal entry, with the cursor where the next read goes on', () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86641))
+        const cursor = yield* run(latest(lease))
+        const note = 'n'.repeat(60_000)
+
+        for (const version of [1, 2, 3, 4, 5]) {
+          const moved = stateChanged(taskId, `${id}-team`, version)
+          const data = RuntimeType.isJsonObject(moved.payload.data) ? { ...moved.payload.data, note } : { note }
+
+          yield* run(record({ ...moved, payload: { ...moved.payload, data } }))
+        }
+
+        const first = yield* run(readAfter(lease, cursor))
+        const states = first.events.map(event => event.data.toStateId)
+
+        expect(first.more).toBe(true)
+        expect(first.cursor).toBe(first.events.at(-1)?.sequence)
+        expect(journalEntryBytes(journalSuccess(first))).toBeLessThanOrEqual(journalEntryMaxBytes)
+
+        const rest = yield* run(readAfter(lease, first.cursor))
+
+        expect(rest.more).toBeUndefined()
+        expect([...states, ...rest.events.map(event => event.data.toStateId)]).toEqual([
+          'state-1',
+          'state-2',
+          'state-3',
+          'state-4',
+          'state-5'
+        ])
+      })
+    )
+
+    it.live('reads on with a batch cut short only up to the Events recorded when it began', () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86642))
+        const cursor = yield* run(latest(lease))
+        const note = 'n'.repeat(60_000)
+
+        const recordLarge = (version: number) => {
+          const moved = stateChanged(taskId, `${id}-team`, version)
+          const data = RuntimeType.isJsonObject(moved.payload.data) ? { ...moved.payload.data, note } : { note }
+
+          return run(record({ ...moved, payload: { ...moved.payload, data } }))
+        }
+
+        for (const version of [1, 2, 3, 4, 5]) yield* recordLarge(version)
+
+        const first = yield* run(readAfter(lease, cursor))
+
+        expect(first.more).toBe(true)
+        expect(first.through).toBeGreaterThan(first.cursor)
+        const through = first.through ?? 0
+
+        yield* recordLarge(6)
+
+        const states = first.events.map(event => event.data.toStateId)
+        let last = first
+
+        while (last.more === true) {
+          last = yield* run(readAfter(lease, last.cursor, { through }))
+          states.push(...last.events.map(event => event.data.toStateId))
+        }
+
+        expect(states).toEqual(['state-1', 'state-2', 'state-3', 'state-4', 'state-5'])
+        expect(last.cursor).toBe(through)
+        expect((yield* run(readAfter(lease, last.cursor))).events.map(event => event.data.toStateId)).toEqual([
+          'state-6'
+        ])
+      })
+    )
+  })
 })
 
 const activeWorkUnits = (runId: string) =>

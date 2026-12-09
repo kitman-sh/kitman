@@ -1027,7 +1027,7 @@ export const sdkSteps: { readonly [name: string]: SdkStep } = {
         "names": [
           "release-tasks"
         ],
-        "at": "@kitman-sh/sdk/src/loop/left-for-pickup.ts:15"
+        "at": "@kitman-sh/sdk/src/loop/left-for-pickup.ts:19"
       }
     ]
   },

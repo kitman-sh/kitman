@@ -248,6 +248,7 @@ export const verificationNeedColumns = {
   versions: sql<boolean>`${runVerifications.versionsJson} IS NOT NULL`,
   compare: sql<boolean>`${runVerifications.compareJson} IS NOT NULL`,
   command: sql<boolean>`${runVerifications.commandJson} IS NOT NULL`,
+  profile: sql<boolean>`${runVerifications.requestJson} IS NOT NULL`,
   requestedByUserId: runRequester
 }
 
@@ -260,6 +261,7 @@ export const verificationNeed = (verification: {
   readonly versions: boolean
   readonly compare: boolean
   readonly command: boolean
+  readonly profile: boolean
   readonly requestedByUserId: string | null
 }): WorkNeed & { readonly kind: 'verification' } =>
   verification.deploy
@@ -278,7 +280,9 @@ export const verificationNeed = (verification: {
               ? verification.deployScriptFound
                 ? { kind: 'verification', capability: 'command', personalOf: verification.requestedByUserId }
                 : { kind: 'verification', capability: 'command' }
-              : { kind: 'verification' }
+              : verification.profile
+                ? { kind: 'verification', capability: 'profile' }
+                : { kind: 'verification' }
 
 /** Why the Runner cannot run work that needs `need`, as the claim's offer would leave it out; undefined when it can. */
 const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined => {
@@ -313,9 +317,13 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
     }
 
     case 'verification':
-      return need.capability === undefined || capabilities[need.capability] === true
-        ? undefined
-        : { kind: 'capability', capability: need.capability }
+      if (need.capability !== undefined && capabilities[need.capability] !== true)
+        return { kind: 'capability', capability: need.capability }
+
+      // A command reads the base's Repository Profile too.
+      return need.capability === 'command' && capabilities.profile !== true
+        ? { kind: 'capability', capability: 'profile' }
+        : undefined
   }
 }
 

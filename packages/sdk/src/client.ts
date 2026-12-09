@@ -122,6 +122,7 @@ import {
   type ProjectList,
   type ProjectCreate,
   type ProjectEdit,
+  type MissionGateEnsure,
   type ProjectUpdate,
   type ProjectUpdateDraftList,
   type ProjectUpdateList,
@@ -489,6 +490,7 @@ export type {
   ProjectList,
   ProjectCreate,
   ProjectEdit,
+  MissionGateEnsure,
   ProjectUpdate,
   ProjectUpdateDraftList,
   ProjectUpdateList,
@@ -872,6 +874,10 @@ export class KitmanClient {
 
   updateMission(workspaceId: string, missionId: string, input: ProjectEdit): Promise<Project> {
     return this.run(this.effectClient.updateMission(workspaceId, missionId, input))
+  }
+
+  ensureMissionGate(workspaceId: string, missionId: string, input: MissionGateEnsure): Promise<TeamTask> {
+    return this.run(this.effectClient.ensureMissionGate(workspaceId, missionId, input))
   }
 
   deleteMission(workspaceId: string, missionId: string): Promise<ProjectList> {

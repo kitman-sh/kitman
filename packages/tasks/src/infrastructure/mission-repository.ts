@@ -301,6 +301,16 @@ export const MissionRepositoryLive = Layer.effect(
             Effect.flatMap(rows => Effect.forEach(rows, row => announced(row.workspaceId), { discard: true })),
             Effect.orDie
           ),
+      lock: projectId =>
+        db
+          .select({ id: missions.id })
+          .from(missions)
+          .where(eq(missions.id, projectId))
+          .for('update')
+          .pipe(
+            Effect.map(rows => rows.length > 0),
+            Effect.orDie
+          ),
       postUpdate: (workspaceId, update) =>
         Effect.gen(function* () {
           yield* db.insert(missionUpdates).values({

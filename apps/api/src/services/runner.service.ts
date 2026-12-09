@@ -65,6 +65,8 @@ import {
   findForbiddenRunnerCapabilitiesPath,
   matchRunnerReplicaForWork,
   matchRunnerToAgentEnvironment,
+  type ProfileChecks,
+  type ResolvedChecks,
   type Runner,
   type RunnerOwnership,
   type RunnerTeamGrant,
@@ -690,6 +692,16 @@ export interface RunnerServiceValue {
     runnerId: string,
     lease: ProgramLease
   ) => Effect.Effect<ProgramRunStoreValue, Error>
+  /**
+   * The checks a verification's Runner runs, selected from the Repository Profile it read at the Run's base branch
+   * head or from the approved checks, with the values and hosts of the Secrets they name.
+   */
+  readonly resolveVerificationChecks?: (
+    actor: ActorContext,
+    runnerId: string,
+    lease: ProgramLease,
+    profile: ProfileChecks | undefined
+  ) => Effect.Effect<ResolvedChecks, Error>
   /** Authorized by the StepAttempt credential the agent holds, not by an actor. */
   readonly stepBrief?: (stepAttemptId: string, credential: string) => Effect.Effect<StepBrief, Error>
   /** The Run File store and the scope the StepAttempt's agent keeps files under, in its Step. */
@@ -1678,10 +1690,28 @@ export const RunnerServiceLive = Layer.effect(
         if (checkedAt !== undefined && now.getTime() - checkedAt < waitingCheckMillis) return
         waitingCheckedAt.set(runnerRow.id, now.getTime())
 
-        const { reach, capabilities, measures, resolves, deploys, readsVersions, compares, runsCommands } =
-          yield* claimantOf(runnerRow, undefined)
+        const {
+          reach,
+          capabilities,
+          measures,
+          resolves,
+          deploys,
+          readsVersions,
+          compares,
+          runsCommands,
+          readsProfiles
+        } = yield* claimantOf(runnerRow, undefined)
 
-        if (capabilities.appliesChanges && measures && resolves && deploys && readsVersions && compares && runsCommands)
+        if (
+          capabilities.appliesChanges &&
+          measures &&
+          resolves &&
+          deploys &&
+          readsVersions &&
+          compares &&
+          runsCommands &&
+          readsProfiles
+        )
           return
 
         const waiting = yield* programs.workWaitingOnRunner({
@@ -1694,6 +1724,7 @@ export const RunnerServiceLive = Layer.effect(
           readsVersions,
           compares,
           runsCommands,
+          readsProfiles,
           now
         })
 
@@ -2406,13 +2437,18 @@ export const RunnerServiceLive = Layer.effect(
         const spec = verification.commandJson
         const [approved] = verification.checksJson
 
-        if (spec === null || approved === undefined)
-          return yield* new InternalError({ message: 'Claimed command has no approved command' })
+        if (spec === null) return yield* new InternalError({ message: 'Claimed command has no request' })
 
-        const approvedCommand = {
-          command: approved.command,
-          ...(approved.workingDirectory === undefined ? undefined : { workingDirectory: approved.workingDirectory })
-        }
+        // None approved, its Runner looks for it in the base branch's Repository Profile.
+        const approvedCommand =
+          approved === undefined
+            ? {}
+            : {
+                command: approved.command,
+                ...(approved.workingDirectory === undefined
+                  ? undefined
+                  : { workingDirectory: approved.workingDirectory })
+              }
 
         // Only looks for the file, so it is given none of the command's Secrets.
         if (spec.run === defaultDeployCommand.name && !claimed.runsDeployScript)
@@ -2640,7 +2676,8 @@ export const RunnerServiceLive = Layer.effect(
           deploys: runner.capabilities.deploy === true,
           readsVersions: runner.capabilities.versions === true,
           compares: runner.capabilities.compare === true,
-          runsCommands: runner.capabilities.command === true
+          runsCommands: runner.capabilities.command === true,
+          readsProfiles: runner.capabilities.profile === true
         }
       })
 
@@ -4308,8 +4345,18 @@ export const RunnerServiceLive = Layer.effect(
           yield* requireRunnerCredential(actor, runnerRow)
           yield* requireClaimableReplica(runnerRow, input.runnerReplicaId)
 
-          const { runner, reach, capabilities, measures, resolves, deploys, readsVersions, compares, runsCommands } =
-            yield* claimantOf(runnerRow, input.teamId)
+          const {
+            runner,
+            reach,
+            capabilities,
+            measures,
+            resolves,
+            deploys,
+            readsVersions,
+            compares,
+            runsCommands,
+            readsProfiles
+          } = yield* claimantOf(runnerRow, input.teamId)
 
           if (programs !== undefined) {
             const claimant = {
@@ -4362,7 +4409,8 @@ export const RunnerServiceLive = Layer.effect(
                 deploys,
                 readsVersions,
                 compares,
-                runsCommands
+                runsCommands,
+                readsProfiles
               })
 
               return verification === undefined ? undefined : yield* verificationWorkUnit(verification)
@@ -4383,7 +4431,8 @@ export const RunnerServiceLive = Layer.effect(
               deploys,
               readsVersions,
               compares,
-              runsCommands
+              runsCommands,
+              readsProfiles
             })
 
             // A kind whose head another slot took a moment ago falls through to the next.
@@ -4420,7 +4469,17 @@ export const RunnerServiceLive = Layer.effect(
             case 'agent_step': {
               const claimant = Effect.map(
                 claimantOf(runner, undefined),
-                ({ reach, capabilities, measures, resolves, deploys, readsVersions, compares, runsCommands }) => ({
+                ({
+                  reach,
+                  capabilities,
+                  measures,
+                  resolves,
+                  deploys,
+                  readsVersions,
+                  compares,
+                  runsCommands,
+                  readsProfiles
+                }) => ({
                   ...reach,
                   ...capabilities,
                   measures,
@@ -4429,6 +4488,7 @@ export const RunnerServiceLive = Layer.effect(
                   readsVersions,
                   compares,
                   runsCommands,
+                  readsProfiles,
                   runnerId: runner.id
                 })
               )
@@ -4904,6 +4964,52 @@ export const RunnerServiceLive = Layer.effect(
         }),
       authorizeVerificationLease: (actor, runnerId, lease) =>
         Effect.map(authorizedVerificationLease(actor, runnerId, lease), authorized => authorized.programs),
+      resolveVerificationChecks: (actor, runnerId, lease, profile) =>
+        Effect.gen(function* () {
+          const authorized = yield* authorizedVerificationLease(actor, runnerId, lease)
+          const selected = yield* authorized.programs.resolveChecks(lease, profile)
+
+          if ('refused' in selected) return selected
+
+          const names = [...new Set(selected.checks.flatMap(check => check.secrets ?? []))]
+
+          if (names.length === 0) return { checks: selected.checks }
+
+          const [verification] = yield* db
+            .select({ step: runVerifications.step })
+            .from(runVerifications)
+            .where(eq(runVerifications.id, lease.workUnitId))
+            .limit(1)
+
+          if (verification === undefined) return yield* new NotFoundError('Verification not found')
+
+          const delivered = yield* deliverStepSecrets({
+            runId: authorized.runId,
+            names,
+            runnerId,
+            recipient: verification.step
+          }).pipe(
+            Effect.catch(error =>
+              Effect.gen(function* () {
+                if (errorStatus(error) === 500)
+                  yield* Effect.logError('check_secrets_failed', lease.workUnitId, loggedFailure(error))
+
+                // Its Runner fails the verification with this reason.
+                return {
+                  refused: isDeliberate(error) ? error.message : 'Kitman could not deliver the Secrets of these checks'
+                }
+              })
+            )
+          )
+
+          if ('refused' in delivered) return delivered
+
+          return {
+            checks: selected.checks,
+            secretValues: delivered.secrets,
+            secretDestinations: delivered.secretDestinations
+          }
+        }),
       askFromStep: (stepAttemptId, credential, question) =>
         Effect.gen(function* () {
           if (runs.askFromStep === undefined)

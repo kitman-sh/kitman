@@ -784,6 +784,8 @@ export const visions = pgTable(
     visibility: text('visibility').$type<'workspace' | 'private'>().default('workspace').notNull(),
     /** When the Vision first became active; its measures are charted from then. */
     activatedAt: timestamp('activated_at', { withTimezone: true }),
+    /** When the Vision last became active; a catalog measure's auto window starts then. */
+    lastActivatedAt: timestamp('last_activated_at', { withTimezone: true }),
     revision: integer('revision').default(1).notNull(),
     ...timestamps
   },
@@ -842,6 +844,10 @@ export const visionMeasures = pgTable(
     target: doublePrecision('target').notNull(),
     baseline: doublePrecision('baseline'),
     source: text('source').notNull(),
+    /** A catalog measure's window before each value's time; null counts from when its Vision last became active. */
+    windowSeconds: integer('window_seconds'),
+    /** The Schedule on which Kitman records a catalog measure; null records when its data or population changes. */
+    recordScheduleId: text('record_schedule_id'),
     /** Values recorded so far; the next value's `sequence` is one more, taken under this row's lock. */
     valueCount: integer('value_count').default(0).notNull(),
     ...timestamps
@@ -850,6 +856,8 @@ export const visionMeasures = pgTable(
     uniqueIndex('vision_measures_vision_name_uidx').on(table.visionId, table.name),
     check('vision_measures_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 120`),
     check('vision_measures_direction_check', sql`${table.direction} IN ('up', 'down')`),
+    check('vision_measures_window_check', sql`${table.windowSeconds} > 0`),
+    uniqueIndex('vision_measures_record_schedule_uidx').on(table.recordScheduleId),
     check(
       'vision_measures_source_check',
       sql`${table.source} IN ('recorded', 'build_finish_rate', 'task_lead_time', 'open_bugs', 'released_tasks')`
@@ -871,12 +879,32 @@ export const visionMeasureValues = pgTable(
     /** The order values were recorded in, which breaks a tie on `at` and `recorded_at`. */
     sequence: integer('sequence').notNull(),
     recorderType: text('recorder_type').$type<'human' | 'agent' | 'system'>().notNull(),
-    recorderId: text('recorder_id').notNull()
+    recorderId: text('recorder_id').notNull(),
+    /**
+     * The Missions and Teams a catalog value was computed from, and whether each was private then. The value is shown only
+     * while every reader of its Vision can still see each of them.
+     */
+    sources: jsonb('sources').$type<readonly CatalogValueSource[]>()
   },
   table => [
     index('vision_measure_values_measure_at_idx').on(table.measureId, table.at, table.recordedAt, table.sequence),
     uniqueIndex('vision_measure_values_measure_sequence_uidx').on(table.measureId, table.sequence)
   ]
+)
+
+export type CatalogValueSource = { readonly kind: 'mission' | 'team'; readonly id: string; readonly private: boolean }
+
+/** A fact or Schedule fire a catalog measure was recomputed for, whether or not it recorded a value. */
+export const visionMeasureTriggers = pgTable(
+  'vision_measure_triggers',
+  {
+    measureId: text('measure_id')
+      .notNull()
+      .references(() => visionMeasures.id, { onDelete: 'cascade' }),
+    triggerKey: text('trigger_key').notNull(),
+    handledAt: timestamp('handled_at', { withTimezone: true }).notNull()
+  },
+  table => [primaryKey({ columns: [table.measureId, table.triggerKey] })]
 )
 
 /** A Workspace-wide name and colour any Team's Tasks may carry; names are unique ignoring case. */

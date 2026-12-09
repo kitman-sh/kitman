@@ -1964,6 +1964,27 @@ describe('shepherd', () => {
       expect(run.merges).toEqual([])
     })
 
+    it('leaves a change to kitman.config.ts for a person in full auto, saying why, and merges nothing', async () => {
+      const gate =
+        "It changes kitman.config.ts, the repository's gate in kitman.config.ts, which can give checks Secrets and widen the network: only a person approves it, even in full auto"
+
+      const run = await Effect.runPromise(
+        shepherdOn([green(before)], {
+          fullAuto: true,
+          approve: () => ({ approved: false, reason: gate }),
+          events: { 'looked/mergeable': landed['looked/mergeable'] },
+          children: { 'looked/headReviewed/approved/review': reviewed([]) }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({
+        status: 'needs_you',
+        reason: `The review of ${before} passed, but did not approve it: ${gate}`
+      })
+      expect(run.merges).toEqual([])
+      expect(run.answers.filter(answer => answer.step.endsWith('/merge'))).toEqual([])
+    })
+
     it("waits for a person's approval of a head it pushed itself in a gated Team, reviewing nothing", async () => {
       const run = await Effect.runPromise(
         shepherdOn([red(before), green(fixed)], {

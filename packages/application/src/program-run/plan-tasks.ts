@@ -14,9 +14,10 @@ import {
   workflowStates
 } from '@kitman/db'
 import { readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
-import { followUpStepNameRefusal } from '@kitman-sh/sdk/loop/internal'
+import { followUpStepNameRefusal, gateTicketKey } from '@kitman-sh/sdk/loop/internal'
 import { and, asc, desc, eq, gte, inArray, isNull, ne, notInArray, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
 import { ApplicationError } from '../errors'
 import type { Transaction } from '../program-journal'
 import { priorityValue, MissionId, TaskId, TeamId, UserId, WorkflowStateId } from '@kitman/tasks/domain'
@@ -27,8 +28,9 @@ import { type ProgramLease, type StoreContext, requireGranted, unsettledStatuses
 export interface PlanTasksStore {
   /**
    * Checks the lease and `create_tasks`, and makes a Task per plan ticket, with the ticket as its origin and its
-   * blockers as blocks relations. A ticket's Task is made once per Run, and picked up once related unless `builds`;
-   * with `releases`, the Tasks an earlier call made with `builds` are picked up too.
+   * blockers as blocks relations. A ticket's Task is made once per Run, and picked up once related unless `builds` or
+   * `hold`; with `releases`, the Tasks an earlier call made with `builds` are picked up too. Whatever it files keeps
+   * the Mission's gate in the same transaction: see `MissionGate.ensure`.
    */
   readonly createPlanTasks: (
     lease: ProgramLease,
@@ -44,6 +46,8 @@ export interface PlanTasksStore {
       readonly outcome?: LaunchOutcome
       /** The repository the ticket changes, which its Task keeps when the Workspace has it. */
       readonly repoBindingId?: string
+      /** Files the Task in Backlog, never picked up. */
+      readonly hold?: boolean
     }[],
     /** The Project the Tasks land in; the Project of the Run's Task when left out. */
     projectId?: string,
@@ -53,6 +57,8 @@ export interface PlanTasksStore {
       /** The caller will not build the Tasks it made earlier with `builds` after all. */
       readonly releases?: boolean
       readonly planReviewed?: boolean
+      /** Criteria the Mission's gate gains: outcomes only visible once the work merges. */
+      readonly afterMerge?: readonly string[]
     }
   ) => Effect.Effect<readonly { readonly key: string; readonly taskId: string }[], Error>
   /**
@@ -120,13 +126,19 @@ const followUpKindPattern = /^[a-z0-9-]{1,40}$/
 /** An alert's priority as its Task takes it. */
 export type AlertPriority = 'urgent' | 'high' | 'medium' | 'low'
 
+/** A held ticket's Task waits in Backlog and is never picked up; the gate always is one. */
+const held = (ticket: { readonly key: string; readonly hold?: boolean | undefined }) =>
+  ticket.hold === true || ticket.key === gateTicketKey
+
+const refusedStep = (refusal: Error) => Effect.fail(new ApplicationError('step_refused', refusal.message))
+
 const ticketsBlockEachOther = (ticket: string, blocker: string) =>
   new ApplicationError(
     'step_refused',
     `Ticket "${ticket}" cannot be blocked by "${blocker}": the tickets would block each other`
   )
 
-export const planTasksStore = ({ db, taskCommands }: StoreContext): PlanTasksStore => {
+export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext): PlanTasksStore => {
   /** The Team and Project of the Run's Task, else the Run's own Team, else the Team its requester's new Tasks go to. */
   const planHome = (tx: Transaction, run: typeof runs.$inferSelect) =>
     Effect.gen(function* () {
@@ -619,6 +631,16 @@ export const planTasksStore = ({ db, taskCommands }: StoreContext): PlanTasksSto
       db.transaction(tx =>
         Effect.gen(function* () {
           const run = yield* requireGranted(tx, lease, 'create_tasks')
+          const actor = { type: 'agent', id: `run:${run.id}` } as const
+          const cause = { kind: 'run', runId: run.id } as const
+          const gateTicket = tickets.find(ticket => ticket.key === gateTicketKey)
+          const blockedByGate = tickets.find(ticket => ticket.blockedBy.includes(gateTicketKey))
+
+          if (blockedByGate !== undefined)
+            return yield* new ApplicationError(
+              'step_refused',
+              `Ticket "${blockedByGate.key}" cannot be blocked by the gate, which waits for every other ticket`
+            )
 
           const madeFromTickets = () =>
             tx
@@ -632,14 +654,34 @@ export const planTasksStore = ({ db, taskCommands }: StoreContext): PlanTasksSto
                 )
               )
 
+          const home = yield* planHome(tx, run)
+          const project = projectId ?? home.projectId
           const earlier = yield* madeFromTickets()
-          const missing = tickets.filter(ticket => !earlier.some(task => task.ticketKey === ticket.key))
-          const actor = { type: 'agent', id: `run:${run.id}` } as const
+
+          // Releasing what an earlier call filed, and so gated, files nothing to gate.
+          const filesWork = tickets.some(
+            ticket => ticket.key !== gateTicketKey && !earlier.some(task => task.ticketKey === ticket.key)
+          )
+
+          // The gate is kept before any Task is picked up, under the locks that keep a Mission to one gate.
+          const mission =
+            project === undefined || (options.releases === true && !filesWork)
+              ? undefined
+              : Option.getOrUndefined(
+                  yield* missionGate.lock({ workspaceId: run.workspaceId, missionId: MissionId.make(project) })
+                )
+
+          if (options.releases !== true && gateTicket !== undefined && mission?.promise === undefined)
+            return yield* new ApplicationError(
+              'step_refused',
+              'The gate ticket needs a Mission with a Promise to gate, and these tickets file into none'
+            )
+
+          const filesGate = mission?.promise !== undefined && mission.gateTaskId === undefined
+          const filing = tickets.filter(ticket => ticket.key !== gateTicketKey || filesGate)
+          const missing = filing.filter(ticket => !earlier.some(task => task.ticketKey === ticket.key))
 
           if (missing.length > 0) {
-            const home = yield* planHome(tx, run)
-            const project = projectId ?? home.projectId
-
             const launcher =
               run.triggerJson.event === 'manual.requested' ? run.triggerJson.metadata?.requestedByUserId : undefined
 
@@ -656,6 +698,23 @@ export const planTasksStore = ({ db, taskCommands }: StoreContext): PlanTasksSto
                   )
             )
 
+            const [holding] = missing.some(held)
+              ? yield* tx
+                  .select({ id: workflowStates.id })
+                  .from(workflowStates)
+                  .where(
+                    and(eq(workflowStates.teamId, home.teamId), inArray(workflowStates.category, ['backlog', 'triage']))
+                  )
+                  .orderBy(sql`${workflowStates.category} = 'triage'`, asc(workflowStates.position))
+                  .limit(1)
+              : []
+
+            if (missing.some(held) && holding === undefined)
+              return yield* new ApplicationError(
+                'step_refused',
+                `Team ${home.teamId} has no Backlog or Triage state to hold a held ticket in`
+              )
+
             for (const ticket of missing)
               yield* taskCommands.create({
                 workspaceId: run.workspaceId,
@@ -667,6 +726,7 @@ export const planTasksStore = ({ db, taskCommands }: StoreContext): PlanTasksSto
                 ...(ticket.outOfScope === undefined ? undefined : { outOfScope: ticket.outOfScope }),
                 ...(ticket.outcome === undefined ? undefined : { outcome: ticket.outcome }),
                 ...(project === undefined ? undefined : { projectId: MissionId.make(project) }),
+                ...(held(ticket) && holding !== undefined ? { stateId: WorkflowStateId.make(holding.id) } : undefined),
                 ...(ticket.repoBindingId !== undefined && repositories.has(ticket.repoBindingId)
                   ? { repoBindingId: ticket.repoBindingId }
                   : undefined),
@@ -677,13 +737,14 @@ export const planTasksStore = ({ db, taskCommands }: StoreContext): PlanTasksSto
                   ...(options.planReviewed === true ? { planReviewed: true } : undefined)
                 },
                 actor,
-                cause: { kind: 'run', runId: run.id },
+                cause,
                 ...(RuntimeType.isString(launcher) ? { launchedBy: UserId.make(launcher) } : undefined),
                 launching: true
               })
           }
 
-          const taskOf = new Map((yield* madeFromTickets()).map(task => [task.ticketKey, task.id]))
+          const made = yield* madeFromTickets()
+          const taskOf = new Map(made.map(task => [task.ticketKey, task.id]))
 
           const created = tickets.flatMap(ticket => {
             const taskId = taskOf.get(ticket.key)
@@ -693,7 +754,7 @@ export const planTasksStore = ({ db, taskCommands }: StoreContext): PlanTasksSto
 
           const taskIdOf = new Map(created.map(entry => [entry.key, entry.taskId]))
 
-          for (const ticket of tickets)
+          for (const ticket of filing)
             for (const blocker of ticket.blockedBy) {
               const taskId = taskIdOf.get(ticket.key)
               const blockingTaskId = taskIdOf.get(blocker)
@@ -705,8 +766,8 @@ export const planTasksStore = ({ db, taskCommands }: StoreContext): PlanTasksSto
                     taskId: TaskId.make(blockingTaskId),
                     relatedTaskId: TaskId.make(taskId),
                     kind: 'blocks',
-                    actor: { type: 'agent', id: `run:${run.id}` },
-                    cause: { kind: 'run', runId: run.id }
+                    actor,
+                    cause
                   })
                   // Tickets that block each other fail the Step; another refusal would read as a lost lease, and the
                   // Run's replay would send them again.
@@ -719,12 +780,46 @@ export const planTasksStore = ({ db, taskCommands }: StoreContext): PlanTasksSto
                   )
             }
 
+          if (mission?.promise !== undefined) {
+            const gateTaskId = filesGate ? taskOf.get(gateTicketKey) : undefined
+
+            yield* missionGate
+              .ensure({
+                workspaceId: run.workspaceId,
+                missionId: mission.id,
+                criteria: [...(options.afterMerge ?? []), ...(gateTicket?.acceptanceCriteria ?? [])],
+                // Every Task this Run filed, in this call or an earlier one, waits under the gate.
+                blockerTaskIds: made.flatMap(task =>
+                  task.ticketKey === gateTicketKey || task.id === mission.gateTaskId ? [] : [TaskId.make(task.id)]
+                ),
+                ...(gateTaskId === undefined ? undefined : { fromTaskId: TaskId.make(gateTaskId) }),
+                teamId: home.teamId,
+                actor,
+                cause
+              })
+              .pipe(
+                Effect.catchTags({
+                  MissionHasNoPromise: refusedStep,
+                  GateInProgress: refusedStep,
+                  GateAdoptionRefused: refusedStep,
+                  GateCycle: refusedStep,
+                  TeamCannotHoldGate: refusedStep
+                })
+              )
+          }
+
+          const pickable = created.filter(entry => {
+            const ticket = filing.find(each => each.key === entry.key)
+
+            return ticket !== undefined && !held(ticket)
+          })
+
           const picked =
             options.builds === true
               ? []
               : options.releases === true
-                ? created
-                : created.filter(entry => missing.some(ticket => ticket.key === entry.key))
+                ? pickable
+                : pickable.filter(entry => missing.some(ticket => ticket.key === entry.key))
 
           if (picked.length > 0)
             yield* taskCommands.pickUpMade({ taskIds: picked.map(entry => TaskId.make(entry.taskId)), actor })

@@ -4,6 +4,7 @@ import { changeRequests, changeRequestTasks, missions, releaseCommits, releases,
 import { and, eq, inArray, isNull } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
+import { taskReleaseChangedIn } from './catalog-measures'
 
 type MakingRelease = Pick<typeof releases.$inferSelect, 'id' | 'runId' | 'tag' | 'publishedAt'>
 
@@ -97,7 +98,21 @@ export const settleTaskReleasesIn = (tx: Transaction, taskIds: readonly string[]
 
     const left = open.filter(row => !making.has(row.taskId)).map(row => row.id)
 
-    if (left.length > 0) yield* tx.update(taskReleases).set({ revertedAt: now }).where(inArray(taskReleases.id, left))
+    if (left.length > 0) {
+      yield* tx.update(taskReleases).set({ revertedAt: now }).where(inArray(taskReleases.id, left))
+      yield* taskReleaseChangedIn(
+        tx,
+        open
+          .filter(row => left.includes(row.id))
+          .map(row => ({
+            id: row.id,
+            taskId: row.taskId,
+            missionId: row.missionId,
+            change: `reverted-${now.getTime()}`
+          })),
+        now
+      )
+    }
 
     // A Release read later can show an earlier one made the Task released.
     for (const row of open) {
@@ -110,7 +125,7 @@ export const settleTaskReleasesIn = (tx: Transaction, taskIds: readonly string[]
         publishedAt: row.releasedAt
       }
 
-      if (release !== undefined && release.id !== row.releaseId && newer(recorded, release))
+      if (release !== undefined && release.id !== row.releaseId && newer(recorded, release)) {
         yield* tx
           .update(taskReleases)
           .set({
@@ -120,6 +135,19 @@ export const settleTaskReleasesIn = (tx: Transaction, taskIds: readonly string[]
             releasedAt: release.publishedAt
           })
           .where(eq(taskReleases.id, row.id))
+        yield* taskReleaseChangedIn(
+          tx,
+          [
+            {
+              id: row.id,
+              taskId: row.taskId,
+              missionId: row.missionId,
+              change: `released-${release.publishedAt.getTime()}`
+            }
+          ],
+          now
+        )
+      }
     }
 
     const becoming = [...making.keys()].filter(taskId => !open.some(row => row.taskId === taskId))
@@ -139,7 +167,7 @@ export const settleTaskReleasesIn = (tx: Transaction, taskIds: readonly string[]
 
     if (placed.length === 0) return
 
-    yield* tx
+    const written = yield* tx
       .insert(taskReleases)
       .values(
         placed.flatMap(task => {
@@ -164,6 +192,13 @@ export const settleTaskReleasesIn = (tx: Transaction, taskIds: readonly string[]
         })
       )
       .onConflictDoNothing()
+      .returning({ id: taskReleases.id, taskId: taskReleases.taskId, missionId: taskReleases.missionId })
+
+    yield* taskReleaseChangedIn(
+      tx,
+      written.map(row => ({ ...row, change: 'written' })),
+      now
+    )
   })
 
 /** The Tasks linked to a ChangeRequest `releaseId` contains. */

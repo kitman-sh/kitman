@@ -1,12 +1,21 @@
-import { journalFailure, journalSuccess, JournalWaitTimedOut, type Event } from '@kitman/core'
+import {
+  journalFailure,
+  journalSuccess,
+  JournalWaitTimedOut,
+  nextEventsWait,
+  readableEventType,
+  type Event
+} from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import type { JsonValue } from '@kitman/core/runtime-type'
-import { runEventWaits, runs } from '@kitman/db'
-import { and, asc, eq, isNull, like, lte, or, sql } from 'drizzle-orm'
+import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
+import { events, runEventWaits, runs, workUnits } from '@kitman/db'
+import { and, asc, eq, gt, isNull, like, lte, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { Notifications } from '@kitman/tasks/application'
 import { eventSeenIn } from './event-audience'
+import { visibleEvents } from './event-visibility'
+import { deliveryOwnerOf } from './notifications'
 import { settleDeferred, type Transaction } from './program-journal'
 
 export const valueAt = (data: JsonValue, path: string) =>
@@ -23,6 +32,12 @@ export const filterMatches = (filter: JsonValue | null | undefined, data: JsonVa
 
     return (Array.isArray(actual) ? actual : [actual]).some(value => wanted.includes(value ?? null))
   })
+
+/** Whether an Event's correlation holds every key `correlate` names. */
+export const correlates = (correlate: JsonValue | undefined, correlation: JsonValue) =>
+  Object.entries(RuntimeType.isJsonObject(correlate) ? correlate : {}).every(
+    ([key, value]) => RuntimeType.isJsonObject(correlation) && correlation[key] === value
+  )
 
 /** A ChangeRequest closing or merging ends every wait on it, whatever Event the wait was for. */
 export const closedEvent = 'change_request.closed'
@@ -80,28 +95,72 @@ export const resolveAskedApproval = (wait: {
 export const lockEventWaits = (tx: Transaction, workspaceId: string) =>
   tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`event_waits:${workspaceId}`}, 0))`)
 
-/** Resolves each open `waitFor` the Event, or one of the wait's `or`, matches, of those started by `startedBy`. */
+/** Takes `lockEventWaits` for the Workspace of a lease's Run before the lease's own locks, in delivery's order. */
+export const lockLeasedEventWaits = (tx: Transaction, workUnitId: string) =>
+  Effect.gen(function* () {
+    const [leased] = yield* tx
+      .select({ workspaceId: runs.workspaceId })
+      .from(workUnits)
+      .innerJoin(runs, eq(runs.id, workUnits.runId))
+      .where(eq(workUnits.id, workUnitId))
+      .limit(1)
+
+    if (leased !== undefined) yield* lockEventWaits(tx, leased.workspaceId)
+  })
+
+const asObject = (value: JsonValue | undefined): JsonObject => (RuntimeType.isJsonObject(value) ? value : {})
+
+/**
+ * Resolves each open `waitFor` the Event, or one of the wait's `or`, matches, of those started by `startedBy`, and
+ * each open `nextEvents` read of the Event's type it matches. `startedBy` is when a queued Event was recorded.
+ */
 export const resolveEventWaits = (tx: Transaction, event: Event, now: Date, startedBy?: Date) =>
   Effect.gen(function* () {
     // ponytail: one lock per Workspace; per ChangeRequest if deliveries queue behind each other.
     yield* lockEventWaits(tx, event.workspaceId)
     const closing = event.eventType === closedEvent
+    const recordedAt = startedBy ?? now
+
+    const [stored] =
+      readableEventType(event.eventType) === undefined
+        ? []
+        : yield* tx
+            .select({ sequence: events.sequence })
+            .from(events)
+            .where(and(eq(events.id, event.id), eq(events.workspaceId, event.workspaceId)))
+            .limit(1)
 
     const open = yield* tx
-      .select({ wait: runEventWaits, teamId: runs.teamId })
+      .select({ wait: runEventWaits, run: runs })
       .from(runEventWaits)
       .innerJoin(runs, eq(runs.id, runEventWaits.runId))
       .where(
         and(
           isNull(runEventWaits.settledAt),
-          closing
-            ? or(eq(runEventWaits.eventType, event.eventType), like(runEventWaits.eventType, 'change\\_request.%'))
-            : or(
-                eq(runEventWaits.eventType, event.eventType),
-                sql`${runEventWaits.orJson} @> ${encodeJsonStringSync([{ event: event.eventType }])}::jsonb`
-              ),
+          or(
+            and(
+              eq(runEventWaits.kind, 'event'),
+              closing
+                ? or(eq(runEventWaits.eventType, event.eventType), like(runEventWaits.eventType, 'change\\_request.%'))
+                : or(
+                    eq(runEventWaits.eventType, event.eventType),
+                    sql`${runEventWaits.orJson} @> ${encodeJsonStringSync([{ event: event.eventType }])}::jsonb`
+                  ),
+              event.teamId === undefined ? sql`true` : eq(runs.teamId, event.teamId)
+            ),
+            // Any Team's Event may wake a `nextEvents` read: below, only one its Delivery Owner may see does.
+            stored === undefined
+              ? undefined
+              : and(
+                  eq(runEventWaits.kind, 'next_events'),
+                  sql`${runEventWaits.filterJson} -> 'types' @> ${encodeJsonStringSync([event.eventType])}::jsonb`,
+                  // A read woken by an Event at or before its cursor would find nothing.
+                  sql`coalesce((${runEventWaits.filterJson} ->> 'after')::bigint, 0) < ${stored.sequence}`,
+                  // An Event recorded once the read's `until` passed leaves it to time out with nothing.
+                  gt(runEventWaits.timeoutAt, recordedAt)
+                )
+          ),
           eq(runs.workspaceId, event.workspaceId),
-          event.teamId === undefined ? sql`true` : eq(runs.teamId, event.teamId),
           startedBy === undefined ? undefined : lte(runEventWaits.startedAt, startedBy)
         )
       )
@@ -110,26 +169,53 @@ export const resolveEventWaits = (tx: Transaction, event: Event, now: Date, star
 
     const payload = RuntimeType.isJsonObject(event.payload.data) ? event.payload.data : { value: event.payload.data }
 
+    const matches = (wait: (typeof open)[number]['wait']) =>
+      (wait.eventType === event.eventType && filterMatches(wait.filterJson, event.payload.data)) ||
+      (wait.orJson ?? []).some(
+        other => other.event === event.eventType && filterMatches(other.filter, event.payload.data)
+      ) ||
+      (closing && closes(event.payload.data, wait))
+
+    const wakesRead = ({ wait, run }: (typeof open)[number]) =>
+      correlates(RuntimeType.isJsonObject(wait.filterJson) ? wait.filterJson.correlate : undefined, event.correlation)
+        ? Effect.map(
+            visibleEvents(
+              tx,
+              [{ eventType: event.eventType, correlation: asObject(event.correlation), data: payload }],
+              event.workspaceId,
+              { person: deliveryOwnerOf(run) }
+            ),
+            shown => shown.length > 0
+          )
+        : Effect.succeed(false)
+
     const seenIn = new Map<string | null, boolean>()
 
-    for (const { teamId } of open) if (!seenIn.has(teamId)) seenIn.set(teamId, yield* eventSeenIn(tx, event, teamId))
+    const seenInTeam = (teamId: string | null) =>
+      seenIn.has(teamId)
+        ? Effect.succeed(seenIn.get(teamId) === true)
+        : Effect.tap(eventSeenIn(tx, event, teamId), seen => Effect.sync(() => seenIn.set(teamId, seen)))
 
-    const matched = open.filter(
-      ({ wait, teamId }) =>
-        seenIn.get(teamId) === true &&
-        ((wait.eventType === event.eventType && filterMatches(wait.filterJson, event.payload.data)) ||
-          (wait.orJson ?? []).some(
-            other => other.event === event.eventType && filterMatches(other.filter, event.payload.data)
-          ) ||
-          (closing && closes(event.payload.data, wait)))
-    )
+    const matched = []
+
+    for (const waiting of open)
+      if (
+        waiting.wait.kind === 'next_events'
+          ? yield* wakesRead(waiting)
+          : matches(waiting.wait) && (yield* seenInTeam(waiting.run.teamId))
+      )
+        matched.push(waiting)
 
     for (const { wait } of matched) {
+      // A `nextEvents` read reads the Event itself, so its wake carries none of it.
+      const woken =
+        wait.kind === 'next_events' ? { type: nextEventsWait, payload: {} } : { type: event.eventType, payload }
+
       yield* tx
         .update(runEventWaits)
         .set({ settledAt: now, eventId: event.id })
         .where(and(eq(runEventWaits.runId, wait.runId), eq(runEventWaits.deferredName, wait.deferredName)))
-      yield* settleDeferred(tx, wait.runId, wait.deferredName, journalSuccess({ type: event.eventType, payload }), now)
+      yield* settleDeferred(tx, wait.runId, wait.deferredName, journalSuccess(woken), now)
       yield* resolveAskedApproval(wait)
     }
   })

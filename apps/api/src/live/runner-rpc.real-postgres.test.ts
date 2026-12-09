@@ -137,7 +137,8 @@ const capabilities: RunnerCapabilities = {
   deliveryTools: [],
   bun: { available: true },
   secretProviderTypes: [],
-  resourceLimits: { maxConcurrentRuns: 2, maxRunSeconds: 3_600 }
+  resourceLimits: { maxConcurrentRuns: 2, maxRunSeconds: 3_600 },
+  profile: true
 }
 
 const seed = Effect.gen(function* () {
@@ -335,18 +336,24 @@ contract('Runner RPC group against Postgres', () => {
     Layer.provide(Layer.mergeAll(kitmanDb, storage, Layer.succeed(WorkspaceStorage)(makeWorkspaceStorage(1024 ** 3))))
   )
 
+  /** A check's Secret is delivered; every other fails, as a Secret that does not decrypt or a failed query does. */
   const refusedDelivery = ({ names }: { readonly names: readonly string[] }) =>
-    Effect.fail(
-      names.includes('ROTATED_TOKEN')
-        ? new ApplicationError('secret_undecryptable', 'The Secret does not decrypt')
-        : new EffectDrizzleQueryError({
-            query: 'select "value" from "secrets"',
-            params: ['the token a Secret holds'],
-            cause: new Error('the query failed')
-          })
-    )
+    names.every(name => name === 'CHECK_TOKEN')
+      ? Effect.succeed({
+          values: new Map([['CHECK_TOKEN', Redacted.make('check-token-value')]]),
+          destinations: new Map([['CHECK_TOKEN', { scope: 'team', hosts: ['proxy.example.test'], version: 'v1' }]])
+        })
+      : Effect.fail(
+          names.includes('ROTATED_TOKEN')
+            ? new ApplicationError('secret_undecryptable', 'The Secret does not decrypt')
+            : new EffectDrizzleQueryError({
+                query: 'select "value" from "secrets"',
+                params: ['the token a Secret holds'],
+                cause: new Error('the query failed')
+              })
+        )
 
-  // SAFETY: test double; a Transcript asks only for the Run's redactor, and a Step here only for Secrets that fail.
+  // SAFETY: test double; a Transcript asks only for the Run's redactor, and a Step here only for Secrets.
   const secrets = Layer.succeed(SecretStore, {
     redactor: () => Effect.succeed(<A>(value: A) => value),
     deliver: refusedDelivery,
@@ -2558,6 +2565,60 @@ contract('Runner RPC group against Postgres', () => {
         }
       }).pipe(Effect.scoped),
     30_000
+  )
+
+  it.live(
+    "selects a verification's checks from the Profile its Runner read, with the values of the Secrets they name",
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-profile-checks`, true)
+
+        yield* inRuntime(
+          Effect.gen(function* () {
+            const store = yield* ProgramRunStore
+
+            yield* store.startVerification(mine.lease, {
+              step: 'verify',
+              deferredName: 'verify/verify',
+              revision: 'head-1'
+            })
+            yield* store.suspend(mine.lease)
+          })
+        )
+
+        const { workUnit } = yield* mine.as(
+          mine.rpc.Claim({
+            runnerReplicaId: mine.runner.replicaId,
+            capacitySlot: 'slot-2',
+            idempotencyKey: `${id}-profile-checks-verify`
+          })
+        )
+
+        if (workUnit?.kind !== 'verification') return yield* Effect.die('the verification was not claimed')
+
+        const lease = {
+          workUnitId: workUnit.id,
+          leaseOwnerId: workUnit.lease.leaseOwnerId,
+          runnerReplicaId: workUnit.lease.runnerReplicaId,
+          leaseId: workUnit.lease.leaseId,
+          attempt: workUnit.lease.attempt,
+          fencingToken: workUnit.lease.fencingToken,
+          capacitySlot: workUnit.lease.capacitySlot
+        }
+
+        const checks = [
+          { name: 'test', command: 'go test ./...', secrets: ['CHECK_TOKEN'] },
+          { name: 'lint', command: 'golangci-lint run' }
+        ]
+
+        expect(
+          yield* mine.as(mine.rpc.ResolveChecks({ lease, profile: { file: 'kitman.config.ts', checks } }))
+        ).toEqual({
+          checks,
+          secretValues: { CHECK_TOKEN: 'check-token-value' },
+          secretDestinations: { CHECK_TOKEN: { scope: 'team', hosts: ['proxy.example.test'], version: 'v1' } }
+        })
+      })
   )
 
   it.live("names the Run's base branch as a verification's baseline, and none for the default branch", () =>

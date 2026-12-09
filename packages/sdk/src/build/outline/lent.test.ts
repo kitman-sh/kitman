@@ -171,10 +171,14 @@ describe('launchPrefixes', () => {
           /(?:takeStep\(\s*\w+,\s*'|name: `|(?:DurableDeferred\.make|agentDeferredNamed)\(`)(\w+)(?:'|\/\$\{)/gu
         ))
           if (prefix !== undefined && prefix !== 'first') prefixes.add(prefix)
+
+        for (const [, prefix] of source.matchAll(/`(\w+)\/\$\{step\}/gu))
+          if (prefix !== undefined && prefix !== 'first') prefixes.add(prefix)
       }
 
       expect([...launchPrefixes.keys()].toSorted()).toEqual([...prefixes].toSorted())
-      expect([...launchPrefixes.values()].flat().toSorted()).toEqual(
+      // nextEvents reads under next_events and, once woken, under next_events_again.
+      expect([...new Set([...launchPrefixes.values()].flat())].toSorted()).toEqual(
         [...lentSteps.keys(), sdkForms.call, sdkForms.agent, 'agentWork', 'agentWorkOnce'].toSorted()
       )
     }).pipe(Effect.provide(BunServices.layer))

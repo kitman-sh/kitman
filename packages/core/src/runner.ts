@@ -424,6 +424,11 @@ export const RunnerCapabilities = Schema.Struct({
   compare: Schema.optionalKey(Schema.Boolean),
   /** It runs a repository's approved command for a `command` Step; a Runner without it is offered none. */
   command: Schema.optionalKey(Schema.Boolean),
+  /**
+   * It reads checks and commands from the Repository Profile at a Run's base branch head; a Runner without it is offered
+   * no `verify` that Kitman selects checks for from it, and no command.
+   */
+  profile: Schema.optionalKey(Schema.Boolean),
   /** It cherry-picks or reverts a merged change for an `applyChange` Step; a Runner without it is offered none. */
   applyChange: Schema.optionalKey(Schema.Boolean),
   /** It reads verification concurrency `auto` and concurrency above 32; a Runner without it runs `legacyRunnerSettings`. */

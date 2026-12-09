@@ -241,8 +241,33 @@ export const RepositoryCheck = Schema.Struct({
    * It reads the target branch, as the migration history test does, so its evidence at a tree is never reused: it runs
    * at every verify, against the target as it is then.
    */
-  readsTarget: Schema.optionalKey(Schema.Boolean)
+  readsTarget: Schema.optionalKey(Schema.Boolean),
+  /** The Secrets it gets in its environment, as references in a sandbox. */
+  secrets: Schema.optionalKey(Schema.Array(SecretName).check(Schema.isMaxLength(50)))
 })
+
+/** What a `verify` asked for, which Kitman selects its checks by once a Runner has read the Repository Profile. */
+export const VerifyRequest = Schema.Struct({
+  checks: Schema.optionalKey(Schema.Array(CheckName)),
+  suggested: Schema.optionalKey(Schema.Array(ApprovedCheck)),
+  extra: Schema.optionalKey(Schema.Array(ApprovedCheck))
+})
+
+/** The checks of the Repository Profile a Runner read at the Run's base branch head, from `file`. */
+export const ProfileChecks = Schema.Struct({
+  file: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+  checks: Schema.Array(RepositoryCheck).check(Schema.isMaxLength(200))
+})
+
+/** The checks Kitman selected for a verification with the values of their Secrets, or why it refused. */
+export const ResolvedChecks = Schema.Union([
+  Schema.Struct({
+    checks: Schema.Array(RepositoryCheck).check(Schema.isMaxLength(50)),
+    secretValues: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+    secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination))
+  }),
+  Schema.Struct({ refused: Schema.String })
+])
 
 const MetricName = Schema.String.check(
   Schema.isMinLength(1),
@@ -517,7 +542,8 @@ export const CommandLaunched = Schema.Struct({
  */
 export const CommandWork = Schema.Struct({
   ...CommandLaunched.fields,
-  command: ApprovedCheck.fields.command,
+  /** The approved command line; left out when Kitman approves none of that name, which the Repository Profile may give. */
+  command: Schema.optionalKey(ApprovedCheck.fields.command),
   workingDirectory: ApprovedCheck.fields.workingDirectory,
   secretValues: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination)),
@@ -657,6 +683,9 @@ export const WorkUnitReleaseInput = Schema.Struct({
 })
 
 /** One check's run at a tree: what an EvidenceRef records. */
+/** The most of a check's output its evidence keeps. */
+export const checkOutputTailLimit = 8000
+
 export const CheckEvidence = Schema.Struct({
   name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
   command: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),
@@ -664,7 +693,7 @@ export const CheckEvidence = Schema.Struct({
   exitCode: Schema.optionalKey(Schema.Int),
   durationMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   /** The end of the output, with credentials redacted. */
-  outputTail: Schema.String.check(Schema.isMaxLength(8000)),
+  outputTail: Schema.String.check(Schema.isMaxLength(checkOutputTailLimit)),
   /** The Run Files the check kept: its log and what it left in `KITMAN_RUN_FILES_DIR`. */
   fileIds: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(51))),
   /** What the JUnit reports the check left in `KITMAN_RUN_FILES_DIR` say; absent from older Runners. */
@@ -827,6 +856,12 @@ export type AgentStepWorkUnit = (typeof AgentStepWorkUnit)['Type']
 export type ApprovedCheck = (typeof ApprovedCheck)['Type']
 
 export type RepositoryCheck = (typeof RepositoryCheck)['Type']
+
+export type VerifyRequest = (typeof VerifyRequest)['Type']
+
+export type ProfileChecks = (typeof ProfileChecks)['Type']
+
+export type ResolvedChecks = (typeof ResolvedChecks)['Type']
 
 export type VerificationWorkUnit = (typeof VerificationWorkUnit)['Type']
 

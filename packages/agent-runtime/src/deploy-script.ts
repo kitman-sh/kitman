@@ -2,8 +2,11 @@ import { redactedOutputTail, type DeployOutcome, type DeployWork, type Verificat
 import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Option from 'effect/Option'
+import * as Path from 'effect/Path'
 import { runCommand, runProcess, shellOutputTailChars } from './command'
 import type { runCheckouts } from './agent-step-executor'
+import { profileCommand, readRepositoryProfile } from './repository-profile'
 
 const deployScript = '.kitman/deploy'
 
@@ -61,25 +64,24 @@ const headOf = (checkout: string) =>
   )
 
 /** The detail of the script's `kitman-deploy: <status> <detail>` line, or how it ended and its output's end. */
-export const deployDetail = (output: string, exitCode: number | undefined) => {
+export const deployDetail = (output: string, exitCode: number | undefined, ran = deployScript) => {
   const last = output.trimEnd().split('\n').at(-1)?.trim() ?? ''
   const report = reportedStatus.test(last) ? last : reportLine(output) || last
   const reported = /^kitman-deploy: \S+ (.+)$/u.exec(report)?.[1]?.trim()
 
   if (reported !== undefined && reported !== '') return redactedOutputTail(reported, detailLimit)
 
-  const ended =
-    exitCode === undefined
-      ? `${deployScript} did not exit in time`
-      : `${deployScript} exited with exit code ${exitCode}`
+  const ended = exitCode === undefined ? `${ran} did not exit in time` : `${ran} exited with exit code ${exitCode}`
 
   return `${ended}: ${redactedOutputTail(output, detailLimit - ended.length - 2)}`
 }
 
 /**
- * Runs `.kitman/deploy <tag> [previousTag]` with the Runner's own environment and `env`: from the base branch head when it has
- * an executable one, so a rerun of an older tag gets the script's later fixes, else from the tag's own. A Runner that
- * may not run it (`mayRun` false) answers none for a repository without one, and hands the deploy back when it finds one.
+ * Runs the base branch's Repository Profile's `deploy` command with the tag and previous tag as its arguments, or
+ * without one `.kitman/deploy <tag> [previousTag]`, with the Runner's own environment and `env`: from the base branch
+ * head when it has an executable one, so a rerun of an older tag gets the script's later fixes, else from the tag's
+ * own. A Runner that may not run it (`mayRun` false) answers none for a repository without one, and hands the deploy
+ * back when it finds one.
  */
 export const deployTag = (
   work: VerificationWorkUnit,
@@ -94,6 +96,30 @@ export const deployTag = (
       { runId: work.runId, id: work.id, baseRevision: work.revision },
       work.repoBinding
     )
+
+    const path = yield* Path.Path
+    const tags = [deploy.tag, ...(deploy.previousTag === undefined ? [] : [deploy.previousTag])]
+
+    const fromProfile = yield* readRepositoryProfile(checkout, work.repoBinding.pathPrefix).pipe(
+      Effect.flatMap(read => (Option.isNone(read) ? Effect.undefined : profileCommand(read.value, 'deploy'))),
+      Effect.map(command => ({ command })),
+      Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message }))
+    )
+
+    if ('failed' in fromProfile) return { failed: fromProfile.failed } as const
+
+    if (fromProfile.command !== undefined) {
+      if (!mayRun) return { ranAt: yield* headOf(checkout), found: true } as const
+
+      return yield* runDeploy(
+        ['sh', '-c', `${fromProfile.command.command} "$@"`, 'sh', ...tags],
+        path.join(checkout, fromProfile.command.workingDirectory ?? '.'),
+        checkout,
+        env,
+        timeout,
+        'The deploy command'
+      )
+    }
 
     const tagRef = `refs/tags/${deploy.tag}`
 
@@ -128,28 +154,38 @@ export const deployTag = (
 
     if (!mayRun) return { ranAt: yield* headOf(checkout), found: true } as const
 
+    return yield* runDeploy([`${checkout}/${deployScript}`, ...tags], checkout, checkout, env, timeout, deployScript)
+  })
+
+/** Runs a deploy's `argv` in `cwd`, and reads what it came to from its exit code and its report line. */
+const runDeploy = (
+  argv: readonly [string, ...string[]],
+  cwd: string,
+  checkout: string,
+  env: Readonly<Record<string, string>>,
+  timeout: Duration.Input,
+  ran: string
+) =>
+  Effect.gen(function* () {
     const decoder = new TextDecoder()
     let printed = ''
 
-    const ran = yield* runProcess(
-      [`${checkout}/${deployScript}`, deploy.tag, ...(deploy.previousTag === undefined ? [] : [deploy.previousTag])],
-      {
-        cwd: checkout,
-        env: { ...env, GIT_TERMINAL_PROMPT: '0' },
-        timeout,
-        onOutput: chunk =>
-          Effect.sync(() => {
-            printed = (printed + decoder.decode(chunk, { stream: true })).slice(-shellOutputTailChars)
-          })
-      }
-    )
+    const result = yield* runProcess(argv, {
+      cwd,
+      env: { ...env, GIT_TERMINAL_PROMPT: '0' },
+      timeout,
+      onOutput: chunk =>
+        Effect.sync(() => {
+          printed = (printed + decoder.decode(chunk, { stream: true })).slice(-shellOutputTailChars)
+        })
+    })
 
-    const output = ran.exitCode === undefined ? printed : ran.output
+    const output = result.exitCode === undefined ? printed : result.output
 
     const deployed: DeployOutcome = {
-      status: statusOfExit(ran.exitCode, output),
-      ...(ran.exitCode === undefined ? undefined : { exitCode: ran.exitCode }),
-      detail: deployDetail(output, ran.exitCode)
+      status: statusOfExit(result.exitCode, output),
+      ...(result.exitCode === undefined ? undefined : { exitCode: result.exitCode }),
+      detail: deployDetail(output, result.exitCode, ran)
     }
 
     return { ranAt: yield* headOf(checkout), deployed } as const

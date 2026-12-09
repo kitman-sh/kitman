@@ -8,6 +8,8 @@ import {
   ChildFailed,
   createTasks,
   CreateTasksResult,
+  gateTicketKey,
+  withHeldGate,
   defineLoop,
   integrated,
   leftForPickup,
@@ -601,23 +603,27 @@ export class Filed extends Schema.TaggedClass<Filed>()('Filed', {
   tasks: CreateTasksResult.fields.tasks
 }) {}
 
-/** Holds the Tasks from pickup, so that Plan can build them itself. */
+/** Holds the Tasks from pickup, so that Plan can build them itself; the gate ticket's Task is held for good. */
 export const filed = step('filed', {
   payload: {
     tickets: Schema.Array(PlanTicket),
     revision: Schema.Int,
     missionId: Schema.optional(Schema.String).annotate({ description: 'The Mission the Tasks land in.' }),
+    afterMerge: Schema.optional(Schema.Array(Schema.String)).annotate({
+      description: "Outcomes only visible once the work merges, which the Mission's gate Task gains as criteria."
+    }),
     planReviewed: Schema.Boolean.annotate({
       description: 'Plan review passed the tickets, so each Task records it and its first Build runs at lower effort.'
     })
   },
   success: Filed,
-  run: ({ tickets, revision, missionId, planReviewed }) =>
+  run: ({ tickets, revision, missionId, afterMerge, planReviewed }) =>
     Effect.map(
       createTasks('file-tasks', {
-        tickets,
+        tickets: withHeldGate(tickets),
         builds: true,
         planReviewed,
+        ...(afterMerge === undefined || afterMerge.length === 0 ? undefined : { afterMerge }),
         ...(missionId === undefined ? undefined : { missionId })
       }),
       ({ tasks }) => new Filed({ revision, tasks })
@@ -1080,8 +1086,12 @@ const builtInWaves = (input: typeof Input.Type, plan: Plan, tasks: Filed['tasks'
 /** Filed tickets by key, held from pickup while this Run could still build them as its own Child Runs. */
 type Held = Map<string, PlanTicket>
 
+/** The plan filed with its gate, its Tasks held from pickup. */
+const filedPlan = (plan: Plan, revision: number, missionId: string | undefined, planReviewed: boolean) =>
+  filed({ tickets: plan.tickets, revision, missionId, afterMerge: plan.afterMerge, planReviewed })
+
 const filedAndHeld = (held: Held, { plan, revision }: Drafted, missionId: string | undefined, planReviewed: boolean) =>
-  Effect.tap(filed({ tickets: plan.tickets, revision, missionId, planReviewed }), () =>
+  Effect.tap(filedPlan(plan, revision, missionId, planReviewed), () =>
     Effect.sync(() => {
       for (const ticket of plan.tickets) held.set(ticket.key, ticket)
     })
@@ -1121,7 +1131,7 @@ const outputOfPlan = ({ plan, rejected }: Drafted, docs: Drafted['docs'], asTask
  */
 export default defineLoop({
   id: 'plan',
-  version: '5.2.0',
+  version: '5.3.0',
   intent: {
     goal: 'Plan the goal it was given into reviewed tickets, then build them, file them as Tasks or leave them, as the person chose.',
     doneWhen: [
@@ -1171,8 +1181,15 @@ export default defineLoop({
           case 'ImplementNow': {
             yield* heldLeftForPickup(held, missionId, tickets)
 
-            if (asTasks?.revision !== revision) asTasks = yield* filed({ tickets, revision, missionId, planReviewed })
-            const built = yield* builtInWaves(input, plan, asTasks.tasks)
+            if (asTasks?.revision !== revision) asTasks = yield* filedPlan(plan, revision, missionId, planReviewed)
+
+            // The gate is held in Backlog, never built.
+            const built = yield* builtInWaves(
+              input,
+              { ...plan, tickets: tickets.filter(ticket => ticket.key !== gateTicketKey) },
+              asTasks.tasks
+            )
+
             const { integrations, stopped } = built
             const delivery = yield* delivered({ title: plan.title, results: built.tickets, integrations })
 

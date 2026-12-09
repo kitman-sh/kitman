@@ -22,7 +22,8 @@ type KitmanDbTransaction = Parameters<Parameters<KitmanDbValue['transaction']>[0
 export type ScheduleDispatchInput = {
   readonly version: ScheduleVersion
   readonly bindingId: string
-  readonly loopId: string
+  /** None for a catalog measure's recording Schedule. */
+  readonly loopId?: string
   readonly candidates: readonly ScheduleCandidate[]
   readonly now: string
   readonly receivedAt: string

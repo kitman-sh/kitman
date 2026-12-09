@@ -24,6 +24,9 @@ export const PlanTicket = Schema.Struct({
 
 export type PlanTicket = typeof PlanTicket.Type
 
+/** The key of the ticket that is its Mission's gate Task: filed held, never built, blocked by every other ticket. */
+export const gateTicketKey = 'gate'
+
 const cycleMessage = (keys: readonly string[]) =>
   `These tickets block each other in a cycle, so none can start: ${keys.join(', ')}`
 
@@ -36,8 +39,12 @@ const ticketsProblem = (tickets: readonly PlanTicket[]) => {
   }
 
   for (const ticket of tickets)
-    for (const blocker of ticket.blockedBy)
+    for (const blocker of ticket.blockedBy) {
+      if (blocker === gateTicketKey)
+        return `Ticket "${ticket.key}" is blocked by the gate, which waits for every other ticket`
+
       if (!keys.has(blocker)) return `Ticket "${ticket.key}" is blocked by "${blocker}", which is not a ticket`
+    }
 
   const { blocked } = ticketWaves(tickets)
 

@@ -5,10 +5,12 @@ import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import * as SchemaIssue from 'effect/SchemaIssue'
+import type { ChildProcessSpawner } from 'effect/process'
 import { isRelativeSpecifier, locateInCheckout, readInCheckout, resolveInCheckout } from './checkout'
 import { RepositoryConfigInvalid } from './errors'
 import { importRefused, repositorySdkModule, runInSandbox, type GuestModule } from './sandbox'
-import { RepositoryProfile } from './schema'
+import { extendsCache, fetchExtended, locateConfig, mergeExtended, parseExtendsEntry } from './extends'
+import { RepositoryConfigFile, type RepositoryProfile } from './schema'
 import { scanImports, scriptLanguages, transpile } from './transpile'
 
 export { findRepositoryConfig, repositoryConfigFile } from './discover'
@@ -177,10 +179,102 @@ const refusals = (error: Schema.SchemaError) => [
   )
 ]
 
+/** The config at `entry`, a real path in the source whose real root is `root`, as it is written. */
+const evaluateFile = (root: string, entry: string) =>
+  Effect.gen(function* () {
+    const loaded = yield* loadModules(root, entry)
+    const outcome = yield* runInSandbox(loaded.modules, loaded.entry)
+
+    if ('refused' in outcome) return yield* Effect.fail(outcome.refused)
+
+    const value = yield* evaluatedValue(outcome.evaluated)
+
+    return yield* Schema.decodeUnknownEffect(RepositoryConfigFile)(value, {
+      onExcessProperty: 'error',
+      errors: 'all'
+    }).pipe(Effect.mapError(error => refusals(error).join('; ')))
+  })
+
+/** A config file in a source, and how an error or a cycle names it. */
+type Located = {
+  readonly root: string
+  readonly file: string
+  /** The extends entry that fetched the source, or undefined in the checkout. */
+  readonly source: string | undefined
+  readonly label: string
+}
+
+/** The config at `located` merged over everything it extends, each evaluated as the repository's own file is. */
+const resolveConfig = (
+  cache: string,
+  located: Located,
+  chain: readonly Located[]
+): Effect.Effect<
+  RepositoryProfile,
+  string,
+  FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+> =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+
+    const own = yield* evaluateFile(located.root, located.file).pipe(
+      Effect.mapError(reason => (chain.length === 0 ? reason : `${located.label}: ${reason}`))
+    )
+
+    const extended: RepositoryProfile[] = []
+
+    for (const entry of own.extends ?? []) {
+      const source = yield* parseExtendsEntry(entry)
+
+      const next: Located =
+        source.kind === 'relative'
+          ? yield* Effect.map(
+              locateConfig(located.root, path.resolve(path.dirname(located.file), source.path), entry),
+              file => {
+                const relative = path.relative(located.root, file).split(path.sep).join('/')
+
+                return {
+                  root: located.root,
+                  file,
+                  source: located.source,
+                  label: located.source === undefined ? relative : `${located.source} ${relative}`
+                }
+              }
+            )
+          : yield* Effect.gen(function* () {
+              const fs = yield* FileSystem.FileSystem
+
+              const root = yield* fetchExtended(cache, entry, source).pipe(
+                Effect.flatMap(directory => fs.realPath(directory).pipe(Effect.mapError(error => error.message)))
+              )
+
+              const file = yield* locateConfig(
+                root,
+                path.resolve(root, source.kind === 'git' ? source.path : '.'),
+                entry
+              )
+
+              return { root, file, source: entry, label: entry }
+            })
+
+      const visited = [...chain, located]
+
+      if (visited.some(earlier => earlier.file === next.file))
+        return yield* Effect.fail(
+          `extends forms a cycle: ${[...visited.slice(visited.findIndex(earlier => earlier.file === next.file)), next].map(each => each.label).join(' → ')}`
+        )
+
+      extended.push(yield* resolveConfig(cache, next, visited))
+    }
+
+    return mergeExtended(own, extended)
+  })
+
 /**
- * The Repository Profile that `file`, a path in the checkout at `root`, evaluates to. The checkout's files are read
- * here; the config runs in a sandbox without the network, the environment or the checkout, so it needs neither Node
- * nor the repository's dependencies.
+ * The Repository Profile that `file`, a path in the checkout at `root`, resolves to with what it extends. The
+ * checkout's files are read here, and an extended npm package or git source is fetched once into the cache; each config
+ * runs in a sandbox without the network, the environment or the checkout, so it needs neither Node nor the
+ * repository's dependencies.
  */
 export const evaluateRepositoryConfig = (root: string, file: string) =>
   Effect.gen(function* () {
@@ -196,15 +290,11 @@ export const evaluateRepositoryConfig = (root: string, file: string) =>
       Effect.mapError(fail)
     )
 
-    const loaded = yield* loadModules(checkout, entry).pipe(Effect.mapError(fail))
-    const outcome = yield* runInSandbox(loaded.modules, loaded.entry).pipe(Effect.mapError(fail))
+    const cache = yield* extendsCache.pipe(Effect.mapError(fail))
 
-    if ('refused' in outcome) return yield* fail(outcome.refused)
-
-    const value = yield* evaluatedValue(outcome.evaluated).pipe(Effect.mapError(fail))
-
-    return yield* Schema.decodeUnknownEffect(RepositoryProfile)(value, {
-      onExcessProperty: 'error',
-      errors: 'all'
-    }).pipe(Effect.mapError(error => fail(refusals(error).join('; '))))
-  })
+    return yield* resolveConfig(
+      cache,
+      { root: checkout, file: entry, source: undefined, label: path.relative(checkout, entry) },
+      []
+    ).pipe(Effect.mapError(fail))
+  }).pipe(Effect.scoped)

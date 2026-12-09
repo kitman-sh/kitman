@@ -5,6 +5,7 @@ import * as Layer from 'effect/Layer'
 import { KitmanDb } from './db'
 import { storeEventIn } from './event.service'
 import { intakeIn } from './program-events'
+import type { Transaction } from './program-journal'
 
 /** The `vision.measure_moved` Event of one recorded value; the value's id keeps it to one. */
 export const measureMovedOf = (moved: MeasureMoved): Event => {
@@ -15,6 +16,8 @@ export const measureMovedOf = (moved: MeasureMoved): Event => {
   const data = {
     visionId: moved.visionId,
     measureId: moved.measureId,
+    // A recorded value has no sources, so its Event outlives the values that a removed measure takes with it.
+    ...(moved.computed ? { valueId: moved.valueId, previousValueId: moved.previousValueId } : undefined),
     previous: moved.previous,
     value: moved.value,
     target: moved.target,
@@ -64,13 +67,18 @@ export const VisionEventAdmissionLive = Layer.effect(
     const db = yield* KitmanDb
     const notifications = yield* Notifications
 
-    return {
-      measureMoved: moved =>
-        Effect.flatMap(storeEventIn(db, measureMovedOf(moved)), event => intakeIn(db, event)).pipe(
-          Effect.asVoid,
-          Effect.provideService(Notifications, notifications),
-          Effect.orDie
-        )
-    }
+    return visionEventsOn(db, notifications)
   })
 )
+
+export const visionEventsOn = (
+  tx: Transaction,
+  notifications: typeof Notifications.Service
+): typeof VisionEventAdmission.Service => ({
+  measureMoved: moved =>
+    Effect.flatMap(storeEventIn(tx, measureMovedOf(moved)), event => intakeIn(tx, event)).pipe(
+      Effect.asVoid,
+      Effect.provideService(Notifications, notifications),
+      Effect.orDie
+    )
+})

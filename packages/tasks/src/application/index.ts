@@ -4,6 +4,8 @@ export * from './visions'
 
 export * from './missions'
 
+export * from './mission-gate'
+
 export * from './labels'
 
 export * from './measures'

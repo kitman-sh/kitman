@@ -60,7 +60,11 @@ export class Measure extends Schema.Class<Measure>('Measure')({
   direction: MeasureDirection,
   target: MeasureNumber,
   baseline: Schema.optionalKey(MeasureNumber),
-  source: MeasureSource
+  source: MeasureSource,
+  /** A catalog measure's window in seconds; none counts from when its Vision last became active. */
+  windowSeconds: Schema.optionalKey(Schema.Int),
+  /** The Schedule on which Kitman records a catalog measure; none records when its data or population changes. */
+  recordScheduleId: Schema.optionalKey(Schema.String)
 }) {}
 
 /** A value of a measure as at `at`, kept with when and by whom it was recorded. */

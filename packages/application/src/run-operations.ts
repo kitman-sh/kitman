@@ -89,6 +89,7 @@ import {
   type LoopScope
 } from './loop-catalog'
 import { KitmanDb, type KitmanDbValue } from './db'
+import { buildResumedIn } from './catalog-measures'
 import { linked } from './change-request-tasks'
 import { ApplicationError, ApplicationNotFoundError, refuseClosed } from './errors'
 import { insertAgentStepUnit, insertOrchestration, stepNode, type Transaction } from './program-journal'
@@ -909,6 +910,7 @@ const resumeIn = (tx: Transaction, runId: string): Effect.Effect<typeof runs.$in
       .returning()
 
     if (resumed === undefined) return yield* new ApplicationNotFoundError('Run not found')
+    yield* buildResumedIn(tx, resumed, now)
     yield* insertOrchestration(tx, resumed, now)
     yield* resolveRun(runId, ['run_failed'])
     yield* notifyIfNoRunner(tx, resumed, now)

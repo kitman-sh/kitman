@@ -10,6 +10,8 @@ const recorded = measureMovedOf({
   visionId: VisionId.make('vision-1'),
   measureId: MeasureId.make('measure-1'),
   valueId: 'value-1',
+  previousValueId: 'value-0',
+  computed: true,
   previous: 5,
   value: 2,
   target: 3,

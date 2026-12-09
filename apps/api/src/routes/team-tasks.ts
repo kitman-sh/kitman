@@ -1,4 +1,6 @@
 import {
+  MissionGate,
+  MissionGateEnsure,
   MeasureAdd,
   MeasureList,
   MeasureRecord,
@@ -136,6 +138,7 @@ type TaskServices =
   | TaskTypeCommands
   | TaskTypeQueries
   | MissionCommands
+  | MissionGate
   | MissionQueries
   | VisionCommands
   | VisionQueries
@@ -991,6 +994,24 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
         Effect.flatMap(MissionCommands, commands => commands.update({ ...body, ...params, actor: taskActor(actor) }))
       ),
     { params: ProjectParams, body: standard(MissionEdit), response: { 200: standard(MissionView) } }
+  )
+  .post(
+    '/workspaces/:workspaceId/missions/:missionId/gate',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.gen(function* () {
+          const gate = yield* (yield* MissionGate).ensure({
+            ...body,
+            workspaceId: params.workspaceId,
+            missionId: params.projectId,
+            actor: taskActor(actor),
+            cause: taskCause(actor)
+          })
+
+          return yield* (yield* TaskQueries).get({ workspaceId: params.workspaceId, ref: gate.id })
+        })
+      ),
+    { params: ProjectParams, body: standard(MissionGateEnsure), response: { 200: standard(TaskView) } }
   )
   .delete(
     '/workspaces/:workspaceId/missions/:missionId',

@@ -5,6 +5,10 @@ import {
   type VisionChanged,
   type VisionNotFound,
   type CatalogMeasureRecorded,
+  type CatalogMeasureFixed,
+  type MeasureNotCatalog,
+  type MeasureScheduleInvalid,
+  type MeasureUnitMissing,
   type MeasureNameTaken,
   type MeasureNotFound,
   type MeasuresNotAllowed,
@@ -19,6 +23,12 @@ import {
   type PlannedVersionNotAllowed,
   type GateTaskNotAllowed,
   type GateTaskNotInMission,
+  type GateInProgress,
+  type GateUnreadable,
+  type GateAdoptionRefused,
+  type GateCycle,
+  type MissionHasNoPromise,
+  type TeamCannotHoldGate,
   type MissionNotDone,
   type MissionNotActive,
   type LeadTransferNotAllowed,
@@ -194,6 +204,12 @@ const domainErrorStatuses: Record<
     | PlannedVersionNotAllowed
     | GateTaskNotAllowed
     | GateTaskNotInMission
+    | GateInProgress
+    | GateUnreadable
+    | GateAdoptionRefused
+    | GateCycle
+    | MissionHasNoPromise
+    | TeamCannotHoldGate
     | MissionNotDone
     | MissionNotActive
     | LeadTransferNotAllowed
@@ -206,6 +222,10 @@ const domainErrorStatuses: Record<
     | MeasuresNotAllowed
     | VisionOwnerNotAllowed
     | CatalogMeasureRecorded
+    | CatalogMeasureFixed
+    | MeasureNotCatalog
+    | MeasureScheduleInvalid
+    | MeasureUnitMissing
     | MeasureValueInFuture
     | PeopleOnly
     | LastMember
@@ -230,10 +250,15 @@ const domainErrorStatuses: Record<
   MeasureNotFound: 404,
   MeasureNameTaken: 409,
   CatalogMeasureRecorded: 422,
+  CatalogMeasureFixed: 422,
+  MeasureNotCatalog: 422,
+  MeasureScheduleInvalid: 422,
+  MeasureUnitMissing: 422,
   MeasureValueInFuture: 422,
   PlannedVersionNotAllowed: 403,
   GateTaskNotAllowed: 403,
   GateStartNotAllowed: 403,
+  GateUnreadable: 403,
   LeadTransferNotAllowed: 403,
   VisionDeleteNotAllowed: 403,
   MissionLinkNotAllowed: 403,
@@ -260,6 +285,7 @@ const domainErrorStatuses: Record<
   MissionNotDone: 409,
   MissionNotActive: 409,
   GateNotReady: 409,
+  GateInProgress: 409,
   VisionChanged: 409,
   TaskTypeNameTaken: 409,
   TaskTypeIsDefault: 409,
@@ -269,6 +295,10 @@ const domainErrorStatuses: Record<
   InvalidPlannedVersion: 422,
   GateTaskNotInMission: 422,
   GateInMilestone: 422,
+  GateAdoptionRefused: 422,
+  GateCycle: 422,
+  MissionHasNoPromise: 422,
+  TeamCannotHoldGate: 422,
   RelationToSelf: 422,
   BlockingCycle: 422,
   ParentCycle: 422,

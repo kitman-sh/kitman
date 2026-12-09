@@ -326,6 +326,20 @@ describe('review', () => {
       })
     ))
 
+  it("has each reviewer name a changed task-runner or toolchain file as a change to the repository's own gate", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(review, { input: range, outputs: panel() })
+
+        for (const launch of run.agentLaunches) {
+          expect(launch.prompt).toContain('Gate change:')
+
+          for (const file of ['mise.toml', 'justfile', 'Makefile', '`scripts` of a package.json', '.devcontainer/'])
+            expect(launch.prompt).toContain(file)
+        }
+      })
+    ))
+
   it('groups the findings by the rule they break, each naming the sibling cases checked and found fine', () =>
     Effect.runPromise(
       Effect.gen(function* () {

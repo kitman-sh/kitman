@@ -99,8 +99,23 @@ describe('why no online Runner can run a Work Unit', () => {
     versions: false,
     compare: false,
     command: false,
+    profile: false,
     requestedByUserId: null
   }
+
+  test('a command, or a verify Kitman selects checks for, waits for a Runner that reads the Repository Profile', () => {
+    const command = verificationNeed({ ...verification, deploy: false, deployScriptFound: false, command: true })
+    const verify = verificationNeed({ ...verification, deploy: false, deployScriptFound: false, profile: true })
+    const older = personal('ada', { command: true })
+    const current = personal('ada', { command: true, profile: true })
+
+    const inTeam = { ...teamless, teamId: 'team-1' }
+
+    expect(unrunnable([older], inTeam, command)?.why).toContain('does not run checks from kitman.config.ts')
+    expect(unrunnable([older], inTeam, verify)?.why).toContain('does not run checks from kitman.config.ts')
+    expect(unrunnable([current], inTeam, command)).toBeUndefined()
+    expect(unrunnable([current], inTeam, verify)).toBeUndefined()
+  })
 
   test('a found deploy script of a Run with no requester waits for a Runner no one can bring online', () => {
     expect(unrunnable([personal('ada', { deploy: true })], teamless, verificationNeed(verification))?.why).toBe(

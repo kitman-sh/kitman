@@ -17,7 +17,7 @@ import type {
   ReviewComment,
   Thread
 } from 'forges'
-import { UnsupportedOperationError } from 'forges'
+import { isUnsupported, UnsupportedOperationError } from 'forges'
 import { upsertComment, withCommentMarker } from 'forges/helpers'
 import { changedFiles } from './changed-files'
 import {
@@ -387,6 +387,37 @@ export class ForgeClient {
       Effect.map(files => ({
         files: changedFiles(files.slice(0, fileLimit)),
         ...(files.length > fileLimit ? { more: true } : undefined)
+      }))
+    )
+  }
+
+  /**
+   * The files `head` changes since it forked off `base`, under both names when renamed, with `more` when there may be
+   * more than the forge lists; undefined where it cannot compare revisions.
+   */
+  changedSince(base: string, head: string) {
+    if (!fullySupported(this.provider, 'contents.compare')) return Effect.undefined
+
+    return forgeCall(this.provider, 'compare', false, () => this.provider.contents.compare(this.repo, base, head)).pipe(
+      Effect.map(comparison => ({
+        paths: comparison.files.flatMap(file =>
+          file.previousPath === undefined ? [file.path] : [file.path, file.previousPath]
+        ),
+        ...(comparison.files.length >= fileLimit ? { more: true } : undefined)
+      }))
+    )
+  }
+
+  /** Every file of the repository at `ref`, with `more` when the forge left some out; undefined where it cannot list them. */
+  filesAt(ref: string) {
+    if (isUnsupported(this.provider.support('contents.tree'))) return Effect.undefined
+
+    const listing = this.provider.contents.tree(this.repo, { ref, recursive: true, perPage: 100 })
+
+    return Stream.runCollect(forgeListing(this.provider, 'contents_read', listing)).pipe(
+      Effect.map(entries => ({
+        paths: entries.filter(entry => entry.type === 'file' || entry.type === 'symlink').map(entry => entry.path),
+        ...(listing.warnings.length === 0 ? undefined : { more: true })
       }))
     )
   }

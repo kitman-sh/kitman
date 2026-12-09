@@ -2975,6 +2975,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       stepProcessesUncontained,
       systemProcessTable,
       rpcKnownEvidence,
+      rpcResolveChecks,
       rpcStepCheckpoints,
       runCheckouts,
       runnerStepAttemptFromAgentStep,
@@ -3757,6 +3758,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             return verificationExecutor({
               rootDir: path.join(runnerRootDir, '.kitman'),
               known: rpcKnownEvidence(rpc),
+              resolveChecks: rpcResolveChecks(rpc),
               gitCredentials: rpc.gitCredential,
               runFiles: { client: rpc, storage },
               postgres: dockerCheckPostgres(input.runnerId, replica.id, inSlice),

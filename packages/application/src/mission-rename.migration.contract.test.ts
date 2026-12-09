@@ -283,6 +283,9 @@ const releaseDue = (): Event => {
 contract('the Mission rename runbook', () => {
   const { runtime, run, apply } = controlPlane()
 
+  /** What the control plane under test reads, which migrations after the rename add: Event numbers and wait kinds. */
+  const later = ['20261208120000_event_sequence', '20261209113502_event_wait_kind']
+
   const check = run(missionCutoverCheck([]))
 
   const runsOf = (loop: string) =>
@@ -300,6 +303,8 @@ contract('the Mission rename runbook', () => {
       Effect.runPromise(
         run(
           Effect.gen(function* () {
+            yield* Effect.flatMap(Migrations, migrations => Effect.forEach(later, name => migrations.apply(name)))
+
             const db = yield* KitmanDb
             const now = toDate(wallClockMillis())
 

@@ -116,7 +116,8 @@ const workspace = Effect.gen(function* () {
       deliveryTools: [],
       bun: { available: true },
       secretProviderTypes: [],
-      resourceLimits: {}
+      resourceLimits: {},
+      profile: true
     },
     lastHeartbeatAt: now,
     createdAt: now,
@@ -363,7 +364,8 @@ const runner = (
     runnerId: `${space.id}-runner`,
     runnerReplicaId: `${space.id}-replica`,
     capacitySlot: 'slot-1',
-    leaseDurationSeconds: 60
+    leaseDurationSeconds: 60,
+    readsProfiles: true
   }
 
   const capabilities = { harnesses: overrides.harnesses ?? ['pi'], sandboxBackends: ['host'] }

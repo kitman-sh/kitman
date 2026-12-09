@@ -10,6 +10,8 @@ export {
   hostSteps,
   LiveBranchesStep,
   MergedChangeRequestStep,
+  nextEventsDeferredName,
+  ReadEventsStep,
   RecordDeployStep,
   RecordMeasureStep,
   RecordRevertStep,

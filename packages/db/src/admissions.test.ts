@@ -34,10 +34,10 @@ const heldEvent = (id: string) =>
     yield* client.unsafe(
       `INSERT INTO events (id, workspace_id, source_kind, event_type, source_json, auth_json, correlation_json,
          occurred_at, received_at, ordering_json, payload_schema_json, payload_json, payload_digest, dedupe_scope,
-         dedupe_key_digest, dedupe_basis, created_at)
+         dedupe_key_digest, dedupe_basis, created_at, sequence)
        VALUES ($1, 'workspace', 'domain', 'release.due', '{}', '{}', '{}', now(), now(), '{}', '{}', '{}', $2, 'test',
-         $2, 'transaction_event', now())`,
-      [id, digest.replace(/^a/, id.slice(-1))]
+         $2, 'transaction_event', now(), $3)`,
+      [id, digest.replace(/^a/, id.slice(-1)), Number(id.slice(-1))]
     )
     yield* client.unsafe('INSERT INTO event_dispatches (event_id, queued_at) VALUES ($1, now())', [id])
   })

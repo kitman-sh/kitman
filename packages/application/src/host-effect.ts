@@ -21,6 +21,7 @@ import { EventService } from './event.service'
 import { kitmanApprovalIngress } from './kitman-approval'
 import { inheritedApprovalEvent, type RevisionHistory } from './approved-revision'
 import { reportedPipelineIngress } from './reported-pipeline'
+import { gateChangeAt, unknownGate, type GateReader } from './repository-gate'
 import { ExternalEffectLedger, type ExternalEffectLedgerValue } from './external-effect-ledger'
 import {
   externalEffectFence,
@@ -34,7 +35,7 @@ import {
   type RunChangeRequestInput,
   type RunRelease
 } from './forge-errors'
-import type { BranchChangeRequestTarget, OwnChangeRequest } from './program-run/forge-effects'
+import { fullRevision, type BranchChangeRequestTarget, type OwnChangeRequest } from './program-run/forge-effects'
 import {
   ProgramRunStore,
   type ChangeRequestRepository,
@@ -132,6 +133,12 @@ export type RunChangeRequests = {
     readonly number: string
     readonly head?: string
   }) => Effect.Effect<{ readonly status: 'closed' | 'not_open' | 'moved'; readonly head?: string }, Error>
+  /** The files `head` changes since it forked off `base`, under both names when renamed. */
+  readonly changedFiles: GateReader['changedFiles']
+  /** Every file of the repository at `ref`, a branch or a revision. */
+  readonly filesAt: GateReader['filesAt']
+  /** A text file at `ref`, a branch or a revision; undefined when there is none. */
+  readonly textAt: GateReader['textAt']
   /** The ChangeRequest's description on the forge now; empty when it has none or is gone. */
   readonly describe: (input: { readonly number: string }) => Effect.Effect<string, Error>
   /** Runs the failed jobs of the ChangeRequest's head pipeline again, and says how many pipelines that was. */
@@ -1536,7 +1543,30 @@ export const HostEffectsLive = Layer.effect(
         }),
       approveChangeRequest: (lease, request) =>
         Effect.gen(function* () {
-          const recorded = yield* programs.recordApproval(lease, request)
+          // recordApproval refuses a head that is not a full revision, and a ChangeRequest outside the Run's Team.
+          const gate = !fullRevision.test(request.head.toLowerCase())
+            ? undefined
+            : yield* programs
+                .hostEffectTarget(lease, {
+                  capability: 'approve_change_request',
+                  changeRequestId: request.changeRequestId
+                })
+                .pipe(
+                  Effect.flatMap(target =>
+                    Effect.flatMap(forges.changeRequests(target.repository), reader =>
+                      gateChangeAt(reader, { head: request.head, targetBranch: target.targetBranch })
+                    )
+                  ),
+                  Effect.catchIf(
+                    error => error instanceof ApplicationError && error.code === 'step_refused',
+                    () => Effect.succeed(unknownGate('it is not on a forge Kitman reads'))
+                  )
+                )
+
+          const recorded = yield* programs.recordApproval(lease, {
+            ...request,
+            ...(gate === undefined ? undefined : { gate })
+          })
 
           if (!recorded.approved) return recorded
 

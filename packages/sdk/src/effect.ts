@@ -11,6 +11,7 @@ import type {
   VisionView as VisionViewSchema,
   MissionCreate as ProjectCreateSchema,
   MissionEdit as ProjectEditSchema,
+  MissionGateEnsure as MissionGateEnsureSchema,
   MissionList as ProjectListSchema,
   MissionProgressView as ProjectProgressSchema,
   MissionTaskList as ProjectTaskListSchema,
@@ -523,6 +524,8 @@ export type ProjectList = (typeof ProjectListSchema)['Encoded']
 export type ProjectCreate = (typeof ProjectCreateSchema)['Encoded']
 
 export type ProjectEdit = (typeof ProjectEditSchema)['Encoded']
+
+export type MissionGateEnsure = (typeof MissionGateEnsureSchema)['Encoded']
 
 export type ProjectUpdate = (typeof ProjectUpdateViewSchema)['Encoded']
 
@@ -1784,6 +1787,22 @@ export class KitmanEffectClient {
       headers: this.headers(true),
       body: JSON.stringify(input)
     })
+  }
+
+  ensureMissionGate(
+    workspaceId: string,
+    missionId: string,
+    input: MissionGateEnsure
+  ): Effect.Effect<TeamTask, KitmanClientError> {
+    return this.request(
+      'ensureMissionGate',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/gate`,
+      {
+        method: 'POST',
+        headers: this.headers(true),
+        body: JSON.stringify(input)
+      }
+    )
   }
 
   deleteMission(workspaceId: string, missionId: string): Effect.Effect<ProjectList, KitmanClientError> {

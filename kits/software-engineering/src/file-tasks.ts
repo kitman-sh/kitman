@@ -1,4 +1,4 @@
-import { createTasks, defineLoop } from '@kitman-sh/sdk/loop'
+import { createTasks, defineLoop, withHeldGate } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { reviewTickets, ScopedTickets, TicketConcern } from './plan-review'
@@ -12,6 +12,9 @@ export const FileTasksInput = Schema.Struct({
   }),
   repoBindingId: Schema.optional(Schema.String).annotate({
     description: 'The repository the tickets are checked against, and filed for unless a ticket names its own.'
+  }),
+  afterMerge: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: "Outcomes only visible once the work merges, which the Mission's gate Task gains as criteria."
   })
 })
 
@@ -30,7 +33,7 @@ const Output = Schema.Struct({
  */
 export default defineLoop({
   id: 'file-tasks',
-  version: '2.3.0',
+  version: '2.4.0',
   intent: {
     goal: "File the tickets it was given as Tasks with their blockers, or return the plan reviewer's concerns and file none.",
     doneWhen: ["The Output's `concerns` is empty, or its `tasks` is empty."]
@@ -44,7 +47,7 @@ export default defineLoop({
   capabilities: ['agent_work', 'create_tasks'],
   run: input =>
     Effect.gen(function* () {
-      const { missionId, repoBindingId } = input
+      const { missionId, repoBindingId, afterMerge } = input
 
       const tickets =
         repoBindingId === undefined
@@ -56,8 +59,9 @@ export default defineLoop({
       if (concerns.length > 0) return { tasks: [], concerns }
 
       const { tasks } = yield* createTasks('tasks', {
-        tickets,
+        tickets: withHeldGate(tickets),
         planReviewed: true,
+        ...(afterMerge === undefined ? undefined : { afterMerge }),
         ...(missionId === undefined ? undefined : { missionId })
       })
 

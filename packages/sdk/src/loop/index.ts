@@ -44,6 +44,8 @@ export {
 
 export { first, type FirstEntries, type FirstSettled } from './first'
 
+export { nextEvents, type NextEvents, type EventsRead, UnsupportedEventType } from './next-events'
+
 export * from './green'
 
 export {
@@ -84,6 +86,7 @@ export {
   CommentStep,
   createTasks,
   CreateTasksRequest,
+  CreateTasksTicket,
   CreateTasksResult,
   CreateTasksStep,
   deliveryBase,
@@ -157,6 +160,8 @@ export {
   RecordDeployRequest,
   RecordDeployResult,
   RecordDeployStep,
+  RecordedEvent,
+  ReadEventsStep,
   RecordedRevert,
   recordRevert,
   RecordRevertRequest,

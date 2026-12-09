@@ -10,8 +10,8 @@ import {
   type Event,
   type RunActorRef
 } from '@kitman/core'
-import { events } from '@kitman/db'
-import { and, eq } from 'drizzle-orm'
+import { events, eventSequences } from '@kitman/db'
+import { and, eq, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -28,6 +28,7 @@ import {
   missionGateReadyScope
 } from './mission-event-names'
 import { ApplicationError, ApplicationNotFoundError, toApplicationError } from './errors'
+import { lockEventWaits } from './event-waits'
 import { intakeIn, ProgramEvents, type ProgramStart } from './program-events'
 import type { Transaction } from './program-journal'
 import { Notifications } from '@kitman/tasks/application'
@@ -308,9 +309,24 @@ function validateAndAuthorize(input: { ingress: TriggerIngress; authorization: A
   }
 }
 
+/** The Workspace's next Event sequence; its counter stays locked until the transaction ends, so sequences commit in order. */
+const nextSequenceIn = (tx: Transaction, workspaceId: string) =>
+  Effect.map(
+    tx
+      .insert(eventSequences)
+      .values({ workspaceId, last: 1 })
+      .onConflictDoUpdate({ target: eventSequences.workspaceId, set: { last: sql`${eventSequences.last} + 1` } })
+      .returning({ last: eventSequences.last }),
+    ([row]) => row?.last ?? 1
+  )
+
 /** Stores an Event once per deduplication key in the caller's transaction, giving back the one stored. */
 export const storeEventIn = (tx: Transaction, occurrence: Event) =>
   Effect.gen(function* () {
+    // Before the sequence, as every transaction that also delivers or waits on Events takes them.
+    yield* lockEventWaits(tx, occurrence.workspaceId)
+    const sequence = yield* nextSequenceIn(tx, occurrence.workspaceId)
+
     const [inserted] = yield* tx
       .insert(events)
       .values({
@@ -332,7 +348,8 @@ export const storeEventIn = (tx: Transaction, occurrence: Event) =>
         dedupeScope: occurrence.deduplication.scope,
         dedupeKeyDigest: occurrence.deduplication.keyDigest,
         dedupeBasis: occurrence.deduplication.basis,
-        createdAt: toDate(occurrence.createdAt)
+        createdAt: toDate(occurrence.createdAt),
+        sequence
       })
       .onConflictDoNothing({
         target: [events.workspaceId, events.dedupeScope, events.dedupeKeyDigest]

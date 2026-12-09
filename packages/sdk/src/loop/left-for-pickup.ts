@@ -1,10 +1,14 @@
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { createTasks } from './activities'
-import { PlanTicket } from './plan'
+import { gateTicketKey, PlanTicket } from './plan'
 import { step } from './step'
 
-/** Leaves Tasks filed with `builds`, which pickup passes over, for pickup to start. */
+/** The tickets to file, the gate ticket held. */
+export const withHeldGate = (tickets: readonly PlanTicket[]) =>
+  tickets.map(ticket => (ticket.key === gateTicketKey ? { ...ticket, hold: true } : ticket))
+
+/** Leaves Tasks filed with `builds`, which pickup passes over, for pickup to start; the gate ticket's stays held. */
 export const leftForPickup = step('leftForPickup', {
   payload: {
     tickets: Schema.Array(PlanTicket),
@@ -13,7 +17,7 @@ export const leftForPickup = step('leftForPickup', {
   run: ({ tickets, missionId }) =>
     Effect.asVoid(
       createTasks('release-tasks', {
-        tickets,
+        tickets: withHeldGate(tickets),
         releases: true,
         ...(missionId === undefined ? undefined : { missionId })
       })

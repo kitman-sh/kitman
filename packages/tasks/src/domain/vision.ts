@@ -16,6 +16,8 @@ export class Vision extends Schema.Class<Vision>('Vision')({
   memberIds: Schema.Array(UserId),
   /** When it first became active. */
   activatedAt: Schema.optionalKey(Schema.Date),
+  /** When it last became active, where a catalog measure's auto window starts. */
+  lastActivatedAt: Schema.optionalKey(Schema.Date),
   revision: Schema.Int
 }) {}
 

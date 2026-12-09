@@ -1,0 +1,76 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "44e5b09d-2f49-4ac4-ad41-e3bcc4f41df1",
+  "prevIds": [
+    "51e69c1b-10fd-4864-a7de-c11869510b75"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_event_waits",
+        "kind"
+      ],
+      "writes": [
+        "s|col|public.run_event_waits.kind",
+        "n|col|public.run_event_waits.kind",
+        "e|col|public.run_event_waits.kind"
+      ],
+      "reads": [
+        "n|tbl|public.run_event_waits",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "run_event_waits"
+      ],
+      "writes": [
+        "s|ck|public.run_event_waits.run_event_waits_kind_chk",
+        "n|ck|public.run_event_waits.run_event_waits_kind_chk",
+        "e|ck|public.run_event_waits.run_event_waits_kind_chk",
+        "n|con|public.run_event_waits.run_event_waits_kind_chk"
+      ],
+      "reads": [
+        "n|tbl|public.run_event_waits",
+        "n|sch|public",
+        "n|col|public.run_event_waits.kind"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_event_waits",
+        "name": "kind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'event'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_event_waits",
+        "name": "run_event_waits_kind_chk",
+        "value": "\"kind\" IN ('event','next_events')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

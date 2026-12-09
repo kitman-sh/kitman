@@ -20,6 +20,7 @@ import {
   liveBranches,
   mergeChangeRequest,
   mergedChangeRequest,
+  nextEvents,
   note,
   openChangeRequests,
   ownChangeRequests,
@@ -118,6 +119,7 @@ export const hostStepsLoop = defineLoop({
         live: yield* liveBranches('live', { changeRequestId: 'merged' }),
         reverted: yield* recordRevert('reverted', { changeRequestId: 'merged', revertedBy: opened.id }),
         criteria: yield* taskCriteria('criteria'),
+        events: yield* nextEvents('events', { types: ['task.state_changed'], after: 0 }),
         measured: yield* recordMeasure('measured', { visionId: 'vision', measureId: 'measure', value: 42 })
       }
     })

@@ -87,6 +87,7 @@ const workNeed = (
     readonly versions: boolean
     readonly compare: boolean
     readonly command: boolean
+    readonly profile: boolean
     readonly requestedByUserId: string | null
   }
 ): WorkNeed => {

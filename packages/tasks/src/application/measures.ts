@@ -4,7 +4,14 @@ import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import {
+  CatalogMeasureFixed,
+  catalogMeasures,
   CatalogMeasureRecorded,
+  MeasureNotCatalog,
+  MeasureSchedule,
+  type MeasureScheduleInvalid,
+  MeasureUnitMissing,
+  MeasureWindow,
   Measure,
   MeasureDirection,
   MeasureId,
@@ -23,6 +30,7 @@ import {
   VisionId,
   VisionNotFound,
   type Actor,
+  type CatalogValueSource,
   type MeasureValue
 } from '../domain'
 import { currentDate } from './clock'
@@ -30,11 +38,13 @@ import {
   AuditLog,
   Ids,
   MeasureRepository,
+  MeasureSchedules,
   TeamDirectory,
   VisionEventAdmission,
   WorkTransaction,
   type MeasuredVision,
-  type MeasureHistory
+  type MeasureHistory,
+  type OrderedMeasureValue
 } from './ports'
 
 export const MeasureValueView = Schema.Struct({
@@ -46,6 +56,9 @@ export const MeasureValueView = Schema.Struct({
 
 export type MeasureValueView = typeof MeasureValueView.Type
 
+/** How Kitman records a catalog measure: when its data or population changes, or on a Schedule. */
+export const MeasureRecordingView = Schema.Union([Schema.Literal('auto'), Schema.Struct({ scheduleId: Schema.String })])
+
 export const MeasureView = Schema.Struct({
   id: MeasureId,
   visionId: VisionId,
@@ -55,6 +68,8 @@ export const MeasureView = Schema.Struct({
   target: MeasureNumber,
   baseline: Schema.optionalKey(MeasureNumber),
   source: MeasureSource,
+  window: Schema.optionalKey(MeasureWindow),
+  record: Schema.optionalKey(MeasureRecordingView),
   /** The newest value, by `at` and then by when it was recorded. */
   latest: Schema.optionalKey(MeasureValueView),
   /** Its values since the Vision first became active, oldest first; all of them when it never was. */
@@ -72,22 +87,31 @@ export const MeasureRecording = Schema.Struct({ recorded: MeasureValueView, meas
 
 export type MeasureRecording = typeof MeasureRecording.Type
 
+/** A measure; a catalog measure takes its unit and direction from the catalog, and a recorded one needs both. */
 export const MeasureAdd = Schema.Struct({
   name: MeasureName,
-  unit: Schema.String,
-  direction: MeasureDirection,
+  unit: Schema.optionalKey(Schema.String),
+  direction: Schema.optionalKey(MeasureDirection),
   target: MeasureNumber,
   baseline: Schema.optionalKey(MeasureNumber),
   source: Schema.optionalKey(MeasureSource)
 })
 
-/** A change to a measure; a null baseline removes it. Its source stays. */
+/** How Kitman is to record a catalog measure: `auto` when its data or population changes, or on a Schedule. */
+export const MeasureRecordSetting = Schema.Union([Schema.Literal('auto'), MeasureSchedule])
+
+/**
+ * A change to a measure; a null baseline removes it. Its source stays, and a catalog measure's unit and direction too.
+ * Only a catalog measure has a window and a recording.
+ */
 export const MeasureUpdate = Schema.Struct({
   name: Schema.optionalKey(MeasureName),
   unit: Schema.optionalKey(Schema.String),
   direction: Schema.optionalKey(MeasureDirection),
   target: Schema.optionalKey(MeasureNumber),
-  baseline: Schema.optionalKey(Schema.NullOr(MeasureNumber))
+  baseline: Schema.optionalKey(Schema.NullOr(MeasureNumber)),
+  window: Schema.optionalKey(MeasureWindow),
+  record: Schema.optionalKey(MeasureRecordSetting)
 })
 
 /** A value as at `at`, now when left out. */
@@ -109,10 +133,22 @@ export class VisionMeasures extends Context.Service<
     readonly list: (input: OfVision) => Effect.Effect<MeasureList, VisionNotFound>
     readonly add: (
       input: OfVision & ByActor & typeof MeasureAdd.Type
-    ) => Effect.Effect<MeasureView, VisionNotFound | MeasuresNotAllowed | MeasureNameTaken>
+    ) => Effect.Effect<
+      MeasureView,
+      VisionNotFound | MeasuresNotAllowed | MeasureNameTaken | CatalogMeasureFixed | MeasureUnitMissing
+    >
     readonly update: (
       input: OfMeasure & ByActor & typeof MeasureUpdate.Type
-    ) => Effect.Effect<MeasureView, VisionNotFound | MeasureNotFound | MeasuresNotAllowed | MeasureNameTaken>
+    ) => Effect.Effect<
+      MeasureView,
+      | VisionNotFound
+      | MeasureNotFound
+      | MeasuresNotAllowed
+      | MeasureNameTaken
+      | CatalogMeasureFixed
+      | MeasureNotCatalog
+      | MeasureScheduleInvalid
+    >
     /** Removes the measure and its values. */
     readonly remove: (
       input: OfMeasure & ByActor
@@ -130,6 +166,13 @@ export class VisionMeasures extends Context.Service<
   }
 >()('@kitman/tasks/VisionMeasures') {}
 
+const changesFixed = (
+  fixed: { readonly unit: string; readonly direction: MeasureDirection },
+  input: { readonly unit?: string; readonly direction?: MeasureDirection }
+) =>
+  (input.unit !== undefined && input.unit !== fixed.unit) ||
+  (input.direction !== undefined && input.direction !== fixed.direction)
+
 const valueView = (value: MeasureValue): MeasureValueView => ({
   value: value.value,
   at: value.at.toISOString(),
@@ -146,6 +189,12 @@ const measureView = (measure: Measure, history: MeasureHistory | undefined): Mea
   target: measure.target,
   ...(measure.baseline === undefined ? undefined : { baseline: measure.baseline }),
   source: measure.source,
+  ...(measure.source === 'recorded'
+    ? undefined
+    : {
+        window: measure.windowSeconds === undefined ? 'auto' : { seconds: measure.windowSeconds },
+        record: measure.recordScheduleId === undefined ? 'auto' : { scheduleId: measure.recordScheduleId }
+      }),
   ...(history?.latest === undefined ? undefined : { latest: valueView(history.latest) }),
   values: (history?.values ?? []).map(valueView)
 })
@@ -159,6 +208,7 @@ export const VisionMeasuresLive = Layer.effect(
     const ids = yield* Ids
     const audit = yield* AuditLog
     const admission = yield* VisionEventAdmission
+    const schedules = yield* MeasureSchedules
 
     const heldVision = (input: OfVision) =>
       measures.holdVision(input.workspaceId, input.visionId).pipe(
@@ -218,16 +268,25 @@ export const VisionMeasuresLive = Layer.effect(
         return yield* transaction.run(
           Effect.gen(function* () {
             const vision = yield* editableVision(input)
+            const source = input.source ?? 'recorded'
+            const fixed = source === 'recorded' ? undefined : catalogMeasures[source]
+
+            if (fixed !== undefined && changesFixed(fixed, input)) return yield* new CatalogMeasureFixed({})
+
+            const unit = fixed?.unit ?? input.unit
+            const direction = fixed?.direction ?? input.direction
+
+            if (unit === undefined || direction === undefined) return yield* new MeasureUnitMissing({})
 
             const measure = new Measure({
               id: MeasureId.make(yield* ids.next),
               visionId: vision.id,
               name: input.name,
-              unit: input.unit,
-              direction: input.direction,
+              unit,
+              direction,
               target: input.target,
               ...(input.baseline === undefined ? undefined : { baseline: input.baseline }),
-              source: input.source ?? 'recorded'
+              source
             })
 
             if (!(yield* measures.insert(measure))) return yield* new MeasureNameTaken({ measureName: input.name })
@@ -243,11 +302,51 @@ export const VisionMeasuresLive = Layer.effect(
           Effect.gen(function* () {
             const vision = yield* editableVision(input)
             const current = yield* lockedMeasure(input)
-            const { baseline: _, ...rest } = current
+
+            if (current.source === 'recorded') {
+              if (input.window !== undefined || input.record !== undefined)
+                return yield* new MeasureNotCatalog({ measureId: current.id })
+            } else if (changesFixed(catalogMeasures[current.source], input))
+              return yield* new CatalogMeasureFixed({ measureId: current.id })
+
+            const { baseline: _, windowSeconds: __, recordScheduleId: ___, ...rest } = current
             const baseline = input.baseline === undefined ? current.baseline : input.baseline
+
+            const windowSeconds =
+              input.window === undefined
+                ? current.windowSeconds
+                : input.window === 'auto'
+                  ? undefined
+                  : input.window.seconds
+
+            const recordScheduleId =
+              input.record === undefined
+                ? current.recordScheduleId
+                : input.record === 'auto'
+                  ? current.recordScheduleId === undefined
+                    ? undefined
+                    : yield* Effect.as(
+                        schedules.set({
+                          workspaceId: input.workspaceId,
+                          measureId: current.id,
+                          scheduleId: current.recordScheduleId,
+                          schedule: undefined,
+                          actor: input.actor
+                        }),
+                        undefined
+                      )
+                  : yield* schedules.set({
+                      workspaceId: input.workspaceId,
+                      measureId: current.id,
+                      scheduleId: current.recordScheduleId,
+                      schedule: input.record,
+                      actor: input.actor
+                    })
 
             const next = new Measure({
               ...rest,
+              ...(windowSeconds === undefined ? undefined : { windowSeconds }),
+              ...(recordScheduleId === undefined ? undefined : { recordScheduleId }),
               ...(input.name === undefined ? undefined : { name: input.name }),
               ...(input.unit === undefined ? undefined : { unit: input.unit }),
               ...(input.direction === undefined ? undefined : { direction: input.direction }),
@@ -293,28 +392,13 @@ export const VisionMeasuresLive = Layer.effect(
             if (input.at !== undefined && input.at > now)
               return yield* new MeasureValueInFuture({ measureId: measure.id })
 
-            const newestKept = yield* measures.newest(measure.id)
-            const valueId = input.valueId ?? (yield* ids.next)
-
-            const added = yield* measures.addValue(measure.id, valueId, {
-              value: input.value,
-              at: input.at ?? now,
-              recordedAt: now,
-              recorder: recordedActor(input.actor)
+            const added = yield* keepValue(measures, admission, {
+              workspaceId: input.workspaceId,
+              measure,
+              valueId: input.valueId ?? (yield* ids.next),
+              newestKept: Option.getOrUndefined(yield* measures.newest(measure.id)),
+              value: { value: input.value, at: input.at ?? now, recordedAt: now, recorder: recordedActor(input.actor) }
             })
-
-            const movement = movementOf(measure, Option.getOrUndefined(newestKept), added)
-
-            if (movement !== undefined)
-              yield* admission.measureMoved({
-                workspaceId: input.workspaceId,
-                visionId: vision.id,
-                measureId: measure.id,
-                valueId,
-                target: measure.target,
-                recordedAt: now,
-                ...movement
-              })
 
             return { recorded: valueView(added), measure: yield* viewOf(measure, vision) }
           })
@@ -323,6 +407,44 @@ export const VisionMeasuresLive = Layer.effect(
     })
   })
 )
+
+/**
+ * Keeps a value of a measure locked with `lock`; when it sorts after `newestKept` and differs from it, records
+ * `vision.measure_moved`.
+ */
+export const keepValue = (
+  measures: typeof MeasureRepository.Service,
+  admission: typeof VisionEventAdmission.Service,
+  input: {
+    readonly workspaceId: string
+    readonly measure: Measure
+    readonly valueId: string
+    readonly newestKept: OrderedMeasureValue | undefined
+    readonly value: MeasureValue
+    readonly sources?: readonly CatalogValueSource[]
+  }
+) =>
+  Effect.gen(function* () {
+    const { measure, valueId } = input
+    const added = yield* measures.addValue(measure.id, valueId, input.value, input.sources)
+    const { newestKept } = input
+    const movement = movementOf(measure, newestKept, added)
+
+    if (movement !== undefined && newestKept !== undefined)
+      yield* admission.measureMoved({
+        workspaceId: input.workspaceId,
+        visionId: measure.visionId,
+        measureId: measure.id,
+        valueId,
+        previousValueId: newestKept.id,
+        computed: measure.source !== 'recorded',
+        target: measure.target,
+        recordedAt: input.value.recordedAt,
+        ...movement
+      })
+
+    return added
+  })
 
 /** Whether the actor may change a Vision's measures: its owner or a Workspace admin, in person. */
 export const mayChangeMeasures = (

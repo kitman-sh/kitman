@@ -3,6 +3,7 @@ import { describe, expect, it } from 'bun:test'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import fileTasks from './file-tasks'
+import { missionWithPromise } from './mission-gate.test-support'
 
 const ticket = (key: string, blockedBy: readonly string[] = []) => ({
   key,
@@ -212,4 +213,99 @@ describe('file-tasks', () => {
         expect(run.agentLaunches[0]?.prompt).toContain("Every acceptance criterion serves the ticket's Promise")
       })
     ))
+
+  describe('into a Mission with a Promise', () => {
+    const reviewed = { 'plan-review': { concerns: [] } }
+
+    it('relates its Tasks as blockers of the existing gate and appends its criteria, filing no second gate, and a replay appends nothing', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const mission = missionWithPromise({ promise: 'People sign in', gate: { criteria: ['Shown live'] } })
+          const input = { tickets, missionId: 'mission-1', afterMerge: ['Sign-ins are measured'] }
+
+          const run = yield* testLoop(fileTasks, { input, outputs: reviewed, activities: mission.activities })
+
+          expect(Exit.isSuccess(run.result)).toBe(true)
+          expect(mission.requests).toEqual([
+            { tickets, missionId: 'mission-1', planReviewed: true, afterMerge: ['Sign-ins are measured'] }
+          ])
+          expect(mission.gates().map(gate => gate.key)).toEqual(['existing-gate'])
+          expect(mission.gate()?.criteria).toEqual([
+            'Shown live',
+            "The Mission's Promise holds: People sign in",
+            'Sign-ins are measured'
+          ])
+          expect([...(mission.gate()?.blockedBy ?? [])].sort()).toEqual(['task-api', 'task-web'])
+          expect(mission.tasks.get('api')?.state).toBe('pickup')
+
+          const criteria = mission.gate()?.criteria
+
+          yield* testLoop(fileTasks, { input, outputs: reviewed, activities: mission.activities })
+
+          expect(mission.gate()?.criteria).toEqual(criteria)
+          expect(mission.gates()).toHaveLength(1)
+        })
+      ))
+
+    it('files the ticket keyed gate held as the gate, blocked by every other ticket', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const mission = missionWithPromise({ promise: 'People sign in' })
+          const gate = { ...ticket('gate'), acceptanceCriteria: ['Shown live'] }
+
+          const run = yield* testLoop(fileTasks, {
+            input: { tickets: [...tickets, gate], missionId: 'mission-1', afterMerge: ['Sign-ins are measured'] },
+            outputs: reviewed,
+            activities: mission.activities
+          })
+
+          expect(Exit.isSuccess(run.result)).toBe(true)
+          expect(mission.requests[0]?.tickets.find(each => each.key === 'gate')).toEqual({ ...gate, hold: true })
+          expect(mission.gates().map(each => each.key)).toEqual(['gate'])
+          expect(mission.gate()).toMatchObject({
+            state: 'backlog',
+            criteria: ['Shown live', 'Sign-ins are measured', "The Mission's Promise holds: People sign in"]
+          })
+          expect([...(mission.gate()?.blockedBy ?? [])].sort()).toEqual(['task-api', 'task-web'])
+        })
+      ))
+
+    it('appends the gate ticket’s criteria to the gate the Mission has instead of filing it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const mission = missionWithPromise({ promise: 'People sign in', gate: { criteria: [] } })
+
+          yield* testLoop(fileTasks, {
+            input: {
+              tickets: [...tickets, { ...ticket('gate'), acceptanceCriteria: ['Shown live'] }],
+              missionId: 'mission-1'
+            },
+            outputs: reviewed,
+            activities: mission.activities
+          })
+
+          expect(mission.tasks.has('gate')).toBe(false)
+          expect(mission.gates().map(each => each.key)).toEqual(['existing-gate'])
+          expect(mission.gate()?.criteria).toEqual(["The Mission's Promise holds: People sign in", 'Shown live'])
+        })
+      ))
+
+    it('refuses a ticket blocked by the gate before filing anything', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const mission = missionWithPromise({ promise: 'People sign in' })
+
+          const run = yield* testLoop(fileTasks, {
+            input: { tickets: [ticket('gate'), ticket('api', ['gate'])], missionId: 'mission-1' },
+            outputs: reviewed,
+            activities: mission.activities
+          })
+
+          expect(Exit.isFailure(run.result) && Exit.findErrorOption(run.result)).toMatchObject({
+            value: expect.any(InputInvalid)
+          })
+          expect(mission.requests).toEqual([])
+        })
+      ))
+  })
 })

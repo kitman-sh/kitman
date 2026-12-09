@@ -56,6 +56,8 @@ export {
 
 export { LoopRunContext, partialRunContext } from './run-context'
 
+export { gateTicketKey } from './plan'
+
 export { commandDeferred } from './command'
 
 export { compareDeferred } from './compare'

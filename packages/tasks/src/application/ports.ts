@@ -5,6 +5,10 @@ import * as Schema from 'effect/Schema'
 import {
   UserId,
   type Actor,
+  type CatalogMeasureKey,
+  type CatalogValueSource,
+  type MeasureSchedule,
+  type MeasureScheduleInvalid,
   type Measure,
   type MeasureId,
   type MeasureValue,
@@ -416,6 +420,9 @@ export type MeasureMoved = {
   readonly visionId: VisionId
   readonly measureId: MeasureId
   readonly valueId: string
+  readonly previousValueId: string
+  /** Its values were computed from the catalog, from sources their readers must still see. */
+  readonly computed: boolean
   readonly previous: number
   readonly value: number
   readonly target: number
@@ -431,6 +438,91 @@ export const VisionEventAdmission = Context.Reference<{
   defaultValue: () => ({ measureMoved: () => Effect.void })
 })
 
+/** A fact or Schedule fire; its key identifies the values it records. */
+export type CatalogTrigger = {
+  readonly key: string
+  readonly at: Date
+  readonly measures: readonly CatalogMeasureKey[]
+  /**
+   * The population reads what it changed as it was at an earlier time. Otherwise a Schedule fire before it and handled
+   * after it records nothing, as it cannot read the population of its fire.
+   */
+  readonly readAsOf?: boolean
+}
+
+/** Who could see a Mission, Team or Vision before a change to it. */
+export type CatalogAudience = { readonly visibility: Visibility; readonly memberIds: readonly string[] }
+
+/**
+ * What changed, read where it contributes to a Vision's catalog population: a fact counts for a Vision only through what
+ * every reader of the Vision can see, and a change of who sees what only where it changes that.
+ */
+export type CatalogScope =
+  /** Its readers changed from `before`, or the reader `left` it; none: its auto window started. */
+  | {
+      readonly kind: 'vision'
+      readonly visionId: string
+      readonly before?: CatalogAudience | { readonly left: string }
+    }
+  /** The Task in its Mission and Team, or the ones given; a Build's end also needs the Build seen as it ended. */
+  | {
+      readonly kind: 'task'
+      readonly taskId: string
+      readonly missionId?: string
+      readonly teamId?: string
+      readonly build?: { readonly runId: string; readonly teamId: string | null }
+    }
+  /** The Task's releases, in the Missions they record, with its Team or the one given. */
+  | { readonly kind: 'released'; readonly taskId: string; readonly teamId?: string }
+  /** The task_releases row, in the Mission it records. */
+  | { readonly kind: 'release'; readonly rowId: string }
+  /** The Mission in its Vision, or in the one given, which it joined or left. */
+  | {
+      readonly kind: 'mission'
+      readonly missionId: string
+      readonly visionId?: string
+      readonly before?: CatalogAudience
+    }
+  | { readonly kind: 'team'; readonly teamId: string; readonly before: CatalogAudience }
+  | { readonly kind: 'taskType'; readonly typeId: string }
+
+/**
+ * Recomputes the catalog measures a trigger names that Kitman records when their data or population changes. It reads
+ * the Visions the scopes reach when called, so call it before a change that removes what it reads, and records each
+ * value that differs from the measure's newest just before the transaction commits.
+ */
+export class CatalogMeasures extends Context.Service<
+  CatalogMeasures,
+  {
+    readonly recompute: (scopes: readonly CatalogScope[], trigger: CatalogTrigger) => Effect.Effect<void>
+    /** Records the catalog measure recorded on the Schedule, as at its fire, while `versionId` is its current version. */
+    readonly recordScheduled: (input: {
+      readonly scheduleId: string
+      readonly versionId: string
+      readonly fireKey: string
+      readonly at: Date
+    }) => Effect.Effect<void>
+  }
+>()('@kitman/tasks/CatalogMeasures') {}
+
+/**
+ * Keeps a catalog measure's recording Schedule as a Kitman Schedule, in the caller's transaction, and gives its id; none
+ * turns `scheduleId` off. Without orchestration it keeps nothing.
+ */
+export const MeasureSchedules = Context.Reference<{
+  readonly set: (input: {
+    readonly workspaceId: string
+    readonly measureId: MeasureId
+    readonly scheduleId: string | undefined
+    readonly schedule: MeasureSchedule | undefined
+    readonly actor: Actor
+  }) => Effect.Effect<string, MeasureScheduleInvalid>
+}>('@kitman/tasks/MeasureSchedules', {
+  defaultValue: () => ({
+    set: ({ measureId, scheduleId }) => Effect.succeed(scheduleId ?? `measure-schedule:${measureId}`)
+  })
+})
+
 export type MeasuredVision = {
   readonly id: VisionId
   readonly ownerId?: UserId
@@ -438,7 +530,7 @@ export type MeasuredVision = {
   readonly activatedAt?: Date
 }
 
-export type OrderedMeasureValue = MeasureValue & { readonly sequence: number }
+export type OrderedMeasureValue = MeasureValue & { readonly id: string; readonly sequence: number }
 
 export type MeasureHistory = { readonly latest?: MeasureValue; readonly values: readonly MeasureValue[] }
 
@@ -464,11 +556,22 @@ export class MeasureRepository extends Context.Service<
     readonly delete: (measureId: MeasureId) => Effect.Effect<void>
     /** The measure's value kept under `id`. */
     readonly valueOf: (measureId: MeasureId, id: string) => Effect.Effect<Option.Option<MeasureValue>>
-    /** The newest value of a measure locked with `lock`. */
+    /** The newest value of a measure locked with `lock` that every reader of its Vision may see. */
     readonly newest: (measureId: MeasureId) => Effect.Effect<Option.Option<OrderedMeasureValue>>
-    /** Keeps the value as the next recorded of a measure locked with `lock`, and gives where it sorts. */
-    readonly addValue: (measureId: MeasureId, id: string, value: MeasureValue) => Effect.Effect<OrderedMeasureValue>
-    /** Each measure's newest value and its values from `since` on, all of them without it. */
+    /**
+     * Keeps the value as the next recorded of a measure locked with `lock`, and gives where it sorts. A catalog value
+     * keeps the Missions and Teams it was computed from.
+     */
+    readonly addValue: (
+      measureId: MeasureId,
+      id: string,
+      value: MeasureValue,
+      sources?: readonly CatalogValueSource[]
+    ) => Effect.Effect<OrderedMeasureValue>
+    /**
+     * Each measure's newest value and its values from `since` on, all of them without it; of a catalog measure, only
+     * those every reader of its Vision may see.
+     */
     readonly histories: (
       measureIds: readonly MeasureId[],
       since: Date | undefined
@@ -535,6 +638,8 @@ export class MissionRepository extends Context.Service<
     /** Saves a changed Project and its Milestones over `previousRevision`; false when another change saved first. */
     readonly update: (project: Mission, previousRevision: number) => Effect.Effect<boolean>
     readonly delete: (projectId: MissionId) => Effect.Effect<void>
+    /** Locks the Mission's row until the transaction ends, whoever reads; false when there is no such Mission. */
+    readonly lock: (projectId: MissionId) => Effect.Effect<boolean>
     /** Records the Update; the Project's and its Visions' reads are read again. */
     readonly postUpdate: (workspaceId: string, update: MissionUpdate) => Effect.Effect<void>
     readonly updatesOf: (projectId: MissionId) => Effect.Effect<readonly MissionUpdate[]>

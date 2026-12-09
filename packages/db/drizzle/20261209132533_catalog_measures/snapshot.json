@@ -1,0 +1,355 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "45aa44af-0c0f-4b03-a6e1-afe53d251673",
+  "prevIds": [
+    "44e5b09d-2f49-4ac4-ad41-e3bcc4f41df1"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "vision_measure_triggers"
+      ],
+      "writes": [
+        "s|tbl|public.vision_measure_triggers",
+        "n|tbl|public.vision_measure_triggers",
+        "e|tbl|public.vision_measure_triggers",
+        "n|rel|public.vision_measure_triggers",
+        "n|type|public.vision_measure_triggers",
+        "n|rel|public.vision_measure_triggers_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "vision_measure_values",
+        "sources"
+      ],
+      "writes": [
+        "s|col|public.vision_measure_values.sources",
+        "n|col|public.vision_measure_values.sources",
+        "e|col|public.vision_measure_values.sources"
+      ],
+      "reads": [
+        "n|tbl|public.vision_measure_values",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "vision_measures",
+        "window_seconds"
+      ],
+      "writes": [
+        "s|col|public.vision_measures.window_seconds",
+        "n|col|public.vision_measures.window_seconds",
+        "e|col|public.vision_measures.window_seconds"
+      ],
+      "reads": [
+        "n|tbl|public.vision_measures",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "vision_measures",
+        "record_schedule_id"
+      ],
+      "writes": [
+        "s|col|public.vision_measures.record_schedule_id",
+        "n|col|public.vision_measures.record_schedule_id",
+        "e|col|public.vision_measures.record_schedule_id"
+      ],
+      "reads": [
+        "n|tbl|public.vision_measures",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "visions",
+        "last_activated_at"
+      ],
+      "writes": [
+        "s|col|public.visions.last_activated_at",
+        "n|col|public.visions.last_activated_at",
+        "e|col|public.visions.last_activated_at"
+      ],
+      "reads": [
+        "n|tbl|public.visions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "vision_measures",
+        "vision_measures_record_schedule_uidx"
+      ],
+      "writes": [
+        "s|idx|public.vision_measures_record_schedule_uidx",
+        "n|idx|public.vision_measures_record_schedule_uidx",
+        "e|idx|public.vision_measures_record_schedule_uidx",
+        "n|rel|public.vision_measures_record_schedule_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.vision_measures",
+        "n|sch|public",
+        "n|col|public.vision_measures.record_schedule_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "vision_measure_triggers"
+      ],
+      "writes": [
+        "s|fk|public.vision_measure_triggers.vision_measure_triggers_measure_id_vision_measures_id_fkey",
+        "n|fk|public.vision_measure_triggers.vision_measure_triggers_measure_id_vision_measures_id_fkey",
+        "e|fk|public.vision_measure_triggers.vision_measure_triggers_measure_id_vision_measures_id_fkey",
+        "n|con|public.vision_measure_triggers.vision_measure_triggers_measure_id_vision_measures_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.vision_measure_triggers",
+        "n|sch|public",
+        "n|tbl|public.vision_measures",
+        "n|sch|public",
+        "n|col|public.vision_measure_triggers.measure_id",
+        "n|col|public.vision_measures.id",
+        "e|uniqueness|public.vision_measures.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "vision_measures"
+      ],
+      "writes": [
+        "s|ck|public.vision_measures.vision_measures_window_check",
+        "n|ck|public.vision_measures.vision_measures_window_check",
+        "e|ck|public.vision_measures.vision_measures_window_check",
+        "n|con|public.vision_measures.vision_measures_window_check"
+      ],
+      "reads": [
+        "n|tbl|public.vision_measures",
+        "n|sch|public",
+        "n|col|public.vision_measures.window_seconds"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "vision_measure_triggers",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measure_triggers",
+        "name": "measure_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measure_triggers",
+        "name": "trigger_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measure_triggers",
+        "name": "handled_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measure_values",
+        "name": "sources",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "window_seconds",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "record_schedule_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "visions",
+        "name": "last_activated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "vision_measures_record_schedule_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "record_schedule_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measure_triggers",
+        "name": "vision_measure_triggers_measure_id_vision_measures_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "measure_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "vision_measures",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measure_triggers",
+        "name": "vision_measure_triggers_pkey",
+        "columns": [
+          "measure_id",
+          "trigger_key"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "vision_measures",
+        "name": "vision_measures_window_check",
+        "value": "\"window_seconds\" > 0",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

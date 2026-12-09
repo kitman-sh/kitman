@@ -27,11 +27,14 @@ import {
   UserId,
   Visibility,
   withVisibility,
+  allCatalogMeasures,
+  sameMembers,
   type Actor,
   type Mission
 } from '../domain'
 import {
   AuditLog,
+  CatalogMeasures,
   Ids,
   MeasureRepository,
   VisionRepository,
@@ -243,6 +246,7 @@ export const VisionCommandsLive = Layer.effect(
     const ids = yield* Ids
     const audit = yield* AuditLog
     const measures = yield* MeasureRepository
+    const catalog = yield* CatalogMeasures
 
     const recorded = (input: InWorkspace & ByActor, verb: string, visionId: VisionId) =>
       audit.record({
@@ -300,6 +304,22 @@ export const VisionCommandsLive = Layer.effect(
 
           yield* recorded(input, verb, next.id)
 
+          const activated = next.status === 'active' && current.status !== 'active'
+
+          if (activated || next.visibility !== current.visibility || !sameMembers(next.memberIds, current.memberIds))
+            yield* catalog.recompute(
+              [
+                {
+                  kind: 'vision',
+                  visionId: next.id,
+                  ...(activated
+                    ? undefined
+                    : { before: { visibility: current.visibility, memberIds: current.memberIds } })
+                }
+              ],
+              { key: `vision:${next.id}:${next.revision}`, at: yield* currentDate, measures: allCatalogMeasures }
+            )
+
           return yield* viewOf(next)
         })
       )
@@ -331,7 +351,9 @@ export const VisionCommandsLive = Layer.effect(
               ...(input.targetDate === undefined ? undefined : { targetDate: input.targetDate }),
               visibility: 'workspace',
               memberIds: input.actor.type === 'human' ? [UserId.make(input.actor.id)] : [],
-              ...(input.status === 'active' ? { activatedAt: yield* currentDate } : undefined),
+              ...(input.status === 'active'
+                ? { activatedAt: yield* currentDate, lastActivatedAt: yield* currentDate }
+                : undefined),
               revision: 1
             })
 
@@ -376,6 +398,9 @@ export const VisionCommandsLive = Layer.effect(
               ...(input.status === undefined ? undefined : { status: input.status }),
               ...(input.status === 'active' && current.activatedAt === undefined
                 ? { activatedAt: yield* currentDate }
+                : undefined),
+              ...(input.status === 'active' && current.status !== 'active'
+                ? { lastActivatedAt: yield* currentDate }
                 : undefined),
               ...(description === undefined || description === '' ? undefined : { description }),
               ...(ownerId === undefined || ownerId === null ? undefined : { ownerId }),
@@ -426,7 +451,21 @@ export const VisionCommandsLive = Layer.effect(
             const linked = yield* visions.link(vision, input.projectId)
 
             if (linked !== false) {
+              yield* catalog.recompute(
+                [
+                  { kind: 'mission', missionId: input.projectId, visionId: vision.id },
+                  ...(linked.replaced === undefined
+                    ? []
+                    : [{ kind: 'mission' as const, missionId: input.projectId, visionId: linked.replaced.id }])
+                ],
+                {
+                  key: `mission:${input.projectId}:linked:${yield* ids.next}`,
+                  at: yield* currentDate,
+                  measures: allCatalogMeasures
+                }
+              )
               // Workspace audit is not filtered by Vision membership, so it would name a private one to non-members.
+
               if (linked.replaced?.visibility === 'workspace')
                 yield* recorded(input, 'project_unlinked', linked.replaced.id)
               yield* recorded(input, 'project_linked', vision.id)
@@ -444,7 +483,14 @@ export const VisionCommandsLive = Layer.effect(
             yield* projectIn(input.workspaceId, input.projectId)
             yield* refuseRelink(input, vision, 'unlink')
 
-            if (yield* visions.unlink(vision, input.projectId)) yield* recorded(input, 'project_unlinked', vision.id)
+            if (yield* visions.unlink(vision, input.projectId)) {
+              yield* recorded(input, 'project_unlinked', vision.id)
+              yield* catalog.recompute([{ kind: 'mission', missionId: input.projectId, visionId: vision.id }], {
+                key: `mission:${input.projectId}:unlinked:${yield* ids.next}`,
+                at: yield* currentDate,
+                measures: allCatalogMeasures
+              })
+            }
 
             return yield* viewOf(vision)
           })

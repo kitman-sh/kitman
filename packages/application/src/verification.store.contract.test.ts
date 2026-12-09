@@ -10,13 +10,14 @@ import {
   decodeJournalExit,
   journalSuccess,
   redactSecretValues,
+  type ProfileChecks,
   type RepositoryCheck,
   storableTestId,
   type TreeEvidence,
   type VerificationEvidence
 } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
-import { encodeJsonStringSync } from '@kitman/core/json'
+import { encodeJsonStringSync, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
   agentHosts,
@@ -346,7 +347,8 @@ contract('Evidence against Postgres', () => {
     deploys = true,
     personalOwnerUserId?: string,
     readsVersions = true,
-    compares = true
+    compares = true,
+    readsProfiles = true
   ) =>
     Effect.gen(function* () {
       const store = yield* ProgramRunStore
@@ -364,11 +366,29 @@ contract('Evidence against Postgres', () => {
         deploys,
         readsVersions,
         compares,
+        readsProfiles,
         ...(personalOwnerUserId === undefined ? undefined : { personalOwnerUserId })
       })
     })
 
   const claimVerification = claimVerificationAs(true)
+
+  /** Claims the Run's verification and asks Kitman for its checks, as its Runner does once it has read the base's Profile. */
+  const resolvedChecksOf = (runId: string, profile?: ProfileChecks) =>
+    Effect.gen(function* () {
+      let claimed = yield* claimVerification
+
+      while (claimed !== undefined && claimed.verification.runId !== runId) {
+        const leftover = claimed
+        yield* Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(leftover)))
+        claimed = yield* claimVerification
+      }
+
+      if (claimed === undefined) return yield* Effect.die('no verification claimed')
+      const found = claimed
+
+      return yield* Effect.flatMap(ProgramRunStore, store => store.resolveChecks(verificationLease(found), profile))
+    })
 
   const approve = (name: string, command: string, workingDirectory?: string) =>
     Effect.gen(function* () {
@@ -611,6 +631,7 @@ contract('Evidence against Postgres', () => {
             capacitySlot: 'slot-1',
             idempotencyKey: createId(),
             leaseDurationSeconds: 60,
+            readsProfiles: true,
             now: toDate(wallClockMillis() - minutesAgo * 60_000)
           })
         )
@@ -1432,13 +1453,15 @@ contract('Evidence against Postgres', () => {
               )
             )
 
-            const [launched] = yield* Effect.flatMap(KitmanDb, db =>
-              db.select().from(runVerifications).where(eq(runVerifications.runId, admitted.run.id))
-            )
+            const resolved = Exit.isSuccess(started) ? yield* resolvedChecksOf(admitted.run.id) : undefined
 
             yield* Effect.flatMap(ProgramRunStore, store => store.stop(admitted.run.id))
 
-            return Exit.isSuccess(started) ? launched?.checksJson : Cause.pretty(started.cause)
+            return resolved === undefined
+              ? Cause.pretty(Exit.isFailure(started) ? started.cause : Cause.empty)
+              : 'checks' in resolved
+                ? resolved.checks
+                : resolved.refused
           })
 
         // With none approved, the extra check is the verification's only one.
@@ -2093,22 +2116,25 @@ contract('Evidence against Postgres', () => {
     })
   )
 
-  it.live('refuses a verify Step with nothing approved to run, or without the capability', () =>
+  it.live('refuses the checks of a verify Step that names one not approved, or without the capability', () =>
     Effect.gen(function* () {
-      const { lease } = yield* run(orchestrate())
+      const { run: admitted, lease } = yield* run(orchestrate())
 
-      expect(
-        yield* failure(
-          Effect.flatMap(ProgramRunStore, store =>
-            store.startVerification(lease, {
-              step: 'verify-e2e',
-              deferredName: 'verify/verify-e2e',
-              revision: 'abc123',
-              checks: ['e2e']
-            })
-          )
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.startVerification(lease, {
+            step: 'verify-e2e',
+            deferredName: 'verify/verify-e2e',
+            revision: 'abc123',
+            checks: ['e2e']
+          })
         )
-      ).toBe('step_refused')
+      )
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+      // Without a kitman.config.ts on the base branch, the approved checks are the ones a verify may name.
+      expect(yield* run(resolvedChecksOf(admitted.id))).toEqual({ refused: 'Not approved for this repository: e2e' })
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(admitted.id)))
 
       const unverified = yield* run(orchestrate(unverifiedSlug))
 
@@ -2123,6 +2149,201 @@ contract('Evidence against Postgres', () => {
           )
         )
       ).toBe('capability_denied')
+    })
+  )
+
+  it.live(
+    "selects a verify Step's checks from the base branch's Repository Profile in place of the approved ones",
+    () =>
+      Effect.gen(function* () {
+        const profile: ProfileChecks = {
+          file: 'kitman.config.ts',
+          checks: [
+            { name: 'test', command: 'go test ./...', secrets: ['GO_PROXY_TOKEN'] },
+            { name: 'lint', command: 'golangci-lint run', workingDirectory: 'service' },
+            { name: 'pipeline', command: 'gitlab-ci-local', pipeline: true }
+          ]
+        }
+
+        const resolving = (step: string, request: { readonly checks?: readonly string[] }, at?: ProfileChecks) =>
+          Effect.gen(function* () {
+            const { run: admitted, lease } = yield* run(orchestrate())
+
+            yield* run(
+              Effect.flatMap(ProgramRunStore, store =>
+                store.startVerification(lease, { step, deferredName: `verify/${step}`, revision: 'head-p', ...request })
+              )
+            )
+            yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+            const resolved = yield* run(resolvedChecksOf(admitted.id, at))
+
+            const [stored] = yield* run(
+              Effect.flatMap(KitmanDb, db =>
+                db.select().from(runVerifications).where(eq(runVerifications.runId, admitted.id))
+              )
+            )
+
+            yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(admitted.id)))
+
+            return { resolved, stored: stored?.checksJson }
+          })
+
+        // The Profile's command, not the approved one, and every check but its pipeline when none is named.
+        const all = yield* resolving('profile', {}, profile)
+        expect(all.resolved).toEqual({ checks: profile.checks.slice(0, 2) })
+        expect(all.stored).toEqual(profile.checks.slice(0, 2))
+
+        expect((yield* resolving('named', { checks: ['pipeline'] }, profile)).resolved).toEqual({
+          checks: [profile.checks[2]]
+        })
+        expect((yield* resolving('missing', { checks: ['e2e'] }, profile)).resolved).toEqual({
+          refused: 'Not a check of kitman.config.ts: e2e'
+        })
+        expect((yield* resolving('empty', {}, { file: 'kitman.config.ts', checks: [] })).resolved).toEqual({
+          refused: 'kitman.config.ts declares no checks; add some to its checks'
+        })
+
+        const many: ProfileChecks = {
+          file: 'kitman.config.ts',
+          checks: Array.from({ length: 51 }, (_, index) => ({ name: `check-${index}`, command: 'true' }))
+        }
+
+        expect((yield* resolving('many', {}, many)).resolved).toEqual({
+          refused: 'A verify runs at most 50 checks, and this one would run 51; name the ones to run'
+        })
+
+        // Without a Profile the approved checks run.
+        expect((yield* resolving('approved', {}, undefined)).resolved).toMatchObject({
+          checks: expect.arrayContaining([{ name: 'test', command: 'bun run test' }])
+        })
+      })
+  )
+
+  it.live('offers a verify Kitman selects checks for only to a Runner that reads the Repository Profile', () =>
+    Effect.gen(function* () {
+      const { run: admitted, lease } = yield* run(orchestrate())
+
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.startVerification(lease, {
+            step: 'verify-typo',
+            deferredName: 'verify/verify-typo',
+            revision: 'abc123',
+            checks: ['tset']
+          })
+        )
+      )
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+      const offeredTo = (readsProfiles: boolean) =>
+        Effect.map(
+          run(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .select({ id: workUnits.id })
+                .from(workUnits)
+                .where(
+                  and(
+                    eq(workUnits.runId, admitted.id),
+                    offeredVerification(
+                      db,
+                      { workspaceId, teamIds: [teamId], runnerId, measures: true, readsProfiles },
+                      toDate(wallClockMillis())
+                    )
+                  )
+                )
+            )
+          ),
+          rows => rows.length
+        )
+
+      // An older Runner would run none of its checks and pass it.
+      expect(yield* offeredTo(false)).toBe(0)
+      expect(yield* offeredTo(true)).toBe(1)
+      expect(yield* run(resolvedChecksOf(admitted.id))).toEqual({ refused: 'Not approved for this repository: tset' })
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(admitted.id)))
+    })
+  )
+
+  it.live("redacts the Run's Secrets from the evidence a check that held them reports", () =>
+    Effect.gen(function* () {
+      const { run: admitted, lease } = yield* run(orchestrate())
+
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.startVerification(lease, {
+            step: 'verify-secret',
+            deferredName: 'verify/verify-secret',
+            revision: 'head-secret',
+            checks: ['lint']
+          })
+        )
+      )
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+      let claimed = yield* run(claimVerification)
+
+      while (claimed !== undefined && claimed.verification.runId !== admitted.id) {
+        const leftover = claimed
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(leftover))))
+        claimed = yield* run(claimVerification)
+      }
+
+      if (claimed === undefined) return yield* Effect.die('no verification claimed')
+      const verifying = verificationLease(claimed)
+
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.resolveChecks(verifying, undefined)))
+
+      const printed = `${'x'.repeat(8000 - apiToken.length)}${apiToken}`
+
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.completeVerification(verifying, {
+            status: 'completed',
+            evidence: {
+              head: evidence('head-secret', tree('head-secret'), [
+                {
+                  ...failed('lint'),
+                  outputTail: printed,
+                  tests: { ...checkTests([]), failedTests: [`a.test.ts > sends ${apiToken}`] }
+                }
+              ])
+            }
+          })
+        )
+      )
+
+      const [row] = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select()
+            .from(verificationEvidence)
+            .where(
+              and(
+                eq(verificationEvidence.repoBindingId, repoBindingId),
+                eq(verificationEvidence.treeFingerprint, tree('head-secret'))
+              )
+            )
+        )
+      )
+
+      expect(row?.outputTail).toHaveLength(8000)
+      expect(row?.outputTail.endsWith('[Secret API_TOKEN]')).toBe(true)
+
+      const [settled] = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select()
+            .from(runJournalDeferreds)
+            .where(
+              and(eq(runJournalDeferreds.runId, admitted.id), eq(runJournalDeferreds.name, 'verify/verify-secret'))
+            )
+        )
+      )
+
+      expect(settled?.exitJson).toBeDefined()
+      expect(encodeUnknownJsonStringSync(settled?.exitJson)).not.toContain(apiToken)
     })
   )
 
@@ -2801,6 +3022,7 @@ contract('Evidence against Postgres', () => {
           capacitySlot: 'slot-1',
           idempotencyKey: createId(),
           leaseDurationSeconds: 60,
+          readsProfiles: true,
           now: toDate(wallClockMillis() - 10 * 60_000)
         })
       )
@@ -2954,7 +3176,7 @@ contract('Evidence against Postgres', () => {
       })
 
     /** Claims the Run's next verification as a Runner that runs commands, letting other Runs' go. */
-    const claimCommand = (runId: string, runsCommands = true, personalOwnerUserId?: string) =>
+    const claimCommand = (runId: string, runsCommands = true, personalOwnerUserId?: string, readsProfiles = true) =>
       Effect.gen(function* () {
         const claim = Effect.flatMap(ProgramRunStore, store =>
           store.claimVerification({
@@ -2969,7 +3191,8 @@ contract('Evidence against Postgres', () => {
             measures: true,
             resolves: true,
             readsVersions: true,
-            runsCommands
+            runsCommands,
+            readsProfiles
           })
         )
 
@@ -2993,19 +3216,36 @@ contract('Evidence against Postgres', () => {
     }
 
     it.live(
-      'settles at once as missing, running nothing, for a name the repository has not approved as a command',
+      "leaves a name the repository has not approved as a command for its Runner to look up in the base branch's Repository Profile",
       () =>
         Effect.gen(function* () {
           yield* approveIn('test', 'bun run test')
           const { run: admitted, lease } = yield* commander()
 
           yield* startCommand(lease, 'unapproved', { run: 'changelog' })
-          yield* startCommand(lease, 'a-check', { run: 'test' })
           yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
 
+          expect(yield* settledAs(admitted.id, 'command/unapproved')).toBeUndefined()
+
+          const claimed = yield* claimCommand(admitted.id)
+
+          if (claimed === undefined) return yield* Effect.die('the command was not offered')
+          // A check of that name is no command, so Kitman gives no command line.
+          expect(claimed.verification.checksJson).toEqual([])
+
+          yield* run(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.completeVerification(verificationLease(claimed), {
+                status: 'completed',
+                evidence: {
+                  head: { revision: 'c'.repeat(40), tree: tree('command'), checks: [] },
+                  commanded: { status: 'missing' }
+                }
+              })
+            )
+          )
+
           expect(yield* settledAs(admitted.id, 'command/unapproved')).toEqual(Exit.succeed({ status: 'missing' }))
-          expect(yield* settledAs(admitted.id, 'command/a-check')).toEqual(Exit.succeed({ status: 'missing' }))
-          expect(yield* claimCommand(admitted.id)).toBeUndefined()
         })
     )
 
@@ -3035,6 +3275,7 @@ contract('Evidence against Postgres', () => {
                             teamIds: [teamId],
                             runnerId,
                             runsCommands: true,
+                            readsProfiles: true,
                             ...(personalOwnerUserId === undefined ? undefined : { personalOwnerUserId })
                           },
                           toDate(wallClockMillis())
@@ -3143,16 +3384,27 @@ contract('Evidence against Postgres', () => {
         const started = yield* startCommand(lease, 'changelog', { run: 'changelog', args })
         expect(yield* startCommand(lease, 'changelog', { run: 'changelog', args })).toEqual(started)
 
-        expect(
-          yield* failure(
-            Effect.flatMap(ProgramRunStore, store =>
-              store.startVerification(lease, { step: 'verify', deferredName: 'verify/verify', checks: ['changelog'] })
-            )
+        const verifier = yield* commander()
+
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.startVerification(verifier.lease, {
+              step: 'verify',
+              deferredName: 'verify/verify',
+              checks: ['changelog']
+            })
           )
-        ).toBe('step_refused')
+        )
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(verifier.lease)))
+        expect(yield* run(resolvedChecksOf(verifier.run.id))).toEqual({
+          refused: 'Not approved for this repository: changelog'
+        })
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(verifier.run.id)))
         yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
 
         expect(yield* claimCommand(admitted.id, false)).toBeUndefined()
+        // An older Runner would run the approved command, not the base branch's Repository Profile's.
+        expect(yield* claimCommand(admitted.id, true, undefined, false)).toBeUndefined()
 
         const claimed = yield* claimCommand(admitted.id)
 

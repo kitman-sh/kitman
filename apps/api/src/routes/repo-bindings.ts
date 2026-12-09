@@ -239,7 +239,8 @@ export const RepoBindingRoutes = new Elysia({ tags: ['RepoBindings'] })
       ),
       body: standard(
         Schema.Struct({
-          ...Struct.omit(RepositoryCheck.fields, ['name']),
+          // A check's Secrets come only from the base branch's Repository Profile, which a merge approves.
+          ...Struct.omit(RepositoryCheck.fields, ['name', 'secrets']),
           /** A command runs only in a `command` Step that names it; a check when left out. */
           kind: Schema.optionalKey(Schema.Literals(['check', 'command']))
         })

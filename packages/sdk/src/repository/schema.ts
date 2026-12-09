@@ -76,20 +76,34 @@ export const RepositoryService = Schema.Struct({
 
 export const RepositorySandbox = Schema.Struct({ services: Schema.optionalKey(Schema.Array(RepositoryService)) })
 
-/** What a repository's `kitman.config.ts` says about it: its checks and Repository Commands, and what its Steps need. */
-export const RepositoryProfile = Schema.Struct({
+const profileFields = {
   checks: Schema.optionalKey(Schema.Record(NonEmptyString, RepositoryCheck)),
   commands: Schema.optionalKey(RepositoryCommands),
   /** The repository's standing constraints. */
   constraints: Schema.optionalKey(Schema.Array(NonEmptyString)),
   /** Hosts its Steps and checks may reach beyond the default. */
   network: Schema.optionalKey(Schema.Array(RepositoryNetworkHost)),
-  sandbox: Schema.optionalKey(RepositorySandbox),
+  sandbox: Schema.optionalKey(RepositorySandbox)
+}
+
+/**
+ * What a repository's `kitman.config.ts` resolves to, with what it extends merged in: its checks and Repository
+ * Commands, and what its Steps need.
+ */
+export const RepositoryProfile = Schema.Struct(profileFields)
+
+export type RepositoryProfile = typeof RepositoryProfile.Type
+
+/** One `kitman.config.ts` as it is written, before what it extends is merged in. */
+export const RepositoryConfigFile = Schema.Struct({
+  ...profileFields,
+  /** `false` removes a check the config inherits. */
+  checks: Schema.optionalKey(Schema.Record(NonEmptyString, Schema.Union([RepositoryCheck, Schema.Literal(false)]))),
   /** The configs it builds on: a pinned npm package, a git source at a tag or commit, or a relative path. */
   extends: Schema.optionalKey(Schema.Array(NonEmptyString))
 })
 
-export type RepositoryProfile = typeof RepositoryProfile.Type
+export type RepositoryConfigFile = typeof RepositoryConfigFile.Type
 
 /**
  * The commands a config declares, as its author types them. The schema's rest record would also hold `start` to an
@@ -103,4 +117,4 @@ export interface RepositoryCommandsConfig {
   readonly [name: string]: RepositoryCommand | RepositoryStartCommand | undefined
 }
 
-export type RepositoryConfig = Omit<RepositoryProfile, 'commands'> & { readonly commands?: RepositoryCommandsConfig }
+export type RepositoryConfig = Omit<RepositoryConfigFile, 'commands'> & { readonly commands?: RepositoryCommandsConfig }

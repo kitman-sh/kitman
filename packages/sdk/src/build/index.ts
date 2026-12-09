@@ -2,27 +2,33 @@ import { canonicalJson } from '@kitman/core/loop-version'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodePrettyJsonString } from '@kitman/core/json'
 import { kitmanMcpServer, type KitSetup, type SetupArchive, type SetupFile } from '@kitman/core/kit-setup'
-import { Packument, tarballMatches, type KitManifest } from '@kitman/core/npm-registry'
+import type { KitManifest } from '@kitman/core/npm-registry'
 import { AgentDeclaration, KitDeclarations, type CarriedKit } from '@kitman/core/kit-declarations'
 import { RunnerRpcProtocolVersion } from '@kitman/live/rpc/runner'
-import * as Config from 'effect/Config'
-import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
-import * as Stream from 'effect/Stream'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import { Base64 } from 'effect/encoding'
-import * as FetchHttpClient from 'effect/http/FetchHttpClient'
-import * as HttpClient from 'effect/http/HttpClient'
-import * as HttpClientResponse from 'effect/http/HttpClientResponse'
-import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import type { ChildProcessSpawner } from 'effect/process'
 import type { LoopCheckError } from '../loop/check'
 import type { ManifestInvalid } from '../loop/define'
+import {
+  confined,
+  DeclarationsInvalid,
+  failure,
+  fetchGit,
+  fetchNpm,
+  readTree,
+  run,
+  type SourceFetchFailed
+} from './fetch'
 import { stepDefinedTwice, type StepDefinedTwice } from '../loop/step'
 import { FreeTextCompared, readKitsSource, undeclaredAgent, type AgentUndeclared, type OutlineUnread } from './outline'
+
+export { DeclarationsInvalid, GitSourceLocation, SourceFetchFailed } from './fetch'
 
 export { AgentUndeclared, FreeTextCompared, OutlineUnread, readOutlines, sdkSteps } from './outline'
 
@@ -39,22 +45,6 @@ export class DependencyInstallFailed extends Schema.TaggedError<DependencyInstal
 export class BundleFailed extends Schema.TaggedError<BundleFailed>()('BundleFailed', { reason: Schema.String }) {
   override get message() {
     return `The Kit does not bundle: ${this.reason}`
-  }
-}
-
-export class DeclarationsInvalid extends Schema.TaggedError<DeclarationsInvalid>()('DeclarationsInvalid', {
-  reason: Schema.String
-}) {
-  override get message() {
-    return `The Kit's declarations are invalid: ${this.reason}`
-  }
-}
-
-export class SourceFetchFailed extends Schema.TaggedError<SourceFetchFailed>()('SourceFetchFailed', {
-  reason: Schema.String
-}) {
-  override get message() {
-    return `A setup source does not fetch: ${this.reason}`
   }
 }
 
@@ -108,26 +98,6 @@ const ConfigAgents = Schema.Record(
     instructions: Schema.optionalKey(RepositoryText)
   })
 )
-
-const run = (command: string, args: readonly string[], cwd: string) =>
-  Effect.gen(function* () {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-    const handle = yield* spawner.spawn(ChildProcess.make(command, args, { cwd, stdin: 'ignore' }))
-
-    const [stdout, stderr, exitCode] = yield* Effect.all(
-      [
-        Stream.mkString(Stream.decodeText(handle.stdout)),
-        Stream.mkString(Stream.decodeText(handle.stderr)),
-        handle.exitCode
-      ],
-      { concurrency: 3 }
-    )
-
-    return { stdout, stderr, ok: exitCode === 0 }
-  }).pipe(Effect.scoped)
-
-const failure = (result: { readonly stdout: string; readonly stderr: string }) =>
-  (result.stderr.trim() || result.stdout.trim()).slice(-2_000)
 
 const provenance = (directory: string) =>
   Effect.gen(function* () {
@@ -195,45 +165,6 @@ const setupFile = (bytes: Uint8Array): SetupFile => {
   }
 }
 
-/** `file` under `boundary` with its links resolved, refused where they lead out of it. */
-const confined = (boundary: string, file: string, what: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const path = yield* Path.Path
-    const unreadable = () => new DeclarationsInvalid({ reason: `${what} does not read` })
-    const real = yield* fs.realPath(path.join(boundary, file)).pipe(Effect.mapError(unreadable))
-
-    if (path.relative(yield* fs.realPath(boundary).pipe(Effect.mapError(unreadable)), real).startsWith('..'))
-      return yield* new DeclarationsInvalid({ reason: `${what}: ${file} links outside its source` })
-
-    return real
-  })
-
-/**
- * Every file under `root` but git's own, by path relative to it with `/` separators. A fetched source is confined to
- * `root`, so its symlinks cannot read the build host.
- */
-const readTree = (root: string, what: string, fetched = false) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const path = yield* Path.Path
-    const unreadable = () => new DeclarationsInvalid({ reason: `${what} does not read` })
-    const entries = yield* fs.readDirectory(root, { recursive: true }).pipe(Effect.mapError(unreadable))
-    const files: Record<string, Uint8Array> = {}
-
-    for (const entry of entries.toSorted()) {
-      const relative = entry.split(path.sep).join('/')
-
-      if (relative === '.git' || relative.startsWith('.git/')) continue
-      const file = fetched ? yield* confined(root, entry, what) : path.join(root, entry)
-
-      if ((yield* fs.stat(file).pipe(Effect.mapError(unreadable))).type !== 'File') continue
-      files[relative] = yield* fs.readFile(file).pipe(Effect.mapError(unreadable))
-    }
-
-    return files
-  })
-
 const licenseFiles = ['LICENSE', 'LICENSE.md', 'LICENSE.txt', 'COPYING']
 
 /** The files under `path` in a fetched source, with the source's license beside them when they are only part of it. */
@@ -251,80 +182,6 @@ const fetchedTree = (root: string, path: string | undefined, what: string) =>
 
     return tree
   })
-
-type GitLocation = { readonly url: string; readonly ref: string | undefined }
-
-/** Where a build fetches a git source; a test replaces it to stay off the network. */
-export const GitSourceLocation = Context.Reference<(declared: GitLocation) => GitLocation>(
-  'kitman/sdk/build/GitSourceLocation',
-  { defaultValue: () => declared => declared }
-)
-
-/** A shallow checkout of `ref`, or of the default branch, in a directory that lasts as long as the build. */
-const fetchGit = (declared: GitLocation, what: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const { url, ref } = (yield* GitSourceLocation)(declared)
-    const checkout = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-git-' })
-
-    for (const args of [
-      ['init', '--quiet'],
-      ['fetch', '--quiet', '--depth', '1', '--', url, ref ?? 'HEAD'],
-      ['checkout', '--quiet', 'FETCH_HEAD']
-    ]) {
-      const result = yield* run('git', args, checkout)
-
-      if (!result.ok)
-        return yield* new SourceFetchFailed({
-          reason: `${what}: git ${url}${ref === undefined ? '' : ` at ${ref}`}: ${failure(result)}`
-        })
-    }
-
-    return checkout
-  })
-
-/** An npm package's files at the exact version or dist-tag `wanted`, its tarball checked against npm's integrity. */
-const fetchNpm = (name: string, wanted: string, what: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const path = yield* Path.Path
-
-    const registry = yield* Config.String('NPM_CONFIG_REGISTRY').pipe(
-      Config.withDefault('https://registry.npmjs.org'),
-      Effect.orDie
-    )
-
-    const failed = (reason: string) => new SourceFetchFailed({ reason: `${what}: npm ${name}@${wanted}: ${reason}` })
-
-    const packument = yield* HttpClient.get(`${registry.replace(/\/+$/, '')}/${name.replace('/', '%2F')}`).pipe(
-      Effect.flatMap(HttpClientResponse.filterStatusOk),
-      Effect.flatMap(HttpClientResponse.schemaBodyJson(Packument)),
-      Effect.mapError(error => failed(error.message))
-    )
-
-    const dist = packument.versions[packument['dist-tags'][wanted] ?? wanted]?.dist
-
-    if (dist === undefined) return yield* failed('npm has no such version or dist-tag')
-
-    const tarball = yield* HttpClient.get(dist.tarball).pipe(
-      Effect.flatMap(HttpClientResponse.filterStatusOk),
-      Effect.flatMap(response => response.arrayBuffer),
-      Effect.map(buffer => new Uint8Array(buffer)),
-      Effect.mapError(error => failed(error.message))
-    )
-
-    if (!tarballMatches(tarball, dist))
-      return yield* failed(`the tarball does not match its integrity ${dist.integrity ?? `sha1 ${dist.shasum}`}`)
-
-    const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-npm-' })
-
-    yield* fs.writeFile(path.join(directory, 'package.tgz'), tarball).pipe(Effect.orDie)
-    const extracted = yield* run('tar', ['-xzf', 'package.tgz'], directory)
-
-    if (!extracted.ok) return yield* failed(`the tarball does not extract: ${failure(extracted)}`)
-
-    return yield* confined(directory, 'package', what)
-  }).pipe(Effect.provide(FetchHttpClient.layer))
 
 type SkillSource = NonNullable<KitSetup['skills']>[number]['source']
 

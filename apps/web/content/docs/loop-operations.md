@@ -175,6 +175,10 @@ While a person holds the turn, a Shepherd that reaches an approved, green, merge
 
 `kitman cr merge-through` lets one ChangeRequest through: its Shepherd takes the turn, merges and lets go, while the turn stays held for every other Run. Letting the hold go with `kitman claim release` gives the turn to the oldest waiting Run, and the rest follow one at a time as each lets go. A turn kept by a Run whose program died holding it stays kept: once the hold is let go, each waiting Run is told who keeps it, and one that asked to take it over gets it. A Loop of your own is let through when its `claim` names `changeRequestId`, which must be the Run's input `changeRequestId`: Kitman refuses a claim for any other ChangeRequest, held or not. Holding, letting through and letting go are each audited with who did it. Kitman adds no freeze setting: a Team that wants a branch held when a prerelease is cut holds it from its own Loop or by hand.
 
+## A change to the repository's gate
+
+No agent approves a ChangeRequest that changes a repository's `kitman.config.ts`, an `extends` pin in it, or a file any repository config on the target branch extends or imports, because those files decide the repository's checks, their Secrets and its network. Kitman refuses such an approval from any Run, in full auto too, and carries only a person's approval across a base sync onto such a change; Shepherd stops as `needs_you` with that reason, so a person approves and merges it. Kitman refuses too when it cannot read enough to tell: the forge cannot list the change's or the repository's files, or the configs use more than 256 files. Review names each changed task-runner or toolchain file, such as `mise.toml`, a `justfile`, a `Makefile`, a package.json's `scripts` or `.devcontainer/`, in a finding starting `Gate change:`.
+
 ## Backporting a merged change
 
 The software-engineering Kit's Backport Loop moves a merged ChangeRequest's change to another branch, such as a fix on the default branch that `release/1.x` needs too. From a checkout of the repository:

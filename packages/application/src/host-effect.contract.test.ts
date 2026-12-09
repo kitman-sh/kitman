@@ -303,6 +303,10 @@ const forge = () => {
   /** The open ChangeRequests others opened on the repository. */
   const byAuthor: OpenChangeRequest[] = []
 
+  /** The files each head changes, and the repository's files, by `ref:path`. */
+  const changedPaths = new Map<string, readonly string[]>()
+  const texts = new Map<string, string>()
+
   const changeRequests: RunChangeRequests = {
     adapterVersion: 'gitlab.v1',
     accountScopeDigest: digestSha256(`${id}:account`, 'hex'),
@@ -352,6 +356,14 @@ const forge = () => {
 
         return { head: 'head', pipelines: 1 }
       }),
+    changedFiles: input => Effect.sync(() => ({ paths: changedPaths.get(input.head) ?? [] })),
+    filesAt: input =>
+      Effect.sync(() => ({
+        paths: [...texts.keys()].flatMap(key =>
+          key.startsWith(`${input.ref}:`) ? [key.slice(input.ref.length + 1)] : []
+        )
+      })),
+    textAt: input => Effect.sync(() => texts.get(`${input.ref}:${input.path}`)),
     describe: input => Effect.succeed(`Description of !${input.number}`),
     rerunAt: input =>
       Effect.sync(() => {
@@ -522,6 +534,8 @@ const forge = () => {
     commitChecks,
     reviews,
     byAuthor,
+    changedPaths,
+    texts,
     behaviour,
     layer: Layer.succeed(ForgeWrites)({
       comments: () => Effect.succeed(comments),
@@ -4243,6 +4257,35 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     })
   )
 
+  it.effect(
+    "refuses a Run's approval of a change to the repository's kitman.config.ts, saying a person approves it",
+    () =>
+      Effect.gen(function* () {
+        const { runId, lease } = yield* run(orchestrate(approver))
+        const head = 'c'.repeat(40)
+
+        host.changedPaths.set(head, ['kitman.config.ts', 'src/cache.ts'])
+        host.texts.set(
+          `main:kitman.config.ts`,
+          "import { defineRepository } from '@kitman-sh/sdk/repository'\nexport default defineRepository({ extends: ['@acme/kitman-go@1.4.0'] })"
+        )
+
+        const refused = yield* approve(lease, 'approve-config', changeRequestId, head).pipe(
+          Effect.ensuring(Effect.sync(() => host.changedPaths.delete(head)))
+        )
+
+        expect(refused).toEqual({
+          approved: false,
+          reason: expect.stringMatching(/kitman\.config\.ts.*only a person approves it/u)
+        })
+
+        const { reviews } = yield* approvalsOf(changeRequestId)
+        expect(
+          reviews.filter(review => review.headCommitSha === head && review.reviewerActorId === `run:${runId}`)
+        ).toEqual([])
+      })
+  )
+
   /** A Review Child Run of `parent` that its `step` called, finished with `output` on `head`. */
   const reviewChild = (
     parent: string,
@@ -4506,6 +4549,80 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         expect(events).toContainEqual({
           data: expect.objectContaining({ head: clean, approved: true, carries: first.reviewId })
         })
+      })
+  )
+
+  it.effect(
+    "carries only a person's approval across a catch-up merge onto a change to the repository's kitman.config.ts",
+    () =>
+      Effect.gen(function* () {
+        const builds = yield* build()
+        const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+        const own = opened?.id ?? ''
+
+        const [byRun, byPerson, caughtUp] = ['5'.repeat(40), '6'.repeat(40), '7'.repeat(40)] as const
+
+        const approving = yield* run(orchestrate(approver))
+        const first = yield* approve(approving.lease, 'approve', own, byRun)
+
+        if (!first.approved) return yield* Effect.die('not approved')
+
+        const now = yield* run(currentDate)
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.insert(changeRequestReviews).values({
+              id: `${own}:person`,
+              workspaceId,
+              teamId,
+              changeRequestId: own,
+              reviewerActorType: 'human',
+              reviewerActorId: 'user-1',
+              outcome: 'approved',
+              headCommitSha: byPerson,
+              summary: 'Approved.',
+              providerActionRefsJson: [],
+              createdAt: now,
+              updatedAt: now
+            })
+          )
+        )
+
+        const shepherds = yield* run(orchestrate(approver))
+        const report = { conflicted: [], rewritten: [], changed: [], truncated: false, head: caughtUp }
+        yield* synced(shepherds.runId, 'sync:run', { ...report, from: byRun })
+        yield* synced(shepherds.runId, 'sync:person', { ...report, from: byPerson })
+
+        host.changedPaths.set(caughtUp, ['kitman.config.ts'])
+        host.texts.set(
+          `${caughtUp}:kitman.config.ts`,
+          "export default defineRepository({ checks: { test: 'bun test' } })"
+        )
+
+        const carry = (sync: string) =>
+          run(
+            Effect.flatMap(HostEffects, effects =>
+              effects.approveChangeRequest(shepherds.lease, {
+                step: `carry:${sync}`,
+                changeRequestId: own,
+                head: caughtUp,
+                summary: 'Merging main in left the diff as it was.',
+                carries: sync
+              })
+            )
+          ).pipe(Effect.ensuring(Effect.sync(() => host.changedPaths.delete(caughtUp))))
+
+        expect(yield* carry('sync:run')).toEqual({
+          approved: false,
+          reason: expect.stringMatching(/kitman\.config\.ts.*only a person approves it/u)
+        })
+
+        host.changedPaths.set(caughtUp, ['kitman.config.ts'])
+        expect(yield* carry('sync:person')).toEqual({ approved: true, reviewId: expect.any(String) })
+
+        const { reviews } = yield* approvalsOf(own)
+        expect(reviews.filter(review => review.headCommitSha === caughtUp)).toEqual([
+          { reviewerActorId: 'user-1', outcome: 'approved', headCommitSha: caughtUp }
+        ])
       })
   )
 

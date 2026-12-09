@@ -346,6 +346,9 @@ export const ForgeWritesLive = Layer.effect(
 
                 return { head: sourceSha, pipelines: yield* client.rerunFailed(number, sourceSha) }
               }),
+            changedFiles: ({ base, head }) => client.changedSince(base, head),
+            filesAt: ({ ref }) => client.filesAt(ref),
+            textAt: ({ path, ref }) => client.textFile(path, ref),
             describe: ({ number }) => Effect.map(client.changeRequest(number), request => request?.body ?? ''),
             rerunAt: ({ ref, all }) => (all === true ? client.runAgainAt(ref) : client.rerunAt(ref)),
             branchHead: ({ branch }) => forge.readBranch(branch),

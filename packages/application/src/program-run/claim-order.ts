@@ -2,7 +2,6 @@ import { claimRankOf, compareClaimOrder, type RunnerCapability } from '@kitman/c
 import { currentDate } from '@kitman/core/time'
 import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
 import { and, eq, isNotNull, like, or, sql, type SQL } from 'drizzle-orm'
-import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import { ApplicationError } from '../errors'
 import { judgementPrefix } from '../oversight'
@@ -48,6 +47,8 @@ type Claimant = TeamReach & {
   readonly compares?: boolean
   /** The Runner runs a repository's approved commands. */
   readonly runsCommands?: boolean
+  /** The Runner reads the Repository Profile at a Run's base branch head. */
+  readonly readsProfiles?: boolean
   /** The Runner applies a merged change. */
   readonly appliesChanges?: boolean
   readonly now?: Date
@@ -71,7 +72,8 @@ const VerificationCapabilities: readonly VerificationCapability[] = [
   'measure',
   'resolve',
   'versions',
-  'command'
+  'command',
+  'profile'
 ]
 
 const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolean> => ({
@@ -80,16 +82,18 @@ const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolea
   measure: claimant.measures,
   resolve: claimant.resolves === true,
   versions: claimant.readsVersions === true,
-  command: claimant.runsCommands === true
+  command: claimant.runsCommands === true,
+  profile: claimant.readsProfiles === true
 })
 
-const capabilityColumns: Record<VerificationCapability, AnyPgColumn> = {
-  compare: runVerifications.compareJson,
-  deploy: runVerifications.deployJson,
-  measure: runVerifications.measureJson,
-  resolve: runVerifications.resolveJson,
-  versions: runVerifications.versionsJson,
-  command: runVerifications.commandJson
+const needsCapability: Record<VerificationCapability, SQL | undefined> = {
+  compare: isNotNull(runVerifications.compareJson),
+  deploy: isNotNull(runVerifications.deployJson),
+  measure: isNotNull(runVerifications.measureJson),
+  resolve: isNotNull(runVerifications.resolveJson),
+  versions: isNotNull(runVerifications.versionsJson),
+  command: isNotNull(runVerifications.commandJson),
+  profile: or(isNotNull(runVerifications.requestJson), isNotNull(runVerifications.commandJson))
 }
 
 export interface ClaimOrderStore {
@@ -214,11 +218,12 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                       deploys: true,
                       readsVersions: true,
                       compares: true,
-                      runsCommands: true
+                      runsCommands: true,
+                      readsProfiles: true
                     },
                     now
                   ),
-                  or(...lacked.map(capability => isNotNull(capabilityColumns[capability])))
+                  or(...lacked.map(capability => needsCapability[capability]))
                 )
               )
               .orderBy(...claimOrderBy(now))

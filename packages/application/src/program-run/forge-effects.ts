@@ -212,7 +212,8 @@ export interface ForgeEffectsStore {
    * branch's own diff in no other file and the head it merged from was approved. A Review of only what changed since an
    * `approved` head approves only while that head's approval stands. With `reuses`, it is that of a Review Run any Run
    * in the ChangeRequest's Team called on its repository, which must have passed the whole change at `head`, diffed
-   * against a commit of its target branch, with no request for changes on `head` since.
+   * against a commit of its target branch, with no request for changes on `head` since. With `gate`, the change is a
+   * person's to approve: a Run's approval is refused, and only a person's approval is carried.
    */
   readonly recordApproval: (
     lease: ProgramLease,
@@ -224,6 +225,8 @@ export interface ForgeEffectsStore {
       readonly review?: string | undefined
       readonly carries?: string | undefined
       readonly reuses?: string | undefined
+      /** Why only a person may approve the change, which a Run's approval is refused for. */
+      readonly gate?: string | undefined
     }
   ) => Effect.Effect<RecordedApproval, Error>
   /**
@@ -480,8 +483,11 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
             step: request.step,
             sync: request.carries,
             head,
-            summary: request.summary
+            summary: request.summary,
+            gate: request.gate
           })
+
+        if (request.gate !== undefined) return { approved: false, reason: request.gate } as const
 
         const reviewId = `run-approval:${run.id}:${request.step}`
 
@@ -1366,7 +1372,13 @@ const carriedApproval = (
   tx: Transaction,
   run: typeof runs.$inferSelect,
   changeRequest: typeof changeRequests.$inferSelect,
-  request: { readonly step: string; readonly sync: string; readonly head: string; readonly summary: string }
+  request: {
+    readonly step: string
+    readonly sync: string
+    readonly head: string
+    readonly summary: string
+    readonly gate?: string | undefined
+  }
 ) =>
   Effect.gen(function* () {
     const refused = (reason: string) => ({ approved: false, reason }) as const
@@ -1374,6 +1386,8 @@ const carriedApproval = (
 
     if ('refused' in synced) return refused(synced.refused)
     const { catchUp, carried } = synced
+
+    if (request.gate !== undefined && carried.reviewerActorType !== 'human') return refused(request.gate)
 
     if (catchUp.head !== request.head)
       return refused(`The base sync ${request.sync} pushed ${catchUp.head}, not ${request.head}`)
@@ -1536,7 +1550,7 @@ const reusable = (
     return { reviewer: review } as const
   })
 
-const fullRevision = /^[0-9a-f]{40,64}$/
+export const fullRevision = /^[0-9a-f]{40,64}$/
 
 const jsonObject = (value: JsonValue | undefined) => (RuntimeType.isJsonObject(value) ? value : {})
 

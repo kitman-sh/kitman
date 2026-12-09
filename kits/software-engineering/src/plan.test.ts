@@ -30,6 +30,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
 import { Failed, Merged, steps } from '@kitman-sh/software-engineering'
+import { missionWithPromise } from './mission-gate.test-support'
 import plan from './plan'
 
 const approved = planDecisionAnswer(PlanApproval)
@@ -2431,4 +2432,73 @@ describe('plan', () => {
         expect(opened).toMatchObject([{ source: 'kitman/PLAN-1/integration', repoBindingId: 'repo-a' }])
       })
     ))
+
+  describe('into a Mission with a Promise', () => {
+    const gate = { ...ticket('gate', []), acceptanceCriteria: ['Shown live'] }
+    const tickets = [ticket('api'), ticket('web', ['api']), gate]
+    const gatedPlan = { ...drafted(tickets), afterMerge: ['Sign-ins are measured'] }
+
+    const kept = ['Shown live', 'Sign-ins are measured', "The Mission's Promise holds: People sign in"]
+
+    it('files one gate Task held in Backlog, blocked by every other ticket, with the afterMerge items and the Promise', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const mission = missionWithPromise({ promise: 'People sign in' })
+
+          const run = yield* planLoop({
+            input: { words: 'add SSO', missionId: 'mission-1' },
+            outputs: { ...planned, 'drafted/plan': gatedPlan },
+            activities: { ...host().activities, ...mission.activities }
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value.implemented).toBe(false)
+          expect(mission.gates().map(each => each.key)).toEqual(['gate'])
+          expect(mission.gate()).toMatchObject({ state: 'backlog', criteria: kept })
+          expect([...(mission.gate()?.blockedBy ?? [])].sort()).toEqual(['task-api', 'task-web'])
+          expect(mission.tasks.get('api')?.state).toBe('pickup')
+          expect(mission.tasks.get('web')?.state).toBe('pickup')
+          // The gate is kept as the Tasks are filed, so leaving them for pickup cannot be refused.
+          expect(
+            mission.requests.map(request => [request.builds ?? false, request.tickets.map(each => each.key)])
+          ).toEqual([
+            [true, ['api', 'web', 'gate']],
+            [false, ['api', 'web', 'gate']]
+          ])
+          expect(mission.requests[0]).toMatchObject({ missionId: 'mission-1', afterMerge: ['Sign-ins are measured'] })
+          expect(mission.requests[0]?.tickets.find(each => each.key === 'gate')).toMatchObject({ hold: true })
+          expect(mission.requests[1]?.tickets.find(each => each.key === 'gate')).toMatchObject({ hold: true })
+        })
+      ))
+
+    it('builds every ticket but the gate in its waves, and files the gate held in Backlog with its criteria', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const mission = missionWithPromise({ promise: 'People sign in' })
+
+          const run = yield* planLoop({
+            input: { words: 'add SSO', missionId: 'mission-1', implement: true },
+            outputs: { ...planned, 'drafted/plan': gatedPlan },
+            children: {
+              'ticketBuilt[api]/buildTried/build': buildOutput('api'),
+              'ticketBuilt[web]/buildTried/build': buildOutput('web')
+            },
+            activities: { ...host().activities, ...mission.activities }
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value.implemented).toBe(true)
+          expect(builds(run).map(([step]) => step)).toEqual([
+            'ticketBuilt[api]/buildTried/build',
+            'ticketBuilt[web]/buildTried/build'
+          ])
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets.map(each => each.key)).toEqual(['api', 'web'])
+          expect(
+            run.steps.map(step => step.name).filter(name => name.endsWith('-tasks') || name.endsWith('-gate'))
+          ).toEqual(['filed/file-tasks'])
+          expect(mission.gates().map(each => each.key)).toEqual(['gate'])
+          expect(mission.gate()).toMatchObject({ state: 'backlog', criteria: kept })
+          expect([...(mission.gate()?.blockedBy ?? [])].sort()).toEqual(['task-api', 'task-web'])
+          expect(mission.requests[0]?.tickets.find(each => each.key === 'gate')).toEqual({ ...gate, hold: true })
+        })
+      ))
+  })
 })
