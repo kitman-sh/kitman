@@ -1,12 +1,26 @@
 import type { LaunchOutcome } from '@kitman/core'
+import { digestSha256 } from '@kitman/core/crypto'
+import { encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
-import { repoBindings, runs, taskThreadEntries, tasks } from '@kitman/db'
-import { and, desc, eq, gte, inArray, isNull, ne, notInArray, sql } from 'drizzle-orm'
+import {
+  followUpCalls,
+  repoBindings,
+  runs,
+  taskTeams,
+  taskThreadEntries,
+  tasks,
+  teams,
+  workflowStates
+} from '@kitman/db'
+import { readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
+import { followUpStepNameRefusal } from '@kitman-sh/sdk/loop/internal'
+import { and, asc, desc, eq, gte, inArray, isNull, ne, notInArray, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError } from '../errors'
 import type { Transaction } from '../program-journal'
-import { priorityValue, MissionId, TaskId, TeamId, UserId } from '@kitman/tasks/domain'
+import { priorityValue, MissionId, TaskId, TeamId, UserId, WorkflowStateId } from '@kitman/tasks/domain'
+import { allRead, readersOf } from '../release-trigger'
 import { postRunNote } from './artifacts'
 import { type ProgramLease, type StoreContext, requireGranted, unsettledStatuses } from './shared'
 
@@ -66,7 +80,42 @@ export interface PlanTasksStore {
     },
     Error
   >
+  /** Files or finds the follow-up once per Run and Step name: a replay returns what the first call recorded. */
+  readonly followUp: (
+    lease: ProgramLease,
+    request: {
+      readonly step: string
+      readonly kind: string
+      readonly subject: readonly string[]
+      readonly title: string
+      readonly body: string
+      readonly acceptanceCriteria: readonly string[]
+      readonly promise?: string | undefined
+      readonly outOfScope?: readonly string[] | undefined
+      readonly outcome?: LaunchOutcome | undefined
+      readonly existing: 'keep' | 'add_criteria'
+    }
+  ) => Effect.Effect<FollowedUp, Error>
 }
+
+/** The follow-up Task a `followUp` call filed or found, and how many acceptance criteria it appended to a found one. */
+export type FollowedUp = {
+  readonly taskId: string
+  readonly taskKey: string
+  readonly created: boolean
+  readonly added: number
+}
+
+/** Names a follow-up among its source Task's: the digest of its kind and subject, whatever their length. */
+export const followUpDigest = (kind: string, subject: readonly string[]) =>
+  digestSha256(encodeJsonStringSync([kind, ...subject]), 'hex')
+
+/** Keys a `followUp` call's record by its Step name, escaped so no two names share a digest. */
+export const followUpStepDigest = (step: string) => digestSha256(encodeJsonStringSync(step), 'hex')
+
+const splitKind = 'split'
+
+const followUpKindPattern = /^[a-z0-9-]{1,40}$/
 
 /** An alert's priority as its Task takes it. */
 export type AlertPriority = 'urgent' | 'high' | 'medium' | 'low'
@@ -125,7 +174,321 @@ export const planTasksStore = ({ db, taskCommands }: StoreContext): PlanTasksSto
       .orderBy(desc(tasks.createdAt))
       .limit(1)
 
+  /** The Run and each Run above it, nearest first: a Step's result reaches every one's journal. */
+  const lineageOf = (tx: Transaction, run: typeof runs.$inferSelect) =>
+    Effect.gen(function* () {
+      const lineage = [{ taskId: run.taskId, teamId: run.teamId }]
+      const seen = new Set([run.id])
+      let parentRunId = run.parentRunId
+
+      while (parentRunId !== null && !seen.has(parentRunId)) {
+        seen.add(parentRunId)
+
+        const [parent] = yield* tx
+          .select({ taskId: runs.taskId, teamId: runs.teamId, parentRunId: runs.parentRunId })
+          .from(runs)
+          .where(eq(runs.id, parentRunId))
+          .limit(1)
+
+        if (parent === undefined) break
+
+        lineage.push({ taskId: parent.taskId, teamId: parent.teamId })
+        parentRunId = parent.parentRunId
+      }
+
+      return lineage
+    })
+
+  /**
+   * Which Tasks the Run may act on and name in its result. A private Run's authority and provenance stay in its own
+   * Team; a public one's reach every public Team. Every reader of the Run and the Runs above it must read the Task.
+   */
+  const authorityOf = (tx: Transaction, run: typeof runs.$inferSelect, lineage: readonly { teamId: string | null }[]) =>
+    Effect.gen(function* () {
+      const teamIds = [...new Set(lineage.flatMap(entry => (entry.teamId === null ? [] : [entry.teamId])))]
+      const everyone: TeamReaderValue = { person: undefined }
+
+      const readers = [
+        ...(lineage.some(entry => entry.teamId === null) ? [everyone] : []),
+        ...(yield* Effect.forEach(teamIds, teamId => readersOf(tx, teamId))).flat()
+      ]
+
+      const [runTeam] =
+        run.teamId === null
+          ? []
+          : yield* tx.select({ visibility: teams.visibility }).from(teams).where(eq(teams.id, run.teamId)).limit(1)
+
+      const reach =
+        run.teamId !== null && runTeam?.visibility === 'private'
+          ? eq(tasks.teamId, run.teamId)
+          : readableTeam(tasks.teamId, everyone)
+
+      return and(
+        reach,
+        allRead(readers, reader => readableTeam(tasks.teamId, reader))
+      )
+    })
+
+  /**
+   * Locks the Task's row as a Task edit does and its Team against a visibility change, then reads it afresh: a move or
+   * visibility change that committed while the lock waited is seen, unlike in the statement that waited.
+   */
+  const lockedTask = (tx: Transaction, run: typeof runs.$inferSelect, authority: SQL | undefined, taskId: string) =>
+    Effect.gen(function* () {
+      const [held] = yield* tx
+        .select({ teamId: tasks.teamId })
+        .from(tasks)
+        .where(and(eq(tasks.id, taskId), eq(tasks.workspaceId, run.workspaceId)))
+        .for('no key update')
+        .limit(1)
+
+      if (held === undefined) return undefined
+
+      yield* tx.select({ id: teams.id }).from(teams).where(eq(teams.id, held.teamId)).for('share')
+
+      const [task] = yield* tx
+        .select({
+          id: tasks.id,
+          teamId: tasks.teamId,
+          taskKey: tasks.taskKey,
+          repoBindingId: tasks.repoBindingId,
+          stateCategory: tasks.stateCategory,
+          acceptanceCriteria: tasks.acceptanceCriteriaJson,
+          revision: tasks.revision,
+          authorized: sql<boolean>`coalesce(${authority ?? sql`true`}, false)`
+        })
+        .from(tasks)
+        .where(eq(tasks.id, taskId))
+        .limit(1)
+
+      return task
+    })
+
+  /**
+   * The Team's first backlog, else unstarted, state that pickup starts no Run from, read under the Team row lock a
+   * workflow edit takes, so an edit in flight is seen.
+   */
+  const parkedStateOf = (tx: Transaction, teamId: string) =>
+    Effect.gen(function* () {
+      yield* tx
+        .select({ teamId: taskTeams.teamId })
+        .from(taskTeams)
+        .where(eq(taskTeams.teamId, teamId))
+        .for('no key update')
+
+      const candidates = yield* tx
+        .select({ id: workflowStates.id, category: workflowStates.category })
+        .from(workflowStates)
+        .where(
+          and(
+            eq(workflowStates.teamId, teamId),
+            eq(workflowStates.agentPickup, false),
+            inArray(workflowStates.category, ['backlog', 'unstarted'])
+          )
+        )
+        .orderBy(asc(workflowStates.position))
+
+      return (
+        candidates.find(state => state.category === 'backlog') ??
+        candidates.find(state => state.category === 'unstarted')
+      )
+    })
+
+  const recordedCall = (tx: Transaction, runId: string, step: string) =>
+    Effect.map(
+      tx
+        .select({
+          taskId: followUpCalls.taskId,
+          taskKey: followUpCalls.taskKey,
+          created: followUpCalls.created,
+          added: followUpCalls.added
+        })
+        .from(followUpCalls)
+        .where(and(eq(followUpCalls.runId, runId), eq(followUpCalls.stepDigest, followUpStepDigest(step))))
+        .limit(1),
+      ([recorded]): FollowedUp | undefined => recorded
+    )
+
+  const closedCategories = ['completed', 'canceled', 'duplicate'] as const
+
+  /** The newest open follow-up of this identity the Run may act on, read after its lock; none once it is not. */
+  const openFollowUpOf = (
+    tx: Transaction,
+    run: typeof runs.$inferSelect,
+    authority: SQL | undefined,
+    sourceTaskId: string,
+    digest: string
+  ) =>
+    Effect.gen(function* () {
+      const [candidate] = yield* tx
+        .select({ id: tasks.id })
+        .from(tasks)
+        .where(
+          and(
+            eq(tasks.workspaceId, run.workspaceId),
+            authority,
+            sql`${tasks.originJson} ->> 'kind' = 'follow_up'`,
+            sql`${tasks.originJson} ->> 'sourceTaskId' = ${sourceTaskId}`,
+            sql`${tasks.originJson} ->> 'digest' = ${digest}`,
+            notInArray(tasks.stateCategory, [...closedCategories])
+          )
+        )
+        .orderBy(desc(tasks.createdAt))
+        .limit(1)
+
+      if (candidate === undefined) return undefined
+
+      const locked = yield* lockedTask(tx, run, authority, candidate.id)
+
+      return locked === undefined ||
+        !locked.authorized ||
+        closedCategories.some(category => category === locked.stateCategory)
+        ? undefined
+        : locked
+    })
+
+  /** Cut to 240 UTF-16 units without splitting a surrogate pair. */
+  const followUpTitle = (title: string, kind: string) => {
+    const cut = title.trim().slice(0, 240)
+
+    return (/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut) || kind
+  }
+
+  const sourceRefused = () =>
+    new ApplicationError(
+      'task_not_found',
+      'The Task this Run follows up is in a Team this Run may not act on, or that not everyone who sees the Run may read'
+    )
+
   return {
+    followUp: (lease, request) =>
+      db.transaction(tx =>
+        Effect.gen(function* () {
+          const run = yield* requireGranted(tx, lease, 'create_tasks')
+          const nameRefused = followUpStepNameRefusal(request.step)
+
+          if (nameRefused !== undefined) return yield* new ApplicationError(nameRefused.code, nameRefused.reason)
+
+          if (!followUpKindPattern.test(request.kind))
+            return yield* new ApplicationError(
+              'follow_up_kind_invalid',
+              'A follow-up kind is 1 to 40 lowercase letters, digits and hyphens'
+            )
+
+          if (request.kind === splitKind)
+            return yield* new ApplicationError(
+              'follow_up_kind_reserved',
+              `The kind "${splitKind}" is the splitOff Step's; name the follow-up another kind`
+            )
+
+          const replayed = yield* recordedCall(tx, run.id, request.step)
+
+          if (replayed !== undefined) return replayed
+
+          const lineage = yield* lineageOf(tx, run)
+          const sourceTaskId = lineage.find(entry => entry.taskId !== null)?.taskId ?? null
+
+          if (sourceTaskId === null)
+            return yield* new ApplicationError(
+              'follow_up_needs_task',
+              'A follow-up follows up a Task, and neither this Run nor any Run above it has one'
+            )
+
+          // One invocation at a time per source Task, so two of one identity never file two Tasks.
+          yield* tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`follow_up:${sourceTaskId}`}, 0))`)
+
+          const raced = yield* recordedCall(tx, run.id, request.step)
+
+          if (raced !== undefined) return raced
+
+          const authority = yield* authorityOf(tx, run, lineage)
+          const source = yield* lockedTask(tx, run, authority, sourceTaskId)
+
+          if (source === undefined)
+            return yield* new ApplicationError('task_not_found', 'The Task this Run follows up no longer exists')
+
+          if (!source.authorized) return yield* sourceRefused()
+
+          const digest = followUpDigest(request.kind, request.subject)
+          const actor = { type: 'agent', id: `run:${run.id}` } as const
+          const cause = { kind: 'run', runId: run.id } as const
+          const open = yield* openFollowUpOf(tx, run, authority, source.id, digest)
+
+          const result: FollowedUp =
+            open !== undefined
+              ? yield* Effect.gen(function* () {
+                  const missing =
+                    request.existing === 'add_criteria'
+                      ? [...new Set(request.acceptanceCriteria)].filter(
+                          criterion => !open.acceptanceCriteria.includes(criterion)
+                        )
+                      : []
+
+                  if (missing.length > 0)
+                    yield* taskCommands.edit({
+                      workspaceId: run.workspaceId,
+                      taskId: TaskId.make(open.id),
+                      actor,
+                      cause,
+                      acceptanceCriteria: [...open.acceptanceCriteria, ...missing],
+                      expectedRevision: open.revision
+                    })
+
+                  return { taskId: open.id, taskKey: open.taskKey, created: false, added: missing.length }
+                })
+              : yield* Effect.gen(function* () {
+                  const state = yield* parkedStateOf(tx, source.teamId)
+
+                  if (state === undefined)
+                    return yield* new ApplicationError(
+                      'follow_up_no_parked_state',
+                      'The Team has no backlog or unstarted state that is not marked for agent pickup, so a follow-up has nowhere to wait'
+                    )
+
+                  const repoBindingId = run.repoBindingId ?? source.repoBindingId ?? undefined
+
+                  const made = yield* taskCommands.create({
+                    workspaceId: run.workspaceId,
+                    teamId: TeamId.make(source.teamId),
+                    stateId: WorkflowStateId.make(state.id),
+                    title: followUpTitle(request.title, request.kind),
+                    description: request.body,
+                    acceptanceCriteria: request.acceptanceCriteria,
+                    ...(request.promise === undefined ? undefined : { promise: request.promise }),
+                    ...(request.outOfScope === undefined ? undefined : { outOfScope: request.outOfScope }),
+                    ...(request.outcome === undefined ? undefined : { outcome: request.outcome }),
+                    ...(repoBindingId === undefined ? undefined : { repoBindingId }),
+                    origin: {
+                      kind: 'follow_up',
+                      runId: run.id,
+                      sourceTaskId: source.id,
+                      followUpKind: request.kind,
+                      digest
+                    },
+                    actor,
+                    cause,
+                    launching: true
+                  })
+
+                  yield* taskCommands.addRelation({
+                    workspaceId: run.workspaceId,
+                    taskId: TaskId.make(source.id),
+                    relatedTaskId: made.id,
+                    kind: 'related',
+                    actor,
+                    cause
+                  })
+
+                  return { taskId: made.id, taskKey: made.key, created: true, added: 0 }
+                })
+
+          yield* tx
+            .insert(followUpCalls)
+            .values({ runId: run.id, stepDigest: followUpStepDigest(request.step), ...result })
+
+          return result
+        })
+      ),
     alertTask: (lease, request) =>
       db.transaction(tx =>
         Effect.gen(function* () {

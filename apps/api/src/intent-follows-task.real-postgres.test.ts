@@ -147,16 +147,19 @@ contract("A Run's Intent follows Task edits over the API", () => {
 
   afterAll(() => runtime.dispose())
 
+  /** Saves `after` over the revision the Task has now, as a person's editor does. */
+  const editCriteria = (taskId: string) =>
+    Effect.flatMap(asAda.getTeamTask(workspaceId, taskId), task =>
+      asAda.editTeamTask(workspaceId, taskId, { acceptanceCriteria: after, expectedRevision: task.revision })
+    )
+
   it.live('takes eight amendments and one criteria edit sent at once, as nine consecutive versions', () =>
     Effect.gen(function* () {
       const { task, runId } = yield* buildGoing(teamId)
       const goals = Array.from({ length: 8 }, (_, index) => `Goal ${index + 1}`)
 
       yield* Effect.all(
-        [
-          ...goals.map(goal => asAda.amendRunIntent(runId, { kind: 'set_goal', goal })),
-          asAda.editTeamTask(workspaceId, task.id, { acceptanceCriteria: after })
-        ],
+        [...goals.map(goal => asAda.amendRunIntent(runId, { kind: 'set_goal', goal })), editCriteria(task.id)],
         { concurrency: 'unbounded' }
       )
 
@@ -200,7 +203,7 @@ contract("A Run's Intent follows Task edits over the API", () => {
         )
       )
 
-      const refused = yield* Effect.flip(asAda.editTeamTask(workspaceId, task.id, { acceptanceCriteria: after })).pipe(
+      const refused = yield* Effect.flip(editCriteria(task.id)).pipe(
         Effect.ensuring(
           inApp(
             KitmanDb.use(db =>
@@ -224,10 +227,7 @@ contract("A Run's Intent follows Task edits over the API", () => {
       const { task, runId } = yield* buildGoing(teamId)
 
       yield* Effect.all(
-        [
-          asAda.amendRunIntent(runId, { kind: 'set_goal', goal: 'People sign in with SSO' }),
-          asAda.editTeamTask(workspaceId, task.id, { acceptanceCriteria: after })
-        ],
+        [asAda.amendRunIntent(runId, { kind: 'set_goal', goal: 'People sign in with SSO' }), editCriteria(task.id)],
         { concurrency: 'unbounded' }
       )
 

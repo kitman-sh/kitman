@@ -198,9 +198,17 @@ const admit = (taskId: string, loop = 'build', parent?: string) =>
   )
 
 const editCriteria = (taskId: string, acceptanceCriteria: readonly string[]) =>
-  Effect.flatMap(TaskCommands, commands =>
-    commands.edit({ workspaceId, taskId: TaskId.make(taskId), acceptanceCriteria, actor })
-  )
+  Effect.gen(function* () {
+    const [read] = yield* (yield* KitmanDb).select({ revision: tasks.revision }).from(tasks).where(eq(tasks.id, taskId))
+
+    return yield* (yield* TaskCommands).edit({
+      workspaceId,
+      taskId: TaskId.make(taskId),
+      acceptanceCriteria,
+      expectedRevision: read?.revision ?? 0,
+      actor
+    })
+  })
 
 const versionsOf = (runId: string) =>
   Effect.flatMap(KitmanDb, db =>

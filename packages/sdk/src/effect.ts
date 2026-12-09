@@ -466,9 +466,10 @@ export type TaskTemplateCreate = (typeof TaskTemplateCreateSchema)['Encoded']
 
 export type TaskTemplateUpdate = (typeof TaskTemplateUpdateSchema)['Encoded']
 
-/** The schema's check is lost in its Encoded type, so a description's `expectedRevision` is restated here. */
+/** The schema's check is lost in its Encoded type, so `expectedRevision` with a description or Acceptance Criteria is restated here. */
 export type TeamTaskEdit = (typeof TaskEditSchema)['Encoded'] &
-  ({ readonly description?: undefined } | { readonly expectedRevision: number })
+  ({ readonly description?: undefined } | { readonly expectedRevision: number }) &
+  ({ readonly acceptanceCriteria?: undefined } | { readonly expectedRevision: number })
 
 export type TeamTaskStateChange = (typeof TaskStateChangeSchema)['Encoded']
 

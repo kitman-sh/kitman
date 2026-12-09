@@ -36,7 +36,7 @@ export const actionKinds: readonly { readonly value: ActionKind; readonly label:
 ]
 
 export const origins: readonly {
-  readonly value: 'manual' | 'plan_ticket' | 'launch' | 'event' | 'alert' | 'migrated'
+  readonly value: 'manual' | 'plan_ticket' | 'launch' | 'event' | 'alert' | 'follow_up' | 'migrated'
   readonly label: string
 }[] = [
   { value: 'manual', label: 'by hand' },
@@ -44,6 +44,7 @@ export const origins: readonly {
   { value: 'launch', label: 'by a Run' },
   { value: 'event', label: 'by an Event' },
   { value: 'alert', label: 'by an alert' },
+  { value: 'follow_up', label: 'as a Run’s follow-up' },
   { value: 'migrated', label: 'by migration' }
 ]
 

@@ -41,7 +41,7 @@ export {
 
 export { definedSteps, outsideVisits, stepDefinedTwice, stepManifests } from './step'
 
-export { hostSteps } from './activities'
+export { followUpStepNameMaxBytes, followUpStepNameRefusal, hostSteps } from './activities'
 
 export {
   claimDeferred,

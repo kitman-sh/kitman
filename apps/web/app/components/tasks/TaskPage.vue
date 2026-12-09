@@ -157,8 +157,11 @@ const written = new Map<string, TeamTask>()
 /** The Task `task` is now, as far as this page knows: `read` is the Task's own atom, kept live while its change waits. */
 const latest = (task: TeamTask, read: ReturnType<ReturnType<typeof taskAtom>>) => {
   const live = readValue(readView(registry.get(read)))
+  const saved = written.get(task.id)
+  const known = live?.id === task.id ? live : task
 
-  return live?.id === task.id ? live : (written.get(task.id) ?? task)
+  // A write's result can be newer than the Task's atom, which is read again after it.
+  return saved !== undefined && saved.revision > known.revision ? saved : known
 }
 
 /**

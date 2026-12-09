@@ -44,6 +44,14 @@ export const TaskOrigin = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('event'), eventId: Schema.String }),
   /** A Bug Task an alert's investigation made; its repeats find it by fingerprint. */
   Schema.Struct({ kind: Schema.Literal('alert'), fingerprint: Schema.String }),
+  /** A follow-up a Run filed for its source Task; one is open at a time per source Task and digest of kind and subject. */
+  Schema.Struct({
+    kind: Schema.Literal('follow_up'),
+    runId: Schema.String,
+    sourceTaskId: Schema.String,
+    followUpKind: Schema.String,
+    digest: Schema.String
+  }),
   Schema.Struct({
     kind: Schema.Literal('migrated'),
     previousKeys: Schema.Array(Schema.String),
@@ -163,7 +171,7 @@ export class EditTask extends Schema.TaggedClass<EditTask>()('EditTask', {
   title: Schema.optionalKey(TaskTitle),
   /** An empty description removes it. */
   description: Schema.optionalKey(Schema.String),
-  /** The revision the description was read at; required with a description. */
+  /** The revision the Task was read at; required with a description or Acceptance Criteria. */
   expectedRevision: Schema.optionalKey(Schema.Int),
   acceptanceCriteria: Schema.optionalKey(Schema.Array(Schema.String)),
   /** An empty Promise removes it. */
@@ -686,7 +694,12 @@ const changedList = (next: readonly string[] | undefined, current: readonly stri
   next === undefined || sameList(next, current) ? undefined : next
 
 const edit = (state: Task, command: EditTask) => {
-  if (command.description !== undefined && command.expectedRevision !== state.revision)
+  if (
+    (command.description !== undefined ||
+      command.acceptanceCriteria !== undefined ||
+      command.expectedRevision !== undefined) &&
+    command.expectedRevision !== state.revision
+  )
     return Result.fail(new TaskChanged({ taskId: state.id, revision: state.revision }))
 
   const title = command.title === undefined || command.title === state.title ? undefined : command.title

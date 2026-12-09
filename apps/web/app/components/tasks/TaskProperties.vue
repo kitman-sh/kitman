@@ -162,6 +162,7 @@ const origins: Record<TeamTask['origin']['kind'], string> = {
   plan_ticket: 'A plan ticket',
   event: 'An event',
   alert: 'A monitoring alert',
+  follow_up: 'A Run’s follow-up',
   migrated: 'Migrated'
 }
 </script>

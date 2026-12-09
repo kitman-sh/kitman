@@ -168,7 +168,7 @@ describe('public SDK operation descriptors', () => {
     const descriptor = publicOperationDescriptors.find(operation => operation.name === 'editTeamTask')
 
     expect(descriptor?.inputTypeScript).toContain(
-      'input: ({ title?: string; description?: string; expectedRevision?: number; acceptanceCriteria?: string[]; promise?: string; outOfScope?: string[] } & ({ description?: undefined } | { expectedRevision: number }))'
+      'input: ({ title?: string; description?: string; expectedRevision?: number; acceptanceCriteria?: string[]; promise?: string; outOfScope?: string[] } & ({ description?: undefined } | { expectedRevision: number }) & ({ acceptanceCriteria?: undefined } | { expectedRevision: number }))'
     )
   })
 

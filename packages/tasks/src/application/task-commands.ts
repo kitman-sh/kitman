@@ -117,7 +117,7 @@ export const TaskCreateForLoop = Schema.Struct({
   overrideBlockers: Schema.optionalKey(Schema.Boolean)
 })
 
-/** A request to edit a Task's text; a description carries the revision it was read at, and an empty one or an empty Promise removes it. */
+/** A request to edit a Task's text; a description or Acceptance Criteria carry the revision they were read at, any edit with a stale one is refused, and an empty description or Promise removes it. */
 export const TaskEdit = Schema.Struct({
   title: Schema.optionalKey(TaskTitle),
   description: Schema.optionalKey(Schema.String),
@@ -128,12 +128,16 @@ export const TaskEdit = Schema.Struct({
 }).check(
   Schema.makeFilter(
     edit =>
-      edit.description === undefined ||
+      (edit.description === undefined && edit.acceptanceCriteria === undefined) ||
       edit.expectedRevision !== undefined || {
         path: ['expectedRevision'],
-        issue: 'required with a description: read the Task and pass its revision'
+        issue: 'required with a description or Acceptance Criteria: read the Task and pass its revision'
       },
-    { toJsonSchema: () => ({ dependentRequired: { description: ['expectedRevision'] } }) }
+    {
+      toJsonSchema: () => ({
+        dependentRequired: { description: ['expectedRevision'], acceptanceCriteria: ['expectedRevision'] }
+      })
+    }
   )
 )
 

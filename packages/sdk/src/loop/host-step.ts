@@ -84,9 +84,12 @@ export const defineStep = <const Id extends string, const Kind extends string, R
     readonly capability: LoopCapability | undefined
     readonly request: LoopSchema<Request>
     readonly result: LoopSchema<Result>
-  } & DoubleOf<NoInfer<Request>, NoInfer<Result>>
+  } & DoubleOf<NoInfer<Request>, NoInfer<Result>> & {
+      /** Refuses a Step name the host would refuse too, before the Activity starts, with that refusal's code. */
+      readonly refuseName?: (name: string) => { readonly code: string; readonly reason: string } | undefined
+    }
 ): HostStep<Id, Kind, Request, Result> => {
-  const { id, kind, capability, request, result } = definition
+  const { id, kind, capability, request, result, refuseName } = definition
 
   const service = Context.Service<HostStepService<Id>, HostStepImplementation<Request, Result>>(
     `@kitman-sh/sdk/loop/HostStep/${id}`
@@ -98,8 +101,12 @@ export const defineStep = <const Id extends string, const Kind extends string, R
     (gate: LoopCapability | undefined): HostStepCall<Id, Request, Result> =>
     (name, stepRequest) =>
       // SAFETY: StepKind is derived from the listed host Steps, so it cannot constrain `Kind`; only a test's unlisted Step has a kind outside it.
-      takeStep(name, kind as StepKind, gate, step =>
-        namedActivity(
+      takeStep(name, kind as StepKind, gate, step => {
+        const refused = refuseName?.(step)
+
+        if (refused !== undefined) return Effect.fail(new StepFailed({ step, ...refused }))
+
+        return namedActivity(
           Activity.make({
             name: journalName(step),
             success: result,
@@ -109,7 +116,7 @@ export const defineStep = <const Id extends string, const Kind extends string, R
             })
           })
         )
-      )
+      })
 
   return {
     id,

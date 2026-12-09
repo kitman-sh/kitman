@@ -1588,7 +1588,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     file: ['file'],
     note: ['note'],
     comment: ['comment'],
-    create_tasks: ['createTasks', 'alertTask'],
+    create_tasks: ['createTasks', 'alertTask', 'followUp'],
     integration_branch: ['deliveryBase'],
     branch: ['branch', 'integrationBranch'],
     merge_change_request: ['mergeChangeRequest'],

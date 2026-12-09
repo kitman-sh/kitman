@@ -11,7 +11,9 @@ const save = (next: (entries: readonly string[]) => readonly string[] | undefine
     .change(task => {
       const acceptanceCriteria = next(task.acceptanceCriteria)
 
-      return acceptanceCriteria === undefined ? undefined : { kind: 'edit', edit: { acceptanceCriteria } }
+      return acceptanceCriteria === undefined
+        ? undefined
+        : { kind: 'edit', edit: { acceptanceCriteria, expectedRevision: task.revision } }
     })
     .then(outcome => (outcome !== undefined && Exit.isSuccess(outcome) ? outcome.value.acceptanceCriteria : undefined))
 </script>

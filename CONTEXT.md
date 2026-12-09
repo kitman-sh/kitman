@@ -113,7 +113,7 @@ A person can also have some Notifications pushed to their devices: a waiting Que
 
 A piece of work a Team owns and Runs are for. Kitman is where Tasks live ([ADR-0053](docs/adr/0053-manage-tasks-in-teams-with-triage.md)). A Task has a title, a markdown description, Acceptance Criteria, optionally a [Promise](#promise) and an [Out of scope](#out-of-scope) list, a Workflow State in its Team's workflow, a Priority, a Task Type, at most one human assignee, Labels, and optionally a Mission, a parent Task and a Milestone of that Mission. A Task serves a Vision only through its Mission. Its Runs, their Sessions, evidence, delivery and audit belong to it. Its activity is the typed history of what changed and who changed it.
 
-A Task is created by a person, by a plan filing its tickets, by launching a Run from words, or by an Event. Its origin is recorded, but the origin never owns the Task's content. The origin of a Task a plan filed says whether plan review passed it, which counts a person approving a disputed plan; Build implements such a Task at low effort the first time.
+A Task is created by a person, by a plan filing its tickets, by launching a Run from words, by an Event, or by a Run filing a follow-up of its Task. Its origin is recorded, but the origin never owns the Task's content. The origin of a Task a plan filed says whether plan review passed it, which counts a person approving a disputed plan; Build implements such a Task at low effort the first time.
 
 Handing a Task to agents means starting a Run for it: from the Task, by moving it into a state where agents pick up work, which starts its Task Type's default Loop ([ADR-0057](docs/adr/0057-choose-default-loops-by-task-type.md)), or through a When Clause on a Task Event. The Run's milestones then move the Task through its Team's Workflow States. A Task has no agent assignee, because Agents are Loop-step personas.
 
@@ -143,6 +143,8 @@ A Team's inbox for Tasks that have not yet entered its workflow. Triage is enabl
 - an Event, or a Run nobody launched by hand, created it;
 - a non-member moved it into the Team while it was open;
 - it was created from the Triage view.
+
+A follow-up Task a Run files does not land in Triage.
 
 Team views leave Triage Tasks out unless asked to include them.
 

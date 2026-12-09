@@ -28,7 +28,13 @@ import {
   users
 } from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
-import { KitmanEffectClient, type KitmanClientError, type TeamDetail, type TeamTask } from '@kitman-sh/sdk/effect'
+import {
+  KitmanEffectClient,
+  type KitmanClientError,
+  type TeamDetail,
+  type TeamTask,
+  type TeamTaskEdit
+} from '@kitman-sh/sdk/effect'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -543,6 +549,37 @@ scenario('Teams, Triage, the Inbox and agents, end to end through the SDK on Pos
         yield* statusOf(as(ada).editTeamTask(workspaceId, 'OPS-999', { title: 'Nobody' })),
         yield* statusOf(as(ada).createTaskThreadEntry('OPS-999', { kind: 'note', content: 'Nobody' }))
       ]).toEqual([404, 404, 404])
+    })
+  )
+
+  it.live('refuses Acceptance Criteria saved without the revision they were read at, or over a stale one', () =>
+    Effect.gen(function* () {
+      const team = yield* as(ada).createTeam(workspaceId, { name: 'Criteria', key: 'CRT' })
+      const task = yield* as(ada).createTeamTask(workspaceId, { teamId: team.id, title: 'Check the criteria' })
+
+      const statusOf = <A>(call: Effect.Effect<A, KitmanClientError>) =>
+        Effect.map(Effect.flip(call), error => error.status)
+
+      // SAFETY: the request breaks the edit's type on purpose, to show the API refuses it.
+      const unread: TeamTaskEdit = { acceptanceCriteria: ['It is read'] } as TeamTaskEdit
+
+      expect(yield* statusOf(as(ada).editTeamTask(workspaceId, task.key, unread))).toBe(422)
+
+      const saved = yield* as(ada).editTeamTask(workspaceId, task.key, {
+        acceptanceCriteria: ['It is read'],
+        expectedRevision: task.revision
+      })
+
+      expect(saved.acceptanceCriteria).toEqual(['It is read'])
+      expect(
+        yield* statusOf(
+          as(ada).editTeamTask(workspaceId, task.key, {
+            acceptanceCriteria: ['Stale'],
+            expectedRevision: task.revision
+          })
+        )
+      ).toBe(409)
+      expect((yield* as(ada).getTeamTask(workspaceId, task.key)).acceptanceCriteria).toEqual(['It is read'])
     })
   )
 

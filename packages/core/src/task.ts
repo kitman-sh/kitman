@@ -27,6 +27,14 @@ export const TaskOrigin = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('event'), eventId: Schema.String }),
   /** A Bug Task an alert's investigation made; its repeats find it by fingerprint. */
   Schema.Struct({ kind: Schema.Literal('alert'), fingerprint: Schema.String }),
+  /** A follow-up a Run filed for its source Task; one is open at a time per source Task and digest of kind and subject. */
+  Schema.Struct({
+    kind: Schema.Literal('follow_up'),
+    runId: Schema.String,
+    sourceTaskId: Schema.String,
+    followUpKind: Schema.String,
+    digest: Schema.String
+  }),
   Schema.Struct({
     kind: Schema.Literal('migrated'),
     previousKeys: Schema.Array(Schema.String),

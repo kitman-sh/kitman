@@ -641,6 +641,82 @@
       "definitions": {}
     }
   },
+  "followUp": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "acceptanceCriteria": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "promise": {
+            "type": "string"
+          },
+          "outOfScope": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "outcome": {
+            "type": "string",
+            "enum": ["feature", "bug", "refactor", "investigation", "docs", "migration", "performance"]
+          },
+          "existing": {
+            "type": "string",
+            "enum": ["keep", "add_criteria"]
+          }
+        },
+        "required": ["kind", "title", "body", "acceptanceCriteria"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "taskId": {
+            "type": "string"
+          },
+          "taskKey": {
+            "type": "string"
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "added": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["taskId", "taskKey", "created", "added"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
   "integrationBranch": {
     "request": {
       "dialect": "draft-2020-12",

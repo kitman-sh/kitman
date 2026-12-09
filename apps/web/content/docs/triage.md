@@ -40,7 +40,7 @@ Triage Rules sort incoming work before triage duty assigns it. A rule matches wh
 
 - the creator is one of some people;
 - the creator is, or is not, a member of the Team;
-- how the Task was made: by hand, from a plan, from a launch, by an Event, or migrated;
+- how the Task was made: by hand, from a plan, from a launch, by an Event, by an alert, as a Run’s follow-up, or migrated;
 - it has any or all of some Labels;
 - its priority is one of some priorities;
 - its repository is one of some repositories, or none;

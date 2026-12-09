@@ -534,6 +534,9 @@ export const tasks = pgTable(
     index('tasks_plan_ticket_run_idx')
       .on(sql`(${table.originJson} ->> 'runId')`)
       .where(sql`${table.originJson} ->> 'kind' = 'plan_ticket'`),
+    index('tasks_follow_up_idx')
+      .on(sql`(${table.originJson} ->> 'sourceTaskId')`, sql`(${table.originJson} ->> 'digest')`)
+      .where(sql`${table.originJson} ->> 'kind' = 'follow_up'`),
     uniqueIndex('tasks_team_number_uidx').on(table.teamId, table.number),
     uniqueIndex('tasks_id_workspace_id_uidx').on(table.id, table.workspaceId),
     uniqueIndex('tasks_workspace_task_key_uidx').on(table.workspaceId, table.taskKey),
@@ -2123,6 +2126,26 @@ export const runs = pgTable(
       sql`NOT ${table.claimable} OR (${table.snapshotId} IS NOT NULL AND ${table.snapshotDigest} IS NOT NULL AND ${table.closureId} IS NOT NULL AND ${table.closureDigest} IS NOT NULL AND ${table.admittedAt} IS NOT NULL)`
     )
   ]
+)
+
+/**
+ * Each `followUp` call of a Run by the SHA-256 hex digest of its Step name, with the result it returned, so a replay
+ * files nothing again. The result's Task is kept as data, not a reference, so the record lasts as long as its Run.
+ */
+export const followUpCalls = pgTable(
+  'follow_up_calls',
+  {
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    stepDigest: text('step_digest').notNull(),
+    taskId: text('task_id').notNull(),
+    taskKey: text('task_key').notNull(),
+    created: boolean('created').notNull(),
+    added: integer('added').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [primaryKey({ columns: [table.runId, table.stepDigest] })]
 )
 
 export const stepAttempts = pgTable(

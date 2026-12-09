@@ -215,7 +215,8 @@ describe('changing a Task', () => {
         new EditTask({
           ...change,
           title: 'Ship it now',
-          acceptanceCriteria: ['It ships']
+          acceptanceCriteria: ['It ships'],
+          expectedRevision: 1
         }),
         facts
       )
@@ -248,9 +249,32 @@ describe('changing a Task', () => {
     )
   })
 
+  test('edits Acceptance Criteria only at the revision they were read at, and refuses any edit naming a stale one', () => {
+    const task = existing()
+
+    expect(
+      decideTask(task, new EditTask({ ...change, acceptanceCriteria: ['Mine'], expectedRevision: 0 }), facts)
+    ).toEqual(Result.fail(new TaskChanged({ taskId: 'task-1', revision: 1 })))
+    expect(
+      Result.getOrThrow(
+        decideTask(task, new EditTask({ ...change, acceptanceCriteria: ['Mine'], expectedRevision: 1 }), facts)
+      ).map(event => event.task.acceptanceCriteria)
+    ).toEqual([['Mine']])
+    expect(decideTask(task, new EditTask({ ...change, acceptanceCriteria: ['Mine'] }), facts)).toEqual(
+      Result.fail(new TaskChanged({ taskId: 'task-1', revision: 1 }))
+    )
+    expect(decideTask(task, new EditTask({ ...change, title: 'Theirs', expectedRevision: 0 }), facts)).toEqual(
+      Result.fail(new TaskChanged({ taskId: 'task-1', revision: 1 }))
+    )
+  })
+
   test('removes the one empty Acceptance Criterion a Task has', () => {
     const [event] = Result.getOrThrow(
-      decideTask(existing({ acceptanceCriteria: [''] }), new EditTask({ ...change, acceptanceCriteria: [] }), facts)
+      decideTask(
+        existing({ acceptanceCriteria: [''] }),
+        new EditTask({ ...change, acceptanceCriteria: [], expectedRevision: 1 }),
+        facts
+      )
     )
 
     expect(event).toMatchObject({ _tag: 'TaskEdited', acceptanceCriteria: [], task: { acceptanceCriteria: [] } })

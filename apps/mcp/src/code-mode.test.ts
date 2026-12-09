@@ -1052,19 +1052,25 @@ describe('Code Mode MCP primitives', () => {
     })
   )
 
-  it.effect('host proxy requires expectedRevision with a Task description, and only with one', () =>
-    Effect.gen(function* () {
-      const host = createCodeModeHost({ executeCapability: () => Effect.sync(() => ({})) })
+  it.effect(
+    'host proxy requires expectedRevision with a Task description or Acceptance Criteria, and only with them',
+    () =>
+      Effect.gen(function* () {
+        const host = createCodeModeHost({ executeCapability: () => Effect.sync(() => ({})) })
 
-      const edit = (input: Record<string, string | number>) =>
-        host.dispatch('editTeamTask', { workspaceId: 'w', taskId: 't', input })
+        const edit = (input: Record<string, string | number | readonly string[]>) =>
+          host.dispatch('editTeamTask', { workspaceId: 'w', taskId: 't', input })
 
-      expect((yield* Effect.flip(edit({ description: 'Mine' }))).message).toContain(
-        'editTeamTask input.input is missing field expectedRevision, required with description'
-      )
-      yield* edit({ title: 'Ship it' })
-      yield* edit({ description: 'Mine', expectedRevision: 2 })
-    })
+        expect((yield* Effect.flip(edit({ description: 'Mine' }))).message).toContain(
+          'editTeamTask input.input is missing field expectedRevision, required with description'
+        )
+        expect((yield* Effect.flip(edit({ acceptanceCriteria: ['It ships'] }))).message).toContain(
+          'editTeamTask input.input is missing field expectedRevision, required with acceptanceCriteria'
+        )
+        yield* edit({ title: 'Ship it' })
+        yield* edit({ description: 'Mine', expectedRevision: 2 })
+        yield* edit({ acceptanceCriteria: ['It ships'], expectedRevision: 2 })
+      })
   )
 
   it.effect("host proxy passes on a Task's Promise and Out of scope list", () =>

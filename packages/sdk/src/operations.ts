@@ -815,7 +815,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['teamTasks', 'edit'],
     tags: ['tasks'],
     summary:
-      "Edit a Task's title, description, Acceptance Criteria, Promise or Out of scope list; an empty Promise removes it. A description requires `expectedRevision`, the revision the Task was read at: a missing one is invalid input, and a stale one fails with TaskChanged."
+      "Edit a Task's title, description, Acceptance Criteria, Promise or Out of scope list; an empty Promise removes it. `expectedRevision` is the revision the Task was read at: a description or Acceptance Criteria require it, so a missing one is invalid input, and any edit that passes a stale one fails with TaskChanged."
   },
   {
     name: 'changeTeamTaskState',

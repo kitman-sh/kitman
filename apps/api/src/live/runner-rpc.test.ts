@@ -619,6 +619,23 @@ describe('Runner RPC group', () => {
             answer: { taskId: 'task-1', created: true },
             result: { taskId: 'task-1', created: true }
           },
+          followUp: {
+            request: { kind: 'show', title: 'T', body: 'b', acceptanceCriteria: ['c'] },
+            reaches: [
+              'followUp',
+              {
+                step: 's',
+                kind: 'show',
+                title: 'T',
+                body: 'b',
+                acceptanceCriteria: ['c'],
+                subject: [],
+                existing: 'keep'
+              }
+            ],
+            answer: { taskId: 'task-1', taskKey: 'KIT-1', created: true, added: 0 },
+            result: { taskId: 'task-1', taskKey: 'KIT-1', created: true, added: 0 }
+          },
           integrationBranch: {
             request: { repoBindingId: 'repo-2' },
             reaches: ['integrationBranch', 'repo-2'],

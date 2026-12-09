@@ -1,10 +1,12 @@
 import { DeployRef, DeployStatus, DeployTargetName, DeployTargetRunning, runsDeployedTag } from '@kitman/core/deploy'
+import { encodeJsonStringSync } from '@kitman/core/json'
 import { MergedChangeRequest, RecordedRevert } from '@kitman/core/revert'
 import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import * as SchemaTransformation from 'effect/SchemaTransformation'
 import { CallableLoop } from '@kitman/core/kit-declarations'
+import { LoopOutcome } from './define'
 import { PlanTicket } from './plan'
 import type * as Duration from 'effect/Duration'
 import { deployTargetOrder } from './deploy-target-order'
@@ -135,6 +137,52 @@ export const AlertTaskResult = Schema.Struct({
 })
 
 export type AlertTaskResult = typeof AlertTaskResult.Type
+
+/** A Task that follows up the Run's Task, filed once per kind and subject while it is open. */
+export const FollowUpRequest = Schema.Struct({
+  /** What sort of follow-up it is, such as `show` or `minors`; `split` is the splitOff Step's and refused. */
+  kind: Schema.String.check(Schema.isPattern(/^[a-z0-9-]{1,40}$/)),
+  /** What it follows up, such as a criterion; with `kind`, it names the follow-up among its source Task's. */
+  subject: Schema.optionalKey(Schema.Array(Schema.String)),
+  title: Schema.String,
+  body: Schema.String,
+  acceptanceCriteria: Schema.Array(Schema.String),
+  promise: Schema.optionalKey(Schema.String),
+  outOfScope: Schema.optionalKey(Schema.Array(Schema.String)),
+  outcome: Schema.optionalKey(LoopOutcome),
+  /** What a call does with an open follow-up of its identity: `keep` it as it is, or `add_criteria` it lacks. */
+  existing: Schema.optionalKey(Schema.Literals(['keep', 'add_criteria']))
+})
+
+/** The follow-up Task; `added` counts the acceptance criteria appended to one that was open, else 0. */
+export const FollowUpResult = Schema.Struct({
+  taskId: Schema.String,
+  taskKey: Schema.String,
+  created: Schema.Boolean,
+  added: Schema.Int
+})
+
+export type FollowUpResult = typeof FollowUpResult.Type
+
+/** The longest `followUp` Step name in UTF-8 bytes, so its journal entry's key fits Postgres's index uncompressed. */
+export const followUpStepNameMaxBytes = 1024
+
+const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+
+/** Why neither the Run's journal nor Kitman can record a `followUp` call under `name`; undefined when both can. */
+export const followUpStepNameRefusal = (name: string) => {
+  const reason = name.includes('\u0000')
+    ? 'holds a NUL character'
+    : loneSurrogate.test(name)
+      ? 'holds a lone surrogate'
+      : new TextEncoder().encode(name).length > followUpStepNameMaxBytes
+        ? `is longer than ${followUpStepNameMaxBytes} bytes`
+        : undefined
+
+  return reason === undefined
+    ? undefined
+    : { code: 'follow_up_step_name_invalid', reason: `A followUp Step name ${reason}` }
+}
 
 export const BranchRequest = Schema.Struct({
   branch: Schema.String,
@@ -835,6 +883,27 @@ export const AlertTaskStep = defineStep({
   double: () => Effect.succeed({ taskId: 'task-alert', created: true })
 })
 
+export const FollowUpStep = defineStep({
+  id: 'followUp',
+  kind: 'create_tasks',
+  capability: 'create_tasks',
+  request: FollowUpRequest,
+  result: FollowUpResult,
+  refuseName: followUpStepNameRefusal,
+  doubleEachRun: () => {
+    const filed = new Map<string, number>()
+
+    return request =>
+      Effect.sync(() => {
+        const identity = encodeJsonStringSync([request.kind, ...(request.subject ?? [])])
+        const number = filed.get(identity) ?? filed.size + 1
+        filed.set(identity, number)
+
+        return { taskId: `task-follow-up-${number}`, taskKey: `TEST-${number}`, created: true, added: 0 }
+      })
+  }
+})
+
 export const IntegrationBranchStep = defineStep({
   id: 'integrationBranch',
   kind: 'branch',
@@ -1153,6 +1222,7 @@ export const hostSteps = [
   CommentStep,
   CreateTasksStep,
   AlertTaskStep,
+  FollowUpStep,
   IntegrationBranchStep,
   DeliveryBaseStep,
   MergeChangeRequestStep,
@@ -1237,6 +1307,15 @@ export const createTasks = CreateTasksStep.step
  * open, or within `windowHours` of its last conclusion, is recorded on the Task as another occurrence and `joined`.
  */
 export const alertTask = AlertTaskStep.step
+
+/**
+ * Files a Task that follows up the Run's Task, or its nearest ancestor Run's, in its Team's first backlog or unstarted
+ * state not marked for pickup, outside Triage and its rules, once per kind and subject while it is open. With
+ * `existing: 'add_criteria'` it appends to an open one the criteria it lacks. Fails with the code
+ * `follow_up_needs_task`, `follow_up_no_parked_state`, `follow_up_kind_reserved`, `follow_up_kind_invalid` or
+ * `follow_up_step_name_invalid`.
+ */
+export const followUp = FollowUpStep.step
 
 /**
  * The `branch` Step for the Run's integration branch on a repository, made from its base branch the first time. Its

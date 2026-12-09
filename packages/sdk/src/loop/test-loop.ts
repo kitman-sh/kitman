@@ -19,6 +19,7 @@ import type {
   CommentStep,
   CreateTasksStep,
   AlertTaskStep,
+  FollowUpStep,
   CallableLoopsStep,
   DeployTargetStep,
   LiveBranchesStep,
@@ -137,6 +138,7 @@ export type HostActivities = {
   readonly comment: { readonly run: RunOf<typeof CommentStep> }
   readonly createTasks: { readonly run: RunOf<typeof CreateTasksStep> }
   readonly alertTask: { readonly run: RunOf<typeof AlertTaskStep> }
+  readonly followUp: { readonly run: RunOf<typeof FollowUpStep> }
   readonly integrationBranch: { readonly run: RunOf<typeof IntegrationBranchStep> }
   readonly branch: { readonly run: RunOf<typeof BranchStep> }
   readonly mergeChangeRequest: {
@@ -187,6 +189,7 @@ const overriddenSteps = (
     comment: overrides.comment?.run,
     createTasks: overrides.createTasks?.run,
     alertTask: overrides.alertTask?.run,
+    followUp: overrides.followUp?.run,
     integrationBranch: overrides.integrationBranch?.run,
     deliveryBase:
       integrationBranch === undefined ? undefined : (_request, step) => integrationBranch({ base: true }, step),

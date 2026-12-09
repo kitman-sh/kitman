@@ -3,7 +3,7 @@ import type { TeamTask } from '@kitman-sh/sdk/effect'
 import { flushPromises } from '@vue/test-utils'
 import { Exit } from 'effect'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { applyTaskChange, type TaskChangeFrom, type TaskChangeOutcome } from '~/utils/task-atoms'
+import { applyTaskChange, type TaskChange, type TaskChangeFrom, type TaskChangeOutcome } from '~/utils/task-atoms'
 import TaskAcceptanceCriteria from './TaskAcceptanceCriteria.vue'
 
 type ToastAction = { readonly label?: string; readonly onClick?: (event?: MouseEvent) => void }
@@ -287,6 +287,23 @@ describe("a Task's acceptance criteria", () => {
     await flushPromises()
 
     expect(shown()).toEqual([blank, 'Second'])
+  })
+
+  test('save over the revision of the Task they were worked out from, so a stale save is refused', async () => {
+    const made = new Array<TaskChange | undefined>()
+
+    const change = (from: TaskChangeFrom) => {
+      made.push(from({ ...task, revision: 7 }))
+
+      return Promise.resolve<TaskChangeOutcome>(undefined)
+    }
+
+    const wrapper = await mountSuspended(TaskAcceptanceCriteria, { props: { task, change } })
+
+    await wrapper.get('[aria-label="Remove criterion 2"]').trigger('click')
+    await flushPromises()
+
+    expect(made).toEqual([{ kind: 'edit', edit: { acceptanceCriteria: [long], expectedRevision: 7 } }])
   })
 
   test('leave a blank criterion the Task holds alone when it is left untouched', async () => {

@@ -52,6 +52,7 @@ import {
   runners,
   runs,
   stepAttempts,
+  tasks,
   teamDeliverySettings,
   transcriptEntries,
   users,
@@ -59,6 +60,7 @@ import {
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
+import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import { BunServices } from '@effect/platform-bun'
 import { Notifications } from '@kitman/tasks/application'
@@ -94,6 +96,7 @@ import * as Schedule from 'effect/Schedule'
 import * as Stream from 'effect/Stream'
 import * as TestClock from 'effect/testing/TestClock'
 import { RpcClient, RpcTest } from 'effect/rpc'
+import { refusedStep } from '@kitman-sh/sdk/program'
 import { deployedLoop } from '@kitman/application/deployed-loop'
 import { type AgentBindings, AgentBindingsLive } from '../auth/agent-actor'
 import { BetterAuthService } from '../auth/auth'
@@ -3099,6 +3102,129 @@ contract('Runner RPC group against Postgres', () => {
 
         expect(refusals.map(refusal => (isRunnerRpcError(refusal) ? refusal.status : refusal._tag))).toEqual([403, 404])
       }).pipe(Effect.scoped),
+    30_000
+  )
+
+  it.live(
+    'answers a followUp sent twice through RunHostStep once, also after its Task was completed',
+    () =>
+      Effect.gen(function* () {
+        const runner = yield* inRuntime(ownRunner('follow-up', 'workspace'))
+        const team = `${runner.workspaceId}-team`
+        const source = `${runner.workspaceId}-source`
+
+        const run = yield* inRuntime(
+          Effect.gen(function* () {
+            const db = yield* Db
+
+            yield* seedTeam(db, { workspaceId: runner.workspaceId, teamId: team, key: 'FUP' })
+            yield* seedTask(db, { id: source, workspaceId: runner.workspaceId, teamId: team, key: 'FUP', number: 1 })
+            yield* Effect.provide(
+              deployedLoop({
+                workspaceId: runner.workspaceId,
+                digest: digestSha256(`${runner.workspaceId}:loop`, 'hex'),
+                loopSlug: 'shows',
+                manifest: { id: 'shows', capabilities: ['create_tasks'], checkout: 'none' },
+                bundle: 'fixture'
+              }),
+              kitmanDb
+            )
+
+            const admitted = yield* (yield* ProgramRunStore).admit({
+              workspaceId: runner.workspaceId,
+              teamId: team,
+              loop: 'shows',
+              input: {},
+              actor: { actorType: 'human', actorId: 'user-1' },
+              requestedByUserId: 'user-1'
+            })
+
+            yield* db.update(runs).set({ taskId: source }).where(eq(runs.id, admitted.id))
+
+            return admitted
+          })
+        )
+
+        const rpc = yield* rpcClient
+
+        const { workUnit: work } = yield* RpcClient.withHeaders(
+          rpc.Claim({ runnerReplicaId: runner.replicaId, capacitySlot: 'slot-1', idempotencyKey: `${id}-follow-up` }),
+          { authorization: `Bearer agent:${runner.agentId}`, 'x-kitman-runner-id': runner.runnerId, ...protocol }
+        )
+
+        if (work?.kind !== 'orchestration' || work.runId !== run.id || work.program === undefined)
+          return yield* new TestFailure({ message: "expected the follow-up Run's orchestration Work Unit" })
+
+        const asProgram = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          RpcClient.withHeaders(effect, {
+            authorization: `Bearer ${work.program?.credential}`,
+            'x-kitman-runner-id': runner.runnerId,
+            'x-kitman-rpc-protocol': '1'
+          })
+
+        const lease = {
+          workUnitId: work.id,
+          leaseOwnerId: work.lease.leaseOwnerId,
+          runnerReplicaId: work.lease.runnerReplicaId,
+          leaseId: work.lease.leaseId,
+          attempt: work.lease.attempt,
+          fencingToken: work.lease.fencingToken,
+          capacitySlot: work.lease.capacitySlot
+        }
+
+        const request = {
+          kind: 'show',
+          subject: ['It shows'],
+          title: 'Show: it shows',
+          body: '',
+          acceptanceCriteria: ['It shows']
+        }
+
+        const followUp = (step: string, kind: string) =>
+          asProgram(rpc.RunHostStep({ lease, step, hostStep: 'followUp', request: { ...request, kind } }))
+
+        const filedTasks = Effect.flatMap(Db, db =>
+          db
+            .select({ id: tasks.id })
+            .from(tasks)
+            .where(and(eq(tasks.workspaceId, runner.workspaceId), sql`${tasks.originJson} ->> 'kind' = 'follow_up'`))
+        )
+
+        const first = yield* followUp('show-0', 'show')
+
+        expect(first).toEqual({ taskId: expect.any(String), taskKey: 'FUP-2', created: true, added: 0 })
+        expect(yield* followUp('show-0', 'show')).toEqual(first)
+
+        yield* inRuntime(
+          Effect.flatMap(Db, db => db.update(tasks).set({ stateCategory: 'completed' }).where(eq(tasks.teamId, team)))
+        )
+
+        expect(yield* followUp('show-0', 'show')).toEqual(first)
+        expect(yield* inRuntime(filedTasks)).toHaveLength(1)
+
+        const refused = yield* Effect.flip(followUp('split', 'split'))
+
+        expect(
+          isRunnerRpcError(refused) && { code: refused.code, status: refused.status, refused: refusedStep(refused) }
+        ).toEqual({ code: 'follow_up_kind_reserved', status: 400, refused: true })
+
+        const invalid = yield* Effect.flip(followUp('invalid', 'Show'))
+
+        expect(
+          isRunnerRpcError(invalid) && { code: invalid.code, status: invalid.status, refused: refusedStep(invalid) }
+        ).toEqual({ code: 'follow_up_kind_invalid', status: 400, refused: true })
+
+        const unjournalable = yield* Effect.flip(followUp('show\u00000', 'show'))
+
+        expect(
+          isRunnerRpcError(unjournalable) && {
+            code: unjournalable.code,
+            status: unjournalable.status,
+            refused: refusedStep(unjournalable)
+          }
+        ).toEqual({ code: 'follow_up_step_name_invalid', status: 400, refused: true })
+        expect(yield* inRuntime(filedTasks)).toHaveLength(1)
+      }),
     30_000
   )
 })

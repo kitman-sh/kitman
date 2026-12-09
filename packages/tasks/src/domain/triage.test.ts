@@ -102,6 +102,13 @@ describe('Triage routing', () => {
     )
   })
 
+  test('a Run’s follow-up Task goes where it was asked, whoever launched the Run or nobody', () => {
+    const origin = { kind: 'follow_up', runId: 'r1', sourceTaskId: 't1', followUpKind: 'show', digest: 'd' } as const
+
+    expect(triageReason(team, { origin, members })).toBeUndefined()
+    expect(triageReason(team, { origin, person: 'outsider', members })).toBeUndefined()
+  })
+
   test('a Task from a Run a member launched goes where it was asked', () => {
     expect(
       triageReason(team, { origin: { kind: 'plan_ticket', runId: 'r1', ticketKey: 'T1' }, person: 'member', members })

@@ -27,7 +27,7 @@ export const triageReason = (
     readonly fromTriage?: boolean
   }
 ): TriageReason | undefined => {
-  if (!team.triageEnabled) return undefined
+  if (!team.triageEnabled || intake.origin.kind === 'follow_up') return undefined
 
   if (intake.origin.kind === 'event') return 'event'
 
@@ -45,7 +45,15 @@ export const TriageRuleId = Schema.String.pipe(Schema.brand('TriageRuleId'))
 
 export type TriageRuleId = typeof TriageRuleId.Type
 
-export const OriginKind = Schema.Literals(['manual', 'plan_ticket', 'launch', 'event', 'alert', 'migrated'])
+export const OriginKind = Schema.Literals([
+  'manual',
+  'plan_ticket',
+  'launch',
+  'event',
+  'alert',
+  'follow_up',
+  'migrated'
+])
 
 const nonEmpty = <S extends Schema.Top>(item: S) => Schema.Array(item).check(Schema.isMinLength(1))
 

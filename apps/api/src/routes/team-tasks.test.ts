@@ -923,7 +923,7 @@ describe('Task routes', () => {
       expect(missing.json).toMatchObject({
         error: {
           message:
-            'Invalid body field expectedRevision: required with a description: read the Task and pass its revision'
+            'Invalid body field expectedRevision: required with a description or Acceptance Criteria: read the Task and pass its revision'
         }
       })
       expect(edited).toEqual([])
