@@ -122,6 +122,26 @@ const documentOf = (schema: JsonObject): Document => ({
   defs: RuntimeType.isJsonObject(schema.$defs) ? schema.$defs : {}
 })
 
+/** A pointer's tokens below `$defs`: the URI fragment percent-decoded, split on /, then each token's ~1 and ~0 unescaped. */
+const pointerTokens = (escaped: string) => {
+  const decoded = (() => {
+    try {
+      return decodeURIComponent(escaped)
+    } catch {
+      return escaped
+    }
+  })()
+
+  return decoded.split('/').map(token => token.replaceAll('~1', '/').replaceAll('~0', '~'))
+}
+
+const pointed = (defs: JsonObject, tokens: readonly string[]): JsonValue | undefined =>
+  tokens.reduce<JsonValue | undefined>((node, token) => {
+    if (Array.isArray(node)) return /^(0|[1-9]\d*)$/.test(token) ? node[Number(token)] : undefined
+
+    return RuntimeType.isJsonObject(node) && Object.hasOwn(node, token) ? node[token] : undefined
+  }, defs)
+
 const resolved = (value: JsonValue | undefined, defs: JsonObject, seen = new Set<string>()): JsonObject => {
   if (!RuntimeType.isJsonObject(value)) return {}
   const ref = value.$ref
@@ -129,7 +149,27 @@ const resolved = (value: JsonValue | undefined, defs: JsonObject, seen = new Set
   if (!RuntimeType.isString(ref) || !ref.startsWith('#/$defs/') || seen.has(ref)) return value
   seen.add(ref)
 
-  return resolved(defs[ref.slice('#/$defs/'.length)], defs, seen)
+  return resolved(pointed(defs, pointerTokens(ref.slice('#/$defs/'.length))), defs, seen)
+}
+
+/** The property names of each object a schema admits, following `$ref` and splitting a union into its members. */
+export const declaredVariants = (schema: JsonObject): readonly (readonly string[])[] => {
+  const { defs } = documentOf(schema)
+
+  const variantsOf = (value: JsonValue | undefined, seen: ReadonlySet<JsonObject>): readonly (readonly string[])[] => {
+    const member = resolved(value, defs)
+
+    if (seen.has(member)) return []
+    const within = new Set(seen).add(member)
+    const own = RuntimeType.isJsonObject(member.properties) ? Object.keys(member.properties) : []
+    const members = [member.anyOf, member.oneOf].flatMap(union => (Array.isArray(union) ? union : []))
+
+    if (members.length === 0) return [own]
+
+    return members.flatMap(union => variantsOf(union, within).map(names => [...own, ...names]))
+  }
+
+  return variantsOf(schema, new Set())
 }
 
 const alternatives = (schema: JsonObject) => (Array.isArray(schema.anyOf) ? schema.anyOf : undefined)

@@ -835,6 +835,13 @@ describe("each Loop's own Intent", () => {
     for (const [loop, intent] of Object.entries(declaredIntents)) expect(manifestOf(loop).intent).toEqual(intent)
   })
 
+  it("declares reviewsScope for Build alone, so Hillclimb's criteria stay with the final Judgement", () => {
+    expect(manifestOf('build').reviewsScope).toBe(true)
+
+    for (const loop of built.declarations.loops.filter(declared => declared.id !== 'build'))
+      expect(loop.reviewsScope, loop.id).toBeUndefined()
+  })
+
   it('leaves no shipped Loop with the default goal', () => {
     for (const loop of built.declarations.loops) {
       expect(loop.intent, loop.id).not.toEqual({ goal: `Run the ${loop.id} Loop`, doneWhen: [] })

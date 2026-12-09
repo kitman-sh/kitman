@@ -93,6 +93,7 @@ const harness = (input: {
   readonly boundaries: readonly Boundary[]
   readonly fact?: Partial<RunFact>
   readonly runnerOnline?: boolean
+  readonly intent?: Intent
 }) => {
   let judgements: JudgementRecord[] = []
   const reports: DriftReport[] = []
@@ -129,7 +130,13 @@ const harness = (input: {
         }),
         Layer.succeed(IntentStore)({
           latest: () =>
-            Effect.succeed({ runId, intent, change: 'seeded', author: { actorType: 'user', actorId: 'u' }, at }),
+            Effect.succeed({
+              runId,
+              intent: input.intent ?? intent,
+              change: 'seeded',
+              author: { actorType: 'user', actorId: 'u' },
+              at
+            }),
           history: () => Effect.succeed([]),
           append: () => Effect.void,
           lock: () => Effect.void,
@@ -316,4 +323,104 @@ describe('Judgements', () => {
       expect(closed.notified).toEqual([])
     })
   )
+
+  describe('of a Run whose manifest has reviewsScope', () => {
+    const criteria = ['It says hello', 'It is documented']
+    const repeating: Intent = { ...intent, goal: 'Add a greeting that says hello', doneWhen: criteria }
+    const record = { head: 'abc', criteria }
+
+    const doneWhenNotMet = [
+      { item: 1, verdict: 'not_met' as const },
+      { item: 2, verdict: 'met' as const }
+    ]
+
+    const scopeReviewed = (judge: JudgeOutput) =>
+      Effect.gen(function* () {
+        const judged = harness({
+          boundaries: [writeBoundary(0)],
+          intent: repeating,
+          fact: {
+            output: { revision: 'abc', scope: { met: true, unmet: [], judged: record } },
+            reviewedCriteria: criteria
+          }
+        })
+
+        yield* judged.finishAndJudge(judge)
+
+        return judged
+      })
+
+    it.effect('leaves the done-when list to its review when the record is of the delivered head', () =>
+      Effect.gen(function* () {
+        const judged = yield* scopeReviewed({
+          constraints: [],
+          goal: 'met',
+          goalMiss: 'none',
+          doneWhen: doneWhenNotMet
+        })
+
+        expect(judged.briefs[0]).not.toContain('Done when')
+        expect(judged.briefs[0]).toContain("The Run's own review has decided which parts of the goal's work are done")
+        expect(judged.alignments).toMatchObject([
+          {
+            verdict: 'aligned',
+            reasons: [
+              "The goal was met and every constraint holds; the Run's own review settles its acceptance criteria"
+            ]
+          }
+        ])
+      })
+    )
+
+    it.effect('is aligned on a goal not met with part_undone, and not aligned on nothing delivered or other work', () =>
+      Effect.gen(function* () {
+        const undone = yield* scopeReviewed({ constraints: [], goal: 'not_met', goalMiss: 'part_undone' })
+
+        expect(undone.alignments).toMatchObject([{ verdict: 'aligned' }])
+
+        for (const goalMiss of ['nothing_delivered', 'different_work'] as const) {
+          const missed = yield* scopeReviewed({ constraints: [], goal: 'not_met', goalMiss })
+
+          expect(missed.alignments).toMatchObject([
+            { verdict: 'not_aligned', reasons: [`Goal not met: ${repeating.goal}`] }
+          ])
+        }
+      })
+    )
+
+    it.effect.each([
+      ['has no scope', { output: { revision: 'abc' } }],
+      [
+        'has a scope met with no judged record, as a carried or built one',
+        { output: { revision: 'abc', scope: { met: true, unmet: [] } } }
+      ],
+      [
+        'has a record of another head',
+        { output: { revision: 'abc', scope: { met: true, unmet: [], judged: { ...record, head: 'older' } } } }
+      ],
+      [
+        'has a record lacking a done-when item',
+        {
+          output: {
+            revision: 'abc',
+            scope: { met: true, unmet: [], judged: { ...record, criteria: ['It says hello'] } }
+          },
+          reviewedCriteria: ['It says hello']
+        }
+      ],
+      [
+        'is on a Task of a private Team',
+        { privateTeam: true, output: { revision: 'abc', scope: { met: true, unmet: [] } } }
+      ]
+    ] as const)('judges every done-when item when its Output %s', ([, fact]) =>
+      Effect.gen(function* () {
+        const judged = harness({ boundaries: [writeBoundary(0)], intent: repeating, fact })
+
+        yield* judged.finishAndJudge({ constraints: [], goal: 'met', doneWhen: doneWhenNotMet })
+
+        expect(judged.briefs[0]).toContain('Done when:\n\n1. It says hello\n2. It is documented')
+        expect(judged.alignments).toMatchObject([{ verdict: 'not_aligned', reasons: ['Not done: It says hello'] }])
+      })
+    )
+  })
 })

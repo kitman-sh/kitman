@@ -313,6 +313,7 @@ const build = defineLoop({
   version: '4.2.0',
   title: 'Build',
   intent: 'task',
+  reviewsScope: true,
   description: 'Implements a Task or words, reviews and fixes the change, and opens a ChangeRequest with its evidence.',
   input: BuildInput,
   output: BuildOutput,

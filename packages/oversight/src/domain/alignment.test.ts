@@ -113,3 +113,33 @@ describe('deriveAlignment', () => {
     ).toEqual(['The final Judgement was skipped: No Runner'])
   })
 })
+
+describe('deriveAlignment of a scope-reviewed Run', () => {
+  const reviewed = (goal: NonNullable<JudgementReading['goal']>): FinalJudgement => ({
+    kind: 'judged',
+    reading: {
+      constraints: [{ constraintId: 'plan:1', verdict: 'holds', citations: [] }],
+      goal,
+      doneWhen: ['not_met'],
+      scopeReviewed: true
+    }
+  })
+
+  it('ignores the done-when list, whatever the judge returned', () => {
+    expect(deriveAlignment({ intent, reports: [], rulesChecked: true, judgement: reviewed('met') })).toEqual({
+      verdict: 'aligned',
+      reasons: ["The goal was met and every constraint holds; the Run's own review settles its acceptance criteria"]
+    })
+  })
+
+  it('is not aligned on a goal read as not met or an open blocking Drift Report', () => {
+    expect(deriveAlignment({ intent, reports: [], rulesChecked: true, judgement: reviewed('not_met') })).toEqual({
+      verdict: 'not_aligned',
+      reasons: ['Goal not met: Add SSO']
+    })
+    expect(
+      deriveAlignment({ intent, reports: [report(scope, 'open')], rulesChecked: true, judgement: reviewed('met') })
+        .verdict
+    ).toBe('not_aligned')
+  })
+})

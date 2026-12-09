@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import * as DateTime from 'effect/DateTime'
+import * as Result from 'effect/Result'
+import * as Schema from 'effect/Schema'
 import { boundChange, boundOutput, type DriftReport } from './drift'
 import type { Constraint, Intent } from './intent'
+import { validateAgentOutput } from '@kitman/core/step-brief'
 import {
   evidencePaths,
+  isScopeReviewed,
   judgeBrief,
   readJudgement,
   renderEvidence,
   settleSemanticReports,
-  type JudgeOutput
+  withoutStrayDoneWhen,
+  JudgeOutput
 } from './judgement'
 
 const semantic = (id: string, text: string, severity: Constraint['severity'] = 'block'): Constraint => ({
@@ -550,5 +555,133 @@ describe('settleSemanticReports', () => {
     expect(
       settleSemanticReports({ reports: [open], intent, reading: reading('unverified'), truncated: false, at })
     ).toEqual([])
+  })
+})
+
+describe('a scope-reviewed Run', () => {
+  const repeating: Intent = {
+    ...intent,
+    goal: 'Add a greeting. It says hello and it is documented.',
+    doneWhen: ['It says hello', 'It is documented']
+  }
+
+  const runOutput = boundOutput('{"revision":"abc"}')
+
+  it('is one whose review recorded every done-when item, trimmed and without blank items', () => {
+    expect(isScopeReviewed(repeating, ['It says hello', 'It is documented', 'Another'])).toBe(true)
+    expect(
+      isScopeReviewed({ ...repeating, doneWhen: ['  It says hello ', '', '   ', 'It is documented'] }, [
+        'It says hello',
+        'It is documented'
+      ])
+    ).toBe(true)
+    expect(isScopeReviewed(repeating, ['It says hello'])).toBe(false)
+    expect(isScopeReviewed(repeating, [' It says hello ', 'It is documented'])).toBe(false)
+    expect(isScopeReviewed(repeating, undefined)).toBe(false)
+  })
+
+  it('is asked whether it delivered its goal, with no done-when item, and for goalMiss', () => {
+    const brief = judgeBrief({ intent: repeating, runOutput, final: true, scopeReviewed: true })
+
+    expect(brief.instruction).toContain(`Goal: ${repeating.goal}`)
+    expect(brief.instruction).toContain('Out of scope: SAML')
+    expect(brief.instruction).not.toContain('Done when')
+    expect(brief.instruction).not.toContain('1. It says hello')
+    expect(brief.instruction).toContain("The Run's own review has decided which parts of the goal's work are done")
+
+    for (const miss of ['none', 'nothing_delivered', 'different_work', 'part_undone'])
+      expect(brief.instruction).toContain(`\`${miss}\``)
+
+    expect(brief.outputSchema).toMatchObject({ required: ['constraints', 'goal', 'goalMiss'] })
+    expect(brief.outputSchema.properties).not.toHaveProperty('doneWhen')
+  })
+
+  it('is asked as today, with no goalMiss, when it is not scope-reviewed', () => {
+    const brief = judgeBrief({ intent: repeating, runOutput, final: true, scopeReviewed: false })
+
+    expect(brief.instruction).toContain('Done when:\n\n1. It says hello\n2. It is documented')
+    expect(brief.outputSchema).toMatchObject({ required: ['constraints', 'goal', 'doneWhen'] })
+    expect(brief.outputSchema.properties).not.toHaveProperty('goalMiss')
+  })
+
+  it.each([
+    ['part_undone', 'met'],
+    ['none', 'met'],
+    [undefined, 'met'],
+    ['nothing_delivered', 'not_met'],
+    ['different_work', 'not_met']
+  ] as const)('reads not_met with goalMiss %s as %s, and no done-when verdicts', (goalMiss, goal) => {
+    const output: JudgeOutput = {
+      constraints: [],
+      goal: 'not_met',
+      ...(goalMiss === undefined ? undefined : { goalMiss }),
+      doneWhen: [{ item: 1, verdict: 'not_met' }]
+    }
+
+    const reading = readJudgement({ intent: repeating, runOutput, output, final: true, scopeReviewed: true })
+
+    expect(reading.goal).toBe(goal)
+    expect(reading.scopeReviewed).toBe(true)
+    expect(reading.doneWhen).toBeUndefined()
+  })
+
+  it('takes a submission with stray done-when verdicts, dropping them, and reads the goal met', () => {
+    const { outputSchema } = judgeBrief({ intent: repeating, runOutput, final: true, scopeReviewed: true })
+
+    const submitted = {
+      constraints: [],
+      goal: 'met',
+      goalMiss: 'none',
+      doneWhen: [{ item: 1, verdict: 'not_met' }]
+    } as const
+
+    expect(validateAgentOutput(outputSchema, submitted)).toMatchObject({ ok: false })
+
+    const asked = withoutStrayDoneWhen(outputSchema, submitted)
+
+    expect(asked).not.toHaveProperty('doneWhen')
+    expect(validateAgentOutput(outputSchema, asked)).toEqual({ ok: true })
+
+    const decoded = Schema.decodeUnknownResult(JudgeOutput)(asked)
+
+    expect(
+      Result.isSuccess(decoded) &&
+        readJudgement({ intent: repeating, runOutput, output: decoded.success, final: true, scopeReviewed: true })
+    ).toMatchObject({ goal: 'met', scopeReviewed: true })
+  })
+
+  it.each([
+    [
+      'an ordinary final with a goalMiss',
+      { final: true, scopeReviewed: false },
+      { constraints: [], goal: 'met', goalMiss: 'nothing_delivered', doneWhen: [] }
+    ],
+    [
+      'a scope-reviewed final with another undeclared field',
+      { final: true, scopeReviewed: true },
+      { constraints: [], goal: 'met', goalMiss: 'none', notes: 'extra' }
+    ],
+    ['a Step boundary with a goal', { final: false, scopeReviewed: false }, { constraints: [], goal: 'not_met' }]
+  ] as const)('still refuses %s, so the judge can repair it', (_case, asked, submitted) => {
+    const { outputSchema } = judgeBrief({ intent: repeating, runOutput, ...asked })
+
+    const kept = withoutStrayDoneWhen(outputSchema, submitted)
+
+    expect(kept).toEqual(submitted)
+    expect(validateAgentOutput(outputSchema, kept)).toMatchObject({ ok: false })
+  })
+
+  it('keeps unverified, and reads met on cut evidence as unverified', () => {
+    const read = (goal: NonNullable<JudgeOutput['goal']>, evidence = runOutput) =>
+      readJudgement({
+        intent: repeating,
+        runOutput: evidence,
+        output: { constraints: [], goal, goalMiss: 'none' },
+        final: true,
+        scopeReviewed: true
+      }).goal
+
+    expect(read('unverified')).toBe('unverified')
+    expect(read('met', { ...runOutput, truncated: true })).toBe('unverified')
   })
 })

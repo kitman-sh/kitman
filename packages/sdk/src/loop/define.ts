@@ -14,7 +14,7 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import type { WorkflowEngine } from 'effect/workflow'
 import type { LoopRunContext } from './run-context'
-import { roleMisfit, roleSchemas } from './role'
+import { declaredVariants, roleMisfit, roleSchemas } from './role'
 import type { LoopHost, LoopRun } from './steps'
 import type { LoopCheck } from './test-loop'
 import type { KitmanHostStep } from './activities'
@@ -100,6 +100,11 @@ export type LoopDefinition<In, Out, E> = {
    * declared non-blank goal and list. Left out, the goal is `Run the <id> Loop`.
    */
   readonly intent?: 'task' | { readonly goal: string; readonly doneWhen?: readonly string[] }
+  /**
+   * Whenever the Loop's own review judged the Task's scope, its Output holds that review's scope, unchanged, as `scope`
+   * and the head the Run delivered as `revision`. Only beside `intent: 'task'`.
+   */
+  readonly reviewsScope?: boolean
   /**
    * The role it plays, whose powers the control plane gives any Loop that declares it: `review` approves a
    * ChangeRequest's head, is reused and covers a fix, as Kitman's Review does; `release` delivers a Project, as
@@ -273,6 +278,32 @@ const declaredIntent = <In, Out, E>(definition: LoopDefinition<In, Out, E>) =>
     return { goal: declared.goal.trim(), doneWhen: [...(declared.doneWhen ?? [])] }
   })
 
+/** `reviewsScope` promises a `scope` and `revision` in the Output of a Run on a Task. */
+const holdsReviewedScope = <In, Out, E>(
+  definition: LoopDefinition<In, Out, E>,
+  intent: LoopManifest['intent'],
+  output: typeof JsonObjectSchema.Type
+) =>
+  Effect.gen(function* () {
+    const invalid = (reason: string) =>
+      new ManifestInvalid({ loop: definition.id, message: `Loop "${definition.id}": ${reason}` })
+
+    if (!Schema.is(Schema.Boolean)(definition.reviewsScope)) return yield* invalid('reviewsScope must be a boolean')
+
+    if (!definition.reviewsScope) return
+
+    if (intent !== 'task') return yield* invalid("reviewsScope is allowed only beside intent: 'task'")
+
+    const variants = declaredVariants(output)
+
+    for (const field of ['scope', 'revision'])
+      if (!variants.some(fields => fields.includes(field)))
+        return yield* invalid(`reviewsScope needs a ${field} property in the Output schema`)
+
+    if (!variants.some(fields => fields.includes('scope') && fields.includes('revision')))
+      return yield* invalid('reviewsScope needs an Output variant with both a scope and a revision property')
+  })
+
 /** The data the control plane reads from a Loop, made without calling `run`. */
 export const loopManifest = <In, Out, E>(
   definition: LoopDefinition<In, Out, E>
@@ -299,6 +330,8 @@ export const loopManifest = <In, Out, E>(
 
     if (definition.role !== undefined) yield* carriesRole(definition.id, definition.role, { input, output })
 
+    if (definition.reviewsScope !== undefined) yield* holdsReviewedScope(definition, intent, output)
+
     return {
       id: definition.id,
       title: definition.title,
@@ -309,6 +342,7 @@ export const loopManifest = <In, Out, E>(
       ...(definition.outcome === undefined ? undefined : { outcome: definition.outcome }),
       ...(definition.role === undefined ? undefined : { role: definition.role }),
       intent,
+      ...(definition.reviewsScope === undefined ? undefined : { reviewsScope: definition.reviewsScope }),
       agents: definition.agents,
       checkout: definition.checkout,
       when: yield* namedWhenClauses(definition.id, definition.when ?? []),

@@ -52,6 +52,8 @@ import {
 import { and, asc, countDistinct, desc, eq, inArray, isNull, like } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
+import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
 import { KitmanDb } from './db'
 import { ApplicationError } from './errors'
 import { platformJudge } from './judge-agent'
@@ -113,9 +115,8 @@ const kitPrivateToAnotherTeam = (db: Queryable, run: typeof runs.$inferSelect) =
   })
 
 /** What the Run's manifest declares, as far as the Run's own Team may read it. */
-const loopIntentOf = (db: Queryable, run: typeof runs.$inferSelect) =>
+const loopIntentOf = (db: Queryable, run: typeof runs.$inferSelect, manifest: JsonValue | undefined) =>
   Effect.gen(function* () {
-    const manifest = yield* runManifest(db, run)
     const intent = RuntimeType.isJsonObject(manifest) ? manifest.intent : undefined
 
     if (!declaresIntent(intent)) return undefined
@@ -125,8 +126,33 @@ const loopIntentOf = (db: Queryable, run: typeof runs.$inferSelect) =>
       : intent
   })
 
+/** The record a review's scope seat left of judging the criteria Kitman gave it, beside the head the Run delivered. */
+const ReviewedScopeRecord = Schema.Struct({
+  revision: Schema.String,
+  scope: Schema.Struct({
+    met: Schema.Boolean,
+    judged: Schema.Struct({ head: Schema.String, criteria: Schema.Array(Schema.String) })
+  })
+})
+
+/**
+ * The criteria a Loop declaring `reviewsScope` recorded its own review judging, on the head its Output delivered;
+ * undefined without that record.
+ */
+export const reviewedCriteriaOf = (
+  manifest: JsonValue | undefined,
+  output: JsonValue | undefined
+): readonly string[] | undefined => {
+  if (!RuntimeType.isJsonObject(manifest) || manifest.reviewsScope !== true) return undefined
+  const record = Schema.decodeUnknownOption(ReviewedScopeRecord)(output)
+
+  return Option.isSome(record) && record.value.scope.judged.head === record.value.revision
+    ? record.value.scope.judged.criteria
+    : undefined
+}
+
 /** Oversight's view of a Run: the Run row, its Loop and its Task as the ContextPack reads it. */
-const runFactsOn = (db: Queryable) =>
+export const runFactsOn = (db: Queryable) =>
   Layer.succeed(RunFacts)({
     run: runId =>
       Effect.gen(function* () {
@@ -152,7 +178,10 @@ const runFactsOn = (db: Queryable) =>
 
         const deliveryOwnerUserId = deliveryOwnerOf(run)
 
-        const intent = yield* loopIntentOf(db, run)
+        const manifest = yield* runManifest(db, run)
+        const intent = yield* loopIntentOf(db, run, manifest)
+        const output = run.status === 'completed' && run.outputJson !== null ? run.outputJson : undefined
+        const reviewedCriteria = reviewedCriteriaOf(manifest, output)
 
         return {
           id: run.id,
@@ -168,7 +197,8 @@ const runFactsOn = (db: Queryable) =>
           settled: settledStatuses.includes(run.status),
           completed: run.status === 'completed',
           ...(run.inputJson === null ? undefined : { input: run.inputJson }),
-          ...(run.status === 'completed' && run.outputJson !== null ? { output: run.outputJson } : undefined),
+          ...(output === undefined ? undefined : { output }),
+          ...(reviewedCriteria === undefined ? undefined : { reviewedCriteria }),
           closed: run.latestClosureJson !== null,
           // A program Run admits its agent work background-routed; nothing routes it foreground yet.
           routing: 'background',

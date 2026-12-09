@@ -57,6 +57,7 @@ import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { KitmanDb } from './db'
 import { decodeInstantCursor, encodeInstantCursor } from './instant-cursor'
 import { notify } from './notifications'
+import { isJudgement } from './oversight'
 import type { RunFileScope } from './run-file.store'
 import { settleAgentStep, type Transaction } from './program-journal'
 import { attended, defaultDueAt, fullAuto, takeDueDefault } from './program-run/questions'
@@ -65,6 +66,7 @@ import { leaseHolderServes } from './runner-eligibility'
 import { SecretStore } from './secret.store'
 import { stepFailedCheck, stepFailedChecks, type StepFailedCheckOutput } from './step-checks'
 import { Notifications } from '@kitman/tasks/application'
+import { withoutStrayDoneWhen } from '@kitman/oversight'
 
 export type StepQuestion = QuestionRecommendation & {
   readonly prompt: string
@@ -858,7 +860,8 @@ export const RunServiceLive = Layer.effect(
         Effect.gen(function* () {
           const row = yield* runningAttempt(input)
           const brief = yield* requiredBrief(row)
-          const cited = runFileReferences(brief.outputSchema, input.output).map(reference => reference.id)
+          const output = isJudgement(row) ? withoutStrayDoneWhen(brief.outputSchema, input.output) : input.output
+          const cited = runFileReferences(brief.outputSchema, output).map(reference => reference.id)
 
           const files =
             cited.length === 0
@@ -877,8 +880,8 @@ export const RunServiceLive = Layer.effect(
 
           return yield* submitProgramOutput(
             row,
-            redact === undefined ? input.output : redact(input.output),
-            validateAgentOutput(brief.outputSchema, input.output, { runId: row.runId, files })
+            redact === undefined ? output : redact(output),
+            validateAgentOutput(brief.outputSchema, output, { runId: row.runId, files })
           )
         }).pipe(noticed)
     })

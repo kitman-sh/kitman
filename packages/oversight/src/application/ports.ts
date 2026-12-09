@@ -31,6 +31,8 @@ export type RunFact = {
   readonly input?: unknown
   /** A completed Run's own Output. */
   readonly output?: unknown
+  /** The criteria its own review recorded judging on the head the Run delivered; only for a Loop that declares `reviewsScope`. */
+  readonly reviewedCriteria?: readonly string[]
   /** What the Run's stored Loop manifest declares; absent for a Kit built before Loops declared one. */
   readonly intent?: LoopIntent
   /** The Task as its ContextPack reads it. */

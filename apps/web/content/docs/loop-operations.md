@@ -73,11 +73,13 @@ When a check finds a breach, Kitman steers the Run with a Correction: a fixed on
 
 ## Alignment
 
-When a Run completes, Kitman checks its rules on the last change and runs one final Judgement of the goal, each done-when item and each constraint. The judge sees the last agent Step's evidence and the Run's own Output, and for a Child Run the input its parent called it with. The Run's Alignment is one of three values:
+When a Run completes, Kitman checks its rules on the last change and runs one final Judgement of the goal, each done-when item and each constraint, except that a Run whose own review settled its done-when list, as below, is judged on its goal and constraints alone. The judge sees the last agent Step's evidence and the Run's own Output, and for a Child Run the input its parent called it with. The Run's Alignment is one of three values:
 
-- `aligned`: every rule passes, every semantic constraint holds on untruncated evidence, everything is met, and no report is open.
+- `aligned`: every rule passes, every semantic constraint holds on untruncated evidence, everything judged is met, and no report is open.
 - `not_aligned`: a `block` report is open or something is not met.
 - `unverified`: anything else.
+
+A Loop that declares `reviewsScope`, as Build does and Hillclimb does not, promises that its Output holds its own review's scope as `scope` and the head it delivered as `revision`. When that scope carries the review's record that its scope seat judged the criteria Kitman gave it on that head, and every done-when item is among those criteria, the final Judgement of a top-level Run leaves the done-when list to the review: the judge's brief has no Done when section and asks whether the Run delivered its goal's work at all, with a `goalMiss` of `none`, `nothing_delivered`, `different_work` or `part_undone`, and only a goal `not_met` for nothing delivered or other work counts. A carried or built scope has no record, nor does a Run on a private Team's Task, and such a Run is judged on each item as before.
 
 A top-level Run that is not aligned goes to Needs you and tells its owner once. `kitman run show`, the Run page and its card in My Teams show the Alignment beside the Run's display state; the verdict never changes that state, so a completed Run with nothing missing shows as succeeded whatever its Alignment.
 

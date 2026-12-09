@@ -1,3 +1,4 @@
+import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import { settleFindings, type ChangeEvidence, type DriftReport, type Evidence, type OutputEvidence } from './drift'
 import type { Constraint, Intent } from './intent'
@@ -14,12 +15,18 @@ export const Citation = Schema.Struct({ path: Schema.String, line: Schema.option
 
 export type Citation = typeof Citation.Type
 
+/** Why a scope-reviewed Run's goal was not met: only nothing delivered or other work counts. */
+export const GoalMiss = Schema.Literals(['none', 'nothing_delivered', 'different_work', 'part_undone'])
+
+export type GoalMiss = typeof GoalMiss.Type
+
 /** What the `judge` Agent submits, before Kitman drops anything it was not shown. */
 export const JudgeOutput = Schema.Struct({
   constraints: Schema.Array(
     Schema.Struct({ id: Schema.String, verdict: ConstraintVerdict, citations: Schema.Array(Citation) })
   ),
   goal: Schema.optionalKey(OutcomeVerdict),
+  goalMiss: Schema.optionalKey(GoalMiss),
   doneWhen: Schema.optionalKey(Schema.Array(Schema.Struct({ item: Schema.Int, verdict: OutcomeVerdict })))
 })
 
@@ -30,14 +37,27 @@ export const JudgementReading = Schema.Struct({
     Schema.Struct({ constraintId: Schema.String, verdict: ConstraintVerdict, citations: Schema.Array(Citation) })
   ),
   goal: Schema.optionalKey(OutcomeVerdict),
-  /** One per doneWhen item, in the Intent's order. */
-  doneWhen: Schema.optionalKey(Schema.Array(OutcomeVerdict))
+  /** One per doneWhen item, in the Intent's order; none when the Run's own review settles them. */
+  doneWhen: Schema.optionalKey(Schema.Array(OutcomeVerdict)),
+  /** The Run's own review settles its done-when list. */
+  scopeReviewed: Schema.optionalKey(Schema.Boolean)
 })
 
 export type JudgementReading = typeof JudgementReading.Type
 
 export const semanticConstraints = (intent: Intent) =>
   intent.constraints.filter(constraint => constraint.kind === 'semantic')
+
+/**
+ * Whether a Run's own review settles its done-when list: the review recorded judging every item, trimmed and blank
+ * items left out, among the criteria Kitman gave it on the head the Run delivered.
+ */
+export const isScopeReviewed = (intent: Intent, reviewedCriteria: readonly string[] | undefined) => {
+  if (reviewedCriteria === undefined) return false
+  const reviewed = new Set(reviewedCriteria)
+
+  return intent.doneWhen.every(item => item.trim() === '' || reviewed.has(item.trim()))
+}
 
 /** Whether a final Judgement has anything to judge; without, the finish is judged by rules alone. */
 export const needsFinalJudgement = (intent: Intent) =>
@@ -63,7 +83,12 @@ export const evidencePaths = ({ evidence, runInput, runOutput }: Judged): readon
 
 /** Reads a judge's Output against what it was shown; nothing it invented, and nothing unproven, counts. */
 export const readJudgement = (
-  input: Judged & { readonly intent: Intent; readonly output: JudgeOutput; readonly final: boolean }
+  input: Judged & {
+    readonly intent: Intent
+    readonly output: JudgeOutput
+    readonly final: boolean
+    readonly scopeReviewed?: boolean
+  }
 ): JudgementReading => {
   const paths = evidencePaths(input)
   const { truncated, outcomeTruncated } = renderEvidence(input)
@@ -86,6 +111,14 @@ export const readJudgement = (
 
   const outcome = (verdict: OutcomeVerdict | undefined): OutcomeVerdict =>
     verdict === undefined || (verdict === 'met' && outcomeTruncated) ? 'unverified' : verdict
+
+  if (input.scopeReviewed === true) {
+    const { goal, goalMiss } = input.output
+    // Which part is undone is the review's question; only nothing delivered or other work misses the goal.
+    const missed = goalMiss === 'nothing_delivered' || goalMiss === 'different_work'
+
+    return { constraints, goal: outcome(goal === 'not_met' && !missed ? 'met' : goal), scopeReviewed: true }
+  }
 
   return {
     constraints,
@@ -154,23 +187,45 @@ const constraintsSchema = {
 }
 
 /** The judge's closed Output schema, as JSON Schema; the finish also asks for the goal and the doneWhen items. */
-const judgeOutputSchema = (final: boolean) =>
-  final
+const judgeOutputSchema = (final: boolean, scopeReviewed: boolean) =>
+  final && scopeReviewed
     ? closedObject(
         {
           constraints: constraintsSchema,
           goal: verdictEnum(OutcomeVerdict.literals),
-          doneWhen: {
-            type: 'array',
-            items: closedObject(
-              { item: { type: 'integer', minimum: 1 }, verdict: verdictEnum(OutcomeVerdict.literals) },
-              ['item', 'verdict']
-            )
-          }
+          goalMiss: verdictEnum(GoalMiss.literals)
         },
-        ['constraints', 'goal', 'doneWhen']
+        ['constraints', 'goal', 'goalMiss']
       )
-    : closedObject({ constraints: constraintsSchema }, ['constraints'])
+    : final
+      ? closedObject(
+          {
+            constraints: constraintsSchema,
+            goal: verdictEnum(OutcomeVerdict.literals),
+            doneWhen: {
+              type: 'array',
+              items: closedObject(
+                { item: { type: 'integer', minimum: 1 }, verdict: verdictEnum(OutcomeVerdict.literals) },
+                ['item', 'verdict']
+              )
+            }
+          },
+          ['constraints', 'goal', 'doneWhen']
+        )
+      : closedObject({ constraints: constraintsSchema }, ['constraints'])
+
+/** Drops unsolicited `doneWhen` from a scope-reviewed final; every other field stays for validation. */
+export const withoutStrayDoneWhen = (schema: JsonSchema, output: JsonSchema): JsonSchema => {
+  const { properties } = schema
+
+  if (!Predicate.isObjectOrArray(properties) || Array.isArray(properties)) return output
+
+  if (!Object.hasOwn(properties, 'goalMiss') || Object.hasOwn(properties, 'doneWhen')) return output
+
+  const { doneWhen: _stray, ...asked } = output
+
+  return asked
+}
 
 /** A fence longer than any run of backticks in `text`, so the text cannot close it. */
 const fenced = (text: string, info = '') => {
@@ -376,17 +431,25 @@ export const renderEvidence = ({ evidence: boundaryEvidence, runInput, runOutput
 }
 
 /** The judge's brief; the evidence is untrusted, so it goes last. Rules are checked without a model. */
-export const judgeBrief = (input: Judged & { readonly intent: Intent; readonly final: boolean }) => {
+export const judgeBrief = (
+  input: Judged & { readonly intent: Intent; readonly final: boolean; readonly scopeReviewed?: boolean }
+) => {
   const { intent, final } = input
+  const scopeReviewed = final && input.scopeReviewed === true
   const constraints = semanticConstraints(intent)
 
   const instruction = [
-    final
-      ? 'Judge whether this finished Run did what its Intent asked and stayed inside its constraints.'
-      : 'Judge whether this Run is staying inside its constraints so far.',
+    scopeReviewed
+      ? [
+          'Judge whether this finished Run delivered the work its goal names and stayed inside its constraints.',
+          "The Run's own review has decided which parts of the goal's work are done, its acceptance criteria among them; do not decide that again. A part, a criterion, an edge case or a detail that the Run's Output or the goal's text shows undone is not a reason to call the goal not met."
+        ].join(' ')
+      : final
+        ? 'Judge whether this finished Run did what its Intent asked and stayed inside its constraints.'
+        : 'Judge whether this Run is staying inside its constraints so far.',
     '# Intent',
     `Goal: ${intent.goal}`,
-    final && intent.doneWhen.length > 0
+    final && !scopeReviewed && intent.doneWhen.length > 0
       ? `Done when:\n\n${intent.doneWhen.map((item, index) => `${index + 1}. ${item}`).join('\n')}`
       : undefined,
     constraints.length === 0
@@ -401,7 +464,14 @@ export const judgeBrief = (input: Judged & { readonly intent: Intent; readonly f
         : '- `run-input` is what the parent Run called this Run with. Cite it as the path `run-input`.',
       input.runOutput === undefined ? undefined : "- Cite the Run's own Output as the path `run-output`.",
       '- A breach you cannot cite, or a constraint the evidence does not show either way, is `unverified`.',
-      final ? '- The goal, and each Done-when item by its number: `met`, `not_met` or `unverified`.' : undefined
+      scopeReviewed
+        ? [
+            '- The goal: `met`, `not_met` or `unverified`.',
+            "- `goalMiss`: `nothing_delivered` when the Run's Output shows no change or result for the goal's work; `different_work` when what it delivered is for other work than the goal names; `part_undone` when it delivered the goal's work and left a part of it undone; otherwise `none`."
+          ].join('\n')
+        : final
+          ? '- The goal, and each Done-when item by its number: `met`, `not_met` or `unverified`.'
+          : undefined
     ]
       .filter(line => line !== undefined)
       .join('\n')
@@ -409,5 +479,5 @@ export const judgeBrief = (input: Judged & { readonly intent: Intent; readonly f
     .filter(part => part !== undefined)
     .join('\n\n')
 
-  return { instruction, evidence: renderEvidence(input).text, outputSchema: judgeOutputSchema(final) }
+  return { instruction, evidence: renderEvidence(input).text, outputSchema: judgeOutputSchema(final, scopeReviewed) }
 }

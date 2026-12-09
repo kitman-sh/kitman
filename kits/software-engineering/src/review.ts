@@ -425,11 +425,8 @@ const agreedScope = (
   }
 }
 
-/** A numbered criterion this review neither judged nor kept reported or apart is unmet, so no review passes without judging it. */
-const withUnjudged = (
-  scope: ReviewedScope | undefined,
-  unmetCriteria: readonly string[]
-): ReviewedScope | undefined => {
+/** The criteria of `unmetCriteria` this review neither judged nor kept reported or apart. */
+const unjudgedOf = (scope: ReviewedScope | undefined, unmetCriteria: readonly string[]) => {
   const settled = new Set([
     ...(scope?.criteria ?? []).map(entry => entry.criterion),
     ...(scope?.outOfScope ?? []).map(entry => entry.part),
@@ -437,7 +434,15 @@ const withUnjudged = (
     ...(scope?.unmet ?? [])
   ])
 
-  const unjudged = unmetCriteria.filter(criterion => !settled.has(criterion))
+  return unmetCriteria.filter(criterion => !settled.has(criterion))
+}
+
+/** A numbered criterion this review neither judged nor kept reported or apart is unmet, so no review passes without judging it. */
+const withUnjudged = (
+  scope: ReviewedScope | undefined,
+  unmetCriteria: readonly string[]
+): ReviewedScope | undefined => {
+  const unjudged = unjudgedOf(scope, unmetCriteria)
 
   return unjudged.length === 0 ? scope : { ...scope, met: false, unmet: [...(scope?.unmet ?? []), ...unjudged] }
 }
@@ -1739,22 +1744,18 @@ export const judged = step('judged', {
 
       const judgedScope = outputs.find(({ seat }) => seat === scopeSeat)?.output.scope
 
+      const carried = carriedScope(
+        judgedScope,
+        earlierScope(input),
+        cases,
+        criteriaOf(input),
+        afterMergeCriteriaOf(input),
+        input.taskCriteria
+      )
+
       const gapped = wholeChange(input)
         ? withGaps(
-            withAfterMerge(
-              withUnjudged(
-                carriedScope(
-                  judgedScope,
-                  earlierScope(input),
-                  cases,
-                  criteriaOf(input),
-                  afterMergeCriteriaOf(input),
-                  input.taskCriteria
-                ),
-                requiredCriteriaOf(input)
-              ),
-              afterMergeCriteriaOf(input)
-            ),
+            withAfterMerge(withUnjudged(carried, requiredCriteriaOf(input)), afterMergeCriteriaOf(input)),
             criteria,
             criteriaOf(input),
             input.taskCriteria !== undefined
@@ -1764,7 +1765,16 @@ export const judged = step('judged', {
       const scope =
         gapped === undefined || input.taskCriteria === undefined || judgedScope === undefined
           ? gapped
-          : { ...gapped, judged: { head: range.head, criteria: input.taskCriteria } }
+          : {
+              ...gapped,
+              judged: {
+                head: range.head,
+                // A criterion the seat left out is unmet by the program, not judged by the seat.
+                criteria: input.taskCriteria.filter(
+                  criterion => !unjudgedOf(carried, requiredCriteriaOf(input)).includes(criterion)
+                )
+              }
+            }
 
       const findings = [...reviewedFindings, ...gapFindings(scope)]
       const blockers = findings.filter(isBlocking)

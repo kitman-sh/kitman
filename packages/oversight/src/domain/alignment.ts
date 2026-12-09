@@ -35,11 +35,13 @@ export const deriveAlignment = (input: {
   const { intent, judgement } = input
   const reading = judgement.kind === 'judged' ? judgement.reading : undefined
   const open = input.reports.filter(isUnresolved)
+  // The Run's own review settles the done-when list.
+  const doneWhen = reading?.scopeReviewed === true ? [] : intent.doneWhen
 
   const notAligned = [
     ...open.filter(report => report.severity === 'block').map(report => `Open Drift Report: ${report.constraintText}`),
     ...(reading?.goal === 'not_met' ? [`Goal not met: ${intent.goal}`] : []),
-    ...intent.doneWhen.flatMap((item, index) => (reading?.doneWhen?.[index] === 'not_met' ? [`Not done: ${item}`] : []))
+    ...doneWhen.flatMap((item, index) => (reading?.doneWhen?.[index] === 'not_met' ? [`Not done: ${item}`] : []))
   ]
 
   if (notAligned.length > 0) return { verdict: 'not_aligned', reasons: notAligned }
@@ -59,9 +61,7 @@ export const deriveAlignment = (input: {
               : [`Not shown to hold: ${constraint.text}`]
           ),
           ...(reading.goal === 'met' ? [] : [`Goal not shown met: ${intent.goal}`]),
-          ...intent.doneWhen.flatMap((item, index) =>
-            reading.doneWhen?.[index] === 'met' ? [] : [`Not shown done: ${item}`]
-          )
+          ...doneWhen.flatMap((item, index) => (reading.doneWhen?.[index] === 'met' ? [] : [`Not shown done: ${item}`]))
         ])
   ]
 
@@ -72,7 +72,9 @@ export const deriveAlignment = (input: {
     reasons: [
       judgement.kind === 'rules_only'
         ? 'Every rule passed'
-        : 'The goal and every done-when item were met, and every constraint holds'
+        : reading?.scopeReviewed === true
+          ? "The goal was met and every constraint holds; the Run's own review settles its acceptance criteria"
+          : 'The goal and every done-when item were met, and every constraint holds'
     ]
   }
 }

@@ -4813,6 +4813,18 @@ describe('a finding blocks only for what it names it breaks', () => {
         })
       ))
 
+    it('leaves out a required criterion the scope seat did not judge, which the program filled in as unmet', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* reviewed(
+            { code: seat([], { scope: { met: true, unmet: [] } }) },
+            { taskOutOfScope: ['SAML'], unmetCriteria: [second] }
+          )
+
+          expect(value(run.result).scope).toMatchObject({ met: false, unmet: [second], ...judgedOn([first]) })
+        })
+      ))
+
     it('is not set on a carried scope, one built only from an unjudged criterion, or without the criteria', () =>
       Effect.runPromise(
         Effect.gen(function* () {

@@ -128,6 +128,8 @@ export const LoopManifest = Schema.Struct({
   schedule: Schema.optionalKey(Schema.Struct({ rule: ScheduleRule, timezone: Schema.String })),
   /** What a Run of the Loop is held to; a manifest built before it has none. */
   intent: Schema.optionalKey(LoopIntent),
+  /** Whenever the Loop's own review judged the Task's scope, its Output holds that scope as `scope` and the head it delivered as `revision`. */
+  reviewsScope: Schema.optionalKey(Schema.Boolean),
   /** The Steps, branches, repeats and ends the build read from `run`'s source; a manifest built before it has none. */
   outline: Schema.optionalKey(LoopOutline),
   /** A manifest built before it has none. */

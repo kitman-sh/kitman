@@ -12,6 +12,7 @@ import {
   ReviewRoleInput,
   ReviewRoleOutput
 } from './index'
+import { declaredVariants, roleMisfit } from './role'
 import { reviewLoop } from './sample-loop.fixture'
 
 const reviewing = defineLoop({
@@ -166,4 +167,42 @@ describe('Loop roles', () => {
       expect(refused.message).toContain('status')
     })
   )
+})
+
+describe('A schema reference', () => {
+  const defs = {
+    Wrapper: {
+      type: 'object',
+      properties: { value: { type: 'object', properties: { note: { type: 'string' } }, required: ['note'] } },
+      required: ['value']
+    },
+    'Wrapper/properties/value': {
+      type: 'object',
+      properties: { scope: { type: 'object' }, revision: { type: 'string' } },
+      required: ['scope', 'revision']
+    }
+  }
+
+  it('follows a percent-encoded slash as a pointer separator and ~1 as a slash in a key', () => {
+    expect(declaredVariants({ $ref: '#/$defs/Wrapper%2Fproperties%2Fvalue', $defs: defs })).toEqual([['note']])
+    expect(declaredVariants({ $ref: '#/$defs/Wrapper~1properties~1value', $defs: defs })).toEqual([
+      ['scope', 'revision']
+    ])
+  })
+
+  it('checks the node a pointer names against a role', () => {
+    const role = {
+      type: 'object',
+      properties: { status: { type: 'string', enum: ['released'] } },
+      required: ['status']
+    }
+
+    const nested = {
+      Wrapper: { type: 'object', properties: { value: { type: 'object', properties: {} } } },
+      'Wrapper/properties/value': role
+    }
+
+    expect(roleMisfit({ $ref: '#/$defs/Wrapper%2Fproperties%2Fvalue', $defs: nested }, role)).toBeDefined()
+    expect(roleMisfit({ $ref: '#/$defs/Wrapper~1properties~1value', $defs: nested }, role)).toBeUndefined()
+  })
 })

@@ -6,10 +6,12 @@ import * as Result from 'effect/Result'
 import * as Schema from 'effect/Schema'
 import { deriveAlignment, type FinalJudgement } from '../domain/alignment'
 import { settleRuleReports, type OutputEvidence } from '../domain/drift'
+import type { Intent } from '../domain/intent'
 import { Corrections, type Known } from './corrections'
 import {
   judgeBrief,
   JudgeOutput,
+  isScopeReviewed,
   needsFinalJudgement,
   readJudgement,
   renderEvidence,
@@ -41,6 +43,10 @@ const decodeOutput = Schema.decodeUnknownResult(JudgeOutput)
 
 /** Whole, not line-capped: renderEvidence cuts it to the judge's budget and says when it did. */
 const wholeOutput = (text: string): OutputEvidence => ({ kind: 'output', text, truncated: false })
+
+/** A top-level Run whose own review settles its done-when list, so the final Judgement leaves it out. */
+const scopeReviewedOf = (run: RunFact, intent: Intent, final: boolean) =>
+  final && run.parentRunId === undefined && isScopeReviewed(intent, run.reviewedCriteria)
 
 /** A final Judgement also reads the Run's own Output and, for a Child Run, the call input its goal names. */
 const runPartsOf = (run: RunFact, final: boolean) =>
@@ -124,7 +130,8 @@ const makeJudgements = Effect.gen(function* () {
   const start = Effect.fn('Judgements.start')(function* (judgement: JudgementRecord, reads: Reads) {
     const intent = yield* reads.intent
     const boundary = (yield* reads.boundaries).findLast(entry => entry.evidence !== undefined)
-    const runParts = runPartsOf(yield* reads.run, judgement.final)
+    const run = yield* reads.run
+    const runParts = runPartsOf(run, judgement.final)
 
     if (intent === undefined || (boundary?.evidence === undefined && runParts.runOutput === undefined))
       return yield* skip(judgement, 'There was no evidence to judge', reads)
@@ -137,7 +144,8 @@ const makeJudgements = Effect.gen(function* () {
       intent,
       ...(boundary?.evidence === undefined ? undefined : { evidence: boundary.evidence }),
       ...runParts,
-      final: judgement.final
+      final: judgement.final,
+      scopeReviewed: scopeReviewedOf(run, intent, judgement.final)
     })
 
     const { stepAttemptId } = yield* launcher.launch({
@@ -210,6 +218,7 @@ const makeJudgements = Effect.gen(function* () {
     const output = result.status === 'completed' ? decodeOutput(result.output) : undefined
     const reads = yield* readsOf(judgement.runId)
     const intent = yield* reads.intent
+    const run = yield* reads.run
 
     const evidence = (yield* reads.boundaries).find(
       boundary => boundary.stepAttemptId === judgement.boundaryStepAttemptId
@@ -217,7 +226,7 @@ const makeJudgements = Effect.gen(function* () {
 
     const judged = {
       ...(evidence === undefined ? undefined : { evidence }),
-      ...runPartsOf(yield* reads.run, judgement.final)
+      ...runPartsOf(run, judgement.final)
     }
 
     if (result.status !== 'completed') yield* skip(judgement, result.reason, reads)
@@ -230,7 +239,14 @@ const makeJudgements = Effect.gen(function* () {
       yield* skip(judgement, 'Its Output could not be read', reads)
     else {
       const at = yield* now
-      const reading = readJudgement({ ...judged, intent, output: output.success, final: judgement.final })
+
+      const reading = readJudgement({
+        ...judged,
+        intent,
+        output: output.success,
+        final: judgement.final,
+        scopeReviewed: scopeReviewedOf(run, intent, judgement.final)
+      })
 
       const changed = settleSemanticReports({
         reports: yield* drift.reports(judgement.runId),
