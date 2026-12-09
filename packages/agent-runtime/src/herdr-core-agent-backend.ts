@@ -740,6 +740,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
         attempt: request.attempt,
         agent,
         workspace,
+        ...(request.workspace.pathPrefix === undefined ? undefined : { pathPrefix: request.workspace.pathPrefix }),
         home: options.home,
         ...(request.sandbox.backend === 'srt' && options.srtBinaries?.[request.launch.brief.harness] !== undefined
           ? { binary: options.srtBinaries[request.launch.brief.harness] }

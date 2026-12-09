@@ -3666,7 +3666,12 @@ function startCanonicalHerdrRunnerCommand(input: {
                     runnerId: input.runnerId,
                     sharedRunner: !personal,
                     attempt: runnerStepAttemptFromAgentStep(work),
-                    workspace: { path: worktree },
+                    workspace: {
+                      path: worktree,
+                      ...(work.repoBinding?.pathPrefix === undefined
+                        ? undefined
+                        : { pathPrefix: work.repoBinding.pathPrefix })
+                    },
                     launch: {
                       ...agentLaunch(work.brief, work.stepCredential),
                       session,

@@ -108,6 +108,8 @@ export const firstMessage = (agent: AgentStepLaunch, worktree: string, systemBri
 /** The StepAttempt's prepared workspace; `cleanup` runs once the attempt ends. */
 export type AgentWorkspace = {
   readonly path: string
+  /** The RepoBinding's path prefix in the checkout; skills fit what is under it. */
+  readonly pathPrefix?: string
   readonly cleanup?: Effect.Effect<void>
 }
 
@@ -215,6 +217,7 @@ export const prepareHarness = (input: {
   readonly attempt: RunnerStepAttempt
   readonly agent: AgentStepLaunch
   readonly workspace: string
+  readonly pathPrefix?: string
   /** The operator's home directory. */
   readonly home: string
   /** The Harness's binary in place of its adapter's, such as the install that starts in srt. */
@@ -251,7 +254,8 @@ export const prepareHarness = (input: {
       input.agent.session?.configDir ??
       (yield* tempDirectoryScoped(fs, { prefix: 'kitman-harness-' }).pipe(Effect.orDie))
 
-    const fitting = kitSetup === undefined ? [] : yield* fittingSkills(input.workspace, kitSetup.fitRules)
+    const fitting =
+      kitSetup === undefined ? [] : yield* fittingSkills(input.workspace, kitSetup.fitRules, input.pathPrefix)
 
     const mcp: KitmanMcpLaunch = {
       ...input.agent.kitmanMcp,

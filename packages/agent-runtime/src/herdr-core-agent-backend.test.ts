@@ -3354,6 +3354,20 @@ describe('herdr-core Agent Backend Kit setup', () => {
         )
         expect(preflights[0]?.KITMAN_STEP_FITTING_SKILLS).toBe('effect-ts,postgres-drizzle,gitlab-ci-patterns')
         expect(harnessArgs(core)).not.toContain('--add-dir')
+
+        yield* execute(
+          fakeCore(),
+          withLaunch(
+            {
+              brief: kitBrief('claude', [stackKit], { listedSkills: [] }),
+              setupArchive: () => encodeSetupArchive(stackKit.archive).pipe(Effect.orDie),
+              preflight: mcp => Effect.sync(() => void preflights.push({ ...mcp.env }))
+            },
+            { workspace: { path: checkout, pathPrefix: 'packages/api' } }
+          )
+        )
+
+        expect(preflights[1]?.KITMAN_STEP_FITTING_SKILLS).toBe('effect-ts,postgres-drizzle')
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

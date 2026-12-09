@@ -134,8 +134,9 @@ export const AgentSkillRequirement = Schema.Struct({
   policy: AgentEnvironmentPolicy,
   source: SkillSource,
   /**
-   * The repositories the skill fits: one with a matching package in any `package.json`, or a matching file. Globs, such
-   * as `@effect/*` or `**\/*.tf`.
+   * The repositories the skill fits: one with a matching direct dependency in its npm, Go, Cargo or Python manifests, or a
+   * matching file, under the RepoBinding's path prefix when it has one. Globs, such as `@effect/*` or `**\/*.tf`; a
+   * `npm:`, `golang:`, `cargo:` or `pypi:` dependency pattern matches only in that ecosystem.
    */
   appliesTo: Schema.optionalKey(
     Schema.Struct({ dependencies: Schema.optionalKey(Patterns), files: Schema.optionalKey(Patterns) })
