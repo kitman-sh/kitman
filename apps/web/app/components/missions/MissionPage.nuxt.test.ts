@@ -109,6 +109,10 @@ let removedVisionLinks: unknown[] = []
 
 let projectStatus = 200
 
+let tasksStatus = 200
+
+let projectExtra: Pick<ProjectDetail, 'promise' | 'gateTaskId'> = {}
+
 let mountedRegistry: AtomRegistry.AtomRegistry | undefined
 
 let visionItems: unknown[] = []
@@ -184,12 +188,15 @@ const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
 
     if (projectStatus !== 200) return Response.json({ message: 'Mission not read' }, { status: projectStatus })
 
-    return Response.json({ ...project, removedVisionLinks })
+    return Response.json({ ...project, ...projectExtra, removedVisionLinks })
   }
 
   if (path.endsWith('/missions/project-1/progress')) return Response.json(progress)
 
-  if (path.endsWith('/missions/project-1/tasks')) return Response.json(tasks)
+  if (path.endsWith('/missions/project-1/tasks'))
+    return tasksStatus === 200
+      ? Response.json(tasks)
+      : Response.json({ message: 'Tasks not read' }, { status: tasksStatus })
 
   if (path.endsWith('/teams')) return Response.json({ items: [team] })
 
@@ -243,6 +250,8 @@ const choose = async (wrapper: Awaited<ReturnType<typeof mountProject>>, name: s
 }
 
 afterEach(() => {
+  projectExtra = {}
+  tasksStatus = 200
   vi.unstubAllGlobals()
   sent.length = 0
   memoryReview = undefined
@@ -251,6 +260,37 @@ afterEach(() => {
 })
 
 enableAutoUnmount(afterEach)
+
+describe('the head of a Mission page', () => {
+  test('shows its Promise under its name and links its gate Task', async () => {
+    projectExtra = { promise: 'Plans ship themselves', gateTaskId: '2' }
+
+    const wrapper = await mountProject()
+
+    expect(wrapper.find('[data-testid="mission-promise"]').text()).toBe('Plans ship themselves')
+
+    const gate = wrapper.find('[data-testid="mission-gate"] a')
+
+    expect(gate.text()).toBe('KIT-2 Task 2')
+    expect(gate.attributes('href')).toBe('/work/tasks/KIT-2')
+  })
+
+  test('says its gate Task could not be read when its Task list fails, not that it is hidden', async () => {
+    projectExtra = { gateTaskId: '2' }
+    tasksStatus = 500
+
+    const wrapper = await mountProject()
+
+    expect(wrapper.find('[data-testid="mission-gate"]').text()).toBe('Gate Task: could not be read')
+  })
+
+  test('shows no Promise or gate Task when it has none', async () => {
+    const wrapper = await mountProject()
+
+    expect(wrapper.find('[data-testid="mission-promise"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="mission-gate"]').exists()).toBe(false)
+  })
+})
 
 describe('the Memory of a Mission page', () => {
   test('has a Memory section to add Memory about the Mission', async () => {

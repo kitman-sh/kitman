@@ -1,0 +1,168 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "37214e1c-a447-40b8-b622-9ba1dab96263",
+  "prevIds": [
+    "9ca3843e-3c5f-4f15-a3c3-9aee7126e4c4"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "missions",
+        "promise"
+      ],
+      "writes": [
+        "s|col|public.missions.promise",
+        "n|col|public.missions.promise",
+        "e|col|public.missions.promise"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "missions",
+        "gate_task_id"
+      ],
+      "writes": [
+        "s|col|public.missions.gate_task_id",
+        "n|col|public.missions.gate_task_id",
+        "e|col|public.missions.gate_task_id"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "missions",
+        "missions_gate_task_uidx"
+      ],
+      "writes": [
+        "s|idx|public.missions_gate_task_uidx",
+        "n|idx|public.missions_gate_task_uidx",
+        "e|idx|public.missions_gate_task_uidx",
+        "n|rel|public.missions_gate_task_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public",
+        "n|col|public.missions.gate_task_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "missions"
+      ],
+      "writes": [
+        "s|fk|public.missions.missions_gate_task_id_tasks_id_fkey",
+        "n|fk|public.missions.missions_gate_task_id_tasks_id_fkey",
+        "e|fk|public.missions.missions_gate_task_id_tasks_id_fkey",
+        "n|con|public.missions.missions_gate_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.missions.gate_task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "missions",
+        "name": "promise",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "missions",
+        "name": "gate_task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "missions",
+        "name": "missions_gate_task_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "gate_task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"gate_task_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "missions",
+        "name": "missions_gate_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "gate_task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    }
+  ]
+}

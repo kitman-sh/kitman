@@ -1,5 +1,6 @@
 import * as Schema from 'effect/Schema'
-import { MissionId, MissionUpdateId, MilestoneId, UserId } from './ids'
+import type { TaskDeliveryStatus } from './delivery'
+import { MissionId, MissionUpdateId, MilestoneId, TaskId, UserId } from './ids'
 import { Visibility } from './team'
 import type { StateCategory } from './workflow'
 
@@ -42,6 +43,9 @@ export class Mission extends Schema.Class<Mission>('Project')({
   targetDate: Schema.optionalKey(TargetDate),
   /** The version its Releases cut under the mission-version Version Scheme. */
   plannedVersion: Schema.optionalKey(PlannedVersion),
+  promise: Schema.optionalKey(Schema.String),
+  /** The Task in the Mission whose completion, once every other Task is closed, completes it. */
+  gateTaskId: Schema.optionalKey(TaskId),
   milestones: Schema.Array(Milestone),
   visibility: Visibility,
   memberIds: Schema.Array(UserId),
@@ -161,6 +165,54 @@ export class PlannedVersionNotAllowed extends Schema.TaggedError<PlannedVersionN
   }
 }
 
+export class GateTaskNotInMission extends Schema.TaggedError<GateTaskNotInMission>()('GateTaskNotInMission', {
+  taskId: Schema.String,
+  missionId: Schema.String,
+  missionName: Schema.String
+}) {
+  override get message() {
+    return `The gate Task must be a Task in the Mission ${this.missionName}`
+  }
+}
+
+export class GateTaskNotAllowed extends Schema.TaggedError<GateTaskNotAllowed>()('GateTaskNotAllowed', {
+  missionId: Schema.String
+}) {
+  override get message() {
+    return "Only the Mission's lead or a Workspace admin can change its Promise or gate Task"
+  }
+}
+
+/** A gated Mission set completed by hand before its done-when holds. */
+export class MissionNotDone extends Schema.TaggedError<MissionNotDone>()('MissionNotDone', {
+  missionId: Schema.String,
+  /** The gate Task's workflow state; left out when it is not in the Mission or not visible to the caller. */
+  gateState: Schema.optionalKey(Schema.String),
+  /** How many Tasks the caller can see, other than the gate, are not yet closed. */
+  notClosed: Schema.Int
+}) {
+  override get message() {
+    const gate =
+      this.gateState === undefined
+        ? 'its gate Task is missing or not visible to you'
+        : `its gate Task is ${this.gateState}`
+
+    const open = this.notClosed === 1 ? '1 Task is' : `${this.notClosed} Tasks are`
+
+    return `The Mission is not done: ${gate}, and ${open} not yet closed`
+  }
+}
+
+/** A gated Mission completes only from active. */
+export class MissionNotActive extends Schema.TaggedError<MissionNotActive>()('MissionNotActive', {
+  missionId: Schema.String,
+  status: Schema.String
+}) {
+  override get message() {
+    return `A Mission with a gate Task is completed only while active, and this one is ${this.status}`
+  }
+}
+
 export class LeadTransferNotAllowed extends Schema.TaggedError<LeadTransferNotAllowed>()('LeadTransferNotAllowed', {
   projectId: Schema.String
 }) {
@@ -218,4 +270,28 @@ export const missionProgress = (
       .toSorted()
       .map(teamId => ({ teamId, ...tally(counted.filter(task => task.teamId === teamId)) }))
   }
+}
+
+/** What done-when needs of a Task in the Mission: its state category and, once it merged changes, their delivery status. */
+export type MissionTask = {
+  readonly id: string
+  readonly stateCategory: StateCategory
+  readonly delivery?: TaskDeliveryStatus | undefined
+}
+
+/** Canceled or duplicate; or completed, having merged nothing or with every change still in a full Release. */
+export const taskClosed = (task: MissionTask) =>
+  task.stateCategory === 'canceled' ||
+  task.stateCategory === 'duplicate' ||
+  (task.stateCategory === 'completed' && (task.delivery === undefined || task.delivery === 'released'))
+
+/**
+ * Whether a Mission with this gate Task is done: the gate is completed and every other Task is closed. A prerelease
+ * alone never closes a Task, and a Mission with no gate Task in it is never done.
+ */
+export const missionDone = <T extends MissionTask>(gateTaskId: string | undefined, tasks: readonly T[]) => {
+  const gate = tasks.find(task => task.id === gateTaskId)
+  const notClosed = tasks.filter(task => task.id !== gateTaskId && !taskClosed(task))
+
+  return { done: gate?.stateCategory === 'completed' && notClosed.length === 0, gate, notClosed }
 }

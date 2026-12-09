@@ -151,6 +151,28 @@ const missionReleaseLines = (result: MissionReleaseResult) =>
 const plannedVersionLine = (mission: { readonly plannedVersion?: string }) =>
   mission.plannedVersion === undefined ? 'Planned version: none' : `Planned version: ${mission.plannedVersion}`
 
+const promiseLine = (mission: { readonly promise?: string }) => `Promise: ${mission.promise ?? 'none'}`
+
+/** Its gate Task by key, title and state; its id alone when the reader cannot read it. */
+const gateLine = (client: KitmanEffectClient, workspaceId: string, mission: { readonly gateTaskId?: string }) =>
+  mission.gateTaskId === undefined
+    ? Effect.succeed('Gate Task: none')
+    : Effect.match(client.getTeamTask(workspaceId, mission.gateTaskId), {
+        onFailure: () => `Gate Task: ${mission.gateTaskId}`,
+        onSuccess: task => `Gate Task: ${task.key}  ${task.title} (${task.state.name})`
+      })
+
+const missionStatuses = ['planned', 'active', 'paused', 'completed', 'canceled'] as const
+
+const givenStatus = (given: string | undefined) =>
+  given === undefined
+    ? Effect.undefined
+    : Effect.fromNullishOr(missionStatuses.find(status => status === given)).pipe(
+        Effect.mapError(
+          () => new CliError({ message: `--status takes one of ${missionStatuses.join(', ')}, not ${given}` })
+        )
+      )
+
 type PostedUpdate = Effect.Success<ReturnType<KitmanEffectClient['listMissionUpdates']>>['items'][number]
 
 /** Who drafted and approved a posted Update. */
@@ -192,18 +214,40 @@ export function missionCommand(args: readonly string[]) {
     const mission = yield* missionNamed(client, workspaceId, named)
 
     if (command.action === 'update') {
-      const given = command.flags.plannedVersion
+      const { plannedVersion, promise, gate } = command.flags
+      const status = yield* givenStatus(command.flags.missionStatus)
 
-      if (given === undefined)
-        return yield* new CliError({ message: `${missionNoun.command} update takes --planned-version <version>|none` })
+      if (plannedVersion === undefined && promise === undefined && gate === undefined && status === undefined)
+        return yield* new CliError({
+          message: `${missionNoun.command} update takes --planned-version, --promise, --gate or --status`
+        })
+
+      const gateTaskId =
+        gate === undefined
+          ? undefined
+          : gate === 'none'
+            ? null
+            : (yield* client.getTeamTask(workspaceId, gate.trim())).id
 
       const updated = yield* client.updateMission(workspaceId, mission.id, {
-        plannedVersion: given === 'none' ? null : given
+        ...(plannedVersion === undefined
+          ? undefined
+          : { plannedVersion: plannedVersion === 'none' ? null : plannedVersion }),
+        ...(promise === undefined ? undefined : { promise: promise === 'none' ? null : promise }),
+        ...(gateTaskId === undefined ? undefined : { gateTaskId }),
+        ...(status === undefined ? undefined : { status })
       })
 
       if (command.flags.json) return yield* printJson(updated)
 
-      return yield* Console.log(plannedVersionLine(updated))
+      return yield* Console.log(
+        [
+          ...(plannedVersion === undefined ? [] : [plannedVersionLine(updated)]),
+          ...(promise === undefined ? [] : [promiseLine(updated)]),
+          ...(gate === undefined ? [] : [yield* gateLine(client, workspaceId, updated)]),
+          ...(status === undefined ? [] : [`Status: ${updated.status}`])
+        ].join('\n')
+      )
     }
 
     if (command.action === 'updates') {
@@ -233,6 +277,8 @@ export function missionCommand(args: readonly string[]) {
       return yield* Console.log(
         [
           detail.name,
+          promiseLine(detail),
+          yield* gateLine(client, workspaceId, detail),
           plannedVersionLine(detail),
           ...(detail.repositories.length === 0
             ? ['No repository has work of it yet']

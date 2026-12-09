@@ -115,7 +115,19 @@ const queueing = <A, E, R>(
     return Effect.provideService(self, BeforeCommit, queued).pipe(Effect.tap(() => then(queued)))
   })
 
-const runAll = (queued: ReadonlyArray<Effect.Effect<void>>) => Effect.forEach(queued, Effect.asVoid, { discard: true })
+/** Runs what a transaction queued, in order; what those queue in turn runs after them, so live writes stay last. */
+const runAll = (queued: ReadonlyArray<Effect.Effect<void>>) =>
+  Effect.suspend(() => {
+    const pending = [...queued]
+
+    const next = (): Effect.Effect<void> => {
+      const effect = pending.shift()
+
+      return effect === undefined ? Effect.void : Effect.flatMap(effect, next)
+    }
+
+    return Effect.provideService(next(), BeforeCommit, pending)
+  })
 
 /** A savepoint that succeeds passes what it queued to its transaction. */
 const toParent = (queued: ReadonlyArray<Effect.Effect<void>>) =>

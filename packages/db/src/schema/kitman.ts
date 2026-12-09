@@ -652,11 +652,17 @@ export const missions = pgTable(
     /** The full semver version its Releases cut, read by the mission-version Version Scheme; null cuts none. */
     plannedVersion: text('planned_version'),
     visionId: text('vision_id').references((): AnyPgColumn => visions.id, { onDelete: 'set null' }),
+    promise: text('promise'),
+    gateTaskId: text('gate_task_id').references((): AnyPgColumn => tasks.id, { onDelete: 'set null' }),
     revision: integer('revision').default(1).notNull(),
     ...timestamps
   },
   table => [
     index('missions_workspace_idx').on(table.workspaceId),
+    // Partial, so clearing a gate is no key update and waits on no Task's foreign key check.
+    uniqueIndex('missions_gate_task_uidx')
+      .on(table.gateTaskId)
+      .where(sql`${table.gateTaskId} IS NOT NULL`),
     index('missions_vision_idx').on(table.visionId),
     check('missions_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 120`),
     check('missions_status_check', sql`${table.status} IN ('planned', 'active', 'paused', 'completed', 'canceled')`),

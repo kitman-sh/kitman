@@ -1,0 +1,193 @@
+import { missions, tasks, workflowStates } from '@kitman/db'
+import { TeamReader } from '@kitman/db/team-reader'
+import { and, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import { MissionCompletion, MissionEvents, type MissionCompletedBy, type MissionStanding } from '../application'
+import { missionDone, MissionId, TaskId, VisionId } from '../domain'
+import { currentDate } from '../application/clock'
+import { TasksDb } from './db'
+import { makeTaskDeliveryRepository } from './task-delivery-repository'
+import { announceSettings } from './task-live'
+
+/** Mission completion over the database in context; its Events go where `MissionEvents` says. */
+export const makeMissionCompletion = Effect.gen(function* () {
+  const db = yield* TasksDb
+  const deliveries = yield* makeTaskDeliveryRepository
+  const events = yield* MissionEvents
+
+  // Event waits first: a Task change holds them before it settles, and recording mission.completed takes them.
+  const lock = (workspaceId: string) =>
+    Effect.orDie(
+      Effect.forEach(
+        [`event_waits:${workspaceId}`, `mission_completion:${workspaceId}`],
+        key => db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`),
+        { discard: true }
+      )
+    )
+
+  const announce = (workspaceId: string) =>
+    announceSettings(db, {
+      workspaceId,
+      resource: 'projects',
+      keys: [`workspace:${workspaceId}:projects`, `workspace:${workspaceId}`]
+    })
+
+  const standing = (missionId: MissionId, gateTaskId?: TaskId) =>
+    Effect.gen(function* () {
+      const [mission] = yield* db
+        .select({ gateTaskId: missions.gateTaskId })
+        .from(missions)
+        .where(eq(missions.id, missionId))
+
+      const gateId = gateTaskId ?? mission?.gateTaskId
+
+      if (mission === undefined || gateId == null) return { done: false, notClosed: [] } satisfies MissionStanding
+
+      const inMission = yield* db
+        .select({ id: tasks.id, stateCategory: tasks.stateCategory, state: workflowStates.name })
+        .from(tasks)
+        .leftJoin(workflowStates, eq(workflowStates.id, tasks.stateId))
+        .where(eq(tasks.missionId, missionId))
+
+      // Done-when is the same whoever asks, so it reads every Team's changes.
+      const delivered = yield* deliveries
+        .of(inMission.map(task => TaskId.make(task.id)))
+        .pipe(Effect.provideService(TeamReader, undefined))
+
+      const { done, gate, notClosed } = missionDone(
+        gateId,
+        inMission.map(task => ({ ...task, delivery: delivered.get(TaskId.make(task.id))?.status }))
+      )
+
+      return {
+        done,
+        ...(gate === undefined
+          ? undefined
+          : { gate: { taskId: TaskId.make(gate.id), state: gate.state ?? gate.stateCategory } }),
+        notClosed: notClosed.map(task => TaskId.make(task.id))
+      } satisfies MissionStanding
+    }).pipe(Effect.orDie)
+
+  /** The conditional update; the Workspace it completed in, or none when it changed no row. */
+  const transition = (missionId: MissionId, from: 'active' | 'open', by: MissionCompletedBy) =>
+    Effect.gen(function* () {
+      const at = yield* currentDate
+
+      const [completed] = yield* db
+        .update(missions)
+        .set({ status: 'completed', revision: sql`${missions.revision} + 1`, updatedAt: at })
+        .where(
+          and(
+            eq(missions.id, missionId),
+            from === 'active' ? eq(missions.status, 'active') : ne(missions.status, 'completed')
+          )
+        )
+        .returning({ workspaceId: missions.workspaceId, visionId: missions.visionId, revision: missions.revision })
+
+      if (completed === undefined) return undefined
+
+      yield* events.completed({
+        workspaceId: completed.workspaceId,
+        missionId,
+        ...(completed.visionId === null ? undefined : { visionId: VisionId.make(completed.visionId) }),
+        by,
+        revision: completed.revision,
+        at
+      })
+
+      return completed.workspaceId
+    }).pipe(Effect.orDie)
+
+  const complete = (missionId: MissionId, input: { from: 'active' | 'open'; by: MissionCompletedBy }) =>
+    Effect.flatMap(transition(missionId, input.from, input.by), workspaceId =>
+      workspaceId === undefined ? Effect.succeed(false) : Effect.as(announce(workspaceId), true)
+    )
+
+  /** Under each Workspace's lock: gates that left, then completions, then their announcements, which lock last. */
+  const settleLocked = (missionIds: readonly string[]) =>
+    Effect.gen(function* () {
+      const ids = [...new Set(missionIds)]
+
+      if (ids.length === 0) return
+
+      const workspaceIds = yield* db
+        .selectDistinct({ workspaceId: missions.workspaceId })
+        .from(missions)
+        .where(inArray(missions.id, ids))
+        .orderBy(missions.workspaceId)
+
+      yield* Effect.forEach(workspaceIds, row => lock(row.workspaceId), { discard: true })
+
+      const at = yield* currentDate
+
+      const cleared = yield* db
+        .update(missions)
+        .set({ gateTaskId: null, revision: sql`${missions.revision} + 1`, updatedAt: at })
+        .where(
+          and(
+            inArray(missions.id, ids),
+            isNotNull(missions.gateTaskId),
+            sql`NOT EXISTS (SELECT 1 FROM ${tasks} WHERE ${tasks.id} = ${missions.gateTaskId} AND ${tasks.missionId} = ${missions.id})`
+          )
+        )
+        .returning({ workspaceId: missions.workspaceId })
+
+      const open = yield* db
+        .select({ id: missions.id })
+        .from(missions)
+        .where(and(inArray(missions.id, ids), eq(missions.status, 'active'), isNotNull(missions.gateTaskId)))
+        .orderBy(missions.id)
+        .for('no key update')
+
+      const completed: string[] = []
+
+      for (const { id } of open) {
+        const missionId = MissionId.make(id)
+
+        if (!(yield* standing(missionId)).done) continue
+
+        const workspaceId = yield* transition(missionId, 'active', { kind: 'auto' })
+
+        if (workspaceId !== undefined) completed.push(workspaceId)
+      }
+
+      yield* Effect.forEach(new Set([...cleared.map(row => row.workspaceId), ...completed]), announce, {
+        discard: true
+      })
+    }).pipe(Effect.orDie)
+
+  const settleTasks = (taskIds: readonly string[]) =>
+    Effect.gen(function* () {
+      if (taskIds.length === 0) return
+
+      const ids = [...new Set(taskIds)]
+
+      const workspaceIds = yield* db
+        .selectDistinct({ workspaceId: tasks.workspaceId })
+        .from(tasks)
+        .where(inArray(tasks.id, ids))
+        .orderBy(tasks.workspaceId)
+
+      // Which Mission a Task is in is read under the lock, after any move that committed first.
+      yield* Effect.forEach(workspaceIds, row => lock(row.workspaceId), { discard: true })
+
+      const inMissions = yield* db
+        .selectDistinct({ missionId: tasks.missionId })
+        .from(tasks)
+        .where(and(inArray(tasks.id, ids), isNotNull(tasks.missionId)))
+
+      yield* settleLocked(inMissions.flatMap(row => (row.missionId === null ? [] : [row.missionId])))
+    }).pipe(Effect.orDie)
+
+  return MissionCompletion.of({ lock, standing, complete, settle: settleLocked, settleTasks })
+})
+
+export const MissionCompletionLive = Layer.effect(
+  MissionCompletion,
+  Effect.gen(function* () {
+    const events = yield* MissionEvents
+
+    return yield* Effect.provideService(makeMissionCompletion, MissionEvents, events)
+  })
+)

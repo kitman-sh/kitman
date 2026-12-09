@@ -7,6 +7,7 @@ import type { JsonObject } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { TestFailure } from '@kitman/core/test-failure'
 import { currentDate, toDate, wallClockMillis } from '@kitman/core/time'
+import type { Notifications } from '@kitman/tasks/application'
 import {
   agentHosts,
   agents,
@@ -708,8 +709,9 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     )
   )
 
-  const run = <A, E>(effect: Effect.Effect<A, E, ProgramRunStore | HostEffects | KitmanDb | EventService>) =>
-    Effect.promise(() => runtime.runPromise(effect))
+  const run = <A, E>(
+    effect: Effect.Effect<A, E, ProgramRunStore | HostEffects | KitmanDb | EventService | Notifications>
+  ) => Effect.promise(() => runtime.runPromise(effect))
 
   const progressTaskId = `${id}-progress-task`
 
@@ -1478,7 +1480,8 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         actor: { type: 'human' as const, id: 'user-1' }
       }
 
-      const inDb = <A, E>(effect: (db: KitmanDbValue) => Effect.Effect<A, E>) => run(Effect.flatMap(KitmanDb, effect))
+      const inDb = <A, E>(effect: (db: KitmanDbValue) => Effect.Effect<A, E, Notifications>) =>
+        run(Effect.flatMap(KitmanDb, effect))
 
       expect(yield* inDb(db => ChangeRequestTasks.linkBySignal(db, link))).toBe(true)
       expect(yield* inDb(db => ChangeRequestTasks.tasksOf(db, changeRequest))).toEqual([task, other])

@@ -21,7 +21,7 @@ import {
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
-import { TaskCommands, TaskQueries, TeamCommands } from '@kitman/tasks/application'
+import { TaskCommands, TaskQueries, TeamCommands, type Notifications } from '@kitman/tasks/application'
 import { UserId, type Actor, type Task, type TeamId } from '@kitman/tasks/domain'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import { and, eq } from 'drizzle-orm'
@@ -694,7 +694,8 @@ contract('Release records', () => {
 
     const pass = run(Effect.andThen(readPendingReleases, applyReleasedMilestones))
 
-    const write = <A, E>(effect: (db: KitmanDbValue) => Effect.Effect<A, E>) => run(Effect.flatMap(KitmanDb, effect))
+    const write = <A, E>(effect: (db: KitmanDbValue) => Effect.Effect<A, E, Notifications>) =>
+      run(Effect.flatMap(KitmanDb, effect))
 
     /** A Task of a Team that maps `released`, with a ChangeRequest in a repository of its own. */
     const shipping = (name: string, mergeRevision: string | null = 'c3') =>

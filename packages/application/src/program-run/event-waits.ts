@@ -142,7 +142,12 @@ const settledBefore = (
 
       const visible = yield* eventSeenIn(
         tx,
-        { workspaceId: run.workspaceId, ...(event.subject === null ? undefined : { subject: event.subject }) },
+        {
+          workspaceId: run.workspaceId,
+          eventType: watch.event,
+          payload: { data: event.data },
+          ...(event.subject === null ? undefined : { subject: event.subject })
+        },
         run.teamId
       )
 

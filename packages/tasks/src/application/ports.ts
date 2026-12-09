@@ -329,6 +329,62 @@ export const TaskEventAdmission = Context.Reference<{
   readonly admit: (events: readonly RecordedTaskEvent[]) => Effect.Effect<void>
 }>('@kitman/tasks/TaskEventAdmission', { defaultValue: () => ({ admit: () => Effect.void }) })
 
+/** Who completed a Mission: Kitman or an agent acting for no one, or the person who set it completed. */
+export type MissionCompletedBy = { readonly kind: 'auto' } | { readonly kind: 'person'; readonly userId: UserId }
+
+export type MissionCompleted = {
+  readonly workspaceId: string
+  readonly missionId: MissionId
+  readonly visionId?: VisionId | undefined
+  readonly by: MissionCompletedBy
+  readonly revision: number
+  readonly at: Date
+}
+
+/**
+ * Records `mission.completed` in the transaction that completes the Mission, so Loops start from it. Without
+ * orchestration it records nothing.
+ */
+export const MissionEvents = Context.Reference<{
+  readonly completed: (event: MissionCompleted) => Effect.Effect<void>
+}>('@kitman/tasks/MissionEvents', { defaultValue: () => ({ completed: () => Effect.void }) })
+
+/** Whether a Mission's done-when holds, and if not, what holds it open, whoever can see it. */
+export type MissionStanding = {
+  readonly done: boolean
+  readonly gate?: { readonly taskId: TaskId; readonly state: string } | undefined
+  readonly notClosed: readonly TaskId[]
+}
+
+/** Completes Missions, once each, in the caller's transaction. */
+export class MissionCompletion extends Context.Service<
+  MissionCompletion,
+  {
+    /**
+     * Takes the Workspace's completion lock until commit. Every evaluation, and every change that can make a
+     * done-when hold, takes it before reading or writing a Mission, so whichever commits second sees the other.
+     */
+    readonly lock: (workspaceId: string) => Effect.Effect<void>
+    /** Its done-when as it stands, or with `gateTaskId` as its gate; never done without a gate Task in the Mission. */
+    readonly standing: (missionId: MissionId, gateTaskId?: TaskId) => Effect.Effect<MissionStanding>
+    /**
+     * Sets it completed in one conditional update, from active or, for a Mission without a gate Task, from any open
+     * status, and records one `mission.completed` when that changed its row; whether it did.
+     */
+    readonly complete: (
+      missionId: MissionId,
+      input: { readonly from: 'active' | 'open'; readonly by: MissionCompletedBy }
+    ) => Effect.Effect<boolean>
+    /**
+     * Clears each Mission's gate that left it, then completes each that is active, has a gate Task and whose
+     * done-when holds.
+     */
+    readonly settle: (missionIds: readonly MissionId[]) => Effect.Effect<void>
+    /** Settles the Missions these Tasks are in. */
+    readonly settleTasks: (taskIds: readonly string[]) => Effect.Effect<void>
+  }
+>()('@kitman/tasks/MissionCompletion') {}
+
 /** A measure's newest value moved toward or away from its target, as `vision.measure_moved` carries it. */
 export type MeasureMoved = {
   readonly workspaceId: string

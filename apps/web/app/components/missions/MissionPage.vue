@@ -55,6 +55,23 @@ const tasks = useAtomValue(() => missionTasksAtom(props.workspaceId)(props.proje
 
 const tasksView = computed(() => readView(tasks.value))
 
+const gateTask = computed(() => {
+  const gateTaskId = 'value' in view.value ? view.value.value.gateTaskId : undefined
+  const listed = tasksView.value
+
+  return gateTaskId === undefined || !('value' in listed)
+    ? undefined
+    : listed.value.items.find(task => task.id === gateTaskId)
+})
+
+const gateUnshown = computed(() =>
+  tasksView.value.state === 'loading'
+    ? 'Loading…'
+    : tasksView.value.state === 'ready'
+      ? 'not visible to you'
+      : 'could not be read'
+)
+
 const reload = () => {
   registry.refresh(missionAtom(props.workspaceId)(props.projectId))
   registry.refresh(missionProgressAtom(props.workspaceId)(props.projectId))
@@ -418,6 +435,14 @@ const groups = computed(() =>
         @change="rename(view.value, $event)"
         @keydown.enter="($event.target as HTMLInputElement).blur()"
       />
+      <p v-if="view.value.promise" class="text-muted" data-testid="mission-promise">{{ view.value.promise }}</p>
+      <p v-if="view.value.gateTaskId" class="text-sm" data-testid="mission-gate">
+        Gate Task:
+        <NuxtLink v-if="gateTask" :to="`/work/tasks/${encodeURIComponent(gateTask.key)}`" class="underline">
+          {{ gateTask.key }} {{ gateTask.title }}
+        </NuxtLink>
+        <span v-else>{{ gateUnshown }}</span>
+      </p>
       <div class="kitman-plan-meta">
         <UFormField label="Status" size="sm">
           <USelect

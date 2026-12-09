@@ -23,6 +23,7 @@ import * as SqlClient from 'effect/sql/SqlClient'
 import {
   AuditLog,
   auditVerb,
+  MissionEvents,
   Notifications,
   TaskChange,
   taskChange,
@@ -51,6 +52,9 @@ import {
 import { TasksDb } from './db'
 import { taskDeliveryRanks } from './task-delivery-sql'
 import { appendToLiveOutbox } from './task-live'
+import { makeMissionCompletion } from './mission-completion'
+import { gatherBeforeCommit, type Gathering } from '@kitman/db/pg'
+import type { TaskEvent } from '../domain'
 import {
   afterCursor,
   cursorOf,
@@ -799,6 +803,25 @@ export const TaskEventSinkLive = Layer.effect(
     const notifications = yield* Notifications
     const admission = yield* TaskEventAdmission
     const audit = yield* AuditLog
+    const completion = yield* Effect.provideService(makeMissionCompletion, MissionEvents, yield* MissionEvents)
+
+    // Every Mission a transaction's Tasks changed in, settled once after every Task write: a gate that left one is
+    // cleared there, in the same transaction.
+    const changedMissions: Gathering<MissionId> = { run: completion.settle }
+
+    const missionsOf = (event: TaskEvent): readonly (MissionId | undefined)[] =>
+      event._tag === 'TaskPlanned'
+        ? [event.projectId, event.previousProjectId]
+        : event._tag === 'TaskStateChanged' || event._tag === 'TaskMovedTeam' || event._tag === 'TaskCreated'
+          ? [event.task.projectId]
+          : []
+
+    const settleMissions = (events: readonly TaskEvent[]) =>
+      Effect.forEach(
+        events.flatMap(event => missionsOf(event).filter(id => id !== undefined)),
+        missionId => gatherBeforeCommit(changedMissions, missionId),
+        { discard: true }
+      )
 
     return TaskEventSink.of({
       publish: events =>
@@ -832,6 +855,7 @@ export const TaskEventSinkLive = Layer.effect(
           Effect.orDie,
           Effect.tap(notifications.taskEvents(events)),
           Effect.flatMap(admission.admit),
+          Effect.tap(settleMissions(events)),
           // Queued for the end of the transaction, which may be a caller's: it takes the live commit lock.
           Effect.tap(Effect.orDie(appendToLiveOutbox(db, events)))
         )

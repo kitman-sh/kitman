@@ -134,19 +134,27 @@ const isSoft = (onDelete: string) => onDelete === 'cascade' || onDelete === 'set
 const ordered = (steps: readonly ErasedStep[]) => {
   const left = new Map(steps.map(step => [step.table, step]))
 
-  const parentsOf = (step: ErasedStep) =>
+  const parentsOf = (step: ErasedStep, setNull: boolean) =>
     new Set(
       references(step.source).flatMap(reference =>
-        reference.foreign !== step.table && left.has(reference.foreign) ? [reference.foreign] : []
+        reference.foreign !== step.table &&
+        left.has(reference.foreign) &&
+        (setNull || reference.onDelete !== 'set null')
+          ? [reference.foreign]
+          : []
       )
+    )
+
+  // A cycle, such as a Mission's gate Task, is broken only where erasing the parent first sets the reference null.
+  const readyBy = (setNull: boolean) =>
+    [...left.values()].find(step =>
+      [...left.values()].every(other => other === step || !parentsOf(other, setNull).has(step.table))
     )
 
   const order: ErasedStep[] = []
 
   while (left.size > 0) {
-    const ready = [...left.values()].find(step =>
-      [...left.values()].every(other => other === step || !parentsOf(other).has(step.table))
-    )
+    const ready = readyBy(true) ?? readyBy(false)
 
     if (ready === undefined)
       throw new Error(`Workspace erasure has a foreign key cycle among ${[...left.keys()].join(', ')}`)

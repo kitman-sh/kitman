@@ -11,6 +11,11 @@ import {
   membersWithout,
   InvalidPlannedVersion,
   isPlannedVersion,
+  GateTaskNotAllowed,
+  GateTaskNotInMission,
+  MissionNotDone,
+  MissionNotActive,
+  TaskId,
   PlannedVersionNotAllowed,
   LeadTransferNotAllowed,
   Mission,
@@ -53,6 +58,7 @@ import { Notifications } from './inbox'
 import {
   AuditLog,
   Ids,
+  MissionCompletion,
   MissionRepository,
   LabelRepository,
   TaskDeliveryRepository,
@@ -94,6 +100,9 @@ export const MissionView = Schema.Struct({
   targetDate: Schema.optionalKey(Schema.String),
   /** The full semver version its Releases cut under the mission-version Version Scheme; left out when it has none. */
   plannedVersion: Schema.optionalKey(Schema.String),
+  promise: Schema.optionalKey(Schema.String),
+  /** Left out when it has none, or the reader cannot see its Team. */
+  gateTaskId: Schema.optionalKey(TaskId),
   milestones: Schema.Array(MilestoneView),
   progress: Progress,
   /** Left out while the Project has no Update. */
@@ -182,7 +191,11 @@ export const MissionCreate = Schema.Struct({
   description: Schema.optionalKey(Schema.String),
   leadId: Schema.optionalKey(UserId),
   status: Schema.optionalKey(MissionStatus),
-  targetDate: Schema.optionalKey(TargetDate)
+  targetDate: Schema.optionalKey(TargetDate),
+  /** What it promises, as a Task's Promise is written. Only its lead or a Workspace admin sets it. */
+  promise: Schema.optionalKey(Schema.String),
+  /** Always refused at creation, since a new Mission has no Task yet. */
+  gateTaskId: Schema.optionalKey(TaskId)
 })
 
 /** A change to a Project; an empty description, or a null lead or target date, removes it. Only a person may change its visibility. */
@@ -194,6 +207,13 @@ export const MissionEdit = Schema.Struct({
   targetDate: Schema.optionalKey(Schema.NullOr(TargetDate)),
   /** A full semver version with an optional leading `v`; null removes it. Only the lead or a Workspace admin sets it. */
   plannedVersion: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** What it promises; empty or null removes it. Only the lead or a Workspace admin sets it. */
+  promise: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /**
+   * A Task in the Mission, the gate of no other; null removes it. Only the lead or a Workspace admin sets it. Setting
+   * `status` to completed is refused with MissionNotDone while a gated Mission's done-when does not hold.
+   */
+  gateTaskId: Schema.optionalKey(Schema.NullOr(TaskId)),
   visibility: Schema.optionalKey(Visibility)
 })
 
@@ -221,6 +241,8 @@ type Standing = {
   readonly health?: MissionHealth | undefined
   readonly teams: MissionView['teams']
   readonly visionId?: VisionId | undefined
+  /** Left out when the reader cannot see the gate Task's Team. */
+  readonly gateTaskId?: TaskId | undefined
   readonly removedVisionLinks: readonly RemovedVisionLinkView[]
 }
 
@@ -233,7 +255,7 @@ const milestoneView = (milestone: Milestone) => ({
 
 export const missionView = (
   project: Mission,
-  { progress, health, teams, visionId, removedVisionLinks }: Standing
+  { progress, health, teams, visionId, gateTaskId, removedVisionLinks }: Standing
 ): MissionView => ({
   id: project.id,
   name: project.name,
@@ -242,6 +264,8 @@ export const missionView = (
   status: project.status,
   ...(project.targetDate === undefined ? undefined : { targetDate: project.targetDate }),
   ...(project.plannedVersion === undefined ? undefined : { plannedVersion: project.plannedVersion }),
+  ...(project.promise === undefined ? undefined : { promise: project.promise }),
+  ...(gateTaskId === undefined ? undefined : { gateTaskId }),
   milestones: project.milestones.map(milestoneView),
   progress,
   ...(health === undefined ? undefined : { health }),
@@ -318,7 +342,7 @@ export class MissionCommands extends Context.Service<
   {
     readonly create: (
       input: InWorkspace & ByActor & typeof MissionCreate.Type
-    ) => Effect.Effect<MissionView, MemberNotInWorkspace>
+    ) => Effect.Effect<MissionView, MemberNotInWorkspace | GateTaskNotAllowed | GateTaskNotInMission>
     readonly update: (
       input: OfProject & ByActor & typeof MissionEdit.Type
     ) => Effect.Effect<
@@ -328,6 +352,10 @@ export class MissionCommands extends Context.Service<
       | PeopleOnly
       | InvalidPlannedVersion
       | PlannedVersionNotAllowed
+      | GateTaskNotAllowed
+      | GateTaskNotInMission
+      | MissionNotDone
+      | MissionNotActive
       | LeadTransferNotAllowed
     >
     readonly addMember: (
@@ -420,7 +448,9 @@ const viewsIn = (
   missions: typeof MissionRepository.Service,
   teams: typeof TeamRepository.Service,
   visions: typeof VisionRepository.Service,
-  workspaceId: string
+  tasks: typeof TaskRepository.Service,
+  workspaceId: string,
+  projects: readonly Mission[]
 ) =>
   Effect.map(
     Effect.all(
@@ -429,13 +459,15 @@ const viewsIn = (
         healthOf(missions, workspaceId),
         teams.inWorkspace(workspaceId),
         visions.links(workspaceId),
-        removedVisionLinksOf(visions, workspaceId)
+        removedVisionLinksOf(visions, workspaceId),
+        tasks.findAll(projects.flatMap(project => (project.gateTaskId === undefined ? [] : [project.gateTaskId])))
       ],
       { concurrency: 'unbounded' }
     ),
-    ([progress, health, found, links, removed]) => {
+    ([progress, health, found, links, removed, gates]) => {
       const byId = new Map(found.map(team => [team.id, team]))
       const visionOf = new Map(links.map(link => [link.projectId, link.visionId]))
+      const readableGates = new Set(gates.map(gate => gate.id))
 
       return (project: Mission) => {
         const tally = progress(project)
@@ -444,6 +476,8 @@ const viewsIn = (
           progress: tally.overall,
           health: health(project.id),
           visionId: visionOf.get(project.id),
+          gateTaskId:
+            project.gateTaskId !== undefined && readableGates.has(project.gateTaskId) ? project.gateTaskId : undefined,
           removedVisionLinks: removed.filter(link => link.projectId === project.id),
           teams: tally.teams.flatMap(({ teamId }) => {
             const team = byId.get(TeamId.make(teamId))
@@ -468,17 +502,15 @@ export const MissionQueriesLive = Layer.effect(
 
     return MissionQueries.of({
       list: Effect.fn('ProjectQueries.list')(function* (input) {
-        const [view, found] = yield* Effect.all(
-          [viewsIn(missions, teams, visions, input.workspaceId), missions.inWorkspace(input.workspaceId)],
-          { concurrency: 'unbounded' }
-        )
+        const found = yield* missions.inWorkspace(input.workspaceId)
+        const view = yield* viewsIn(missions, teams, visions, tasks, input.workspaceId, found)
 
         return { items: found.map(view) }
       }),
       get: Effect.fn('ProjectQueries.get')(function* (input) {
         const project = yield* projectIn(missions, input.workspaceId, input.projectId)
 
-        return (yield* viewsIn(missions, teams, visions, input.workspaceId))(project)
+        return (yield* viewsIn(missions, teams, visions, tasks, input.workspaceId, [project]))(project)
       }),
       progress: Effect.fn('ProjectQueries.progress')(function* (input) {
         const project = yield* projectIn(missions, input.workspaceId, input.projectId)
@@ -544,6 +576,7 @@ export const MissionCommandsLive = Layer.effect(
     const ids = yield* Ids
     const audit = yield* AuditLog
     const notifications = yield* Notifications
+    const completion = yield* MissionCompletion
 
     const recorded = (input: InWorkspace & ByActor, verb: string, projectId: MissionId) =>
       audit.record({
@@ -653,6 +686,55 @@ export const MissionCommandsLive = Layer.effect(
             people.length > 0 ? Effect.void : Effect.fail(new MemberNotInWorkspace({ userId: leadId }))
           )
 
+    /** The person the actor is or acts for, when they lead the Mission or administer the Workspace. */
+    const leadOrAdmin = (actor: Actor, workspaceId: string, leadId: UserId | undefined) =>
+      Effect.gen(function* () {
+        const person = actor.type === 'human' ? actor.id : actor.onBehalfOf
+
+        if (person === undefined) return false
+
+        if (person === leadId) return true
+
+        return (yield* directory.adminsOf(workspaceId)).includes(UserId.make(person))
+      })
+
+    const refuseUngated = (actor: Actor, workspaceId: string, project: { id: string; leadId?: UserId | undefined }) =>
+      Effect.flatMap(leadOrAdmin(actor, workspaceId, project.leadId), allowed =>
+        allowed ? Effect.void : Effect.fail(new GateTaskNotAllowed({ missionId: project.id }))
+      )
+
+    const refuseOutsideGate = (project: { id: MissionId; name: string }, taskId: TaskId) =>
+      Effect.flatMap(tasks.find(taskId), found =>
+        Option.isSome(found) && found.value.projectId === project.id
+          ? Effect.void
+          : Effect.fail(new GateTaskNotInMission({ taskId, missionId: project.id, missionName: project.name }))
+      )
+
+    /** Refuses completion while done-when does not hold, saying only what the caller's Teams let them see. */
+    const refuseUndone = (missionId: MissionId, gateTaskId: TaskId) =>
+      Effect.gen(function* () {
+        const standing = yield* completion.standing(missionId, gateTaskId)
+
+        if (standing.done) return
+
+        const gate = standing.gate === undefined ? Option.none() : yield* tasks.find(standing.gate.taskId)
+        const seen = yield* tasks.findAll(standing.notClosed)
+
+        return yield* new MissionNotDone({
+          missionId,
+          ...(standing.gate === undefined || Option.isNone(gate) ? undefined : { gateState: standing.gate.state }),
+          notClosed: seen.length
+        })
+      })
+
+    const personOf = (actor: Actor) => {
+      const person = actor.type === 'human' ? actor.id : actor.onBehalfOf
+
+      return person === undefined
+        ? ({ kind: 'auto' } as const)
+        : ({ kind: 'person', userId: UserId.make(person) } as const)
+    }
+
     const refuseUnplannable = (
       input: ByActor & { readonly workspaceId: string; readonly plannedVersion?: string | null },
       project: Mission
@@ -697,13 +779,14 @@ export const MissionCommandsLive = Layer.effect(
       })
 
     const viewOf = (project: Mission) =>
-      Effect.map(viewsIn(missions, teams, visions, project.workspaceId), view => view(project))
+      Effect.map(viewsIn(missions, teams, visions, tasks, project.workspaceId, [project]), view => view(project))
 
     /** Saves what `change` makes of the Project, one revision on, and gives its view. */
-    const revise = <E>(
+    const revise = <E, E2 = never>(
       input: OfProject & ByActor,
       verb: string,
       change: (project: Mission) => Effect.Effect<Mission, E>,
+      after?: (saved: Mission, current: Mission) => Effect.Effect<Mission, E2>,
       readdressing: (before: Mission, after: Mission) => boolean = () => false
     ) =>
       transaction.run(
@@ -719,7 +802,7 @@ export const MissionCommandsLive = Layer.effect(
 
           if (readdressing(current, next)) yield* readdress(next)
 
-          return yield* viewOf(next)
+          return yield* viewOf(after === undefined ? next : yield* after(next, current))
         })
       )
 
@@ -786,10 +869,19 @@ export const MissionCommandsLive = Layer.effect(
 
             yield* refuseStranger(input.workspaceId, leadId)
 
+            const promise = input.promise?.trim()
+            const id = MissionId.make(yield* ids.next)
+
+            if (promise !== undefined || input.gateTaskId !== undefined)
+              yield* refuseUngated(input.actor, input.workspaceId, { id, leadId })
+
+            if (input.gateTaskId !== undefined) yield* refuseOutsideGate({ id, name: input.name }, input.gateTaskId)
+
             const project = new Mission({
-              id: MissionId.make(yield* ids.next),
+              id,
               workspaceId: input.workspaceId,
               name: input.name,
+              ...(promise === undefined || promise === '' ? undefined : { promise }),
               ...(input.description === undefined || input.description === ''
                 ? undefined
                 : { description: input.description }),
@@ -815,21 +907,51 @@ export const MissionCommandsLive = Layer.effect(
         if (visibility !== undefined && input.actor.type !== 'human')
           return yield* new PeopleOnly({ action: "change a Project's visibility" })
 
+        const completing = input.status === 'completed'
+
         return yield* revise(
           input,
           'updated',
           current =>
             Effect.gen(function* () {
+              // Gate membership and done-when are read under the lock every change that can complete it takes.
+              if (input.status !== undefined || input.gateTaskId !== undefined)
+                yield* completion.lock(input.workspaceId)
+
               yield* refuseStranger(input.workspaceId, input.leadId)
               yield* refuseLeadTransfer(input, current)
 
               if (input.plannedVersion !== undefined) yield* refuseUnplannable(input, current)
 
+              if (input.promise !== undefined || input.gateTaskId !== undefined)
+                yield* refuseUngated(input.actor, input.workspaceId, current)
+
+              if (input.gateTaskId !== undefined && input.gateTaskId !== null)
+                yield* refuseOutsideGate(current, input.gateTaskId)
+
+              // An edit that also clears the gate is still held to it.
+              const bindingGate = input.gateTaskId ?? current.gateTaskId
+
+              if (completing && bindingGate !== undefined) yield* refuseUndone(current.id, bindingGate)
+
               const shared =
                 visibility === undefined ? current : withVisibility(current, visibility, UserId.make(input.actor.id))
 
-              const { description: _, leadId: __, targetDate: ___, plannedVersion: ____, ...rest } = current
+              const {
+                description: _,
+                leadId: __,
+                targetDate: ___,
+                plannedVersion: ____,
+                promise: _____,
+                gateTaskId: ______,
+                ...rest
+              } = current
+
               const plannedVersion = input.plannedVersion === undefined ? current.plannedVersion : input.plannedVersion
+              const promise = input.promise === undefined ? current.promise : input.promise?.trim()
+              const gateTaskId = input.gateTaskId === undefined ? current.gateTaskId : input.gateTaskId
+              // Completion goes through its own conditional transition, after the rest of the edit is saved.
+              const status = input.status === undefined || completing ? undefined : input.status
               const description = input.description ?? current.description
               const leadId = input.leadId === undefined ? current.leadId : input.leadId
               const targetDate = input.targetDate === undefined ? current.targetDate : input.targetDate
@@ -839,12 +961,36 @@ export const MissionCommandsLive = Layer.effect(
                 visibility: shared.visibility,
                 memberIds: shared.memberIds,
                 ...(input.name === undefined ? undefined : { name: input.name }),
-                ...(input.status === undefined ? undefined : { status: input.status }),
+                ...(status === undefined ? undefined : { status }),
                 ...(description === undefined || description === '' ? undefined : { description }),
                 ...(leadId === undefined || leadId === null ? undefined : { leadId }),
                 ...(targetDate === undefined || targetDate === null ? undefined : { targetDate }),
-                ...(plannedVersion === undefined || plannedVersion === null ? undefined : { plannedVersion })
+                ...(plannedVersion === undefined || plannedVersion === null ? undefined : { plannedVersion }),
+                ...(promise === undefined || promise === null || promise === '' ? undefined : { promise }),
+                ...(gateTaskId === undefined || gateTaskId === null ? undefined : { gateTaskId })
               })
+            }),
+          (saved, current) =>
+            Effect.gen(function* () {
+              if (completing && saved.status !== 'completed') {
+                const gated = current.gateTaskId !== undefined || saved.gateTaskId !== undefined
+
+                if (gated && saved.status !== 'active')
+                  return yield* new MissionNotActive({ missionId: saved.id, status: saved.status })
+
+                const completed = yield* completion.complete(saved.id, {
+                  from: gated ? 'active' : 'open',
+                  by: personOf(input.actor)
+                })
+
+                if (!completed) return yield* new MissionChanged({ projectId: saved.id })
+              } else if (
+                (input.gateTaskId !== undefined && saved.gateTaskId !== current.gateTaskId) ||
+                (saved.status === 'active' && current.status !== 'active')
+              )
+                yield* completion.settle([saved.id])
+
+              return Option.getOrElse(yield* missions.find(saved.id), () => saved)
             }),
           (before, after) =>
             before.leadId !== after.leadId ||
@@ -871,6 +1017,7 @@ export const MissionCommandsLive = Layer.effect(
             Effect.map(Effect.fromResult(membersWithout(current, input.userId)), memberIds =>
               projectWith(current, memberIds)
             ),
+          undefined,
           () => true
         )
       }),
@@ -1072,6 +1219,8 @@ export const MissionCommandsLive = Layer.effect(
             const milestone = yield* milestoneIn(current, input.milestoneId)
 
             yield* replan(current, input.actor, task => task.milestoneId === milestone.id, { projectId: current.id })
+            // After the Task rows replan wrote, before the Mission row is saved.
+            yield* completion.lock(input.workspaceId)
 
             return withMilestones(
               current,

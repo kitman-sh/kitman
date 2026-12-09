@@ -36,6 +36,7 @@ import { TasksDbLive } from './db'
 import { VisionRepositoryLive } from './vision-repository'
 import { MeasureRepositoryLive } from './measure-repository'
 import { MissionRepositoryLive } from './mission-repository'
+import { MissionCompletionLive } from './mission-completion'
 import { LabelRepositoryLive } from './label-repository'
 import { NotificationRepositoryLive } from './notification-repository'
 import { SavedViewRepositoryLive } from './saved-view-repository'
@@ -53,6 +54,8 @@ export { TasksDb, TasksDbLive } from './db'
 export { announceMissionDelivery, announceTaskDelivery } from './task-live'
 
 export { taskFromRow } from './task-repository'
+
+export { makeMissionCompletion } from './mission-completion'
 
 const WorkTransactionLive = Layer.effect(
   WorkTransaction,
@@ -89,7 +92,8 @@ export const NotificationsPgLive = NotificationsLive.pipe(Layer.provide(Records)
 
 const Adapters = Layer.mergeAll(
   Records,
-  TaskEventSinkLive.pipe(Layer.provide(AuditLogLive), Layer.provide(TasksDbLive))
+  TaskEventSinkLive.pipe(Layer.provide(AuditLogLive), Layer.provide(TasksDbLive)),
+  MissionCompletionLive.pipe(Layer.provide(TasksDbLive))
 ).pipe(Layer.provideMerge(NotificationsPgLive))
 
 const Services = Layer.mergeAll(

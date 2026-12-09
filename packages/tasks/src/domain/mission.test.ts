@@ -3,6 +3,7 @@ import {
   visionRollup,
   missionHealth,
   missionProgress,
+  missionDone,
   MilestoneId,
   MissionId,
   MissionUpdate,
@@ -107,5 +108,48 @@ describe('Project health', () => {
         { progress, health: missionHealth([]) }
       ]).health
     ).toEqual({ off_track: 1, at_risk: 1, on_track: 0, no_update: 1 })
+  })
+})
+
+describe('Mission done-when', () => {
+  const gate = { id: 'gate', stateCategory: 'completed' as const }
+
+  test('holds when the gate is completed and every other Task is closed by its delivery status', () => {
+    expect(
+      missionDone('gate', [
+        gate,
+        { id: 'released', stateCategory: 'completed', delivery: 'released' },
+        { id: 'nothing-merged', stateCategory: 'completed' },
+        { id: 'dropped', stateCategory: 'canceled', delivery: 'unreleased' },
+        { id: 'same', stateCategory: 'duplicate' }
+      ])
+    ).toEqual({ done: true, gate, notClosed: [] })
+  })
+
+  test('is held open by a completed Task that is unreleased, unknown or reverted, and by any open Task', () => {
+    expect(
+      missionDone('gate', [
+        gate,
+        { id: 'a', stateCategory: 'completed', delivery: 'unreleased' },
+        { id: 'b', stateCategory: 'completed', delivery: 'unknown' },
+        { id: 'c', stateCategory: 'completed', delivery: 'reverted' },
+        { id: 'd', stateCategory: 'started' }
+      ])
+    ).toMatchObject({ done: false, gate, notClosed: [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }] })
+  })
+
+  test('is held open by a gate that is not completed, whatever its delivery', () => {
+    const started = { id: 'gate', stateCategory: 'started', delivery: 'released' } as const
+
+    expect(missionDone('gate', [started])).toEqual({ done: false, gate: started, notClosed: [] })
+  })
+
+  test('never holds without a gate Task in the Mission', () => {
+    expect(missionDone(undefined, [{ id: 'a', stateCategory: 'completed' }]).done).toBe(false)
+    expect(missionDone('gone', [{ id: 'a', stateCategory: 'completed' }])).toEqual({
+      done: false,
+      gate: undefined,
+      notClosed: []
+    })
   })
 })

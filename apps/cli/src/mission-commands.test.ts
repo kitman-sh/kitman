@@ -40,6 +40,8 @@ const project = {
 
 const detail = {
   ...project,
+  promise: 'Releases ship themselves',
+  gateTaskId: 'task-9',
   repositories: [
     {
       repoBindingId: 'repo-1',
@@ -115,6 +117,13 @@ const detail = {
   ]
 }
 
+const gateTask = {
+  id: 'task-9',
+  key: 'KIT-9',
+  title: 'Prove releases ship themselves',
+  state: { id: 'state-1', name: 'In Progress', category: 'started', color: '#888888' }
+}
+
 const plan = (extra: JsonObject = {}) => ({
   repoBindingId: 'repo-1',
   repository: 'acme/platform',
@@ -140,6 +149,8 @@ const continues = { runId: 'run-7', tag: '0.15.0', revision: 'abc' }
 const routes = (released: (body: JsonObject | undefined) => Response) => ({
   'GET /v1/workspaces/workspace-1/missions': () => Response.json({ items: [project] }),
   'GET /v1/workspaces/workspace-1/missions/project-1': () => Response.json(detail),
+  'GET /v1/workspaces/workspace-1/tasks/task-9': () => Response.json(gateTask),
+  'GET /v1/workspaces/workspace-1/tasks/KIT-9': () => Response.json(gateTask),
   'GET /v1/workspaces/workspace-1/missions/project-1/updates': () =>
     Response.json({
       items: [
@@ -210,6 +221,9 @@ describe('kitman mission', () => {
 
         const output = yield* logged
 
+        expect(output).toContain(
+          '0.15.0 - Release flows\nPromise: Releases ship themselves\nGate Task: KIT-9  Prove releases ship themselves (In Progress)'
+        )
         expect(output).toContain('acme/platform')
         expect(output).toContain(
           'Its work merges into release/0.15, delivered into main by !9 Deliver 0.15.0, behind main'
@@ -225,6 +239,50 @@ describe('kitman mission', () => {
         )
         expect(output).toContain('Nothing merged into main waits for a Release')
         expect(output).toContain('No Releases yet')
+      })
+    )
+  )
+
+  it.live('update sets its Promise, gate Task by key and status', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          ...routes(() => new Response('unused', { status: 500 })),
+          'PATCH /v1/workspaces/workspace-1/missions/project-1': body => Response.json({ ...detail, ...body })
+        })
+
+        yield* kitman(
+          [
+            'mission',
+            'update',
+            'project-1',
+            '--promise',
+            'Releases ship themselves',
+            '--gate',
+            'KIT-9',
+            '--status',
+            'completed'
+          ],
+          api.fetch
+        )
+
+        expect(api.requests.filter(request => request.method === 'PATCH')).toEqual([
+          {
+            method: 'PATCH',
+            path: '/v1/workspaces/workspace-1/missions/project-1',
+            body: { promise: 'Releases ship themselves', gateTaskId: 'task-9', status: 'completed' }
+          }
+        ])
+        expect(yield* logged).toContain('Status: completed')
+        expect(
+          yield* failureMessage(kitman(['mission', 'update', 'project-1', '--status', 'done'], api.fetch))
+        ).toContain('--status takes one of planned, active, paused, completed, canceled, not done')
+        expect(
+          yield* failureMessage(kitman(['mission', 'update', 'project-1', '--promise', '--json'], api.fetch))
+        ).toContain('--promise requires a value')
+        expect(api.requests.filter(request => request.method === 'PATCH')).toHaveLength(1)
       })
     )
   )

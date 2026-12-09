@@ -126,6 +126,8 @@ export * from './judge-agent'
 
 export * from './task-events'
 
+export * from './mission-events'
+
 export * from './vision-events'
 
 export * from './loop-schedule'

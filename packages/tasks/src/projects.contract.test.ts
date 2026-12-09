@@ -2,6 +2,7 @@ import { PgClient } from '@effect/sql-pg'
 import { describe, expect, layer } from '@effect/vitest'
 import { createId } from '@kitman/core'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
@@ -12,6 +13,8 @@ import * as Redacted from 'effect/Redacted'
 import { TestClock } from 'effect/testing'
 import { MissionCommands, MissionQueries, TaskCommands, TaskQueries, TeamCommands } from './application'
 import {
+  GateTaskNotAllowed,
+  GateTaskNotInMission,
   InvalidPlannedVersion,
   LeadTransferNotAllowed,
   PlannedVersionNotAllowed,
@@ -19,6 +22,7 @@ import {
   MemberNotInWorkspace,
   MilestoneId,
   MilestoneNotInMission,
+  MissionNotDone,
   UserId,
   type Actor,
   type StateCategory,
@@ -236,6 +240,137 @@ contract('Projects through the application services on Postgres', () => {
           expect(yield* commands.update({ workspaceId, projectId, plannedVersion: null, actor })).not.toHaveProperty(
             'plannedVersion'
           )
+        })
+    )
+
+    it.effect(
+      "sets and reads a Mission's Promise and gate Task, refuses a gate outside it, and clears the gate as it leaves",
+      () =>
+        Effect.gen(function* () {
+          const sql = yield* PgClient.PgClient
+          const { workspaceId, ada, actor, first, task } = yield* workspace('Gating')
+          const bob = UserId.make(`${workspaceId}-bob`)
+
+          yield* sql`INSERT INTO users (id, name, email, email_verified, created_at, updated_at)
+          VALUES (${bob}, 'Bob', ${`${bob}@example.com`}, true, now(), now())`
+          yield* sql`INSERT INTO members (id, organization_id, user_id, role, created_at)
+          VALUES (${`${bob}-member`}, ${workspaceId}, ${bob}, 'member', now())`
+
+          const commands = yield* MissionCommands
+          const queries = yield* MissionQueries
+          const tasks = yield* TaskCommands
+
+          const launch = yield* commands.create({ workspaceId, name: 'Launch', promise: '  Builds finish  ', actor })
+          const other = yield* commands.create({ workspaceId, name: 'Other', actor })
+          const projectId = launch.id
+
+          expect(launch).toMatchObject({ promise: 'Builds finish', leadId: ada })
+
+          const gate = yield* task(first, 'Prove builds finish')
+          const stray = yield* task(first, 'Elsewhere')
+
+          yield* tasks.plan({ workspaceId, taskId: gate.id, actor, projectId })
+
+          expect(yield* commands.update({ workspaceId, projectId, gateTaskId: gate.id, actor })).toMatchObject({
+            promise: 'Builds finish',
+            gateTaskId: gate.id
+          })
+          expect(yield* queries.get({ workspaceId, projectId })).toMatchObject({ gateTaskId: gate.id })
+
+          const outside = yield* Effect.flip(commands.update({ workspaceId, projectId, gateTaskId: stray.id, actor }))
+
+          expect(outside).toEqual(
+            new GateTaskNotInMission({ taskId: stray.id, missionId: projectId, missionName: 'Launch' })
+          )
+          expect(outside.message).toContain('Launch')
+          expect(
+            yield* Effect.flip(
+              commands.update({ workspaceId, projectId, promise: 'Other', actor: { type: 'human', id: bob } })
+            )
+          ).toEqual(new GateTaskNotAllowed({ missionId: projectId }))
+
+          // Moving the gate to another Mission clears it; the Mission stays open.
+          yield* tasks.plan({ workspaceId, taskId: gate.id, actor, projectId: other.id })
+
+          const left = yield* queries.get({ workspaceId, projectId })
+
+          expect(left).not.toHaveProperty('gateTaskId')
+          expect(left.status).toBe('planned')
+
+          yield* commands.update({ workspaceId, projectId: other.id, gateTaskId: gate.id, actor })
+          yield* sql`DELETE FROM tasks WHERE id = ${gate.id}`
+
+          expect(yield* queries.get({ workspaceId, projectId: other.id })).not.toHaveProperty('gateTaskId')
+
+          expect(yield* commands.update({ workspaceId, projectId, promise: '', actor })).not.toHaveProperty('promise')
+        })
+    )
+
+    it.effect(
+      'hides a gate Task in a Team the reader cannot see, and lets only the lead or an admin hand on the lead',
+      () =>
+        Effect.gen(function* () {
+          const sql = yield* PgClient.PgClient
+          const { workspaceId, ada, actor, first, second, task } = yield* workspace('Hidden gate')
+          const bob = UserId.make(`${workspaceId}-bob`)
+          const asBob = { type: 'human', id: bob } as const
+
+          yield* sql`INSERT INTO users (id, name, email, email_verified, created_at, updated_at)
+          VALUES (${bob}, 'Bob', ${`${bob}@example.com`}, true, now(), now())`
+          yield* sql`INSERT INTO members (id, organization_id, user_id, role, created_at)
+          VALUES (${`${bob}-member`}, ${workspaceId}, ${bob}, 'member', now())`
+          yield* sql`UPDATE teams SET visibility = 'private' WHERE id = ${second.id}`
+
+          const commands = yield* MissionCommands
+          const queries = yield* MissionQueries
+          const tasks = yield* TaskCommands
+          const launch = yield* commands.create({ workspaceId, name: 'Launch', actor })
+          const projectId = launch.id
+          const gate = yield* task(second, 'Prove it', 'started')
+          const hidden = yield* task(second, 'Behind the curtain', 'started')
+          const open = yield* task(first, 'In the open', 'started')
+
+          for (const each of [gate, hidden, open]) yield* tasks.plan({ workspaceId, taskId: each.id, actor, projectId })
+
+          yield* commands.update({ workspaceId, projectId, gateTaskId: gate.id, status: 'active', actor })
+
+          const as = <A, E, R>(person: UserId, effect: Effect.Effect<A, E, R>) =>
+            Effect.provideService(effect, TeamReader, { person })
+
+          expect(yield* as(ada, queries.get({ workspaceId, projectId }))).toMatchObject({ gateTaskId: gate.id })
+          expect(yield* as(bob, queries.get({ workspaceId, projectId }))).not.toHaveProperty('gateTaskId')
+          expect(
+            (yield* as(bob, queries.list({ workspaceId }))).items.find(mission => mission.id === projectId)
+          ).not.toHaveProperty('gateTaskId')
+
+          const completing = (person: UserId) =>
+            as(
+              person,
+              Effect.flip(
+                commands.update({ workspaceId, projectId, status: 'completed', actor: { type: 'human', id: person } })
+              )
+            )
+
+          expect(yield* completing(bob)).toEqual(new MissionNotDone({ missionId: projectId, notClosed: 1 }))
+          expect(yield* completing(ada)).toEqual(
+            new MissionNotDone({
+              missionId: projectId,
+              gateState: second.states.find(state => state.category === 'started')?.name ?? '',
+              notClosed: 2
+            })
+          )
+
+          expect(yield* Effect.flip(commands.update({ workspaceId, projectId, leadId: bob, actor: asBob }))).toEqual(
+            new LeadTransferNotAllowed({ projectId })
+          )
+
+          expect(yield* commands.update({ workspaceId, projectId, leadId: bob, actor })).toMatchObject({ leadId: bob })
+          expect(yield* Effect.flip(commands.update({ workspaceId, projectId, promise: 'Mine again', actor }))).toEqual(
+            new GateTaskNotAllowed({ missionId: projectId })
+          )
+          expect(yield* commands.update({ workspaceId, projectId, promise: 'Shipped', actor: asBob })).toMatchObject({
+            promise: 'Shipped'
+          })
         })
     )
 

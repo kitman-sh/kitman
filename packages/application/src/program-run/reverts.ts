@@ -21,6 +21,7 @@ import {
 import { TaskProgress } from '@kitman/tasks/application'
 import { TaskId } from '@kitman/tasks/domain'
 import { announceTaskDelivery } from '@kitman/tasks/infrastructure'
+import { settleTasksIn } from '../mission-events'
 import { readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, asc, eq, gt, inArray, isNull, ne } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -296,6 +297,10 @@ const recordRevertIn = (
     }
 
     yield* announceTaskDelivery(tx, run.workspaceId)
+    yield* settleTasksIn(
+      tx,
+      delivered.map(task => task.id)
+    )
 
     return {
       revertedAt: now.toISOString(),

@@ -2,6 +2,7 @@ import { deliveryState } from '@kitman/core'
 import type { changeRequests } from '@kitman/db'
 import { announceMissionDelivery, announceTaskDelivery } from '@kitman/tasks/infrastructure'
 import * as Effect from 'effect/Effect'
+import { settleChangeRequestsIn } from './mission-events'
 import type { Transaction } from './program-journal'
 import { settleChangeRequestTaskReleasesIn } from './task-releases'
 
@@ -51,7 +52,13 @@ export const announceDelivery = (tx: Transaction, before: Delivered | undefined,
       : true
 
   if (changed)
-    return Effect.andThen(settleChangeRequestTaskReleasesIn(tx, after.id), announceTaskDelivery(tx, after.workspaceId))
+    return Effect.andThen(
+      settleChangeRequestTaskReleasesIn(tx, after.id),
+      Effect.andThen(
+        announceTaskDelivery(tx, after.workspaceId),
+        settleChangeRequestsIn(tx, after.workspaceId, [after.id])
+      )
+    )
 
   const restated =
     !merged &&

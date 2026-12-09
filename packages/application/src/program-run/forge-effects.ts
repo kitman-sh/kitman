@@ -962,115 +962,117 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
       })
     ),
   recordChangeRequest: (lease, target, opened) =>
-    db.transaction(tx =>
-      Effect.gen(function* () {
-        const run = yield* requireGranted(tx, lease, 'change_request')
-        const now = yield* currentDate
-        const { repository } = target
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          const run = yield* requireGranted(tx, lease, 'change_request')
+          const now = yield* currentDate
+          const { repository } = target
 
-        const [before] = yield* tx
-          .select({ status: changeRequests.status, providerMetadataJson: changeRequests.providerMetadataJson })
-          .from(changeRequests)
-          .where(
-            and(
-              eq(changeRequests.repoBindingId, repository.repoBindingId),
-              eq(changeRequests.provider, repository.provider),
-              eq(changeRequests.host, repository.host),
-              eq(changeRequests.providerRepositoryId, repository.providerRepositoryId),
-              eq(changeRequests.externalId, opened.number)
+          const [before] = yield* tx
+            .select({ status: changeRequests.status, providerMetadataJson: changeRequests.providerMetadataJson })
+            .from(changeRequests)
+            .where(
+              and(
+                eq(changeRequests.repoBindingId, repository.repoBindingId),
+                eq(changeRequests.provider, repository.provider),
+                eq(changeRequests.host, repository.host),
+                eq(changeRequests.providerRepositoryId, repository.providerRepositoryId),
+                eq(changeRequests.externalId, opened.number)
+              )
             )
-          )
-          .limit(1)
+            .limit(1)
 
-        const [recorded] = yield* tx
-          .insert(changeRequests)
-          .values({
-            id: createId(),
-            workspaceId: run.workspaceId,
-            teamId: target.teamId,
-            repoBindingId: repository.repoBindingId,
-            provider: repository.provider,
-            host: repository.host,
-            owner: repository.owner,
-            repositoryName: repository.name,
-            providerRepositoryId: repository.providerRepositoryId,
-            url: opened.url,
-            externalId: opened.number,
-            title: opened.title,
-            sourceBranch: target.sourceBranch,
-            targetBranch: target.targetBranch,
-            status: 'open',
-            mergedAfter: now,
-            lastObservedAt: now,
-            ...(opened.by === 'person'
-              ? { createdByActorType: 'human' as const, createdByActorId: `provider:${repository.provider}` }
-              : { createdByActorType: 'agent' as const, createdByActorId: `run:${run.id}` }),
-            createdAt: now,
-            updatedAt: now
-          })
-          .onConflictDoUpdate({
-            target: [
-              changeRequests.repoBindingId,
-              changeRequests.provider,
-              changeRequests.host,
-              changeRequests.providerRepositoryId,
-              changeRequests.externalId
-            ],
-            set: {
-              title: opened.title,
+          const [recorded] = yield* tx
+            .insert(changeRequests)
+            .values({
+              id: createId(),
+              workspaceId: run.workspaceId,
+              teamId: target.teamId,
+              repoBindingId: repository.repoBindingId,
+              provider: repository.provider,
+              host: repository.host,
+              owner: repository.owner,
+              repositoryName: repository.name,
+              providerRepositoryId: repository.providerRepositoryId,
               url: opened.url,
+              externalId: opened.number,
+              title: opened.title,
+              sourceBranch: target.sourceBranch,
+              targetBranch: target.targetBranch,
+              status: 'open',
+              mergedAfter: now,
               lastObservedAt: now,
-              updatedAt: now,
-              // A webhook can record it first; continuing a Run's ChangeRequest finds it by the Run that opened it.
               ...(opened.by === 'person'
-                ? undefined
-                : {
-                    createdByActorType: sql`CASE WHEN ${changeRequests.createdByActorId} LIKE 'run:%' THEN ${changeRequests.createdByActorType} ELSE 'agent' END`,
-                    createdByActorId: sql`CASE WHEN ${changeRequests.createdByActorId} LIKE 'run:%' THEN ${changeRequests.createdByActorId} ELSE ${`run:${run.id}`} END`
-                  })
-            }
-          })
-          .returning()
+                ? { createdByActorType: 'human' as const, createdByActorId: `provider:${repository.provider}` }
+                : { createdByActorType: 'agent' as const, createdByActorId: `run:${run.id}` }),
+              createdAt: now,
+              updatedAt: now
+            })
+            .onConflictDoUpdate({
+              target: [
+                changeRequests.repoBindingId,
+                changeRequests.provider,
+                changeRequests.host,
+                changeRequests.providerRepositoryId,
+                changeRequests.externalId
+              ],
+              set: {
+                title: opened.title,
+                url: opened.url,
+                lastObservedAt: now,
+                updatedAt: now,
+                // A webhook can record it first; continuing a Run's ChangeRequest finds it by the Run that opened it.
+                ...(opened.by === 'person'
+                  ? undefined
+                  : {
+                      createdByActorType: sql`CASE WHEN ${changeRequests.createdByActorId} LIKE 'run:%' THEN ${changeRequests.createdByActorType} ELSE 'agent' END`,
+                      createdByActorId: sql`CASE WHEN ${changeRequests.createdByActorId} LIKE 'run:%' THEN ${changeRequests.createdByActorId} ELSE ${`run:${run.id}`} END`
+                    })
+              }
+            })
+            .returning()
 
-        if (recorded === undefined) return yield* Effect.die(new Error('ChangeRequest upsert did not return a row'))
+          if (recorded === undefined) return yield* Effect.die(new Error('ChangeRequest upsert did not return a row'))
 
-        // A taskless Run's, such as a scheduled Sweep's, delivers no Task and is recorded all the same.
-        if (run.taskId !== null)
-          yield* linkBySignal(tx, {
-            changeRequestId: recorded.id,
-            teamId: recorded.teamId,
-            taskId: run.taskId,
-            workspaceId: run.workspaceId,
-            actor: { type: 'agent', id: `run:${run.id}` }
-          })
+          // A taskless Run's, such as a scheduled Sweep's, delivers no Task and is recorded all the same.
+          if (run.taskId !== null)
+            yield* linkBySignal(tx, {
+              changeRequestId: recorded.id,
+              teamId: recorded.teamId,
+              taskId: run.taskId,
+              workspaceId: run.workspaceId,
+              actor: { type: 'agent', id: `run:${run.id}` }
+            })
 
-        for (const taskId of yield* carriedTasks(tx, run.id, recorded))
-          yield* linkBySignal(tx, {
-            changeRequestId: recorded.id,
-            teamId: recorded.teamId,
-            taskId,
-            workspaceId: run.workspaceId,
-            actor: { type: 'agent', id: `run:${run.id}` }
-          })
+          for (const taskId of yield* carriedTasks(tx, run.id, recorded))
+            yield* linkBySignal(tx, {
+              changeRequestId: recorded.id,
+              teamId: recorded.teamId,
+              taskId,
+              workspaceId: run.workspaceId,
+              actor: { type: 'agent', id: `run:${run.id}` }
+            })
 
-        yield* noticed(
-          observedChangeRequest({
-            tx,
-            ...(before === undefined ? undefined : { before }),
-            after: recorded,
-            taskIds: yield* tasksOf(tx, recorded.id),
-            observationId: `run:${run.id}`
-          })
-        )
+          yield* noticed(
+            observedChangeRequest({
+              tx,
+              ...(before === undefined ? undefined : { before }),
+              after: recorded,
+              taskIds: yield* tasksOf(tx, recorded.id),
+              observationId: `run:${run.id}`
+            })
+          )
 
-        return {
-          id: recorded.id,
-          number: opened.number,
-          url: opened.url,
-          opened: recorded.createdByActorId === runActorId(run.id)
-        }
-      })
-    ),
+          return {
+            id: recorded.id,
+            number: opened.number,
+            url: opened.url,
+            opened: recorded.createdByActorId === runActorId(run.id)
+          }
+        })
+      )
+      .pipe(noticed),
   recordMerged: (lease, changeRequestId, revision, commit) =>
     db
       .transaction(tx =>

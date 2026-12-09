@@ -17,6 +17,10 @@ import {
   type MissionChanged,
   type InvalidPlannedVersion,
   type PlannedVersionNotAllowed,
+  type GateTaskNotAllowed,
+  type GateTaskNotInMission,
+  type MissionNotDone,
+  type MissionNotActive,
   type LeadTransferNotAllowed,
   type VisionDeleteNotAllowed,
   type MissionLinkNotAllowed,
@@ -181,6 +185,10 @@ const domainErrorStatuses: Record<
     | MissionChanged
     | InvalidPlannedVersion
     | PlannedVersionNotAllowed
+    | GateTaskNotAllowed
+    | GateTaskNotInMission
+    | MissionNotDone
+    | MissionNotActive
     | LeadTransferNotAllowed
     | VisionDeleteNotAllowed
     | MissionLinkNotAllowed
@@ -217,6 +225,7 @@ const domainErrorStatuses: Record<
   CatalogMeasureRecorded: 422,
   MeasureValueInFuture: 422,
   PlannedVersionNotAllowed: 403,
+  GateTaskNotAllowed: 403,
   LeadTransferNotAllowed: 403,
   VisionDeleteNotAllowed: 403,
   MissionLinkNotAllowed: 403,
@@ -240,6 +249,8 @@ const domainErrorStatuses: Record<
   TaskChanged: 409,
   LabelNameTaken: 409,
   ProjectChanged: 409,
+  MissionNotDone: 409,
+  MissionNotActive: 409,
   VisionChanged: 409,
   TaskTypeNameTaken: 409,
   TaskTypeIsDefault: 409,
@@ -247,6 +258,7 @@ const domainErrorStatuses: Record<
   TriageRefused: 409,
   MilestoneNotInProject: 422,
   InvalidPlannedVersion: 422,
+  GateTaskNotInMission: 422,
   RelationToSelf: 422,
   BlockingCycle: 422,
   ParentCycle: 422,

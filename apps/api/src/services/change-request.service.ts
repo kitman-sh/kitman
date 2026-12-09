@@ -534,7 +534,7 @@ export const ChangeRequestServiceLive = Layer.effect(
             ...(actor?.actorType === 'human' ? { byUserId: actor.actorId } : undefined)
           })
         )
-        yield* announceDelivery(tx, before, after)
+        yield* noticed(announceDelivery(tx, before, after))
       })
 
     const loadTeam = (actor: ActorContext, teamId: string) =>
@@ -1064,7 +1064,7 @@ export const ChangeRequestServiceLive = Layer.effect(
               .where(and(eq(changeRequests.id, changeRequest.id), isNull(changeRequests.mergeRevision)))
               .returning()
 
-            if (updated !== undefined) yield* announceDelivery(tx, changeRequest, updated)
+            if (updated !== undefined) yield* noticed(announceDelivery(tx, changeRequest, updated))
 
             return updated
           })
@@ -1317,13 +1317,15 @@ export const ChangeRequestServiceLive = Layer.effect(
 
           // The StepAttempt's Task is one it delivers; a Task unlinked by a person stays unlinked.
           const linkInputTask = (tx: DbOrTx, changeRequestId: string) =>
-            ChangeRequestTasks.linkBySignal(tx, {
-              changeRequestId,
-              teamId: team.id,
-              taskId: input.taskId,
-              workspaceId: team.workspaceId,
-              actor: { type: actor.actorType, id: actor.actorId }
-            })
+            noticed(
+              ChangeRequestTasks.linkBySignal(tx, {
+                changeRequestId,
+                teamId: team.id,
+                taskId: input.taskId,
+                workspaceId: team.workspaceId,
+                actor: { type: actor.actorType, id: actor.actorId }
+              })
+            )
 
           if (existing !== undefined) {
             if (existing.teamId !== team.id) return yield* new ConflictError('ChangeRequest belongs to another Team')
@@ -1468,13 +1470,15 @@ export const ChangeRequestServiceLive = Layer.effect(
 
           yield* db.transaction(tx =>
             Effect.gen(function* () {
-              const linked = yield* ChangeRequestTasks.linkByHand(tx, {
-                changeRequestId: changeRequest.id,
-                teamId: changeRequest.teamId,
-                taskId: task.id,
-                workspaceId: changeRequest.workspaceId,
-                actor: { type: actor.actorType, id: actor.actorId }
-              })
+              const linked = yield* noticed(
+                ChangeRequestTasks.linkByHand(tx, {
+                  changeRequestId: changeRequest.id,
+                  teamId: changeRequest.teamId,
+                  taskId: task.id,
+                  workspaceId: changeRequest.workspaceId,
+                  actor: { type: actor.actorType, id: actor.actorId }
+                })
+              )
 
               if (!linked) return
 
@@ -1499,7 +1503,7 @@ export const ChangeRequestServiceLive = Layer.effect(
 
           yield* db.transaction(tx =>
             Effect.gen(function* () {
-              if (!(yield* ChangeRequestTasks.unlink(tx, changeRequest.id, task.id))) return
+              if (!(yield* noticed(ChangeRequestTasks.unlink(tx, changeRequest.id, task.id)))) return
 
               yield* tx.insert(taskThreadEntries).values({
                 id: createId(),

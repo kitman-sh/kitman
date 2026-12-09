@@ -30,6 +30,7 @@ import {
   ScheduleHostLive,
   ScheduleVersionStoreLive,
   TaskEventAdmissionLive,
+  MissionEventsLive,
   VisionEventAdmissionLive,
   TranscriptStoreLive,
   ReleaseTriggersLive,
@@ -107,7 +108,8 @@ const KitStoreAppLive = KitStoreLive.pipe(Layer.provide(ApplicationDbLive))
 const OrchestrationPortsAppLive = Layer.mergeAll(
   TaskEventAdmissionLive,
   VisionEventAdmissionLive,
-  RunLauncherLive
+  RunLauncherLive,
+  MissionEventsLive
 ).pipe(Layer.provide(Layer.merge(ApplicationDbLive, NotificationsPgLive.pipe(Layer.provide(PgClientLive)))))
 
 const TasksAppLive = TasksLive.pipe(

@@ -26,6 +26,7 @@ import {
   Milestone,
   type Drafter,
   MilestoneId,
+  TaskId,
   TeamId,
   UserId,
   type MissionStatus
@@ -47,6 +48,8 @@ const projectFromRows = (
     status: row.status,
     ...(row.targetDate === null ? undefined : { targetDate: row.targetDate }),
     ...(row.plannedVersion === null ? undefined : { plannedVersion: row.plannedVersion }),
+    ...(row.promise === null ? undefined : { promise: row.promise }),
+    ...(row.gateTaskId === null ? undefined : { gateTaskId: TaskId.make(row.gateTaskId) }),
     milestones: stages.flatMap(stage =>
       stage.missionId === row.id
         ? [
@@ -136,6 +139,8 @@ const columns = (project: Mission) => ({
   status: project.status satisfies MissionStatus,
   targetDate: project.targetDate ?? null,
   plannedVersion: project.plannedVersion ?? null,
+  promise: project.promise ?? null,
+  gateTaskId: project.gateTaskId ?? null,
   visibility: project.visibility,
   revision: project.revision
 })

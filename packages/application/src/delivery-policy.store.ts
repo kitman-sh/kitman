@@ -570,7 +570,7 @@ export const DeliveryPolicyStoreLive = Layer.effect(
       getPolicy,
       getAttempt,
       createAttempt,
-      createChangeRequest,
+      createChangeRequest: (changeRequest: DeliveryChangeRequest) => noticed(createChangeRequest(changeRequest)),
       appendAttemptObservation,
       linkExternalEffect
     }

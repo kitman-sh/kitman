@@ -101,151 +101,151 @@ const linesAmong = (rows: readonly LineRow[]) => {
   return { lineOf, releaseOf }
 }
 
-export const TaskDeliveryRepositoryLive = Layer.effect(
-  TaskDeliveryRepository,
-  Effect.gen(function* () {
-    const db = yield* TasksDb
+/** Task deliveries over the database in context, as `TaskDeliveryRepository` reads them. */
+export const makeTaskDeliveryRepository = Effect.gen(function* () {
+  const db = yield* TasksDb
 
-    return TaskDeliveryRepository.of({
-      of: taskIds =>
-        Effect.gen(function* () {
-          if (taskIds.length === 0) return new Map()
-          const reader = yield* TeamReader
+  return TaskDeliveryRepository.of({
+    of: taskIds =>
+      Effect.gen(function* () {
+        if (taskIds.length === 0) return new Map()
+        const reader = yield* TeamReader
 
-          const merged = yield* db
-            .select({
-              taskId: changeRequestTasks.taskId,
-              ...changeColumns,
-              owner: repoBindings.owner,
-              name: repoBindings.name
-            })
-            .from(changeRequestTasks)
-            .innerJoin(changeRequests, eq(changeRequests.id, changeRequestTasks.changeRequestId))
-            .innerJoin(repoBindings, eq(repoBindings.id, changeRequests.repoBindingId))
-            .where(and(inArray(changeRequestTasks.taskId, [...taskIds]), mergedChange(reader)))
-            .orderBy(
-              asc(repoBindings.owner),
-              asc(repoBindings.name),
-              asc(changeRequests.createdAt),
-              asc(changeRequests.id)
-            )
+        const merged = yield* db
+          .select({
+            taskId: changeRequestTasks.taskId,
+            ...changeColumns,
+            owner: repoBindings.owner,
+            name: repoBindings.name
+          })
+          .from(changeRequestTasks)
+          .innerJoin(changeRequests, eq(changeRequests.id, changeRequestTasks.changeRequestId))
+          .innerJoin(repoBindings, eq(repoBindings.id, changeRequests.repoBindingId))
+          .where(and(inArray(changeRequestTasks.taskId, [...taskIds]), mergedChange(reader)))
+          .orderBy(
+            asc(repoBindings.owner),
+            asc(repoBindings.name),
+            asc(changeRequests.createdAt),
+            asc(changeRequests.id)
+          )
 
-          if (merged.length === 0) return new Map()
-          const repositories = [...new Set(merged.map(row => row.repoBindingId))]
-          const revisions = [...new Set(merged.flatMap(row => row.mergeRevision ?? []))]
+        if (merged.length === 0) return new Map()
+        const repositories = [...new Set(merged.map(row => row.repoBindingId))]
+        const revisions = [...new Set(merged.flatMap(row => row.mergeRevision ?? []))]
 
-          const [containing, latest, unrecorded, lines, running] = yield* Effect.all(
-            [
-              revisions.length === 0
-                ? Effect.succeed([])
-                : db
-                    .select({ revision: releaseCommits.revision, ...releaseColumns })
-                    .from(releaseCommits)
-                    .innerJoin(releases, eq(releases.id, releaseCommits.releaseId))
-                    .where(
-                      and(
-                        inArray(releaseCommits.revision, revisions),
-                        inArray(releases.repoBindingId, repositories),
-                        readableTeam(releases.teamId, reader)
-                      )
+        const [containing, latest, unrecorded, lines, running] = yield* Effect.all(
+          [
+            revisions.length === 0
+              ? Effect.succeed([])
+              : db
+                  .select({ revision: releaseCommits.revision, ...releaseColumns })
+                  .from(releaseCommits)
+                  .innerJoin(releases, eq(releases.id, releaseCommits.releaseId))
+                  .where(
+                    and(
+                      inArray(releaseCommits.revision, revisions),
+                      inArray(releases.repoBindingId, repositories),
+                      readableTeam(releases.teamId, reader)
                     )
-                    .orderBy(asc(releases.publishedAt), asc(releases.id)),
-              latestFullReleases(db, reader, inArray(releases.repoBindingId, repositories)),
-              unrecordedVersions(db, reader, inArray(releases.repoBindingId, repositories)),
-              releaseLines(db, reader, repositories),
-              runningDeployTargets(db, reader, repositories)
-            ],
-            { concurrency: 'unbounded' }
+                  )
+                  .orderBy(asc(releases.publishedAt), asc(releases.id)),
+            latestFullReleases(db, reader, inArray(releases.repoBindingId, repositories)),
+            unrecordedVersions(db, reader, inArray(releases.repoBindingId, repositories)),
+            releaseLines(db, reader, repositories),
+            runningDeployTargets(db, reader, repositories)
+          ],
+          { concurrency: 'unbounded' }
+        )
+
+        const { lineOf, releaseOf } = linesAmong(lines)
+
+        const targetsOf = new Map(
+          repositories.map(id => [id, inRepositoryOrder(running.filter(row => row.repoBindingId === id))] as const)
+        )
+
+        const latestOf = new Map(latest.map(row => [row.repoBindingId, row]))
+        const releasesByCommit = new Map<string, ReleaseRow[]>()
+
+        for (const row of containing) {
+          const key = pairKey(row.repoBindingId, row.revision)
+          const found = releasesByCommit.get(key)
+
+          if (found === undefined) releasesByCommit.set(key, [row])
+          else found.push(row)
+        }
+
+        const changesByTask = new Map<TaskId, ChangeDelivery[]>()
+
+        for (const row of merged) {
+          const { mergeRevision, revertedAt } = row
+
+          const listing =
+            mergeRevision === null ? [] : (releasesByCommit.get(pairKey(row.repoBindingId, mergeRevision)) ?? [])
+
+          // A revert leaves the merge in history, so the Releases cut after it list a change they do not have.
+          const stillHeldAt = (publishedAt: Date) => revertedAt === null || publishedAt <= revertedAt
+          const within = listing.filter(release => stillHeldAt(release.publishedAt))
+          const prereleases = within.filter(release => release.prerelease).map(deliveredRelease)
+          const first = within.find(release => !release.prerelease)
+          const full = latestOf.get(row.repoBindingId)
+
+          const sinceMerge = (at: Date | null | undefined) =>
+            at !== null && at !== undefined && (row.mergedAfter === null || at >= row.mergedAfter)
+
+          const mayBeUnrecorded = unrecorded.some(
+            version =>
+              version.repoBindingId === row.repoBindingId &&
+              sinceMerge(version.knownAt) &&
+              !listing.some(release => lineOf(release.id).after === version.tag)
           )
 
-          const { lineOf, releaseOf } = linesAmong(lines)
+          const change: ChangeDelivery = {
+            changeRequestId: row.id,
+            number: row.number,
+            title: row.title,
+            url: row.url,
+            repoBindingId: row.repoBindingId,
+            ...(row.teamId === null ? undefined : { teamId: row.teamId }),
+            repository: `${row.owner}/${row.name}`,
+            branch: row.branch,
+            ...(mergeRevision === null ? undefined : { mergeRevision }),
+            status: changeDeliveryStatus({
+              reverted: revertedAt !== null,
+              released: first !== undefined,
+              unknown: sinceMerge(mergeRevision === null ? full?.latest : full?.unread) || mayBeUnrecorded,
+              prereleased: prereleases.length > 0
+            }),
+            prereleases,
+            ...(first === undefined ? undefined : { release: deliveredRelease(first) }),
+            deployTargets: (targetsOf.get(row.repoBindingId) ?? []).flatMap(({ target, tag, since }) => {
+              const runs = releaseOf(row.repoBindingId, tag)
 
-          const targetsOf = new Map(
-            repositories.map(id => [id, inRepositoryOrder(running.filter(row => row.repoBindingId === id))] as const)
-          )
-
-          const latestOf = new Map(latest.map(row => [row.repoBindingId, row]))
-          const releasesByCommit = new Map<string, ReleaseRow[]>()
-
-          for (const row of containing) {
-            const key = pairKey(row.repoBindingId, row.revision)
-            const found = releasesByCommit.get(key)
-
-            if (found === undefined) releasesByCommit.set(key, [row])
-            else found.push(row)
+              return runs !== undefined &&
+                stillHeldAt(runs.publishedAt) &&
+                listing.some(release => lineOf(runs.id).within.has(release.id))
+                ? [{ target, tag, since: since.toISOString() }]
+                : []
+            }),
+            ...(revertedAt === null ? undefined : { revertedAt: revertedAt.toISOString() }),
+            ...(row.revertedByRevision === null ? undefined : { revertedByRevision: row.revertedByRevision })
           }
 
-          const changesByTask = new Map<TaskId, ChangeDelivery[]>()
+          const taskId = TaskId.make(row.taskId)
+          const changes = changesByTask.get(taskId)
 
-          for (const row of merged) {
-            const { mergeRevision, revertedAt } = row
+          if (changes === undefined) changesByTask.set(taskId, [change])
+          else changes.push(change)
+        }
 
-            const listing =
-              mergeRevision === null ? [] : (releasesByCommit.get(pairKey(row.repoBindingId, mergeRevision)) ?? [])
+        return new Map(
+          [...changesByTask].flatMap(([taskId, changes]): (readonly [TaskId, TaskDelivery])[] => {
+            const status = taskDeliveryStatus(changes)
 
-            // A revert leaves the merge in history, so the Releases cut after it list a change they do not have.
-            const stillHeldAt = (publishedAt: Date) => revertedAt === null || publishedAt <= revertedAt
-            const within = listing.filter(release => stillHeldAt(release.publishedAt))
-            const prereleases = within.filter(release => release.prerelease).map(deliveredRelease)
-            const first = within.find(release => !release.prerelease)
-            const full = latestOf.get(row.repoBindingId)
-
-            const sinceMerge = (at: Date | null | undefined) =>
-              at !== null && at !== undefined && (row.mergedAfter === null || at >= row.mergedAfter)
-
-            const mayBeUnrecorded = unrecorded.some(
-              version =>
-                version.repoBindingId === row.repoBindingId &&
-                sinceMerge(version.knownAt) &&
-                !listing.some(release => lineOf(release.id).after === version.tag)
-            )
-
-            const change: ChangeDelivery = {
-              changeRequestId: row.id,
-              number: row.number,
-              title: row.title,
-              url: row.url,
-              repoBindingId: row.repoBindingId,
-              ...(row.teamId === null ? undefined : { teamId: row.teamId }),
-              repository: `${row.owner}/${row.name}`,
-              branch: row.branch,
-              ...(mergeRevision === null ? undefined : { mergeRevision }),
-              status: changeDeliveryStatus({
-                reverted: revertedAt !== null,
-                released: first !== undefined,
-                unknown: sinceMerge(mergeRevision === null ? full?.latest : full?.unread) || mayBeUnrecorded,
-                prereleased: prereleases.length > 0
-              }),
-              prereleases,
-              ...(first === undefined ? undefined : { release: deliveredRelease(first) }),
-              deployTargets: (targetsOf.get(row.repoBindingId) ?? []).flatMap(({ target, tag, since }) => {
-                const runs = releaseOf(row.repoBindingId, tag)
-
-                return runs !== undefined &&
-                  stillHeldAt(runs.publishedAt) &&
-                  listing.some(release => lineOf(runs.id).within.has(release.id))
-                  ? [{ target, tag, since: since.toISOString() }]
-                  : []
-              }),
-              ...(revertedAt === null ? undefined : { revertedAt: revertedAt.toISOString() }),
-              ...(row.revertedByRevision === null ? undefined : { revertedByRevision: row.revertedByRevision })
-            }
-
-            const taskId = TaskId.make(row.taskId)
-            const changes = changesByTask.get(taskId)
-
-            if (changes === undefined) changesByTask.set(taskId, [change])
-            else changes.push(change)
-          }
-
-          return new Map(
-            [...changesByTask].flatMap(([taskId, changes]): (readonly [TaskId, TaskDelivery])[] => {
-              const status = taskDeliveryStatus(changes)
-
-              return status === undefined ? [] : [[taskId, { status, changeRequests: changes }]]
-            })
-          )
-        }).pipe(Effect.orDie)
-    })
+            return status === undefined ? [] : [[taskId, { status, changeRequests: changes }]]
+          })
+        )
+      }).pipe(Effect.orDie)
   })
-)
+})
+
+export const TaskDeliveryRepositoryLive = Layer.effect(TaskDeliveryRepository, makeTaskDeliveryRepository)

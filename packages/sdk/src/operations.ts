@@ -1020,7 +1020,7 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['tasks'],
     readOnly: true,
     summary:
-      'Get a Mission with its ordered Milestones, overall progress, health and Teams, and per repository the reader may read: its target branch, the open ChangeRequest delivering it and whether that is level, behind or conflicted, its Tasks merged and not released, its Releases, its latest Release Run, and the Input Defaults its Releases take, each with its layer.'
+      'Get a Mission with its Promise and gate Task, its ordered Milestones, overall progress, health and Teams, and per repository the reader may read: its target branch, the open ChangeRequest delivering it and whether that is level, behind or conflicted, its Tasks merged and not released, its Releases, its latest Release Run, and the Input Defaults its Releases take, each with its layer.'
   },
   {
     name: 'releaseMission',
@@ -1041,7 +1041,7 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['tasks'],
     idempotent: true,
     summary:
-      "Change a Mission's name, description, lead, status, target date or planned version; an empty description, or a null lead, target date or planned version, removes it. `plannedVersion` is a full semver version with an optional leading `v`, which the mission-version Version Scheme releases; only its lead or a Workspace admin sets it."
+      "Change a Mission's name, description, lead, status, target date, planned version, Promise or gate Task; an empty description or Promise, or a null lead, target date, planned version, Promise or gate Task, removes it. `plannedVersion` is a full semver version with an optional leading `v`, which the mission-version Version Scheme releases; only its lead or a Workspace admin sets it, its `promise` or its `gateTaskId`, which must be a Task in the Mission. Kitman completes an active Mission with a gate Task once that Task is completed and every other Task is closed: canceled or duplicate, or completed with no merged change or with every change in a full Release. Setting such a Mission's status to completed before then is refused with MissionNotDone."
   },
   {
     name: 'deleteMission',

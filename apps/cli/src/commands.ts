@@ -291,6 +291,12 @@ type CommandFlags = {
   repository?: string
   /** `project update --planned-version`: the version its Releases cut, or `none`. */
   plannedVersion?: string
+  /** `mission update --promise`: what it promises, or `none`. */
+  promise?: string
+  /** `mission update --gate`: its gate Task by key or id, or `none`. */
+  gate?: string
+  /** `mission update --status`: planned, active, paused, completed or canceled. */
+  missionStatus?: string
   clear?: boolean
   /** `loop input --when <name> --off|--on`: turns that When Clause off or back on for the layer. */
   whenOff?: boolean
@@ -635,6 +641,18 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       if (!value) throw new Error(`${arg} requires a version, or none`)
 
       flags.plannedVersion = value
+    } else if (
+      group === missionNoun.command &&
+      action === 'update' &&
+      (arg === '--promise' || arg === '--gate' || arg === '--status')
+    ) {
+      const value = args[++index]
+
+      if (!value || value.startsWith('--')) throw new Error(`${arg} requires a value`)
+
+      if (arg === '--promise') flags.promise = value
+      else if (arg === '--gate') flags.gate = value
+      else flags.missionStatus = value
     } else if (group === 'loop' && action === 'input' && (arg === missionNoun.flag || arg === '--when')) {
       const value = args[++index]
 

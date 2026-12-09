@@ -5,6 +5,7 @@ import { announceTaskDelivery } from '@kitman/tasks/infrastructure'
 import { and, eq, inArray, isNull } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError } from './errors'
+import { settleChangeRequestsIn } from './mission-events'
 import type { Transaction } from './program-journal'
 import { settleTaskReleasesIn } from './task-releases'
 
@@ -73,8 +74,10 @@ const announceLink = (db: Transaction, changeRequestId: string, taskId: string) 
       .where(eq(changeRequests.id, changeRequestId))
 
     if (changeRequest?.status !== 'merged') return
+
     yield* settleTaskReleasesIn(db, [taskId])
     yield* announceTaskDelivery(db, changeRequest.workspaceId)
+    yield* settleChangeRequestsIn(db, changeRequest.workspaceId, [changeRequestId])
   })
 
 /**

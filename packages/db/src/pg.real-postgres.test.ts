@@ -85,6 +85,28 @@ contract('kitmanPgClientLayer', () => {
       })
     )
 
+    it.effect('runs what a gathered run queues itself after everything else the transaction queued', () =>
+      Effect.gen(function* () {
+        const db = yield* PgDrizzle.makeWithDefaults()
+        const name = `gather_queues_${yield* Random.nextIntBetween(0, 1_000_000)}`
+        const table = sql.identifier(name)
+        const write = (label: string) => Effect.orDie(db.execute(sql`INSERT INTO ${table} (label) VALUES (${label})`))
+
+        const labels: Gathering<string> = {
+          run: items => Effect.andThen(write(items.join(', ')), beforeCommit(write('announced')))
+        }
+
+        yield* db.execute(sql`CREATE TABLE ${table} (position serial PRIMARY KEY, label text NOT NULL)`)
+
+        yield* db.transaction(() => Effect.andThen(beforeCommit(write('later')), gatherBeforeCommit(labels, 'settled')))
+
+        const rows = yield* (yield* PgClient.PgClient).unsafe(`SELECT label FROM ${name} ORDER BY position`)
+
+        yield* db.execute(sql`DROP TABLE ${table}`)
+        expect(rows).toEqual([{ label: 'settled' }, { label: 'later' }, { label: 'announced' }])
+      })
+    )
+
     it.effect('reruns the transaction Postgres aborts to break a deadlock, so both commit', () =>
       Effect.gen(function* () {
         const db = yield* PgDrizzle.makeWithDefaults()

@@ -3,6 +3,8 @@ import { createId } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { changeRequests, changeRequestTasks, organizations, repoBindings, teams } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
+import type { Notifications } from '@kitman/tasks/application'
+import { NotificationsPgLive } from '@kitman/tasks/infrastructure'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { eq } from 'drizzle-orm'
@@ -72,12 +74,13 @@ const team = (name: string, key: string, visibility: 'workspace' | 'private') =>
 
 contract('ChangeRequest ↔ Task links', () => {
   const runtime = ManagedRuntime.make(
-    KitmanDbLive.pipe(
+    Layer.merge(KitmanDbLive, NotificationsPgLive).pipe(
       Layer.provide(kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') }))
     )
   )
 
-  const run = <A, E>(effect: Effect.Effect<A, E, KitmanDb>) => Effect.promise(() => runtime.runPromise(effect))
+  const run = <A, E>(effect: Effect.Effect<A, E, KitmanDb | Notifications>) =>
+    Effect.promise(() => runtime.runPromise(effect))
 
   type Side = { readonly teamId: string; readonly changeRequestId: string; readonly taskId: string }
 

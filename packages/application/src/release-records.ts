@@ -41,7 +41,8 @@ import {
   notExists,
   notInArray,
   or,
-  sql
+  sql,
+  type SQL
 } from 'drizzle-orm'
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Cause from 'effect/Cause'
@@ -66,6 +67,7 @@ import { decodeInstantCursor, encodeInstantCursor } from './instant-cursor'
 import { storeEventIn } from './event.service'
 import { settleTaskReleasesIn, tasksInRelease } from './task-releases'
 import { intakeIn } from './program-events'
+import { settleReleaseIn } from './mission-events'
 import type { Transaction } from './program-journal'
 import type { ChangeRequestRepository } from './program-run.store'
 
@@ -332,6 +334,7 @@ export const recordReleaseIn = (tx: Transaction, facts: ReleaseFacts) =>
     if (changed) {
       yield* settleTaskReleasesIn(tx, yield* tasksInRelease(tx, release.id))
       yield* announceTaskDelivery(tx, release.workspaceId)
+      yield* settleReleaseIn(tx, release)
     }
 
     return release
@@ -418,133 +421,142 @@ const leaveUnreadable = (db: KitmanDbValue, releaseId: string, now: Date) =>
  * Reads `pending` Releases from their forges, the longest unasked first, backing off on failure: first the revision
  * and previous full version, which announce the Release, then the commits between them.
  */
-export const readPendingReleases = Effect.gen(function* () {
-  const db = yield* KitmanDb
-  const histories = yield* ReleaseHistories
-  const now = yield* currentDate
+const readReleases = (which: (now: Date) => SQL | undefined) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const histories = yield* ReleaseHistories
+    const now = yield* currentDate
 
-  const due = yield* db
-    .select({ release: releases, binding: repoBindings })
-    .from(releases)
-    .innerJoin(repoBindings, eq(repoBindings.id, releases.repoBindingId))
-    .where(
-      and(
-        eq(releases.state, 'pending'),
-        or(
-          isNull(releases.readAskedAt),
-          sql`${releases.readAskedAt} + make_interval(secs => ${readIntervalSeconds} * power(2, ${releases.readFailures})) <= ${now.toISOString()}::timestamp`
-        )
-      )
-    )
-    .orderBy(sql`${releases.readAskedAt} asc nulls first`, asc(releases.id))
-    .limit(25)
+    const due = yield* db
+      .select({ release: releases, binding: repoBindings })
+      .from(releases)
+      .innerJoin(repoBindings, eq(repoBindings.id, releases.repoBindingId))
+      .where(and(eq(releases.state, 'pending'), which(now)))
+      .orderBy(sql`${releases.readAskedAt} asc nulls first`, asc(releases.id))
+      .limit(25)
 
-  const results = yield* Effect.forEach(
-    due,
-    ({ release, binding }) =>
-      Effect.gen(function* () {
-        yield* db.update(releases).set({ readAskedAt: now }).where(eq(releases.id, release.id))
-        const repository = repositoryOf(binding)
+    const results = yield* Effect.forEach(
+      due,
+      ({ release, binding }) =>
+        Effect.gen(function* () {
+          yield* db.update(releases).set({ readAskedAt: now }).where(eq(releases.id, release.id))
+          const repository = repositoryOf(binding)
 
-        if (repository === undefined) {
-          yield* leaveUnreadable(db, release.id, now)
-
-          return false
-        }
-
-        const history = yield* histories.of(repository)
-        const fromForge = yield* settledFromForge(db, release, history).pipe(Effect.timeout('60 seconds'))
-
-        const settled =
-          release.revision !== null && release.previousKnown
-            ? fromForge
-            : yield* db.transaction(tx =>
-                Effect.gen(function* () {
-                  const [updated] = yield* tx
-                    .update(releases)
-                    .set({ ...fromForge, previousKnown: true, updatedAt: now })
-                    .where(
-                      and(
-                        eq(releases.id, release.id),
-                        eq(releases.state, 'pending'),
-                        // The Run's record may have settled it while the forge was asked.
-                        release.previousKnown ? isNull(releases.revision) : eq(releases.previousKnown, false)
-                      )
-                    )
-                    .returning()
-
-                  if (updated !== undefined) {
-                    yield* announceIn(tx, updated)
-
-                    if (shownOtherwise(release, updated)) yield* announceTaskDelivery(tx, updated.workspaceId)
-
-                    return updated
-                  }
-
-                  const [current] = yield* tx.select().from(releases).where(eq(releases.id, release.id)).limit(1)
-
-                  return current ?? release
-                })
-              )
-
-        if (settled.revision === null)
-          return yield* new ApplicationError('release_unreadable', `The forge names no commit for tag ${release.tag}`)
-
-        const read = yield* history
-          .commits(settled.previousTag ?? undefined, settled.revision)
-          .pipe(Effect.timeout('3 minutes'))
-
-        // Some of the commits would read as a Release that lacks the rest.
-        if (!read.complete) {
-          yield* leaveUnreadable(db, release.id, now)
-
-          return false
-        }
-
-        yield* db.transaction(tx =>
-          Effect.gen(function* () {
-            const [updated] = yield* tx
-              .update(releases)
-              .set({ state: 'read', updatedAt: now })
-              .where(and(eq(releases.id, release.id), eq(releases.state, 'pending')))
-              .returning()
-
-            if (updated === undefined) return
-
-            for (let start = 0; start < read.commits.length; start += 1000)
-              yield* tx
-                .insert(releaseCommits)
-                .values(read.commits.slice(start, start + 1000).map(revision => ({ releaseId: release.id, revision })))
-                .onConflictDoNothing()
-
-            yield* settleTaskReleasesIn(tx, yield* tasksInRelease(tx, updated.id))
-            yield* announceIn(tx, updated)
-            yield* announceTaskDelivery(tx, updated.workspaceId)
-          })
-        )
-
-        return true
-      }).pipe(
-        Effect.catch(() =>
-          Effect.gen(function* () {
-            const [counted] = yield* db
-              .update(releases)
-              .set({ readFailures: sql`${releases.readFailures} + 1` })
-              .where(eq(releases.id, release.id))
-              .returning({ readFailures: releases.readFailures })
-
-            if (counted !== undefined && counted.readFailures >= releaseReadFailureLimit)
-              yield* leaveUnreadable(db, release.id, now)
+          if (repository === undefined) {
+            yield* leaveUnreadable(db, release.id, now)
 
             return false
-          })
-        )
-      ),
-    { concurrency: 4 }
-  )
+          }
 
-  return { read: results.filter(Boolean).length, failed: results.filter(result => !result).length }
-})
+          const history = yield* histories.of(repository)
+          const fromForge = yield* settledFromForge(db, release, history).pipe(Effect.timeout('60 seconds'))
+
+          const settled =
+            release.revision !== null && release.previousKnown
+              ? fromForge
+              : yield* db.transaction(tx =>
+                  Effect.gen(function* () {
+                    const [updated] = yield* tx
+                      .update(releases)
+                      .set({ ...fromForge, previousKnown: true, updatedAt: now })
+                      .where(
+                        and(
+                          eq(releases.id, release.id),
+                          eq(releases.state, 'pending'),
+                          // The Run's record may have settled it while the forge was asked.
+                          release.previousKnown ? isNull(releases.revision) : eq(releases.previousKnown, false)
+                        )
+                      )
+                      .returning()
+
+                    if (updated !== undefined) {
+                      yield* announceIn(tx, updated)
+
+                      if (shownOtherwise(release, updated)) {
+                        yield* announceTaskDelivery(tx, updated.workspaceId)
+                        yield* settleReleaseIn(tx, updated)
+                      }
+
+                      return updated
+                    }
+
+                    const [current] = yield* tx.select().from(releases).where(eq(releases.id, release.id)).limit(1)
+
+                    return current ?? release
+                  })
+                )
+
+          if (settled.revision === null)
+            return yield* new ApplicationError('release_unreadable', `The forge names no commit for tag ${release.tag}`)
+
+          const read = yield* history
+            .commits(settled.previousTag ?? undefined, settled.revision)
+            .pipe(Effect.timeout('3 minutes'))
+
+          // Some of the commits would read as a Release that lacks the rest.
+          if (!read.complete) {
+            yield* leaveUnreadable(db, release.id, now)
+
+            return false
+          }
+
+          yield* db.transaction(tx =>
+            Effect.gen(function* () {
+              const [updated] = yield* tx
+                .update(releases)
+                .set({ state: 'read', updatedAt: now })
+                .where(and(eq(releases.id, release.id), eq(releases.state, 'pending')))
+                .returning()
+
+              if (updated === undefined) return
+
+              for (let start = 0; start < read.commits.length; start += 1000)
+                yield* tx
+                  .insert(releaseCommits)
+                  .values(
+                    read.commits.slice(start, start + 1000).map(revision => ({ releaseId: release.id, revision }))
+                  )
+                  .onConflictDoNothing()
+
+              yield* settleTaskReleasesIn(tx, yield* tasksInRelease(tx, updated.id))
+              yield* announceIn(tx, updated)
+              yield* announceTaskDelivery(tx, updated.workspaceId)
+              yield* settleReleaseIn(tx, updated)
+            })
+          )
+
+          return true
+        }).pipe(
+          Effect.catch(() =>
+            Effect.gen(function* () {
+              const [counted] = yield* db
+                .update(releases)
+                .set({ readFailures: sql`${releases.readFailures} + 1` })
+                .where(eq(releases.id, release.id))
+                .returning({ readFailures: releases.readFailures })
+
+              if (counted !== undefined && counted.readFailures >= releaseReadFailureLimit)
+                yield* leaveUnreadable(db, release.id, now)
+
+              return false
+            })
+          )
+        ),
+      { concurrency: 4 }
+    )
+
+    return { read: results.filter(Boolean).length, failed: results.filter(result => !result).length }
+  })
+
+export const readPendingReleases = readReleases(now =>
+  or(
+    isNull(releases.readAskedAt),
+    sql`${releases.readAskedAt} + make_interval(secs => ${readIntervalSeconds} * power(2, ${releases.readFailures})) <= ${now.toISOString()}::timestamp`
+  )
+)
+
+/** Reads one `pending` Release now, whenever it was last asked. */
+export const readPendingRelease = (releaseId: string) => readReleases(() => eq(releases.id, releaseId))
 
 /** Who reads: the Teams whose content they may not see. */
 export type ReleaseReader = { readonly workspaceId: string; readonly hiddenTeamIds: ReadonlySet<string> }

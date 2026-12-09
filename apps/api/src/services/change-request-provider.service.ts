@@ -2319,13 +2319,15 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
 
                         // Every Task a signal names is one it delivers, unless a person unlinked that Task.
                         for (const task of signalled)
-                          yield* ChangeRequestTasks.linkBySignal(tx, {
-                            changeRequestId: updated.id,
-                            teamId: updated.teamId,
-                            taskId: task.taskId,
-                            workspaceId: updated.workspaceId,
-                            actor: task.actor
-                          })
+                          yield* noticed(
+                            ChangeRequestTasks.linkBySignal(tx, {
+                              changeRequestId: updated.id,
+                              teamId: updated.teamId,
+                              taskId: task.taskId,
+                              workspaceId: updated.workspaceId,
+                              actor: task.actor
+                            })
+                          )
 
                         const taskIds = yield* ChangeRequestTasks.tasksOf(tx, updated.id)
 
@@ -2338,10 +2340,8 @@ export const ChangeRequestProviderServiceLive = Layer.effect(
                             observationId: `${eventId}:observation`
                           })
                         )
-                        yield* announceDelivery(
-                          tx,
-                          changeRequest.id === attached?.id ? undefined : changeRequest,
-                          updated
+                        yield* noticed(
+                          announceDelivery(tx, changeRequest.id === attached?.id ? undefined : changeRequest, updated)
                         )
 
                         // Recorded with the delivery, so a redelivery after a failure takes them in again.
