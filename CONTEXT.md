@@ -244,6 +244,18 @@ A non-secret binding between Kitman work and a source repository or repository s
 
 RepoBinding identifies the repository, optional repository-relative path prefix, and expected revision context without storing raw source code or Git credentials; the Runner resolves any required credentials locally or through its configured secret provider. A path prefix constrains delivery relevance but never identifies a Task by itself.
 
+## Repository Profile
+
+What Kitman knows about a repository at one revision so that Loops can work in it without assuming its language or stack: its checks and its Repository Commands. A repository states them in a `kitman.config.ts` whose default export is `defineRepository`, which may extend others; without one, Kitman reads the conventional task names in the repository's own task runner, and then the checks approved in Kitman. Kitman reads the Profile from the base branch, so merging a change to it is what approves it, and evaluates it without the network or the repository's dependencies. Kitman keeps no editable copy. Services, toolchains and system packages belong to the sandbox, not the Repository Profile. Stack knowledge belongs to the model and to Kits' skills, never to a Loop ([ADR-0112](docs/adr/0112-describe-a-repository-to-kitman-with-define-repository.md)).
+
+_Avoid_: Codebase, manifest, repo config
+
+## Repository Command
+
+A command a repository gives Kitman under a name, for a Loop's `command` Step to run. Four names are reserved for purposes Loops depend on: `setup` prepares a fresh checkout, `start` starts the software for someone to use, `after-merge` runs after a clean merge, and `deploy` ships a released tag to a Deploy Target. A Loop calls checks and Repository Commands by name, never a stack's own tools.
+
+_Avoid_: verb, script (for the purpose)
+
 ## ForgeConnection
 
 A distinct installation or grant connecting exactly one Workspace to one forge instance, such as GitHub.com, a self-managed GitLab or a Forgejo server. Kitman talks to every forge through the `forges` library ([ADR-0075](docs/adr/0075-call-code-hosts-forges-and-reach-them-through-the-forges-library.md)). A Workspace may have multiple ForgeConnections, but one external installation or grant cannot belong to several Workspaces; each RepoBinding selects one connection, and loss of that connection degrades the binding rather than silently substituting another.
