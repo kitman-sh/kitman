@@ -1,4 +1,4 @@
-import { buildKit, writeKit } from '@kitman-sh/sdk/build'
+import { buildKit, writeKit, type KitBuild } from '@kitman-sh/sdk/build'
 import { digestSha512 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { npmRegistryAt } from '@kitman/core/npm-registry'
@@ -21,6 +21,14 @@ export type FixtureKit = {
   readonly files?: Readonly<Record<string, string>>
   /** Stands in for the Runner protocol the build names, as an older kitman's build would. */
   readonly protocolVersion?: number
+  /** The Kitman release its SDK names, as a published SDK does. */
+  readonly kitman?: string
+  /** Stands in for the host Steps an older SDK names. */
+  readonly hostSteps?: readonly string[]
+  /** As a bundle built before Loops named their requirements. */
+  readonly legacy?: boolean
+  /** Stands in for the declarations a newer kitman's build writes, such as one naming a host Step this Kitman lacks. */
+  readonly declarations?: (built: KitBuild['declarations']) => KitBuild['declarations']
 }
 
 type DistTag = 'latest' | 'next'
@@ -137,11 +145,29 @@ export const fakeNpmRegistry = Effect.gen(function* () {
           path.join(directory, 'node_modules/effect')
         )
 
-        const built = yield* buildKit(directory).pipe(Effect.orDie)
+        const built = yield* buildKit(directory, kit.kitman === undefined ? {} : { kitman: kit.kitman }).pipe(
+          Effect.orDie
+        )
+
+        const declarations = kit.declarations?.(built.declarations) ?? built.declarations
 
         yield* writeKit(
           directory,
-          kit.protocolVersion === undefined ? built : { ...built, protocolVersion: kit.protocolVersion },
+          {
+            ...built,
+            protocolVersion: kit.protocolVersion ?? built.protocolVersion,
+            declarations: {
+              ...declarations,
+              loops: declarations.loops.map(({ requires, ...loop }) =>
+                kit.legacy === true || requires === undefined
+                  ? loop
+                  : {
+                      ...loop,
+                      requires: kit.hostSteps === undefined ? requires : { ...requires, hostSteps: kit.hostSteps }
+                    }
+              )
+            }
+          },
           path.join(directory, 'dist/kit')
         ).pipe(Effect.orDie)
         yield* pack(kit.name, kit.version, directory, ['package.json', 'dist'], tag)

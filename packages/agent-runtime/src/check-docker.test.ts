@@ -1,6 +1,7 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import * as Config from 'effect/Config'
+import * as DateTime from 'effect/DateTime'
 import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -15,7 +16,9 @@ import {
   checkRegistryCacheVolume,
   checkRegistryMirrorArgs,
   dockerCheckDaemon,
-  orphanedCheckDocker
+  orphanedCheckDocker,
+  removeLeftJobVolumes,
+  removeLeftJobVolumesEvery
 } from './check-docker'
 import { runCommand } from './command'
 import { lateService, portOf, sendThenRead } from './half-close.test-support'
@@ -494,5 +497,195 @@ describe('dockerCheckDaemon', () => {
         expect(message).toContain('gitlab-ci-local-1, gitlab-ci-local-2')
         expect(message).not.toContain('in-use')
       })
+  )
+})
+
+describe('removeLeftJobVolumes', () => {
+  const old = '2026-12-01T10:00:00+01:00\n'
+
+  it.live('removes the volumes the job wrapper labelled that no container uses and are over an hour old', () =>
+    Effect.gen(function* () {
+      const recent = DateTime.formatIso(yield* DateTime.now)
+
+      const { calls } = yield* withFakeDocker(removeLeftJobVolumes, {
+        'volume ls': {
+          stdout: [
+            'gcl-platformOgquality.1a2b3c4d-123456-build',
+            'gcl-platformOgquality.1a2b3c4d-123456-tmp',
+            'gcl-verify-42-cert',
+            'gcl-verify-7-build'
+          ].join('\n')
+        },
+        'volume inspect': args =>
+          ({
+            'gcl-platformOgquality.1a2b3c4d-123456-tmp': {
+              stderr: 'Error response from daemon: get gcl-platformOgquality.1a2b3c4d-123456-tmp: no such volume',
+              exitCode: 1
+            },
+            'gcl-verify-7-build': { stdout: `${recent}\n` }
+          })[args.at(-1) ?? ''] ?? { stdout: old }
+      })
+
+      expect(calls.find(args => args[1] === 'ls')).toEqual(
+        expect.arrayContaining(['--filter', 'dangling=true', '--filter', 'label=kitman.ci-job'])
+      )
+      expect(calls.filter(args => args[0] === 'volume' && args[1] === 'rm')).toHaveLength(2)
+      expect(calls).toEqual(
+        expect.arrayContaining([
+          ['volume', 'rm', 'gcl-platformOgquality.1a2b3c4d-123456-build'],
+          ['volume', 'rm', 'gcl-verify-42-cert']
+        ])
+      )
+    })
+  )
+
+  it.live(
+    'first removes the stopped containers the job wrapper labelled over an hour ago, so their volumes are no longer in use',
+    () =>
+      Effect.gen(function* () {
+        const recent = DateTime.formatIso(yield* DateTime.now)
+
+        const { calls } = yield* withFakeDocker(removeLeftJobVolumes, {
+          ps: { stdout: 'killed\nstarting\n' },
+          'container inspect': args => (args.at(-1) === 'starting' ? { stdout: `${recent}\n` } : { stdout: old })
+        })
+
+        const listing = calls.find(args => args[0] === 'ps') ?? []
+
+        expect(listing).toEqual(
+          expect.arrayContaining([
+            '--filter',
+            'label=kitman.ci-job',
+            '--filter',
+            'status=exited',
+            '--filter',
+            'status=created',
+            '--filter',
+            'status=dead'
+          ])
+        )
+        expect(listing).not.toContain('status=running')
+        expect(calls.filter(args => args[0] === 'rm')).toEqual([['rm', '--volumes', 'killed']])
+        expect(calls.findIndex(args => args[0] === 'rm')).toBeLessThan(
+          calls.findIndex(args => args[0] === 'volume' && args[1] === 'ls')
+        )
+      })
+  )
+
+  it.live('still removes the volumes when docker cannot list containers', () =>
+    Effect.gen(function* () {
+      const { calls } = yield* withFakeDocker(removeLeftJobVolumes, {
+        ps: { stderr: 'permission denied', exitCode: 1 },
+        'volume ls': { stdout: 'gcl-verify-42-build\n' },
+        'volume inspect': { stdout: old }
+      })
+
+      expect(calls).toContainEqual(['volume', 'rm', 'gcl-verify-42-build'])
+    })
+  )
+
+  it.live('removes the old job volumes a Runner from before the label left, and no cache or other volume', () =>
+    Effect.gen(function* () {
+      const legacy = ['gcl-platformOgquality.1a2b3c4d-123456-build', 'gcl-platformOgquality.1a2b3c4d-123456-tmp']
+      const labelled = 'gcl-verify-42-build'
+
+      const { calls } = yield* withFakeDocker(removeLeftJobVolumes, {
+        'volume ls': args => ({
+          stdout: `${(args.includes('label=kitman.ci-job')
+            ? [labelled]
+            : [...legacy, labelled, 'gcl-platform-node-modules', 'gcl-db-data', 'my-data']
+          ).join('\n')}\n`
+        }),
+        'volume inspect': { stdout: old }
+      })
+
+      const removed = calls.filter(args => args[0] === 'volume' && args[1] === 'rm').flatMap(args => args.slice(2))
+
+      expect(removed).toEqual(expect.arrayContaining([...legacy, labelled]))
+      expect(removed).not.toContain('gcl-platform-node-modules')
+      expect(removed).not.toContain('gcl-db-data')
+      expect(removed).not.toContain('my-data')
+    })
+  )
+
+  it.live(
+    'removes the stopped containers that hold an old job volume a killed job left, but not a recent one, then the volume',
+    () =>
+      Effect.gen(function* () {
+        const recent = DateTime.formatIso(yield* DateTime.now)
+        const legacy = 'gcl-platformOgquality.1a2b3c4d-123456-build'
+
+        const { calls } = yield* withFakeDocker(removeLeftJobVolumes, {
+          'volume ls': args => ({ stdout: args.includes('name=gcl-') ? `${legacy}\n` : '' }),
+          'volume inspect': { stdout: old },
+          ps: args => ({ stdout: args.includes(`volume=${legacy}`) ? 'killed-job\nstarting-job\n' : '' }),
+          'container inspect': args => ({ stdout: args.at(-1) === 'starting-job' ? `${recent}\n` : old })
+        })
+
+        const holders = calls.find(args => args[0] === 'ps' && args.includes(`volume=${legacy}`)) ?? []
+
+        expect(holders).toEqual(expect.arrayContaining(['--all', '--filter', 'status=exited']))
+        expect(holders).not.toContain('status=running')
+        expect(calls.filter(args => args[0] === 'rm')).toEqual([['rm', '--volumes', 'killed-job']])
+        expect(calls.findIndex(args => args[0] === 'rm')).toBeLessThan(
+          calls.findIndex(args => args[0] === 'volume' && args[1] === 'rm')
+        )
+        expect(calls).toContainEqual(['volume', 'rm', legacy])
+      })
+  )
+
+  it.live('keeps an old stopped container that stopped within the hour, as a job between its steps has', () =>
+    Effect.gen(function* () {
+      const recent = DateTime.formatIso(yield* DateTime.now)
+      const legacy = 'gcl-platformOgquality.1a2b3c4d-123456-build'
+
+      const { calls } = yield* withFakeDocker(removeLeftJobVolumes, {
+        'volume ls': args => ({ stdout: args.includes('name=gcl-') ? `${legacy}\n` : '' }),
+        'volume inspect': { stdout: old },
+        ps: args => ({ stdout: args.includes(`volume=${legacy}`) ? 'between-steps\nnever-started\n' : '' }),
+        'container inspect': args =>
+          args.at(-1) === 'between-steps'
+            ? { stdout: `${old.trim()} ${recent}\n` }
+            : { stdout: `${old.trim()} 0001-01-01T00:00:00Z\n` }
+      })
+
+      expect(calls).toContainEqual([
+        'container',
+        'inspect',
+        '--format',
+        '{{.Created}} {{.State.FinishedAt}}',
+        'between-steps'
+      ])
+      expect(calls.filter(args => args[0] === 'rm')).toEqual([['rm', '--volumes', 'never-started']])
+    })
+  )
+
+  it.live('succeeds when docker cannot list volumes', () =>
+    Effect.gen(function* () {
+      const { exit } = yield* withFakeDocker(removeLeftJobVolumes, {
+        ps: { stderr: 'Cannot connect to the Docker daemon', exitCode: 1 },
+        'volume ls': { stderr: 'Cannot connect to the Docker daemon', exitCode: 1 }
+      })
+
+      expect(Exit.isSuccess(exit)).toBe(true)
+    })
+  )
+
+  it.live('looks again later, for a volume docker could not list, or too young to remove, the time before', () =>
+    Effect.gen(function* () {
+      const { calls } = yield* withFakeDocker(
+        removeLeftJobVolumesEvery('20 millis').pipe(Effect.timeout('2 seconds')),
+        {
+          'volume ls': (_, before) =>
+            before === 0
+              ? { stderr: 'Cannot connect to the Docker daemon', exitCode: 1 }
+              : { stdout: 'gcl-verify-42-build\n' },
+          'volume inspect': { stdout: old },
+          'volume rm': { stderr: 'no such volume', exitCode: 1 }
+        }
+      )
+
+      expect(calls.filter(args => args[0] === 'volume' && args[1] === 'rm').length).toBeGreaterThan(0)
+    })
   )
 })

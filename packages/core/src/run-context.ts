@@ -65,6 +65,8 @@ export const RunContext = Schema.Struct({
     })
   ),
   ...RunContextProjectField,
+  /** The Vision the Run works for: its Mission's, or the one it was started for. */
+  vision: Schema.optionalKey(Schema.Struct({ id: Id, name: Schema.optionalKey(Schema.String) })),
   milestone: Schema.optionalKey(Named),
   team: Schema.optionalKey(Schema.Struct({ id: Id, key: Schema.String, delivery: DeliveryMode })),
   repository: Schema.optionalKey(

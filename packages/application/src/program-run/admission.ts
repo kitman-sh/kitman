@@ -52,6 +52,7 @@ import { notifyIfNoRunner, resolveTakenOn, resolveTask } from '../notifications'
 import { declaredSecrets, devLoop, kitPins, resolveProgramLoop } from '../loop-catalog'
 import { refuseNewRunIn } from '../admission-hold'
 import { insertOrchestration, type Transaction } from '../program-journal'
+import { requireRunnableLoop } from '../kit-compatibility'
 import { resolveCarriedInstalls } from '../kit.store'
 import { runFromRow } from '../run.service'
 import { secretsWithoutValue } from '../secret.store'
@@ -80,6 +81,9 @@ export interface AdmissionStore {
     /** Who may answer the Run's Questions, besides workspace admins. */
     readonly requestedByUserId: string
     readonly taskId?: string
+    /** The Mission or Vision a Run with no Task works for; the caller has checked the requester can see it. */
+    readonly missionId?: string
+    readonly visionId?: string
     /** The id the Run gets, when it was chosen before it was admitted. */
     readonly runId?: string
     /** The requester's dev version to run the Loop from, instead of resolving it. */
@@ -719,6 +723,11 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
       return yield* new ApplicationError('loop_not_published', `Loop "${scoped.loop}" is not published`)
     const bundle = resolved.entry
 
+    // A legacy call's Task may move the Child Run into a Team its requester cannot read.
+    const unreadTeam = scoped.parent !== undefined && scoped.parent.byId !== true && scoped.teamId !== requested.teamId
+
+    yield* requireRunnableLoop(tx, bundle.manifest, bundle.kitVersion.id, unreadTeam ? { loop: scoped.loop } : {})
+
     const releaseSetChild =
       scoped.automatic === undefined && scoped.parent !== undefined
         ? yield* releaseSetChildStart(tx, {
@@ -917,6 +926,8 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
       workspaceId: input.workspaceId,
       teamId: input.teamId,
       taskId: input.taskId,
+      missionId: input.missionId,
+      visionId: input.visionId,
       input: input.input,
       requestedByUserId: input.requestedByUserId,
       automatic: input.automatic,

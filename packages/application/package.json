@@ -19,6 +19,7 @@
   "dependencies": {
     "@effect/platform-bun": "4.1.2",
     "@effect/sql-pg": "4.1.2",
+    "@kitman-sh/sdk": "workspace:*",
     "@kitman/core": "workspace:*",
     "@kitman/db": "workspace:*",
     "@kitman/live": "workspace:*",
@@ -30,7 +31,6 @@
     "typebox": "^1.4.5"
   },
   "devDependencies": {
-    "@kitman-sh/sdk": "workspace:*",
     "@kitman/agent-runtime": "workspace:*",
     "pg": "^8.23.1"
   }

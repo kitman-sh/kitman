@@ -6,5 +6,5 @@
   "cli": { "apps": ["cli", "mcp"], "packages": ["agent-runtime", "core", "live", "sdk", "tasks"] },
   "mcp": { "apps": ["mcp"], "packages": ["core", "live", "sdk", "tasks"] },
   "web": { "apps": ["api", "web"], "packages": ["core", "live", "sdk", "tasks"] },
-  "worker": { "apps": ["worker"], "packages": ["application", "core", "db", "live", "oversight", "tasks"] }
+  "worker": { "apps": ["worker"], "packages": ["application", "core", "db", "live", "oversight", "sdk", "tasks"] }
 }

@@ -84,6 +84,16 @@ export const WhenClause = Schema.Struct({
   description: Schema.optionalKey(Schema.String)
 })
 
+/** What a Loop's bundle needs of the Kitman that runs it, as the SDK it was built with names it. */
+export const LoopRequirements = Schema.Struct({
+  /** Every host Step that SDK can call. */
+  hostSteps: Schema.Array(Schema.String),
+  /** The Kitman release that SDK belongs to; an SDK run from a checkout knows none. */
+  kitman: Schema.optionalKey(Schema.String)
+})
+
+export type LoopRequirements = typeof LoopRequirements.Type
+
 /** What the control plane reads from a Loop without running it. */
 export const LoopManifest = Schema.Struct({
   id: Schema.String,
@@ -119,7 +129,9 @@ export const LoopManifest = Schema.Struct({
   /** What a Run of the Loop is held to; a manifest built before it has none. */
   intent: Schema.optionalKey(LoopIntent),
   /** The Steps, branches, repeats and ends the build read from `run`'s source; a manifest built before it has none. */
-  outline: Schema.optionalKey(LoopOutline)
+  outline: Schema.optionalKey(LoopOutline),
+  /** A manifest built before it has none. */
+  requires: Schema.optionalKey(LoopRequirements)
 })
 
 export type LoopManifest = typeof LoopManifest.Type
@@ -379,7 +391,10 @@ export type KitPlan = {
   readonly warnings: readonly KitPlanWarning[]
 }
 
-const sameLoop = Schema.toEquivalence(LoopManifest)
+const { requires: _requires, ...comparedLoopFields } = LoopManifest.fields
+
+/** A Loop's requirements change with each release of the SDK that builds it, which changes nothing a plan shows. */
+const sameLoop = Schema.toEquivalence(Schema.Struct(comparedLoopFields))
 
 const sameAgent = Schema.toEquivalence(AgentDeclaration)
 

@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'vitest'
-import { assembleContextPack, ContextPackTooLargeError, resolveContextRelevance } from './assemble'
+import {
+  assembleContextPack,
+  ContextPackTooLargeError,
+  renderStandingOrders,
+  resolveContextRelevance
+} from './assemble'
 
 const baseInput = () => ({
   mode: 'implementation' as const,
@@ -41,6 +46,69 @@ describe('assembleContextPack', () => {
     expect(result.includedKitIds).toEqual([])
     expect(result.includedMemoryIds).toEqual([])
     expect(result.includedSessionIds).toEqual([])
+  })
+
+  test("renders each subject's accepted standing orders, Mission before Vision, before Workspace Memory", () => {
+    const memory = (id: string, scopeType: 'mission' | 'vision', content: string, status = 'accepted') => ({
+      id,
+      scopeType,
+      scopeId: `${scopeType}-1`,
+      status,
+      content
+    })
+
+    const standingOrders = [
+      { name: 'Stable API', memories: [memory('m1', 'mission', 'Keep the API stable.')] },
+      {
+        name: 'Calm delivery',
+        memories: [memory('v1', 'vision', 'Ship small.'), memory('v2', 'vision', 'Not agreed.', 'proposed')]
+      }
+    ]
+
+    const result = assembleContextPack({ ...baseInput(), standingOrders })
+
+    expect(result.contentMarkdown).toContain(
+      '## Standing orders for Stable API\n- Keep the API stable.\n\n## Standing orders for Calm delivery\n- Ship small.\n\n## Workspace Memory'
+    )
+    expect(result.contentMarkdown).not.toContain('Not agreed.')
+    // Standing orders are the Run's alone: the pack's index, which a stored pack keeps, leaves them out.
+    expect(result.includedMemoryIds).toEqual([])
+    expect(result.retrievalRefs.filter(ref => ref.kind === 'memory')).toEqual([])
+    expect(renderStandingOrders(standingOrders)).toBe(
+      '## Standing orders for Stable API\n- Keep the API stable.\n\n## Standing orders for Calm delivery\n- Ship small.'
+    )
+    expect(renderStandingOrders([{ name: 'Empty', memories: [] }])).toBeUndefined()
+    expect(assembleContextPack(baseInput()).contentMarkdown).not.toContain('Standing orders')
+  })
+
+  test('fits valid standing orders in a budget of their own, newest first, and counts those left out', () => {
+    const order = (index: number) => ({
+      id: `m${index.toString().padStart(2, '0')}`,
+      scopeType: 'mission' as const,
+      scopeId: 'mission-1',
+      status: 'accepted',
+      content: `${index}`.padEnd(10_000, '.'),
+      createdAt: `2026-01-${(index + 1).toString().padStart(2, '0')}T00:00:00.000Z`
+    })
+
+    const standingOrders = [{ name: 'Stable API', memories: Array.from({ length: 11 }, (_, index) => order(index)) }]
+    const { contentMarkdown } = assembleContextPack({ ...baseInput(), standingOrders })
+
+    expect(contentMarkdown).toContain(`## Standing orders for Stable API\n- ${order(10).content}\n- 10 older`)
+    expect(contentMarkdown).not.toContain(order(9).content)
+    expect(renderStandingOrders(standingOrders)?.length).toBeLessThanOrEqual(20_000)
+
+    // A pack with little room left takes only the orders that fit, never failing for them.
+    const base = assembleContextPack(baseInput()).contentMarkdown.length
+    const tight = assembleContextPack({ ...baseInput(), standingOrders, maxMarkdownChars: base + 5_000 })
+
+    expect(tight.contentMarkdown.length).toBeLessThanOrEqual(base + 5_000)
+    expect(tight.contentMarkdown).toContain(
+      '## Standing orders for Stable API\n- 11 older standing orders are not shown here'
+    )
+    expect(
+      assembleContextPack({ ...baseInput(), standingOrders, maxMarkdownChars: base + 10 }).contentMarkdown
+    ).not.toContain('Standing orders')
   })
 
   test('renders what the Task promises and leaves out of scope, when it says', () => {

@@ -17,6 +17,7 @@ import {
   assembleContextPack,
   ContextPackTooLargeError,
   type ContextPackReadinessSnapshot,
+  type ContextPackStandingOrders,
   type ContextPackTaskDependencySnapshot
 } from '@kitman/context'
 import { ChangeRequestTasks, ownerChainKits } from '@kitman/application'
@@ -53,6 +54,7 @@ import { createDomainChangeModule } from './domain-change'
 import { taskLiveEvent } from './live-event-builder'
 import { LiveEventService } from './live-event.service'
 import { createMemoryScopeModule, toMemoryScope } from './memory-scope'
+import { createStandingOrdersModule } from './standing-orders'
 import { createDbTaskAccessModule } from './task-access'
 import { requireTeamContentAccessForActor, WorkspaceAccessService } from './workspace-access.service'
 
@@ -60,6 +62,8 @@ import { requireTeamContentAccessForActor, WorkspaceAccessService } from './work
 export type ContextPackWork = {
   readonly repoBindingId?: string | undefined
   readonly loopId?: string | undefined
+  /** The Run the pack is for: the pack returned has its Mission's and Vision's standing orders, the stored one never. */
+  readonly runId?: string | undefined
 }
 
 interface ContextPackServiceValue {
@@ -244,6 +248,7 @@ export const ContextPackServiceLive = Layer.effect(
 
     const taskAccess = createDbTaskAccessModule(db, workspaceAccess)
     const memoryScope = createMemoryScopeModule(db)
+    const standing = createStandingOrdersModule(db)
 
     const loadMemories = (
       workspaceId: string,
@@ -734,7 +739,8 @@ export const ContextPackServiceLive = Layer.effect(
       sessionRows: readonly WorkSessionRow[],
       updateRows: readonly WorkSessionUpdateRow[],
       commentRows: readonly { readonly actorType: string; readonly content: string; readonly createdAt: Date }[],
-      related: Effect.Success<ReturnType<typeof loadRelatedTasks>>
+      related: Effect.Success<ReturnType<typeof loadRelatedTasks>>,
+      standingOrders: readonly ContextPackStandingOrders[]
     ) =>
       Effect.try({
         try: () =>
@@ -768,6 +774,7 @@ export const ContextPackServiceLive = Layer.effect(
             ...(work.repoBindingId === undefined ? undefined : { repositoryId: work.repoBindingId }),
             ...(work.loopId === undefined ? undefined : { loopId: work.loopId }),
             kits: kits.map(({ name, version }) => ({ name, version })),
+            standingOrders,
             memories: memoryRows.map(memory => ({
               id: memory.id,
               scopeType: toMemoryScope(memory.scopeType),
@@ -859,7 +866,8 @@ export const ContextPackServiceLive = Layer.effect(
             sessionRows,
             updateRows,
             comments,
-            relatedTasks
+            relatedTasks,
+            standingOrders
           } = yield* Effect.all(
             {
               team: teamId === undefined ? Effect.undefined : findTeam(teamId),
@@ -899,7 +907,8 @@ export const ContextPackServiceLive = Layer.effect(
               sessionRows: loadSessions(item.id),
               updateRows: loadSessionUpdates(item.id),
               comments: loadComments(item.id),
-              relatedTasks: loadRelatedTasks(item)
+              relatedTasks: loadRelatedTasks(item),
+              standingOrders: run?.runId === undefined ? Effect.succeed([]) : standing.ofRun(run.runId)
             },
             { concurrency: 6 }
           )
@@ -940,8 +949,39 @@ export const ContextPackServiceLive = Layer.effect(
             sessionRows,
             updateRows,
             comments,
-            relatedTasks
+            relatedTasks,
+            []
           )
+
+          // Standing orders reach this Run's brief alone: a stored pack is read by whoever reads its Task.
+          const forRun = (pack: ContextPackResult) =>
+            standingOrders.length === 0
+              ? Effect.succeed(pack)
+              : Effect.map(
+                  assemble(
+                    mode,
+                    item,
+                    state,
+                    labels,
+                    type,
+                    team,
+                    work,
+                    kits,
+                    memoryRows,
+                    decisionRows,
+                    proposalRows,
+                    dependencies.snapshots,
+                    repoBindingRows,
+                    deliverySettings?.defaultRepoBindingId ?? undefined,
+                    readiness,
+                    sessionRows,
+                    updateRows,
+                    comments,
+                    relatedTasks,
+                    standingOrders
+                  ),
+                  briefed => ({ ...pack, contentMarkdown: briefed.contentMarkdown })
+                )
 
           const snapshot = {
             teamId: teamId ?? null,
@@ -987,7 +1027,7 @@ export const ContextPackServiceLive = Layer.effect(
             )
             .limit(1)
 
-          if (unchanged !== undefined) return toContextPackResult(unchanged)
+          if (unchanged !== undefined) return yield* forRun(toContextPackResult(unchanged))
 
           const inserted = yield* domainChanges.commit<ContextPackRow>({
             actor,
@@ -1058,7 +1098,7 @@ export const ContextPackServiceLive = Layer.effect(
             }
           })
 
-          return toContextPackResult(inserted)
+          return yield* forRun(toContextPackResult(inserted))
         }),
       get: (actor, contextPackId) =>
         Effect.gen(function* () {

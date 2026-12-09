@@ -101,7 +101,7 @@ export const DeployOutput = Schema.Struct({
     description: 'With `promote`, the target a person chose not to go on to.'
   }),
   unsettled: Schema.optional(Schema.Array(Schema.String)).annotate({
-    description: 'With `export_failed`, the export left to do, so the Run shows it.'
+    description: 'With `export_failed`, what is left to do after the deploy, so the Run shows it.'
   })
 })
 
@@ -692,7 +692,9 @@ export const deployLoop = defineLoop({
 
       const ended = yield* input.promote === true ? promote(one, target) : deployTo({ ...one, target })
 
-      return ended.status === 'export_failed' ? { ...ended, unsettled: [`Export failed: ${ended.reason}`] } : ended
+      return ended.status === 'export_failed'
+        ? { ...ended, unsettled: [`Left to do after the deploy: ${ended.reason}`] }
+        : ended
     })
 })
 

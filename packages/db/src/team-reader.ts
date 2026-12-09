@@ -1,7 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm'
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core'
 import * as Context from 'effect/Context'
-import { visionMembers, visions, missionMembers, missions, teamMembers, teams } from './schema'
+import { visionMembers, visions, missionMembers, missions, runs, teamMembers, teams } from './schema'
 
 /** The person a read is for; none when an agent acts for nobody. */
 export type TeamReaderValue = { readonly person: string | undefined }
@@ -24,3 +24,23 @@ export const readableTeam = privateTo(teams, teamMembers, 'team_id')
 export const readableMission = privateTo(missions, missionMembers, 'mission_id')
 
 export const readableVision = privateTo(visions, visionMembers, 'vision_id')
+
+/**
+ * Holds when everyone who may read the Run, or a Run above it, passes `admits`, given the reader's user id.
+ * Only a private Team's members read its Runs; anyone in the Workspace, autonomous agents too, reads any other Run.
+ */
+const everyReaderOfRunAndAncestors = (runId: string, admits: (userId: SQL) => SQL) =>
+  sql`NOT EXISTS (WITH RECURSIVE audience(team_id, parent_run_id) AS (SELECT ${runs.teamId}, ${runs.parentRunId} FROM ${runs} WHERE ${runs.id} = ${runId} UNION SELECT parent.team_id, parent.parent_run_id FROM ${runs} AS parent JOIN audience ON parent.id = audience.parent_run_id) SELECT 1 FROM audience WHERE NOT EXISTS (SELECT 1 FROM ${teams} AS audience_team WHERE audience_team.id = audience.team_id AND audience_team.visibility = 'private') OR EXISTS (SELECT 1 FROM ${teamMembers} AS audience_reader WHERE audience_reader.team_id = audience.team_id AND NOT (${admits(sql`audience_reader.user_id`)})))`
+
+/** Holds when `id` names a row of `table` that is not private, or that everyone who may read the Run, or a Run above it, is a member of. */
+const readByEveryReaderOfRun =
+  (table: PgTable, members: PgTable, memberOf: string) => (id: AnyPgColumn | SQL | string, runId: string) =>
+    sql`(EXISTS (SELECT 1 FROM ${table} AS subject WHERE subject.id = ${id} AND subject.visibility <> 'private') OR ${everyReaderOfRunAndAncestors(runId, userId => sql`EXISTS (SELECT 1 FROM ${members} AS subject_member WHERE subject_member.${sql.raw(memberOf)} = ${id} AND subject_member.user_id = ${userId})`)})`
+
+export const missionReadByEveryReaderOfRun = readByEveryReaderOfRun(missions, missionMembers, 'mission_id')
+
+export const visionReadByEveryReaderOfRun = readByEveryReaderOfRun(visions, visionMembers, 'vision_id')
+
+/** Holds when everyone who may read the Run, or a Run above it, may read Runs of `teamId`. */
+export const teamReadByEveryReaderOfRun = (teamId: AnyPgColumn | SQL, runId: string) =>
+  sql`(${teamId} IS NULL OR NOT EXISTS (SELECT 1 FROM ${teams} AS source_team WHERE source_team.id = ${teamId} AND source_team.visibility = 'private') OR ${everyReaderOfRunAndAncestors(runId, userId => sql`EXISTS (SELECT 1 FROM ${teamMembers} AS source_reader WHERE source_reader.team_id = ${teamId} AND source_reader.user_id = ${userId})`)})`

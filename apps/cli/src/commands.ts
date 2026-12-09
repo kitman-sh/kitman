@@ -2947,6 +2947,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       liveReplicaIds,
       removeCheckDocker,
       removeCheckPostgres,
+      removeLeftJobVolumesEvery,
+      leftJobVolumesSweepInterval,
       checkPostgresSweepInterval,
       herdrRunnerCapabilities,
       herdrRunnerCapabilitiesForRepoBinding,
@@ -3723,6 +3725,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             Effect.ignore
           )
 
+          yield* Effect.forkScoped(removeLeftJobVolumesEvery(leftJobVolumesSweepInterval))
           yield* removeOrphanedCheckPostgres
           // A Replica that crashed and restarted at once still looks live at start, so sweep again once it is stale.
           yield* removeOrphanedCheckPostgres.pipe(

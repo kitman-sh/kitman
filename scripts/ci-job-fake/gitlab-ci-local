@@ -4,7 +4,10 @@ printf '%s\n' "$FAKE_STDERR" >&2
 
 if [ -n "${FAKE_VOLUME:-}" ]; then
   for arg in "$@"; do
-    case "$arg" in --container-executable=*) "${arg#*=}" volume create "$FAKE_VOLUME" ;; esac
+    case "$arg" in --container-executable=*)
+      "${arg#*=}" volume create "$FAKE_VOLUME" >/dev/null
+      "${arg#*=}" network create gcl-job-network >/dev/null
+      "${arg#*=}" create job-image >/dev/null ;; esac
   done
 fi
 

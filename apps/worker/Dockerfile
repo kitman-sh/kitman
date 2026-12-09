@@ -36,6 +36,7 @@ COPY packages/db packages/db
 COPY packages/live packages/live
 COPY packages/tasks packages/tasks
 COPY packages/oversight packages/oversight
+COPY packages/sdk packages/sdk
 
 FROM deps AS dev
 COPY --from=source --chown=1000:1000 /app ./

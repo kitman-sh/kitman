@@ -5,6 +5,7 @@ import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { declaredSecrets, loopListings, type LoopScope } from './loop-catalog'
 import type { Transaction } from './program-journal'
+import { servesLoop } from './kit-compatibility'
 import { secretsWithoutValue } from './secret.store'
 
 const inputProperties = (manifest: JsonValue) => {
@@ -25,7 +26,7 @@ export const declaresReleaseScope = (manifest: JsonValue) => inputProperties(man
 
 /**
  * The Loops a Run granted `granted` may start by id in its Workspace and Team: each one resolves there, needs no
- * capability the Run lacks, and has a value for every Secret it reads.
+ * capability the Run lacks or host Step this Kitman does not serve, and has a value for every Secret it reads.
  */
 export const callableLoops = (
   db: KitmanDbValue | Transaction,
@@ -47,13 +48,17 @@ export const callableLoops = (
     })
 
     const startable = yield* Effect.filter(granted, ({ layer, manifest }) =>
-      Effect.map(
-        secretsWithoutValue(
-          db,
-          { workspaceId: scope.workspaceId, teamId: scope.teamId, layer },
-          declaredSecrets(manifest)
-        ),
-        missing => missing.length === 0
+      Effect.flatMap(servesLoop(manifest), served =>
+        served
+          ? Effect.map(
+              secretsWithoutValue(
+                db,
+                { workspaceId: scope.workspaceId, teamId: scope.teamId, layer },
+                declaredSecrets(manifest)
+              ),
+              missing => missing.length === 0
+            )
+          : Effect.succeed(false)
       )
     )
 

@@ -56,6 +56,7 @@ import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import { KitmanDb, type KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
+import { requireServedHostSteps } from './kit-compatibility'
 import type { Transaction } from './program-journal'
 import { applySchedules, archiveOwnedSchedules, ownedScheduleDrift, planScope, scheduleSnapshot } from './kit-schedules'
 import { chainInstalls, kitPins, ownerChainKits, type KitChainScope } from './loop-catalog'
@@ -449,11 +450,20 @@ const kitClaims = (declarations: KitDeclarations) => {
  * Plans against the Kit's current version and the other deployed, or installed, Kits in its layer; an id another
  * Kit claims from the same carried Kit is shared, not taken.
  */
-const planIn = (db: Reader, input: KitPlanRequest & KitScopeRef, lock = false, installed = false) =>
+const planIn = (
+  db: Reader,
+  input: KitPlanRequest & KitScopeRef & { readonly npm?: NpmSource | undefined },
+  lock = false,
+  installed = false
+) =>
   Effect.gen(function* () {
     yield* requireServed(input.protocolVersion)
 
     const next = yield* decodeBuild(input.declarations)
+    yield* requireServedHostSteps(
+      input.npm === undefined ? input.name : `${input.npm.name}@${input.npm.version}`,
+      input.declarations
+    )
     yield* requireTeam(db, input)
 
     const existing = yield* findKit(db, input, lock)
@@ -1485,6 +1495,7 @@ export const KitStoreLive = Layer.effect(
 
           yield* requireServed(input.protocolVersion)
           const next = yield* decodeBuild(input.declarations)
+          yield* requireServedHostSteps('This dev build', input.declarations)
 
           const [runner] = yield* db
             .select({ id: runners.id })

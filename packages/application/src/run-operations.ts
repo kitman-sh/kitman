@@ -48,6 +48,7 @@ import {
   changeRequests,
   changeRequestTasks,
   externalEffects,
+  missions,
   questions,
   repoBindings,
   resourceClaims,
@@ -63,10 +64,11 @@ import {
   tasks,
   taskTypes,
   teamDeliverySettings,
+  visions,
   workUnits
 } from '@kitman/db'
 import { openBlockers } from '@kitman/db/task-blockers'
-import { readableTeam, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
+import { readableMission, readableTeam, readableVision, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -1538,6 +1540,8 @@ export const RunOperationsLive = Layer.effect(
       readonly loop: string
       readonly input: JsonObject
       readonly taskId?: string
+      readonly missionId?: string | undefined
+      readonly visionId?: string | undefined
       readonly runId?: string
       readonly actor: Actor
       readonly requestedByUserId: string
@@ -1556,6 +1560,8 @@ export const RunOperationsLive = Layer.effect(
         actor: input.actor,
         requestedByUserId: input.requestedByUserId,
         ...(input.taskId === undefined ? undefined : { taskId: input.taskId }),
+        ...(input.missionId === undefined ? undefined : { missionId: input.missionId }),
+        ...(input.visionId === undefined ? undefined : { visionId: input.visionId }),
         ...(input.runId === undefined ? undefined : { runId: input.runId }),
         ...(input.devVersionId === undefined ? undefined : { devVersionId: input.devVersionId }),
         ...(input.launchWords === undefined ? undefined : { launchWords: input.launchWords }),
@@ -1678,6 +1684,66 @@ export const RunOperationsLive = Layer.effect(
           )
       })
 
+    /**
+     * The Mission, else the Vision, a Run with no Task is started for: the one named, else the Loop Input's missionId,
+     * as Plan in file mode takes it. A Run with a Task works for its Task's Mission instead.
+     */
+    const launchSubject = (
+      input: { readonly missionId?: string | undefined; readonly visionId?: string | undefined },
+      planned: { readonly task: unknown; readonly launch: { readonly input: JsonObject; readonly task?: unknown } }
+    ) => {
+      const fromInput = planned.launch.input['missionId']
+      const missionId = input.missionId ?? (RuntimeType.isString(fromInput) ? fromInput : undefined)
+
+      if (planned.task !== undefined || planned.launch.task !== undefined)
+        return { missionId: undefined, visionId: undefined }
+
+      return missionId === undefined ? { missionId, visionId: input.visionId } : { missionId, visionId: undefined }
+    }
+
+    /** A Run started for a Mission or Vision needs a requester who can see it. */
+    const requireSubjectSeen = (input: {
+      readonly workspaceId: string
+      readonly missionId?: string | undefined
+      readonly visionId?: string | undefined
+      readonly requestedByUserId: string
+    }) =>
+      Effect.gen(function* () {
+        const reader = { person: input.requestedByUserId }
+
+        if (input.missionId !== undefined) {
+          const [seen] = yield* db
+            .select({ id: missions.id })
+            .from(missions)
+            .where(
+              and(
+                eq(missions.id, input.missionId),
+                eq(missions.workspaceId, input.workspaceId),
+                readableMission(missions.id, reader)
+              )
+            )
+            .limit(1)
+
+          if (seen === undefined) return yield* new ApplicationNotFoundError('Mission not found')
+        }
+
+        if (input.visionId !== undefined) {
+          const [seen] = yield* db
+            .select({ id: visions.id })
+            .from(visions)
+            .where(
+              and(
+                eq(visions.id, input.visionId),
+                eq(visions.workspaceId, input.workspaceId),
+                readableVision(visions.id, reader)
+              )
+            )
+            .limit(1)
+
+          if (seen === undefined) return yield* new ApplicationNotFoundError('Vision not found')
+        }
+      })
+
     /** Only a person, or an agent acting for one, can start past open blockers, whatever else asks. */
     const refuseOverride = (input: { readonly actor: Actor; readonly overrideBlockers?: boolean | undefined }) =>
       input.overrideBlockers !== true ||
@@ -1712,6 +1778,10 @@ export const RunOperationsLive = Layer.effect(
         } = yield* plan(input)
 
         if (teamId !== undefined) yield* input.authorize(teamId)
+
+        const subject = launchSubject(input, { task: named, launch })
+
+        yield* requireSubjectSeen({ ...input, missionId: subject.missionId, visionId: subject.visionId })
 
         if (loop === undefined || missing.length > 0) return yield* inputMissing(loop ?? 'none', missing, message)
 
@@ -1752,6 +1822,7 @@ export const RunOperationsLive = Layer.effect(
               loop,
               input: wantsTask && task !== undefined ? { taskId: task.id, ...launch.input } : launch.input,
               ...(task === undefined ? undefined : { taskId: task.id }),
+              ...subject,
               runId,
               actor: input.actor,
               requestedByUserId: input.requestedByUserId,
@@ -1994,6 +2065,15 @@ export const RunOperationsLive = Layer.effect(
             yield* plan(input)
 
           if (teamId !== undefined) yield* input.authorize(teamId)
+
+          const subject = launchSubject(input, { task, launch })
+
+          if (input.requestedByUserId !== undefined)
+            yield* requireSubjectSeen({
+              workspaceId: input.workspaceId,
+              requestedByUserId: input.requestedByUserId,
+              ...subject
+            })
 
           const open = task === undefined ? [] : yield* openBlockers(db, [task.id], { person: input.requestedByUserId })
 

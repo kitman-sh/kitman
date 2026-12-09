@@ -1,6 +1,55 @@
 #!/bin/sh
 printf 'docker: %s\n' "$*" >&2
 
-case "$*" in
-  'ps -aq --filter '* | 'volume ls -q --filter '* | 'network ls -q --filter '*) printf '%s\n' "${FAKE_DOCKER_LEFT:-}" | tr ' ' '\n' | sed '/^$/d' ;;
+# Keeps what it creates, one file of labels each, under FAKE_DOCKER_STATE, and lists by the label filter alone.
+state=${FAKE_DOCKER_STATE:-}
+[ -n "$state" ] || exit 0
+
+# FAKE_DOCKER_STATE/hold makes the next container listing say so in held and hang, so a test can kill the removal.
+if [ "$1" = ps ] && rm "$state/hold" 2>/dev/null; then
+  : >"$state/held"
+  sleep 30
+fi
+
+case "$1" in
+  volume | network) kind=$1; shift ;;
+  create | run | ps | rm) kind=container ;;
+  *) exit 0 ;;
+esac
+command=$1
+shift
+mkdir -p "$state/$kind"
+
+case "$command" in
+  create | run)
+    name= labels=
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --label) labels="$labels$2
+"; shift 2 ;;
+        *) name=$1; shift ;;
+      esac
+    done
+    [ "$kind" = container ] && name="container-$(ls "$state/$kind" | wc -l | tr -d ' ')"
+    printf '%s' "$labels" >"$state/$kind/$name"
+    printf '%s\n' "$name" ;;
+  ls | ps)
+    filter=
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --filter) filter=${2#label=}; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    for path in "$state/$kind"/*; do
+      [ -e "$path" ] && grep -qxF "$filter" "$path" && basename "$path"
+    done
+    exit 0 ;;
+  rm)
+    status=0
+    for name in "$@"; do
+      case "$name" in -*) continue ;; esac
+      rm "$state/$kind/$name" 2>/dev/null || status=1
+    done
+    exit "$status" ;;
 esac

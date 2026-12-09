@@ -368,7 +368,7 @@ describe('deploy', () => {
           status: 'export_failed',
           reason: detail,
           tag: 'v1.4.0',
-          unsettled: [`Export failed: ${detail}`]
+          unsettled: [`Left to do after the deploy: ${detail}`]
         })
         expect(run.questions).toEqual([])
         expect(recorded).toEqual([
@@ -913,7 +913,7 @@ describe('deploy', () => {
             status: 'export_failed',
             target: 'production',
             reason: 'v1.4.0 deployed to production, but its export failed',
-            unsettled: ['Export failed: v1.4.0 deployed to production, but its export failed']
+            unsettled: ['Left to do after the deploy: v1.4.0 deployed to production, but its export failed']
           })
 
           const stopped = yield* deployRun({

@@ -16,6 +16,7 @@ import { redactCredentials } from '@kitman/core/redaction'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
 import { questions, runs } from '@kitman/db'
+import { teamReadByEveryReaderOfRun } from '@kitman/db/team-reader'
 import { and, asc, eq, inArray, isNotNull, lte, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError, refuseClosed } from '../errors'
@@ -58,7 +59,10 @@ export interface QuestionsStore {
   }) => Effect.Effect<Question, Error>
   /** Answers each open Question whose default is due with that default; how many it answered. */
   readonly answerDueDefaults: (now?: Date) => Effect.Effect<number, Error>
-  /** Every answered Question of the Run's lineage, its Child Runs included, an agent's or a program's, oldest first. */
+  /**
+   * Every answered Question of the Run's lineage, its Child Runs included, an agent's or a program's, oldest first; only
+   * those of Runs everyone reading this Run, or a Run above it, may read.
+   */
   readonly lineageAnswers: (runId: string) => Effect.Effect<readonly EarlierAnswer[], Error>
 }
 
@@ -366,7 +370,16 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
       const rows = yield* db
         .select()
         .from(questions)
-        .where(and(inArray(questions.runId, lineage), isNotNull(questions.answerJson)))
+        .where(
+          and(
+            inArray(questions.runId, lineage),
+            isNotNull(questions.answerJson),
+            or(
+              eq(questions.runId, runId),
+              sql`EXISTS (SELECT 1 FROM ${runs} AS asker WHERE asker.id = ${questions.runId} AND ${teamReadByEveryReaderOfRun(sql`asker.team_id`, runId)})`
+            )
+          )
+        )
         .orderBy(asc(questions.createdAt), asc(questions.id))
 
       return rows.flatMap(row => {

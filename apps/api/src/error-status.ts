@@ -107,6 +107,7 @@ const ApplicationBadRequestCodes = new Set([
   'bundle_digest_mismatch',
   'kit_protocol_unsupported',
   'kit_install_refused',
+  'kit_needs_newer_kitman',
   'kit_declarations_invalid',
   'kit_bundle_missing',
   'secret_missing',

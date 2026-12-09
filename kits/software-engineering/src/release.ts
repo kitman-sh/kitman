@@ -443,7 +443,7 @@ const outcomeWords: Record<DeployOutput['status'], string> = {
   rolled_back: 'rolled back',
   deploy_failed: 'failed to deploy',
   rollback_failed: 'failed to deploy, and the rollback failed too',
-  export_failed: 'deployed, but its export failed',
+  export_failed: 'deployed, but a step after the deploy failed',
   timed_out: 'did not report a deploy in time',
   not_deployed: 'not deployed'
 }

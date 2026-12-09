@@ -173,6 +173,7 @@ const capped = (text: string) =>
  */
 export function programStepContext(input: {
   readonly taskContext?: string
+  readonly standingOrders?: string
   /** Oldest first. */
   readonly runArtifacts: readonly ContextArtifact[]
   /** Newest first. */
@@ -191,6 +192,7 @@ export function programStepContext(input: {
 
   const sections = [
     input.taskContext === undefined ? undefined : `## Task\n\n${input.taskContext}`,
+    input.standingOrders,
     artifacts('This Run', firstOfEachKind([...input.runArtifacts].reverse()).reverse()),
     artifacts('From earlier Runs', firstOfEachKind(input.earlierArtifacts).slice(0, EarlierArtifactLimit)),
     input.handoff.length === 0

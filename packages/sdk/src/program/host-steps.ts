@@ -16,6 +16,8 @@ export {
   type KitmanHostStep
 } from '../loop/activities'
 
+export { lentSteps } from '../build/outline/lent'
+
 /** What a Runner sends Kitman for a host Step: its definition's id and its request as JSON. */
 export type HostStepPayload = {
   readonly step: string

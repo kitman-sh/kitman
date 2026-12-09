@@ -1,6 +1,6 @@
 import { guard } from '@kitman/core/schema'
 import { LoopManifest, ProgramWorkUnit } from '@kitman/core'
-import { StepManifest } from '@kitman/core/kit-declarations'
+import { type LoopRequirements, StepManifest } from '@kitman/core/kit-declarations'
 import { KitSetup } from '@kitman/core/kit-setup'
 import type { ProgramLease } from '@kitman/live/rpc/runner'
 import {
@@ -21,12 +21,23 @@ import * as Schema from 'effect/Schema'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import { checkLoop, LoopCheckError } from '../loop/check'
 import type { KitConfig } from '../loop/config'
+import { hostSteps } from '../loop/activities'
 import { loopManifest, ManifestInvalid } from '../loop/define'
 import { definedSteps, stepManifests } from '../loop/step'
 import { programLease, refusedStep, rpcProgramPorts, runProgram, type ProgramJournal } from './engine'
 
 /** Asks a bundle for its declarations and check results instead of running a program. */
 export const describeFlag = '--kitman-describe'
+
+declare global {
+  /** Replaced with the release version when the release packs this SDK. */
+  var KITMAN_CLI_VERSION: string | undefined
+}
+
+const requirements: LoopRequirements = {
+  hostSteps: [...new Set(hostSteps.map(step => step.id))],
+  ...(globalThis.KITMAN_CLI_VERSION === undefined ? undefined : { kitman: globalThis.KITMAN_CLI_VERSION })
+}
 
 const DescribedKit = Schema.Struct({
   name: Schema.String,
@@ -296,7 +307,9 @@ const describe = (carried: readonly CarriedKit[]) =>
     for (const { identity, config, extends: extendedKits } of carried) {
       kits.push({
         ...identity,
-        loops: yield* Effect.forEach(config.loops, loopManifest),
+        loops: yield* Effect.forEach(config.loops, loop =>
+          Effect.map(loopManifest(loop), manifest => ({ ...manifest, requires: requirements }))
+        ),
         agents: config.agents ?? {},
         ...(config.schedules === undefined ? undefined : { schedules: config.schedules }),
         ...(config.setup === undefined ? undefined : { setup: config.setup }),

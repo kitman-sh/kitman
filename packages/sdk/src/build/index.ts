@@ -647,6 +647,8 @@ export const buildKit = (
   options: {
     /** The version the Kit is published at, in place of its `package.json` one. */
     readonly version?: string
+    /** The Kitman release the Kit's SDK belongs to, when that SDK, run from a checkout, cannot tell. */
+    readonly kitman?: string
   } = {}
 ): Effect.Effect<
   KitBuild,
@@ -658,7 +660,8 @@ export const buildKit = (
     const path = yield* Path.Path
     const root = path.resolve(directory)
     const source = yield* provenance(root)
-    const identity = { ...identityOf(yield* readPackageJson(root)), ...options }
+    const { kitman: kitmanRelease, ...published } = options
+    const identity = { ...identityOf(yield* readPackageJson(root)), ...published }
 
     const installed = yield* run('bun', ['install', '--frozen-lockfile', '--ignore-scripts'], root).pipe(
       Effect.mapError(error => new DependencyInstallFailed({ reason: error.message }))
@@ -799,6 +802,9 @@ export const buildKit = (
 
       return kit.loops.map(loop => ({
         ...loop,
+        ...(loop.requires === undefined || kitmanRelease === undefined
+          ? undefined
+          : { requires: { kitman: kitmanRelease, ...loop.requires } }),
         outline: read?.loops.get(loop.id) ?? [
           {
             kind: 'runtime' as const,

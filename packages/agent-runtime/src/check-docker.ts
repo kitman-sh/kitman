@@ -1,3 +1,4 @@
+import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
 import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
@@ -192,6 +193,99 @@ export const removeCheckDocker = (runnerId: string, liveReplicas: ReadonlySet<st
 
     if (networks.length > 0) yield* runCommand('docker', ['network', 'rm', ...networks], { timeout: '30 seconds' })
   }).pipe(Effect.ignore)
+
+/** The label the pipeline job wrapper gives the job volumes, containers and networks it creates. */
+const ciJobLabel = 'kitman.ci-job'
+
+/** gitlab-ci-local's per-job volumes, `gcl-<job>-<job id>-build` and `-tmp`; its caches are named otherwise. */
+const jobVolumeName = /^gcl-.+-\d+-(build|tmp)$/
+
+const stoppedStatuses = ['exited', 'created', 'dead'].flatMap(status => ['--filter', `status=${status}`])
+
+/** A younger job volume, or a job container stopped more recently, may be a live job's between its steps. */
+const leftJobMinAge = 60 * 60 * 1000
+
+/** How often a Runner looks again for job volumes too young or unreachable when it last looked. */
+export const leftJobVolumesSweepInterval = '30 minutes'
+
+const olderThanMinAge = (kind: 'volume' | 'container', name: string, format: string, now: number) =>
+  runCommand('docker', [kind, 'inspect', '--format', format, name]).pipe(
+    Effect.map(times => {
+      const latest = Math.max(
+        ...times
+          .trim()
+          .split(/\s+/)
+          .map(time => Date.parse(time))
+      )
+
+      return now - latest > leftJobMinAge
+    })
+  )
+
+const listed = (listing: string) =>
+  listing
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => line !== '')
+
+// One command per container, so one removed or started since the listing fails alone.
+const removeOldContainers = (ids: readonly string[], now: number) =>
+  Effect.forEach(
+    ids,
+    id =>
+      Effect.gen(function* () {
+        if (yield* olderThanMinAge('container', id, '{{.Created}} {{.State.FinishedAt}}', now))
+          yield* runCommand('docker', ['rm', '--volumes', id])
+      }).pipe(Effect.ignore),
+    { concurrency: 8, discard: true }
+  )
+
+/**
+ * Removes the job volumes and stopped job containers a killed gitlab-ci-local job left on the host's docker: those the
+ * job wrapper labelled, and the per-job volumes, by name, that earlier Runners left unlabelled, with the stopped
+ * containers that hold them. By name it cannot tell Kitman's runs from others'. Docker refuses to remove a volume a
+ * running container uses.
+ */
+export const removeLeftJobVolumes = Effect.gen(function* () {
+  const now = yield* Clock.currentTimeMillis
+  const label = ['--filter', `label=${ciJobLabel}`]
+
+  // Docker counts a volume a stopped container holds as in use.
+  yield* runCommand('docker', ['ps', '--all', '--quiet', ...label, ...stoppedStatuses], { timeout: '10 seconds' }).pipe(
+    Effect.flatMap(listing => removeOldContainers(listed(listing), now)),
+    Effect.ignore
+  )
+
+  const listVolumes = (filters: readonly string[]) =>
+    runCommand('docker', ['volume', 'ls', '--quiet', ...filters], { timeout: '10 seconds' }).pipe(
+      Effect.map(listed),
+      Effect.orElseSucceed(() => [])
+    )
+
+  const labelled = yield* listVolumes(['--filter', 'dangling=true', ...label])
+  // Not only dangling ones: a stopped container of a killed job still holds its volumes.
+  const unlabelled = (yield* listVolumes(['--filter', 'name=gcl-'])).filter(name => jobVolumeName.test(name))
+
+  yield* Effect.forEach(
+    new Set([...labelled, ...unlabelled]),
+    name =>
+      Effect.gen(function* () {
+        if (!(yield* olderThanMinAge('volume', name, '{{.CreatedAt}}', now))) return
+
+        yield* runCommand('docker', ['ps', '--all', '--quiet', '--filter', `volume=${name}`, ...stoppedStatuses], {
+          timeout: '10 seconds'
+        }).pipe(
+          Effect.flatMap(holders => removeOldContainers(listed(holders), now)),
+          Effect.ignore
+        )
+        yield* runCommand('docker', ['volume', 'rm', name])
+      }).pipe(Effect.ignore),
+    { concurrency: 8, discard: true }
+  )
+}).pipe(Effect.ignore)
+
+export const removeLeftJobVolumesEvery = (interval: Duration.Input) =>
+  removeLeftJobVolumes.pipe(Effect.andThen(Effect.sleep(interval)), Effect.forever)
 
 /** How the daemon `container` exited, if it did, and the end of its logs, for a daemon that would not start. */
 const daemonLogs = (container: string) =>

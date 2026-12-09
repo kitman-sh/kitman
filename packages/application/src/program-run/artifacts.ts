@@ -10,7 +10,7 @@ import {
   taskThreadEntries,
   tasks
 } from '@kitman/db'
-import { readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
+import { readableTeam, teamReadByEveryReaderOfRun, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
@@ -62,7 +62,7 @@ export interface ArtifactsStore {
   ) => Effect.Effect<void, Error>
   /**
    * This Run's lineage's artifacts, oldest first, or those of the Runs in it `reader` may read; never a read of other
-   * Runs' Transcripts. A Runner reads them all for its agent.
+   * Runs' Transcripts. A Runner reads, for its agent, those of the Runs everyone reading this Run, or a Run above it, may read.
    */
   readonly lineageArtifacts: (runId: string, reader?: TeamReaderValue) => Effect.Effect<readonly RunArtifact[], Error>
   /** Full-text search over the artifacts of Runs in these Teams, best match first; never a read of other Runs' Transcripts. */
@@ -74,7 +74,10 @@ export interface ArtifactsStore {
     readonly excludeLineageOf?: string
     readonly limit?: number
   }) => Effect.Effect<readonly RunArtifact[], Error>
-  /** The newest artifact of each kind earlier Runs of the Task kept, newest first, leaving out this Run's lineage: a re-run builds on them. */
+  /**
+   * The newest artifact of each kind earlier Runs of the Task kept, newest first, leaving out this Run's lineage: a re-run
+   * builds on them. Only Runs everyone reading this Run, or a Run above it, may read count.
+   */
   readonly taskArtifacts: (input: {
     readonly workspaceId: string
     readonly taskId: string
@@ -277,7 +280,7 @@ export const artifactsStore = ({ db, redactorFor }: StoreContext): ArtifactsStor
             ne(runArtifacts.kind, transcriptsArtifactKind),
             readableTeam(runs.teamId, reader),
             ...(reader === undefined
-              ? []
+              ? [or(eq(runs.id, runId), teamReadByEveryReaderOfRun(runs.teamId, runId))]
               : [or(inArray(runs.id, [top, runId]), inRunsBelow([top, runId], readableTeam(runs.teamId, reader)))])
           )
         )
@@ -293,6 +296,7 @@ export const artifactsStore = ({ db, redactorFor }: StoreContext): ArtifactsStor
         and(
           eq(runArtifacts.workspaceId, input.workspaceId),
           eq(runArtifacts.taskId, input.taskId),
+          teamReadByEveryReaderOfRun(runArtifacts.teamId, input.excludeLineageOf),
           ne(
             runArtifacts.rootRunId,
             sql`coalesce((select ${runArtifacts.rootRunId} from ${runArtifacts} where ${runArtifacts.runId} = ${input.excludeLineageOf} limit 1), ${input.excludeLineageOf})`

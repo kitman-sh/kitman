@@ -22,6 +22,7 @@ import {
   teamMembers,
   teams,
   users,
+  visions,
   workspaceReleaseSettings
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
@@ -409,6 +410,32 @@ contract('A Run’s context, on Postgres', () => {
       expect(row.contextJson?.milestone).toEqual({ id: milestone.id })
       expect(row.contextJson?.task?.title).toBe('Read the context')
     })
+  )
+
+  it.effect(
+    'gives a Run with no Task the Mission it was started for and that Mission’s Vision, or the Vision alone',
+    () =>
+      Effect.gen(function* () {
+        const { workspaceId, project, contextOf } = yield* workspace('Subjects')
+        const visionId = `${workspaceId}-vision`
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            Effect.andThen(
+              db.insert(visions).values({ id: visionId, workspaceId, name: 'Calm delivery', status: 'active' }),
+              db.update(projects).set({ visionId }).where(eq(projects.id, project.id))
+            )
+          )
+        )
+
+        const forMission = yield* run(contextOf({ taskId: undefined, input: {}, missionId: project.id }))
+        const forVision = yield* run(contextOf({ taskId: undefined, input: {}, visionId }))
+
+        expect(forMission.mission).toEqual({ id: project.id, name: '0.14.0 - Release flows' })
+        expect(forMission.vision).toEqual({ id: visionId, name: 'Calm delivery' })
+        expect(forVision.mission).toBeUndefined()
+        expect(forVision.vision).toEqual({ id: visionId, name: 'Calm delivery' })
+      })
   )
 
   it.effect('says an Event, with its payload and When Clause, started a Run nobody attends', () =>

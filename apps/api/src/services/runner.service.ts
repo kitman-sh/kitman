@@ -185,6 +185,8 @@ import { ProposalService } from './proposal.service'
 import { MissionCommands, VisionMeasures } from '@kitman/tasks/application'
 import { MeasureId, MissionId, UserId, VisionId } from '@kitman/tasks/domain'
 import { ContextPackService } from './context-pack.service'
+import { createStandingOrdersModule } from './standing-orders'
+import { renderStandingOrders } from '@kitman/context'
 import {
   HostEffects,
   ProgramRunStore,
@@ -1296,6 +1298,7 @@ export const RunnerServiceLive = Layer.effect(
     const runs = yield* RunService
     const liveEvents = yield* LiveEventService
     const contextPacks = yield* ContextPackService
+    const standingOrdersModule = createStandingOrdersModule(db)
     const fanout = yield* Effect.serviceOption(LiveEventFanoutService)
     const programs = Option.getOrUndefined(yield* Effect.serviceOption(ProgramRunStore))
     const secretStore = Option.getOrUndefined(yield* Effect.serviceOption(SecretStore))
@@ -2085,12 +2088,16 @@ export const RunnerServiceLive = Layer.effect(
                   yield* runAuthority(run),
                   run.taskId,
                   { mode: 'implementation' },
-                  { repoBindingId: run.repoBindingId ?? undefined, loopId: run.loopId }
+                  { repoBindingId: run.repoBindingId ?? undefined, loopId: run.loopId, runId: run.id }
                 )
                 .pipe(Effect.map(pack => pack.contentMarkdown))
 
+        const standingOrders =
+          run.taskId === null ? renderStandingOrders(yield* standingOrdersModule.ofRun(run.id)) : undefined
+
         const contextMarkdown = programStepContext({
           ...(taskContext === undefined ? undefined : { taskContext }),
+          ...(standingOrders === undefined ? undefined : { standingOrders }),
           runArtifacts: yield* store.lineageArtifacts(run.id),
           earlierArtifacts:
             run.taskId === null

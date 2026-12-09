@@ -396,7 +396,7 @@ The typed value that starts one Run. Manual launch, a Schedule, a Child Run call
 
 ## Run Context
 
-What was true of a Run when Kitman admitted it, which its Loop reads with `yield* runContext`: its Task, Mission, Milestone, Team and delivery mode, repository, branch and base branch with the layer that chose it, what started it and whether it is attended, its release trigger and layer, and the ChangeRequest it continues. Kitman takes it once at admission and keeps it with the Run, so a replay reads the same; a name the Run's readers may not read is left out. The release trigger and the continued ChangeRequest reach a Loop only here, not as Input fields; Kitman still fills `deliversTo` and `epic` into an Input that declares them, and `targetBranch` into that of a Run starting from its Mission's target branch ([docs/loops/authoring.md](docs/loops/authoring.md#the-runs-context)).
+What was true of a Run when Kitman admitted it, which its Loop reads with `yield* runContext`: its Task, Mission, the Vision that Mission serves or the Run was started for, Milestone, Team and delivery mode, repository, branch and base branch with the layer that chose it, what started it and whether it is attended, its release trigger and layer, and the ChangeRequest it continues. Kitman takes it once at admission and keeps it with the Run, so a replay reads the same; a name the Run's readers may not read is left out. The release trigger and the continued ChangeRequest reach a Loop only here, not as Input fields; Kitman still fills `deliversTo` and `epic` into an Input that declares them, and `targetBranch` into that of a Run starting from its Mission's target branch ([docs/loops/authoring.md](docs/loops/authoring.md#the-runs-context)).
 
 ## Input Default
 

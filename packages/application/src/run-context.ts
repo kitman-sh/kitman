@@ -11,8 +11,8 @@ import {
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
-import { milestones, missions, type repoBindings, runs, taskTeams, taskTypes, tasks } from '@kitman/db'
-import { readableMission, readableTeam } from '@kitman/db/team-reader'
+import { milestones, missions, type repoBindings, runs, taskTeams, taskTypes, tasks, visions } from '@kitman/db'
+import { readableMission, readableTeam, readableVision } from '@kitman/db/team-reader'
 import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -50,6 +50,9 @@ export type RunContextRequest = {
   readonly workspaceId: string
   readonly teamId?: string | undefined
   readonly taskId?: string | undefined
+  /** The Mission, else the Vision, a Run with no Task was started for. */
+  readonly missionId?: string | undefined
+  readonly visionId?: string | undefined
   /** The Input as requested, whose `releaseTrigger` is the Run's own choice. */
   readonly input: JsonValue | undefined
   readonly requestedByUserId: string
@@ -161,8 +164,34 @@ export const runContextIn = (tx: Reader, request: RunContextRequest): Effect.Eff
         ? recordedReleaseScope(request.input, request.automatic?.event ?? request.releaseSetDue)
         : undefined
 
-    const projectId = task?.projectId ?? scope?.projectId
+    const projectId = task === undefined ? (scope?.projectId ?? request.missionId) : (task.projectId ?? undefined)
     const milestoneId = task === undefined ? scope?.milestoneId : (task.milestoneId ?? undefined)
+
+    const [mission] =
+      projectId === undefined
+        ? []
+        : yield* tx
+            .select({ visionId: missions.visionId })
+            .from(missions)
+            .where(and(eq(missions.id, projectId), eq(missions.workspaceId, request.workspaceId)))
+            .limit(1)
+
+    const visionId = projectId === undefined ? request.visionId : (mission?.visionId ?? undefined)
+
+    const [shownVision] =
+      visionId === undefined
+        ? []
+        : yield* tx
+            .select({ name: visions.name })
+            .from(visions)
+            .where(
+              and(
+                eq(visions.id, visionId),
+                eq(visions.workspaceId, request.workspaceId),
+                allRead(readers, reader => readableVision(visions.id, reader))
+              )
+            )
+            .limit(1)
 
     const [shownMission] =
       projectId === undefined
@@ -212,6 +241,7 @@ export const runContextIn = (tx: Reader, request: RunContextRequest): Effect.Eff
             }
           }),
       ...(projectId === undefined ? undefined : { mission: { id: projectId, ...shownMission } }),
+      ...(visionId === undefined ? undefined : { vision: { id: visionId, ...shownVision } }),
       ...(milestoneId === undefined ? undefined : { milestone: { id: milestoneId, ...shownMilestone } }),
       ...(request.teamId === undefined || team === undefined
         ? undefined

@@ -1395,6 +1395,10 @@ export const RunStart = Schema.Struct({
   task: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
   /** The Team the Run, and a Task made from the words, go to; it wins over the repository's. */
   teamId: Schema.optionalKey(Id),
+  /** The Mission a Run with no Task works for, as a Mission's PM does; its Vision comes with it. */
+  missionId: Schema.optionalKey(Id),
+  /** The Vision a Run with no Task and no Mission works for, as a Vision's PM does. */
+  visionId: Schema.optionalKey(Id),
   /** The Task Type a Task made from the words gets; the first with the inferred Outcome when left out. */
   taskTypeId: Schema.optionalKey(Id),
   /** Loop Input fields that win over inferred ones. */

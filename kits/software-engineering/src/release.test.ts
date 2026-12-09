@@ -549,7 +549,7 @@ describe('release', () => {
         })
 
         expect(value(run.result)).toMatchObject({ status: 'export_failed', reason: detail, tag: 'v1.4.0' })
-        expect(stored.map(artifact => artifact.title)).toContain('v1.4.0 deployed, but its export failed')
+        expect(stored.map(artifact => artifact.title)).toContain('v1.4.0 deployed, but a step after the deploy failed')
       })
     ))
 

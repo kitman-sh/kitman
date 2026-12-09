@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { createId, type KitDeployRequest } from '@kitman/core'
 import { digestSha256, digestSha512 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
+import { KitDeclarations } from '@kitman/core/kit-declarations'
 import { SetupArchive } from '@kitman/core/kit-setup'
 import { NpmRegistry, NpmRegistryError } from '@kitman/core/npm-registry'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -12,6 +13,7 @@ import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import { and, eq, sql } from 'drizzle-orm'
+import * as Cause from 'effect/Cause'
 import * as Clock from 'effect/Clock'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
@@ -25,6 +27,7 @@ import * as Schema from 'effect/Schema'
 import * as Scope from 'effect/Scope'
 import { KitmanDb, KitmanDbLive } from './db'
 import { fakeNpmRegistry, forgetHeld, type FakeNpmRegistry, type FixtureKit } from './fake-npm-registry.test-support'
+import { ControlPlaneRelease } from './kit-compatibility'
 import { KitStore, KitStoreLive, type KitActor, type KitScopeRef } from './kit.store'
 import { ProgramRunStore, ProgramRunStoreLive } from './program-run.store'
 
@@ -608,6 +611,191 @@ export default defineKit({
           '1.1.0',
           '@fixture/follow@1.2.0 declares schedules. Only the Kit you deploy may declare these: extend @fixture/follow from it instead'
         ])
+      }),
+    240_000
+  )
+
+  it.live(
+    'never starts a Run on a Kit whose Loop calls a host Step this Kitman does not serve, as a Kit built by a newer kitman does',
+    () =>
+      Effect.gen(function* () {
+        const name = '@fixture/unserved-host-step'
+        const loop = `${id}-unserved-reader`
+
+        const criteriaReader = (version: string): FixtureKit => ({
+          name,
+          version,
+          config: `import { defineKit } from '@kitman-sh/sdk/loop'
+import reader from './reader'
+
+export default defineKit({ loops: [reader] })
+`,
+          files: {
+            'reader.ts': `import { defineLoop, taskCriteria } from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+
+export default defineLoop({
+  id: '${loop}',
+  title: 'Criteria reader',
+  input: Schema.Struct({}),
+  output: Schema.Struct({}),
+  agents: {},
+  checkout: 'none',
+  capabilities: [],
+  when: [],
+  run: () => Effect.as(taskCriteria('criteria'), {})
+})
+`
+          }
+        })
+
+        /** The host Step a newer kitman lends and this Kitman has no handler for. */
+        const unserved = 'hostStepFromANewerKitman'
+
+        const callingUnserved = (declarations: KitDeclarations): KitDeclarations => ({
+          ...declarations,
+          loops: declarations.loops.map(({ outline = [], ...manifest }) => ({
+            ...manifest,
+            outline: outline.map(node =>
+              node.kind === 'step' && node.step === 'taskCriteria' ? { ...node, step: unserved } : node
+            )
+          }))
+        })
+
+        yield* publish(criteriaReader('1.0.0'))
+        yield* install(team, name)
+
+        yield* publish({ ...criteriaReader('1.1.0'), declarations: callingUnserved })
+
+        const published = yield* npm.registry.kit(name, '1.1.0')
+
+        const outlined = (yield* Schema.decodeUnknownEffect(KitDeclarations)(published.declarations)).loops.flatMap(
+          manifest => manifest.outline ?? []
+        )
+
+        expect(outlined.map(node => (node.kind === 'step' ? node.step : node.kind))).toContain(unserved)
+
+        yield* follow()
+
+        const started = yield* run(
+          ProgramRunStore.use(store =>
+            Effect.exit(
+              store.admit({
+                ...team,
+                loop,
+                input: {},
+                actor: { actorType: 'human', actorId: adminId },
+                requestedByUserId: adminId
+              })
+            )
+          )
+        )
+
+        if (Exit.isSuccess(started)) {
+          const pins = yield* pinsOf(started.value.id)
+          expect(pins.find(pin => pin.name === name)?.version).toBe('1.0.0')
+        } else {
+          expect(String(Cause.squash(started.cause))).toContain(`${name}@1.1.0`)
+        }
+      }),
+    240_000
+  )
+
+  it.live(
+    'an older Kitman keeps a Kit on the version whose host Steps it serves, and refuses a Run of a newer one already current',
+    () =>
+      Effect.gen(function* () {
+        const name = '@fixture/newer-host-step'
+        const loop = `${id}-criteria-reader`
+        const served = yield* ControlPlaneRelease
+
+        const older = {
+          version: '0.68.3',
+          hostSteps: new Set([...served.hostSteps].filter(step => step !== 'taskCriteria'))
+        }
+
+        const onOlder = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          Effect.provideService(effect, ControlPlaneRelease, older)
+
+        const criteriaReader = (version: string, body: string): FixtureKit => ({
+          name,
+          version,
+          config: `import { defineKit } from '@kitman-sh/sdk/loop'
+import reader from './reader'
+
+export default defineKit({ loops: [reader] })
+`,
+          files: {
+            'reader.ts': `import { defineLoop, taskCriteria } from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+
+export default defineLoop({
+  id: '${loop}',
+  title: 'Criteria reader',
+  input: Schema.Struct({}),
+  output: Schema.Struct({}),
+  agents: {},
+  checkout: 'none',
+  capabilities: [],
+  when: [],
+  run: () => ${body}
+})
+`
+          }
+        })
+
+        const admitReader = ProgramRunStore.use(store =>
+          store.admit({
+            ...team,
+            loop,
+            input: {},
+            actor: { actorType: 'human', actorId: adminId },
+            requestedByUserId: adminId
+          })
+        )
+
+        yield* publish({
+          ...criteriaReader('1.0.0', 'Effect.succeed({})'),
+          kitman: '0.68.3',
+          hostSteps: [...older.hostSteps]
+        })
+        yield* run(onOlder(KitStore.use(store => store.install({ ...team, name, actor: admin }))))
+
+        yield* publish({ ...criteriaReader('1.1.0', "Effect.as(taskCriteria('criteria'), {})"), kitman: '0.69.0' })
+
+        const needs = `${name}@1.1.0 needs Kitman 0.69.0 or newer: it calls host Steps this Kitman (0.68.3) does not serve (taskCriteria)`
+
+        yield* run(onOlder(KitStore.use(store => store.followReleases([workspaceId]))))
+
+        const held = (yield* installed(team)).find(kit => kit.name === name)
+        expect([held?.version, held?.problem?.startsWith(needs)]).toEqual(['1.0.0', true])
+        expect((yield* pinsOf((yield* run(onOlder(admitReader))).id)).find(pin => pin.name === name)?.version).toBe(
+          '1.0.0'
+        )
+
+        expect(
+          yield* run(onOlder(KitStore.use(store => Effect.flip(store.install({ workspaceId, name, actor: admin })))))
+        ).toMatchObject({ code: 'kit_needs_newer_kitman', message: expect.stringContaining(needs) })
+
+        yield* publish({ ...criteriaReader('1.2.0', "Effect.as(taskCriteria('criteria'), {})"), legacy: true })
+        const legacyNeeds = `${name}@1.2.0 needs a newer Kitman: it calls host Steps this Kitman (0.68.3) does not serve (taskCriteria)`
+
+        yield* run(onOlder(KitStore.use(store => store.followReleases([workspaceId]))))
+        const stillHeld = (yield* installed(team)).find(kit => kit.name === name)
+        expect([stillHeld?.version, stillHeld?.problem?.startsWith(legacyNeeds)]).toEqual(['1.0.0', true])
+
+        const personal = { workspaceId, userId: adminId }
+        yield* run(onOlder(KitStore.use(store => store.install({ ...personal, name, actor: admin }))))
+        expect((yield* installed(personal)).find(kit => kit.name === name)?.version).toBe('1.2.0')
+
+        // As after production rolls back from the Kitman that moved the install.
+        yield* follow()
+        expect((yield* installed(team)).find(kit => kit.name === name)?.version).toBe('1.2.0')
+
+        const refused = yield* run(onOlder(Effect.flip(admitReader)))
+        expect(refused).toMatchObject({ code: 'kit_needs_newer_kitman', message: expect.stringContaining(legacyNeeds) })
       }),
     240_000
   )

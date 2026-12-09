@@ -71,6 +71,12 @@ interface ContextPackMemorySnapshot {
   readonly createdAt?: string
 }
 
+/** A Mission or Vision the Run works for, with its accepted Memory, which the caller found every reader of the Run can see. */
+export interface ContextPackStandingOrders {
+  readonly name: string
+  readonly memories: readonly ContextPackMemorySnapshot[]
+}
+
 interface ContextPackDecisionSnapshot {
   readonly id: string
   readonly scopeType: 'workspace' | 'team' | 'task' | 'kit'
@@ -154,6 +160,8 @@ interface AssembleContextPackInput {
   /** The Owner chain's Kits, nearest first. */
   readonly kits: readonly ContextPackKitSnapshot[]
   readonly memories: readonly ContextPackMemorySnapshot[]
+  /** Mission before Vision. */
+  readonly standingOrders?: readonly ContextPackStandingOrders[]
   readonly decisions?: readonly ContextPackDecisionSnapshot[]
   readonly proposals?: readonly ContextPackProposalSnapshot[]
   readonly taskDependencies?: readonly ContextPackTaskDependencySnapshot[]
@@ -212,43 +220,56 @@ const DefaultSessionLimit = 5
 
 const DefaultSessionUpdateLimit = 50
 
+/** The most a brief's standing orders take, so they never crowd out the rest of it. */
+const StandingOrdersMaxChars = 20_000
+
 export function assembleContextPack(input: AssembleContextPackInput): AssembleContextPackResult {
   const relevance = resolveContextRelevance(input)
   const outOfScope = input.task.outOfScope ?? []
 
-  const markdown = [
-    '# Kitman Context Pack',
-    section('Mode', input.mode),
-    section('Task', renderTask(input.task)),
-    section('Goal', input.task.description?.trim() || 'None.'),
-    ...(input.task.promise === undefined ? [] : [section('Promise', input.task.promise)]),
-    section('Acceptance Criteria', renderList(input.task.acceptanceCriteria ?? [])),
-    ...(outOfScope.length === 0 ? [] : [section('Out of scope', renderList(outOfScope))]),
-    section('Comments', renderComments(input.task.comments ?? [])),
-    section('Related Tasks', renderRelatedTasks(input.task)),
-    section('Team', renderTeam(input.team)),
-    section('Kits', renderList(relevance.kits.map(kit => `${kit.name} ${kit.version}`))),
-    section('Workspace Memory', renderMemories(relevance.workspaceMemories)),
-    section('Repository Memory', renderMemories(relevance.repositoryMemories)),
-    section('Loop Memory', renderMemories(relevance.loopMemories)),
-    section('Team Memory', renderMemories(relevance.teamMemories)),
-    section('Kit Memory', renderKitMemories(relevance.kits, relevance.kitMemories)),
-    section('Task Memory', renderMemories(relevance.taskMemories)),
-    section('Active Decisions', renderDecisionRecords(relevance.decisions)),
-    section('Relevant Proposals', renderProposalRecords(relevance.proposals)),
-    section('Task Dependencies', renderTaskDependencies(relevance.taskDependencies)),
-    section('Readiness Evidence', renderReadinessEvidence(readinessSnapshot(input))),
-    section('Repo Bindings', renderRepoBindings(relevance.repoBindings)),
-    section('LoopStep Requirements', renderLoopSteps(relevance.loopSteps)),
-    section('Recent Session Summaries', renderSessionSummaries(relevance.sessions)),
-    section('Handoffs', renderUpdates(relevance.handoffs, 'handoff')),
-    section('Decisions', renderUpdates(relevance.sessionUpdates, 'decision')),
-    section('Blockers', renderUpdates(relevance.sessionUpdates, 'blocker')),
-    section('Agent Instructions', renderAgentInstructions()),
-    section('Expected Output', expectedOutput(input.mode))
-  ].join('\n\n')
+  const markdownWith = (standingOrders: readonly string[]) =>
+    [
+      '# Kitman Context Pack',
+      section('Mode', input.mode),
+      section('Task', renderTask(input.task)),
+      section('Goal', input.task.description?.trim() || 'None.'),
+      ...(input.task.promise === undefined ? [] : [section('Promise', input.task.promise)]),
+      section('Acceptance Criteria', renderList(input.task.acceptanceCriteria ?? [])),
+      ...(outOfScope.length === 0 ? [] : [section('Out of scope', renderList(outOfScope))]),
+      section('Comments', renderComments(input.task.comments ?? [])),
+      section('Related Tasks', renderRelatedTasks(input.task)),
+      section('Team', renderTeam(input.team)),
+      section('Kits', renderList(relevance.kits.map(kit => `${kit.name} ${kit.version}`))),
+      ...standingOrders,
+      section('Workspace Memory', renderMemories(relevance.workspaceMemories)),
+      section('Repository Memory', renderMemories(relevance.repositoryMemories)),
+      section('Loop Memory', renderMemories(relevance.loopMemories)),
+      section('Team Memory', renderMemories(relevance.teamMemories)),
+      section('Kit Memory', renderKitMemories(relevance.kits, relevance.kitMemories)),
+      section('Task Memory', renderMemories(relevance.taskMemories)),
+      section('Active Decisions', renderDecisionRecords(relevance.decisions)),
+      section('Relevant Proposals', renderProposalRecords(relevance.proposals)),
+      section('Task Dependencies', renderTaskDependencies(relevance.taskDependencies)),
+      section('Readiness Evidence', renderReadinessEvidence(readinessSnapshot(input))),
+      section('Repo Bindings', renderRepoBindings(relevance.repoBindings)),
+      section('LoopStep Requirements', renderLoopSteps(relevance.loopSteps)),
+      section('Recent Session Summaries', renderSessionSummaries(relevance.sessions)),
+      section('Handoffs', renderUpdates(relevance.handoffs, 'handoff')),
+      section('Decisions', renderUpdates(relevance.sessionUpdates, 'decision')),
+      section('Blockers', renderUpdates(relevance.sessionUpdates, 'blocker')),
+      section('Agent Instructions', renderAgentInstructions()),
+      section('Expected Output', expectedOutput(input.mode))
+    ].join('\n\n')
 
   const maxChars = input.maxMarkdownChars ?? DefaultMaxMarkdownChars
+  const withoutStandingOrders = markdownWith([])
+
+  const markdown = markdownWith(
+    standingOrderSections(
+      input.standingOrders ?? [],
+      Math.min(StandingOrdersMaxChars, maxChars - withoutStandingOrders.length)
+    )
+  )
 
   if (markdown.length > maxChars) {
     throw new ContextPackTooLargeError({
@@ -440,6 +461,62 @@ export function resolveContextRelevance(input: AssembleContextPackInput): Contex
 
 function section(title: string, content: string) {
   return `## ${title}\n${content}`
+}
+
+/**
+ * A section per subject, in order, of its newest accepted orders that fit in `maxChars` all told, shown oldest first,
+ * and a line counting those left out.
+ */
+function standingOrderSections(subjects: readonly ContextPackStandingOrders[], maxChars: number) {
+  const sections: string[] = []
+  let used = 0
+
+  for (const subject of subjects) {
+    const accepted = subject.memories.filter(memory => memory.status === 'accepted' && memory.content.trim() !== '')
+    const newestFirst = latestByCreatedAtThenId(accepted, accepted.length)
+
+    if (newestFirst.length === 0) continue
+    const title = `Standing orders for ${subject.name}`
+    // A separator, the heading and the line counting what is left out.
+    let size = 2 + section(title, '').length + OmittedOrdersLineChars
+    const shown: ContextPackMemorySnapshot[] = []
+
+    for (const memory of newestFirst) {
+      const line = `\n- ${memory.content.trim()}`.length
+
+      if (used + size + line > maxChars) break
+      shown.push(memory)
+      size += line
+    }
+
+    if (used + size > maxChars) break
+    const omitted = newestFirst.length - shown.length
+
+    const rendered = section(
+      title,
+      renderList([
+        ...shown.sort(byCreatedAtThenId).map(memory => memory.content),
+        ...(omitted === 0 ? [] : [omittedOrders(omitted)])
+      ])
+    )
+
+    sections.push(rendered)
+    used += 2 + rendered.length
+  }
+
+  return sections
+}
+
+const omittedOrders = (count: number) =>
+  `${count} older standing ${count === 1 ? 'order is' : 'orders are'} not shown here; read them with Kitman's Memory tools.`
+
+const OmittedOrdersLineChars = `\n- ${omittedOrders(1_000_000)}`.length
+
+/** Standing orders as sections of their own, within the same budget as a ContextPack's; undefined when there are none. */
+export function renderStandingOrders(subjects: readonly ContextPackStandingOrders[]): string | undefined {
+  const sections = standingOrderSections(subjects, StandingOrdersMaxChars)
+
+  return sections.length === 0 ? undefined : sections.join('\n\n')
 }
 
 function renderTask(task: ContextPackTaskSnapshot) {

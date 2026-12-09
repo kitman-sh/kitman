@@ -403,7 +403,10 @@ export const packPublicPackages = (input: { readonly root: string; readonly vers
       const { name, description, dependencies = {} } = yield* readManifest(`kits/${slug}`)
       const stage = path.join(stageRoot, 'kits', slug)
       const failed = (error: { readonly message: string }) => new PackFailed({ reason: `${name}: ${error.message}` })
-      const built = yield* buildKit(directory, { version: input.version }).pipe(Effect.mapError(failed))
+
+      const built = yield* buildKit(directory, { version: input.version, kitman: input.version }).pipe(
+        Effect.mapError(failed)
+      )
 
       yield* fs.makeDirectory(stage, { recursive: true })
 
