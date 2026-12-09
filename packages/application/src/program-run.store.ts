@@ -19,6 +19,7 @@ import { mergedChangesStore, type MergedChangesStore } from './program-run/merge
 import { revertsStore, type RevertsStore } from './program-run/reverts'
 import { taskCriteriaStore, type TaskCriteriaStore } from './program-run/task-criteria'
 import { eventReadsStore, type EventReadsStore } from './program-run/event-reads'
+import { childRunsStore, type ChildRunsStore } from './program-run/child-runs'
 import { storeContext } from './program-run/shared'
 
 export { maxProgramCrashes, requireLease, type ProgramLease } from './program-run/shared'
@@ -34,6 +35,10 @@ export type { WorkWaitingOnRunner } from './program-run/claim-order'
 export type { ProgramOutcome } from './program-run/journal'
 
 export type { EventBatch, EventRead, ReadEvent } from './program-run/event-reads'
+
+export { childRunsOf, type ChildRun } from './program-run/child-runs'
+
+export { startedChildPrefix } from './program-journal'
 
 export { requireStepLease, type ClaimedAgentStep, type ResumedCheckpoint } from './program-run/agent-steps'
 
@@ -72,7 +77,8 @@ export type ProgramRunStoreValue = AdmissionStore &
   MergedChangesStore &
   RevertsStore &
   TaskCriteriaStore &
-  EventReadsStore
+  EventReadsStore &
+  ChildRunsStore
 
 export class ProgramRunStore extends Context.Service<ProgramRunStore, ProgramRunStoreValue>()('ProgramRunStore') {}
 
@@ -97,7 +103,8 @@ export const ProgramRunStoreLive = Layer.effect(
       ...mergedChangesStore(context),
       ...revertsStore(context),
       ...taskCriteriaStore(context),
-      ...eventReadsStore(context)
+      ...eventReadsStore(context),
+      ...childRunsStore(context)
     })
   )
 )

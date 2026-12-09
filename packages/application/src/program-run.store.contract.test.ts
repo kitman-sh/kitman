@@ -14,6 +14,7 @@ import {
   JournalWaitTimedOut,
   runFailedEvent,
   runQuestionAskedEvent,
+  runSettledEvent,
   UnsupportedEventType,
   LiveEventTypes,
   nextEventsWait,
@@ -118,7 +119,8 @@ import { notify, observedChangeRequest } from './notifications'
 import { dispatchPushes, pushDevices, PushSender } from './push'
 import { deployedLoop } from './deployed-loop.test-support'
 import { RunOperations, RunOperationsLive, type RunOperationsValue } from './run-operations'
-import type { EventRead } from './program-run.store'
+import type { EventRead, ProgramOutcome } from './program-run.store'
+import { childSettledIn } from './run-events'
 import { storeEventIn } from './event.service'
 import { intakeIn } from './program-events'
 import { expireEventWaits } from './event-waits'
@@ -129,6 +131,7 @@ import { pmEvent } from './pm-event-envelope'
 import { updateInputDefault } from './input-defaults'
 import { launchedColumns } from './run-displays'
 import { offerResume } from './program-journal'
+import { pauseIn } from './run-pause'
 import { RunService, RunServiceLive } from './run.service'
 import { makeLocalObjectStorage, ObjectStorage } from './object-storage'
 import { RunFileStore, runFileStoreLayer } from './run-file.store'
@@ -6427,7 +6430,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         )
 
         expect((yield* run(list(secret))).map(loop => loop.id)).toContain(privateLoop)
-        expect(yield* run(callOn(secret))).toEqual({ runId: expect.any(String) })
+        expect(yield* run(callOn(secret))).toEqual({ runId: expect.any(String), parentRunId: expect.any(String) })
       })
   )
 
@@ -13340,6 +13343,320 @@ contract('ProgramRunStore journal against Postgres', () => {
         ])
       })
     )
+
+    describe('Child Runs a Run starts without awaiting them', () => {
+      const settledAfter = (lease: ProgramLease, after: number, parentRunId: string) =>
+        readAfter(lease, after, { types: [runSettledEvent], correlate: { parentRunId } })
+
+      /** A reader Run's lease, and the cursor past every `run.settled` recorded so far. */
+      const readerAt = Effect.gen(function* () {
+        const reader = yield* admit()
+        const lease = leaseOf(yield* claimRun(reader.id))
+        let batch = yield* readAfter(lease, 0, { types: [runSettledEvent] })
+
+        while (batch.more === true) batch = yield* readAfter(lease, batch.cursor, { types: [runSettledEvent] })
+
+        return { lease, cursor: batch.cursor }
+      })
+
+      const startChild = (lease: ProgramLease, step: string) =>
+        withStore(store =>
+          store.admitChild(lease, { step, loop: loopSlug, input: { name: step }, deferredName: `start_child/${step}` })
+        )
+
+      const finishChild = (runId: string, outcome: ProgramOutcome) =>
+        Effect.gen(function* () {
+          const child = leaseOf(yield* claimRun(runId))
+
+          yield* withStore(store => store.finish(child, outcome))
+        })
+
+      it.live('records run.settled with parentRunId as a started child completes, which nextEvents reads by it', () =>
+        Effect.gen(function* () {
+          const reader = yield* run(readerAt)
+          const parent = yield* run(admit())
+          const lease = leaseOf(yield* run(claimRun(parent.id)))
+          const started = yield* run(startChild(lease, 'build-a'))
+
+          expect(yield* run(startChild(lease, 'build-a'))).toEqual(started)
+          expect(started.parentRunId).toBe(parent.id)
+
+          yield* run(withStore(store => store.suspend(lease)))
+          yield* run(finishChild(started.runId, { status: 'completed', output: { merged: true } }))
+
+          const batch = yield* run(settledAfter(reader.lease, reader.cursor, parent.id))
+
+          expect(
+            batch.events.map(event => ({ type: event.type, correlation: event.correlation, data: event.data }))
+          ).toEqual([
+            {
+              type: 'run.settled',
+              correlation: { parentRunId: parent.id },
+              data: {
+                runId: started.runId,
+                parentRunId: parent.id,
+                loop: loopSlug,
+                status: 'completed',
+                step: 'build-a',
+                output: { merged: true }
+              }
+            }
+          ])
+          expect((yield* run(withStore(store => store.journal(parent.id)))).deferreds).toEqual({})
+          expect((yield* run(settledAfter(reader.lease, reader.cursor, createId()))).events).toEqual([])
+        })
+      )
+
+      it.live('records one run.settled with no Output for a child that expires and one for a child that fails', () =>
+        Effect.gen(function* () {
+          const reader = yield* run(readerAt)
+          const parent = yield* run(admit())
+          const lease = leaseOf(yield* run(claimRun(parent.id)))
+          const failing = yield* run(startChild(lease, 'fails'))
+          const expiring = yield* run(startChild(lease, 'expires'))
+
+          yield* run(withStore(store => store.suspend(lease)))
+          yield* run(finishChild(failing.runId, { status: 'failed', failureSummary: 'The agent gave up' }))
+
+          const expire = Effect.flatMap(KitmanDb, db =>
+            db.transaction(tx =>
+              Effect.gen(function* () {
+                const [expired] = yield* tx
+                  .update(runs)
+                  .set({ status: 'expired', completedAt: toDate(wallClockMillis()) })
+                  .where(eq(runs.id, expiring.runId))
+                  .returning()
+
+                if (expired === undefined) return yield* Effect.die('no expired child')
+                yield* childSettledIn(tx, expired)
+                // The same transition recorded again is the one Event.
+                yield* childSettledIn(tx, expired)
+              })
+            )
+          )
+
+          yield* run(expire)
+
+          const batch = yield* run(settledAfter(reader.lease, reader.cursor, parent.id))
+
+          expect(batch.events.map(event => event.data)).toEqual([
+            {
+              runId: failing.runId,
+              parentRunId: parent.id,
+              loop: loopSlug,
+              status: 'failed',
+              step: 'fails',
+              failure: { summary: 'The agent gave up', code: expect.any(String) }
+            },
+            { runId: expiring.runId, parentRunId: parent.id, loop: loopSlug, status: 'expired', step: 'expires' }
+          ])
+        })
+      )
+
+      it.live("stops one started child with its reason and leaves the other running; refuses another Run's child", () =>
+        Effect.gen(function* () {
+          const reader = yield* run(readerAt)
+          const parent = yield* run(admit())
+          const lease = leaseOf(yield* run(claimRun(parent.id)))
+          const first = yield* run(startChild(lease, 'first'))
+          const second = yield* run(startChild(lease, 'second'))
+          const other = yield* run(admit())
+          const otherLease = leaseOf(yield* run(claimRun(other.id)))
+          const theirs = yield* run(startChild(otherLease, 'theirs'))
+
+          const stopped = yield* run(
+            withStore(store => store.stopChild(lease, { runId: first.runId, reason: 'Superseded by a narrower Task' }))
+          )
+
+          expect(stopped).toMatchObject({ runId: first.runId, status: 'canceled', step: 'first' })
+          expect(
+            yield* run(withStore(store => store.stopChild(lease, { runId: first.runId, reason: 'Again' })))
+          ).toEqual(stopped)
+
+          const refused = yield* run(
+            Effect.flip(withStore(store => store.stopChild(lease, { runId: theirs.runId, reason: 'Mine now' })))
+          )
+
+          expect(refused).toMatchObject({ code: 'run_not_child' })
+
+          const rows = yield* run(
+            withDb(db =>
+              db
+                .select({ id: runs.id, status: runs.status, failureSummary: runs.failureSummary })
+                .from(runs)
+                .where(inArray(runs.id, [first.runId, second.runId, theirs.runId]))
+            )
+          )
+
+          expect(Object.fromEntries(rows.map(row => [row.id, [row.status, row.failureSummary]]))).toEqual({
+            [first.runId]: ['canceled', 'Superseded by a narrower Task'],
+            [second.runId]: [expect.not.stringMatching(/canceled|completed|failed|expired/), null],
+            [theirs.runId]: [expect.not.stringMatching(/canceled|completed|failed|expired/), null]
+          })
+          expect((yield* run(withStore(store => store.childRuns(lease)))).map(child => child.runId)).toEqual([
+            first.runId,
+            second.runId
+          ])
+          expect(
+            (yield* run(settledAfter(reader.lease, reader.cursor, parent.id))).events.map(event => event.data.status)
+          ).toEqual(['canceled'])
+        })
+      )
+
+      it.live('pauses one started child, keeping its open wait, and resumes it while the other runs on', () =>
+        Effect.gen(function* () {
+          const parent = yield* run(admit())
+          const starting = leaseOf(yield* run(claimRun(parent.id)))
+          const held = yield* run(startChild(starting, 'held'))
+          const free = yield* run(startChild(starting, 'free'))
+
+          yield* run(withStore(store => store.suspend(starting)))
+
+          // A claim suspends what it takes besides the Run it waits for, so both children are taken together.
+          const leases = new Map<string, ProgramLease>()
+
+          while (leases.size < 2) {
+            const claimed = yield* run(claim(replicaA))
+
+            if (claimed === undefined) continue
+
+            if (claimed.runId === held.runId || claimed.runId === free.runId)
+              leases.set(claimed.runId, leaseOf(claimed))
+            else yield* run(withStore(store => store.suspend(leaseOf(claimed))))
+          }
+
+          const heldLease = leases.get(held.runId)
+          const freeLease = leases.get(free.runId)
+
+          if (heldLease === undefined || freeLease === undefined) return yield* Effect.die('a child was not claimed')
+          const now = toDate(wallClockMillis())
+
+          yield* run(
+            withStore(store =>
+              store.recordActivity(heldLease, { name: 'checkpoint', attempt: 1, exit: journalSuccess('built') })
+            )
+          )
+          yield* run(
+            withStore(store =>
+              store.awaitEvent(heldLease, {
+                step: 'approved',
+                deferredName: 'wait_for/approved',
+                event: 'change_request.closed',
+                startedAt: now,
+                timeoutAt: toDate(now.getTime() + 600_000)
+              })
+            )
+          )
+          yield* run(withStore(store => store.suspend(heldLease)))
+
+          const waitsOf = withDb(db =>
+            db
+              .select({ deferredName: runEventWaits.deferredName, settledAt: runEventWaits.settledAt })
+              .from(runEventWaits)
+              .where(eq(runEventWaits.runId, held.runId))
+          )
+
+          const before = yield* run(waitsOf)
+
+          yield* run(withDb(db => db.transaction(tx => offerResume(tx, parent.id, toDate(wallClockMillis())))))
+
+          const lease = leaseOf(yield* run(claimRun(parent.id)))
+          const paused = yield* run(withStore(store => store.pauseChild(lease, { runId: held.runId, reason: 'Hold' })))
+
+          expect(paused).toMatchObject({ runId: held.runId, paused: true })
+
+          // A wake offers the held child's work again, which no claim takes while it is paused.
+          yield* run(withDb(db => db.transaction(tx => offerResume(tx, held.runId, toDate(wallClockMillis())))))
+          const claimedWhilePaused: string[] = []
+
+          for (let tries = 0; tries < 10; tries++) {
+            const claimed = yield* run(claim(replicaA))
+
+            if (claimed === undefined) break
+            claimedWhilePaused.push(claimed.runId)
+            yield* run(withStore(store => store.suspend(leaseOf(claimed))))
+          }
+
+          expect(claimedWhilePaused).not.toContain(held.runId)
+
+          const otherParent = yield* run(admit())
+          const otherLease = leaseOf(yield* run(claimRun(otherParent.id)))
+
+          expect(
+            yield* run(
+              Effect.flip(withStore(store => store.pauseChild(otherLease, { runId: held.runId, reason: 'Mine' })))
+            )
+          ).toMatchObject({ code: 'run_not_child' })
+
+          yield* run(withStore(store => store.finish(freeLease, { status: 'completed', output: {} })))
+
+          const resumed = yield* run(
+            withStore(store => store.resumeChild(lease, { runId: held.runId, reason: 'Decided' }))
+          )
+
+          expect(resumed).toMatchObject({ runId: held.runId, paused: false })
+
+          const continued = leaseOf(yield* run(claimRun(held.runId)))
+
+          yield* run(
+            withStore(store =>
+              store.recordActivity(continued, { name: 'after-resume', attempt: 1, exit: journalSuccess('went on') })
+            )
+          )
+
+          expect((yield* run(withStore(store => store.journal(held.runId)))).activities).toEqual({
+            'checkpoint/1': journalSuccess('built'),
+            'after-resume/1': journalSuccess('went on')
+          })
+          expect(before).toEqual([{ deferredName: 'wait_for/approved', settledAt: null }])
+          expect(yield* run(waitsOf)).toEqual(before)
+          expect(
+            Object.fromEntries(
+              (yield* run(withStore(store => store.childRuns(lease)))).map(child => [child.runId, child.status])
+            )
+          ).toMatchObject({ [free.runId]: 'completed' })
+        })
+      )
+
+      it.live("lists a Run's Child Runs with their status through runs.children", () =>
+        Effect.gen(function* () {
+          const parent = yield* run(admit())
+          const lease = leaseOf(yield* run(claimRun(parent.id)))
+          const first = yield* run(startChild(lease, 'listed-a'))
+          const second = yield* run(startChild(lease, 'listed-b'))
+
+          yield* run(withStore(store => store.stopChild(lease, { runId: first.runId, reason: 'Superseded' })))
+
+          expect(yield* run(withOperations(operations => operations.children(parent.id)))).toEqual([
+            { runId: first.runId, loop: loopSlug, step: 'listed-a', status: 'canceled', paused: false },
+            { runId: second.runId, loop: loopSlug, step: 'listed-b', status: 'running', paused: false }
+          ])
+        })
+      )
+
+      it.live('refuses to resume a started child a person paused', () =>
+        Effect.gen(function* () {
+          const parent = yield* run(admit())
+          const lease = leaseOf(yield* run(claimRun(parent.id)))
+          const child = yield* run(startChild(lease, 'held-by-person'))
+
+          yield* run(
+            withDb(db => db.transaction(tx => pauseIn(tx, child.runId, { actorType: 'human', actorId: 'user-1' })))
+          )
+
+          expect(
+            yield* run(
+              Effect.flip(
+                withStore(store => store.resumeChild(lease, { runId: child.runId, reason: 'Mine to decide' }))
+              )
+            )
+          ).toMatchObject({ code: 'run_paused_by_another' })
+          expect(yield* run(withStore(store => store.childRuns(lease)))).toEqual([
+            expect.objectContaining({ runId: child.runId, paused: true })
+          ])
+        })
+      )
+    })
 
     describe('Events a PM drives on', () => {
       const missionOf = (name: string, more?: { readonly visibility?: 'private'; readonly visionId?: string }) =>

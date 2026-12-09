@@ -2309,6 +2309,14 @@ const operationSpecs: readonly OperationSpec[] = [
       'What can be done with a Run now: stop, pause, resume, or the follow-up Loops its Loop offers once it settles.'
   },
   {
+    name: 'listRunChildren',
+    parameters: ['runId'],
+    namespacePath: ['runs', 'children'],
+    tags: ['runs'],
+    summary:
+      'The Run’s Child Runs, oldest first, each with its Loop, the Step that started it, its status and whether it is paused.'
+  },
+  {
     name: 'takeRunAction',
     parameters: ['runId', 'actionId', ['input', false]],
     namespacePath: ['runs', 'action'],

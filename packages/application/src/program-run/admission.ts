@@ -118,7 +118,7 @@ export interface AdmissionStore {
        */
       readonly byId?: boolean
     }
-  ) => Effect.Effect<{ readonly runId: string }, Error>
+  ) => Effect.Effect<{ readonly runId: string; readonly parentRunId: string }, Error>
   /** The Loops the lease's Run may start by id, as they resolve in its Team, or in the Team of `taskId` when given. */
   readonly callableLoops: (
     lease: ProgramLease,
@@ -166,7 +166,7 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
             .where(and(eq(runs.parentRunId, parent.id), eq(runs.parentDeferredName, child.deferredName)))
             .limit(1)
 
-          if (admitted !== undefined) return { runId: admitted.id }
+          if (admitted !== undefined) return { runId: admitted.id, parentRunId: parent.id }
           const requestedBy = parent.triggerJson.metadata.requestedByUserId
 
           if (!RuntimeType.isString(requestedBy))
@@ -201,7 +201,7 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
             }
           })
 
-          return { runId: run.id }
+          return { runId: run.id, parentRunId: parent.id }
         })
       )
       .pipe(noticed),

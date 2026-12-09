@@ -1900,6 +1900,19 @@ export const RunActionList = Schema.Struct({ items: Schema.Array(RunActionSummar
 
 export type RunActionList = (typeof RunActionList)['Type']
 
+/** A Run's Child Run with its status; `step` names the parent's Step that started it. */
+export const RunChild = Schema.Struct({
+  runId: Id,
+  loop: Schema.String,
+  step: Schema.optionalKey(Schema.String),
+  status: RunStatus,
+  paused: Schema.Boolean
+})
+
+export const RunChildList = Schema.Struct({ items: Schema.Array(RunChild) })
+
+export type RunChildList = (typeof RunChildList)['Type']
+
 export const RunActionTaken = Schema.Struct({ action: Schema.String, run: Run })
 
 export type RunActionTaken = (typeof RunActionTaken)['Type']

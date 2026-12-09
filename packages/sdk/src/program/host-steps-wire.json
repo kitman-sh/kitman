@@ -2941,5 +2941,234 @@
       },
       "definitions": {}
     }
+  },
+  "startChild": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "loop": {
+            "type": "string"
+          },
+          "input": {},
+          "byId": {
+            "type": "boolean"
+          },
+          "constraints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["loop", "input"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "parentRunId": {
+            "type": "string"
+          }
+        },
+        "required": ["runId", "parentRunId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "stopChild": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": ["runId", "reason"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "loop": {
+            "type": "string"
+          },
+          "step": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "running", "blocked", "completed", "failed", "canceled", "expired"]
+          },
+          "paused": {
+            "type": "boolean"
+          }
+        },
+        "required": ["runId", "loop", "status", "paused"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "pauseChild": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": ["runId", "reason"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "loop": {
+            "type": "string"
+          },
+          "step": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "running", "blocked", "completed", "failed", "canceled", "expired"]
+          },
+          "paused": {
+            "type": "boolean"
+          }
+        },
+        "required": ["runId", "loop", "status", "paused"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "resumeChild": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": ["runId", "reason"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "loop": {
+            "type": "string"
+          },
+          "step": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "running", "blocked", "completed", "failed", "canceled", "expired"]
+          },
+          "paused": {
+            "type": "boolean"
+          }
+        },
+        "required": ["runId", "loop", "status", "paused"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "childRuns": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "not": {
+          "type": "null"
+        }
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "children": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "runId": {
+                  "type": "string"
+                },
+                "loop": {
+                  "type": "string"
+                },
+                "step": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": ["pending", "running", "blocked", "completed", "failed", "canceled", "expired"]
+                },
+                "paused": {
+                  "type": "boolean"
+                }
+              },
+              "required": ["runId", "loop", "status", "paused"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["children"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
   }
 }

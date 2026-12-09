@@ -22,6 +22,7 @@ const runOperations = [
   { operation: 'resumeRun', cli: ['run', 'resume', 'run-1'] },
   { operation: 'closeRun', cli: ['run', 'close', 'run-1', '--abandoned'] },
   { operation: 'listRunActions', cli: ['run', 'actions', 'run-1'] },
+  { operation: 'listRunChildren', cli: ['run', 'children', 'run-1'] },
   { operation: 'takeRunAction', cli: ['run', 'action', 'run-1', 'stop'] }
 ] as const
 

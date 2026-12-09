@@ -46,6 +46,24 @@ export { first, type FirstEntries, type FirstSettled } from './first'
 
 export { nextEvents, type NextEvents, type EventsRead, UnsupportedEventType } from './next-events'
 
+export {
+  ChildRun,
+  ChildRunsStep,
+  childRuns,
+  ChildSettled,
+  PauseChildStep,
+  pauseChild,
+  ResumeChildStep,
+  resumeChild,
+  runSettledEvent,
+  type ScriptedSettlement,
+  StartChildStep,
+  startChild,
+  StartedChild,
+  StopChildStep,
+  stopChild
+} from './child-runs'
+
 export * from './green'
 
 export {

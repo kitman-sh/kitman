@@ -8,6 +8,7 @@ import {
   measureMovedEvent,
   runFailedEvent,
   runQuestionAskedEvent,
+  runSettledEvent,
   type TriggerIngress,
   type Event,
   type RunActorRef
@@ -197,7 +198,7 @@ function validateAndAuthorize(input: { ingress: TriggerIngress; authorization: A
       throw new ApplicationError('trigger_unauthorized', `Only Kitman records ${eventType}`)
     }
 
-  const runEventType = [runFailedEvent, runQuestionAskedEvent].find(
+  const runEventType = [runFailedEvent, runQuestionAskedEvent, runSettledEvent].find(
     type =>
       occurrence.eventType === type ||
       occurrence.deduplication.scope.startsWith(`${type}:`) ||

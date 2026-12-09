@@ -35,7 +35,7 @@ import { insertOrchestration, offerResume, resolveDeferred, settleChild, type Tr
 import { runFinishedIn, runSettledIn } from '../oversight'
 import { buildEndedIn } from '../catalog-measures'
 import { deployFinishedIn, releaseFinishedIn } from '../release-events'
-import { runFailedIn } from '../run-events'
+import { childSettledIn, runFailedIn } from '../run-events'
 import { expireOverdueAgentSteps, overdueAgentStepWhere } from './agent-steps'
 import { claimsSettledIn } from './claims'
 import { nextReset } from './quota-wait'
@@ -320,6 +320,7 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
                             deployFinishedIn(tx, settled),
                             releaseFinishedIn(tx, settled),
                             runFailedIn(tx, settled),
+                            childSettledIn(tx, settled),
                             // Last: it takes the Run's Intent lock, after every Task row this transaction locks.
                             settled.status === 'completed'
                               ? runFinishedIn(tx, settled.id)

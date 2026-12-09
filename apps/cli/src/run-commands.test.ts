@@ -910,7 +910,11 @@ describe('kitman run', () => {
               items: [{ id: 'code-quality', kind: 'offer', title: 'Run Code Quality', loop: 'code-quality' }]
             }),
           'POST /v1/runs/run-1/actions/code-quality': () =>
-            Response.json({ action: 'code-quality', run: { ...run, id: 'run-3' } })
+            Response.json({ action: 'code-quality', run: { ...run, id: 'run-3' } }),
+          'GET /v1/runs/run-1/children': () =>
+            Response.json({
+              items: [{ runId: 'run-2', loop: 'build', step: 'build-a', status: 'running', paused: true }]
+            })
         })
 
         yield* kitman(['run', 'show', 'run-1', '--json'], api.fetch)
@@ -927,6 +931,7 @@ describe('kitman run', () => {
         yield* kitman(['run', 'resume', 'run-1'], api.fetch)
         yield* kitman(['run', 'actions', 'run-1'], api.fetch)
         yield* kitman(['run', 'action', 'run-1', 'code-quality'], api.fetch)
+        yield* kitman(['run', 'children', 'run-1'], api.fetch)
 
         expect(api.requests.map(request => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
           'GET /v1/runs/run-1/overview',
@@ -936,7 +941,8 @@ describe('kitman run', () => {
           'POST /v1/runs/run-1/stop',
           'POST /v1/runs/run-1/resume',
           'GET /v1/runs/run-1/actions',
-          'POST /v1/runs/run-1/actions/code-quality'
+          'POST /v1/runs/run-1/actions/code-quality',
+          'GET /v1/runs/run-1/children'
         ])
 
         const output = yield* logged
@@ -944,6 +950,7 @@ describe('kitman run', () => {
         expect(output).toContain('Stop applied')
         expect(output).toContain('code-quality: Run Code Quality')
         expect(output).toContain('code-quality: Run run-3 running')
+        expect(output).toContain('run-2: build running (paused) from build-a')
       })
     )
   )

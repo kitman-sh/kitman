@@ -183,6 +183,7 @@ import type {
   RunArtifactSearch,
   RunArtifactSearchResult,
   RunActionList,
+  RunChildList,
   TranscriptPage,
   TranscriptRetention,
   ReleaseTriggerSetting,
@@ -3657,6 +3658,10 @@ export class KitmanEffectClient {
 
   listRunActions(runId: string): Effect.Effect<RunActionList, KitmanClientError> {
     return this.request('listRunActions', `/runs/${segment(runId)}/actions`, { headers: this.headers() })
+  }
+
+  listRunChildren(runId: string): Effect.Effect<RunChildList, KitmanClientError> {
+    return this.request('listRunChildren', `/runs/${segment(runId)}/children`, { headers: this.headers() })
   }
 
   takeRunAction(

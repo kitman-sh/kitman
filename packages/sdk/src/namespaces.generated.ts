@@ -294,6 +294,7 @@ export interface KitmanSdkNamespaces {
     readonly wait: ClientMethod<'waitRun'>
     readonly answer: ClientMethod<'answerRun'>
     readonly actions: ClientMethod<'listRunActions'>
+    readonly children: ClientMethod<'listRunChildren'>
     readonly action: ClientMethod<'takeRunAction'>
     readonly resume: ClientMethod<'resumeRun'>
     readonly steer: ClientMethod<'steerRun'>

@@ -5810,6 +5810,15 @@ function runCommand(args: readonly string[]): CliEffect {
         return yield* print(yield* client.listRunActions(runId), value =>
           value.items.length === 0 ? ['No actions'] : value.items.map(action => `${action.id}: ${action.title}`)
         )
+      case 'children':
+        return yield* print(yield* client.listRunChildren(runId), value =>
+          value.items.length === 0
+            ? ['No Child Runs']
+            : value.items.map(
+                child =>
+                  `${child.runId}: ${child.loop} ${child.status}${child.paused ? ' (paused)' : ''}${child.step === undefined ? '' : ` from ${child.step}`}`
+              )
+        )
       case 'action': {
         const actionId = command.args[1]
 

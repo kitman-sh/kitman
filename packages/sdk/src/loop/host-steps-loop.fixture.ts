@@ -6,6 +6,7 @@ import {
   artifact,
   branch,
   callableLoops,
+  childRuns,
   changeRequest,
   closeChangeRequest,
   comment,
@@ -23,6 +24,10 @@ import {
   nextEvents,
   note,
   openChangeRequests,
+  pauseChild,
+  resumeChild,
+  startChild,
+  stopChild,
   ownChangeRequests,
   pipelineStatus,
   projectActivity,
@@ -120,7 +125,17 @@ export const hostStepsLoop = defineLoop({
         reverted: yield* recordRevert('reverted', { changeRequestId: 'merged', revertedBy: opened.id }),
         criteria: yield* taskCriteria('criteria'),
         events: yield* nextEvents('events', { types: ['task.state_changed'], after: 0 }),
-        measured: yield* recordMeasure('measured', { visionId: 'vision', measureId: 'measure', value: 42 })
+        measured: yield* recordMeasure('measured', { visionId: 'vision', measureId: 'measure', value: 42 }),
+        child: yield* Effect.gen(function* () {
+          const child = yield* startChild('child', { id: 'build' }, {})
+
+          return {
+            held: yield* pauseChild('held', child.runId, 'Hold'),
+            released: yield* resumeChild('released', child.runId, 'Go on'),
+            listed: yield* childRuns('children'),
+            stopped: yield* stopChild('stopped', child.runId, 'Done')
+          }
+        })
       }
     })
 })

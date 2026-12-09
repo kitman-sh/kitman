@@ -13,6 +13,17 @@ import type * as Duration from 'effect/Duration'
 import { deployTargetOrder } from './deploy-target-order'
 import { defineStep } from './host-step'
 import { stepName, waitFor } from './steps'
+import {
+  ChildRunsStep,
+  PauseChildStep,
+  ResumeChildStep,
+  settleScriptedChildren,
+  StartChildStep,
+  StopChildStep,
+  testRunEvents
+} from './child-runs'
+
+export { childRuns, pauseChild, resumeChild, startChild, stopChild } from './child-runs'
 
 /** The Run's ChangeRequest, from its branch to its base branch. */
 export const ChangeRequestRequest = Schema.Struct({
@@ -1314,14 +1325,36 @@ export type EventBatch = typeof EventBatch.Type
 /** The journal name of the wait a `nextEvents` Step registers when it finds nothing to read. */
 export const nextEventsDeferredName = (step: string) => `next_events/${step}`
 
-/** `nextEvents`' read; `testLoop` reads its scripted `recordedEvents`. */
+/**
+ * `nextEvents`' read; `testLoop` reads its scripted `recordedEvents` and the `run.settled` of the test Run's Child
+ * Runs, which settle as scripted on each read, as Kitman reads recorded Events: matching, after the cursor, in sequence
+ * order, at most `max`.
+ */
 export const ReadEventsStep = defineStep({
   id: 'nextEvents',
   kind: 'next_events',
   capability: undefined,
   request: ReadEventsRequest,
   result: EventBatch,
-  double: request => Effect.succeed({ events: [], cursor: request.after })
+  doubleEachRun: shared => request =>
+    Effect.sync(() => {
+      const test = shared(testRunEvents)
+
+      settleScriptedChildren(test)
+
+      const matching = test.recorded
+        .filter(
+          event =>
+            request.types.includes(event.type) &&
+            event.sequence > request.after &&
+            event.sequence <= (request.through ?? Number.POSITIVE_INFINITY) &&
+            Object.entries(request.correlate ?? {}).every(([key, value]) => event.correlation[key] === value)
+        )
+        .toSorted((a, b) => a.sequence - b.sequence)
+        .slice(0, request.max)
+
+      return { events: matching, cursor: matching.at(-1)?.sequence ?? request.after }
+    })
 })
 
 export const TaskCriteriaStep = defineStep({
@@ -1371,7 +1404,12 @@ export const hostSteps = [
   LiveBranchesStep,
   RecordRevertStep,
   TaskCriteriaStep,
-  ReadEventsStep
+  ReadEventsStep,
+  StartChildStep,
+  StopChildStep,
+  PauseChildStep,
+  ResumeChildStep,
+  ChildRunsStep
 ] as const
 
 export type KitmanHostStep = (typeof hostSteps)[number]

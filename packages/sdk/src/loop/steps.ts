@@ -507,7 +507,7 @@ export const launch = <Success extends Schema.Constraint, Error extends Schema.C
     )
   })
 
-const toJson = <T>(step: string, schema: LoopSchema<T>, value: T) =>
+export const toJson = <T>(step: string, schema: LoopSchema<T>, value: T) =>
   Schema.encodeUnknownEffect(Schema.toCodecJson(schema))(value).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(Schema.Json)),
     Effect.mapError(error => new StepFailed({ step, reason: error.message }))
@@ -939,13 +939,13 @@ export function ask(
   )
 }
 
-type CallOptions = { readonly constraints?: readonly string[] }
+export type CallOptions = { readonly constraints?: readonly string[] }
 
 /** A Loop as a caller names it in code, with the schemas its Input and Output encode and decode by. */
-type TypedLoop<In, Out> = Pick<LoopDefinition<In, Out, unknown>, 'id' | 'input' | 'output'>
+export type TypedLoop<In, Out> = Pick<LoopDefinition<In, Out, unknown>, 'id' | 'input' | 'output'>
 
 /** A Loop named by its id alone, as one read from data. */
-type LoopById = { readonly id: string; readonly input?: never; readonly output?: never }
+export type LoopById = { readonly id: string; readonly input?: never; readonly output?: never }
 
 const admitChild = (name: string, loop: string, input: Schema.Json, byId: boolean, options?: CallOptions) => {
   const constraints = options?.constraints ?? []

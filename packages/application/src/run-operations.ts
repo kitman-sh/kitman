@@ -69,7 +69,7 @@ import {
 } from '@kitman/db'
 import { openBlockers } from '@kitman/db/task-blockers'
 import { readableMission, readableTeam, readableVision, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
-import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, notInArray, or } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -92,7 +92,13 @@ import { KitmanDb, type KitmanDbValue } from './db'
 import { buildResumedIn } from './catalog-measures'
 import { linked } from './change-request-tasks'
 import { ApplicationError, ApplicationNotFoundError, refuseClosed } from './errors'
-import { insertAgentStepUnit, insertOrchestration, stepNode, type Transaction } from './program-journal'
+import {
+  insertAgentStepUnit,
+  insertOrchestration,
+  startedChildPrefix,
+  stepNode,
+  type Transaction
+} from './program-journal'
 import { isJudgement } from './oversight'
 import { nothingSpent, retryLaunch } from './program-run/agent-steps'
 import { manifestOf as declarationsOf, repoBindingFor, usualRepoBinding } from './program-run/admission'
@@ -121,6 +127,8 @@ import {
 } from './run-displays'
 import { activitySucceeded, runGraphOf, runGraphsOf, stoppedByFirst, succeeded } from './run-graph'
 import { listRuns, type RunListInput } from './run-list'
+import { lockedUnsettled, pauseIn, unpauseIn } from './run-pause'
+import { childRunsOf, type ChildRun } from './program-run/child-runs'
 import { runHeaderOf } from './run-header'
 import { questionFromRow, runFromRow } from './run.service'
 import { sendSteer, steersOf, wakeSteeredWaits } from './steering'
@@ -248,6 +256,8 @@ export interface RunOperationsValue {
     actor?: RunActorRef
   ) => Effect.Effect<Run, Error>
   readonly actions: (runId: string) => Effect.Effect<readonly RunActionSummary[], Error>
+  /** A Run's Child Runs with their status, oldest first. */
+  readonly children: (runId: string) => Effect.Effect<readonly ChildRun[], Error>
   readonly action: (input: {
     readonly runId: string
     readonly actionId: string
@@ -531,94 +541,6 @@ export const renewEffectWindows = (
       )
     )
 
-const recordControlEvent = (
-  tx: Transaction,
-  run: typeof runs.$inferSelect,
-  type: 'run.paused' | 'run.resumed',
-  actor: RunActorRef | undefined,
-  now: Date
-) =>
-  Effect.gen(function* () {
-    const [last] = yield* tx
-      .select({ sequence: runEvents.sequence })
-      .from(runEvents)
-      .where(eq(runEvents.streamId, run.id))
-      .orderBy(desc(runEvents.sequence))
-      .limit(1)
-
-    yield* tx.insert(runEvents).values({
-      id: createId(),
-      streamId: run.id,
-      sequence: (last?.sequence ?? 0) + 1,
-      workspaceId: run.workspaceId,
-      teamId: run.teamId,
-      subjectJson: { kind: 'run', id: run.id },
-      rootRunId: run.id,
-      type,
-      actorJson: actor ?? null,
-      occurredAt: now,
-      dataJson: { type, value: {} }
-    })
-  })
-
-/** A program Run, locked, that is still going and not closed. */
-const lockedUnsettled = (tx: Transaction, runId: string, verb: 'paused' | 'resumed') =>
-  Effect.gen(function* () {
-    const [run] = yield* tx.select().from(runs).where(eq(runs.id, runId)).for('no key update').limit(1)
-
-    if (run === undefined) return yield* new ApplicationNotFoundError('Run not found')
-
-    if (programDigest(run) === null)
-      return yield* new ApplicationError('not_a_program_run', `Only a program Run can be ${verb}`)
-    yield* refuseClosed(run)
-
-    if (!unsettled.includes(run.status))
-      return yield* new ApplicationError(
-        verb === 'paused' ? 'run_not_pausable' : 'run_not_resumable',
-        `A ${run.status} Run cannot be ${verb}`
-      )
-
-    return run
-  })
-
-const pauseIn = (tx: Transaction, runId: string, actor: RunActorRef) =>
-  Effect.gen(function* () {
-    const run = yield* lockedUnsettled(tx, runId, 'paused')
-
-    if (run.pausedAt !== null) return run
-    const now = yield* currentDate
-
-    // Only this Run is marked: claims read the ancestry, so its Child Runs, current and later, wait with it.
-    const [paused] = yield* tx
-      .update(runs)
-      .set({ pausedAt: now, pausedByJson: actor, updatedAt: now })
-      .where(eq(runs.id, run.id))
-      .returning()
-
-    yield* recordControlEvent(tx, run, 'run.paused', actor, now)
-
-    return paused ?? run
-  })
-
-/** Lets a paused Run's Work Units be offered again, and wakes its Workspace's Runners to claim them. */
-const unpauseIn = (tx: Transaction, run: typeof runs.$inferSelect, actor: RunActorRef | undefined) =>
-  Effect.gen(function* () {
-    const now = yield* currentDate
-
-    const [resumed] = yield* tx
-      .update(runs)
-      .set({ pausedAt: null, pausedByJson: null, updatedAt: now })
-      .where(eq(runs.id, run.id))
-      .returning()
-
-    yield* recordControlEvent(tx, run, 'run.resumed', actor, now)
-    yield* tx.execute(
-      sql`SELECT pg_notify('kitman_work_signal_fanout', json_build_object('workspaceId', ${run.workspaceId}::text)::text)`
-    )
-
-    return resumed ?? run
-  })
-
 /** The journal Activity a defined Step's visit records its outcome in. */
 const visitOutcome = 'step/'
 
@@ -835,7 +757,8 @@ const resumeIn = (tx: Transaction, runId: string): Effect.Effect<typeof runs.$in
       .where(and(eq(runs.parentRunId, runId), inArray(runs.status, resumable)))
 
     for (const child of children) {
-      if (!unfinished(child.deferredName)) continue
+      // A started child that settled told its parent so with `run.settled`; the parent starts another if it wants one.
+      if (!unfinished(child.deferredName) || child.deferredName.startsWith(startedChildPrefix)) continue
       yield* resumeIn(tx, child.id)
       retried.push(child.deferredName)
     }
@@ -1854,6 +1777,12 @@ export const RunOperationsLive = Layer.effect(
       })
 
     return RunOperations.of({
+      children: runId =>
+        Effect.gen(function* () {
+          const run = yield* runRow(runId, yield* TeamReader)
+
+          return yield* childRunsOf(db, run.id)
+        }),
       forTask: input =>
         Effect.gen(function* () {
           const reader = yield* TeamReader

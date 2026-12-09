@@ -242,10 +242,19 @@ export const settleAgentStep = (
     )
   })
 
+/** The deferred-name prefix of a Child Run `startChild` started, which no deferred of its parent waits on. */
+export const startedChildPrefix = 'start_child/'
+
 /** A settled Child Run resolves its parent's `call` Step with its output or its failure. */
 export const settleChild = (tx: Transaction, child: typeof runs.$inferSelect, now: Date) =>
   Effect.gen(function* () {
-    if (child.parentRunId === null || child.parentDeferredName === null) return
+    // Its parent reads a started child's `run.settled` instead.
+    if (
+      child.parentRunId === null ||
+      child.parentDeferredName === null ||
+      child.parentDeferredName.startsWith(startedChildPrefix)
+    )
+      return
 
     if (child.status === 'completed') {
       yield* settleDeferred(

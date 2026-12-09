@@ -8,6 +8,7 @@ import {
   Run,
   RunActionList,
   RunActionTake,
+  RunChildList,
   RunActionTaken,
   RunAnswer,
   RunArtifactSearchResult,
@@ -1054,6 +1055,23 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
       )
     },
     { params: standard(Schema.Struct({ runId: Schema.String })), response: { 200: standardResponse(RunActionList) } }
+  )
+  .get(
+    '/runs/:runId/children',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseLoopRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        authorizedRun(actor, params.runId, () =>
+          Effect.gen(function* () {
+            // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+            return { items: yield* (yield* RunOperations).children(params.runId) } as never
+          })
+        )
+      )
+    },
+    { params: standard(Schema.Struct({ runId: Schema.String })), response: { 200: standardResponse(RunChildList) } }
   )
   .post(
     '/runs/:runId/actions/:actionId',

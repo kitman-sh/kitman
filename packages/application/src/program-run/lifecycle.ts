@@ -43,6 +43,7 @@ import { declaredNetwork, runManifest } from '../loop-catalog'
 import { settleChild, type Transaction } from '../program-journal'
 import { runFromRow } from '../run.service'
 import { runSettledIn } from '../oversight'
+import { childSettledIn } from '../run-events'
 import { claimsSettledIn, dropClaimWaitsIn } from './claims'
 import { discardUploads } from '../run-file-uploads'
 import { claimableRun, leaseHolderServes, unpausedRun } from '../runner-eligibility'
@@ -591,7 +592,7 @@ const lockRunAfterItsSteps = (tx: Transaction, runId: string) =>
     return run
   })
 
-const stopIn = (
+export const stopIn = (
   tx: Transaction,
   runId: string,
   requestedReason: string,
@@ -653,6 +654,7 @@ const stopIn = (
       yield* buildEndedIn(tx, stopped)
       yield* deployFinishedIn(tx, stopped)
       yield* releaseFinishedIn(tx, stopped)
+      yield* childSettledIn(tx, stopped)
     }
 
     // Last: it takes the Run's Intent lock, after every Task row this transaction locks.

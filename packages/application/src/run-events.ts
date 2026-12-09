@@ -1,4 +1,12 @@
-import { canonicalSha256, runFailedEvent, runQuestionAskedEvent, type Event, type RunContext } from '@kitman/core'
+import {
+  canonicalSha256,
+  runFailedEvent,
+  runQuestionAskedEvent,
+  runSettledEvent,
+  type Event,
+  type RunContext
+} from '@kitman/core'
+import { encodeJsonStringSync } from '@kitman/core/json'
 import { runFailureStep } from '@kitman/core/bug-evidence'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import { missions, runs, tasks } from '@kitman/db'
@@ -194,3 +202,58 @@ export const runQuestionAskedIn = (
       })
     )
   )
+
+const terminalStatuses: readonly string[] = ['completed', 'failed', 'canceled', 'expired']
+
+/** The largest Output, as JSON, a `run.settled` carries; a larger one is left out and flagged. */
+const settledOutputMaxBytes = 64 * 1024
+
+/** The Step of its parent a Child Run was started by, from the deferred its parent named it by. */
+const parentStepOf = (deferredName: string | null) =>
+  deferredName === null ? undefined : deferredName.slice(deferredName.indexOf('/') + 1)
+
+const settledOutput = (output: RunRow['outputJson']) => {
+  if (output === null) return undefined
+
+  return new TextEncoder().encode(encodeJsonStringSync(output)).length <= settledOutputMaxBytes
+    ? { output }
+    : { outputTooLarge: true }
+}
+
+/**
+ * Records `run.settled` for a Child Run that just reached a terminal status, correlated by its parent, in the
+ * transaction of that transition. Each terminal transition records one; a Run that is not a child records none.
+ */
+export const childSettledIn = (tx: Transaction, run: RunRow) =>
+  run.parentRunId === null || !terminalStatuses.includes(run.status)
+    ? Effect.void
+    : Effect.gen(function* () {
+        const record = run.status === 'failed' ? yield* readRunFailure(tx, run.id) : undefined
+        const failureCode = record === undefined ? undefined : runFailureStep(record).errorClass
+        const at = run.completedAt ?? run.updatedAt
+        const step = parentStepOf(run.parentDeferredName)
+
+        const failure = {
+          ...(run.failureSummary === null ? undefined : { summary: run.failureSummary }),
+          ...(failureCode === undefined ? undefined : { code: failureCode })
+        }
+
+        const event = runEvent(run, {
+          eventType: runSettledEvent,
+          at,
+          // A resumed Child Run that settles again settles anew.
+          occurrence: String(at.getTime()),
+          subjects: {},
+          data: {
+            runId: run.id,
+            parentRunId: run.parentRunId,
+            loop: run.loopId,
+            status: run.status,
+            ...(step === undefined ? undefined : { step }),
+            ...settledOutput(run.outputJson),
+            ...(run.status === 'completed' || Object.keys(failure).length === 0 ? undefined : { failure })
+          }
+        })
+
+        yield* intakeIn(tx, yield* storeEventIn(tx, { ...event, correlation: { parentRunId: run.parentRunId } }))
+      })

@@ -834,6 +834,45 @@ describe('Runner RPC group', () => {
             ],
             answer: { events: [], cursor: 3, waiting: true },
             result: { events: [], cursor: 3, waiting: true }
+          },
+          startChild: {
+            request: { loop: 'build', input: { taskId: 'task-1' }, constraints: ['No new dependencies'] },
+            reaches: [
+              'admitChild',
+              {
+                step: 's',
+                loop: 'build',
+                input: { taskId: 'task-1' },
+                deferredName: 'start_child/s',
+                constraints: ['No new dependencies']
+              }
+            ],
+            answer: { runId: 'child-1', parentRunId: 'run-1' },
+            result: { runId: 'child-1', parentRunId: 'run-1' }
+          },
+          stopChild: {
+            request: { runId: 'child-1', reason: 'Superseded' },
+            reaches: ['stopChild', { runId: 'child-1', reason: 'Superseded' }],
+            answer: { runId: 'child-1', loop: 'build', step: 'b', status: 'canceled', paused: false },
+            result: { runId: 'child-1', loop: 'build', step: 'b', status: 'canceled', paused: false }
+          },
+          pauseChild: {
+            request: { runId: 'child-1', reason: 'Hold' },
+            reaches: ['pauseChild', { runId: 'child-1', reason: 'Hold' }],
+            answer: { runId: 'child-1', loop: 'build', status: 'running', paused: true },
+            result: { runId: 'child-1', loop: 'build', status: 'running', paused: true }
+          },
+          resumeChild: {
+            request: { runId: 'child-1', reason: 'Go on' },
+            reaches: ['resumeChild', { runId: 'child-1', reason: 'Go on' }],
+            answer: { runId: 'child-1', loop: 'build', status: 'running', paused: false },
+            result: { runId: 'child-1', loop: 'build', status: 'running', paused: false }
+          },
+          childRuns: {
+            request: {},
+            reaches: ['childRuns'],
+            answer: [{ runId: 'child-1', loop: 'build', status: 'completed', paused: false }],
+            result: { children: [{ runId: 'child-1', loop: 'build', status: 'completed', paused: false }] }
           }
         } satisfies { readonly [Id in KitmanHostStep['id']]: Case }
 
@@ -1546,7 +1585,8 @@ describe('Runner RPC group', () => {
       const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
         authorizeProgramLease: () => {
           const store: Pick<ProgramRunStoreValue, 'admitChild' | 'callableLoops'> = {
-            admitChild: (_, child) => Effect.sync(() => admitted.push(child)).pipe(Effect.as({ runId: 'child-1' })),
+            admitChild: (_, child) =>
+              Effect.sync(() => admitted.push(child)).pipe(Effect.as({ runId: 'child-1', parentRunId: 'run-1' })),
             callableLoops: (_, request) => Effect.sync(() => listed.push(request)).pipe(Effect.as([]))
           }
 

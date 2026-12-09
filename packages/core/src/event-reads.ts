@@ -26,6 +26,9 @@ export const runFailedEvent = 'run.failed'
 /** A Question opened in a Run in a Mission or Vision; only Kitman records it. */
 export const runQuestionAskedEvent = 'run.question_asked'
 
+/** A Child Run reached a terminal status, correlated by its parent; only Kitman records it. */
+export const runSettledEvent = 'run.settled'
+
 const runInMission: readonly EventSubject[] = [
   { kind: 'run', key: 'runId' },
   { kind: 'mission', key: 'missionId', optional: true },
@@ -71,7 +74,8 @@ const readableEventTypes = {
   'vision.owner_changed': ofVision,
   'vision.measure_moved': ofVision,
   [runFailedEvent]: { subjects: runInMission },
-  [runQuestionAskedEvent]: { subjects: runInMission }
+  [runQuestionAskedEvent]: { subjects: runInMission },
+  [runSettledEvent]: { subjects: [{ kind: 'run', key: 'runId' }] }
 } satisfies Record<string, ReadableEventType>
 
 const registry = new Map<string, ReadableEventType>(Object.entries(readableEventTypes))

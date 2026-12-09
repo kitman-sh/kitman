@@ -233,6 +233,7 @@ import type {
   RunArtifactSearch,
   RunArtifactSearchResult,
   RunActionList,
+  RunChildList,
   TranscriptPage,
   TranscriptRetention,
   ReleaseTriggerSetting,
@@ -1955,6 +1956,10 @@ export class KitmanClient {
 
   listRunActions(runId: string): Promise<RunActionList> {
     return this.run(this.effectClient.listRunActions(runId))
+  }
+
+  listRunChildren(runId: string): Promise<RunChildList> {
+    return this.run(this.effectClient.listRunChildren(runId))
   }
 
   takeRunAction(runId: string, actionId: string, input?: RunActionTake): Promise<RunActionTaken> {

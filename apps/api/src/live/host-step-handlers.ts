@@ -5,7 +5,8 @@ import {
   type HostEffect,
   type HostEffects,
   type OpenedChangeRequest,
-  type ProgramRunStoreValue
+  type ProgramRunStoreValue,
+  startedChildPrefix
 } from '@kitman/application'
 import {
   DeployTargetStep,
@@ -366,6 +367,24 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
         return journal(options.clientId, lease, store =>
           store.readEvents(lease, { step, ...read, ...(wait === true ? { wait: waitFor } : undefined) })
         )
-      })
+      }),
+    startChild: ({ constraints, byId, ...child }, { lease, step, options }) =>
+      journal(options.clientId, lease, store =>
+        store.admitChild(lease, {
+          step,
+          ...child,
+          deferredName: `${startedChildPrefix}${step}`,
+          ...(constraints === undefined ? undefined : { constraints }),
+          ...(byId === true ? { byId } : undefined)
+        })
+      ),
+    stopChild: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.stopChild(lease, request)),
+    pauseChild: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.pauseChild(lease, request)),
+    resumeChild: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.resumeChild(lease, request)),
+    childRuns: (_request, { lease, options }) =>
+      journal(options.clientId, lease, store => Effect.map(store.childRuns(lease), children => ({ children })))
   } satisfies HostStepHandlers<KitmanHostStep, StepCaller, never>
 }

@@ -263,6 +263,57 @@
           "at": "1970-01-01T00:00:00.000Z",
           "recordedAt": "1970-01-01T00:00:00.000Z"
         }
+      },
+      "start_child/child/1": {
+        "_tag": "Success",
+        "value": {
+          "runId": "test-child/child",
+          "parentRunId": "test-run"
+        }
+      },
+      "pause_child/held/1": {
+        "_tag": "Success",
+        "value": {
+          "runId": "test-child/child",
+          "loop": "build",
+          "step": "child",
+          "status": "running",
+          "paused": true
+        }
+      },
+      "resume_child/released/1": {
+        "_tag": "Success",
+        "value": {
+          "runId": "test-child/child",
+          "loop": "build",
+          "step": "child",
+          "status": "running",
+          "paused": false
+        }
+      },
+      "child_runs/children/1": {
+        "_tag": "Success",
+        "value": {
+          "children": [
+            {
+              "runId": "test-child/child",
+              "loop": "build",
+              "step": "child",
+              "status": "running",
+              "paused": false
+            }
+          ]
+        }
+      },
+      "stop_child/stopped/1": {
+        "_tag": "Success",
+        "value": {
+          "runId": "test-child/child",
+          "loop": "build",
+          "step": "child",
+          "status": "canceled",
+          "paused": false
+        }
       }
     },
     "deferreds": {}
@@ -411,6 +462,40 @@
     "measured": {
       "at": "1970-01-01T00:00:00.000Z",
       "recordedAt": "1970-01-01T00:00:00.000Z"
+    },
+    "child": {
+      "held": {
+        "runId": "test-child/child",
+        "loop": "build",
+        "step": "child",
+        "status": "running",
+        "paused": true
+      },
+      "released": {
+        "runId": "test-child/child",
+        "loop": "build",
+        "step": "child",
+        "status": "running",
+        "paused": false
+      },
+      "listed": {
+        "children": [
+          {
+            "runId": "test-child/child",
+            "loop": "build",
+            "step": "child",
+            "status": "running",
+            "paused": false
+          }
+        ]
+      },
+      "stopped": {
+        "runId": "test-child/child",
+        "loop": "build",
+        "step": "child",
+        "status": "canceled",
+        "paused": false
+      }
     }
   },
   "steps": [
@@ -742,6 +827,67 @@
       "result": {
         "at": "1970-01-01T00:00:00.000Z",
         "recordedAt": "1970-01-01T00:00:00.000Z"
+      }
+    },
+    {
+      "name": "child",
+      "kind": "start_child",
+      "status": "succeeded",
+      "result": {
+        "runId": "test-child/child",
+        "parentRunId": "test-run"
+      }
+    },
+    {
+      "name": "held",
+      "kind": "pause_child",
+      "status": "succeeded",
+      "result": {
+        "runId": "test-child/child",
+        "loop": "build",
+        "step": "child",
+        "status": "running",
+        "paused": true
+      }
+    },
+    {
+      "name": "released",
+      "kind": "resume_child",
+      "status": "succeeded",
+      "result": {
+        "runId": "test-child/child",
+        "loop": "build",
+        "step": "child",
+        "status": "running",
+        "paused": false
+      }
+    },
+    {
+      "name": "children",
+      "kind": "child_runs",
+      "status": "succeeded",
+      "result": {
+        "children": [
+          {
+            "runId": "test-child/child",
+            "loop": "build",
+            "step": "child",
+            "status": "running",
+            "paused": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "stopped",
+      "kind": "stop_child",
+      "status": "succeeded",
+      "result": {
+        "runId": "test-child/child",
+        "loop": "build",
+        "step": "child",
+        "status": "canceled",
+        "paused": false
       }
     }
   ]

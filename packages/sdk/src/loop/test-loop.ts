@@ -8,6 +8,13 @@ import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { DurableDeferred, Workflow, WorkflowEngine } from 'effect/workflow'
 import { DeliveryBaseStep, hostSteps, type RecordedEvent } from './activities'
+import {
+  type ChildRun,
+  childRunsOfJournal,
+  type ScriptedSettlement,
+  testRunEvents,
+  type TestRunEvents
+} from './child-runs'
 import { deployTargetOrder } from './deploy-target-order'
 import type {
   ApproveChangeRequestStep,
@@ -41,7 +48,6 @@ import type {
   RerunPipelineStep,
   ReportPipelineStep,
   ReviewThreadsStep,
-  ReadEventsStep,
   TranscriptsStep,
   WriteBackStep,
   KitmanHostStep
@@ -174,28 +180,9 @@ export type HostActivities = {
 
 type ActivityOverrides = { readonly [K in keyof HostActivities]?: Partial<HostActivities[K]> }
 
-/** Reads `recorded` as Kitman reads recorded Events: matching, after the cursor, in sequence order, at most `max`. */
-const readScripted =
-  (recorded: readonly RecordedEvent[]): RunOf<typeof ReadEventsStep> =>
-  request => {
-    const matching = recorded
-      .filter(
-        event =>
-          request.types.includes(event.type) &&
-          event.sequence > request.after &&
-          event.sequence <= (request.through ?? Number.POSITIVE_INFINITY) &&
-          Object.entries(request.correlate ?? {}).every(([key, value]) => event.correlation[key] === value)
-      )
-      .toSorted((a, b) => a.sequence - b.sequence)
-      .slice(0, request.max)
-
-    return Effect.succeed({ events: matching, cursor: matching.at(-1)?.sequence ?? request.after })
-  }
-
 /** The host Steps an `activities` override replaces, by id. */
 const overriddenSteps = (
-  overrides: ActivityOverrides,
-  recordedEvents?: readonly RecordedEvent[]
+  overrides: ActivityOverrides
 ): { readonly [id: string]: HostStepRun<unknown, unknown> | undefined } => {
   const own = overrides.changeRequestRead?.own
   const integrationBranch = overrides.integrationBranch?.run
@@ -235,8 +222,7 @@ const overriddenSteps = (
     recordDeploy: overrides.deploy?.record,
     deployTarget: overrides.deploy?.target,
     mergedChangeRequest: overrides.changeRequestRead?.merged,
-    liveBranches: overrides.changeRequestRead?.liveBranches,
-    nextEvents: recordedEvents === undefined ? undefined : readScripted(recordedEvents)
+    liveBranches: overrides.changeRequestRead?.liveBranches
   } satisfies { readonly [Id in keyof HostStepImplementations]?: HostStepImplementations[Id] | undefined }
 
   return Object.fromEntries(Object.entries(replaced).filter(([, run]) => run !== undefined))
@@ -315,6 +301,11 @@ export type TestLoopScript = {
    * as when its `until` passes, since no time passes here.
    */
   readonly recordedEvents?: readonly RecordedEvent[]
+  /**
+   * How each Child Run `startChild` starts settles, by the Step that starts it: the first `nextEvents` read after it
+   * started while it is not paused records its `run.settled`. One left out runs until it is stopped.
+   */
+  readonly childSettlements?: { readonly [step: string]: ScriptedSettlement }
   /** Results of host Steps by Step name, decoded against the Step's result; a Step left out runs its double. */
   readonly hostSteps?: { readonly [step: string]: Scripted }
   /** Replaces host Steps by the services they had before, method by method; a method left out keeps its double. */
@@ -361,6 +352,8 @@ export type TestLoopResult<Out, E> = {
   readonly answers: readonly AnswerRecord[]
   /** Every launch a `first` stopped, in order: a wait dropped, a Question withdrawn or a Child Run canceled. */
   readonly stopped: readonly StoppedLaunch[]
+  /** Every Child Run `startChild` started in this test Run, with how it stands at its end. */
+  readonly childRuns: readonly ChildRun[]
 }
 
 type AnswerRecord = {
@@ -1083,11 +1076,18 @@ export const testLoopTaking =
         )
       }
 
-    const overrides = overriddenSteps(script.activities ?? {}, script.recordedEvents)
+    const overrides = overriddenSteps(script.activities ?? {})
 
-    const sharedState = new Map<object, unknown>(
-      script.deployTargets === undefined ? [] : [[deployTargetOrder, script.deployTargets]]
-    )
+    const runEvents: TestRunEvents = {
+      recorded: [...(script.recordedEvents ?? [])],
+      children: childRunsOfJournal(journal.activities),
+      settlements: script.childSettlements ?? {}
+    }
+
+    const sharedState = new Map<object, unknown>([
+      [testRunEvents, runEvents],
+      ...(script.deployTargets === undefined ? [] : [[deployTargetOrder, script.deployTargets] as const])
+    ])
 
     const shared: SharedInTestRun = make => {
       if (!sharedState.has(make)) sharedState.set(make, make())
@@ -1173,7 +1173,8 @@ export const testLoopTaking =
         commandLaunches,
         questions,
         answers,
-        stopped
+        stopped,
+        childRuns: [...runEvents.children.values()]
       }
     }).pipe(Effect.provide(workflow.toLayer(execute).pipe(Layer.provideMerge(WorkflowEngine.layerMemory))))
   }
