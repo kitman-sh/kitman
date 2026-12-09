@@ -1,4 +1,4 @@
-import type { LaunchOutcome } from '@kitman/core'
+import { splitAnswer, substantiveCriteria, type LaunchOutcome } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -11,16 +11,17 @@ import {
   taskThreadEntries,
   tasks,
   teams,
+  questions,
   workflowStates
 } from '@kitman/db'
 import { readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
 import { followUpStepNameRefusal, gateTicketKey } from '@kitman-sh/sdk/loop/internal'
-import { and, asc, desc, eq, gte, inArray, isNull, ne, notInArray, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, ne, notInArray, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import { ApplicationError } from '../errors'
 import type { Transaction } from '../program-journal'
-import { priorityValue, MissionId, TaskId, TeamId, UserId, WorkflowStateId } from '@kitman/tasks/domain'
+import { priorityValue, MilestoneId, MissionId, TaskId, TeamId, UserId, WorkflowStateId } from '@kitman/tasks/domain'
 import { allRead, readersOf } from '../release-trigger'
 import { postRunNote } from './artifacts'
 import { type ProgramLease, type StoreContext, requireGranted, unsettledStatuses } from './shared'
@@ -102,6 +103,29 @@ export interface PlanTasksStore {
       readonly existing: 'keep' | 'add_criteria'
     }
   ) => Effect.Effect<FollowedUp, Error>
+  /**
+   * Files the split-off Task of one entry of the split proposal a person last approved in this Run, once per Run and
+   * Step name: a replay returns what the first call recorded.
+   */
+  readonly splitOff: (
+    lease: ProgramLease,
+    request: {
+      readonly step: string
+      readonly criteria: readonly string[]
+      readonly body: string
+      readonly outcome?: LaunchOutcome | undefined
+    }
+  ) => Effect.Effect<SplitOff, Error>
+}
+
+/** The split-off Task a `splitOff` call filed or found; one in a Team Kitman may not name has no id or key. */
+export type SplitOff = {
+  readonly taskId?: string
+  readonly taskKey?: string
+  readonly created: boolean
+  readonly pickup: boolean
+  readonly criteria: readonly string[]
+  readonly dropped: readonly string[]
 }
 
 /** The follow-up Task a `followUp` call filed or found, and how many acceptance criteria it appended to a found one. */
@@ -120,6 +144,19 @@ export const followUpDigest = (kind: string, subject: readonly string[]) =>
 export const followUpStepDigest = (step: string) => digestSha256(encodeJsonStringSync(step), 'hex')
 
 const splitKind = 'split'
+
+/** Orders text by Unicode code point, as a split's subject is. */
+const byCodePoint = (left: string, right: string) => {
+  const [a, b] = [Array.from(left), Array.from(right)]
+
+  for (let at = 0; at < Math.min(a.length, b.length); at++) {
+    const difference = (a[at]?.codePointAt(0) ?? 0) - (b[at]?.codePointAt(0) ?? 0)
+
+    if (difference !== 0) return difference
+  }
+
+  return a.length - b.length
+}
 
 const followUpKindPattern = /^[a-z0-9-]{1,40}$/
 
@@ -267,6 +304,8 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
           stateCategory: tasks.stateCategory,
           acceptanceCriteria: tasks.acceptanceCriteriaJson,
           revision: tasks.revision,
+          missionId: tasks.missionId,
+          milestoneId: tasks.milestoneId,
           authorized: sql<boolean>`coalesce(${authority ?? sql`true`}, false)`
         })
         .from(tasks)
@@ -306,20 +345,108 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
       )
     })
 
-  const recordedCall = (tx: Transaction, runId: string, step: string) =>
+  const recordedRow = (tx: Transaction, runId: string, step: string) =>
     Effect.map(
       tx
         .select({
           taskId: followUpCalls.taskId,
           taskKey: followUpCalls.taskKey,
           created: followUpCalls.created,
-          added: followUpCalls.added
+          added: followUpCalls.added,
+          split: followUpCalls.splitJson
         })
         .from(followUpCalls)
         .where(and(eq(followUpCalls.runId, runId), eq(followUpCalls.stepDigest, followUpStepDigest(step))))
         .limit(1),
-      ([recorded]): FollowedUp | undefined => recorded
+      ([recorded]) => recorded
     )
+
+  const recordedCall = (tx: Transaction, runId: string, step: string) =>
+    Effect.map(recordedRow(tx, runId, step), (recorded): FollowedUp | undefined =>
+      recorded === undefined || recorded.taskId === null || recorded.taskKey === null || recorded.split !== null
+        ? undefined
+        : { taskId: recorded.taskId, taskKey: recorded.taskKey, created: recorded.created, added: recorded.added }
+    )
+
+  const recordedSplit = (tx: Transaction, runId: string, step: string) =>
+    Effect.map(recordedRow(tx, runId, step), (recorded): SplitOff | undefined =>
+      recorded?.split === null || recorded === undefined
+        ? undefined
+        : {
+            ...(recorded.taskId === null || recorded.taskKey === null
+              ? undefined
+              : { taskId: recorded.taskId, taskKey: recorded.taskKey }),
+            created: recorded.created,
+            ...recorded.split
+          }
+    )
+
+  /** The last split Question an agent Step of the Run asked, whatever its state. */
+  const lastSplitQuestionOf = (tx: Transaction, runId: string) =>
+    Effect.map(
+      tx
+        .select({ split: questions.splitJson, answer: questions.answerJson })
+        .from(questions)
+        .where(and(eq(questions.runId, runId), isNotNull(questions.splitJson), isNull(questions.deferredName)))
+        .orderBy(desc(questions.createdAt), desc(questions.id))
+        .limit(1),
+      ([last]) => last
+    )
+
+  /** The source Task's split-off Tasks that still hold their criteria: every one but the canceled and duplicate. */
+  const splitOffsOf = (tx: Transaction, workspaceId: string, sourceTaskId: string) =>
+    tx
+      .select({
+        id: tasks.id,
+        taskKey: tasks.taskKey,
+        digest: sql<string>`${tasks.originJson} ->> 'digest'`,
+        holds: sql<readonly string[]>`${tasks.originJson} -> 'split' -> 'criteria'`,
+        pickup: workflowStates.agentPickup,
+        visibility: teams.visibility
+      })
+      .from(tasks)
+      .innerJoin(teams, eq(teams.id, tasks.teamId))
+      .innerJoin(workflowStates, eq(workflowStates.id, tasks.stateId))
+      .where(
+        and(
+          eq(tasks.workspaceId, workspaceId),
+          sql`${tasks.originJson} ->> 'kind' = 'follow_up'`,
+          sql`${tasks.originJson} ->> 'sourceTaskId' = ${sourceTaskId}`,
+          sql`${tasks.originJson} ->> 'followUpKind' = ${splitKind}`,
+          sql`jsonb_typeof(${tasks.originJson} -> 'split' -> 'criteria') = 'array'`,
+          notInArray(tasks.stateCategory, ['canceled', 'duplicate'])
+        )
+      )
+      .orderBy(asc(tasks.createdAt))
+
+  /**
+   * Where a split-off Task waits, read under the Team row lock a workflow edit takes: the default state when it is a
+   * backlog or unstarted pickup state, else the first such pickup state, else the state a follow-up waits in.
+   */
+  const splitStateOf = (tx: Transaction, teamId: string) =>
+    Effect.gen(function* () {
+      const [team] = yield* tx
+        .select({ defaultStateId: taskTeams.defaultStateId })
+        .from(taskTeams)
+        .where(eq(taskTeams.teamId, teamId))
+        .for('no key update')
+
+      const states = yield* tx
+        .select({ id: workflowStates.id, category: workflowStates.category, pickup: workflowStates.agentPickup })
+        .from(workflowStates)
+        .where(and(eq(workflowStates.teamId, teamId), inArray(workflowStates.category, ['backlog', 'unstarted'])))
+        .orderBy(asc(workflowStates.position))
+
+      const pickupState =
+        states.find(state => state.pickup && state.id === team?.defaultStateId) ?? states.find(state => state.pickup)
+
+      if (pickupState !== undefined) return { id: pickupState.id, pickup: true }
+
+      const parked =
+        states.find(state => state.category === 'backlog') ?? states.find(state => state.category === 'unstarted')
+
+      return parked === undefined ? undefined : { id: parked.id, pickup: false }
+    })
 
   const closedCategories = ['completed', 'canceled', 'duplicate'] as const
 
@@ -497,6 +624,219 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
           yield* tx
             .insert(followUpCalls)
             .values({ runId: run.id, stepDigest: followUpStepDigest(request.step), ...result })
+
+          return result
+        })
+      ),
+    splitOff: (lease, request) =>
+      db.transaction(tx =>
+        Effect.gen(function* () {
+          const run = yield* requireGranted(tx, lease, 'create_tasks')
+          const nameRefused = followUpStepNameRefusal(request.step)
+
+          if (nameRefused !== undefined) return yield* new ApplicationError(nameRefused.code, nameRefused.reason)
+
+          const replayed = yield* recordedSplit(tx, run.id, request.step)
+
+          if (replayed !== undefined) return replayed
+
+          const lineage = yield* lineageOf(tx, run)
+          const sourceTaskId = lineage.find(entry => entry.taskId !== null)?.taskId ?? null
+
+          if (sourceTaskId !== null)
+            yield* tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`follow_up:${sourceTaskId}`}, 0))`)
+
+          const raced = yield* recordedSplit(tx, run.id, request.step)
+
+          if (raced !== undefined) return raced
+
+          const last = yield* lastSplitQuestionOf(tx, run.id)
+          const answer = last?.answer ?? undefined
+
+          const approved =
+            answer?.value === splitAnswer &&
+            answer.answeredByUserId !== undefined &&
+            answer.byDefault !== true &&
+            answer.byAuto !== true
+
+          if (last?.split == null || !approved)
+            return yield* new ApplicationError(
+              'split_not_approved',
+              'No person approved a split in this Run: its last split Question is not answered "Split" by a person'
+            )
+
+          const proposal = last.split
+
+          if (sourceTaskId !== proposal.taskId)
+            return yield* new ApplicationError(
+              'split_not_approved',
+              "The split was approved for another Task than this Run's"
+            )
+
+          const authority = yield* authorityOf(tx, run, lineage)
+          const source = yield* lockedTask(tx, run, authority, proposal.taskId)
+
+          if (source === undefined)
+            return yield* new ApplicationError(
+              'split_not_approved',
+              'The Task the split was approved for no longer exists'
+            )
+
+          const [sourceTeam] = yield* tx
+            .select({ visibility: teams.visibility })
+            .from(teams)
+            .where(eq(teams.id, source.teamId))
+
+          if (sourceTeam?.visibility !== 'workspace')
+            return yield* new ApplicationError(
+              'split_not_eligible',
+              'The Task is in a private Team now, and a Task of a private Team is not split from a Run'
+            )
+
+          if (!source.authorized) return yield* sourceRefused()
+
+          const given = new Set(request.criteria.map(criterion => criterion.trim()))
+
+          const entry = proposal.entries.find(
+            candidate =>
+              candidate.criteria.length === given.size && candidate.criteria.every(criterion => given.has(criterion))
+          )
+
+          if (entry === undefined)
+            return yield* new ApplicationError(
+              'split_not_approved',
+              'These criteria are not those of an entry of the split the person approved: give one entry’s criteria exactly'
+            )
+
+          const listed = new Set(substantiveCriteria(source.acceptanceCriteria))
+          const kept = entry.criteria.filter(criterion => listed.has(criterion))
+          const dropped = entry.criteria.filter(criterion => !listed.has(criterion))
+
+          if (kept.length === 0)
+            return yield* new ApplicationError(
+              'split_criteria_unknown',
+              'The Task no longer lists any of the criteria this entry moves'
+            )
+
+          const splitOffs = yield* splitOffsOf(tx, run.workspaceId, source.id)
+          const moved = new Set([...kept, ...splitOffs.flatMap(splitOff => splitOff.holds)])
+
+          if ([...listed].every(criterion => moved.has(criterion)))
+            return yield* new ApplicationError(
+              'split_takes_all',
+              'This split would leave the Task no acceptance criterion of its own'
+            )
+
+          const subject = kept.toSorted(byCodePoint)
+          const digest = followUpDigest(splitKind, subject)
+          const keptSet = new Set(kept)
+          const named = (task: (typeof splitOffs)[number]) => task.visibility === 'workspace'
+
+          const same = splitOffs.find(
+            splitOff =>
+              splitOff.digest === digest &&
+              splitOff.holds.length === keptSet.size &&
+              splitOff.holds.every(criterion => keptSet.has(criterion))
+          )
+
+          const overlapping = splitOffs.find(splitOff => splitOff.holds.some(criterion => keptSet.has(criterion)))
+
+          if (same === undefined && overlapping !== undefined) {
+            const shared = overlapping.holds.filter(criterion => keptSet.has(criterion))
+            const holder = named(overlapping) ? overlapping.taskKey : 'Another split-off Task'
+
+            return yield* new ApplicationError(
+              'split_overlaps',
+              `${holder} already holds ${shared.map(criterion => encodeJsonStringSync(criterion)).join(', ')}: a criterion moves to one Task at most`
+            )
+          }
+
+          const result: SplitOff =
+            same !== undefined
+              ? {
+                  ...(named(same) ? { taskId: same.id, taskKey: same.taskKey } : undefined),
+                  created: false,
+                  pickup: same.pickup,
+                  criteria: same.holds,
+                  dropped
+                }
+              : yield* Effect.gen(function* () {
+                  const state = yield* splitStateOf(tx, source.teamId)
+
+                  if (state === undefined)
+                    return yield* new ApplicationError(
+                      'split_no_state',
+                      'The Team has no backlog and no unstarted state for the split-off Task to wait in'
+                    )
+
+                  const actor = { type: 'agent', id: `run:${run.id}` } as const
+                  const cause = { kind: 'run', runId: run.id } as const
+                  const repoBindingId = run.repoBindingId ?? source.repoBindingId ?? undefined
+
+                  const made = yield* taskCommands.create({
+                    workspaceId: run.workspaceId,
+                    teamId: TeamId.make(source.teamId),
+                    stateId: WorkflowStateId.make(state.id),
+                    title: entry.title,
+                    promise: entry.promise,
+                    description: request.body,
+                    acceptanceCriteria: kept,
+                    ...(request.outcome === undefined ? undefined : { outcome: request.outcome }),
+                    ...(source.missionId === null ? undefined : { projectId: MissionId.make(source.missionId) }),
+                    ...(repoBindingId === undefined ? undefined : { repoBindingId }),
+                    origin: {
+                      kind: 'follow_up',
+                      runId: run.id,
+                      sourceTaskId: source.id,
+                      followUpKind: splitKind,
+                      digest,
+                      split: { criteria: kept }
+                    },
+                    actor,
+                    cause,
+                    launching: true
+                  })
+
+                  if (source.missionId !== null && source.milestoneId !== null)
+                    yield* taskCommands.plan({
+                      workspaceId: run.workspaceId,
+                      taskId: made.id,
+                      actor,
+                      cause,
+                      projectId: MissionId.make(source.missionId),
+                      milestoneId: MilestoneId.make(source.milestoneId)
+                    })
+
+                  yield* taskCommands.addRelation({
+                    workspaceId: run.workspaceId,
+                    taskId: TaskId.make(source.id),
+                    relatedTaskId: made.id,
+                    kind: 'blocks',
+                    actor,
+                    cause
+                  })
+
+                  if (state.pickup) yield* taskCommands.pickUpMade({ taskIds: [made.id], actor })
+
+                  return {
+                    taskId: made.id,
+                    taskKey: made.key,
+                    created: true,
+                    pickup: state.pickup,
+                    criteria: kept,
+                    dropped
+                  }
+                })
+
+          yield* tx.insert(followUpCalls).values({
+            runId: run.id,
+            stepDigest: followUpStepDigest(request.step),
+            taskId: result.taskId ?? null,
+            taskKey: result.taskKey ?? null,
+            created: result.created,
+            added: 0,
+            splitJson: { pickup: result.pickup, criteria: result.criteria, dropped: result.dropped }
+          })
 
           return result
         })

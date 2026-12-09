@@ -3,7 +3,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import * as SchemaTransformation from 'effect/SchemaTransformation'
 import * as Struct from 'effect/Struct'
-import { BuildInput, BuildOutput, Built, isNothingToDo, NothingToDo } from './build-schemas'
+import { BuildInput, BuildOutput, Built, isNothingToDo, MinorsTask, NothingToDo } from './build-schemas'
 import { rebuildRefusal } from './convergence'
 import { sameCriteria } from './current-criteria'
 import { ownDeliveryTarget } from './delivery'
@@ -86,6 +86,9 @@ export const standing = step('standing', {
       description:
         "The Task's acceptance criteria the last review judged; left out for a Build without a Task. When the Task has others once the Question is answered, what stands is judged again, not acted on."
     }),
+    minorsTask: Schema.optional(MinorsTask).annotate({
+      description: 'The follow-up Task the Build filed its minor findings in, which a rebuild names in its report.'
+    }),
     again: Schema.Boolean.annotate({
       description:
         'Whether it may build again, unless its Review rounds were not converging; when not, it may be marked blocked instead.'
@@ -105,6 +108,7 @@ export const standing = step('standing', {
     scope,
     blockingCounts = [],
     criteria,
+    minorsTask,
     build,
     ...given
   }) =>
@@ -147,6 +151,7 @@ export const standing = step('standing', {
         ...(build.maxRounds === undefined ? undefined : { maxRounds: build.maxRounds }),
         changeRequestId: changeRequest.id,
         land: false,
+        ...(minorsTask === undefined ? undefined : { minorsTask }),
         ...ownDeliveryTarget(build)
       }
 

@@ -59,7 +59,9 @@ const disputeLine = ({ finding, rebuttal }: Disputed) => `${findingLine(finding)
 const fixPrompt = (settled: SettledRound, guidance: string | undefined) => {
   const checks = settled.open.filter(finding => isCheckFinding(finding.id))
 
-  const findings = settled.open.filter(finding => !isCheckFinding(finding.id))
+  const findings = settled.open.filter(finding => !isCheckFinding(finding.id) && isBlocking(finding))
+
+  const disputes = settled.standing.filter(entry => isBlocking(entry.finding))
 
   return [
     ...(guidance === undefined ? [] : [`${guidance}\n`]),
@@ -76,11 +78,11 @@ const fixPrompt = (settled: SettledRound, guidance: string | undefined) => {
           'The review found these. Fix each, or rebut it with your reason if it is wrong; reviewers judge the rebuttals next round.',
           ...findings.map(findingLine)
         ]),
-    ...(settled.standing.length === 0
+    ...(disputes.length === 0
       ? []
       : [
           'The reviewers rejected your rebuttal of these. Fix each, or rebut it again with a better reason; one you leave stays a dispute for a person to settle.',
-          ...settled.standing.map(disputeLine)
+          ...disputes.map(disputeLine)
         ])
   ].join('\n')
 }

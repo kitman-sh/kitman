@@ -93,6 +93,45 @@ export const codeFindings = (settled: SettledRound): readonly MergedFinding[] =>
     finding => !finding.id.startsWith('scope: ') && !isGapFinding(finding.id) && !isCheckFinding(finding.id)
   )
 
+/** A finding that does not block, left for later, with the implementer's rebuttal the reviewers did not accept. */
+export interface Minor {
+  readonly finding: MergedFinding
+  readonly rebuttal?: string
+}
+
+/**
+ * The last review's minors, open or disputed, each once, less the scope's and the checks' and those kept apart as out
+ * of scope.
+ */
+export const minorsOf = (settled: SettledRound, outOfScope: readonly { readonly id: string }[]): readonly Minor[] => {
+  const apart = new Set(outOfScope.map(finding => finding.id))
+  const seen = new Set<string>()
+
+  return [
+    ...settled.open.map(finding => ({ finding })),
+    ...settled.standing.map(entry => ({ finding: entry.finding, rebuttal: entry.rebuttal.reason }))
+  ].filter(({ finding }) => {
+    const { id } = finding
+
+    const kept =
+      !isBlocking(finding) && !id.startsWith('scope: ') && !isCheckFinding(id) && !apart.has(id) && !seen.has(id)
+
+    seen.add(id)
+
+    return kept
+  })
+}
+
+const rebuttedNote = (minor: Minor) =>
+  minor.rebuttal === undefined ? '' : ` (rebutted: ${minor.rebuttal}; the reviewers did not accept it)`
+
+/** A minor as "Left for later" lists it. */
+export const laterLine = (minor: Minor) => `${minor.finding.id}: ${minor.finding.detail}${rebuttedNote(minor)}`
+
+/** A minor as the follow-up Task's acceptance criterion: its file, line and detail. */
+export const minorCriterion = ({ finding, ...minor }: Minor) =>
+  `${finding.file === '' ? '' : `${finding.file}:${finding.line}: `}${finding.detail}${rebuttedNote({ finding, ...minor })}`
+
 /** The findings that still block, open or disputed. */
 export const unsettledIds = (settled: SettledRound): readonly string[] =>
   [...settled.open, ...settled.standing.map(entry => entry.finding)].flatMap(finding =>
@@ -178,6 +217,8 @@ export const changeRequestBody = (build: {
   readonly criteria?: readonly string[]
   /** Minor findings left for later; they never cost a round. */
   readonly later?: readonly string[]
+  /** Where the minors are filed, or why they are not, above them. */
+  readonly laterNote?: string
   /** The findings in cases the Task lists as Out of scope; they never hold the change. */
   readonly outOfScope?: readonly string[]
   readonly rounds: number
@@ -195,9 +236,13 @@ export const changeRequestBody = (build: {
     ...(build.claims.length === 0 ? ['None.'] : build.claims.map(claim => `- ${claim}`)),
     '## Unsettled',
     ...unsettledLines(build.unsettled, build.head),
-    ...(build.later === undefined || build.later.length === 0
+    ...((build.later ?? []).length === 0 && build.laterNote === undefined
       ? []
-      : ['## Left for later', ...build.later.map(item => `- ${item}`)]),
+      : [
+          '## Left for later',
+          ...(build.laterNote === undefined ? [] : [build.laterNote]),
+          ...(build.later ?? []).map(item => `- ${item}`)
+        ]),
     ...outOfScopeSection(build.outOfScope ?? []),
     '## Review',
     `${build.rounds} review round${build.rounds === 1 ? '' : 's'}; the rally stopped: ${build.stopped.replaceAll('_', ' ')}.`

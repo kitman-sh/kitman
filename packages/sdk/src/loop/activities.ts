@@ -171,6 +171,30 @@ export const FollowUpResult = Schema.Struct({
 
 export type FollowUpResult = typeof FollowUpResult.Type
 
+/** Files a split-off Task for one entry of the split proposal a person approved in the Run: its criteria, in any order. */
+export const SplitOffRequest = Schema.Struct({
+  criteria: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
+  /** The new Task's description. */
+  body: Schema.String,
+  outcome: Schema.optionalKey(LoopOutcome)
+})
+
+/**
+ * The split-off Task: `taskId` and `taskKey` are left out for one in a Team Kitman may not name to the Run. `criteria`
+ * are those it holds, `dropped` those given that the source Task no longer lists, and `pickup` whether it sits in a
+ * pickup state.
+ */
+export const SplitOffResult = Schema.Struct({
+  taskId: Schema.optionalKey(Schema.String),
+  taskKey: Schema.optionalKey(Schema.String),
+  created: Schema.Boolean,
+  pickup: Schema.Boolean,
+  criteria: Schema.Array(Schema.String),
+  dropped: Schema.Array(Schema.String)
+})
+
+export type SplitOffResult = typeof SplitOffResult.Type
+
 /** The longest `followUp` Step name in UTF-8 bytes, so its journal entry's key fits Postgres's index uncompressed. */
 export const followUpStepNameMaxBytes = 1024
 
@@ -911,6 +935,35 @@ export const FollowUpStep = defineStep({
   }
 })
 
+export const SplitOffStep = defineStep({
+  id: 'splitOff',
+  kind: 'create_tasks',
+  capability: 'create_tasks',
+  request: SplitOffRequest,
+  result: SplitOffResult,
+  refuseName: followUpStepNameRefusal,
+  doubleEachRun: () => {
+    const filed = new Map<string, number>()
+
+    return request =>
+      Effect.sync(() => {
+        const criteria = [...new Set(request.criteria.map(criterion => criterion.trim()))]
+        const identity = encodeJsonStringSync(criteria.toSorted())
+        const number = filed.get(identity) ?? filed.size + 1
+        filed.set(identity, number)
+
+        return {
+          taskId: `task-split-${number}`,
+          taskKey: `TEST-SPLIT-${number}`,
+          created: true,
+          pickup: true,
+          criteria,
+          dropped: []
+        }
+      })
+  }
+})
+
 export const IntegrationBranchStep = defineStep({
   id: 'integrationBranch',
   kind: 'branch',
@@ -1293,6 +1346,7 @@ export const hostSteps = [
   CreateTasksStep,
   AlertTaskStep,
   FollowUpStep,
+  SplitOffStep,
   IntegrationBranchStep,
   DeliveryBaseStep,
   MergeChangeRequestStep,
@@ -1387,6 +1441,14 @@ export const alertTask = AlertTaskStep.step
  * `follow_up_step_name_invalid`.
  */
 export const followUp = FollowUpStep.step
+
+/**
+ * Files a split-off Task behind the Run's Task for one entry of the split proposal a person last approved in this Run,
+ * with that entry's title and Promise and those of its criteria the Task still lists, blocked by the Run's Task and
+ * picked up once it completes. Fails with the code `split_not_approved`, `split_not_eligible`,
+ * `split_criteria_unknown`, `split_takes_all`, `split_overlaps`, `split_no_state` or `follow_up_step_name_invalid`.
+ */
+export const splitOff = SplitOffStep.step
 
 /**
  * The `branch` Step for the Run's integration branch on a repository, made from its base branch the first time. Its

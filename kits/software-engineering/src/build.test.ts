@@ -3,6 +3,8 @@ import {
   agent,
   capabilitiesOf,
   defineLoop,
+  type followUp,
+  type FollowUpResult,
   FollowUpRequest,
   scriptedFailure,
   StepFailed,
@@ -4441,6 +4443,333 @@ describe('a Build gated on what its last review holds', () => {
         }
       })
     ))
+})
+
+describe('a Build that leaves minor findings for later', () => {
+  const nit = merged('minor', 'src/cache.ts', 3, 'Name the constant')
+  const fresh = merged('minor', 'src/cache.ts', 9, 'Inline the helper')
+  const key = merged('major', 'src/cache.ts', 40, 'The key ignores the locale')
+  const given = { taskId: 'task-minors', taskKey: 'KIT-90' }
+  const theirs = { id: 'cr-9', number: '9', url: 'https://code.example/acme/app/pull/9' }
+
+  type FollowUpRequest = Parameters<typeof followUp>[1]
+
+  /** A followUp double that records each request and answers with `answer`. */
+  const filing = (answer: (request: FollowUpRequest) => Effect.Effect<FollowUpResult, StepFailed>) => {
+    const requests: FollowUpRequest[] = []
+
+    return {
+      requests,
+      followUp: { run: (request: FollowUpRequest) => Effect.suspend(() => (requests.push(request), answer(request))) }
+    }
+  }
+
+  const filedAs =
+    (taskId: string, taskKey: string, added = 0, created = false) =>
+    () =>
+      Effect.succeed({ taskId, taskKey, created, added })
+
+  const noParkedState = () =>
+    Effect.fail(new StepFailed({ step: 'minors-follow-up', reason: 'No state', code: 'follow_up_no_parked_state' }))
+
+  const building = (
+    findings: readonly MergedFinding[],
+    answer: (request: FollowUpRequest) => Effect.Effect<FollowUpResult, StepFailed>,
+    more: { readonly continues?: boolean; readonly minorsTask?: typeof given; readonly taskId?: string | null } = {}
+  ) =>
+    Effect.gen(function* () {
+      const { opened, activities } = host()
+      const comments: { readonly changeRequestId: string; readonly body: string }[] = []
+      const filed = filing(answer)
+
+      const run = yield* testLoop(build, {
+        context:
+          more.continues === true
+            ? {
+                continuing: {
+                  changeRequestId: 'cr-9',
+                  number: '9',
+                  url: theirs.url,
+                  branch: 'fix/theirs',
+                  targetBranch: 'main'
+                }
+              }
+            : buildContext,
+        input: {
+          outcome: 'feature',
+          land: false,
+          ...(more.taskId === null ? { words: 'Cache sessions per locale' } : { taskId: more.taskId ?? 'task-1' }),
+          ...(more.continues === true ? { changeRequestId: 'cr-9' } : undefined),
+          ...(more.minorsTask === undefined ? undefined : { minorsTask: more.minorsTask })
+        },
+        outputs: { ...synced, 'implemented/implement': { ...implemented, criteria: [] } },
+        verifications: { 'rallied/reviewed/verify': passing('r1') },
+        children: { 'rallied/reviewed/review': review(findings) },
+        activities: {
+          ...activities,
+          ...filed,
+          comment: { run: request => Effect.sync(() => void comments.push(request)) }
+        }
+      })
+
+      return { run, opened, comments, requests: filed.requests }
+    })
+
+  const outputOf = (run: { readonly result: Exit.Exit<BuildOutput, unknown> }) => {
+    if (Exit.isFailure(run.result)) throw new Error(String(run.result.cause))
+
+    return changed(run.result.value)
+  }
+
+  it('sends the fixer the major and not the minor of a round with both open', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: words,
+          outputs: { ...synced, 'implemented/implement': implemented, 'rallied/fixed/fix': fixed() },
+          verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
+          children: { 'rallied/reviewed/review': review([key, nit]), 'rallied/reviewed#2/review': review([nit]) },
+          activities: host().activities
+        })
+
+        const prompt = run.agentLaunches.find(launch => launch.step === 'rallied/fixed/fix')?.prompt ?? ''
+
+        expect(prompt).toContain(key.detail)
+        expect(prompt).not.toContain(nit.detail)
+        expect(outputOf(run)).toMatchObject({ settled: true, rounds: 2 })
+      })
+    ))
+
+  it('files the minors in one follow-up Task and names it in the description of the ChangeRequest it opens', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, opened, requests } = yield* building([nit, fresh], filedAs('task-minors', 'KIT-90', 0, true))
+
+        expect(requests).toEqual([
+          {
+            kind: 'minors',
+            title: 'Review follow-ups: Cache sessions per locale',
+            body: expect.stringContaining('`r1`'),
+            acceptanceCriteria: ['src/cache.ts:3: Name the constant', 'src/cache.ts:9: Inline the helper'],
+            promise: 'Each minor finding Review left on this change is fixed or dismissed.',
+            existing: 'add_criteria'
+          }
+        ])
+        expect(requests[0]).not.toHaveProperty('subject')
+        expect(opened[0]?.body).toContain(
+          '## Left for later\n\nFiled as KIT-90.\n\n- src/cache.ts:3: Name the constant\n\n- src/cache.ts:9: Inline the helper'
+        )
+        expect(outputOf(run).followUp).toEqual({ taskId: 'task-minors', taskKey: 'KIT-90', added: 2 })
+      })
+    ))
+
+  it('names the follow-up Task in the report comment of a ChangeRequest it continues, leaving its description alone', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, opened, comments, requests } = yield* building([nit], filedAs('task-minors', 'KIT-90', 0, true), {
+          continues: true
+        })
+
+        expect(requests).toHaveLength(1)
+        expect(opened).toEqual([])
+        expect(comments).toEqual([
+          expect.objectContaining({
+            changeRequestId: 'cr-9',
+            body: expect.stringContaining('## Left for later\n\nFiled as KIT-90.')
+          })
+        ])
+        expect(outputOf(run).followUp).toMatchObject({ taskKey: 'KIT-90' })
+      })
+    ))
+
+  it('files nothing with no minor open and no minorsTask, nor for a Build with no Task', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const clean = yield* building([], filedAs('task-minors', 'KIT-90'))
+
+        expect(clean.requests).toEqual([])
+        expect(clean.opened[0]?.body).not.toContain('Left for later')
+        expect(outputOf(clean.run)).not.toHaveProperty('followUp')
+
+        const fromWords = yield* building([nit], filedAs('task-minors', 'KIT-90'), { taskId: null })
+
+        expect(fromWords.requests).toEqual([])
+        expect(fromWords.opened[0]?.body).toContain('## Left for later\n\n- src/cache.ts:3: Name the constant')
+        expect(outputOf(fromWords.run)).not.toHaveProperty('followUp')
+      })
+    ))
+
+  it('goes on with the minors unfiled when the Team has no state where a Task waits', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, opened, requests } = yield* building([nit], noParkedState)
+
+        expect(requests).toHaveLength(1)
+        expect(opened[0]?.body).toContain('## Left for later\n\n- src/cache.ts:3: Name the constant')
+        expect(opened[0]?.body).not.toContain('Filed as')
+        expect(outputOf(run)).not.toHaveProperty('followUp')
+      })
+    ))
+
+  it('fails as the followUp Step fails any other way', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run } = yield* building([nit], () =>
+          Effect.fail(new StepFailed({ step: 'minors-follow-up', reason: 'Kitman is down' }))
+        )
+
+        expect(Exit.isFailure(run.result) && JSON.stringify(run.result.cause)).toContain('Kitman is down')
+      })
+    ))
+
+  describe('given minorsTask, as a Rebuild is, continuing the ChangeRequest', () => {
+    it('makes no call with no minor, and still names the given Task in its report', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, comments, requests } = yield* building([], filedAs('task-minors', 'KIT-90'), {
+            continues: true,
+            minorsTask: given
+          })
+
+          expect(requests).toEqual([])
+          expect(comments[0]?.body).toContain('## Left for later\n\nEarlier minor findings are filed as KIT-90.')
+          expect(outputOf(run).followUp).toEqual({ ...given, added: 0 })
+        })
+      ))
+
+    it('reports the given Task with the count the Step returned when it files there', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, comments, requests } = yield* building([fresh], filedAs('task-minors', 'KIT-90', 1), {
+            continues: true,
+            minorsTask: given
+          })
+
+          expect(requests).toMatchObject([{ kind: 'minors', existing: 'add_criteria' }])
+          expect(comments[0]?.body).toContain('## Left for later\n\nFiled as KIT-90.\n\n- src/cache.ts:9')
+          expect(outputOf(run).followUp).toEqual({ ...given, added: 1 })
+        })
+      ))
+
+    it('names the new Task and the given one when the Step files anew', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, comments } = yield* building([fresh], filedAs('task-new', 'KIT-91', 0, true), {
+            continues: true,
+            minorsTask: given
+          })
+
+          expect(comments[0]?.body).toContain('Filed as KIT-91. Earlier minor findings are filed as KIT-90.')
+          expect(outputOf(run).followUp).toEqual({ taskId: 'task-new', taskKey: 'KIT-91', added: 1 })
+        })
+      ))
+
+    it('keeps the given Task and lists the new minor as not filed when the Team has no state where a Task waits', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, comments } = yield* building([fresh], noParkedState, { continues: true, minorsTask: given })
+
+          expect(comments[0]?.body).toContain(
+            '## Left for later\n\nEarlier minor findings are filed as KIT-90. These could not be filed, because the Team has no state where a Task waits:\n\n- src/cache.ts:9: Inline the helper'
+          )
+          expect(outputOf(run).followUp).toEqual({ ...given, added: 0, unfiled: 1 })
+        })
+      ))
+  })
+
+  it('files, and does not fix, a rebutted major the next review lowers to a minor without accepting the rebuttal', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+        const filed = filing(filedAs('task-minors', 'KIT-90', 0, true))
+        const lowered = { ...key, severity: 'minor' as const }
+        const reason = 'Every caller passes the locale'
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { taskId: 'task-1', outcome: 'feature', land: false },
+          outputs: {
+            ...synced,
+            'implemented/implement': { ...implemented, criteria: [] },
+            'rallied/fixed/fix': fixed([{ findingId: key.id, reason }])
+          },
+          verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
+          children: {
+            'rallied/reviewed/review': review([key]),
+            'rallied/reviewed#2/review': review([lowered], [{ findingId: key.id, accepted: false }])
+          },
+          activities: { ...activities, ...filed }
+        })
+
+        const rebutted = `(rebutted: ${reason}; the reviewers did not accept it)`
+
+        expect(run.agentLaunches.map(launch => launch.step)).not.toContain('rallied/fixed#2/fix')
+        expect(outputOf(run)).toMatchObject({ settled: true, stopped: 'settled', rounds: 2 })
+        expect(filed.requests[0]?.acceptanceCriteria).toEqual([
+          `src/cache.ts:40: The key ignores the locale ${rebutted}`
+        ])
+        expect(opened[0]?.body).toContain(`- src/cache.ts:40: The key ignores the locale ${rebutted}`)
+      })
+    ))
+
+  describe('and builds again', () => {
+    const rebuilt = (followUp?: { readonly taskId: string; readonly taskKey: string; readonly added: number }) => ({
+      changeRequest: { id: 'cr-1', number: '7', url: 'https://code.example/acme/app/pull/7' },
+      revision: 'r2',
+      tree: 'tree-r2',
+      settled: true,
+      unsettled: [],
+      rounds: 1,
+      stopped: 'settled',
+      criteria: [],
+      next: { changeRequestId: 'cr-1' },
+      ...(followUp === undefined ? undefined : { followUp })
+    })
+
+    const rebuilding = (rebuild: ReturnType<typeof rebuilt>) =>
+      Effect.gen(function* () {
+        const filed = filing(filedAs('task-minors', 'KIT-90', 0, true))
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { taskId: 'task-1', outcome: 'feature', maxRounds: 1 },
+          outputs: { ...synced, 'implemented/implement': { ...implemented, criteria: [] } },
+          verifications: { 'rallied/reviewed/verify': passing('r1') },
+          children: {
+            'rallied/reviewed/review': review([key, nit]),
+            'standing/rebuild': rebuild,
+            'landed/land': { status: 'merged', reason: 'Merged at m1', fixRounds: 0, replies: 0 }
+          },
+          fullAuto: true,
+          activities: { ...host().activities, ...filed }
+        })
+
+        return run
+      })
+
+    it('gives standing and the Rebuild the Task it filed, and reports its own count after a Rebuild that added none', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* rebuilding(rebuilt({ ...given, added: 0 }))
+
+          expect(run.visits.find(visit => visit.name === 'standing')?.payload).toMatchObject({ minorsTask: given })
+          expect(run.childLaunches.find(child => child.step === 'standing/rebuild')?.input).toMatchObject({
+            minorsTask: given
+          })
+          expect(outputOf(run).followUp).toEqual({ ...given, added: 1 })
+        })
+      ))
+
+    it('adds up both counts after a Rebuild that added a minor to the same Task', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* rebuilding(rebuilt({ ...given, added: 1 }))
+
+          expect(outputOf(run).followUp).toEqual({ ...given, added: 2 })
+        })
+      ))
+  })
 })
 
 describe('build, landing a change with criteria shown after merge', () => {

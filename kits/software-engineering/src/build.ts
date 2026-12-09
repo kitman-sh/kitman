@@ -5,7 +5,6 @@ import {
   evidenceGate,
   failsOn,
   followUp,
-  isBlocking,
   type LoopOutcome,
   note,
   runContext,
@@ -22,9 +21,20 @@ import {
   type Built,
   type ChangeBuilt,
   type CriterionAnswer,
+  type FiledMinors,
+  type MinorsTask,
   type NothingToDo
 } from './build-schemas'
-import { brokenChecks, changeRequestBody, codeFindings, unsettledItems } from './change-request-body'
+import {
+  brokenChecks,
+  changeRequestBody,
+  codeFindings,
+  laterLine,
+  type Minor,
+  minorCriterion,
+  minorsOf,
+  unsettledItems
+} from './change-request-body'
 import { currentCriteria, reanswered, sameCriteria } from './current-criteria'
 import { epicOf, ownDeliveryTarget } from './delivery'
 import { implemented, proofsOf, type Implemented } from './implemented'
@@ -165,6 +175,74 @@ const staleCriteria =
 const answerClaims = (answers: readonly CriterionAnswer[], cases: readonly string[]) =>
   answers.map(answer => `Criterion ${answerLine(answer, cases)}`)
 
+const noParkedState = 'follow_up_no_parked_state'
+
+const earlierFiled = (given: typeof MinorsTask.Type) => `Earlier minor findings are filed as ${given.taskKey}.`
+
+/**
+ * Lists the last review's minors in the built Task's one follow-up Task, and says in "Left for later" where they are
+ * filed. A Team with no state where a Task waits leaves them unfiled.
+ */
+const filedMinors = ({
+  taskId,
+  minors,
+  title,
+  revision,
+  given
+}: {
+  readonly taskId: string | undefined
+  readonly minors: readonly Minor[]
+  readonly title: string
+  readonly revision: string
+  readonly given: typeof MinorsTask.Type | undefined
+}) =>
+  Effect.gen(function* () {
+    if (taskId === undefined) return {}
+
+    if (minors.length === 0)
+      return given === undefined
+        ? {}
+        : { note: earlierFiled(given), followUp: { ...given, added: 0 } satisfies typeof FiledMinors.Type }
+
+    const acceptanceCriteria = minors.map(minorCriterion)
+
+    const filed = yield* followUp('minors-follow-up', {
+      kind: 'minors',
+      title: `Review follow-ups: ${title}`,
+      body: `Review left these minor findings on the change; none of them blocked it. They were found on the head \`${revision}\`.`,
+      acceptanceCriteria,
+      promise: 'Each minor finding Review left on this change is fixed or dismissed.',
+      existing: 'add_criteria'
+    }).pipe(
+      Effect.map(result => ({ ...result, added: result.created ? acceptanceCriteria.length : result.added })),
+      Effect.catchTag('StepFailed', failed => (failed.code === noParkedState ? Effect.undefined : Effect.fail(failed)))
+    )
+
+    if (filed === undefined)
+      return given === undefined
+        ? {}
+        : {
+            note: `${earlierFiled(given)} These could not be filed, because the Team has no state where a Task waits:`,
+            followUp: { ...given, added: 0, unfiled: minors.length } satisfies typeof FiledMinors.Type
+          }
+
+    const followUpTask: typeof FiledMinors.Type = { taskId: filed.taskId, taskKey: filed.taskKey, added: filed.added }
+
+    return {
+      note:
+        given === undefined || given.taskId === filed.taskId
+          ? `Filed as ${filed.taskKey}.`
+          : `Filed as ${filed.taskKey}. ${earlierFiled(given)}`,
+      followUp: followUpTask
+    }
+  })
+
+/** A Rebuild's follow-up Task, with what this Build added to the same one before it. */
+const followUpAfter = (before: typeof FiledMinors.Type | undefined, rebuilt: typeof FiledMinors.Type | undefined) =>
+  before === undefined || rebuilt === undefined || before.taskId !== rebuilt.taskId
+    ? rebuilt
+    : { ...rebuilt, added: before.added + rebuilt.added }
+
 /** What the head proves and what still stands, as the ChangeRequest says it and the Build's Output reports it. */
 const gated = ({
   outcome,
@@ -175,8 +253,14 @@ const gated = ({
   rounds,
   claims,
   cases,
-  stale
+  stale,
+  minors,
+  laterNote
 }: {
+  /** The last review's minors, which "Left for later" lists. */
+  readonly minors: readonly Minor[]
+  /** Where they are filed, or why not, above them. */
+  readonly laterNote: string | undefined
   readonly cases: readonly string[]
   /** The Task's criteria kept changing after each review, so none judged them as the Task has them now. */
   readonly stale: boolean
@@ -257,7 +341,8 @@ const gated = ({
     claims,
     unsettled,
     criteria: criteria.map(answer => criterionLine(answer, cases, scope)),
-    later: settled.open.filter(finding => !isBlocking(finding)).map(finding => `${finding.id}: ${finding.detail}`),
+    later: minors.map(laterLine),
+    ...(laterNote === undefined ? undefined : { laterNote }),
     outOfScope: outOfScopeLines(last.outOfScope, scope),
     rounds,
     stopped
@@ -530,7 +615,29 @@ const build = defineLoop({
         claims = again.claims
       }
 
-      const gate = gated({ outcome, before, change, criteria: answers, last, rounds, claims, cases, stale })
+      const minors = minorsOf(last.settled, last.outOfScope)
+
+      const filed = yield* filedMinors({
+        taskId,
+        minors,
+        title: change.title,
+        revision: last.head.revision,
+        given: input.minorsTask
+      })
+
+      const gate = gated({
+        outcome,
+        before,
+        change,
+        criteria: answers,
+        last,
+        rounds,
+        claims,
+        cases,
+        stale,
+        minors,
+        laterNote: filed.note
+      })
 
       const { changeRequest, approval } = yield* opened({
         title: change.title,
@@ -540,7 +647,11 @@ const build = defineLoop({
         settled: gate.approves
       })
 
-      let built: Built = { ...gate.found, ...(approval === undefined ? undefined : { approval }) }
+      let built: Built = {
+        ...gate.found,
+        ...(filed.followUp === undefined ? undefined : { followUp: filed.followUp }),
+        ...(approval === undefined ? undefined : { approval })
+      }
 
       // Each end's `status` names it in the outline; the Output has none.
       if (input.land === false) return { status: 'left_open', output: outputOf(input, changeRequest, built) }
@@ -556,6 +667,9 @@ const build = defineLoop({
           blockingCounts: built.blockingCounts,
           again: rebuilds < (input.maxRebuilds ?? 1),
           criteria: built.judgedCriteria,
+          ...(built.followUp === undefined
+            ? undefined
+            : { minorsTask: { taskId: built.followUp.taskId, taskKey: built.followUp.taskKey } }),
           build: input
         })
 
@@ -564,7 +678,10 @@ const build = defineLoop({
         if (decided._tag === 'RebuildUnchanged') return { status: 'nothing_to_do', output: decided.built }
 
         if (decided.rejudged !== true) rebuilds++
-        built = decided.built
+        const { followUp: rebuiltFollowUp, ...rebuilt } = decided.built
+        const carried = followUpAfter(built.followUp, rebuiltFollowUp)
+
+        built = { ...rebuilt, ...(carried === undefined ? undefined : { followUp: carried }) }
       }
 
       const shepherded = yield* landed({

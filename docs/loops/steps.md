@@ -993,6 +993,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `scope` | `{ met, unmet, reported?, outOfScope?, criteria?, afterMerge?, gaps?, judged? }` | no | That review's scope judgement, which a rebuild's first review judges again. |
 | `blockingCounts` | `number[]` | no | Each Review round's blocking count, first to last: none builds again when they are not converging. |
 | `criteria` | `string[]` | no | The Task's acceptance criteria the last review judged; left out for a Build without a Task. When the Task has others once the Question is answered, what stands is judged again, not acted on. |
+| `minorsTask` | `{ taskId, taskKey }` | no | The follow-up Task the Build filed its minor findings in, which a rebuild names in its report. |
 | `again` | `boolean` | yes | Whether it may build again, unless its Review rounds were not converging; when not, it may be marked blocked instead. |
 | `build` | `{ words?, taskId?, repoBindingId?, outcome?, maxRounds?, deliversTo? }` | yes | The Build's own Input, which a rebuild is given too. |
 

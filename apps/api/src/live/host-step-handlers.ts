@@ -193,6 +193,8 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       journal(options.clientId, lease, store =>
         store.followUp(lease, { step, ...request, subject: subject ?? [], existing: existing ?? 'keep' })
       ),
+    splitOff: (request, { lease, step, options }) =>
+      journal(options.clientId, lease, store => store.splitOff(lease, { step, ...request })),
     integrationBranch: ({ repoBindingId, base }, { lease, options }) =>
       withHostEffects(options, lease, effects =>
         base === true

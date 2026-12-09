@@ -13,6 +13,20 @@ import { ReviewedScope } from './reviewed-scope'
 import { ShepherdOutput } from './shepherd-output'
 import { ShortStatement } from './text-limits'
 
+/** A follow-up Task that lists a Build's minor findings. */
+export const MinorsTask = Schema.Struct({ taskId: Schema.String, taskKey: Schema.String })
+
+/** The follow-up Task a Build listed its minors in. */
+export const FiledMinors = Schema.Struct({
+  ...MinorsTask.fields,
+  added: Schema.Int.annotate({
+    description: 'The acceptance criteria this Build, and the Rebuilds it took, added to it.'
+  }),
+  unfiled: Schema.optionalKey(Schema.Int).annotate({
+    description: "How many of this Build's minor findings no Task lists; absent when there is none."
+  })
+})
+
 export const BuildInput = Schema.Struct({
   words: Schema.optional(Schema.String).annotate({ description: 'What to build, when no Task says it.' }),
   taskId: Schema.optional(Schema.String).annotate({
@@ -67,6 +81,10 @@ export const BuildInput = Schema.Struct({
   judgedCriteria: Schema.optional(Schema.Array(Schema.String)).annotate({
     description:
       "The Task's acceptance criteria that earlier review judged; when the Task has others, this Build's first review judges them afresh."
+  }),
+  minorsTask: Schema.optional(MinorsTask).annotate({
+    description:
+      'The follow-up Task an earlier Build on this ChangeRequest filed its minor findings in, which this Build names in its report.'
   }),
   planReviewed: Schema.optional(Schema.Boolean).annotate({
     description:
@@ -128,6 +146,9 @@ export const ChangeBuilt = Schema.Struct({
   judgedCriteria: Schema.optional(Schema.Array(Schema.String)).annotate({
     description:
       "The Task's acceptance criteria as Kitman read them for the last review, which judged them; absent for a Build without a Task."
+  }),
+  followUp: Schema.optional(FiledMinors).annotate({
+    description: 'The follow-up Task that lists the minor findings Review left; absent when the Build knows of none.'
   }),
   approval: Schema.optional(ApproveChangeRequestResult).annotate({
     description: "Whether the last Review's approval was recorded, or why not, when nothing was left unsettled."

@@ -726,6 +726,68 @@
       "definitions": {}
     }
   },
+  "splitOff": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "criteria": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "body": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": ["feature", "bug", "refactor", "investigation", "docs", "migration", "performance"]
+          }
+        },
+        "required": ["criteria", "body"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "taskId": {
+            "type": "string"
+          },
+          "taskKey": {
+            "type": "string"
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "pickup": {
+            "type": "boolean"
+          },
+          "criteria": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "dropped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["created", "pickup", "criteria", "dropped"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
   "integrationBranch": {
     "request": {
       "dialect": "draft-2020-12",

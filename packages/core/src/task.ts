@@ -33,7 +33,9 @@ export const TaskOrigin = Schema.Union([
     runId: Schema.String,
     sourceTaskId: Schema.String,
     followUpKind: Schema.String,
-    digest: Schema.String
+    digest: Schema.String,
+    /** A split-off Task's accepted set: the source Task's criteria it was filed with, never edited. */
+    split: Schema.optionalKey(Schema.Struct({ criteria: Schema.Array(Schema.String) }))
   }),
   Schema.Struct({
     kind: Schema.Literal('migrated'),

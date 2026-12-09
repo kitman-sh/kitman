@@ -1,0 +1,97 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "200eed20-2539-42e7-ac33-39b425e294a2",
+  "prevIds": [
+    "6998b225-c10f-46b4-be6f-4905845c07ce"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "follow_up_calls",
+        "split_json"
+      ],
+      "writes": [
+        "s|col|public.follow_up_calls.split_json",
+        "n|col|public.follow_up_calls.split_json",
+        "e|col|public.follow_up_calls.split_json"
+      ],
+      "reads": [
+        "n|tbl|public.follow_up_calls",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "follow_up_calls",
+        "task_id"
+      ],
+      "writes": [
+        "s|colprop|public.follow_up_calls.task_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.follow_up_calls",
+        "n|sch|public",
+        "n|col|public.follow_up_calls.task_id"
+      ],
+      "sqlHash": "2497bf1fd130ad0d"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "follow_up_calls",
+        "task_key"
+      ],
+      "writes": [
+        "s|colprop|public.follow_up_calls.task_key.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.follow_up_calls",
+        "n|sch|public",
+        "n|col|public.follow_up_calls.task_key"
+      ],
+      "sqlHash": "1f26df2eb00f5631"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "follow_up_calls",
+        "name": "split_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"follow_up_calls\",\"task_id\"]",
+      "set": {
+        "notNull": false
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"follow_up_calls\",\"task_key\"]",
+      "set": {
+        "notNull": false
+      }
+    }
+  ]
+}

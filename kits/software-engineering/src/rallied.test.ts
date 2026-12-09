@@ -850,6 +850,33 @@ describe('rallied', () => {
     expect(run.childLaunches).toHaveLength(1)
   })
 
+  it('sends the fixer what blocks and no minor, and settles a round with only minors open or standing', async () => {
+    const minor = { ...merged('minor', 'src/c.ts', 7), detail: 'Name the constant' }
+    const lowered = { ...blocker, severity: 'minor' as const, detail: 'Lowered' }
+
+    const run = await rallyOn(
+      {},
+      {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed([{ findingId: blocker.id, reason: 'Checked above' }]) },
+        verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied/reviewed#2/verify': passing('r2') },
+        children: {
+          'rallied/reviewed/review': reviewed([blocker, minor]),
+          'rallied/reviewed#2/review': reviewed([lowered, minor], [{ findingId: blocker.id, accepted: false }])
+        }
+      }
+    )
+
+    const prompt = run.agentLaunches.find(launch => launch.step === 'rallied/fixed/fix')?.prompt ?? ''
+
+    expect(prompt).toContain(blocker.id)
+    expect(prompt).not.toContain(minor.id)
+    expect(ended(run.result)).toMatchObject({
+      _tag: 'Settled',
+      round: 2,
+      settled: { open: [minor], standing: [{ finding: lowered, rebuttal: { reason: 'Checked above' } }] }
+    })
+  })
+
   it('is listed in a manifest with its payload and each result', async () => {
     const [manifest] = await Effect.runPromise(stepManifests([rallied]))
 

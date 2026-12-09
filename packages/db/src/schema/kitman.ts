@@ -2167,10 +2167,17 @@ export const followUpCalls = pgTable(
       .notNull()
       .references(() => runs.id, { onDelete: 'cascade' }),
     stepDigest: text('step_digest').notNull(),
-    taskId: text('task_id').notNull(),
-    taskKey: text('task_key').notNull(),
+    /** Left out for a split-off Task Kitman may not name to the Run. */
+    taskId: text('task_id'),
+    taskKey: text('task_key'),
     created: boolean('created').notNull(),
     added: integer('added').notNull(),
+    /** A `splitOff` call's result beyond the Task. */
+    splitJson: jsonb('split_json').$type<{
+      readonly pickup: boolean
+      readonly criteria: readonly string[]
+      readonly dropped: readonly string[]
+    }>(),
     createdAt: timestamp('created_at').defaultNow().notNull()
   },
   table => [primaryKey({ columns: [table.runId, table.stepDigest] })]
