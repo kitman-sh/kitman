@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "4fce604e-e964-4a7b-bd78-1d4a5666816c",
+  "prevIds": [
+    "37214e1c-a447-40b8-b622-9ba1dab96263"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "missions",
+        "gate_ready_task_id"
+      ],
+      "writes": [
+        "s|col|public.missions.gate_ready_task_id",
+        "n|col|public.missions.gate_ready_task_id",
+        "e|col|public.missions.gate_ready_task_id"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "missions",
+        "name": "gate_ready_task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

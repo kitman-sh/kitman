@@ -5,7 +5,7 @@ import { missions, visions } from '@kitman/db'
 import { readableMission, readableVision, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
-import { missionCompletedEvent } from './mission-event-names'
+import { missionCompletedEvent, missionGateReadyEvent } from './mission-event-names'
 import type { Transaction } from './program-journal'
 import { allRead, readersOf } from './release-trigger'
 
@@ -16,7 +16,11 @@ const namedIn = (tx: Transaction, event: Seen) =>
   Effect.gen(function* () {
     if (event.subject?.kind === 'vision') return { missionId: undefined, visionIds: [event.subject.id] }
 
-    if (event.eventType !== missionCompletedEvent || event.subject?.kind !== 'mission') return undefined
+    if (
+      (event.eventType !== missionCompletedEvent && event.eventType !== missionGateReadyEvent) ||
+      event.subject?.kind !== 'mission'
+    )
+      return undefined
 
     const [mission] = yield* tx
       .select({ visionId: missions.visionId })

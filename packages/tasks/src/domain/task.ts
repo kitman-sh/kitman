@@ -12,7 +12,14 @@ import {
   UserId,
   WorkflowStateId
 } from './ids'
-import { type Mission, MissionNotFound, MilestoneNotInMission } from './mission'
+import {
+  GateInMilestone,
+  GateNotReady,
+  GateStartNotAllowed,
+  type Mission,
+  MissionNotFound,
+  MilestoneNotInMission
+} from './mission'
 import { LabelNotFound } from './label'
 import { Priority } from './priority'
 import { MemberNotInWorkspace, type Team, TeamNotFound } from './team'
@@ -486,6 +493,9 @@ export type TaskError =
   | TaskTypeNotFound
   | MissionNotFound
   | MilestoneNotInMission
+  | GateNotReady
+  | GateInMilestone
+  | GateStartNotAllowed
   | ParentCycle
   | TriageRefused
   | TeamNotFound
@@ -504,6 +514,9 @@ export class TaskBatchFailed extends Schema.TaggedError<TaskBatchFailed>()('Task
     TaskTypeNotFound,
     MissionNotFound,
     MilestoneNotInMission,
+    GateNotReady,
+    GateInMilestone,
+    GateStartNotAllowed,
     ParentCycle,
     TriageRefused,
     TeamNotFound

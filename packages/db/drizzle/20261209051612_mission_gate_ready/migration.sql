@@ -1,0 +1,1 @@
+ALTER TABLE "missions" ADD COLUMN "gate_ready_task_id" text;

@@ -1,74 +1,146 @@
 import { canonicalSha256, type Event } from '@kitman/core'
 import { changeRequests, changeRequestTasks, releaseCommits, type releases } from '@kitman/db'
-import { MissionEvents, Notifications, type MissionCompleted, type MissionCompletion } from '@kitman/tasks/application'
+import {
+  MissionEvents,
+  Notifications,
+  type MissionCompleted,
+  type MissionCompletion,
+  type MissionGateReady
+} from '@kitman/tasks/application'
 import { gatherBeforeCommit, type Gathering } from '@kitman/db/pg'
-import { makeMissionCompletion, TasksDb } from '@kitman/tasks/infrastructure'
+import { makeMissionCompletion } from '@kitman/tasks/infrastructure'
 import { and, eq, exists, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { KitmanDb } from './db'
 import { storeEventIn } from './event.service'
+import { inTasksDb } from './gate-standing'
 import { intakeIn } from './program-events'
-import { missionCompletedEvent, missionCompletedIdPrefix, missionCompletedScope } from './mission-event-names'
+import {
+  missionCompletedEvent,
+  missionCompletedIdPrefix,
+  missionCompletedScope,
+  missionGateReadyEvent,
+  missionGateReadyIdPrefix,
+  missionGateReadyScope
+} from './mission-event-names'
 import type { Transaction } from './program-journal'
 
-export { missionCompletedEvent } from './mission-event-names'
+export { missionCompletedEvent, missionGateReadyEvent } from './mission-event-names'
 
-const completedEvent = (completed: MissionCompleted): Event => {
-  const time = completed.at.toISOString()
-  const scope = `${missionCompletedScope}${completed.missionId}`
-  const id = `${missionCompletedIdPrefix}${completed.missionId}:${completed.revision}`
-  const producer = { kind: 'task_management', id: completed.workspaceId }
+type MissionEventOf = {
+  readonly eventType: string
+  readonly workspaceId: string
+  readonly missionId: string
+  readonly at: Date
+  /** Unique per occurrence within the Mission. */
+  readonly occurrence: string
+  readonly scope: string
+  readonly id: string
+  readonly version: number
+  readonly data: { readonly [key: string]: string }
+}
 
-  const data = {
+const completedEvent = (completed: MissionCompleted): Event =>
+  missionEvent({
+    eventType: missionCompletedEvent,
+    workspaceId: completed.workspaceId,
     missionId: completed.missionId,
-    ...(completed.visionId === undefined ? undefined : { visionId: completed.visionId }),
-    ...(completed.by.kind === 'auto' ? { by: 'auto' } : { by: 'person', personId: completed.by.userId })
-  }
+    at: completed.at,
+    occurrence: String(completed.revision),
+    scope: `${missionCompletedScope}${completed.missionId}`,
+    id: `${missionCompletedIdPrefix}${completed.missionId}:${completed.revision}`,
+    version: completed.revision,
+    data: {
+      missionId: completed.missionId,
+      ...(completed.visionId === undefined ? undefined : { visionId: completed.visionId }),
+      ...(completed.by.kind === 'auto' ? { by: 'auto' } : { by: 'person', personId: completed.by.userId })
+    }
+  })
+
+const gateReadyEvent = (ready: MissionGateReady): Event => {
+  const occurrence = `${ready.gateTaskId}:${ready.at.getTime()}`
+
+  return missionEvent({
+    eventType: missionGateReadyEvent,
+    workspaceId: ready.workspaceId,
+    missionId: ready.missionId,
+    at: ready.at,
+    occurrence,
+    scope: `${missionGateReadyScope}${ready.missionId}`,
+    id: `${missionGateReadyIdPrefix}${ready.missionId}:${occurrence}`,
+    version: ready.at.getTime(),
+    data: { missionId: ready.missionId, gateTaskId: ready.gateTaskId }
+  })
+}
+
+const missionEvent = (of: MissionEventOf): Event => {
+  const time = of.at.toISOString()
+  const { scope, id, data } = of
+  const producer = { kind: 'task_management', id: of.workspaceId }
 
   return {
     contractVersion: 'run.v1',
     id,
-    workspaceId: completed.workspaceId,
+    workspaceId: of.workspaceId,
     sourceKind: 'domain',
-    eventType: missionCompletedEvent,
+    eventType: of.eventType,
     source: {
       kind: 'domain',
       producer,
       transactionId: id,
       eventId: id,
-      aggregate: { kind: 'mission', id: completed.missionId },
-      aggregateVersion: completed.revision
+      aggregate: { kind: 'mission', id: of.missionId },
+      aggregateVersion: of.version
     },
     auth: { mode: 'transactional_outbox', producer, transactionId: id },
-    subject: { kind: 'mission', id: completed.missionId },
+    subject: { kind: 'mission', id: of.missionId },
     correlation: {},
     occurredAt: time,
     receivedAt: time,
-    ordering: { key: `mission:${completed.missionId}`, guarantee: 'transaction', gapPolicy: 'process_arrival' },
+    ordering: { key: `mission:${of.missionId}`, guarantee: 'transaction', gapPolicy: 'process_arrival' },
     payload: {
       schema: {
         kind: 'typebox_ref',
-        name: missionCompletedEvent,
+        name: of.eventType,
         version: '1',
-        sha256: canonicalSha256({ eventType: missionCompletedEvent, version: '1' })
+        sha256: canonicalSha256({ eventType: of.eventType, version: '1' })
       },
       data,
       digest: canonicalSha256(data)
     },
-    deduplication: { scope, keyDigest: canonicalSha256(String(completed.revision)), basis: 'transaction_event' },
+    deduplication: { scope, keyDigest: canonicalSha256(of.occurrence), basis: 'transaction_event' },
     createdAt: time
   }
 }
 
-const recorderOn = (tx: Transaction, notifications: typeof Notifications.Service) => ({
-  completed: (completed: MissionCompleted) =>
-    Effect.flatMap(storeEventIn(tx, completedEvent(completed)), event => intakeIn(tx, event)).pipe(
+const recorderOn = (tx: Transaction, notifications: typeof Notifications.Service) => {
+  const record = (occurrence: Event) =>
+    Effect.flatMap(storeEventIn(tx, occurrence), event => intakeIn(tx, event)).pipe(
       Effect.asVoid,
       Effect.provideService(Notifications, notifications),
       Effect.orDie
     )
-})
+
+  return {
+    completed: (completed: MissionCompleted) => record(completedEvent(completed)),
+    gateReady: (ready: MissionGateReady) =>
+      Effect.gen(function* () {
+        yield* record(gateReadyEvent(ready))
+
+        if (ready.addressee === undefined) return
+
+        yield* notifications.notify({
+          workspaceId: ready.workspaceId,
+          kind: 'gate_ready',
+          owner: ready.addressee,
+          subject: { kind: 'mission', id: ready.missionId },
+          cause: `gate_ready:${ready.gateTaskId}:${ready.at.getTime()}`,
+          payload: { projectId: ready.missionId, projectName: ready.missionName }
+        })
+      })
+  }
+}
 
 export const MissionEventsLive = Layer.effect(
   MissionEvents,
@@ -83,8 +155,7 @@ const completionIn = <A>(tx: Transaction, use: (completion: MissionCompletion['S
     const events = recorderOn(tx, yield* Notifications)
 
     return yield* Effect.flatMap(makeMissionCompletion, use).pipe(
-      // SAFETY: both are drizzle's effect-postgres database over the one PgClient; a transaction's handle takes the same queries.
-      Effect.provideService(TasksDb, tx as TasksDb['Service']),
+      inTasksDb(tx),
       Effect.provideService(MissionEvents, events)
     )
   })

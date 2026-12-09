@@ -285,13 +285,51 @@ export const taskClosed = (task: MissionTask) =>
   task.stateCategory === 'duplicate' ||
   (task.stateCategory === 'completed' && (task.delivery === undefined || task.delivery === 'released'))
 
+/** Whether a gate Task may start: every other Task of its Mission is closed, as done-when closes it. */
+export const gateReady = <T extends MissionTask>(gateTaskId: string | undefined, tasks: readonly T[]) => {
+  const notClosed = tasks.filter(task => task.id !== gateTaskId && !taskClosed(task))
+
+  return { ready: notClosed.length === 0, notClosed }
+}
+
 /**
  * Whether a Mission with this gate Task is done: the gate is completed and every other Task is closed. A prerelease
  * alone never closes a Task, and a Mission with no gate Task in it is never done.
  */
 export const missionDone = <T extends MissionTask>(gateTaskId: string | undefined, tasks: readonly T[]) => {
   const gate = tasks.find(task => task.id === gateTaskId)
-  const notClosed = tasks.filter(task => task.id !== gateTaskId && !taskClosed(task))
+  const { ready, notClosed } = gateReady(gateTaskId, tasks)
 
-  return { done: gate?.stateCategory === 'completed' && notClosed.length === 0, gate, notClosed }
+  return { done: gate?.stateCategory === 'completed' && ready, gate, notClosed }
+}
+
+export class GateNotReady extends Schema.TaggedError<GateNotReady>()('GateNotReady', {
+  taskId: Schema.String,
+  missionId: Schema.String,
+  /** How many other Tasks of the Mission are not yet closed by delivery status. */
+  notReleased: Schema.Int
+}) {
+  override get message() {
+    const open = this.notReleased === 1 ? '1 Task is' : `${this.notReleased} Tasks are`
+
+    return `The gate Task cannot start until every other Task of its Mission is released: ${open} not yet released`
+  }
+}
+
+export class GateInMilestone extends Schema.TaggedError<GateInMilestone>()('GateInMilestone', {
+  taskId: Schema.String,
+  missionId: Schema.String
+}) {
+  override get message() {
+    return "A Mission's gate Task is in no Milestone"
+  }
+}
+
+export class GateStartNotAllowed extends Schema.TaggedError<GateStartNotAllowed>()('GateStartNotAllowed', {
+  taskId: Schema.String,
+  missionId: Schema.String
+}) {
+  override get message() {
+    return "Only the Mission's lead, its Vision's owner, a Workspace admin or an agent of a Run one of them owns can start its gate Task"
+  }
 }

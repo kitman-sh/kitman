@@ -19,7 +19,14 @@ import { recordDispatchIn } from './admission-hold'
 import { changeRequestReadyIn } from './change-request-ready'
 import { recordDeployOfEventIn } from './deploy-records'
 import { KitmanDb } from './db'
-import { missionCompletedEvent, missionCompletedIdPrefix, missionCompletedScope } from './mission-event-names'
+import {
+  missionCompletedEvent,
+  missionCompletedIdPrefix,
+  missionCompletedScope,
+  missionGateReadyEvent,
+  missionGateReadyIdPrefix,
+  missionGateReadyScope
+} from './mission-event-names'
 import { ApplicationError, ApplicationNotFoundError, toApplicationError } from './errors'
 import { intakeIn, ProgramEvents, type ProgramStart } from './program-events'
 import type { Transaction } from './program-journal'
@@ -156,6 +163,21 @@ function validateAndAuthorize(input: { ingress: TriggerIngress; authorization: A
     throw new ApplicationError(
       'trigger_unauthorized',
       `Only Kitman records ${missionCompletedEvent}, as a Mission completes`
+    )
+  }
+
+  if (
+    (occurrence.eventType === missionGateReadyEvent ||
+      occurrence.deduplication.scope.startsWith(missionGateReadyScope) ||
+      occurrence.id.startsWith(missionGateReadyIdPrefix)) &&
+    (occurrence.source.kind !== 'domain' ||
+      occurrence.source.producer.kind !== 'task_management' ||
+      occurrence.eventType !== missionGateReadyEvent ||
+      occurrence.subject?.kind !== 'mission')
+  ) {
+    throw new ApplicationError(
+      'trigger_unauthorized',
+      `Only Kitman records ${missionGateReadyEvent}, as a Mission's gate Task becomes ready`
     )
   }
 

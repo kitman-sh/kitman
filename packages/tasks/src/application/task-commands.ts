@@ -15,6 +15,10 @@ import {
   DeclineTask,
   EditTask,
   evolveTask,
+  GateInMilestone,
+  GateNotReady,
+  GateStartNotAllowed,
+  isPickupState,
   MissionId,
   LabelId,
   lacksStatedScope,
@@ -68,6 +72,7 @@ import {
 } from '../domain'
 import {
   Ids,
+  MissionCompletion,
   MissionRepository,
   LabelRepository,
   TaskEventSink,
@@ -244,6 +249,9 @@ type Change = {
 
 type ChangeError = TaskNotFound | TaskError
 
+/** The causes of Kitman's own progress on a Run's work. */
+const progressCauses: ReadonlySet<TaskChangeCause['kind']> = new Set(['run', 'change_request', 'release'])
+
 export class TaskCommands extends Context.Service<
   TaskCommands,
   {
@@ -330,8 +338,69 @@ export const TaskCommandsLive = Layer.effect(
     const release = yield* taskRelease
     const pickUpLater = yield* madePickup
     const triageRules = yield* TriageRuleRepository
+    const completion = yield* MissionCompletion
 
     const now = currentDate
+
+    /** The person an actor is or acts for; an agent of a Run acts for the Run's Delivery Owner. */
+    const personBehind = (actor: Actor) =>
+      actor.type === 'human'
+        ? Effect.succeed<string | undefined>(actor.id)
+        : actor.onBehalfOf !== undefined
+          ? Effect.succeed<string | undefined>(actor.onBehalfOf)
+          : actor.type === 'agent' && actor.id.startsWith('run:')
+            ? missions.deliveryOwnerOf(actor.id.slice('run:'.length))
+            : Effect.succeed<string | undefined>(undefined)
+
+    /** Whoever may start a ready gate: the Mission's lead, its Vision's owner or an admin; Kitman itself too. */
+    const mayStartGate = (actor: Actor, workspaceId: string, missionId: MissionId) =>
+      Effect.gen(function* () {
+        if (actor.type === 'system') return true
+
+        const person = yield* personBehind(actor)
+
+        if (person === undefined) return false
+
+        const mission = Option.getOrUndefined(yield* missions.find(missionId))
+
+        if (mission?.leadId === person || (yield* missions.visionOwnerOf(missionId)) === person) return true
+
+        return (yield* directory.adminsOf(workspaceId)).includes(UserId.make(person))
+      })
+
+    const atWork = (team: Team, task: Task) => isPickupState(team, task.stateId) || task.stateCategory === 'started'
+
+    /**
+     * Refuses a gate Task into a Milestone, and from rest into a pickup or started state before it is ready or for
+     * someone who may not start it. Kitman's own progress on a Run's work passes: Run admission let it start.
+     */
+    const refuseGateChange = (
+      change: { readonly task: Task; readonly next: Task; readonly from: Team; readonly to: Team },
+      by: { readonly actor: Actor; readonly cause?: TaskChangeCause | undefined }
+    ) =>
+      Effect.gen(function* () {
+        const { task, next } = change
+        const entersMilestone = next.milestoneId !== undefined && next.milestoneId !== task.milestoneId
+        const progress = by.cause !== undefined && progressCauses.has(by.cause.kind)
+        const starts = !progress && atWork(change.to, next) && !atWork(change.from, task)
+
+        if (!entersMilestone && !starts) return
+
+        const gate = yield* completion.gateOf(task.id)
+
+        if (gate === undefined) return
+
+        if (entersMilestone) return yield* new GateInMilestone({ taskId: task.id, missionId: gate.missionId })
+
+        if (!gate.ready) {
+          const seen = yield* tasks.findAll(gate.notReleased)
+
+          return yield* new GateNotReady({ taskId: task.id, missionId: gate.missionId, notReleased: seen.length })
+        }
+
+        if (!(yield* mayStartGate(by.actor, task.workspaceId, gate.missionId)))
+          return yield* new GateStartNotAllowed({ taskId: task.id, missionId: gate.missionId })
+      })
 
     /** The facts a change naming people needs: which of them are in the Workspace, not every member. */
     const memberFacts = (workspaceId: string, userIds: readonly UserId[]) =>
@@ -376,6 +445,12 @@ export const TaskCommandsLive = Layer.effect(
         const next = events.reduce(evolveTask, task)
 
         if (next === undefined || events.length === 0) return task
+
+        const from = teamOf(task.teamId)
+        const to = teamOf(next.teamId)
+
+        if (from !== undefined && to !== undefined)
+          yield* refuseGateChange({ task, next, from, to }, { actor: { type: 'system', id: 'triage' } })
 
         if (!(yield* tasks.update(next, task.revision))) return yield* Effect.die(`Task ${task.id} changed in Triage`)
 
@@ -525,6 +600,8 @@ export const TaskCommandsLive = Layer.effect(
           const next = events.reduce(evolveTask, task)
 
           if (next === undefined || events.length === 0) return task
+
+          yield* refuseGateChange({ task, next, from: team, to: decided.destination?.team ?? team }, input)
 
           if (!(yield* tasks.update(next, task.revision)))
             return yield* new TaskChanged({

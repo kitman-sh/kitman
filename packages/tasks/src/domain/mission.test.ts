@@ -3,6 +3,7 @@ import {
   visionRollup,
   missionHealth,
   missionProgress,
+  gateReady,
   missionDone,
   MilestoneId,
   MissionId,
@@ -151,5 +152,15 @@ describe('Mission done-when', () => {
       gate: undefined,
       notClosed: []
     })
+  })
+})
+
+describe('gateReady', () => {
+  test('waits for every other Task to be closed by delivery status, never for the gate itself', () => {
+    const gate = { id: 'gate', stateCategory: 'backlog' } as const
+    const prereleased = { id: 'a', stateCategory: 'completed', delivery: 'unreleased' } as const
+
+    expect(gateReady('gate', [gate, prereleased])).toEqual({ ready: false, notClosed: [prereleased] })
+    expect(gateReady('gate', [gate, { ...prereleased, delivery: 'released' }])).toEqual({ ready: true, notClosed: [] })
   })
 })

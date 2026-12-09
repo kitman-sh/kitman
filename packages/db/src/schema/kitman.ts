@@ -654,6 +654,8 @@ export const missions = pgTable(
     visionId: text('vision_id').references((): AnyPgColumn => visions.id, { onDelete: 'set null' }),
     promise: text('promise'),
     gateTaskId: text('gate_task_id').references((): AnyPgColumn => tasks.id, { onDelete: 'set null' }),
+    /** The gate Task last recorded ready, so mission.gate_ready is recorded once per transition; null while not ready. */
+    gateReadyTaskId: text('gate_ready_task_id'),
     revision: integer('revision').default(1).notNull(),
     ...timestamps
   },

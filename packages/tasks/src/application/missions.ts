@@ -11,6 +11,7 @@ import {
   membersWithout,
   InvalidPlannedVersion,
   isPlannedVersion,
+  GateInMilestone,
   GateTaskNotAllowed,
   GateTaskNotInMission,
   MissionNotDone,
@@ -342,7 +343,7 @@ export class MissionCommands extends Context.Service<
   {
     readonly create: (
       input: InWorkspace & ByActor & typeof MissionCreate.Type
-    ) => Effect.Effect<MissionView, MemberNotInWorkspace | GateTaskNotAllowed | GateTaskNotInMission>
+    ) => Effect.Effect<MissionView, MemberNotInWorkspace | GateTaskNotAllowed | GateTaskNotInMission | GateInMilestone>
     readonly update: (
       input: OfProject & ByActor & typeof MissionEdit.Type
     ) => Effect.Effect<
@@ -354,6 +355,7 @@ export class MissionCommands extends Context.Service<
       | PlannedVersionNotAllowed
       | GateTaskNotAllowed
       | GateTaskNotInMission
+      | GateInMilestone
       | MissionNotDone
       | MissionNotActive
       | LeadTransferNotAllowed
@@ -704,11 +706,14 @@ export const MissionCommandsLive = Layer.effect(
       )
 
     const refuseOutsideGate = (project: { id: MissionId; name: string }, taskId: TaskId) =>
-      Effect.flatMap(tasks.find(taskId), found =>
-        Option.isSome(found) && found.value.projectId === project.id
-          ? Effect.void
-          : Effect.fail(new GateTaskNotInMission({ taskId, missionId: project.id, missionName: project.name }))
-      )
+      Effect.gen(function* () {
+        const found = Option.getOrUndefined(yield* tasks.find(taskId))
+
+        if (found === undefined || found.projectId !== project.id)
+          return yield* new GateTaskNotInMission({ taskId, missionId: project.id, missionName: project.name })
+
+        if (found.milestoneId !== undefined) return yield* new GateInMilestone({ taskId, missionId: project.id })
+      })
 
     /** Refuses completion while done-when does not hold, saying only what the caller's Teams let them see. */
     const refuseUndone = (missionId: MissionId, gateTaskId: TaskId) =>

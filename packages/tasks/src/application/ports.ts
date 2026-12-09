@@ -341,13 +341,36 @@ export type MissionCompleted = {
   readonly at: Date
 }
 
+/** A Mission's gate Task became ready: every other Task of the Mission is closed by delivery status. */
+export type MissionGateReady = {
+  readonly workspaceId: string
+  readonly missionId: MissionId
+  readonly missionName: string
+  readonly gateTaskId: TaskId
+  /** Who is told: the Mission's lead, else its Vision's owner; nobody when it has neither. */
+  readonly addressee?: UserId | undefined
+  readonly at: Date
+}
+
 /**
  * Records `mission.completed` in the transaction that completes the Mission, so Loops start from it. Without
  * orchestration it records nothing.
  */
 export const MissionEvents = Context.Reference<{
   readonly completed: (event: MissionCompleted) => Effect.Effect<void>
-}>('@kitman/tasks/MissionEvents', { defaultValue: () => ({ completed: () => Effect.void }) })
+  /** Records `mission.gate_ready` and tells the addressee, once per transition to ready. */
+  readonly gateReady: (event: MissionGateReady) => Effect.Effect<void>
+}>('@kitman/tasks/MissionEvents', {
+  defaultValue: () => ({ completed: () => Effect.void, gateReady: () => Effect.void })
+})
+
+/** The gate Task's Mission and whether the gate may start. */
+export type GateStanding = {
+  readonly missionId: MissionId
+  readonly ready: boolean
+  /** The other Tasks of the Mission not yet closed by delivery status, whoever can see them. */
+  readonly notReleased: readonly TaskId[]
+}
 
 /** Whether a Mission's done-when holds, and if not, what holds it open, whoever can see it. */
 export type MissionStanding = {
@@ -376,10 +399,12 @@ export class MissionCompletion extends Context.Service<
       input: { readonly from: 'active' | 'open'; readonly by: MissionCompletedBy }
     ) => Effect.Effect<boolean>
     /**
-     * Clears each Mission's gate that left it, then completes each that is active, has a gate Task and whose
-     * done-when holds.
+     * Clears each Mission's gate that left it, records each gate that became ready, then completes each that is
+     * active, has a gate Task and whose done-when holds.
      */
     readonly settle: (missionIds: readonly MissionId[]) => Effect.Effect<void>
+    /** The Mission this Task gates and whether it is ready; none when it gates no Mission. */
+    readonly gateOf: (taskId: TaskId) => Effect.Effect<GateStanding | undefined>
     /** Settles the Missions these Tasks are in. */
     readonly settleTasks: (taskIds: readonly string[]) => Effect.Effect<void>
   }

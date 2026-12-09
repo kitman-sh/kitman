@@ -48,6 +48,7 @@ import { withPlanReviewed } from '../plan-reviewed'
 import { withTaskCriteria } from '../task-criteria'
 import { withTaskOutOfScope } from '../task-out-of-scope'
 import { ApplicationError } from '../errors'
+import { refuseUnreadyGateIn } from '../gate-standing'
 import { notifyIfNoRunner, resolveTakenOn, resolveTask } from '../notifications'
 import { declaredSecrets, devLoop, kitPins, resolveProgramLoop } from '../loop-catalog'
 import { refuseNewRunIn } from '../admission-hold'
@@ -695,6 +696,14 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
 
     const now = yield* currentDate
     const overridden = yield* holdForBlockers(tx, requested)
+
+    if (requested.parent === undefined)
+      yield* refuseUnreadyGateIn(
+        tx,
+        requested,
+        requested.taskId ?? (yield* inputTaskId(tx, requested.workspaceId, requested.input))
+      )
+
     const scoped = yield* withTaskTeam(tx, requested)
 
     const requester = {

@@ -615,7 +615,8 @@ const releasesOfMission = (tx: Transaction, projectId: string, closings: readonl
       .select({
         version: missions.plannedVersion,
         trigger: missions.releaseTrigger,
-        targetBranch: missions.targetBranch
+        targetBranch: missions.targetBranch,
+        gateTaskId: missions.gateTaskId
       })
       .from(missions)
       .where(and(eq(missions.id, projectId), eq(missions.workspaceId, workspaceId)))
@@ -653,7 +654,11 @@ const releasesOfMission = (tx: Transaction, projectId: string, closings: readonl
       inMission.filter(entry => milestoneId !== undefined && entry.milestoneId === milestoneId)
 
     const completed = (entries: readonly MissionTask[]) => entries.filter(entry => entry.category === 'completed')
-    const closesMission = closesScope(inMission.map(entry => entry.category))
+
+    // The gate Task proves the released work, so the Release that ships it does not wait for it.
+    const closesMission = closesScope(
+      inMission.filter(entry => entry.id !== project.gateTaskId).map(entry => entry.category)
+    )
 
     // Each Milestone once, where its last Task closed it, so the last to close releases with the Project's close.
     const closedMilestones = new Map<string, Closing>()

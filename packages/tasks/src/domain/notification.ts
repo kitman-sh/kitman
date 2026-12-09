@@ -22,7 +22,8 @@ export const NotificationKind = Schema.Literals([
   'update_drafted',
   'runner_problem',
   'delivery_conflicted',
-  'idea_drafted'
+  'idea_drafted',
+  'gate_ready'
 ])
 
 export type NotificationKind = typeof NotificationKind.Type
@@ -72,7 +73,7 @@ export type NotificationCause = { readonly actor?: Actor } & (
   | { readonly kind: 'assigned'; readonly assignee: UserId }
   | { readonly kind: 'mentioned'; readonly mentioned: readonly UserId[] }
   | { readonly kind: TaskNews; readonly subscribers: readonly UserId[] }
-  | { readonly kind: 'update_drafted'; readonly owner: UserId }
+  | { readonly kind: 'update_drafted' | 'gate_ready'; readonly owner: UserId }
   | { readonly kind: 'runner_problem'; readonly recipients: readonly UserId[] }
   | { readonly kind: 'delivery_conflicted'; readonly lead: UserId }
 )
@@ -88,6 +89,7 @@ const people = (cause: NotificationCause): readonly (UserId | undefined)[] => {
     case 'assigned':
       return [cause.assignee]
     case 'update_drafted':
+    case 'gate_ready':
       return [cause.owner]
     case 'mentioned':
       return cause.mentioned

@@ -25,7 +25,8 @@ export const NotificationKinds = [
   'update_drafted',
   'runner_problem',
   'delivery_conflicted',
-  'idea_drafted'
+  'idea_drafted',
+  'gate_ready'
 ] as const
 
 export type NotificationKind = (typeof NotificationKinds)[number]
@@ -371,6 +372,12 @@ export const renderNotification = (notification: {
         title: 'An agent drafted an idea for Kitman',
         body: about(`${loop} drafted it; read, edit and send it as your own, or discard it.`),
         link: '/settings/feedback'
+      }
+    case 'gate_ready':
+      return {
+        title: `Gate ready: ${payload.projectName ?? 'a Mission'}`,
+        body: 'Every other Task of the Mission is released, so its gate Task can start.',
+        link: `/missions/${encodeURIComponent(payload.projectId ?? subject.id)}`
       }
     case 'update_drafted':
       return {

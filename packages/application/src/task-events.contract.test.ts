@@ -606,6 +606,58 @@ contract('Task Events reach Event admission on Postgres', () => {
     })
   )
 
+  it.effect('records the Mission-close release.due once every Task but its open gate Task is done', () =>
+    Effect.gen(function* () {
+      const { workspaceId, ada, as, team } = yield* workspace('GateOpen')
+
+      const work = yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+          const commands = yield* TaskCommands
+          const missionCommands = yield* ProjectCommands
+          const actor = as(ada)
+          const created = yield* missionCommands.create({ workspaceId, actor, name: '1.0.0' })
+
+          yield* db
+            .insert(teamDeliverySettings)
+            .values({ teamId: team.id, workspaceId, releaseTrigger: 'mission' })
+            .onConflictDoUpdate({ target: teamDeliverySettings.teamId, set: { releaseTrigger: 'mission' } })
+
+          const [work, gate] = yield* Effect.forEach(['Build it', 'Prove it'], title =>
+            Effect.flatMap(
+              commands.create({ workspaceId, teamId: team.id, title, origin: { kind: 'manual' }, actor }),
+              task => commands.plan({ workspaceId, taskId: task.id, projectId: created.id, actor })
+            )
+          )
+
+          if (work === undefined || gate === undefined) return yield* Effect.die('no Tasks')
+
+          yield* missionCommands.update({ workspaceId, projectId: created.id, actor, gateTaskId: gate.id })
+
+          return { work, missionId: created.id }
+        })
+      )
+
+      const done = team.states.find(state => state.name === 'Done')
+
+      if (done === undefined) return yield* Effect.die('no Done')
+
+      yield* run(
+        Effect.flatMap(TaskCommands, commands =>
+          commands.changeState({ workspaceId, taskId: work.work.id, stateId: done.id, actor: as(ada) })
+        )
+      )
+
+      const due = (yield* eventsOf(workspaceId)).filter(event => event.eventType === 'release.due')
+
+      expect(due).toHaveLength(1)
+      expect(due[0]?.data).toMatchObject({
+        closesMission: true,
+        releaseScope: { kind: 'mission', missionId: work.missionId, tasks: [{ id: work.work.id }] }
+      })
+    })
+  )
+
   it.effect('records no release.due for a closed Milestone or Project while its Team releases by hand', () =>
     Effect.gen(function* () {
       const { workspaceId, ada, as, team } = yield* workspace('Manual')
