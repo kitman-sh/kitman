@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
-export {}
+
+/** The Repository Profile evaluator the binary carries for the Runner, the CLI and CI (ADR-0112), loaded on first use. */
+export const loadRepositoryEvaluator = () => import('@kitman-sh/sdk/repository/evaluate')
 
 const args = process.argv.slice(2)
 

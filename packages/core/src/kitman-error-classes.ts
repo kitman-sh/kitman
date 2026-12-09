@@ -155,6 +155,7 @@ export const kitmanErrorClasses = [
   'RelationToSelf',
   'ReplayDiverged',
   'RepoMaterializationError',
+  'RepositoryConfigInvalid',
   'RepositoryNotFound',
   'ResearchQuestionMissing',
   'ReviewBaseUnpinned',

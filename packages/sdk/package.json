@@ -9,7 +9,9 @@
     "./loop": "./src/loop/index.ts",
     "./loop/internal": "./src/loop/internal.ts",
     "./program": "./src/program/index.ts",
-    "./build": "./src/build/index.ts"
+    "./build": "./src/build/index.ts",
+    "./repository": "./src/repository/index.ts",
+    "./repository/evaluate": "./src/repository/evaluate.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",
@@ -18,10 +20,13 @@
   },
   "dependencies": {
     "@effect/platform-bun": "4.1.2",
+    "@jitl/quickjs-singlefile-mjs-release-sync": "0.32.0",
     "@kitman/core": "workspace:*",
     "@kitman/live": "workspace:*",
     "@kitman/tasks": "workspace:*",
+    "acorn": "8.19.0",
     "effect": "4.1.2",
-    "oxc-parser": "^0.157.0"
+    "oxc-parser": "^0.157.0",
+    "quickjs-emscripten-core": "0.32.0"
   }
 }

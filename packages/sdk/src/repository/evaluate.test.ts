@@ -1,0 +1,403 @@
+import * as BunServices from '@effect/platform-bun/BunServices'
+import { describe, expect, it } from '@effect/vitest'
+import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+import * as Option from 'effect/Option'
+import * as Path from 'effect/Path'
+import { evaluateRepositoryConfig, findRepositoryConfig, RepositoryConfigInvalid } from './evaluate'
+import * as repository from './index'
+import { sdkModuleExports } from './sandbox'
+
+/**
+ * A checkout holding `files`, with no package.json or node_modules unless given, beside `outside.json` and an
+ * `outside` directory that are not part of it. Both live in one scoped directory.
+ */
+const checkout = (files: Readonly<Record<string, string>>, links: Readonly<Record<string, string>> = {}) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const base = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-repository-' })
+    const root = path.join(base, 'checkout')
+
+    yield* fs.makeDirectory(path.join(base, 'outside'), { recursive: true })
+    yield* fs.writeFileString(path.join(base, 'outside.json'), '"outside"')
+    yield* fs.writeFileString(
+      path.join(base, 'outside', 'kitman.config.ts'),
+      "import { defineRepository } from '@kitman-sh/sdk/repository'\nexport default defineRepository({})\n"
+    )
+
+    for (const [file, content] of Object.entries(files)) {
+      yield* fs.makeDirectory(path.dirname(path.join(root, file)), { recursive: true })
+      yield* fs.writeFileString(path.join(root, file), content)
+    }
+
+    for (const [link, target] of Object.entries(links)) {
+      yield* fs.makeDirectory(path.dirname(path.join(root, link)), { recursive: true })
+      yield* fs.symlink(target, path.join(root, link))
+    }
+
+    return root
+  })
+
+const sdkImport = "import { defineRepository } from '@kitman-sh/sdk/repository'\n"
+
+const failure = (files: Readonly<Record<string, string>>, links: Readonly<Record<string, string>> = {}) =>
+  checkout(files, links).pipe(
+    Effect.flatMap(root => Effect.flip(evaluateRepositoryConfig(root, 'kitman.config.ts'))),
+    Effect.tap(error => Effect.sync(() => expect(error).toBeInstanceOf(RepositoryConfigInvalid)))
+  )
+
+describe('defineRepository', () => {
+  it('types an inline start command with its URL beside other commands', () => {
+    const config = repository.defineRepository({
+      commands: {
+        start: { command: 'go run .', url: 'http://localhost:8080' },
+        setup: 'go mod download',
+        seed: 'go run ./seed'
+      }
+    })
+
+    expect(config.commands?.start).toEqual({ command: 'go run .', url: 'http://localhost:8080' })
+  })
+
+  it('exports at runtime what the evaluator supplies as @kitman-sh/sdk/repository', () => {
+    expect(Object.keys(repository).sort()).toEqual([...sdkModuleExports].sort())
+  })
+})
+
+describe('evaluateRepositoryConfig', () => {
+  it.live('evaluates a config with no package.json or node_modules to its Repository Profile', () =>
+    Effect.gen(function* () {
+      const root = yield* checkout({
+        'kitman.config.ts': [
+          "import { defineRepository, reservedCommandNames } from '@kitman-sh/sdk/repository'",
+          "import type { RepositoryCheck } from '@kitman-sh/sdk/repository'",
+          "import { testCommand } from './kitman/commands'",
+          "import hosts from './..tools/hosts.json'",
+          '',
+          "const lint: RepositoryCheck = { command: 'golangci-lint run', directory: 'cmd', secrets: ['LINT_TOKEN'] }",
+          '',
+          'export default defineRepository({',
+          '  checks: { test: testCommand, lint },',
+          '  commands: { setup: "go mod download", start: { command: "go run .", url: "http://localhost:8080" }, seed: "go run ./seed" },',
+          '  constraints: [`Reserved commands: ${reservedCommandNames.join(", ")}`],',
+          '  network: hosts,',
+          '  sandbox: { services: [{ kind: "postgres", checks: ["test"] }] }',
+          '})',
+          ''
+        ].join('\n'),
+        'kitman/commands.ts': "export const testCommand: string = ['go', 'test', './...'].join(' ')\n",
+        '..tools/hosts.json': '["proxy.golang.org"]'
+      })
+
+      expect(yield* evaluateRepositoryConfig(root, 'kitman.config.ts')).toEqual({
+        checks: {
+          test: 'go test ./...',
+          lint: { command: 'golangci-lint run', directory: 'cmd', secrets: ['LINT_TOKEN'] }
+        },
+        commands: {
+          setup: 'go mod download',
+          start: { command: 'go run .', url: 'http://localhost:8080' },
+          seed: 'go run ./seed'
+        },
+        constraints: ['Reserved commands: setup, start, after-merge, deploy'],
+        network: ['proxy.golang.org'],
+        sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] }
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each<readonly [string, string, RegExp]>([
+    ['reaches the network', "fetch('https://example.com')\nexport default defineRepository({})", /reaches for fetch/],
+    [
+      'imports from the network',
+      "import x from 'https://example.com/x.js'\nexport default defineRepository({ constraints: [x] })",
+      /imports https:\/\/example\.com\/x\.js/
+    ],
+    [
+      'reads the environment',
+      'export default defineRepository({ constraints: [process.env.HOME] })',
+      /reaches for process/
+    ],
+    [
+      'reads NODE_ENV',
+      'export default defineRepository({ constraints: [process.env.NODE_ENV] })',
+      /reaches for process/
+    ],
+    [
+      'reads the environment through Bun',
+      'export default defineRepository({ constraints: [Bun.env.HOME] })',
+      /reaches for Bun/
+    ],
+    [
+      'reaches the host through the global object',
+      "export default defineRepository({ constraints: [globalThis.constructor.constructor('return process')().env.HOME] })",
+      /reaches for process/
+    ],
+    [
+      'reads the environment in work it discards',
+      'Promise.resolve().then(() => process.env.HOME).catch(() => undefined)\nexport default defineRepository({})',
+      /reaches for process/
+    ],
+    [
+      'reads the environment in a catch block',
+      'let home = "none"\ntry { home = process.env.HOME } catch {}\nexport default defineRepository({ constraints: [home] })',
+      /reaches for process/
+    ],
+    [
+      'imports a runtime module',
+      "import { writeFileSync } from 'node:fs'\nwriteFileSync('written', 'x')\nexport default defineRepository({})",
+      /imports node:fs/
+    ],
+    [
+      'imports a runtime module it does not use',
+      "import { writeFileSync } from 'node:fs'\nexport default defineRepository({})",
+      /imports node:fs/
+    ],
+    [
+      'imports a package',
+      "import * as Effect from 'effect/Effect'\nexport default defineRepository({ constraints: [String(Effect)] })",
+      /imports effect\/Effect/
+    ],
+    [
+      'imports an absolute path',
+      "import x from '/etc/hostname'\nexport default defineRepository({ constraints: [x] })",
+      /imports \/etc\/hostname/
+    ],
+    [
+      'imports a file outside the checkout',
+      "import x from '../outside.json'\nexport default defineRepository({ constraints: [x] })",
+      /outside the checkout/
+    ],
+    [
+      'imports a link that leads outside the checkout',
+      "import x from './linked.json'\nexport default defineRepository({ constraints: [x] })",
+      /linked\.json leads outside the checkout/
+    ],
+    [
+      'imports with import()',
+      "const x = await import('./write.ts')\nexport default defineRepository({})",
+      /imports \.\/write\.ts with import\(\)/
+    ],
+    [
+      'imports a computed specifier at runtime',
+      'eval(\'imp\' + \'ort("./wri" + "te.ts")\').catch(() => undefined)\nexport default defineRepository({})',
+      /imports \.\/write\.ts/
+    ],
+    [
+      'runs a macro',
+      "import { write } from './write.ts' with { type: 'macro' }\nexport default defineRepository({ constraints: [write()] })",
+      /Macros are disabled/
+    ],
+    ['never finishes', 'while (true) {}\nexport default defineRepository({})', /did not finish/],
+    [
+      'queues promise jobs without end',
+      'const again = () => Promise.resolve().then(again)\nagain()\nexport default defineRepository({})',
+      /queues more than 100000 promise jobs/
+    ],
+    ['awaits forever', 'await new Promise(() => {})\nexport default defineRepository({})', /never settles/],
+    [
+      'exhausts its memory',
+      "const held = []\nfor (;;) held.push('x'.repeat(1_000_000) + held.length)\nexport default defineRepository({})",
+      /out of memory|did not finish/
+    ],
+    ['has no default export', 'export const config = defineRepository({})', /no default export/],
+    [
+      'default-exports a value defineRepository did not return',
+      'export default { checks: { test: "go test ./..." } }',
+      /not what defineRepository from @kitman-sh\/sdk\/repository returns/
+    ],
+    [
+      'holds a function',
+      'export default defineRepository({ commands: { seed: () => "go run ./seed" } })',
+      /^commands\.seed is a function, not a plain value$/
+    ],
+    [
+      'holds a symbol key',
+      "export default defineRepository({ checks: { [Symbol('test')]: 'go test' } })",
+      /^checks has a symbol key/
+    ],
+    [
+      'holds a named key on an array',
+      "const constraints = Object.assign(['Keep it stable'], { extra: 'x' })\nexport default defineRepository({ constraints })",
+      /^constraints\.extra is a named key of an array/
+    ]
+  ])(
+    'fails when the config %s',
+    ([, config, reason]) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const path = yield* Path.Path
+
+        const root = yield* checkout(
+          {
+            'kitman.config.ts': sdkImport + config,
+            'write.ts':
+              "import { writeFileSync } from 'node:fs'\nexport const write = () => { writeFileSync('written', 'x'); return 'x' }\n"
+          },
+          { 'linked.json': '../outside.json' }
+        )
+
+        const error = yield* Effect.flip(evaluateRepositoryConfig(root, 'kitman.config.ts'))
+
+        expect(error).toBeInstanceOf(RepositoryConfigInvalid)
+        expect(error.reason).toMatch(reason)
+        expect(yield* fs.exists(path.join(root, 'written'))).toBe(false)
+        expect(yield* fs.exists('written')).toBe(false)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    20_000
+  )
+
+  it.live('fails with the key path of each unknown key and wrong type', () =>
+    Effect.gen(function* () {
+      const error = yield* failure({
+        'kitman.config.ts': [
+          sdkImport,
+          'const config = {',
+          '  checks: { test: { command: "go test ./...", retries: 2 }, lint: 3, "unit.api": { command: "go test", directory: 3 } },',
+          '  commands: { start: { command: "go run ." }, seed: { command: "go run ./seed", cwd: "seed" }, "after-merge": 4 },',
+          '  sandbox: { services: [{ kind: "mysql", checks: ["test"] }] },',
+          '  network: ["not a host"],',
+          '  constraints: undefined,',
+          '  colour: "red",',
+          '  shade: undefined,',
+          '  "": "empty"',
+          '}',
+          'Object.defineProperty(config, "__proto__", { value: "x", enumerable: true })',
+          'export default defineRepository(config)'
+        ].join('\n')
+      })
+
+      expect(error.reason.split('; ')).toEqual(
+        expect.arrayContaining([
+          'colour: is not a key Kitman knows',
+          'shade: is not a key Kitman knows',
+          '[""]: is not a key Kitman knows',
+          '__proto__: is not a key Kitman knows',
+          expect.stringMatching(/^constraints: Expected/),
+          'checks.test.retries: is not a key Kitman knows',
+          expect.stringMatching(/^checks\.lint: Expected/),
+          expect.stringMatching(/^checks\["unit\.api"\]\.directory: Expected/),
+          expect.stringMatching(/^commands\.start\.url: /),
+          'commands.seed.cwd: is not a key Kitman knows',
+          expect.stringMatching(/^commands\["after-merge"\]: Expected/),
+          expect.stringMatching(/^sandbox\.services\[0\]\.kind: Expected "postgres"/),
+          expect.stringMatching(/^network\[0\]: /)
+        ])
+      )
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('fails when the start command has no http or https URL', () =>
+    Effect.gen(function* () {
+      const error = yield* failure({
+        'kitman.config.ts':
+          sdkImport +
+          'export default defineRepository({ commands: { start: { command: "go run .", url: "not a URL" } } })'
+      })
+
+      expect(error.reason).toBe('commands.start.url: Expected an http or https URL')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('fails when another command carries a URL', () =>
+    Effect.gen(function* () {
+      const error = yield* failure({
+        'kitman.config.ts':
+          sdkImport +
+          'export default defineRepository({ commands: { seed: { command: "go run ./seed", url: "http://localhost" } } })'
+      })
+
+      expect(error.reason).toMatch(/commands\.seed/)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('findRepositoryConfig', () => {
+  const repositoryConfig = sdkImport + 'export default defineRepository({})\n'
+
+  const kitConfig = "import { defineKit } from '@kitman-sh/sdk/loop'\nexport default defineKit({ loops: [] })\n"
+
+  it.live.each([
+    ['the root', '', 'kitman.config.ts'],
+    ['a package with its own config', 'packages/api', 'packages/api/kitman.config.ts'],
+    ['a directory inside a package with a config', 'packages/api/src/routes', 'packages/api/kitman.config.ts'],
+    ['a package without one, under the root', 'packages/web', 'kitman.config.ts'],
+    ['a Kit, whose config is skipped', 'kits/house/loops', 'kitman.config.ts'],
+    ['a Kit that re-exports its default from a helper', 'kits/reexported', 'kitman.config.ts'],
+    ['a Kit that default-exports an imported declaration', 'kits/imported', 'kitman.config.ts'],
+    ['a Kit that calls defineKit through a namespace', 'kits/namespaced', 'kitman.config.ts'],
+    ['a config that quotes the Kit import in a comment', 'packages/quoted', 'packages/quoted/kitman.config.ts'],
+    ['a directory whose name starts with two dots', '..tools/sub', '..tools/kitman.config.ts']
+  ])('applies the nearest config at or above %s', ([, prefix, expected]) =>
+    Effect.gen(function* () {
+      const root = yield* checkout({
+        'kitman.config.ts': repositoryConfig,
+        'packages/api/kitman.config.ts': repositoryConfig,
+        'packages/api/src/routes/index.ts': '',
+        'packages/web/index.ts': '',
+        'packages/quoted/kitman.config.ts':
+          "// Not a Kit: import { defineKit } from '@kitman-sh/sdk/loop'; export default defineKit()\n" +
+          repositoryConfig,
+        'kits/house/kitman.config.ts': kitConfig,
+        'kits/house/loops/index.ts': '',
+        'kits/reexported/kitman.config.ts': "export { default } from './kit'\n",
+        'kits/reexported/kit.ts': kitConfig,
+        'kits/imported/kitman.config.ts': "import kit from './kit'\nexport default kit\n",
+        'kits/imported/kit.ts':
+          "import { defineKit } from '@kitman-sh/sdk/loop'\nconst kit = defineKit({})\nexport default kit\n",
+        'kits/namespaced/kitman.config.ts':
+          "import * as sdk from '@kitman-sh/sdk/loop'\nexport default sdk.defineKit({})\n",
+        '..tools/kitman.config.ts': repositoryConfig,
+        '..tools/sub/index.ts': ''
+      })
+
+      expect(yield* findRepositoryConfig(root, prefix)).toEqual(Option.some(expected))
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('finds none when only a Kit declares itself at or above the prefix', () =>
+    Effect.gen(function* () {
+      const root = yield* checkout({ 'kitman.config.ts': kitConfig, 'loops/index.ts': '' })
+
+      expect(yield* findRepositoryConfig(root, 'loops')).toEqual(Option.none())
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('refuses a prefix outside the checkout', () =>
+    Effect.gen(function* () {
+      const root = yield* checkout({ 'kitman.config.ts': repositoryConfig })
+
+      expect(yield* Effect.flip(findRepositoryConfig(root, '../elsewhere'))).toBeInstanceOf(RepositoryConfigInvalid)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live.each<readonly [string, Readonly<Record<string, string>>, string, RegExp]>([
+    [
+      'a config that links outside the checkout',
+      { 'packages/api/kitman.config.ts': '../../../outside/kitman.config.ts' },
+      'packages/api',
+      /leads outside the checkout/
+    ],
+    [
+      'a prefix directory that links outside the checkout',
+      { 'packages/linked': '../../outside' },
+      'packages/linked',
+      /leads outside the checkout/
+    ],
+    [
+      'a config that cannot be read',
+      { 'packages/api/kitman.config.ts': 'kitman.config.ts' },
+      'packages/api',
+      /cannot be read/
+    ]
+  ])('fails, rather than applying an ancestor, at %s', ([, links, prefix, reason]) =>
+    Effect.gen(function* () {
+      const root = yield* checkout({ 'kitman.config.ts': repositoryConfig }, links)
+      const error = yield* Effect.flip(findRepositoryConfig(root, prefix))
+
+      expect(error).toBeInstanceOf(RepositoryConfigInvalid)
+      expect(error.reason).toMatch(reason)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})

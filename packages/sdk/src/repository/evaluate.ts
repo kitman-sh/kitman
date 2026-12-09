@@ -1,0 +1,210 @@
+import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+import * as Option from 'effect/Option'
+import * as Path from 'effect/Path'
+import * as Predicate from 'effect/Predicate'
+import * as Schema from 'effect/Schema'
+import * as SchemaIssue from 'effect/SchemaIssue'
+import { isRelativeSpecifier, locateInCheckout, readInCheckout, resolveInCheckout } from './checkout'
+import { RepositoryConfigInvalid } from './errors'
+import { importRefused, repositorySdkModule, runInSandbox, type GuestModule } from './sandbox'
+import { RepositoryProfile } from './schema'
+import { scanImports, scriptLanguages, transpile } from './transpile'
+
+export { findRepositoryConfig, repositoryConfigFile } from './discover'
+
+export { RepositoryConfigInvalid } from './errors'
+
+export { repositorySdkModule } from './sandbox'
+
+const moduleLimit = 256
+
+const JsonString = Schema.fromJsonString(Schema.String)
+
+const sourceLimitCharacters = 4 * 1024 * 1024
+
+/**
+ * The config at `entry` and every file it imports, read from the checkout and transpiled here, by id. Only the SDK
+ * module and relative files inside the checkout may be imported, and only by a static import.
+ */
+const loadModules = (checkout: string, entry: string) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    const idOf = (real: string) => `./${path.relative(checkout, real).split(path.sep).join('/')}`
+    const modules = new Map<string, GuestModule>()
+    const pending = [entry]
+    let characters = 0
+
+    for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+      const real = next
+      const id = idOf(real)
+
+      if (modules.has(id)) continue
+
+      if (modules.size === moduleLimit) return yield* Effect.fail(`it imports more than ${moduleLimit} files`)
+
+      const text = yield* readInCheckout(checkout, real)
+
+      characters += text.length
+
+      if (characters > sourceLimitCharacters)
+        return yield* Effect.fail(`its files hold more than ${sourceLimitCharacters} characters`)
+
+      const extension = path.extname(real)
+
+      if (extension === '.json') {
+        yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(text).pipe(
+          Effect.mapError(() => `${id} is not JSON`)
+        )
+
+        const literal = yield* Schema.encodeEffect(JsonString)(text).pipe(Effect.mapError(() => `${id} is not JSON`))
+
+        modules.set(id, { source: `export default JSON.parse(${literal});\n`, imports: new Map() })
+        continue
+      }
+
+      const language = scriptLanguages.get(extension)
+
+      if (language === undefined)
+        return yield* Effect.fail(`it imports ${id}, which is not TypeScript, JavaScript or JSON`)
+
+      const source = yield* transpile(id, text, language)
+      const scanned = yield* scanImports(id, text, language)
+      const unsupported = scanned.find(scan => scan.kind !== 'import-statement')
+
+      if (unsupported !== undefined)
+        return yield* Effect.fail(
+          `${id} imports ${unsupported.path} with ${unsupported.kind === 'dynamic-import' ? 'import()' : 'require()'}; a repository config may use only static imports`
+        )
+
+      const imports = new Map<string, string>()
+
+      for (const { path: specifier } of scanned) {
+        if (specifier === repositorySdkModule) {
+          imports.set(specifier, specifier)
+          continue
+        }
+
+        if (!isRelativeSpecifier(specifier)) return yield* Effect.fail(importRefused(specifier))
+
+        const target = yield* resolveInCheckout(checkout, real, specifier)
+
+        imports.set(specifier, idOf(target))
+        pending.push(target)
+      }
+
+      modules.set(id, { source, imports })
+    }
+
+    return { modules, entry: idOf(entry) }
+  })
+
+/** The guest's encoding of a plain value, which keeps an own key whose value is undefined, and `__proto__` as a key. */
+type Encoded =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly ['u']
+  | readonly ['a', ReadonlyArray<Encoded>]
+  | readonly ['o', ReadonlyArray<readonly [string, Encoded]>]
+
+const Encoded: Schema.Codec<Encoded> = Schema.Union([
+  Schema.String,
+  Schema.Finite,
+  Schema.Boolean,
+  Schema.Null,
+  Schema.Tuple([Schema.Literal('u')]),
+  Schema.Tuple([Schema.Literal('a'), Schema.Array(Schema.suspend(() => Encoded))]),
+  Schema.Tuple([Schema.Literal('o'), Schema.Array(Schema.Tuple([Schema.String, Schema.suspend(() => Encoded)]))])
+])
+
+const Outcome = Schema.fromJsonString(
+  Schema.Union([Schema.Struct({ value: Encoded }), Schema.Struct({ refused: Schema.String })])
+)
+
+type Plain = string | number | boolean | null | undefined | ReadonlyArray<Plain> | { readonly [key: string]: Plain }
+
+const plainOf = (node: Encoded): Plain => {
+  if (!Array.isArray(node)) return node
+
+  if (node[0] === 'u') return undefined
+
+  if (node[0] === 'a') return node[1].map(plainOf)
+
+  const value: { [key: string]: Plain } = {}
+
+  for (const [key, item] of node[1])
+    Object.defineProperty(value, key, { value: plainOf(item), enumerable: true, writable: true, configurable: true })
+
+  return value
+}
+
+const evaluatedValue = (text: string) =>
+  Schema.decodeEffect(Outcome)(text).pipe(
+    Effect.mapError(() => 'it does not evaluate to a readable value'),
+    Effect.flatMap(outcome =>
+      'refused' in outcome ? Effect.fail(outcome.refused) : Effect.succeed(plainOf(outcome.value))
+    )
+  )
+
+const issueFormatter = SchemaIssue.makeFormatterStandardSchemaV1()
+
+const identifier = /^[A-Za-z_$][\w$]*$/u
+
+/** The key path the guest also writes: `checks["unit.api"].directory`, `sandbox.services[0].kind`. */
+const keyPath = (path: readonly PropertyKey[]) =>
+  path.reduce<string>((joined, key) => {
+    if (Predicate.isNumber(key)) return `${joined}[${key}]`
+
+    const name = String(key)
+
+    return Predicate.isString(key) && identifier.test(name)
+      ? joined === ''
+        ? name
+        : `${joined}.${name}`
+      : `${joined}[${JSON.stringify(name)}]`
+  }, '')
+
+const refusals = (error: Schema.SchemaError) => [
+  ...new Set(
+    issueFormatter(error.issue).issues.map(issue => {
+      const at = keyPath((issue.path ?? []).map(segment => (Predicate.isPropertyKey(segment) ? segment : segment.key)))
+      const message = issue.message === 'Expected no excess property' ? 'is not a key Kitman knows' : issue.message
+
+      return at === '' ? message : `${at}: ${message}`
+    })
+  )
+]
+
+/**
+ * The Repository Profile that `file`, a path in the checkout at `root`, evaluates to. The checkout's files are read
+ * here; the config runs in a sandbox without the network, the environment or the checkout, so it needs neither Node
+ * nor the repository's dependencies.
+ */
+export const evaluateRepositoryConfig = (root: string, file: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const fail = (reason: string) => new RepositoryConfigInvalid({ file, reason })
+    const checkout = yield* fs.realPath(root).pipe(Effect.mapError(error => fail(error.message)))
+
+    const entry = yield* locateInCheckout(checkout, path.resolve(checkout, file)).pipe(
+      Effect.flatMap(
+        Option.match({ onNone: () => Effect.fail(`${file} does not exist`), onSome: real => Effect.succeed(real) })
+      ),
+      Effect.mapError(fail)
+    )
+
+    const loaded = yield* loadModules(checkout, entry).pipe(Effect.mapError(fail))
+    const outcome = yield* runInSandbox(loaded.modules, loaded.entry).pipe(Effect.mapError(fail))
+
+    if ('refused' in outcome) return yield* fail(outcome.refused)
+
+    const value = yield* evaluatedValue(outcome.evaluated).pipe(Effect.mapError(fail))
+
+    return yield* Schema.decodeUnknownEffect(RepositoryProfile)(value, {
+      onExcessProperty: 'error',
+      errors: 'all'
+    }).pipe(Effect.mapError(error => fail(refusals(error).join('; '))))
+  })

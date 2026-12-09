@@ -51,7 +51,12 @@ export const publicPackages: readonly (Published & { readonly name: PublicPackag
   {
     name: '@kitman-sh/sdk',
     directory: 'packages/sdk',
-    entries: { './loop': 'src/loop/index.ts', './program': 'src/program/index.ts', './build': 'src/build/index.ts' },
+    entries: {
+      './loop': 'src/loop/index.ts',
+      './program': 'src/program/index.ts',
+      './build': 'src/build/index.ts',
+      './repository': 'src/repository/index.ts'
+    },
     published: [],
     types: true
   },
