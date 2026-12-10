@@ -310,6 +310,19 @@
           "released": true
         }
       },
+      "retry_run/retried/1": {
+        "_tag": "Success",
+        "value": {
+          "runId": "build-run",
+          "attempt": 2
+        }
+      },
+      "pm_run_of/pm-run/1": {
+        "_tag": "Success",
+        "value": {
+          "pm": false
+        }
+      },
       "record_measure/measured/1": {
         "_tag": "Success",
         "value": {
@@ -566,6 +579,13 @@
     },
     "unclaimed": {
       "released": true
+    },
+    "retried": {
+      "runId": "build-run",
+      "attempt": 2
+    },
+    "pmRun": {
+      "pm": false
     },
     "measured": {
       "at": "1970-01-01T00:00:00.000Z",
@@ -1002,6 +1022,23 @@
       "status": "succeeded",
       "result": {
         "released": true
+      }
+    },
+    {
+      "name": "retried",
+      "kind": "retry_run",
+      "status": "succeeded",
+      "result": {
+        "runId": "build-run",
+        "attempt": 2
+      }
+    },
+    {
+      "name": "pm-run",
+      "kind": "pm_run_of",
+      "status": "succeeded",
+      "result": {
+        "pm": false
       }
     },
     {

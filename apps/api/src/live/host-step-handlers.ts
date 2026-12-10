@@ -19,6 +19,7 @@ import {
   RecordDeployStep,
   RecordMeasureStep,
   RecordRevertStep,
+  RetryRunStep,
   type HostStepHandlers,
   type KitmanHostStep
 } from '@kitman-sh/sdk/program'
@@ -356,6 +357,11 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       journal(options.clientId, lease, store => store.claimMissionPm(lease, request)),
     releaseMissionPm: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.releaseMissionPm(lease, request)),
+    retryRun: (request, { lease, options }) =>
+      Effect.flatMap(checked(RetryRunStep.request, request), retry =>
+        journal(options.clientId, lease, store => store.retryRun(lease, retry))
+      ),
+    pmRunOf: (request, { lease, options }) => journal(options.clientId, lease, store => store.pmRunOf(lease, request)),
     proposal: (request, { lease, options }) =>
       Effect.flatMap(checked(ProposalStep.request, request), read =>
         journal(options.clientId, lease, store => store.missionProposal(lease, read))

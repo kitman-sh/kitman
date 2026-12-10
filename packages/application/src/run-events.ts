@@ -173,6 +173,8 @@ export const runFailedIn = (tx: Transaction, run: RunRow) =>
               loop: run.loopId,
               ...(run.taskId === null ? undefined : { taskId: run.taskId }),
               ...(run.purpose === null ? undefined : { purpose: run.purpose }),
+              attempt: run.attempt,
+              ...(run.retriedByRunId === null ? undefined : { retriedByRunId: run.retriedByRunId }),
               ...failed,
               ...subjects
             }

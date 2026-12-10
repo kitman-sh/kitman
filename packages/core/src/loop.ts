@@ -1038,6 +1038,10 @@ export const Run = Schema.Struct({
   startedByRunId: Schema.optionalKey(Id),
   /** Why the Run was launched, such as `pm:retry`. */
   purpose: Schema.optionalKey(RunPurpose),
+  /** Which attempt the Run is on: one more each time a failed or stopped Run is resumed. */
+  attempt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  /** The Run that retried it into its current attempt with `retryRun`, and why. */
+  retriedBy: Schema.optionalKey(Schema.Struct({ runId: Id, reason: Schema.String })),
   /** The earlier Run whose branch and ChangeRequest this Run continues. */
   continuesRunId: Schema.optionalKey(Id),
   waiting: Schema.optionalKey(Schema.Array(RunWaiting)),

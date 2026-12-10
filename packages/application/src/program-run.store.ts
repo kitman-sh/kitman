@@ -22,6 +22,7 @@ import { missionProposalStore, type MissionProposalStore } from './program-run/m
 import { eventReadsStore, type EventReadsStore } from './program-run/event-reads'
 import { missionReadsStore, type MissionReadsStore } from './program-run/missions'
 import { childRunsStore, type ChildRunsStore } from './program-run/child-runs'
+import { retriesStore, type RetriesStore } from './program-run/retries'
 import { pmStore, type PmStore } from './pm'
 import { startedRunsStore, type StartedRunsStore } from './program-run/started-runs'
 import { conversationsStore, type ConversationsStore } from './program-run/conversations'
@@ -51,6 +52,8 @@ export type {
 } from './program-run/missions'
 
 export { childRunsOf, type ChildRun } from './program-run/child-runs'
+
+export type { PmRunOf, RetriedRun } from './program-run/retries'
 
 export type { RunResult, StartedRun, StartRunRequest } from './program-run/started-runs'
 
@@ -97,6 +100,7 @@ export type ProgramRunStoreValue = AdmissionStore &
   EventReadsStore &
   MissionReadsStore &
   ChildRunsStore &
+  RetriesStore &
   PmStore &
   StartedRunsStore &
   ConversationsStore
@@ -128,6 +132,7 @@ export const ProgramRunStoreLive = Layer.effect(
       ...eventReadsStore(context),
       ...missionReadsStore(context),
       ...childRunsStore(context),
+      ...retriesStore(context),
       ...pmStore(context),
       ...startedRunsStore(context),
       ...conversationsStore(context)

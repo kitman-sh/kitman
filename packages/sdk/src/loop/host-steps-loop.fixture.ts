@@ -25,6 +25,8 @@ import {
   listMissions,
   getMission,
   claimMissionPm,
+  retryRun,
+  pmRunOf,
   releaseMissionPm,
   runResult,
   startRun,
@@ -137,6 +139,8 @@ export const hostStepsLoop = defineLoop({
         mission: yield* getMission('mission', 'mission'),
         claimed: yield* claimMissionPm('claimed', 'mission', 'child'),
         unclaimed: yield* releaseMissionPm('unclaimed', 'mission', 'child'),
+        retried: yield* retryRun('retried', 'build-run', 'Retried once'),
+        pmRun: yield* pmRunOf('pm-run', 'build-run', 'mission'),
         measured: yield* recordMeasure('measured', { visionId: 'vision', measureId: 'measure', value: 42 }),
         child: yield* Effect.gen(function* () {
           const child = yield* startChild('child', { id: 'build' }, {})

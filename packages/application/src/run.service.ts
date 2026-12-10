@@ -163,6 +163,10 @@ export function runFromRow(row: typeof runs.$inferSelect): Run {
     ...(row.parentRunId === null ? undefined : { parentRunId: row.parentRunId }),
     ...(row.startedByRunId === null ? undefined : { startedByRunId: row.startedByRunId }),
     ...(row.purpose === null ? undefined : { purpose: row.purpose }),
+    attempt: row.attempt,
+    ...(row.retriedByRunId === null
+      ? undefined
+      : { retriedBy: { runId: row.retriedByRunId, reason: row.retryReason ?? '' } }),
     ...(row.outputJson === null ? undefined : { output: row.outputJson }),
     ...(row.failureSummary === null ? undefined : { failureSummary: safeFailureSummary(row.failureSummary) }),
     ...(row.latestClosureJson === null ? undefined : { closure: row.latestClosureJson }),

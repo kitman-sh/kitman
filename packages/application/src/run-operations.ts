@@ -613,12 +613,19 @@ const isLetGo = (name: string) => name.startsWith('let_go/') || name.startsWith(
 /** Activities a Step launches with; the timeline shows the Step itself. */
 const stepLaunch = /^(agent_work(#\d+)?|output_invalid|ask|call|wait_for)\//
 
+/** The Run whose `retryRun` resumes a Run, and why. */
+export type RunRetry = { readonly byRunId: string; readonly reason: string }
+
 /**
  * Puts a stopped or failed Run back to running: its failed or stopped agent Steps get a new attempt from the same
  * base, one whose Output was refused has its last round done again, its stopped Questions open again, its stopped Child
  * Runs resume, and a failed forge write looks its result up again. Finished Steps keep their journal.
  */
-const resumeIn = (tx: Transaction, runId: string): Effect.Effect<typeof runs.$inferSelect, Error, Notifications> =>
+export const resumeIn = (
+  tx: Transaction,
+  runId: string,
+  retry?: RunRetry
+): Effect.Effect<typeof runs.$inferSelect, Error, Notifications> =>
   Effect.gen(function* () {
     const [run] = yield* tx.select().from(runs).where(eq(runs.id, runId)).for('no key update').limit(1)
 
@@ -891,6 +898,9 @@ const resumeIn = (tx: Transaction, runId: string): Effect.Effect<typeof runs.$in
         resumeRequested: false,
         pausedAt: null,
         pausedByJson: null,
+        attempt: run.attempt + 1,
+        retriedByRunId: retry?.byRunId ?? null,
+        retryReason: retry?.reason ?? null,
         updatedAt: now
       })
       .where(eq(runs.id, runId))

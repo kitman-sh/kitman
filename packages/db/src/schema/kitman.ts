@@ -2207,6 +2207,11 @@ export const runs = pgTable(
     grantedCapabilities: text('granted_capabilities').array(),
     /** Why the Run was launched, such as `pm:retry`; a resume keeps it. */
     purpose: text('purpose'),
+    /** Which attempt the Run is on: 1 when admitted, one more each time a failed or stopped Run is resumed. */
+    attempt: integer('attempt').default(1).notNull(),
+    /** The Run whose `retryRun` started this attempt, and the reason it gave; null for any other attempt. */
+    retriedByRunId: text('retried_by_run_id'),
+    retryReason: text('retry_reason'),
     /** A Child Run's parent, and the deferred its result resolves there. */
     parentRunId: text('parent_run_id'),
     parentDeferredName: text('parent_deferred_name'),

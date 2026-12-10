@@ -51,6 +51,7 @@ import {
   members,
   notifications,
   organizations,
+  pmRuns,
   pushOutbox,
   pushSubscriptions,
   kitVersions,
@@ -15227,6 +15228,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                 loop: build.loopId,
                 taskId,
                 purpose: 'pm:retry',
+                attempt: 1,
                 step: 'implement',
                 stepKind: 'agent',
                 errorClass: 'UnsupportedEventType',
@@ -15244,6 +15246,123 @@ contract('ProgramRunStore journal against Postgres', () => {
             )).events
           ).toEqual([])
           expect((yield* run(Effect.flatMap(RunService, runs => runs.get(build.id)))).purpose).toBe('pm:retry')
+        })
+      )
+
+      /** A Run of an earlier PM of the Vision, as `pm_runs` keeps it after the PM restarted, and a Child Run of it. */
+      const earlierPm = Effect.gen(function* () {
+        const pm = yield* admitWith({ visionId })
+        const child = yield* admitWith({ missionId })
+
+        yield* withDb(db =>
+          Effect.gen(function* () {
+            yield* db
+              .insert(pmRuns)
+              .values({ runId: pm.id, workspaceId, visionId, startedBy: 'user-1', idempotencyKey: `${pm.id}-key` })
+            yield* db.update(runs).set({ parentRunId: pm.id }).where(eq(runs.id, child.id))
+          })
+        )
+
+        return { pm, child }
+      })
+
+      it.live(
+        'retryRun records the retrying Run and reason on the new attempt, keeps the purpose, and run.failed carries both',
+        () =>
+          Effect.gen(function* () {
+            yield* run(seedSubjects)
+            const reader = yield* run(readerAt)
+            const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86651))
+
+            yield* run(withDb(db => db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId))))
+
+            const build = yield* run(admitWith({ taskId, purpose: 'pm:build' }))
+
+            yield* run(failAtImplement(build.id))
+
+            const { child } = yield* run(earlierPm)
+            const pmLease = leaseOf(yield* run(claimRun(child.id)))
+            const reason = 'Retried once after UnsupportedEventType in implement'
+
+            expect(yield* run(withStore(store => store.retryRun(pmLease, { runId: build.id, reason })))).toEqual({
+              runId: build.id,
+              attempt: 2
+            })
+
+            const retried = yield* run(Effect.flatMap(RunService, runs => runs.get(build.id)))
+
+            expect(retried).toMatchObject({
+              status: 'running',
+              purpose: 'pm:build',
+              attempt: 2,
+              retriedBy: { runId: child.id, reason }
+            })
+
+            const lease = leaseOf(yield* run(claimRun(build.id)))
+
+            yield* run(withStore(store => store.finish(lease, { status: 'failed', failureSummary: 'Again' })))
+
+            const failures = yield* run(
+              readAfter(reader.lease, reader.cursor, { types: [runFailedEvent], correlate: { missionId } })
+            )
+
+            expect(
+              failures.events
+                .filter(event => event.data.runId === build.id)
+                .map(event => [event.data.attempt, event.data.retriedByRunId])
+            ).toEqual([
+              [1, undefined],
+              [2, child.id]
+            ])
+            expect(yield* run(withStore(store => store.pmRunOf(pmLease, { runId: child.id, missionId })))).toEqual({
+              pm: true
+            })
+          })
+      )
+
+      it.live("pmRunOf knows an earlier PM Run of the Mission's Vision and its Child Runs, and no other Run", () =>
+        Effect.gen(function* () {
+          yield* run(seedSubjects)
+          const { pm, child } = yield* run(earlierPm)
+          const stranger = yield* run(admitWith({ missionId }))
+          const lease = leaseOf(yield* run(claimRun(stranger.id)))
+
+          const pmRunOf = (runId: string, of = missionId) =>
+            withStore(store => store.pmRunOf(lease, { runId, missionId: of }))
+
+          expect(yield* run(pmRunOf(pm.id))).toEqual({ pm: true })
+          expect(yield* run(pmRunOf(child.id))).toEqual({ pm: true })
+          expect(yield* run(pmRunOf(stranger.id))).toEqual({ pm: false })
+          expect(yield* run(pmRunOf(child.id, otherMissionId))).toEqual({ pm: false })
+        })
+      )
+
+      it.live('retryRun refuses a Run in a private Team its Delivery Owner cannot see', () =>
+        Effect.gen(function* () {
+          const retryHidden = `${id}-retry-hidden-${createId()}`
+
+          yield* run(
+            withDb(db =>
+              Effect.gen(function* () {
+                yield* seedTeam(db, { workspaceId, teamId: retryHidden, key: 'RTH' })
+                yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, retryHidden))
+              })
+            )
+          )
+
+          const build = yield* run(admitWith({}))
+
+          yield* run(withDb(db => db.update(runs).set({ teamId: retryHidden }).where(eq(runs.id, build.id))))
+          yield* run(failAtImplement(build.id))
+
+          const retrier = yield* run(admitWith({}))
+          const lease = leaseOf(yield* run(claimRun(retrier.id)))
+
+          const refused = yield* run(
+            Effect.flip(withStore(store => store.retryRun(lease, { runId: build.id, reason: 'Try again' })))
+          )
+
+          expect(refused.message).toContain('not found')
         })
       )
 

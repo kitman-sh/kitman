@@ -853,6 +853,38 @@ describe('ProgramRunView header for a Run another Run started', () => {
 
     wrapper.unmount()
   })
+
+  test('says which Run retried it, and why', async () => {
+    const retried: RunShow = {
+      ...shown,
+      run: {
+        ...shown.run,
+        id: 'run-retried',
+        attempt: 2,
+        retriedBy: { runId: 'run-pm-mission', reason: 'Retried once after Unknown in implement' }
+      }
+    }
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) =>
+      (input instanceof Request ? input.url : input.toString()).includes('/overview')
+        ? Response.json(retried)
+        : Response.json({ items: [], files: [] })
+    )
+
+    const wrapper = await mountSuspended(ProgramRunView, {
+      props: { runId: 'run-retried' },
+      route: '/runs/run-retried'
+    })
+
+    await settle()
+
+    const facts = wrapper.get('[aria-label="About this Run"]')
+
+    expect(facts.text()).toContain('Retried by Run run-pm-mission: Retried once after Unknown in implement')
+    expect(facts.get('a[href="/runs/run-pm-mission"]').text()).toBe('Run run-pm-mission')
+
+    wrapper.unmount()
+  })
 })
 
 describe('ProgramRunView header for a Task’s Run', () => {

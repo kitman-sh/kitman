@@ -17,6 +17,7 @@ export {
   RecordDeployStep,
   RecordMeasureStep,
   RecordRevertStep,
+  RetryRunStep,
   type KitmanHostStep
 } from '../loop/activities'
 

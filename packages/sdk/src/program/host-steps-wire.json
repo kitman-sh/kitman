@@ -3697,5 +3697,78 @@
       },
       "definitions": {}
     }
+  },
+  "retryRun": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": ["runId", "reason"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["runId", "attempt"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "pmRunOf": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "missionId": {
+            "type": "string"
+          }
+        },
+        "required": ["runId", "missionId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "pm": {
+            "type": "boolean"
+          }
+        },
+        "required": ["pm"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
   }
 }

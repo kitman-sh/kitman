@@ -1464,6 +1464,41 @@ export const ReleaseMissionPmStep = defineStep({
   double: () => Effect.succeed({ released: true })
 })
 
+export const RetryRunRequest = Schema.Struct({
+  runId: Schema.String,
+  /** Why, as the Run page shows it: "Retried by <Run>: <reason>". */
+  reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
+})
+
+/** The retried Run and the attempt the retry started. */
+export const RetriedRun = Schema.Struct({ runId: Schema.String, attempt: Schema.Int })
+
+export type RetriedRun = typeof RetriedRun.Type
+
+export const RetryRunStep = defineStep({
+  id: 'retryRun',
+  kind: 'retry_run',
+  capability: undefined,
+  request: RetryRunRequest,
+  result: RetriedRun,
+  double: request => Effect.succeed({ runId: request.runId, attempt: 2 })
+})
+
+export const PmRunOfRequest = Schema.Struct({ runId: Schema.String, missionId: Schema.String })
+
+export const PmRunOf = Schema.Struct({ pm: Schema.Boolean })
+
+export type PmRunOf = typeof PmRunOf.Type
+
+export const PmRunOfStep = defineStep({
+  id: 'pmRunOf',
+  kind: 'pm_run_of',
+  capability: undefined,
+  request: PmRunOfRequest,
+  result: PmRunOf,
+  double: () => Effect.succeed({ pm: false })
+})
+
 export const TaskCriteriaStep = defineStep({
   id: 'taskCriteria',
   kind: 'task_criteria',
@@ -1517,6 +1552,8 @@ export const hostSteps = [
   GetMissionStep,
   ClaimMissionPmStep,
   ReleaseMissionPmStep,
+  RetryRunStep,
+  PmRunOfStep,
   StartChildStep,
   StopChildStep,
   PauseChildStep,
@@ -1769,6 +1806,19 @@ export const getMission = (name: string, missionId: string) => GetMissionStep.st
  */
 export const claimMissionPm = (name: string, missionId: string, childRunId: string) =>
   ClaimMissionPmStep.step(name, { missionId, childRunId })
+
+/**
+ * Retries a failed or stopped Run its Delivery Owner may see, resuming it from its checkpoints as runs.resume does. Its
+ * new attempt records the calling Run as the one that retried it, with `reason`; it keeps its purpose. Journaled by
+ * `name`, so a replay retries nothing twice. A Run in another Workspace or a Team its Delivery Owner cannot see fails
+ * with `not_found`, and one that is neither failed nor stopped with `run_not_resumable`.
+ */
+export const retryRun = (name: string, runId: string, reason: string) => RetryRunStep.step(name, { runId, reason })
+
+/**
+ * Whether `runId` is a PM Run of the Mission or of its Vision, any that ever drove it, or a Child Run of one: `{ pm }`.
+ */
+export const pmRunOf = (name: string, runId: string, missionId: string) => PmRunOfStep.step(name, { runId, missionId })
 
 /** Stops `childRunId` driving the Mission, when it does; the same authority as `claimMissionPm`. */
 export const releaseMissionPm = (name: string, missionId: string, childRunId: string) =>

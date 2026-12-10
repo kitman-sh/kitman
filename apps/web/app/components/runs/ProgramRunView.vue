@@ -771,6 +771,10 @@ const statusColor = (status: string) => {
               </li>
               <li v-if="facts.startedBy"><UIcon name="i-lucide-user" /><span>{{ facts.startedBy }}</span></li>
               <li v-if="run.purpose"><UIcon name="i-lucide-target" /><span>Purpose: <span class="font-mono">{{ run.purpose }}</span></span></li>
+              <li v-if="run.retriedBy">
+                <UIcon name="i-lucide-rotate-ccw" />
+                <span>Retried by <NuxtLink class="text-primary hover:underline" :to="`/runs/${run.retriedBy.runId}`">Run {{ run.retriedBy.runId }}</NuxtLink>: {{ run.retriedBy.reason }}</span>
+              </li>
               <li v-if="facts.branch">
                 <UIcon name="i-lucide-git-branch" />
                 <span class="font-mono break-all" :title="facts.branch.name">{{ facts.branch.label }}</span>

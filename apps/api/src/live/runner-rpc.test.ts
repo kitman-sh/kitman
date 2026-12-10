@@ -893,6 +893,18 @@ describe('Runner RPC group', () => {
             answer: { released: true },
             result: { released: true }
           },
+          retryRun: {
+            request: { runId: 'build-1', reason: 'Retried once' },
+            reaches: ['retryRun', { runId: 'build-1', reason: 'Retried once' }],
+            answer: { runId: 'build-1', attempt: 2 },
+            result: { runId: 'build-1', attempt: 2 }
+          },
+          pmRunOf: {
+            request: { runId: 'pm-child-1', missionId: 'mission-1' },
+            reaches: ['pmRunOf', { runId: 'pm-child-1', missionId: 'mission-1' }],
+            answer: { pm: true },
+            result: { pm: true }
+          },
           startChild: {
             request: { loop: 'build', input: { taskId: 'task-1' }, constraints: ['No new dependencies'] },
             reaches: [
