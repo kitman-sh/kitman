@@ -69,7 +69,7 @@ describe('the shipped Loops read for their outlines', () => {
       hindsight: 8,
       land: 7,
       'land-epic': 4,
-      plan: 44,
+      plan: 51,
       'mission-update': 5,
       release: 31,
       'release-set': 6,
@@ -420,8 +420,15 @@ describe('the shipped Loops read for their outlines', () => {
           )
         : undefined
     ).toEqual([1, 0, 0, 1])
-    // Implemented, finished and out of rounds, and failing once the held Tasks are left for pickup.
+    // File mode's refused Inputs, its NeedsDecision, its ReviewNotConverging, file mode's fields outside it and words
+    // missing; then implemented, finished and out of rounds, and failing once the held Tasks are left for pickup.
     expect(nodes.filter(node => node.kind === 'end').map(node => node.fails === true)).toEqual([
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
       false,
       false,
       false,

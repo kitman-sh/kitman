@@ -347,7 +347,9 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       /** What a full-auto answer relies on, recorded with it when full auto takes it. */
       evidence: Schema.optional(QuestionEvidence),
       timeoutMillis: Schema.optional(Schema.Finite),
-      deferredName: Schema.String
+      deferredName: Schema.String,
+      /** The Run may ask nobody: Kitman refuses the Question with NeedsDecision before storing it. */
+      questions: Schema.optionalKey(Schema.Literal('refuse'))
     },
     success: Schema.Struct({ questionId: Schema.String }),
     error: RunnerRpcError
@@ -365,6 +367,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       outputSchema: Schema.Json,
       secrets: Schema.optionalKey(Schema.Array(Schema.String)),
       timeoutMillis: Schema.optionalKey(Schema.Int),
+      /** The agent may ask nobody: its every Question is refused with NeedsDecision. */
+      questions: Schema.optionalKey(Schema.Literal('refuse')),
       /** The branch whose head the Runner merges into the checkout before the agent starts. */
       mergeTarget: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
       /** The merged ChangeRequest whose change the Runner applies to the checkout, or reverts, before any agent starts. */

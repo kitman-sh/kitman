@@ -1,5 +1,6 @@
 import { runQuestionAskedIn } from './run-events'
 import { encodeJsonStringSync } from '@kitman/core/json'
+import { needsDecisionCode } from '@kitman/core/needs-decision'
 import { redactCredentials } from '@kitman/core/redaction'
 import { currentDate } from '@kitman/core/time'
 import {
@@ -30,6 +31,7 @@ import {
   type StepOutputSubmissionResult,
   type SkippedChoice,
   safeFailureSummary,
+  storableNeedsDecision,
   shownAnswerSchema
 } from '@kitman/core'
 import type { JsonObject } from '@kitman/core/runtime-type'
@@ -595,13 +597,14 @@ export const RunServiceLive = Layer.effect(
 
           // A refusal after the repair waits on a person once, in any Run, so a false positive does not fail the Run.
           const waitId = `${row.id}:output-refused`
+          const asksNobody = row.launchJson?.questions === 'refuse'
 
-          const [parkedBefore] = yield* tx
-            .select({ id: questions.id })
-            .from(questions)
-            .where(eq(questions.waitId, waitId))
+          const [parkedBefore] = asksNobody
+            ? []
+            : yield* tx.select({ id: questions.id }).from(questions).where(eq(questions.waitId, waitId))
 
-          const [run] = parkedBefore === undefined ? yield* tx.select().from(runs).where(eq(runs.id, row.runId)) : []
+          const [run] =
+            asksNobody || parkedBefore !== undefined ? [] : yield* tx.select().from(runs).where(eq(runs.id, row.runId))
 
           if (run !== undefined) {
             yield* tx
@@ -807,6 +810,26 @@ export const RunServiceLive = Layer.effect(
       askFromStep: input =>
         Effect.gen(function* () {
           const row = yield* runningAttempt(input)
+
+          if (row.launchJson?.questions === 'refuse') {
+            const reason = storableNeedsDecision(input.prompt)
+            const now = yield* currentDate
+
+            yield* db.transaction(tx =>
+              Effect.gen(function* () {
+                const [attempt] = yield* tx
+                  .select()
+                  .from(stepAttempts)
+                  .where(and(eq(stepAttempts.id, row.id), eq(stepAttempts.status, 'waiting')))
+                  .for('update')
+
+                if (attempt !== undefined) yield* settleAgentStep(tx, attempt, { status: 'failed', reason }, now)
+              })
+            )
+
+            return yield* new ApplicationError(needsDecisionCode, reason)
+          }
+
           const refused = recommendationProblem(input)
 
           if (refused !== undefined)

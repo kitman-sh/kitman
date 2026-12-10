@@ -628,6 +628,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
         evidence,
         timeoutMillis,
         deferredName,
+        questions: policy,
         ...advice
       },
       { client }
@@ -646,7 +647,8 @@ export const runnerRpcLayer = Effect.gen(function* () {
             ...(unattendedAuto === undefined ? undefined : { unattendedAuto }),
             ...(evidence === undefined ? undefined : { evidence }),
             ...(timeoutMillis === undefined ? undefined : { timeoutMillis }),
-            ...(verification === undefined ? undefined : { verification: approvedCheck(verification) })
+            ...(verification === undefined ? undefined : { verification: approvedCheck(verification) }),
+            ...(policy === undefined ? undefined : { questions: policy })
           })
           .pipe(Effect.map(question => ({ questionId: question.id })))
       ),

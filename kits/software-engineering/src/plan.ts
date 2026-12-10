@@ -2,6 +2,9 @@ import {
   agent,
   artifact,
   ask,
+  askingNobody,
+  needsDecisionOf,
+  type StepFailed,
   call,
   changeRequest,
   ChangeRequestResult,
@@ -32,6 +35,12 @@ import build from './build'
 import { isNothingToDo } from './build-schemas'
 import {
   DeclinedConcern,
+  firstConcerns,
+  HeldConcern,
+  notConverging,
+  ReviewRevisions,
+  revisedOnce,
+  revisionsSpent,
   disputedText,
   outOfScopeText,
   reviewPlan,
@@ -42,8 +51,27 @@ import {
 
 const planner = agent('planner')
 
+const Scope = Schema.Struct({
+  in: Schema.Array(Schema.String).annotate({ description: 'What the plan must cover, one item each.' }),
+  out: Schema.Array(Schema.String).annotate({ description: 'What the plan leaves out, one item each.' })
+})
+
 const Input = Schema.Struct({
-  words: Schema.String.annotate({ description: 'What to plan.' }),
+  words: Schema.optional(Schema.String).annotate({ description: 'What to plan; required unless mode is file.' }),
+  mode: Schema.optional(Schema.Literal('file')).annotate({
+    description:
+      'file: plans goal and scope with nobody asked, and files the reviewed tickets with the gate into missionId; refused with implement.'
+  }),
+  goal: Schema.optional(Schema.String).annotate({ description: 'In file mode, the settled goal to plan.' }),
+  scope: Schema.optional(Scope).annotate({ description: 'In file mode, the settled scope.' }),
+  teamId: Schema.optional(Schema.String).annotate({
+    description:
+      "In file mode, the Team the Tasks and the gate are filed for; a Task with no repoBindingId uses that Team's default RepoBinding."
+  }),
+  reviewRevisions: Schema.optional(ReviewRevisions).annotate({
+    description:
+      'In file mode, how often plan review may have the plan revised: auto (the default) stops once a revision leaves no fewer concerns, or one raised before; a number caps it.'
+  }),
   repoBindingId: Schema.optional(Schema.String).annotate({
     description: "The Team's default RepoBinding when left out."
   }),
@@ -1120,6 +1148,131 @@ const outputOfPlan = ({ plan, rejected }: Drafted, docs: Drafted['docs'], asTask
   ...(docs === undefined ? undefined : { docs })
 })
 
+/** The plan as file mode's planner writes it: no docs, since it changes no files. */
+const FilePlan = Schema.Struct(reworkedPlan)
+
+export class ReviewRevised extends Schema.TaggedClass<ReviewRevised>()('ReviewRevised', {
+  plan: FilePlan,
+  concerns: Schema.Array(HeldConcern)
+}) {}
+
+/** One revision of file mode's plan against the concerns plan review holds, and the review of it. */
+export const reviewRevised = step('reviewRevised', {
+  payload: {
+    plan: FilePlan,
+    concerns: Schema.Array(HeldConcern),
+    asked: Schema.String.annotate({ description: 'The settled goal and scope.' }),
+    round: Schema.Int
+  },
+  success: ReviewRevised,
+  key: ({ round }) => String(round),
+  run: ({ plan, concerns, asked }) =>
+    Effect.map(
+      revisedOnce({
+        plan,
+        asked,
+        held: concerns,
+        text: planText,
+        revise: (name, prompt) =>
+          planner(name, { prompt: [prompt, ticketRules].join('\n\n'), output: Reworked }).pipe(
+            Effect.map(({ declined, ...revised }) => ({ plan: revised, declined }))
+          )
+      }),
+      revised => new ReviewRevised(revised)
+    )
+})
+
+/** The Plan Input asks for what Plan cannot do, so it plans nothing. */
+export class PlanInputRefused extends Schema.TaggedError<PlanInputRefused>()('PlanInputRefused', {
+  reason: Schema.String
+}) {
+  override get message() {
+    return `Plan refused its Input: ${this.reason}`
+  }
+}
+
+const fileModePrompt = (goal: string, scope: typeof Scope.Type) =>
+  [
+    `Plan this goal: ${goal}`,
+    'The goal and the scope below are settled decisions. Nobody can be asked anything: decide what they leave open from the code and say so in the spec. Change no files.',
+    ...(scope.in.length === 0 ? [] : ['In scope:', scope.in.map(item => `- ${item}`).join('\n')]),
+    ...(scope.out.length === 0 ? [] : ['Out of scope:', scope.out.map(item => `- ${item}`).join('\n')]),
+    'Write the spec and the tickets from the goal, the scope and the code.',
+    ticketRules,
+    "List in outOfScope what the plan leaves out, one item each, the scope's own included; each holds the Builds of its tickets."
+  ].join('\n\n')
+
+/** A file-mode Input with each field it needs, refused when it lacks one or asks to implement. */
+const fileModeOf = ({ implement, missionId, goal, scope, teamId }: typeof Input.Type) =>
+  implement === true
+    ? Effect.fail(
+        new PlanInputRefused({ reason: 'mode file only files the plan, so it is refused with implement true' })
+      )
+    : missionId === undefined || goal === undefined || scope === undefined || teamId === undefined
+      ? Effect.fail(new PlanInputRefused({ reason: 'mode file needs missionId, goal, scope and teamId' }))
+      : Effect.succeed({ missionId, goal, scope, teamId })
+
+/** Fails a Step's refused Question as the NeedsDecision it is. */
+const asNeedsDecision = (failed: StepFailed) => Effect.fail(needsDecisionOf(failed) ?? failed)
+
+/**
+ * Plans the goal and scope with nobody to ask: every Question is refused with NeedsDecision, plan review revises until
+ * it has no concerns or stops converging, and the reviewed tickets are filed with the gate into the Mission.
+ */
+const filedUnattended = (input: typeof Input.Type) =>
+  Effect.gen(function* () {
+    const { missionId, goal, scope, teamId } = yield* fileModeOf(input)
+
+    const asked = [
+      goal,
+      ...scope.in.map(item => `In scope: ${item}`),
+      ...scope.out.map(item => `Out of scope: ${item}`)
+    ].join('\n\n')
+
+    const first = yield* planner('plan', { prompt: fileModePrompt(goal, scope), output: FilePlan })
+
+    const revisions = input.reviewRevisions ?? 'auto'
+    let reviewed = first
+    let held: readonly HeldConcern[] = yield* firstConcerns('plan-review', { asked, text: planText(first) })
+
+    for (let round = 1; held.length > 0; round++) {
+      const spent = revisionsSpent(revisions, round - 1, held)
+
+      if (spent !== undefined) return yield* spent
+
+      const revised = yield* reviewRevised({ plan: reviewed, concerns: held, asked, round })
+      const stopped = notConverging(revisions, round, held, revised.concerns)
+
+      if (stopped !== undefined) return yield* stopped
+
+      reviewed = revised.plan
+      held = revised.concerns
+    }
+
+    const check = yield* reviewer('criteria-check', { prompt: criteriaPrompt(reviewed), output: CriteriaCheck })
+    const { plan, rejected } = guarded(reviewed, check)
+
+    yield* storePlan({ plan, disputed: [] }, 1)
+
+    const tickets =
+      input.repoBindingId === undefined
+        ? plan.tickets
+        : plan.tickets.map(ticket => ({ ...ticket, repoBindingId: ticket.repoBindingId ?? input.repoBindingId }))
+
+    const { tasks } = yield* createTasks('file-tasks', {
+      tickets: withHeldGate(tickets),
+      planReviewed: true,
+      missionId,
+      teamId,
+      ...(plan.afterMerge.length === 0 ? undefined : { afterMerge: plan.afterMerge })
+    })
+
+    return {
+      ...outputOfPlan(new Drafted({ plan, rejected, revision: 1, disputed: [], asked: [asked] }), undefined, undefined),
+      tasks
+    }
+  }).pipe(askingNobody, Effect.catchTag('StepFailed', asNeedsDecision))
+
 /**
  * Plans from the goal and the code: the planner runs grill-with-docs, asking only the decisions that change the
  * tickets, and Plan opens a docs ChangeRequest for the ADR and glossary changes it left. A plan reviewer checks each
@@ -1127,17 +1280,20 @@ const outputOfPlan = ({ plan, rejected }: Drafted, docs: Drafted['docs'], asTask
  * the spec and tickets as Run artifacts, and waits for a person to approve the revision, the planner revising it from
  * their review until they do. Then it asks what next, at most six times: build the tickets, file them as Tasks, refine
  * the plan from the user's words, or finish (ADR-0051). Nobody answering the menu files it as Tasks; started with `implement`, nobody answering
- * approves each revision and implements it.
+ * approves each revision and implements it. Started with mode `file`, it asks nobody: it plans the given goal and scope,
+ * revises against plan review until it has no concerns, fails with ReviewNotConverging once a revision stops
+ * converging, and files the tickets with the gate into the Mission.
  */
 export default defineLoop({
   id: 'plan',
-  version: '5.3.0',
+  version: '5.4.0',
   intent: {
     goal: 'Plan the goal it was given into reviewed tickets, then build them, file them as Tasks or leave them, as the person chose.',
     doneWhen: [
       "The Output's `title`, `outOfScope` and `afterMerge` give the plan it made.",
       'When `implemented` is true, each entry of `tickets` says whether that ticket merged, failed or was skipped. When `implemented` is false, `tasks` lists the Tasks the plan was filed as when it was filed, and is absent otherwise.',
-      'When `stopped` is present, it says why the Run stopped.'
+      'When `stopped` is present, it says why the Run stopped.',
+      'In mode file, `tasks` lists every Task filed into the Mission; a NeedsDecision or ReviewNotConverging fails the Run with nothing filed.'
     ]
   },
   title: 'Plan',
@@ -1162,11 +1318,22 @@ export default defineLoop({
   ],
   calls: () => [build],
   run: input => {
-    const { missionId, implement = false } = input
+    const { missionId, implement = false, words } = input
     const held: Held = new Map()
 
     return Effect.gen(function* () {
-      const first = yield* drafted({ words: input.words })
+      if (input.mode === 'file') return yield* filedUnattended(input)
+
+      const fileModeFields = (['goal', 'scope', 'teamId', 'reviewRevisions'] as const).filter(
+        field => input[field] !== undefined
+      )
+
+      if (fileModeFields.length > 0)
+        return yield* new PlanInputRefused({ reason: `${fileModeFields.join(', ')} only apply in mode file` })
+
+      if (words === undefined) return yield* new PlanInputRefused({ reason: 'words is required unless mode is file' })
+
+      const first = yield* drafted({ words })
       const { docs } = first
       let { draft, reviewed: planReviewed } = yield* approvedDraft(first, implement)
       let asTasks: Filed | undefined

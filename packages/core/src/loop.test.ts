@@ -18,8 +18,10 @@ import {
   LoopStepImplementationKinds,
   LoopStepOutput,
   StepOutputSubmissionResult,
-  safeFailureSummary
+  safeFailureSummary,
+  storableNeedsDecision
 } from './index'
+import { decisionNeeded } from './needs-decision'
 
 function requiredValue<T>(value: T | undefined, label: string): T {
   if (value === undefined) throw new Error(`Missing test fixture value: ${label}`)
@@ -685,5 +687,23 @@ describe('safeFailureSummary', () => {
     expect(safeFailureSummary('The check printed terminal output and exited 1')).toBe(
       'The check printed terminal output and exited 1'
     )
+  })
+})
+
+describe('storableNeedsDecision', () => {
+  test.each([
+    'Which identity provider?',
+    'Send it with Bearer abc.def-ghi?',
+    `Use ${['sk', 'a'.repeat(20)].join('-')}?`
+  ])('still names a decision once %s is stored as a failure summary', decision => {
+    const stored = safeFailureSummary(storableNeedsDecision(decision))
+
+    expect(decisionNeeded(stored)).toBeDefined()
+    expect(stored).not.toContain('abc.def-ghi')
+    expect(stored).not.toContain('a'.repeat(20))
+  })
+
+  test('keeps a decision that holds no credential as it is', () => {
+    expect(storableNeedsDecision('Which identity provider?')).toBe('NeedsDecision: Which identity provider?')
   })
 })

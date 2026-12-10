@@ -178,6 +178,10 @@
   ],
   "plan": [
     {
+      "name": "reviewRevised",
+      "from": "@kitman-sh/software-engineering"
+    },
+    {
       "name": "drafted",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.drafted"

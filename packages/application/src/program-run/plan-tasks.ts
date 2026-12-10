@@ -60,6 +60,8 @@ export interface PlanTasksStore {
       readonly planReviewed?: boolean
       /** Criteria the Mission's gate gains: outcomes only visible once the work merges. */
       readonly afterMerge?: readonly string[]
+      /** The Team the Tasks are filed for, instead of the Run's: see `namedHome`. */
+      readonly teamId?: string
     }
   ) => Effect.Effect<readonly { readonly key: string; readonly taskId: string }[], Error>
   /**
@@ -204,6 +206,28 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
           Effect.orDie,
           Effect.map(teamId => ({ teamId, projectId: undefined }))
         )
+    })
+
+  /** A Team of the Run's Workspace the caller names; a private one only when it is the Run's own Team. */
+  const namedHome = (tx: Transaction, run: typeof runs.$inferSelect, teamId: string) =>
+    Effect.gen(function* () {
+      const reached = [teamId, ...(run.teamId === null || run.teamId === teamId ? [] : [run.teamId])]
+
+      const found = yield* tx
+        .select({ id: teams.id, visibility: teams.visibility })
+        .from(teams)
+        .where(and(inArray(teams.id, reached), eq(teams.organizationId, run.workspaceId)))
+
+      if (!found.some(team => team.id === teamId))
+        return yield* new ApplicationError('step_refused', `Team ${teamId} is not a Team of this Workspace`)
+
+      if (teamId !== run.teamId && found.some(team => team.visibility === 'private'))
+        return yield* new ApplicationError(
+          'step_refused',
+          `Team ${teamId} cannot take this Run's Tasks: a private Team's Run files only in its own Team, and only its own Runs file in a private Team`
+        )
+
+      return { teamId: TeamId.make(teamId), projectId: undefined }
     })
 
   /** The open alert Task for the fingerprint in the Team the Run works for; another Team's is never touched. */
@@ -994,7 +1018,9 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
                 )
               )
 
-          const home = yield* planHome(tx, run)
+          const home =
+            options.teamId === undefined ? yield* planHome(tx, run) : yield* namedHome(tx, run, options.teamId)
+
           const project = projectId ?? home.projectId
           const earlier = yield* madeFromTickets()
 

@@ -8,10 +8,12 @@ import {
   type ApprovedCheck,
   type EarlierAnswer,
   journalSuccess,
+  storableNeedsDecision,
   type Question,
   type QuestionAdvice,
   type QuestionEvidence
 } from '@kitman/core'
+import { needsDecisionCode, type QuestionsPolicy } from '@kitman/core/needs-decision'
 import { redactCredentials } from '@kitman/core/redaction'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
@@ -50,6 +52,8 @@ export interface QuestionsStore {
       readonly evidence?: QuestionEvidence
       readonly timeoutMillis?: number
       readonly deferredName: string
+      /** The Run may ask nobody: refused with NeedsDecision before any Question is stored, answered or shown. */
+      readonly questions?: QuestionsPolicy
     }
   ) => Effect.Effect<Question, Error>
   readonly answerQuestion: (input: {
@@ -146,6 +150,10 @@ export const takeDueDefault = (tx: Transaction, stored: typeof questions.$inferS
     ? answerIn(tx, stored.id, byDefault({ id: stored.id, defaultValue: stored.defaultValue }))
     : Effect.undefined
 
+/** Refuses a Question of a Step that may ask nobody, naming the decision it needed. */
+export const needsDecision = (decision: string) =>
+  Effect.fail(new ApplicationError(needsDecisionCode, storableNeedsDecision(decision)))
+
 const declarationRefused = (problem: string) => new ApplicationError('question_declaration_invalid', problem)
 
 /** Why a structured Question's own answers, its recommendation, default and full-auto answers, cannot be taken. */
@@ -202,6 +210,9 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
       .transaction(tx =>
         Effect.gen(function* () {
           const run = yield* requireGranted(tx, lease, 'ask')
+
+          if (question.questions === 'refuse') return yield* needsDecision(question.prompt)
+
           const requestedBy = run.triggerJson.metadata.requestedByUserId
           const now = yield* currentDate
 

@@ -118,6 +118,8 @@ export const CreateTasksRequest = Schema.Struct({
   tickets: Schema.Array(CreateTasksTicket),
   /** The Mission the Tasks land in. */
   missionId: Schema.optionalKey(Schema.String),
+  /** The Team the Tasks are filed for; the Team of the Run's Task, else the Run's, else its requester's when left out. */
+  teamId: Schema.optionalKey(Schema.String),
   /** The calling Loop builds the Tasks as its own Child Runs, so none is picked up for agents. */
   builds: Schema.optionalKey(Schema.Boolean),
   /** Picks up the Tasks the calling Loop made of these tickets with `builds`, which it will not build after all. */

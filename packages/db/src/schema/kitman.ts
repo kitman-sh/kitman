@@ -132,6 +132,8 @@ type PersistedJsonObject = { readonly [key: string]: JsonValue }
 /** A program's agent Step as launched; the brief is built from it on whichever Runner claims the Step. */
 export type ProgramStepLaunch = {
   readonly role: string
+  /** The Step may ask nobody: each Question it asks is refused with NeedsDecision before it is stored. */
+  readonly questions?: 'refuse'
   readonly agentId: string
   /** What the attempt launched once claimed; until then its first choice. */
   readonly harness?: string

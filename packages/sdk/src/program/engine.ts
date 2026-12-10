@@ -13,6 +13,7 @@ import {
   type RunJournal
 } from '@kitman/core'
 import { sha256Hasher } from '@kitman/core/crypto'
+import { needsDecisionCode } from '@kitman/core/needs-decision'
 import { type QuestionAdvice, questionAdvice } from '@kitman/core/question-recommendation'
 import type { QuestionEvidence } from '@kitman/core/loop'
 import type { AnswerSchema } from '@kitman/core/question-answer'
@@ -113,6 +114,7 @@ export type ProgramCapabilities = {
       readonly evidence?: QuestionEvidence
       readonly timeoutMillis?: number
       readonly deferredName: string
+      readonly questions?: 'refuse'
     }
   ) => Effect.Effect<{ readonly questionId: string }, Error>
   readonly startVerification: (verification: {
@@ -142,6 +144,7 @@ export type ProgramCapabilities = {
     readonly timeoutMillis?: number
     readonly mergeTarget?: string
     readonly applyChange?: ChangeToApply
+    readonly questions?: 'refuse'
   }) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
   readonly awaitEvent: (wait: {
     readonly step: string
@@ -394,7 +397,11 @@ const unconfirmedEffect = (cause: Error) => 'code' in cause && cause.code === ef
 export const refusedStep = (cause: Error) => {
   if (isRunFileRefused(cause)) return true
 
-  if ('code' in cause && (cause.code === 'capability_denied' || cause.code === 'step_refused')) return true
+  if (
+    'code' in cause &&
+    (cause.code === 'capability_denied' || cause.code === 'step_refused' || cause.code === needsDecisionCode)
+  )
+    return true
 
   return isRunnerRpcError(cause) && cause.status >= 400 && cause.status < 500 && !replayStatuses.has(cause.status)
 }
@@ -523,7 +530,8 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.auto === undefined ? undefined : { auto: launch.auto }),
         ...(launch.unattendedAuto === undefined ? undefined : { unattendedAuto: launch.unattendedAuto }),
         ...(launch.evidence === undefined ? undefined : { evidence: launch.evidence }),
-        ...(launch.timeoutMillis === undefined ? undefined : { timeoutMillis: launch.timeoutMillis })
+        ...(launch.timeoutMillis === undefined ? undefined : { timeoutMillis: launch.timeoutMillis }),
+        ...(launch.questions === undefined ? undefined : { questions: launch.questions })
       })
     ).pipe(Effect.asVoid),
   startVerification: ({ command: commandLaunch, ...launch }) => {
@@ -575,7 +583,8 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.secrets === undefined ? undefined : { secrets: launch.secrets }),
         ...(launch.timeoutMillis === undefined ? undefined : { timeoutMillis: launch.timeoutMillis }),
         ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
-        ...(launch.applyChange === undefined ? undefined : { applyChange: launch.applyChange })
+        ...(launch.applyChange === undefined ? undefined : { applyChange: launch.applyChange }),
+        ...(launch.questions === undefined ? undefined : { questions: launch.questions })
       })
     ).pipe(Effect.asVoid),
   admitChild: launch =>
@@ -879,7 +888,8 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
         ...(question.auto === undefined ? undefined : { auto: question.auto }),
         ...(question.unattendedAuto === undefined ? undefined : { unattendedAuto: question.unattendedAuto }),
         ...(question.evidence === undefined ? undefined : { evidence: question.evidence }),
-        ...(question.timeoutMillis === undefined ? undefined : { timeoutMillis: question.timeoutMillis })
+        ...(question.timeoutMillis === undefined ? undefined : { timeoutMillis: question.timeoutMillis }),
+        ...(question.questions === undefined ? undefined : { questions: question.questions })
       }),
     startVerification: verification =>
       rpc.startVerification({

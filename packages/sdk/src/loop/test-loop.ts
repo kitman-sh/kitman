@@ -62,6 +62,7 @@ import type {
 import { capabilitiesOf, type LoopCapability, type LoopDefinition } from './define'
 import { LoopRunContext, partialRunContext, type PartialRunContext, type RunContext } from './run-context'
 import { agentRoundOf } from '@kitman/core/agent-round'
+import { needsDecisionCode, needsDecisionReason } from '@kitman/core/needs-decision'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { MeasureEvidence } from '@kitman/core/work-unit'
 import type { AnswerSchema } from '@kitman/core/question-answer'
@@ -116,11 +117,30 @@ export class ScriptedFailure extends Data.TaggedClass('ScriptedFailure')<{
   readonly code?: string
 }> {}
 
+/** Scripts an agent Step whose agent asks `decision` with the Kitman MCP ask tool, instead of submitting an Output. */
+export class ScriptedAsk extends Data.TaggedClass('ScriptedAsk')<{ readonly decision: string }> {}
+
+export const scriptedAsk = (decision: string) => new ScriptedAsk({ decision })
+
+/** What Kitman does with an agent's ask: refuses it when the Step may ask nobody; testLoop answers none otherwise. */
+const askedOrScripted = (scripted: ScriptedRound | undefined, launch: Pick<AgentWorkLaunch, 'questions'>) =>
+  scripted instanceof ScriptedAsk
+    ? new ScriptedFailure({
+        reason:
+          launch.questions === 'refuse'
+            ? needsDecisionReason(scripted.decision)
+            : `the agent asked "${scripted.decision}", which testLoop does not answer`
+      })
+    : scripted
+
 /** Scripts a failed agent Step or Child Run, or a verify Kitman refused with its `code`. */
 export const scriptedFailure = (reason: string, code?: string) =>
   new ScriptedFailure(code === undefined ? { reason } : { reason, code })
 
 type Scripted = Schema.Json | ScriptedFailure
+
+/** An agent Step's scripted round: its Output, its failure, or the decision its agent asks. */
+type ScriptedRound = Scripted | ScriptedAsk
 
 type RunOf<Step> =
   Step extends HostStepDefinition<string, string, infer Request, infer Result> ? HostStepRun<Request, Result> : never
@@ -237,9 +257,9 @@ export type TestLoopScript = {
    */
   readonly steps?: { readonly [step: string]: ScriptedVisit }
   /** Outputs by Step name; a Step left out fails. */
-  readonly outputs?: { readonly [step: string]: Scripted }
+  readonly outputs?: { readonly [step: string]: ScriptedRound }
   /** The Outputs an agent submits each time one is sent back, in order, by Step name; past them, its `outputs` again. */
-  readonly sentBack?: { readonly [step: string]: readonly Scripted[] }
+  readonly sentBack?: { readonly [step: string]: readonly ScriptedRound[] }
   readonly answers?: { readonly [step: string]: string }
   /** Runs as a full-auto Team's Run: an unscripted Question with a full-auto answer takes it. */
   readonly fullAuto?: boolean
@@ -408,6 +428,7 @@ type AgentLaunchRecord = {
   readonly secrets?: readonly string[]
   readonly mergeTarget?: string
   readonly applyChange?: ChangeToApply
+  readonly questions?: 'refuse'
 }
 
 type ChildLaunchRecord = {
@@ -574,16 +595,26 @@ const scriptedHost = (
             ...(launch.skill === undefined ? undefined : { skill: launch.skill }),
             ...(launch.secrets === undefined ? undefined : { secrets: launch.secrets }),
             ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
-            ...(launch.applyChange === undefined ? undefined : { applyChange: launch.applyChange })
+            ...(launch.applyChange === undefined ? undefined : { applyChange: launch.applyChange }),
+            ...(launch.questions === undefined ? undefined : { questions: launch.questions })
           })
         ),
         resolve(
           agentDeferredNamed(launch.deferredName),
           launch.token,
-          scriptedExit(scriptedOutput(script, launch), reason => new StepFailed({ step: launch.step, reason }))
+          scriptedExit(
+            askedOrScripted(scriptedOutput(script, launch), launch),
+            reason => new StepFailed({ step: launch.step, reason })
+          )
         )
       ),
     putQuestion: launch => {
+      // Kitman refuses it before anyone could answer it or be told.
+      if (launch.questions === 'refuse')
+        return Effect.fail(
+          new StepFailed({ step: launch.step, reason: needsDecisionReason(launch.prompt), code: needsDecisionCode })
+        )
+
       // An unscripted Question takes its full-auto answer in a full-auto Team, else its default, as an unattended Run does.
       const attended = script.attended === true
 

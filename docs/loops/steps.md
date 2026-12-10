@@ -1457,6 +1457,21 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 | --- | --- | --- |
 | `Delivered` | result | `deliveries`, `undelivered` |
 
+### `reviewRevised`
+
+Not exported: another Step of [`kits/software-engineering/src/plan.ts`](../../kits/software-engineering/src/plan.ts) calls it. Called by Plan.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `plan` | `{ title, spec, tickets, outOfScope, afterMerge }` | yes |  |
+| `concerns` | `({ ticket?, concern, criterion?, id, earlier? })[]` | yes |  |
+| `asked` | `string` | yes | The settled goal and scope. |
+| `round` | `number` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `ReviewRevised` | result | `plan`, `concerns` |
+
 ### `written`
 
 `steps.written` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/mission-update.ts`](../../kits/software-engineering/src/mission-update.ts). Called by Mission Update.

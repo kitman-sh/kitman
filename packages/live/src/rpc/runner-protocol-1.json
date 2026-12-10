@@ -492,6 +492,10 @@
           },
           "deferredName": {
             "type": "string"
+          },
+          "questions": {
+            "type": "string",
+            "enum": ["refuse"]
           }
         },
         "required": ["lease", "step", "prompt", "deferredName"],
@@ -633,6 +637,10 @@
           "skill": {
             "type": "string",
             "minLength": 1
+          },
+          "questions": {
+            "type": "string",
+            "enum": ["refuse"]
           }
         },
         "required": ["lease", "step", "deferredName", "role", "agentId", "prompt", "outputSchema"],

@@ -320,7 +320,8 @@ const declaredIntents = {
     doneWhen: [
       "The Output's `title`, `outOfScope` and `afterMerge` give the plan it made.",
       'When `implemented` is true, each entry of `tickets` says whether that ticket merged, failed or was skipped. When `implemented` is false, `tasks` lists the Tasks the plan was filed as when it was filed, and is absent otherwise.',
-      'When `stopped` is present, it says why the Run stopped.'
+      'When `stopped` is present, it says why the Run stopped.',
+      'In mode file, `tasks` lists every Task filed into the Mission; a NeedsDecision or ReviewNotConverging fails the Run with nothing filed.'
     ]
   },
   'mission-update': {
@@ -594,7 +595,8 @@ const endings = {
             ? (output.tickets ?? []).every(ticket => ['merged', 'failed', 'skipped'].includes(ticket.status))
             : output.tickets !== undefined
       ],
-      ['`stopped` is absent or says why', output => output.stopped === undefined || filled(output.stopped)]
+      ['`stopped` is absent or says why', output => output.stopped === undefined || filled(output.stopped)],
+      ['`tasks` is absent or lists Tasks', output => (output.tasks ?? []).every(task => filled(task.taskId))]
     ],
     outputs: {
       implemented: {
@@ -619,6 +621,19 @@ const endings = {
         tickets: [],
         deliveries: [],
         tasks: [{ key: 'ENG-1', taskId: 'task-1' }]
+      },
+      'filed in mode file': {
+        title: 'Login',
+        outOfScope: ['SAML'],
+        afterMerge: [],
+        rejected: [],
+        implemented: false,
+        tickets: [],
+        deliveries: [],
+        tasks: [
+          { key: 'login', taskId: 'task-1' },
+          { key: 'gate', taskId: 'task-2' }
+        ]
       },
       'finished without either': {
         title: 'Login',

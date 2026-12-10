@@ -21,6 +21,7 @@ import {
   decodeAnswerSchema
 } from '@kitman/core/question-answer'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
+import { decisionNeeded, type QuestionsPolicy } from '@kitman/core/needs-decision'
 import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
 import type { MeasurePlan } from '@kitman/core/work-unit'
 import { VerifyResult } from './evidence'
@@ -37,6 +38,23 @@ export class StepFailed extends Schema.TaggedError<StepFailed>()('StepFailed', {
   override get message() {
     return `Step "${this.step}" failed: ${this.reason}`
   }
+}
+
+/** A Step that may ask nobody needed a decision: Kitman refused the Question that would have asked it. */
+export class NeedsDecision extends Schema.TaggedError<NeedsDecision>()('NeedsDecision', {
+  step: Schema.String,
+  decision: Schema.String
+}) {
+  override get message() {
+    return `Step "${this.step}" needs a decision nobody may be asked: ${this.decision}`
+  }
+}
+
+/** The NeedsDecision a Step failed with, when Kitman refused its Question because it may ask nobody. */
+export const needsDecisionOf = (failed: StepFailed) => {
+  const decision = decisionNeeded(failed.reason)
+
+  return decision === undefined ? undefined : new NeedsDecision({ step: failed.step, decision })
 }
 
 /** Kitman's code for a forge effect it could not confirm, which its next ask looks up before making again. */
@@ -195,6 +213,8 @@ export type AgentWorkLaunch = Launch & {
   readonly mergeTarget?: string
   /** The merged ChangeRequest whose change the Runner applies to the checkout, or reverts, before any agent starts. */
   readonly applyChange?: ChangeToApply
+  /** The agent may ask nobody: Kitman refuses its every Question with NeedsDecision and fails the Step. */
+  readonly questions?: QuestionsPolicy
 }
 
 /** A merged ChangeRequest whose change an `applyChange` Step applies, or with `revert` takes back out. */
@@ -224,6 +244,8 @@ export type QuestionLaunch = Launch &
     readonly timeoutMillis?: number
     /** Approving the Question approves this verification. */
     readonly verification?: SuggestedVerification
+    /** The Run may ask nobody: Kitman refuses the Question with NeedsDecision before storing it. */
+    readonly questions?: QuestionsPolicy
   }
 
 export type VerificationLaunch = Launch & {
@@ -519,7 +541,26 @@ type AgentWork<Out> = {
   readonly output: LoopSchema<Out>
   readonly secrets?: readonly string[]
   readonly timeout?: Duration.Input
+  /** `refuse`: the agent may ask nobody, so Kitman refuses its every Question with NeedsDecision and fails the Step. */
+  readonly questions?: QuestionsPolicy
 }
+
+/** Set by `askingNobody`: every agent Step and Question inside refuses Questions. */
+export const AskingNobody = Context.Reference<boolean>('@kitman-sh/sdk/loop/AskingNobody', {
+  defaultValue: () => false
+})
+
+/**
+ * Runs `effect` with nobody to ask: each agent Step in it gets `questions: 'refuse'`, and each `ask` is refused by
+ * Kitman with NeedsDecision before any Question is stored, answered by full auto or a default, or shown to anyone.
+ */
+export const askingNobody = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.provideService(effect, AskingNobody, true)
+
+const questionsPolicy = (own: QuestionsPolicy | undefined) =>
+  Effect.gen(function* () {
+    return own ?? ((yield* AskingNobody) ? ('refuse' as const) : undefined)
+  })
 
 type AgentWorkSent<Out> = AgentWork<Out> & {
   readonly agent: string
@@ -546,6 +587,8 @@ const submittedBy = <Out>(step: string, deferred: ReturnType<typeof agentDeferre
       Effect.mapError(error => new StepFailed({ step, reason: error.message }))
     )
 
+    const questions = yield* questionsPolicy(options.questions)
+
     yield* launch(
       deferred,
       (host, token) =>
@@ -563,6 +606,7 @@ const submittedBy = <Out>(step: string, deferred: ReturnType<typeof agentDeferre
             : { timeoutMillis: Duration.toMillis(Duration.fromInputUnsafe(options.timeout)) }),
           ...(options.mergeTarget === undefined ? undefined : { mergeTarget: options.mergeTarget }),
           ...(options.applyChange === undefined ? undefined : { applyChange: options.applyChange }),
+          ...(questions === undefined ? undefined : { questions }),
           token
         }),
       step
@@ -795,6 +839,8 @@ const putQuestion = <Success extends Schema.Constraint>(
     if (question.unattendedAuto !== undefined && options !== undefined && !options.includes(question.unattendedAuto))
       return yield* new QuestionRefused({ step: name, answer: question.unattendedAuto, options })
 
+    const questions = yield* questionsPolicy(undefined)
+
     yield* launch(deferred, (host, token) =>
       host.putQuestion({
         step: name,
@@ -809,6 +855,7 @@ const putQuestion = <Success extends Schema.Constraint>(
         ...(question.timeout === undefined
           ? undefined
           : { timeoutMillis: Duration.toMillis(Duration.fromInputUnsafe(question.timeout)) }),
+        ...(questions === undefined ? undefined : { questions }),
         token
       })
     )
@@ -1126,6 +1173,7 @@ export const suggestVerification = (name: string, verification: SuggestedVerific
   takeStep(name, 'ask', 'ask', name =>
     Effect.gen(function* () {
       const deferred = answerDeferred(name)
+      const questions = yield* questionsPolicy(undefined)
 
       yield* launch(deferred, (host, token) =>
         host.putQuestion({
@@ -1140,6 +1188,7 @@ export const suggestVerification = (name: string, verification: SuggestedVerific
           recommendationReason:
             'An agent suggested it to prove its own work, and an approved check guards later Builds too. Reject it if the command is not safe to run here.',
           verification,
+          ...(questions === undefined ? undefined : { questions }),
           token
         })
       )

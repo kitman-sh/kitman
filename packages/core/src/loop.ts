@@ -18,6 +18,7 @@ import { ClaimRanks } from './run-queue'
 import { AttemptTokens, TokenTotal, TokenUsage } from './tokens'
 import { redactCredentialText } from './redaction'
 import { storableText } from './json'
+import { needsDecisionReason } from './needs-decision'
 import { RunOutline } from './run-outline'
 import { EnvironmentFailure } from './test-report'
 import { AnswerSchemaJson } from './question-answer'
@@ -338,6 +339,15 @@ export const safeFailureSummary = (summary: string) => {
   const redacted = storableText(redactCredentialText(summary).slice(0, 4000))
 
   return Schema.is(LoopSafeText)(redacted) ? redacted : withheldFailureSummary
+}
+
+/** A NeedsDecision failure reason that survives `safeFailureSummary`, so the decision it names can still be read. */
+export const storableNeedsDecision = (decision: string) => {
+  const reason = needsDecisionReason(storableText(redactCredentialText(decision))).slice(0, 4000)
+
+  return Schema.is(LoopSafeText)(reason)
+    ? reason
+    : needsDecisionReason('the decision its Question asked; Kitman withheld its text because it held a credential')
 }
 
 const unansweredQuestionLead = "Nobody answers in full auto, and the agent's Question has no answer to take"

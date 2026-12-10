@@ -3,6 +3,9 @@ export * from './define'
 export {
   agent,
   ask,
+  askingNobody,
+  NeedsDecision,
+  needsDecisionOf,
   type StructuredAnswer,
   Words,
   call,
@@ -230,6 +233,7 @@ export * from './capabilities'
 export {
   LoopJournal,
   ScriptedFailure,
+  scriptedAsk,
   scriptedFailure,
   testLoop,
   type HostActivities,

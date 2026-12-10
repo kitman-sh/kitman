@@ -74,16 +74,19 @@ export const ticketText = (ticket: PlanTicket) =>
     ...(ticket.blockedBy.length === 0 ? [] : [`Blocked by: ${ticket.blockedBy.join(', ')}`])
   ].join('\n\n')
 
-const checks = [
-  "Load skills({ name: 'scope-tasks' }) from the Kitman MCP, read the code the plan is about, and check every ticket for each of these:",
+const checksOf = (given: string) =>
   [
-    "- One Promise: the ticket promises one thing, and its Out of scope list names the cases it does not handle. An open-ended Promise is a concern. Every acceptance criterion serves the ticket's Promise: a criterion that serves another outcome, one that could land as its own change, is a concern that names the criterion and the ticket it belongs in, with the criterion in its words in the concern's criterion. Set criterion on such a concern and on no other.",
-    '- Size: estimate the context one agent session needs from reading the code to a verified change. 200k tokens or more is a concern; give your estimate.',
-    '- Decisions: no design decision is left to the implementer.',
-    '- Blockers: it is blocked by each ticket whose code it needs, and by no other.'
-  ].join('\n'),
-  "Give each concern its ticket's key, and say what would answer it. What the person asked for is not a concern. Submit no concerns when every ticket holds. Change nothing."
-].join('\n\n')
+    "Load skills({ name: 'scope-tasks' }) from the Kitman MCP, read the code the plan is about, and check every ticket for each of these:",
+    [
+      "- One Promise: the ticket promises one thing, and its Out of scope list names the cases it does not handle. An open-ended Promise is a concern. Every acceptance criterion serves the ticket's Promise: a criterion that serves another outcome, one that could land as its own change, is a concern that names the criterion and the ticket it belongs in, with the criterion in its words in the concern's criterion. Set criterion on such a concern and on no other.",
+      '- Size: estimate the context one agent session needs from reading the code to a verified change. 200k tokens or more is a concern; give your estimate.',
+      '- Decisions: no design decision is left to the implementer.',
+      '- Blockers: it is blocked by each ticket whose code it needs, and by no other.'
+    ].join('\n'),
+    `Give each concern its ticket's key, and say what would answer it. ${given} is not a concern. Submit no concerns when every ticket holds. Change nothing.`
+  ].join('\n\n')
+
+const checks = checksOf('What the person asked for')
 
 const askedText = (asked: string) =>
   `What the person asked for, in turn; where two differ, the later one holds:\n\n${asked}`
@@ -130,6 +133,41 @@ const recheckPrompt = (
     text
   ].join('\n\n')
 
+const settledChecks = checksOf('The settled goal and scope')
+
+const settledText = (asked: string) => `The settled goal and scope, which nobody can be asked about:\n\n${asked}`
+
+const settledCheckPrompt = (asked: string, text: string) =>
+  [
+    'Review this plan before it is filed as Tasks. Nobody reviews it after you and nobody can be asked anything, so a decision it leaves open is a concern for the planner to settle.',
+    settledChecks,
+    settledText(asked),
+    text
+  ].join('\n\n')
+
+const settledRevisePrompt = (asked: string, text: string, concerns: readonly PlanConcern[]) =>
+  [
+    'A reviewer checked the plan before it is filed as Tasks. Revise it to answer each concern, and keep the settled goal and scope and what no concern is about. Nobody can be asked anything: settle what a concern leaves open from the code. Change no files; a decision a concern asks for goes in the plan. List in declined the id of each concern you did not act on and why; keep that out of the plan itself.',
+    concerns.map(concern => answeredConcern(concern)).join('\n\n'),
+    settledText(asked),
+    text
+  ].join('\n\n')
+
+const settledRecheckPrompt = (
+  asked: string,
+  text: string,
+  concerns: readonly PlanConcern[],
+  declined: readonly DeclinedConcern[]
+) =>
+  [
+    'The planner revised this plan after your review. Check it once more. Raise again only a concern the revision does not answer, with its id in earlier; when the planner gave a reason not to act on it, raise it only if you can answer the reason. What you raise goes back to the planner; nobody else reviews the plan.',
+    settledChecks,
+    'Your concerns on the plan before its revision:',
+    concerns.map(concern => answeredConcern(concern, declined)).join('\n\n'),
+    settledText(asked),
+    text
+  ].join('\n\n')
+
 /**
  * Has the calling Loop's `plan-reviewer` check a plan; when it has concerns, the plan is revised once and checked
  * again. Returns the plan to show a person and what the reviewer still disputes.
@@ -159,6 +197,105 @@ export const reviewPlan = <Plan, E, R>(step: string, { plan, asked, text, revise
 
     return { plan: revised.plan, disputed }
   })
+
+/** Plan review left concerns its revisions did not settle, so the plan is filed nowhere. */
+export class ReviewNotConverging extends Schema.TaggedError<ReviewNotConverging>()('ReviewNotConverging', {
+  revisions: Schema.Int,
+  why: Schema.String,
+  concerns: Schema.Array(Schema.String)
+}) {
+  override get message() {
+    return `Plan review did not converge after ${this.revisions} revision${this.revisions === 1 ? '' : 's'}: ${this.why}. Still raised: ${this.concerns.join('; ')}`
+  }
+}
+
+/** How many revisions plan review may ask for: `auto` stops once a revision stops converging, a number caps them. */
+export const ReviewRevisions = Schema.Union([
+  Schema.Literal('auto'),
+  Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+])
+
+export type ReviewRevisions = typeof ReviewRevisions.Type
+
+/** A concern the plan reviewer holds, by its id; `earlier` is the id of the concern before the revision it still holds. */
+export const HeldConcern = Schema.Struct({
+  ...Concern.fields,
+  id: Schema.String,
+  earlier: Schema.optional(Schema.String)
+})
+
+export type HeldConcern = typeof HeldConcern.Type
+
+const concernLine = ({ ticket, concern }: PlanConcern) =>
+  `${ticket === undefined ? '' : `${ticket}: `}${oneLine(concern)}`
+
+const numbered = <Raised>(concerns: readonly Raised[]) =>
+  concerns.map((concern, index) => ({ ...concern, id: `c${index + 1}` }))
+
+/** Has the calling Loop's `plan-reviewer` check a plan once, each concern numbered. */
+export const firstConcerns = (step: string, { asked, text }: { readonly asked: string; readonly text: string }) =>
+  Effect.map(planReviewer(step, { prompt: settledCheckPrompt(asked, text), output: Check }), ({ concerns }) =>
+    numbered(concerns)
+  )
+
+/** Revises the plan against the concerns held, and has the plan reviewer check the revision. */
+export const revisedOnce = <Plan, E, R>({
+  plan,
+  asked,
+  text,
+  revise,
+  held
+}: PlanUnderReview<Plan, E, R> & { readonly held: readonly PlanConcern[] }) =>
+  Effect.gen(function* () {
+    const revised = yield* revise('plan-review:revise', settledRevisePrompt(asked, text(plan), held))
+
+    const again = yield* planReviewer('plan-review:recheck', {
+      prompt: settledRecheckPrompt(asked, text(revised.plan), held, revised.declined),
+      output: Recheck
+    })
+
+    return { plan: revised.plan, concerns: numbered(again.concerns) }
+  })
+
+/** Stops plan review before another revision once `revisions` caps it at the `done` it made. */
+export const revisionsSpent = (revisions: ReviewRevisions, done: number, held: readonly PlanConcern[]) =>
+  revisions === 'auto' || done < revisions
+    ? undefined
+    : new ReviewNotConverging({
+        revisions: done,
+        why: `it may revise the plan at most ${revisions} time${revisions === 1 ? '' : 's'}`,
+        concerns: held.map(concernLine)
+      })
+
+/**
+ * Stops plan review under `auto` once revision `round` leaves no fewer concerns than the one before, or still holds a
+ * concern raised before on the same ticket.
+ */
+export const notConverging = (
+  revisions: ReviewRevisions,
+  round: number,
+  before: readonly PlanConcern[],
+  now: readonly HeldConcern[]
+) => {
+  if (revisions !== 'auto' || now.length === 0) return undefined
+
+  const held = now.find(
+    concern =>
+      concern.earlier !== undefined &&
+      before.some(({ id, ticket }) => id === concern.earlier && ticket === concern.ticket)
+  )
+
+  const why =
+    now.length >= before.length
+      ? `it left ${now.length} concern${now.length === 1 ? '' : 's'}, no fewer than the ${before.length} before it`
+      : held === undefined
+        ? undefined
+        : `it still holds a concern raised before${held.ticket === undefined ? '' : ` on ${held.ticket}`}`
+
+  return why === undefined
+    ? undefined
+    : new ReviewNotConverging({ revisions: round, why, concerns: now.map(concernLine) })
+}
 
 /** Has the calling Loop's `plan-reviewer` check tickets once, each concern on one of them. */
 export const reviewTickets = (step: string, tickets: typeof ScopedTickets.Type) =>

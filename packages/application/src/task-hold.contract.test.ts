@@ -1407,6 +1407,47 @@ contract('holding blocked Tasks on Postgres', () => {
     })
   )
 
+  it.effect('files the tickets in the Team a caller names, and refuses a private or unknown one', () =>
+    Effect.gen(function* () {
+      const { workspaceId, ada, bob, team, as } = yield* workspace('Named Team')
+
+      const { other, closed } = yield* run(
+        Effect.flatMap(TeamCommands, teams =>
+          Effect.gen(function* () {
+            const other = yield* teams.create({ workspaceId, name: 'Other', creator: ada, actor: as(ada) })
+            const closed = yield* teams.create({ workspaceId, name: 'Closed', creator: bob, actor: as(bob) })
+
+            yield* teams.setVisibility({ workspaceId, teamId: closed.id, visibility: 'private', actor: as(bob) })
+
+            return { other, closed }
+          })
+        ).pipe(Effect.orDie)
+      )
+
+      const { lease } = yield* run(programLease(workspaceId, team.id, ada))
+      const api = { key: 'api', title: 'Add the API', body: '', acceptanceCriteria: [], blockedBy: [] }
+
+      const filedIn = (teamId: string) =>
+        Effect.flatMap(ProgramRunStore, store => store.createPlanTasks(lease, [api], undefined, { teamId }))
+
+      const made = yield* run(filedIn(other.id))
+
+      const [filed] = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({ teamId: tasks.teamId })
+            .from(tasks)
+            .where(eq(tasks.id, made[0]?.taskId ?? ''))
+        ).pipe(Effect.orDie)
+      )
+
+      expect(filed?.teamId).toBe(other.id)
+
+      for (const refused of [closed.id, `${workspaceId}-no-team`])
+        expect(yield* run(Effect.flip(filedIn(refused)))).toMatchObject({ code: 'step_refused' })
+    })
+  )
+
   it.effect('records why a When Clause on a blocked Task started nothing', () =>
     Effect.gen(function* () {
       const { workspaceId, ada, as, newTask, blocks, runsOf } = yield* workspace('When')

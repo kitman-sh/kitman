@@ -155,6 +155,8 @@ export interface AgentStepsStore {
       readonly mergeTarget?: string
       /** The merged ChangeRequest whose change the Runner applies to the checkout, or reverts, before any agent starts. */
       readonly applyChange?: { readonly changeRequestId: string; readonly revert?: boolean }
+      /** The agent may ask nobody: its every Question is refused with NeedsDecision, failing the Step. */
+      readonly questions?: 'refuse'
     }
   ) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
   /** Claims the oldest agent Step this Runner can run. An attempt whose Runner died is retried as a new attempt. */
@@ -514,6 +516,7 @@ export const agentStepsStore = ({
           launchJson: {
             role: launch.role,
             agentId: launch.agentId,
+            ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
             ...choiceLaunch(firstChoice(choices)),
             choices,
             ...recoveryState(earlier?.launchJson ?? null),

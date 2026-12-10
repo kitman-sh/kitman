@@ -534,6 +534,9 @@
           "missionId": {
             "type": "string"
           },
+          "teamId": {
+            "type": "string"
+          },
           "builds": {
             "type": "boolean"
           },

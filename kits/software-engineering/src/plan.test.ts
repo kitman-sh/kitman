@@ -5,6 +5,7 @@ import {
   defineLoop,
   OutputInvalid,
   QuestionRefused,
+  scriptedAsk,
   scriptedFailure,
   StepFailed,
   testLoop,
@@ -2498,6 +2499,194 @@ describe('plan', () => {
           expect(mission.gate()).toMatchObject({ state: 'backlog', criteria: kept })
           expect([...(mission.gate()?.blockedBy ?? [])].sort()).toEqual(['task-api', 'task-web'])
           expect(mission.requests[0]?.tickets.find(each => each.key === 'gate')).toEqual({ ...gate, hold: true })
+        })
+      ))
+  })
+  describe('in file mode', () => {
+    const tickets = [ticket('api'), ticket('web', ['api'])]
+    const reworked = { ...drafted(tickets), afterMerge: ['Sign-ins are measured'] }
+
+    const fileInput = {
+      mode: 'file',
+      missionId: 'mission-1',
+      goal: 'Admins sign in with SSO',
+      scope: { in: ['OIDC'], out: ['SAML'] },
+      teamId: 'team-1'
+    } as const
+
+    const concerns = (...keys: readonly string[]) => ({
+      concerns: keys.map(key => ({ ticket: key, concern: `${key} is too big` }))
+    })
+
+    const fileLoop = (script: Omit<TestLoopScript, 'input'> & { readonly input?: object }) => {
+      const mission = missionWithPromise({ promise: 'People sign in' })
+
+      return Effect.map(
+        testLoop(plan, {
+          fullAuto: true,
+          ...script,
+          input: { ...fileInput, ...script.input },
+          activities: { ...mission.activities, ...script.activities }
+        }),
+        run => ({ run, mission })
+      )
+    }
+
+    const failure = (exit: Exit.Exit<unknown, unknown>) => (Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined)
+
+    it('files the reviewed tickets and a gate into the Mission, asking nobody and offering no menu', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, mission } = yield* fileLoop({
+            outputs: {
+              plan: reworked,
+              'plan-review': concerns('api', 'web'),
+              'reviewRevised[1]/plan-review:revise': { ...reworked, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': concerns('web'),
+              'reviewRevised[2]/plan-review:revise': { ...reworked, declined: [] },
+              'reviewRevised[2]/plan-review:recheck': noConcerns,
+              'criteria-check': noneMet
+            }
+          })
+
+          expect(Exit.isSuccess(run.result)).toBe(true)
+          expect(run.questions).toEqual([])
+          expect(run.steps.map(step => step.name).filter(name => /chosen|planReviewed|refined/u.test(name))).toEqual([])
+          expect(run.agentLaunches.map(launch => [launch.step, launch.questions])).toEqual([
+            ['plan', 'refuse'],
+            ['plan-review', 'refuse'],
+            ['reviewRevised[1]/plan-review:revise', 'refuse'],
+            ['reviewRevised[1]/plan-review:recheck', 'refuse'],
+            ['reviewRevised[2]/plan-review:revise', 'refuse'],
+            ['reviewRevised[2]/plan-review:recheck', 'refuse'],
+            ['criteria-check', 'refuse']
+          ])
+          expect(run.agentLaunches[0]?.prompt).toContain('Admins sign in with SSO')
+          expect(run.agentLaunches[0]?.prompt).toContain('settled decisions')
+          expect(run.agentLaunches[0]?.prompt).toContain('- SAML')
+          expect(mission.requests).toHaveLength(1)
+          expect(mission.requests[0]).toMatchObject({
+            missionId: 'mission-1',
+            teamId: 'team-1',
+            afterMerge: ['Sign-ins are measured'],
+            planReviewed: true
+          })
+          expect(mission.requests[0]?.builds).toBeUndefined()
+          expect(mission.gates()).toHaveLength(1)
+          expect(mission.gate()?.state).toBe('backlog')
+          expect(mission.tasks.get('api')?.state).toBe('pickup')
+          expect(Exit.isSuccess(run.result) && run.result.value.tasks).toEqual([
+            { key: 'api', taskId: 'task-api' },
+            { key: 'web', taskId: 'task-web' }
+          ])
+        })
+      ))
+
+    it('fails with NeedsDecision, filing nothing, when the planner asks', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, mission } = yield* fileLoop({ outputs: { plan: scriptedAsk('Which identity provider?') } })
+
+          expect(failure(run.result)).toMatchObject({ _tag: 'NeedsDecision', decision: 'Which identity provider?' })
+          expect(mission.requests).toEqual([])
+          expect(run.questions).toEqual([])
+        })
+      ))
+
+    it('fails with NeedsDecision, filing nothing, when the plan reviewer asks', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, mission } = yield* fileLoop({
+            outputs: { plan: reworked, 'plan-review': scriptedAsk('Is SAML really out?') }
+          })
+
+          expect(failure(run.result)).toMatchObject({ _tag: 'NeedsDecision', decision: 'Is SAML really out?' })
+          expect(mission.requests).toEqual([])
+        })
+      ))
+
+    it('fails with ReviewNotConverging, filing nothing, when a revision leaves as many concerns as the one before', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, mission } = yield* fileLoop({
+            outputs: {
+              plan: reworked,
+              'plan-review': concerns('api', 'web'),
+              'reviewRevised[1]/plan-review:revise': { ...reworked, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': {
+                concerns: [
+                  { ticket: 'web', concern: 'web is still too big' },
+                  { ticket: 'api', concern: 'api needs a provider' }
+                ]
+              }
+            }
+          })
+
+          expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 1 })
+          expect(String(failure(run.result))).toContain('no fewer')
+          expect(mission.requests).toEqual([])
+          expect(run.agentLaunches.map(launch => launch.step)).not.toContain('reviewRevised[2]/plan-review:revise')
+        })
+      ))
+
+    it('fails with ReviewNotConverging when a revision still holds a concern raised before on the same ticket', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, mission } = yield* fileLoop({
+            outputs: {
+              plan: reworked,
+              'plan-review': concerns('api', 'web'),
+              'reviewRevised[1]/plan-review:revise': { ...reworked, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': {
+                concerns: [{ ticket: 'api', concern: 'api is too big', earlier: 'c1' }]
+              }
+            }
+          })
+
+          expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 1 })
+          expect(mission.requests).toEqual([])
+        })
+      ))
+
+    it('stops after one revision with reviewRevisions 1, though the review was converging', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, mission } = yield* fileLoop({
+            input: { reviewRevisions: 1 },
+            outputs: {
+              plan: reworked,
+              'plan-review': concerns('api', 'web'),
+              'reviewRevised[1]/plan-review:revise': { ...reworked, declined: [] },
+              'reviewRevised[1]/plan-review:recheck': concerns('web')
+            }
+          })
+
+          expect(failure(run.result)).toMatchObject({ _tag: 'ReviewNotConverging', revisions: 1 })
+          expect(run.agentLaunches.filter(launch => launch.step.includes(':revise'))).toHaveLength(1)
+          expect(mission.requests).toEqual([])
+        })
+      ))
+
+    it('refuses mode file with implement true, planning nothing', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, mission } = yield* fileLoop({ input: { implement: true } })
+
+          expect(failure(run.result)).toMatchObject({ _tag: 'PlanInputRefused' })
+          expect(String(failure(run.result))).toContain('implement')
+          expect(run.agentLaunches).toEqual([])
+          expect(mission.requests).toEqual([])
+        })
+      ))
+
+    it('refuses file mode fields in a Run not in mode file, planning nothing', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const run = yield* testLoop(plan, { input: { words: 'Add SSO', goal: 'Admins sign in with SSO' } })
+
+          expect(failure(run.result)).toMatchObject({ _tag: 'PlanInputRefused' })
+          expect(String(failure(run.result))).toContain('goal only apply in mode file')
+          expect(run.agentLaunches).toEqual([])
         })
       ))
   })

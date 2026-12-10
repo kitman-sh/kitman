@@ -106,6 +106,7 @@ const ApplicationBadRequestCodes = new Set([
   'question_declaration_invalid',
   'question_needs_recommendation',
   'question_split_invalid',
+  'needs_decision',
   'not_a_program_question',
   'not_a_program_step',
   'run_requester_missing',
