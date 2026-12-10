@@ -2978,6 +2978,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       StepProcesses,
       stepProcessesUncontained,
       systemProcessTable,
+      rpcHoldConstraints,
       rpcKnownEvidence,
       rpcResolveChecks,
       rpcStepCheckpoints,
@@ -3653,6 +3654,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             checkpoints: rpcStepCheckpoints(rpc, signals, storage),
             transcripts: (work, entries) => rpc.appendTranscript({ workUnitId: work.id, entries }),
             runnerScope: scope,
+            holdConstraints: rpcHoldConstraints(rpc),
             runAfterMerge: (work, worktree, command, args) => {
               const sandbox = checkSandbox()
 
@@ -3763,6 +3765,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               rootDir: path.join(runnerRootDir, '.kitman'),
               known: rpcKnownEvidence(rpc),
               resolveChecks: rpcResolveChecks(rpc),
+              holdConstraints: rpcHoldConstraints(rpc),
               gitCredentials: rpc.gitCredential,
               runFiles: { client: rpc, storage },
               postgres: dockerCheckPostgres(input.runnerId, replica.id, inSlice),

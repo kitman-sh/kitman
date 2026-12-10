@@ -202,6 +202,19 @@ export type IntentAmendment =
   | { readonly kind: 'edit_constraint'; readonly id: string; readonly constraint: ConstraintSpec }
   | { readonly kind: 'set_corrections'; readonly on: boolean }
 
+/** A stable id for a constraint of the repository's `kitman.config.ts`, the same at every read of its text. */
+const configConstraintId = (text: string) => {
+  // FNV-1a, 64-bit: no collision in the few constraints a repository names, and needs no crypto here.
+  let hash = 0xcbf29ce484222325n
+
+  for (const byte of new TextEncoder().encode(text)) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n)
+
+  return `repository:config:${hash.toString(16).padStart(16, '0')}`
+}
+
+/** What a person removing `constraint` rules out: its id, and the config's constraint of its text. */
+const removalOf = (constraint: Constraint) => [constraint.id, configConstraintId(constraint.text)]
+
 /** The next version of an Intent after its Delivery Owner amends it. */
 export const amendIntent = (intent: Intent, amendment: IntentAmendment): Result.Result<Intent, ConstraintNotFound> => {
   const next = { ...intent, version: intent.version + 1 }
@@ -214,18 +227,25 @@ export const amendIntent = (intent: Intent, amendment: IntentAmendment): Result.
         ...next,
         constraints: withConstraint(intent.constraints, intent.removedConstraintIds, amendment.constraint, 'human')
       })
-    case 'remove_constraint':
-      return intent.constraints.some(constraint => constraint.id === amendment.id)
-        ? Result.succeed({
+    case 'remove_constraint': {
+      const removing = intent.constraints.find(constraint => constraint.id === amendment.id)
+
+      return removing === undefined
+        ? Result.fail(new ConstraintNotFound({ message: `The Intent has no constraint ${amendment.id}` }))
+        : Result.succeed({
             ...next,
             constraints: intent.constraints.filter(constraint => constraint.id !== amendment.id),
-            removedConstraintIds: [...intent.removedConstraintIds, amendment.id]
+            removedConstraintIds: [...new Set([...intent.removedConstraintIds, ...removalOf(removing)])]
           })
-        : Result.fail(new ConstraintNotFound({ message: `The Intent has no constraint ${amendment.id}` }))
+    }
+
     case 'edit_constraint': {
-      if (!intent.constraints.some(constraint => constraint.id === amendment.id))
+      const editing = intent.constraints.find(constraint => constraint.id === amendment.id)
+
+      if (editing === undefined)
         return Result.fail(new ConstraintNotFound({ message: `The Intent has no constraint ${amendment.id}` }))
-      const removed = [...intent.removedConstraintIds, amendment.id]
+
+      const removed = [...new Set([...intent.removedConstraintIds, ...removalOf(editing)])]
 
       // A fresh id, so Drift Reports against the old wording stay with it.
       const edited: Constraint = {
@@ -244,6 +264,43 @@ export const amendIntent = (intent: Intent, amendment: IntentAmendment): Result.
     case 'set_corrections':
       return Result.succeed({ ...next, corrections: amendment.on })
   }
+}
+
+/**
+ * The next version holding the constraints of the repository's `kitman.config.ts` the Intent lacks, after those it
+ * holds, with those it added; undefined when it lacks none. One the Intent holds by text, or whose text a person removed
+ * in any constraint, of this or an `earlier` version, is not added.
+ */
+export const holdConfigConstraints = (
+  intent: Intent,
+  specs: readonly ConstraintSpec[],
+  earlier: readonly Intent[] = []
+) => {
+  const removedTexts = new Set(
+    earlier.flatMap(version =>
+      version.constraints.flatMap(constraint =>
+        intent.removedConstraintIds.includes(constraint.id) ? [constraint.text] : []
+      )
+    )
+  )
+
+  const added: Constraint[] = []
+
+  for (const spec of specs) {
+    const id = configConstraintId(spec.text)
+
+    const holds = [...intent.constraints, ...added].some(
+      constraint => constraint.id === id || constraint.text === spec.text
+    )
+
+    const removed = intent.removedConstraintIds.includes(id) || removedTexts.has(spec.text)
+
+    if (!holds && !removed) added.push({ id, ...spec, source: 'repository' })
+  }
+
+  return added.length === 0
+    ? undefined
+    : { intent: { ...intent, version: intent.version + 1, constraints: [...intent.constraints, ...added] }, added }
 }
 
 export const criteriaChanged = 'Acceptance criteria changed on the Task'

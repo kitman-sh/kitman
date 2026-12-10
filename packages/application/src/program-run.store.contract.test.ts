@@ -2046,6 +2046,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
       expect(review.attempt).toMatchObject({ id: next.stepAttemptId, baseRevision: 'abc123' })
       expect(review.runBaseRevision).toBe(`origin/${review.repoBinding?.defaultTargetBranch}`)
+      expect(review.baselineBranch).toBe(review.run.baseBranch)
     })
   )
 

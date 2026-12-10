@@ -5402,3 +5402,194 @@ describe('gitRemote', () => {
     expect(gitRemote(binding, undefined)).toEqual({ url: binding.repositoryUrl, env: { GIT_TERMINAL_PROMPT: '0' } })
   })
 })
+
+describe("an agent Step's network from the base branch's Repository Profile", () => {
+  const repositoryConfig = (body: string) =>
+    `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${body})\n`
+
+  /** Commits `files` to `branch` of `origin`, from `main`. */
+  const committed = (origin: string, branch: string, files: Readonly<Record<string, string>>) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const elsewhere = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-elsewhere-' })
+
+      const git = (...args: string[]) =>
+        runCommand('git', ['-C', elsewhere, '-c', 'user.name=Else', '-c', 'user.email=else@example.test', ...args])
+
+      yield* runCommand('git', ['clone', '--quiet', origin, elsewhere])
+
+      if (branch !== 'main') yield* git('checkout', '--quiet', '-b', branch)
+
+      for (const [name, content] of Object.entries(files)) yield* fs.writeFileString(`${elsewhere}/${name}`, content)
+
+      yield* git('add', '--all')
+      yield* git('commit', '--quiet', '-m', `${branch} config`)
+      yield* git('push', '--quiet', 'origin', branch)
+    })
+
+  /** Runs one Step and returns the hosts its agent was started with. */
+  const hostsOfStep = (rootDir: string, unit: AgentStepWorkUnit) =>
+    Effect.gen(function* () {
+      const started: (readonly string[] | undefined)[] = []
+
+      const outcome = yield* agentStepExecutor({
+        rootDir,
+        heartbeat: () => Effect.succeed(submitted),
+        runAgent: started_ =>
+          Effect.sync(() => {
+            started.push(started_.hosts)
+
+            return { status: 'finished' as const }
+          })
+      })(unit)
+
+      return { outcome, started }
+    })
+
+  it.live('lets the agent reach the hosts its network names, besides those Kitman allows', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+
+      yield* committed(origin, 'main', {
+        'kitman.config.ts': repositoryConfig("{ network: ['registry.acme.test', 'Mirror.Acme.test:8443'] }")
+      })
+
+      const { started } = yield* hostsOfStep(
+        rootDir,
+        work(origin, { hosts: ['team.example.test'], baseline: 'origin/main' })
+      )
+
+      expect(started).toEqual([['team.example.test', 'registry.acme.test', 'mirror.acme.test:8443']])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("reads the base branch's file, not the one on the branch the Step works on", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+
+      yield* committed(origin, 'kitman/run/run-1', {
+        'kitman.config.ts': repositoryConfig("{ network: ['branch.acme.test'] }")
+      })
+
+      const { outcome, started } = yield* hostsOfStep(rootDir, work(origin, { baseline: 'origin/main' }))
+
+      expect(outcome.status).toBe('completed')
+      expect(started).toEqual([undefined])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("gives a Step on another repository none of this repository's hosts", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const declaring = yield* forge
+      const other = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+
+      yield* committed(declaring, 'main', {
+        'kitman.config.ts': repositoryConfig("{ network: ['registry.acme.test'] }")
+      })
+
+      const declared = yield* hostsOfStep(rootDir, work(declaring))
+
+      const repoBinding: AgentStepWorkUnit['repoBinding'] = {
+        id: 'repo-2',
+        provider: 'github',
+        host: 'github.com',
+        owner: 'kitman',
+        name: 'other',
+        repositoryUrl: other,
+        defaultTargetBranch: 'main'
+      }
+
+      const elsewhere = yield* hostsOfStep(
+        rootDir,
+        work(other, { id: 'attempt-2', runId: 'run-2', branch: 'kitman/run/run-2', repoBinding })
+      )
+
+      expect(declared.started).toEqual([['registry.acme.test']])
+      expect(elsewhere.started).toEqual([undefined])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('holds the Run to its constraints and tells the agent those its brief predates', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const asked: unknown[] = []
+      const notes: (readonly string[] | undefined)[] = []
+
+      yield* committed(origin, 'main', {
+        'kitman.config.ts': repositoryConfig("{ constraints: ['No new dependencies', 'Keep the API'] }")
+      })
+
+      yield* agentStepExecutor({
+        rootDir,
+        heartbeat: () => Effect.succeed(submitted),
+        holdConstraints: (_work, profile) =>
+          Effect.sync(() => {
+            asked.push(profile)
+
+            return { added: ['No new dependencies'] }
+          }),
+        runAgent: (_work, _worktree, session) =>
+          Effect.sync(() => {
+            notes.push(session.notes)
+
+            return { status: 'finished' as const }
+          })
+      })(work(origin, { baseline: 'origin/main' }))
+
+      expect(asked).toEqual([{ file: 'kitman.config.ts', constraints: ['No new dependencies', 'Keep the API'] }])
+      expect(notes).toEqual([
+        [
+          "The repository's kitman.config.ts at the Run's base branch holds the Run to these standing constraints too, as part of its Intent:\n- No new dependencies"
+        ]
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('fails the Step, starting no agent, when Kitman cannot hold the Run to its constraints', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+
+      yield* committed(origin, 'main', { 'kitman.config.ts': repositoryConfig("{ constraints: ['Keep the API'] }") })
+
+      const outcome = yield* agentStepExecutor({
+        rootDir,
+        heartbeat: () => Effect.succeed(submitted),
+        holdConstraints: () => Effect.fail(new LeaseFault({ message: 'Kitman is away', code: 'unavailable' })),
+        runAgent: () => Effect.die('a Step its constraints did not hold started the agent')
+      })(work(origin))
+
+      expect(outcome).toEqual({
+        status: 'failed',
+        failureSummary: 'Kitman could not hold the Run to the standing constraints of kitman.config.ts: Kitman is away'
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('fails the Step with its evaluation error, starting no agent, when the file does not evaluate', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+
+      yield* committed(origin, 'main', { 'kitman.config.ts': repositoryConfig("{ network: ['not a host'] }") })
+
+      const { outcome, started } = yield* hostsOfStep(rootDir, work(origin, { baseline: 'origin/main' }))
+
+      expect(started).toEqual([])
+      expect(outcome).toMatchObject({
+        status: 'failed',
+        failureSummary: expect.stringMatching(/^kitman\.config\.ts does not evaluate to a Repository Profile: network/u)
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})

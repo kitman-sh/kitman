@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import * as Result from 'effect/Result'
-import { amendIntent, describeAmendment, followCriteria, parseConstraint, seedIntent, type Intent } from './intent'
+import {
+  amendIntent,
+  describeAmendment,
+  followCriteria,
+  holdConfigConstraints,
+  parseConstraint,
+  seedIntent,
+  type Intent
+} from './intent'
 
 const launched = (text: string) => {
   const parsed = parseConstraint(text)
@@ -241,7 +249,7 @@ describe("seedIntent from its Loop's declaration", () => {
     const child = seedIntent({ loop: 'review', launchConstraints: [launched('Be brief')], parent: resurrected })
 
     expect(child.constraints.map(constraint => constraint.id)).toEqual(['c2'])
-    expect(child.removedConstraintIds).toEqual(['c1'])
+    expect(child.removedConstraintIds).toEqual(['c1', expect.stringMatching(/^repository:config:/u)])
   })
 })
 
@@ -319,7 +327,7 @@ describe('amendIntent', () => {
     expect(amended(seeded, { kind: 'remove_constraint', id: 'c1' })).toMatchObject({
       version: 2,
       constraints: [],
-      removedConstraintIds: ['c1']
+      removedConstraintIds: ['c1', expect.stringMatching(/^repository:config:/u)]
     })
 
     expect(amended(seeded, { kind: 'set_corrections', on: false })).toMatchObject({ version: 2, corrections: false })
@@ -343,7 +351,7 @@ describe('amendIntent', () => {
         { id: 'c3', text: 'Keep the public API', kind: 'semantic', severity: 'block', source: 'human' },
         { id: 'c2', text: 'Be brief', kind: 'semantic', severity: 'block', source: 'human' }
       ],
-      removedConstraintIds: ['c1']
+      removedConstraintIds: ['c1', expect.stringMatching(/^repository:config:/u)]
     })
     expect(describeAmendment({ kind: 'edit_constraint', id: 'c1', constraint: launched('Keep the public API') })).toBe(
       'Changed c1 to "Keep the public API"'
@@ -411,5 +419,132 @@ describe('followCriteria', () => {
 
   it('makes no version when only whitespace or blank items changed', () => {
     expect(followCriteria(amended, [' Login works', '', 'Logout works  '])).toBeUndefined()
+  })
+})
+
+describe('holdConfigConstraints', () => {
+  const seeded: Intent = {
+    version: 1,
+    goal: 'Fix the login page',
+    doneWhen: [],
+    constraints: [{ id: 'c1', text: 'Keep the API', kind: 'semantic', severity: 'block', source: 'launch' }],
+    corrections: true,
+    removedConstraintIds: []
+  }
+
+  it("holds the Run to the config's constraints as the repository's, after those it holds", () => {
+    const held = holdConfigConstraints(seeded, [
+      launched('No new dependencies'),
+      launched('rule:protected_paths:db/**')
+    ])
+
+    expect(held?.intent.version).toBe(2)
+    expect(held?.intent.constraints).toEqual([
+      seeded.constraints[0],
+      {
+        id: expect.stringMatching(/^repository:config:/u),
+        text: 'No new dependencies',
+        kind: 'semantic',
+        severity: 'block',
+        source: 'repository'
+      },
+      {
+        id: expect.stringMatching(/^repository:config:/u),
+        text: 'Do not touch db/**',
+        kind: 'rule',
+        severity: 'block',
+        source: 'repository',
+        rule: { kind: 'protected_paths', globs: ['db/**'] }
+      }
+    ])
+    expect(held?.added.map(constraint => constraint.text)).toEqual(['No new dependencies', 'Do not touch db/**'])
+  })
+
+  it('gives a constraint the same id at every read, and adds nothing the Run already holds', () => {
+    const first = holdConfigConstraints(seeded, [launched('No new dependencies')])
+
+    expect(first).toBeDefined()
+    expect(holdConfigConstraints(first?.intent ?? seeded, [launched(' No new dependencies ')])).toBeUndefined()
+  })
+
+  it('never brings back a constraint a person removed', () => {
+    const first = holdConfigConstraints(seeded, [launched('No new dependencies')])
+    const id = first?.added[0]?.id ?? ''
+    const removed = amended(first?.intent ?? seeded, { kind: 'remove_constraint', id })
+
+    expect(holdConfigConstraints(removed, [launched('No new dependencies')])).toBeUndefined()
+  })
+
+  it.each([
+    ['removed', { kind: 'remove_constraint', id: 'repository:sc-1' }],
+    ['edited', { kind: 'edit_constraint', id: 'repository:sc-1', constraint: launched('No new packages') }]
+  ] as const)('never brings back the text of a standing constraint a person %s', (_, amendment) => {
+    const standing: Intent = {
+      ...seeded,
+      constraints: [
+        {
+          id: 'repository:sc-1',
+          text: 'No new dependencies',
+          kind: 'semantic',
+          severity: 'block',
+          source: 'repository'
+        }
+      ]
+    }
+
+    expect(holdConfigConstraints(amended(standing, amendment), [launched('No new dependencies')])).toBeUndefined()
+  })
+
+  it('never brings back the text of a constraint removed before removals named its config id', () => {
+    const standing: Intent = {
+      ...seeded,
+      constraints: [
+        {
+          id: 'repository:sc-1',
+          text: 'No new dependencies',
+          kind: 'semantic',
+          severity: 'block',
+          source: 'repository'
+        }
+      ]
+    }
+
+    const removedEarlier: Intent = {
+      ...standing,
+      version: 2,
+      constraints: [],
+      removedConstraintIds: ['repository:sc-1']
+    }
+
+    expect(holdConfigConstraints(removedEarlier, [launched('No new dependencies')], [standing])).toBeUndefined()
+    expect(holdConfigConstraints(removedEarlier, [launched('No new dependencies')])).toBeDefined()
+  })
+
+  it('adds no copy of a constraint a Child Run inherited with the same text', () => {
+    const inherited: Intent = {
+      ...seeded,
+      constraints: [
+        { id: 'repository:sc-1', text: 'No new dependencies', kind: 'semantic', severity: 'block', source: 'parent' }
+      ]
+    }
+
+    expect(holdConfigConstraints(inherited, [launched('No new dependencies')])).toBeUndefined()
+  })
+
+  it('adds no copy of a standing constraint Kitman holds with the same text', () => {
+    const standing: Intent = {
+      ...seeded,
+      constraints: [
+        {
+          id: 'repository:sc-1',
+          text: 'No new dependencies',
+          kind: 'semantic',
+          severity: 'block',
+          source: 'repository'
+        }
+      ]
+    }
+
+    expect(holdConfigConstraints(standing, [launched('No new dependencies')])).toBeUndefined()
   })
 })

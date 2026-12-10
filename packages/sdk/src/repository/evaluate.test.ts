@@ -288,6 +288,19 @@ describe('evaluateRepositoryConfig', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('fails on more standing constraints, or longer ones, than a Run holds', () =>
+    Effect.gen(function* () {
+      const defined = (constraints: string) =>
+        failure({ 'kitman.config.ts': `${sdkImport}export default defineRepository({ constraints: ${constraints} })` })
+
+      const tooMany = yield* defined('Array.from({ length: 101 }, (_, i) => `No ${i}`)')
+      const tooLong = yield* defined('["x".repeat(1001)]')
+
+      expect(tooMany.reason).toMatch(/^constraints: Expected a value with a length of at most 100$/u)
+      expect(tooLong.reason).toMatch(/^constraints\[0\]: Expected a value with a length of at most 1000$/u)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('fails when the start command has no http or https URL', () =>
     Effect.gen(function* () {
       const error = yield* failure({

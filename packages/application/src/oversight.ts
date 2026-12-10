@@ -46,6 +46,7 @@ import {
   RunNotFound,
   RunSteering,
   renderIntentBrief,
+  type IntentAuthor,
   type IntentSeedRequest,
   type Queryable
 } from '@kitman/oversight'
@@ -246,6 +247,17 @@ export const StandingConstraintsAppLive = Layer.unwrap(
 /** Seeds a Run's Intent in its admission transaction. */
 export const seedIntentIn = (db: Queryable, input: IntentSeedRequest) =>
   Effect.flatMap(Intents, intents => intents.seed(input)).pipe(Effect.provide(intentsOn(db)))
+
+/** Holds a going Run to the constraints of the `kitman.config.ts` a Runner read; returns those it added. */
+export const holdConfigConstraintsIn = (
+  db: Queryable,
+  input: {
+    readonly runId: string
+    readonly file: string
+    readonly constraints: readonly string[]
+    readonly author: IntentAuthor
+  }
+) => Effect.flatMap(Intents, intents => intents.holdConfigConstraints(input)).pipe(Effect.provide(intentsOn(db)))
 
 /** The Run's current Intent as an agent Step's brief states it; undefined for a Run older than Intents. */
 export const intentBriefIn = (db: Queryable, runId: string) =>

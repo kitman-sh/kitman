@@ -577,6 +577,13 @@ export const runnerRpcLayer = Effect.gen(function* () {
         const resolve = yield* required(runners.resolveVerificationChecks)
 
         return yield* call(resolve(runner.actor, runner.runnerId, lease, profile))
+      }),
+    HoldConstraints: ({ lease, profile }, { client }) =>
+      Effect.gen(function* () {
+        const runner = yield* caller(client.id)
+        const hold = yield* required(runners.holdProfileConstraints)
+
+        return yield* call(hold(runner.actor, runner.runnerId, lease, profile))
       })
   })
 

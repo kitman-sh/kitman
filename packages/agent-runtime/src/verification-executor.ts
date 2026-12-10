@@ -24,7 +24,9 @@ import {
   defaultDeployCommand,
   type CommandResult,
   type CommandWork,
+  type HeldConstraints,
   type ProfileChecks,
+  type ProfileConstraints,
   type RepositoryCheck,
   type ResolvedChecks,
   type SecretDestination,
@@ -54,6 +56,7 @@ import {
   repositoryClone,
   runChange,
   runCheckouts,
+  holdProfileConstraints,
   type AfterMergeRun,
   type GitCredentials,
   type RunCheckouts
@@ -93,7 +96,15 @@ import { programLease, rpcRunFiles, uploadRunFile } from '@kitman-sh/sdk/program
 import { tempDirectoryScoped } from './temp-directory'
 import type * as Scope from 'effect/Scope'
 import { threadBudgetCollision, threadBudgetEnvironment } from './thread-budget'
-import { postgresChecks, profileChecks, profileCommand, readRepositoryProfile } from './repository-profile'
+import {
+  postgresChecks,
+  profileAtBase,
+  profileChecks,
+  profileCommand,
+  profileConstraints,
+  profileNetwork,
+  withHosts
+} from './repository-profile'
 import { repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
 
 /** Evidence Kitman already holds for a tree; that check is not run again. */
@@ -2027,40 +2038,6 @@ const pushCommandChange = (checkouts: RunCheckouts, work: VerificationWorkUnit, 
 const treeOf = (worktree: string) =>
   Effect.map(runCommand('git', ['-C', worktree, 'rev-parse', 'HEAD^{tree}']), tree => tree.trim())
 
-/**
- * The Repository Profile at the Run's base branch head, the default branch's when its branch is gone; none without a
- * `kitman.config.ts`. A file that does not evaluate fails with its error.
- */
-const profileAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
-  Effect.gen(function* () {
-    const at = (baseRevision?: string) =>
-      checkouts.checkout(
-        { runId: work.runId, id: `${work.id}-profile`, ...(baseRevision === undefined ? undefined : { baseRevision }) },
-        work.repoBinding
-      )
-
-    const atBase = yield* Effect.exit(at(work.baseline))
-
-    if (Exit.isSuccess(atBase)) return yield* readRepositoryProfile(atBase.value, work.repoBinding.pathPrefix)
-
-    const { baseline } = work
-
-    // The fetch prunes a deleted branch, so a base the clone still holds failed for another reason.
-    const gone =
-      baseline !== undefined &&
-      Exit.isFailure(
-        yield* Effect.exit(
-          Effect.flatMap(checkouts.clone(work.repoBinding), repository =>
-            runCommand('git', ['-C', repository, 'rev-parse', '--verify', '--quiet', `${baseline}^{commit}`])
-          )
-        )
-      )
-
-    if (!gone) return yield* Effect.failCause(atBase.cause)
-
-    return yield* readRepositoryProfile(yield* at(), work.repoBinding.pathPrefix)
-  })
-
 /** The checks of the Repository Profile at the Run's base branch head; a file that does not evaluate fails. */
 const checksAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
   Effect.gen(function* () {
@@ -2072,8 +2049,23 @@ const checksAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
 
     return {
       profile: { file: read.value.file, checks } satisfies ProfileChecks,
-      postgresChecks: postgresChecks(read.value.profile)
+      postgresChecks: postgresChecks(read.value.profile),
+      network: profileNetwork(read.value.profile),
+      constraints: { file: read.value.file, constraints: profileConstraints(read.value.profile) }
     }
+  }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
+
+/** What the Repository Profile at the Run's base branch head adds to a measure; a file that does not evaluate fails. */
+const measureProfileAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
+  Effect.gen(function* () {
+    const read = yield* profileAtBase(work, checkouts)
+
+    return Option.isNone(read)
+      ? { network: [] }
+      : {
+          network: profileNetwork(read.value.profile),
+          constraints: { file: read.value.file, constraints: profileConstraints(read.value.profile) }
+        }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
 
 /**
@@ -2094,14 +2086,20 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
     const line =
       given ?? (command.run === defaultDeployCommand.name ? { command: defaultDeployCommand.command } : undefined)
 
+    const constraints = Option.isNone(read)
+      ? undefined
+      : { file: read.value.file, constraints: profileConstraints(read.value.profile) }
+
     return line === undefined
-      ? { missing: true as const }
+      ? { missing: true as const, constraints }
       : {
           resolved: {
             ...command,
             command: line.command,
             ...(line.workingDirectory === undefined ? undefined : { workingDirectory: line.workingDirectory })
-          } satisfies RunnableCommand
+          } satisfies RunnableCommand,
+          network: Option.isNone(read) ? [] : profileNetwork(read.value.profile),
+          constraints
         }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
 
@@ -2124,6 +2122,11 @@ const unresolvedChecks = (work: VerificationWorkUnit, profile: ProfileChecks | u
  */
 export const verificationExecutor =
   (input: {
+    /** Holds the Run, under the verification's lease, to the standing constraints of the Profile the Runner read. */
+    readonly holdConstraints?: (
+      work: VerificationWorkUnit,
+      profile: ProfileConstraints
+    ) => Effect.Effect<HeldConstraints, Error>
     /** Kitman's selection of the checks to run from the base's Repository Profile, or its approved checks without one. */
     readonly resolveChecks?: (
       work: VerificationWorkUnit,
@@ -2166,14 +2169,11 @@ export const verificationExecutor =
 
       const threadBudget = input.threadBudget
 
-      const runIn = checkRunner(
-        work,
-        input.sandbox,
-        cache,
-        yield* inheritedEnvironment(srtInheritedEnv),
-        threadBudget,
-        input.hostDocker
-      )
+      const inherited = yield* inheritedEnvironment(srtInheritedEnv)
+
+      // A check or command may also reach the hosts the base branch's Repository Profile names.
+      const hostedRunner = (network: readonly string[]) =>
+        checkRunner(withHosts(work, network), input.sandbox, cache, inherited, threadBudget, input.hostDocker)
 
       const checkouts = runCheckouts(input.rootDir, input.gitCredentials)
 
@@ -2218,6 +2218,10 @@ export const verificationExecutor =
 
         if ('failed' in atBase) return { status: 'failed', failureSummary: atBase.failed } satisfies WorkUnitOutcome
 
+        const holding = yield* holdProfileConstraints(input.holdConstraints, work, atBase.constraints)
+
+        if ('failed' in holding) return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
+
         const checkedOut = yield* checkouts
           .checkout({ runId: work.runId, id: work.id, baseRevision: work.revision }, work.repoBinding)
           .pipe(
@@ -2261,7 +2265,7 @@ export const verificationExecutor =
 
         // The API hands a full deploy command only to the Run owner's personal Runner, which deploys as its owner.
         const deploysAsOwner = input.runsDeployScripts === true && command.run === defaultDeployCommand.name
-        const run = runIn(head)
+        const run = hostedRunner(atBase.network)(head)
 
         const commanded = yield* runApprovedCommand(
           work,
@@ -2310,7 +2314,15 @@ export const verificationExecutor =
       }
 
       if (work.measure !== undefined) {
-        const measured = yield* measureRevisions(work, work.measure, checkouts, runIn)
+        const atBase = yield* measureProfileAtBase(work, checkouts)
+
+        if ('failed' in atBase) return { status: 'failed', failureSummary: atBase.failed } satisfies WorkUnitOutcome
+
+        const holding = yield* holdProfileConstraints(input.holdConstraints, work, atBase.constraints)
+
+        if ('failed' in holding) return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
+
+        const measured = yield* measureRevisions(work, work.measure, checkouts, hostedRunner(atBase.network))
 
         const outcome: WorkUnitOutcome =
           'failed' in measured
@@ -2324,11 +2336,17 @@ export const verificationExecutor =
 
       if ('failed' in atBase) return { status: 'failed', failureSummary: atBase.failed } satisfies WorkUnitOutcome
 
+      const holding = yield* holdProfileConstraints(input.holdConstraints, work, atBase.constraints)
+
+      if ('failed' in holding) return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
+
       const resolved = yield* (input.resolveChecks ?? unresolvedChecks)(work, atBase.profile)
 
       if ('refused' in resolved) return { status: 'failed', failureSummary: resolved.refused } satisfies WorkUnitOutcome
 
       const { checks } = resolved
+      const checkedWork = withHosts(work, atBase.network ?? [])
+      const runChecksIn = hostedRunner(atBase.network ?? [])
 
       const checkSecrets: CheckSecrets = {
         values: resolved.secretValues ?? {},
@@ -2379,7 +2397,7 @@ export const verificationExecutor =
       const checkNetwork =
         sandbox === undefined || sandbox.backend === undefined
           ? 'open'
-          : checkSandboxPolicy(work, sandbox, head, cache, [cache], []).network
+          : checkSandboxPolicy(checkedWork, sandbox, head, cache, [cache], []).network
 
       const daemonNetwork = checkNetwork === 'open' ? 'open' : { hosts: checkNetwork.hosts }
 
@@ -2417,7 +2435,7 @@ export const verificationExecutor =
         checks,
         headTree,
         headKnown,
-        runIn(head),
+        runChecksIn(head),
         keeper(''),
         services(work.id)
       ).pipe(Effect.scoped)
@@ -2439,7 +2457,7 @@ export const verificationExecutor =
             checks.filter(check => check.pipeline !== true),
             baselineTree,
             known.filter(entry => !rejudged(entry)),
-            runIn(baseline),
+            runChecksIn(baseline),
             keeper('baseline-'),
             services(`${work.id}-baseline`)
           ).pipe(Effect.scoped)
@@ -2455,7 +2473,7 @@ export const verificationExecutor =
             work.repoBinding
           )
 
-          const run = runIn(worktree)
+          const run = runChecksIn(worktree)
           const fresh = services(`${work.id}-rerun-${attempt}`)
 
           yield* installIn(worktree, run)

@@ -55,7 +55,7 @@ A Run's constraints come from four places:
 
 - **Launch:** `kitman run start <loop> "<words>" --constraint "<text>"`, repeated for each one.
 - **Parent:** a Child Run inherits its parent's current constraints.
-- **Repository:** standing constraints, added with `kitman constraint add "<constraint>"` from a checkout of the repository (or under Settings > Standing constraints) and listed or removed with `kitman constraint list` and `kitman constraint remove <constraint>`. A change applies to the next Run admitted, not to Runs already going.
+- **Repository:** standing constraints, added with `kitman constraint add "<constraint>"` from a checkout of the repository (or under Settings > Standing constraints) and listed or removed with `kitman constraint list` and `kitman constraint remove <constraint>`. A change applies to the next Run admitted, not to Runs already going. The `constraints` of the `kitman.config.ts` at the head of a Run's base branch hold it too, from the first Step whose Runner reads that file.
 - **Plan:** a Task filed from a plan ticket carries each of the plan's out-of-scope items as `Out of scope: <item>`.
 
 `rule:protected_paths:<glob>[,<glob>…]` is a rule: Kitman checks it without a model, and it keeps the change out of those paths (`rule:protected_paths:db/released/**`). Any other text is a semantic constraint that the shipped `judge` Agent checks.

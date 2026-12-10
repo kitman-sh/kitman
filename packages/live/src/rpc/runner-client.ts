@@ -77,6 +77,8 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
       release: (input: Parameters<typeof client.Release>[0]) => authorized(client.Release(input)),
       knownEvidence: (input: Parameters<typeof client.KnownEvidence>[0]) => authorized(client.KnownEvidence(input)),
       resolveChecks: (input: Parameters<typeof client.ResolveChecks>[0]) => authorized(client.ResolveChecks(input)),
+      holdConstraints: (input: Parameters<typeof client.HoldConstraints>[0]) =>
+        authorized(client.HoldConstraints(input)),
       createRunFile: (input: Parameters<typeof client.CreateRunFile>[0]) => authorized(client.CreateRunFile(input)),
       runFileParts: (input: Parameters<typeof client.RunFileParts>[0]) => authorized(client.RunFileParts(input)),
       completeRunFile: (input: Parameters<typeof client.CompleteRunFile>[0]) =>

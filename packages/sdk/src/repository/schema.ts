@@ -79,8 +79,10 @@ export const RepositorySandbox = Schema.Struct({ services: Schema.optionalKey(Sc
 const profileFields = {
   checks: Schema.optionalKey(Schema.Record(NonEmptyString, RepositoryCheck)),
   commands: Schema.optionalKey(RepositoryCommands),
-  /** The repository's standing constraints. */
-  constraints: Schema.optionalKey(Schema.Array(NonEmptyString)),
+  /** The repository's standing constraints, at most as many and as long as a Runner reports. */
+  constraints: Schema.optionalKey(
+    Schema.Array(NonEmptyString.check(Schema.isMaxLength(1_000))).check(Schema.isMaxLength(100))
+  ),
   /** Hosts its Steps and checks may reach beyond the default. */
   network: Schema.optionalKey(Schema.Array(RepositoryNetworkHost)),
   sandbox: Schema.optionalKey(RepositorySandbox)

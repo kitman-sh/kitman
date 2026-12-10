@@ -65,7 +65,9 @@ import {
   findForbiddenRunnerCapabilitiesPath,
   matchRunnerReplicaForWork,
   matchRunnerToAgentEnvironment,
+  type HeldConstraints,
   type ProfileChecks,
+  type ProfileConstraints,
   type ResolvedChecks,
   type Runner,
   type RunnerOwnership,
@@ -160,6 +162,7 @@ import * as Effect from 'effect/Effect'
 import * as Equal from 'effect/Equal'
 import * as Layer from 'effect/Layer'
 import * as Redacted from 'effect/Redacted'
+import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import type { ActorContext } from '../auth/actor-context'
 import { errorStatus, isDeliberate } from '../error-status'
@@ -209,6 +212,7 @@ import {
   type StepQuestion,
   type WorkWaitingOnRunner,
   ApplicationError,
+  holdConfigConstraintsIn,
   attachedToWorkspace,
   attachedWork,
   ObjectStorage,
@@ -702,6 +706,16 @@ export interface RunnerServiceValue {
     lease: ProgramLease,
     profile: ProfileChecks | undefined
   ) => Effect.Effect<ResolvedChecks, Error>
+  /**
+   * Holds the Run of the agent Step or verification the lease is for to the standing constraints of the Repository
+   * Profile its Runner read at the Run's base branch head; names those the Run was not held to yet.
+   */
+  readonly holdProfileConstraints?: (
+    actor: ActorContext,
+    runnerId: string,
+    lease: ProgramLease,
+    profile: ProfileConstraints
+  ) => Effect.Effect<HeldConstraints, Error>
   /** Authorized by the StepAttempt credential the agent holds, not by an actor. */
   readonly stepBrief?: (stepAttemptId: string, credential: string) => Effect.Effect<StepBrief, Error>
   /** The Run File store and the scope the StepAttempt's agent keeps files under, in its Step. */
@@ -2348,6 +2362,9 @@ export const RunnerServiceLive = Layer.effect(
             : { repoBinding: workUnitRepoBinding(claimed.repoBinding) }),
           ...(attempt.branch === null ? undefined : { branch: attempt.branch }),
           ...(attempt.baseRevision === null ? undefined : { baseRevision: attempt.baseRevision }),
+          ...(claimed.baselineBranch === undefined || claimed.baselineBranch === null
+            ? undefined
+            : { baseline: `origin/${claimed.baselineBranch}` }),
           ...(claimed.launch.network === undefined ? undefined : { network: claimed.launch.network }),
           ...hosts,
           ...(claimed.launch.sandbox === undefined ? undefined : { sandbox: claimed.launch.sandbox }),
@@ -5009,6 +5026,37 @@ export const RunnerServiceLive = Layer.effect(
             secretValues: delivered.secrets,
             secretDestinations: delivered.secretDestinations
           }
+        }),
+      holdProfileConstraints: (actor, runnerId, lease, profile) =>
+        Effect.gen(function* () {
+          const runner = yield* findRunner(runnerId)
+          yield* requireRunnerCredential(actor, runner)
+          yield* requireLiveReplicaForLease(runner, lease.runnerReplicaId)
+          const unit = yield* workUnitOf(lease.workUnitId)
+
+          if (unit === undefined || (unit.kind !== 'agent_step' && unit.kind !== 'verification'))
+            return yield* new NotFoundError('Work Unit not found')
+
+          if (lease.leaseOwnerId !== runner.id || unit.leaseId !== lease.leaseId)
+            return yield* new ForbiddenError('The lease belongs to another Runner')
+          yield* requireRunnerRunOf(runner, unit)
+
+          if (profile.constraints.length === 0) return { added: [] }
+
+          const added = yield* holdConfigConstraintsIn(db, {
+            runId: unit.runId,
+            file: profile.file,
+            constraints: profile.constraints,
+            author: { actorType: 'runner', actorId: runner.id }
+          }).pipe(
+            Effect.mapError(error =>
+              Predicate.isTagged(error, 'ConstraintSpellingInvalid')
+                ? new BadRequestError(`${profile.file}: ${error.message}`)
+                : error
+            )
+          )
+
+          return { added: added.map(constraint => constraint.text) }
         }),
       askFromStep: (stepAttemptId, credential, question) =>
         Effect.gen(function* () {

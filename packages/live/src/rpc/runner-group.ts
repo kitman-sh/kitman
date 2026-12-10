@@ -21,6 +21,8 @@ import {
   CompareSpec,
   CommandSpec,
   ProfileChecks,
+  ProfileConstraints,
+  HeldConstraints,
   ResolvedChecks,
   TranscriptAppendEntry,
   WorkUnitClaimInput,
@@ -289,6 +291,15 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   Rpc.make('ResolveChecks', {
     payload: { lease: ProgramLease, profile: Schema.optionalKey(ProfileChecks) },
     success: ResolvedChecks,
+    error: RunnerRpcError
+  }),
+  /**
+   * Holds the Run of an agent Step or verification to the standing constraints of the Repository Profile its Runner
+   * read at the Run's base branch head, and names those it was not held to yet.
+   */
+  Rpc.make('HoldConstraints', {
+    payload: { lease: ProgramLease, profile: ProfileConstraints },
+    success: HeldConstraints,
     error: RunnerRpcError
   })
 ).middleware(RunnerAuthentication) {}

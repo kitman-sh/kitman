@@ -7,8 +7,10 @@ import {
   criteriaChanged,
   describeAmendment,
   followCriteria as followedCriteria,
+  holdConfigConstraints as heldConfigConstraints,
   parseConstraint,
   seedIntent,
+  type Constraint,
   type ConstraintSpellingInvalid,
   type IntentAmendment
 } from '../domain/intent'
@@ -160,7 +162,66 @@ const makeIntents = Effect.gen(function* () {
     ).pipe(Effect.map(appended => appended.filter(record => record !== undefined)))
   })
 
-  return { seed, amend, followCriteria, history: store.history, current: store.latest }
+  /** The Intent versions of a Run and of every Run above it, whose removals a Child Run inherits at seeding. */
+  const lineageHistory = Effect.fnUntraced(function* (run: { readonly id: string; readonly parentRunId?: string }) {
+    const versions: IntentRecord[] = [...(yield* store.history(run.id))]
+    const seen = new Set([run.id])
+
+    for (let parentId = run.parentRunId; parentId !== undefined && !seen.has(parentId);) {
+      seen.add(parentId)
+      versions.push(...(yield* store.history(parentId)))
+      parentId = (yield* facts.run(parentId)).parentRunId
+    }
+
+    return versions
+  })
+
+  /**
+   * Holds a going Run to the constraints of the `kitman.config.ts` a Runner read at its base branch head, as the
+   * repository's, and returns those it was not held to yet. A settled Run, or one older than Intents, keeps its Intent.
+   */
+  const holdConfigConstraints = Effect.fn('Intents.holdConfigConstraints')(function* (input: {
+    readonly runId: string
+    readonly file: string
+    /** As spelled in the file; see `parseConstraint`. */
+    readonly constraints: readonly string[]
+    readonly author: IntentAuthor
+  }) {
+    const specs = yield* Effect.forEach(input.constraints, spelled => Effect.fromResult(parseConstraint(spelled)))
+    let added: readonly Constraint[] = []
+
+    yield* store.appendNext(input.runId, latest =>
+      Effect.gen(function* () {
+        const run = yield* facts.run(input.runId)
+
+        if (run.settled || run.closed || latest === undefined) return undefined
+
+        const earlier = yield* lineageHistory(run)
+
+        const held = heldConfigConstraints(
+          latest.intent,
+          specs,
+          earlier.map(record => record.intent)
+        )
+
+        if (held === undefined) return undefined
+
+        added = held.added
+
+        return {
+          runId: run.id,
+          intent: held.intent,
+          change: `Held to the standing constraints of ${input.file}`,
+          author: input.author,
+          at: yield* now
+        } satisfies IntentRecord
+      })
+    )
+
+    return added
+  })
+
+  return { seed, amend, followCriteria, holdConfigConstraints, history: store.history, current: store.latest }
 })
 
 export class Intents extends Context.Service<Intents, Effect.Success<typeof makeIntents>>()('oversight/Intents') {}

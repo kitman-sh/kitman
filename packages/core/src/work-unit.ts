@@ -165,6 +165,8 @@ export const AgentStepWorkUnit = Schema.Struct({
   branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   /** Where the checkout starts; absent means the branch's base. */
   baseRevision: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+  /** The head of the Run's base branch, whose Repository Profile the Step reads; the default branch's when left out. */
+  baseline: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   /** The Agent's own network; the Runner adds the defaults. */
   network: Schema.optionalKey(AgentSandboxNetwork),
   /** Hosts the Run's Team and RepoBinding allow; the Runner adds them unless the Agent opens the network. */
@@ -258,6 +260,17 @@ export const ProfileChecks = Schema.Struct({
   file: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
   checks: Schema.Array(RepositoryCheck).check(Schema.isMaxLength(200))
 })
+
+/** The standing constraints of the Repository Profile a Runner read at the Run's base branch head, from `file`. */
+export const ProfileConstraints = Schema.Struct({
+  file: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+  constraints: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000))).check(
+    Schema.isMaxLength(100)
+  )
+})
+
+/** The constraints the Run was held to only once its Runner read them. */
+export const HeldConstraints = Schema.Struct({ added: Schema.Array(Schema.String) })
 
 /** The checks Kitman selected for a verification with the values of their Secrets, or why it refused. */
 export const ResolvedChecks = Schema.Union([
@@ -862,6 +875,10 @@ export type VerifyRequest = (typeof VerifyRequest)['Type']
 export type ProfileChecks = (typeof ProfileChecks)['Type']
 
 export type ResolvedChecks = (typeof ResolvedChecks)['Type']
+
+export type ProfileConstraints = (typeof ProfileConstraints)['Type']
+
+export type HeldConstraints = (typeof HeldConstraints)['Type']
 
 export type VerificationWorkUnit = (typeof VerificationWorkUnit)['Type']
 

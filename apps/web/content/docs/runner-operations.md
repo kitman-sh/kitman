@@ -71,7 +71,9 @@ kitman network-host list --team <team>
 kitman network-host remove github.com --team <team>
 ```
 
-A host is a name, `name:port` or `*.domain`; only that Team's or repository's Steps and checks reach it, on any Runner, and each change is in the audit log. A member of the Team, or a Workspace owner or admin, may change a Team's hosts or those of a repository the Team owns; a repository the Workspace owns takes an owner or admin. A host never opens the network: only an Agent that declares `network: 'open'` does.
+A repository can name its hosts itself, in the `network` list of the `kitman.config.ts` at the head of a Run's base branch, such as `network: ['github.com']`, so they are versioned and reviewed with its code. The Runner reads that file as each agent Step, check, command or measure starts, and adds its hosts to the ones Kitman allows the Step's Team and repository. A branch that changes `network` widens nothing until it merges, and a file that does not evaluate fails the Step with its error.
+
+A host is a name, `name:port` or `*.domain`. A host kept in Kitman is reached only by that Team's or repository's Steps and checks, on any Runner, and each change to it is in the audit log; one in `kitman.config.ts` changes as the file merges. A member of the Team, or a Workspace owner or admin, may change a Team's hosts or those of a repository the Team owns; a repository the Workspace owns takes an owner or admin. A host never opens the network: only an Agent that declares `network: 'open'` does.
 
 Where every check one Runner runs needs another host, add it to the Runner's check hosts (see [Runner settings](#runner-settings)). Every check this Runner runs, for any Team, can then reach those hosts. Kitman's own checks need `github.com` there, because its release tests fetch pinned Kit sources from GitHub:
 

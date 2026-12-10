@@ -7,6 +7,8 @@ import {
   type AgentEvent,
   type AttemptTokens,
   type AgentStepWorkUnit,
+  type HeldConstraints,
+  type ProfileConstraints,
   type RunnerAppliedChange,
   type ResolvedChange,
   type RunnerExecutionBackend,
@@ -65,7 +67,14 @@ import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
 import { controlFailureKind, type HarnessSpend, type ReplicaSignals } from './runner-replica'
 import { DANGEROUS_DIRECTORIES, DANGEROUS_FILES } from '@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js'
 import { tempDirectoryScoped } from './temp-directory'
-import { profileCommand, readRepositoryProfile } from './repository-profile'
+import {
+  profileAtBase,
+  profileCommand,
+  profileConstraints,
+  profileNetwork,
+  readRepositoryProfile,
+  withHosts
+} from './repository-profile'
 import { repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
 
 const newSessionId = SecureRandom.SecureRandom.pipe(
@@ -822,6 +831,77 @@ const afterMergeAtTarget = (
     )
   )
 
+/**
+ * What the Repository Profile at the Run's base branch head adds to an agent Step: the hosts it may reach besides those
+ * Kitman gave it, and the standing constraints it is held to. A file that does not evaluate fails the Step.
+ */
+const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBinding: RepoBinding, worktree: string) =>
+  Effect.gen(function* () {
+    const base = work.baseline ?? `origin/${repoBinding.defaultTargetBranch}`
+
+    const baseFound = Exit.isSuccess(
+      yield* Effect.exit(runCommand('git', ['-C', worktree, 'rev-parse', '--verify', '--quiet', `${base}^{commit}`]))
+    )
+
+    // Most repositories have no file, so the base is checked out only to read one.
+    if (baseFound && !(yield* hasRepositoryConfig(worktree, base, repoBinding.pathPrefix))) return { work }
+
+    const read = yield* profileAtBase(
+      { runId: work.runId, id: work.id, baseline: work.baseline, repoBinding },
+      checkouts
+    )
+
+    if (Option.isNone(read)) return { work }
+
+    return {
+      work: withHosts(work, profileNetwork(read.value.profile)),
+      constraints: { file: read.value.file, constraints: profileConstraints(read.value.profile) }
+    }
+  }).pipe(
+    Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })),
+    Effect.catch(error =>
+      Effect.succeed({
+        failed: redactCredentials(
+          `The ${repositoryConfigFile} of the Run's base branch could not be read: ${error.message}`
+        )
+      })
+    )
+  )
+
+/**
+ * Holds the Run to the constraints a Runner read in its Repository Profile, naming those it was not held to yet, which
+ * the agent's brief predates; a Run Kitman could not hold to them fails the Work Unit.
+ */
+export const holdProfileConstraints = <W>(
+  hold: ((work: W, profile: ProfileConstraints) => Effect.Effect<HeldConstraints, Error>) | undefined,
+  work: W,
+  profile: ProfileConstraints | undefined
+) =>
+  Effect.gen(function* () {
+    if (hold === undefined || profile === undefined || profile.constraints.length === 0) return { held: [] }
+
+    const { added } = yield* hold(work, profile)
+
+    return { held: added }
+  }).pipe(
+    Effect.catch(error =>
+      Effect.succeed({
+        failed: redactCredentials(
+          `Kitman could not hold the Run to the standing constraints of ${profile?.file ?? repositoryConfigFile}: ${error.message}`
+        )
+      })
+    )
+  )
+
+/** Asks Kitman, under the Work Unit's lease, to hold its Run to a Profile's standing constraints. */
+export const rpcHoldConstraints =
+  (rpc: RunnerRpcClient) => (work: Parameters<typeof programLease>[0], profile: ProfileConstraints) =>
+    rpc.holdConstraints({ lease: programLease(work), profile })
+
+/** Tells the agent the constraints its brief does not state yet. */
+const heldConstraintsNote = (file: string, held: readonly string[]) =>
+  `The repository's ${file} at the Run's base branch holds the Run to these standing constraints too, as part of its Intent:\n${held.map(text => `- ${text}`).join('\n')}`
+
 /** Whether `revision` has a `kitman.config.ts` at `pathPrefix` or above it, as `findRepositoryConfig` looks. */
 const hasRepositoryConfig = (worktree: string, revision: string, pathPrefix: string | undefined) =>
   Effect.gen(function* () {
@@ -1228,6 +1308,11 @@ type AgentStepExecutorInput = {
   readonly spending?: Map<string, HarnessSpend>
   /** Runs a base sync's `after-merge` command; without it, one the Step names fails and the agent starts. */
   readonly runAfterMerge?: AfterMergeRun
+  /** Holds the Run, under the Step's lease, to the standing constraints of the Repository Profile the Runner read. */
+  readonly holdConstraints?: (
+    work: AgentStepWorkUnit,
+    profile: ProfileConstraints
+  ) => Effect.Effect<HeldConstraints, Error>
   readonly sessionFiles?: SessionFiles
 }
 
@@ -1277,6 +1362,15 @@ const stepAttempt =
       const worktree =
         restored ??
         (repoBinding === undefined ? yield* checkouts.scratch(work) : yield* checkouts.checkout(work, repoBinding))
+
+      // The Step's sandbox, and an after-merge command's, may reach the hosts the base branch's Profile names.
+      const hosted = repoBinding === undefined ? { work } : yield* profileOfStep(checkouts, work, repoBinding, worktree)
+
+      if ('failed' in hosted) return { status: 'failed', failureSummary: hosted.failed } satisfies WorkUnitOutcome
+
+      const holding = yield* holdProfileConstraints(input.holdConstraints, work, hosted.constraints)
+
+      if ('failed' in holding) return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
 
       const afterMerge =
         merging === undefined || repoBinding === undefined
@@ -1356,7 +1450,7 @@ const stepAttempt =
 
       const afterMergeFailed =
         merge?.clean === 'merged' && afterMerge.command !== undefined
-          ? yield* runAfterMerge(work, worktree, merge.target, afterMerge.command, input.runAfterMerge)
+          ? yield* runAfterMerge(hosted.work, worktree, merge.target, afterMerge.command, input.runAfterMerge)
           : undefined
 
       // A change that applied cleanly, or was there already, leaves no agent anything to do.
@@ -1369,7 +1463,17 @@ const stepAttempt =
       const mergeNote =
         merge === undefined ? [] : [afterMergeFailed === undefined ? merge.note : `${merge.note}\n${afterMergeFailed}`]
 
-      const notes = [...(work.resumeNotes ?? []), ...mergeNote, ...(applied?.kind === 'conflict' ? [applied.note] : [])]
+      const constraintsNote =
+        hosted.constraints === undefined || holding.held.length === 0
+          ? []
+          : [heldConstraintsNote(hosted.constraints.file, holding.held)]
+
+      const notes = [
+        ...(work.resumeNotes ?? []),
+        ...constraintsNote,
+        ...mergeNote,
+        ...(applied?.kind === 'conflict' ? [applied.note] : [])
+      ]
 
       const configDir = yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-harness-' }).pipe(
         Effect.orDie
@@ -1690,7 +1794,7 @@ const stepAttempt =
 
       const ran = yield* input
         .runAgent(
-          work,
+          hosted.work,
           worktree,
           session,
           note =>

@@ -1,4 +1,4 @@
-import { AfterMergeCommand, CheckName, ProfileChecks, RepositoryCheck } from '@kitman/core'
+import { AfterMergeCommand, CheckName, ProfileChecks, RepositoryCheck, type AgentStepWorkUnit } from '@kitman/core'
 import type { RepositoryProfile } from '@kitman-sh/sdk/repository'
 import {
   evaluateRepositoryConfig,
@@ -6,10 +6,13 @@ import {
   RepositoryConfigInvalid
 } from '@kitman-sh/sdk/repository/evaluate'
 import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
+import type { RunCheckouts } from './agent-step-executor'
+import { runCommand } from './command'
 
 /** The Repository Profile a checkout's `kitman.config.ts` gives, and the directory, from the checkout's root, it runs in. */
 export type ReadProfile = {
@@ -99,6 +102,68 @@ export const profileChecks = (read: ReadProfile) =>
 
     return (yield* carried(read, 'checks', decodeProfileChecks({ file: read.file, checks }))).checks
   })
+
+/** Where a Run's Repository Profile is read: the head of its base branch, `baseline`, or the default branch's. */
+type ProfileSource = {
+  readonly runId: string
+  readonly id: string
+  readonly baseline?: string | undefined
+  readonly repoBinding: NonNullable<AgentStepWorkUnit['repoBinding']>
+}
+
+/**
+ * The Repository Profile at the Run's base branch head, the default branch's when its branch is gone; none without a
+ * `kitman.config.ts`. A file that does not evaluate fails with its error.
+ */
+export const profileAtBase = (source: ProfileSource, checkouts: RunCheckouts) =>
+  Effect.gen(function* () {
+    const at = (baseRevision?: string) =>
+      checkouts.checkout(
+        {
+          runId: source.runId,
+          id: `${source.id}-profile`,
+          ...(baseRevision === undefined ? undefined : { baseRevision })
+        },
+        source.repoBinding
+      )
+
+    const atBase = yield* Effect.exit(at(source.baseline))
+
+    if (Exit.isSuccess(atBase)) return yield* readRepositoryProfile(atBase.value, source.repoBinding.pathPrefix)
+
+    const { baseline } = source
+
+    // The fetch prunes a deleted branch, so a base the clone still holds failed for another reason.
+    const gone =
+      baseline !== undefined &&
+      Exit.isFailure(
+        yield* Effect.exit(
+          Effect.flatMap(checkouts.clone(source.repoBinding), repository =>
+            runCommand('git', ['-C', repository, 'rev-parse', '--verify', '--quiet', `${baseline}^{commit}`])
+          )
+        )
+      )
+
+    if (!gone) return yield* Effect.failCause(atBase.cause)
+
+    return yield* readRepositoryProfile(yield* at(), source.repoBinding.pathPrefix)
+  })
+
+/** The hosts a Profile lets its repository's Steps and checks reach beyond the default, lower-cased as Kitman keeps hosts. */
+export const profileNetwork = (profile: RepositoryProfile) => [
+  ...new Set((profile.network ?? []).map(host => host.toLowerCase()))
+]
+
+/** The work with `network` added to the hosts Kitman allowed it. */
+export const withHosts = <W extends { readonly hosts?: readonly string[] | undefined }>(
+  work: W,
+  network: readonly string[]
+): W => (network.length === 0 ? work : { ...work, hosts: [...new Set([...(work.hosts ?? []), ...network])] })
+
+/** A Profile's standing constraints as Kitman holds a Run to them: trimmed, each once. */
+export const profileConstraints = (profile: RepositoryProfile) => [
+  ...new Set((profile.constraints ?? []).map(constraint => constraint.trim()).filter(constraint => constraint !== ''))
+]
 
 /** The checks a Profile's `sandbox.services` give a Postgres. */
 export const postgresChecks = (profile: RepositoryProfile) => [

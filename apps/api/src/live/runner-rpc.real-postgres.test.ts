@@ -48,6 +48,7 @@ import {
   repoBindings,
   resourceClaims,
   runFiles as runFileRows,
+  runIntents,
   runnerReplicas,
   runners,
   runs,
@@ -2618,6 +2619,81 @@ contract('Runner RPC group against Postgres', () => {
           secretValues: { CHECK_TOKEN: 'check-token-value' },
           secretDestinations: { CHECK_TOKEN: { scope: 'team', hosts: ['proxy.example.test'], version: 'v1' } }
         })
+      })
+  )
+
+  it.live(
+    "holds a verification's Run to the constraints of the Profile its Runner read, once, among its standing ones",
+    () =>
+      Effect.gen(function* () {
+        const mine = yield* claimedRun(`${id}-profile-constraints`, true)
+
+        yield* inRuntime(
+          Effect.gen(function* () {
+            const store = yield* ProgramRunStore
+
+            yield* store.startVerification(mine.lease, {
+              step: 'verify',
+              deferredName: 'verify/verify',
+              revision: 'head-1'
+            })
+            yield* store.suspend(mine.lease)
+          })
+        )
+
+        const { workUnit } = yield* mine.as(
+          mine.rpc.Claim({
+            runnerReplicaId: mine.runner.replicaId,
+            capacitySlot: 'slot-2',
+            idempotencyKey: `${id}-profile-constraints-verify`
+          })
+        )
+
+        if (workUnit?.kind !== 'verification') return yield* Effect.die('the verification was not claimed')
+
+        const lease = {
+          workUnitId: workUnit.id,
+          leaseOwnerId: workUnit.lease.leaseOwnerId,
+          runnerReplicaId: workUnit.lease.runnerReplicaId,
+          leaseId: workUnit.lease.leaseId,
+          attempt: workUnit.lease.attempt,
+          fencingToken: workUnit.lease.fencingToken,
+          capacitySlot: workUnit.lease.capacitySlot
+        }
+
+        const profile = { file: 'kitman.config.ts', constraints: ['No new dependencies'] }
+
+        expect(yield* mine.as(mine.rpc.HoldConstraints({ lease, profile }))).toEqual({
+          added: ['No new dependencies']
+        })
+        expect(yield* mine.as(mine.rpc.HoldConstraints({ lease, profile }))).toEqual({ added: [] })
+
+        const [latest] = yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db
+              .select()
+              .from(runIntents)
+              .where(eq(runIntents.runId, mine.run.id))
+              .orderBy(sql`${runIntents.version} desc`)
+              .limit(1)
+          )
+        )
+
+        expect(latest).toMatchObject({
+          change: 'Held to the standing constraints of kitman.config.ts',
+          authorActorType: 'runner',
+          intentJson: {
+            constraints: expect.arrayContaining([
+              expect.objectContaining({ text: 'No new dependencies', source: 'repository' })
+            ])
+          }
+        })
+        expect(
+          yield* mine.as(mine.rpc.HoldConstraints({ lease: { ...lease, leaseId: 'another-lease' }, profile })).pipe(
+            Effect.flip,
+            Effect.map(error => error.code)
+          )
+        ).toBe('forbidden')
       })
   )
 

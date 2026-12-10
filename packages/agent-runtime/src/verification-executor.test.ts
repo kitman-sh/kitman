@@ -13,6 +13,7 @@ import {
   testOutcomes,
   type AgentStepWorkUnit,
   type ProfileChecks,
+  type ProfileConstraints,
   type ResolvedChecks,
   type RunFileRecord,
   type VerificationWorkUnit
@@ -2421,6 +2422,76 @@ describe('verificationExecutor', () => {
           network: { allowedDomains: expect.arrayContaining(['kitman.test', 'rune.example.com', '*.rune.dev']) }
         })
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live(
+      "lets a check, a command and a measure in srt reach the hosts the base branch's kitman.config.ts names, holding the Run to its constraints",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const host = yield* forge
+          const { rootDir, runner } = yield* runnerState
+          const srt = yield* recordingSrt
+          const elsewhere = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-elsewhere-' })
+
+          const git = (...args: string[]) =>
+            runCommand('git', ['-C', elsewhere, '-c', 'user.name=Else', '-c', 'user.email=else@example.test', ...args])
+
+          yield* runCommand('git', ['clone', '--quiet', host.origin, elsewhere])
+          yield* fs.writeFileString(
+            `${elsewhere}/kitman.config.ts`,
+            "import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository({ checks: { greet: 'printf hi' }, commands: { hello: 'printf hello' }, network: ['registry.acme.test'], constraints: ['No new dependencies'] })\n"
+          )
+          yield* git('add', '--all')
+          yield* git('commit', '--quiet', '-m', 'config')
+          yield* git('push', '--quiet', 'origin', 'main')
+
+          const held: ProfileConstraints[] = []
+
+          const executor = verificationExecutor({
+            rootDir,
+            known: () => Effect.succeed([]),
+            resolveChecks: (_work, profile) => Effect.succeed({ checks: profile?.checks ?? [] }),
+            holdConstraints: (_work, profile) => Effect.sync(() => (held.push(profile), { added: [] })),
+            sandbox: { backend: 'srt', srtCommand: srt.srtCommand, apiUrl: 'https://kitman.test', runner }
+          })
+
+          const unit = { ...work(host.origin, host.revision), baseline: 'origin/main', hosts: ['rune.example.com'] }
+          const checked = yield* executor(unit)
+          const commanded = yield* executor({ ...unit, id: 'verification-2', checks: [], command: { run: 'hello' } })
+          const commandSettings = (yield* srt.settings).length
+          const absent = yield* executor({ ...unit, id: 'verification-4', checks: [], command: { run: 'absent' } })
+
+          const measured = yield* executor({
+            ...unit,
+            id: 'verification-3',
+            checks: [],
+            measure: {
+              base: 'origin/main',
+              plan: { command: "echo '{}'", metrics: [{ name: 'wall_ms', direction: 'lower', role: 'primary' }] },
+              samples: 1,
+              calibrate: false
+            }
+          })
+
+          expect(checked.evidence?.head.checks).toMatchObject([{ name: 'greet', status: 'passed' }])
+          expect(held).toEqual(
+            Array.from({ length: 4 }, () => ({ file: 'kitman.config.ts', constraints: ['No new dependencies'] }))
+          )
+          expect(absent.evidence?.commanded).toEqual({ status: 'missing' })
+          expect(commanded.evidence?.commanded).toMatchObject({ status: 'exited', exitCode: 0 })
+          expect(measured.failureSummary).toBeUndefined()
+          expect((yield* srt.settings).length).toBeGreaterThan(commandSettings)
+
+          const settings = yield* srt.settings
+
+          expect(settings.length).toBeGreaterThan(1)
+
+          for (const used of settings)
+            expect(used).toMatchObject({
+              network: { allowedDomains: expect.arrayContaining(['rune.example.com', 'registry.acme.test']) }
+            })
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
     it.effect('runs each check in a docker container with its checkout and clone mounted, and the egress proxy', () =>

@@ -52,6 +52,7 @@ import {
   isNull,
   like,
   lte,
+  ne,
   notExists,
   or,
   sql
@@ -132,6 +133,8 @@ export type ClaimedAgentStep = LeasedAgentStep & {
   readonly intent?: string
   /** Where the Run's first write Step started. */
   readonly runBaseRevision?: string
+  /** The branch whose head holds the Repository Profile the Step reads; the default branch when null. */
+  readonly baselineBranch?: string | null
 }
 
 export interface AgentStepsStore {
@@ -282,6 +285,36 @@ type StepClaimant = TeamReach & {
   /** The Runner applies a merged change; otherwise it is offered no `applyChange` Step. */
   readonly appliesChanges?: boolean | undefined
 }
+
+/**
+ * The Run's base branch, or, when that is a work branch Kitman made for an earlier Run, as for an offered Loop, that
+ * Run's, so what the earlier Run broke is not read as already failing.
+ */
+export const baselineBranchIn = (tx: Transaction, work: { readonly runId: string; readonly repoBindingId: string }) =>
+  Effect.gen(function* () {
+    const [run] = yield* tx.select({ baseBranch: runs.baseBranch }).from(runs).where(eq(runs.id, work.runId)).limit(1)
+
+    const seen = new Set<string>()
+    let branch = run?.baseBranch ?? null
+
+    while (branch !== null && !seen.has(branch)) {
+      seen.add(branch)
+
+      const [earlier] = yield* tx
+        .select({ id: runs.id, baseBranch: runs.baseBranch })
+        .from(runs)
+        .where(and(eq(runs.repoBindingId, work.repoBindingId), eq(runs.branch, branch), ne(runs.id, work.runId)))
+        .orderBy(asc(runs.createdAt))
+        .limit(1)
+
+      // A Run on a ChangeRequest takes its source branch, which can be long-lived; only Kitman's own ends in a Run's id.
+      if (earlier === undefined || !branch.endsWith(`/${earlier.id}`)) return branch
+
+      branch = earlier.baseBranch
+    }
+
+    return branch
+  })
 
 /** Where the Run's change began: the base of its first write Step or pushing command, or where a first Step would start. */
 export const runBaseRevisionIn = (
@@ -706,6 +739,11 @@ export const agentStepsStore = ({
 
           const runBaseRevision = yield* runBaseRevisionIn(tx, run, repoBinding?.defaultTargetBranch)
 
+          const baselineBranch =
+            repoBinding === undefined
+              ? undefined
+              : yield* baselineBranchIn(tx, { runId: run.id, repoBindingId: repoBinding.id })
+
           return {
             attempt,
             unit,
@@ -728,7 +766,8 @@ export const agentStepsStore = ({
                 }),
             ...(written === undefined ? undefined : { transcriptSequence: written.sequence }),
             ...(intent === undefined ? undefined : { intent }),
-            ...(runBaseRevision === undefined ? undefined : { runBaseRevision })
+            ...(runBaseRevision === undefined ? undefined : { runBaseRevision }),
+            ...(baselineBranch === undefined ? undefined : { baselineBranch })
           }
         })
       )

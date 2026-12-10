@@ -333,3 +333,175 @@ describe('Intents.amend and Intents.followCriteria', () => {
     }).pipe(Effect.provide(intentsLayer([build, { ...build, id: 'build-2' }], records)))
   })
 })
+
+describe('Intents.holdConfigConstraints', () => {
+  const runner = { actorType: 'runner', actorId: 'runner-1' }
+  const at = DateTime.toDateUtc(DateTime.makeUnsafe('2026-12-03T10:00:00.000Z'))
+
+  const build: RunFact = {
+    id: 'build-1',
+    workspaceId: 'workspace-1',
+    loop: 'build',
+    deliveryOwnerUserId: 'ada',
+    settled: false,
+    completed: false,
+    closed: false,
+    routing: 'background',
+    planOutOfScope: [],
+    intent: 'task',
+    task
+  }
+
+  const seeded: IntentRecord = {
+    runId: 'build-1',
+    intent: {
+      version: 1,
+      goal: 'ENG-1 Login',
+      doneWhen: [],
+      constraints: [],
+      corrections: true,
+      removedConstraintIds: []
+    },
+    change: 'Seeded',
+    author: { actorType: 'human', actorId: 'ada' },
+    at
+  }
+
+  it.effect('appends a version naming the file, and none when a later read finds nothing new', () => {
+    const records = [seeded]
+
+    return Effect.gen(function* () {
+      const intents = yield* Intents
+      const input = { runId: 'build-1', file: 'kitman.config.ts', constraints: ['No new dependencies'], author: runner }
+
+      const first = yield* intents.holdConfigConstraints(input)
+      const again = yield* intents.holdConfigConstraints(input)
+
+      expect(first.map(constraint => constraint.text)).toEqual(['No new dependencies'])
+      expect(again).toEqual([])
+      expect(records.map(record => record.change)).toEqual([
+        'Seeded',
+        'Held to the standing constraints of kitman.config.ts'
+      ])
+      expect(records[1]?.author).toEqual(runner)
+    }).pipe(Effect.provide(intentsLayer([build], records)))
+  })
+
+  it.effect('never brings back the text of a constraint a person removed in an earlier version', () => {
+    const standing: IntentRecord = {
+      ...seeded,
+      intent: {
+        ...seeded.intent,
+        constraints: [
+          {
+            id: 'repository:sc-1',
+            text: 'No new dependencies',
+            kind: 'semantic',
+            severity: 'block',
+            source: 'repository'
+          }
+        ]
+      }
+    }
+
+    const removed: IntentRecord = {
+      ...seeded,
+      intent: { ...seeded.intent, version: 2, removedConstraintIds: ['repository:sc-1'] },
+      change: 'Removed constraint repository:sc-1'
+    }
+
+    const records = [standing, removed]
+
+    return Effect.gen(function* () {
+      const intents = yield* Intents
+
+      const added = yield* intents.holdConfigConstraints({
+        runId: 'build-1',
+        file: 'kitman.config.ts',
+        constraints: ['No new dependencies'],
+        author: runner
+      })
+
+      expect(added).toEqual([])
+      expect(records).toHaveLength(2)
+    }).pipe(Effect.provide(intentsLayer([build], records)))
+  })
+
+  it.effect(
+    "never brings back to a Child Run the text of a constraint a person removed in its parent's versions",
+    () => {
+      const sc1 = {
+        id: 'repository:sc-1',
+        text: 'No new dependencies',
+        kind: 'semantic',
+        severity: 'block',
+        source: 'repository'
+      } as const
+
+      const parentHeld: IntentRecord = { ...seeded, intent: { ...seeded.intent, constraints: [sc1] } }
+
+      const parentRemoved: IntentRecord = {
+        ...seeded,
+        intent: { ...seeded.intent, version: 2, removedConstraintIds: [sc1.id] },
+        change: 'Removed constraint repository:sc-1'
+      }
+
+      const childSeeded: IntentRecord = {
+        ...seeded,
+        runId: 'child-1',
+        intent: { ...seeded.intent, removedConstraintIds: [sc1.id] }
+      }
+
+      const records = [parentHeld, parentRemoved, childSeeded]
+
+      return Effect.gen(function* () {
+        const intents = yield* Intents
+
+        const added = yield* intents.holdConfigConstraints({
+          runId: 'child-1',
+          file: 'kitman.config.ts',
+          constraints: ['No new dependencies'],
+          author: runner
+        })
+
+        expect(added).toEqual([])
+        expect(records).toHaveLength(3)
+      }).pipe(Effect.provide(intentsLayer([build, { ...child, id: 'child-1', parentRunId: 'build-1' }], records)))
+    }
+  )
+
+  it.effect('leaves a settled Run, and one older than Intents, as they are', () => {
+    const records = [seeded]
+
+    return Effect.gen(function* () {
+      const intents = yield* Intents
+
+      const settled = yield* intents.holdConfigConstraints({
+        runId: 'build-1',
+        file: 'kitman.config.ts',
+        constraints: ['No new dependencies'],
+        author: runner
+      })
+
+      const older = yield* intents.holdConfigConstraints({
+        runId: 'old-1',
+        file: 'kitman.config.ts',
+        constraints: ['No new dependencies'],
+        author: runner
+      })
+
+      expect([settled, older]).toEqual([[], []])
+      expect(records).toHaveLength(1)
+    }).pipe(
+      Effect.provide(
+        intentsLayer(
+          [
+            { ...build, settled: true },
+            { ...build, id: 'old-1' }
+          ],
+          records
+        )
+      )
+    )
+  })
+})

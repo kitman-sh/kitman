@@ -1147,6 +1147,7 @@ const fakeRunnerRpc = (
       release: () => Effect.void,
       knownEvidence: unexpected('knownEvidence'),
       resolveChecks: unexpected('resolveChecks'),
+      holdConstraints: unexpected('holdConstraints'),
       createRunFile: unexpected('createRunFile'),
       runFileParts: unexpected('runFileParts'),
       completeRunFile: unexpected('completeRunFile'),

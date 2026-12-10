@@ -35,7 +35,7 @@ import {
   verificationEvidence,
   workUnits
 } from '@kitman/db'
-import { and, asc, eq, inArray, isNotNull, isNull, lte, ne, notExists, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, lte, notExists, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from '../db'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
@@ -63,7 +63,7 @@ import {
   lapsedLease,
   type TeamReach
 } from './shared'
-import { failedRunner, maxAgentStepAttempts, runBaseRevisionIn } from './agent-steps'
+import { baselineBranchIn, failedRunner, maxAgentStepAttempts, runBaseRevisionIn } from './agent-steps'
 import { comparisonOf, mergedAsIn } from './comparison'
 import { manifestOf } from './admission'
 import { declaredSecrets, runManifest } from '../loop-catalog'
@@ -82,46 +82,6 @@ export type VerificationClaim = LeasedVerification & {
    */
   readonly runsDeployScript: boolean
 }
-
-/**
- * The Run's base branch, or, when that is a work branch Kitman made for an earlier Run, as for an offered Loop, that
- * Run's, so what the earlier Run broke is not read as already failing.
- */
-const baselineBranch = (tx: Transaction, verification: Verification) =>
-  Effect.gen(function* () {
-    const [run] = yield* tx
-      .select({ baseBranch: runs.baseBranch })
-      .from(runs)
-      .where(eq(runs.id, verification.runId))
-      .limit(1)
-
-    const seen = new Set<string>()
-    let branch = run?.baseBranch ?? null
-
-    while (branch !== null && !seen.has(branch)) {
-      seen.add(branch)
-
-      const [earlier] = yield* tx
-        .select({ id: runs.id, baseBranch: runs.baseBranch })
-        .from(runs)
-        .where(
-          and(
-            eq(runs.repoBindingId, verification.repoBindingId),
-            eq(runs.branch, branch),
-            ne(runs.id, verification.runId)
-          )
-        )
-        .orderBy(asc(runs.createdAt))
-        .limit(1)
-
-      // A Run on a ChangeRequest takes its source branch, which can be long-lived; only Kitman's own ends in a Run's id.
-      if (earlier === undefined || !branch.endsWith(`/${earlier.id}`)) return branch
-
-      branch = earlier.baseBranch
-    }
-
-    return branch
-  })
 
 export interface VerificationsStore {
   /**
@@ -806,7 +766,7 @@ export const verificationsStore = ({
               return {
                 ...claimed,
                 repoBinding,
-                baselineBranch: yield* baselineBranch(tx, claimed.verification),
+                baselineBranch: yield* baselineBranchIn(tx, claimed.verification),
                 runsDeployScript
               }
             })
