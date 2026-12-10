@@ -11,6 +11,7 @@ import { Git } from './repo-binding-setup'
 import {
   chdirScoped,
   cliTest,
+  exists,
   fakeFetch,
   fakeServiceManager,
   jsonBody,
@@ -133,6 +134,16 @@ const fakeKitman = () => {
   return { state, changes, started, fetch }
 }
 
+const approvedVerification = (name: string, command: string, fields: JsonObject = {}): JsonObject => ({
+  id: `verification-${name}`,
+  repoBindingId: 'binding-1',
+  name,
+  command,
+  approvedByUserId: 'user-1',
+  createdAt: at,
+  ...fields
+})
+
 /** A terminal answering prompts in order; it records each prompt. */
 const scriptedTerminal = (answers: readonly string[]) => {
   const remaining = [...answers]
@@ -198,7 +209,7 @@ const setup = (root: string, platform: 'linux' | 'darwin' = 'linux') =>
       )
     }
 
-    return { api, services, kitman }
+    return { api, services, kitman, repository }
   })
 
 const env = { KITMAN_RUNNER_NAME: 'laptop', PATH: '/usr/bin' }
@@ -343,6 +354,147 @@ describe('kitman init', () => {
           expect(yield* logged).toContain(
             'Verifications: already set up (typecheck from package.json, lint from package.json, test from package.json)'
           )
+        }),
+      env
+    )
+  )
+
+  it.live(
+    'writes a kitman.config.ts that kitman validate accepts when only an unconventional test script runs the tests',
+    () =>
+      cliTest(
+        root =>
+          Effect.gen(function* () {
+            const { api, kitman, repository } = yield* setup(root)
+            yield* writeText(
+              `${repository}/package.json`,
+              encodeJsonStringSync({ scripts: { build: 'tsc', 'test:unit': 'vitest run', 'test:watch': 'vitest' } })
+            )
+
+            const prompts = yield* kitman(['init'], ['Acme', 'y'])
+
+            expect(prompts).toContainEqual(expect.stringContaining('Write kitman.config.ts'))
+            expect(api.changes.filter(change => change.includes('verifications'))).toEqual([])
+            expect(yield* logged).toContain('Verifications: set up (kitman.config.ts with test:unit; commit it)')
+
+            yield* runEffect(['validate', repository]).pipe(
+              Effect.provideService(Git, () => Effect.succeed(repository))
+            )
+
+            const output = yield* logged
+
+            expect(output).toContain('kitman.config.ts is a valid repository config')
+            expect(output).toContain('test:unit  bun run test:unit  from kitman.config.ts')
+            expect(output).not.toContain('test:watch  ')
+          }),
+        env
+      )
+  )
+
+  it.live('with --yes writes kitman.config.ts without asking, and a second run leaves it as it is', () =>
+    cliTest(
+      root =>
+        Effect.gen(function* () {
+          const { kitman, repository } = yield* setup(root)
+          yield* writeText(`${repository}/package.json`, encodeJsonStringSync({ scripts: { 'lint:code': 'oxlint' } }))
+
+          expect(yield* kitman(['init', '--yes'])).toEqual([])
+
+          const written = yield* readText(`${repository}/kitman.config.ts`)
+
+          expect(written).toContain("'lint:code': 'bun run lint:code'")
+
+          yield* kitman(['init', '--yes'])
+
+          expect(yield* readText(`${repository}/kitman.config.ts`)).toBe(written)
+          expect(yield* logged).toContain('Verifications: already set up (kitman.config.ts)')
+        }),
+      env
+    )
+  )
+
+  it.live('carries the checks and commands Kitman approved into the kitman.config.ts it writes', () =>
+    cliTest(
+      root =>
+        Effect.gen(function* () {
+          const { api, kitman, repository } = yield* setup(root)
+          yield* writeText(`${repository}/package.json`, encodeJsonStringSync({ scripts: { 'format:check': 'oxfmt' } }))
+          api.state.verifications.push(
+            approvedVerification('typecheck:all', 'bun run typecheck:all', { workingDirectory: 'apps/web' }),
+            approvedVerification('migrate', 'bun run db:migrate', { kind: 'command' }),
+            approvedVerification('start', 'bun run dev', { kind: 'command' })
+          )
+
+          yield* kitman(['init', '--yes'])
+
+          expect(api.changes.filter(change => change.includes('verifications'))).toEqual([])
+          expect(yield* logged).toContain(
+            'Verifications: set up (kitman.config.ts with typecheck:all, format:check, migrate; commit it)'
+          )
+
+          yield* runEffect(['validate', repository]).pipe(Effect.provideService(Git, () => Effect.succeed(repository)))
+
+          const output = yield* logged
+
+          expect(output).toContain('kitman.config.ts is a valid repository config')
+          expect(output).toContain('typecheck:all  bun run typecheck:all')
+          expect(output).toContain('format:check  bun run format:check')
+          expect(yield* readText(`${repository}/kitman.config.ts`)).toContain("migrate: 'bun run db:migrate'")
+        }),
+      env
+    )
+  )
+
+  it.live('reports the checks Kitman approved when the person declines the kitman.config.ts', () =>
+    cliTest(
+      root =>
+        Effect.gen(function* () {
+          const { api, kitman, repository } = yield* setup(root)
+          yield* writeText(`${repository}/package.json`, encodeJsonStringSync({ scripts: { 'format:check': 'oxfmt' } }))
+          api.state.verifications.push(approvedVerification('typecheck:all', 'bun run typecheck:all'))
+
+          yield* kitman(['init'], ['Acme', 'n'])
+
+          expect(yield* exists(`${repository}/kitman.config.ts`)).toBe(false)
+          expect(yield* logged).toContain(
+            'Verifications: already set up (kitman.config.ts not written; approved in Kitman: typecheck:all)'
+          )
+        }),
+      env
+    )
+  )
+
+  it.live('reports a kitman.config.ts that does not evaluate, rather than calling it set up', () =>
+    cliTest(
+      root =>
+        Effect.gen(function* () {
+          const { kitman, repository } = yield* setup(root)
+          yield* writeText(`${repository}/kitman.config.ts`, 'export default { checks: { test: 42 } }\n')
+
+          yield* kitman(['init', '--yes'])
+
+          const output = yield* logged
+
+          expect(output).not.toContain('Verifications: already set up')
+          expect(output).toMatch(/Verifications: skipped \(.*kitman\.config\.ts.*fix it, then run kitman validate\)/u)
+        }),
+      env
+    )
+  )
+
+  it.live('writes no kitman.config.ts in a repository its conventional tasks cover', () =>
+    cliTest(
+      root =>
+        Effect.gen(function* () {
+          const { kitman, repository } = yield* setup(root)
+          yield* writeText(
+            `${repository}/package.json`,
+            encodeJsonStringSync({ scripts: { test: 'vitest run', 'lint:code': 'oxlint' } })
+          )
+
+          yield* kitman(['init', '--yes'])
+
+          expect(yield* exists(`${repository}/kitman.config.ts`)).toBe(false)
         }),
       env
     )

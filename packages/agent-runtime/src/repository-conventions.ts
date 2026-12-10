@@ -1,3 +1,4 @@
+import { CheckName } from '@kitman/core'
 import { decodeJsonStringOption } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { isJsonObject, type JsonValue } from '@kitman/core/runtime-type'
@@ -307,16 +308,7 @@ const commandsGivenArguments: readonly string[] = ['after-merge', 'deploy']
  */
 export const readConventions = (checkout: string, pathPrefix: string) =>
   Effect.gen(function* () {
-    const path = yield* Path.Path
-    const directory = path.join(checkout, pathPrefix)
-
-    const runners = yield* Effect.forEach(
-      [miseTasks, justTasks, makeTasks, packageScripts],
-      read => read(checkout, directory),
-      {
-        concurrency: 'unbounded'
-      }
-    )
+    const runners = yield* taskRunners(checkout, pathPrefix)
 
     const task = (name: string): ConventionalTask | undefined => {
       const runner = runners.find(candidate => {
@@ -347,6 +339,84 @@ export const readConventions = (checkout: string, pathPrefix: string) =>
     )
 
     return { checks, commands } satisfies Conventions
+  })
+
+/** The task runners at `pathPrefix` in `checkout`, in the order a name declared by more than one is taken from. */
+const taskRunners = (checkout: string, pathPrefix: string) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    const directory = path.join(checkout, pathPrefix)
+
+    return yield* Effect.forEach([miseTasks, justTasks, makeTasks, packageScripts], read => read(checkout, directory), {
+      concurrency: 'unbounded'
+    })
+  })
+
+/** The words a task's name holds when it is a check, as `test` in `test:unit` or `check` in `format:check`. */
+const checkWords: ReadonlySet<string> = new Set(['test', 'tests', 'lint', 'typecheck', 'types', 'check', 'vet'])
+
+/**
+ * The words of a task that never ends or changes the checkout, as `watch` in `test:watch`, `fix` in `lint:fix` or
+ * `build` in `build:types`, or that runs only on staged files, as `lint-staged`.
+ */
+const notCheckWords: ReadonlySet<string> = new Set([
+  'watch',
+  'dev',
+  'serve',
+  'ui',
+  'fix',
+  'write',
+  'update',
+  'debug',
+  'build',
+  'generate',
+  'gen',
+  'codegen',
+  'emit',
+  'staged'
+])
+
+const isCheckName = Schema.is(CheckName)
+
+const nameWords = (name: string) => name.toLowerCase().split(/[:._-]/u)
+
+const isCheckTask = (name: string) => {
+  const words = nameWords(name)
+
+  return isCheckName(name) && words.some(word => checkWords.has(word)) && !words.some(word => notCheckWords.has(word))
+}
+
+/** The checks a toolchain gives by itself, by the file at the checkout's root that marks it. */
+const toolchainChecks: readonly { readonly marker: string; readonly checks: Readonly<Record<string, string>> }[] = [
+  { marker: 'go.mod', checks: { test: 'go test ./...', vet: 'go vet ./...' } },
+  { marker: 'Cargo.toml', checks: { test: 'cargo test' } }
+]
+
+/**
+ * Checks for a `kitman.config.ts` where the conventions give none: the task-runner tasks named for a check but not
+ * conventionally, and what the toolchain at the checkout's root gives by itself under a name no task takes.
+ */
+export const detectChecks = (checkout: string, pathPrefix: string) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    const runners = yield* taskRunners(checkout, pathPrefix)
+    const conventional: ReadonlySet<string> = new Set(conventionalCheckNames)
+    const detected = new Map<string, ConventionalTask & { readonly name: string }>()
+
+    for (const runner of runners)
+      for (const [name, declared] of runner.tasks)
+        if (!detected.has(name) && !conventional.has(name) && isCheckTask(name))
+          detected.set(name, { name, command: runner.run(name), source: declared.source })
+
+    const rootFiles = yield* entriesOf(path.join(checkout, pathPrefix))
+
+    for (const toolchain of toolchainChecks)
+      if (rootFiles.includes(toolchain.marker))
+        for (const [name, command] of Object.entries(toolchain.checks))
+          if (!detected.has(name))
+            detected.set(name, { name, command, source: path.join(pathPrefix, toolchain.marker) })
+
+    return [...detected.values()]
   })
 
 /** The files, in a directory at or above a RepoBinding's, that can give it conventional tasks. */

@@ -32,9 +32,9 @@ kitman init
 3. Binds this repository to your Workspace from its git remote, unless the Workspace already has it.
 4. Registers your personal Runner for this machine, or restores a lost Runner credential, and keeps it running as a user service.
 5. Syncs your harness: the Kitman MCP server and your Kits.
-6. Suggests verifications from the repository's `package.json` scripts (`typecheck`, `type-check`, `lint`, `test`, `check`). Runs use only the checks you approve.
+6. Reports the repository's checks: those its `kitman.config.ts` declares, or the `typecheck`, `type-check`, `lint`, `test` and `check` tasks of its task runner (mise, just, make or `package.json` scripts). Where neither gives any, it detects checks under other names, such as a `test:unit` script, or a Go or Rust toolchain's own tests, and writes them to a `kitman.config.ts` for you to commit. It approves nothing in Kitman.
 
-`kitman init --yes` accepts the defaults without asking, approving the suggested verifications.
+`kitman init --yes` accepts the defaults without asking, writing the detected `kitman.config.ts`.
 
 To see this machine's Runners, their service state, Harnesses and SandboxBackends, and what each lacks:
 

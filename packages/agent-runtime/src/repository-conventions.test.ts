@@ -6,7 +6,7 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
-import { lockfileInstalls, readConventions, setupSteps } from './repository-conventions'
+import { detectChecks, lockfileInstalls, readConventions, setupSteps } from './repository-conventions'
 
 /** The PATH this process started with, which stand-in tools go before. */
 const inheritedPath = await Effect.runPromise(
@@ -257,5 +257,61 @@ describe('setupSteps', () => {
 
         expect(yield* setupSteps(rust, undefined)).toEqual([{ command: 'cargo fetch --locked' }])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('detectChecks', () => {
+  it.effect('offers task-runner tasks named for a check but not conventionally, leaving out watchers and fixers', () =>
+    Effect.gen(function* () {
+      const directory = yield* checkout({
+        'package.json': encodeJsonStringSync({
+          scripts: {
+            build: 'tsc',
+            dev: 'vite',
+            'test:unit': 'vitest run',
+            'test:watch': 'vitest',
+            'lint:fix': 'oxlint --fix',
+            'format:check': 'oxfmt --check',
+            'test e2e': 'playwright test',
+            'build:types': 'tsc --emitDeclarationOnly',
+            'generate:types': 'openapi-typescript',
+            'lint-staged': 'lint-staged'
+          }
+        }),
+        'bun.lock': ''
+      })
+
+      expect(yield* detectChecks(directory, '')).toEqual([
+        { name: 'test:unit', command: 'bun run test:unit', source: 'package.json' },
+        { name: 'format:check', command: 'bun run format:check', source: 'package.json' }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect("offers a Go module's own test and vet beside a task-runner check of another name", () =>
+    Effect.gen(function* () {
+      const directory = yield* checkout({
+        'go.mod': 'module demo\n',
+        'package.json': encodeJsonStringSync({ scripts: { 'lint:md': 'markdownlint .', 'vet:all': 'go vet' } })
+      })
+
+      expect((yield* detectChecks(directory, '')).map(check => check.name)).toEqual([
+        'lint:md',
+        'vet:all',
+        'test',
+        'vet'
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect("offers a Go module's own test and vet where no task runner declares a check", () =>
+    Effect.gen(function* () {
+      const directory = yield* checkout({ 'go.mod': 'module demo\n' })
+
+      expect(yield* detectChecks(directory, '')).toEqual([
+        { name: 'test', command: 'go test ./...', source: 'go.mod' },
+        { name: 'vet', command: 'go vet ./...', source: 'go.mod' }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

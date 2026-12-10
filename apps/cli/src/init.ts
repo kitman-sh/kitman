@@ -1,11 +1,21 @@
-import type { PairingCredentials, RepoBinding, RunnerCredentialProvisionInput } from '@kitman/core'
+import type {
+  ApprovedVerification,
+  PairingCredentials,
+  RepoBinding,
+  RunnerCredentialProvisionInput
+} from '@kitman/core'
 import { repositoryKey } from '@kitman/core/run-launch'
 import { CommandFailed, runCommand } from '@kitman/agent-runtime/command'
 import { detectHarnesses } from '@kitman/agent-runtime/harness-detection'
 import { herdrRunnerCapabilities } from '@kitman/agent-runtime/herdr-capabilities'
-import { readConventions } from '@kitman/agent-runtime/repository-conventions'
+import { detectChecks, readConventions } from '@kitman/agent-runtime/repository-conventions'
 import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import { KitmanEffectClient } from '@kitman-sh/sdk/effect'
+import {
+  evaluateRepositoryConfig,
+  findRepositoryConfig,
+  repositoryConfigFile
+} from '@kitman-sh/sdk/repository/evaluate'
 import * as Config from 'effect/Config'
 import * as Console from 'effect/Console'
 import * as Context from 'effect/Context'
@@ -14,6 +24,7 @@ import * as FileSystem from 'effect/FileSystem'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
+import * as Result from 'effect/Result'
 import type * as Terminal from 'effect/Terminal'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { hostname } from 'node:os'
@@ -36,6 +47,8 @@ import { Git, parseGitRemote, repoBindingInputFromCurrentRepo } from './repo-bin
 type Outcome = 'set_up' | 'already' | 'repaired' | 'skipped'
 
 type Ask = (prompt: string, fallback: string) => Effect.Effect<string, Error, Terminal.Terminal>
+
+type Confirm = (prompt: string, fallback: boolean) => Effect.Effect<boolean, Error, Terminal.Terminal>
 
 type Step = { readonly name: string; readonly outcome: Outcome; readonly detail: string }
 
@@ -111,6 +124,9 @@ export function initCommand(args: readonly string[]) {
             Effect.map(answer => answer.trim() || fallback)
           )
 
+    const confirm: Confirm = (prompt, fallback) =>
+      Effect.map(ask(`${prompt} (y/n)`, fallback ? 'y' : 'n'), answer => /^y(es)?$/i.test(answer))
+
     const existingSession = yield* sessionForApiWithRefresh(apiUrl)
     const session: StoredSession = existingSession ?? (yield* (yield* Login)(apiUrl))
     yield* step('Login', existingSession === undefined ? 'set_up' : 'already', apiUrl)
@@ -177,7 +193,7 @@ export function initCommand(args: readonly string[]) {
       yield* step('Harness', before === undefined ? 'set_up' : before === after ? 'already' : 'repaired', 'synced')
     }
 
-    yield* verificationStep(client, workspace.id, binding, step)
+    yield* verificationStep(client, workspace.id, binding, confirm, step)
 
     const changed = steps.filter(entry => entry.outcome === 'set_up' || entry.outcome === 'repaired')
 
@@ -474,17 +490,31 @@ const readText = (path: string) =>
   Effect.flatMap(FileSystem.FileSystem, fs => fs.readFileString(path)).pipe(Effect.orElseSucceed(() => undefined))
 
 /**
- * Reports the checks the repository's task runners give by convention, which its verifications run without approving
- * them in Kitman, or those Kitman approved where they give none.
+ * Reports the checks the repository's `kitman.config.ts` or task runners give, which its verifications run without
+ * approving them in Kitman. Where neither gives any, writes a `kitman.config.ts` of the checks it detects and those
+ * Kitman approved, once confirmed, for the person to commit; else reports those Kitman approved.
  */
 const verificationStep = (
   client: KitmanEffectClient,
   workspaceId: string,
   binding: RepoBinding,
+  confirm: Confirm,
   step: (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
 ) =>
   Effect.gen(function* () {
-    const conventional = (yield* conventionalChecks).checks
+    const root = yield* checkoutRoot
+
+    const config = yield* findRepositoryConfig(root, '').pipe(
+      Effect.tap(found => (Option.isSome(found) ? evaluateRepositoryConfig(root, found.value) : Effect.void)),
+      Effect.result
+    )
+
+    if (Result.isFailure(config))
+      return yield* step('Verifications', 'skipped', `${config.failure.message}; fix it, then run kitman validate`)
+
+    if (Option.isSome(config.success)) return yield* step('Verifications', 'already', config.success.value)
+
+    const conventional = (yield* readConventions(root, '')).checks
 
     if (conventional.length > 0)
       return yield* step(
@@ -494,23 +524,138 @@ const verificationStep = (
       )
 
     const approved = (yield* client.listApprovedVerifications(workspaceId, binding.id)).items
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const file = path.join(root, repositoryConfigFile)
+    const draft = repositoryConfigDraft(yield* detectChecks(root, ''), approved)
+    // A Kit's own kitman.config.ts is no repository config, and is never overwritten.
+    const taken = yield* fs.exists(file).pipe(Effect.orElseSucceed(() => true))
+    const approvedChecks = approved.flatMap(item => (item.kind === 'command' ? [] : [item.name]))
 
-    yield* step(
+    const reportApproved = (prefix: string) =>
+      step(
+        'Verifications',
+        approvedChecks.length === 0 ? 'skipped' : 'already',
+        `${prefix}${
+          approvedChecks.length === 0
+            ? 'no lint, typecheck, test or check task found; add one to the task runner'
+            : `approved in Kitman: ${approvedChecks.join(', ')}`
+        }`
+      )
+
+    if (draft.entries.length === 0 || taken) return yield* reportApproved('')
+
+    for (const entry of draft.entries) yield* Console.log(`  ${entry.name}: ${entry.command} (${entry.source})`)
+
+    for (const name of draft.leftOut)
+      yield* Console.log(`  ${name}: approved in Kitman, left out; declare it in ${repositoryConfigFile} yourself`)
+
+    if (!(yield* confirm(`Write ${repositoryConfigFile} with these`, true)))
+      return yield* reportApproved(`${repositoryConfigFile} not written; `)
+
+    yield* fs.writeFileString(file, draft.text)
+
+    return yield* step(
       'Verifications',
-      approved.length === 0 ? 'skipped' : 'already',
-      approved.length === 0
-        ? 'no lint, typecheck, test or check task found; add one to the task runner'
-        : approved.map(check => check.name).join(', ')
+      'set_up',
+      `${repositoryConfigFile} with ${draft.entries.map(entry => entry.name).join(', ')}; commit it`
     )
   })
 
-/** The conventional tasks of the repository's task runners at its root. */
-const conventionalChecks = Effect.gen(function* () {
+/** The root of the checkout init runs in, or the working directory outside one. */
+const checkoutRoot = Effect.gen(function* () {
   const path = yield* Path.Path
   const top = yield* (yield* Git)(['rev-parse', '--show-toplevel']).pipe(Effect.orElseSucceed(() => ''))
 
-  return yield* readConventions(top === '' ? path.resolve('.') : top, '')
+  return top === '' ? path.resolve('.') : top
 })
+
+const quoted = (text: string) => `'${text.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`
+
+const propertyName = (name: string) => (/^[A-Za-z_$][\w$]*$/u.test(name) ? name : quoted(name))
+
+type DraftEntry = { readonly name: string; readonly command: string; readonly source: string; readonly value: string }
+
+/** A check or command of a config: its command alone, or with what else Kitman approved for it. */
+const entryValue = (
+  command: string,
+  options: {
+    readonly directory?: string | undefined
+    readonly pipeline?: boolean | undefined
+    readonly readsTarget?: boolean | undefined
+  }
+) => {
+  const fields = [
+    `command: ${quoted(command)}`,
+    ...(options.directory === undefined ? [] : [`directory: ${quoted(options.directory)}`]),
+    ...(options.pipeline === undefined ? [] : [`pipeline: ${options.pipeline}`]),
+    ...(options.readsTarget === undefined ? [] : [`readsTarget: ${options.readsTarget}`])
+  ]
+
+  return fields.length === 1 ? quoted(command) : `{ ${fields.join(', ')} }`
+}
+
+const block = (key: string, entries: readonly DraftEntry[]) =>
+  entries.length === 0
+    ? []
+    : [
+        [
+          `  ${key}: {`,
+          entries.map(entry => `    ${propertyName(entry.name)}: ${entry.value}`).join(',\n'),
+          '  }'
+        ].join('\n')
+      ]
+
+/**
+ * A `kitman.config.ts` declaring the detected checks and what Kitman approved, which a committed config replaces. An
+ * approved `start` command is left out, as the config needs its URL.
+ */
+const repositoryConfigDraft = (
+  detected: readonly { readonly name: string; readonly command: string; readonly source: string }[],
+  approved: readonly ApprovedVerification[]
+) => {
+  const checks: DraftEntry[] = []
+  const commands: DraftEntry[] = []
+  const leftOut: string[] = []
+
+  for (const item of approved)
+    if (item.kind !== 'command')
+      checks.push({
+        name: item.name,
+        command: item.command,
+        source: 'approved in Kitman',
+        value: entryValue(item.command, {
+          directory: item.workingDirectory,
+          pipeline: item.pipeline,
+          readsTarget: item.readsTarget
+        })
+      })
+    else if (item.name === 'start') leftOut.push(item.name)
+    else
+      commands.push({
+        name: item.name,
+        command: item.command,
+        source: 'command approved in Kitman',
+        value: entryValue(item.command, { directory: item.workingDirectory })
+      })
+
+  const approvedNames = new Set(checks.map(check => check.name))
+
+  for (const check of detected)
+    if (!approvedNames.has(check.name))
+      checks.push({ ...check, source: `from ${check.source}`, value: quoted(check.command) })
+
+  const text = [
+    "import { defineRepository } from '@kitman-sh/sdk/repository'",
+    '',
+    'export default defineRepository({',
+    [...block('checks', checks), ...block('commands', commands)].join(',\n'),
+    '})',
+    ''
+  ].join('\n')
+
+  return { text, entries: [...checks, ...commands], leftOut }
+}
 
 const systemdUnit = (spec: RunnerServiceSpec) =>
   [
