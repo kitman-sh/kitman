@@ -320,3 +320,99 @@ describe('pm-mission', () => {
     ])
   })
 })
+
+describe('pm-mission classifying a finished Release', () => {
+  const missionId = 'solo'
+
+  const released = (data: RecordedEvent['data']) => event('release.finished', { missionId, ...data })
+
+  const classify = (...recorded: readonly RecordedEvent[]) =>
+    Effect.runPromise(
+      testLoop(pmMission, {
+        input: { missionId, after: 100 },
+        recordedEvents: [...recorded, event('mission.completed', { missionId, by: 'auto' })]
+      })
+    )
+
+  const classified = (ran: Awaited<ReturnType<typeof classify>>) =>
+    actionsOfJournal(ran.journal.activities)
+      .filter(({ step }) => step.startsWith('classified:'))
+      .map(({ entry }) => [entry.kind, entry.subject.id, entry.reason])
+
+  const agentSteps = (ran: Awaited<ReturnType<typeof classify>>) =>
+    ran.steps.filter(step => !['next_events', 'action'].includes(step.kind))
+
+  it('hands on a failed Release with no tag, and a completed one whose Output is gate_failed, as ReleaseFailed', async () => {
+    const ran = await classify(
+      released({ runId: 'r-1', outcome: 'failed', deploys: [] }),
+      released({ runId: 'r-2', outcome: 'failed', status: 'gate_failed', failure: 'gate_failed', deploys: [] })
+    )
+
+    expect(classified(ran)).toEqual([
+      ['handed_on', 'r-1', 'ReleaseFailed: it published no tag'],
+      ['handed_on', 'r-2', 'ReleaseFailed: it published no tag']
+    ])
+    expect(agentSteps(ran)).toEqual([])
+  })
+
+  it('checks a published Release with no Deploys, and one whose Deploys all succeeded', async () => {
+    const ran = await classify(
+      released({ runId: 'r-1', outcome: 'published', tag: '1.2.3', deploys: [] }),
+      released({
+        runId: 'r-2',
+        outcome: 'published',
+        tag: '1.2.4',
+        deploys: [{ runId: 'd-1', deployIds: ['dep-1'], status: 'succeeded' }]
+      })
+    )
+
+    expect(classified(ran)).toEqual([
+      ['release_checked', 'r-1', 'Released 1.2.3; no deploys'],
+      ['release_checked', 'r-2', 'Released 1.2.4; every deploy succeeded']
+    ])
+    expect(agentSteps(ran)).toEqual([])
+  })
+
+  it('hands on a published Release with a failed Deploy as DeployFailed with its tag', async () => {
+    const ran = await classify(
+      released({
+        runId: 'r-1',
+        outcome: 'published',
+        tag: '1.2.3',
+        failure: 'deploy_failed',
+        deploys: [
+          { runId: 'd-1', deployIds: ['dep-1'], status: 'failed' },
+          { runId: 'd-2', deployIds: ['dep-2'], status: 'succeeded' }
+        ]
+      })
+    )
+
+    expect(classified(ran)).toEqual([['handed_on', 'r-1', 'DeployFailed: 1.2.3 deploys dep-1 failed or were canceled']])
+    expect(agentSteps(ran)).toEqual([])
+  })
+
+  it("waits on a pending Deploy's deploy.finished before it classifies", async () => {
+    const ran = await classify(
+      released({
+        runId: 'r-1',
+        outcome: 'published',
+        tag: '1.2.3',
+        deploys: [{ runId: 'd-1', deployIds: [], status: 'pending' }]
+      }),
+      event('mission.deploy_finished', {
+        missionId,
+        runId: 'r-1',
+        deployRunId: 'd-1',
+        deployIds: ['dep-1'],
+        status: 'canceled'
+      })
+    )
+
+    const actions = actionsOfJournal(ran.journal.activities).map(({ step }) => step)
+    const handedOn = actions.findIndex(step => step.startsWith('classified:'))
+
+    expect(handedOn).toBeGreaterThan(actions.findIndex(step => step.startsWith('event:') && step !== actions[0]))
+    expect(classified(ran)).toEqual([['handed_on', 'r-1', 'DeployFailed: 1.2.3 deploys dep-1 failed or were canceled']])
+    expect(agentSteps(ran)).toEqual([])
+  })
+})

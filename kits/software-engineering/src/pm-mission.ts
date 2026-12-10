@@ -117,6 +117,110 @@ const Output = Schema.Struct({
   reason: Schema.String.annotate({ description: 'Why it ended.' })
 })
 
+const DeployStatus = Schema.Literals(['pending', 'succeeded', 'failed', 'canceled'])
+
+const ReleaseDeploy = Schema.Struct({
+  runId: Schema.String,
+  deployIds: Schema.Array(Schema.String),
+  status: DeployStatus
+})
+
+/** The `release.finished` data the PM classifies on. */
+const ReleaseFinished = Schema.Struct({
+  runId: Schema.String,
+  outcome: Schema.String,
+  tag: Schema.optional(Schema.String),
+  failure: Schema.optional(Schema.String),
+  deploys: Schema.optional(Schema.Array(ReleaseDeploy))
+})
+
+/** The `mission.deploy_finished` data the PM waits on, with `runId` its Release's Run. */
+const DeployFinished = Schema.Struct({
+  runId: Schema.String,
+  deployRunId: Schema.String,
+  deployIds: Schema.Array(Schema.String),
+  status: DeployStatus
+})
+
+/** A Release that published no tag. */
+export const ReleaseFailed = Schema.TaggedStruct('ReleaseFailed', {
+  runId: Schema.String,
+  published: Schema.Literal(false)
+})
+
+/** A published Release with a Deploy that failed or was canceled. */
+export const DeployFailed = Schema.TaggedStruct('DeployFailed', {
+  runId: Schema.String,
+  tag: Schema.String,
+  deployIds: Schema.Array(Schema.String)
+})
+
+export type ReleaseClassification =
+  | typeof ReleaseFailed.Type
+  | typeof DeployFailed.Type
+  | { readonly _tag: 'ReleaseChecked'; readonly runId: string; readonly tag: string; readonly deploys: number }
+  | { readonly _tag: 'DeployPending'; readonly runId: string }
+
+type ReleaseState = {
+  readonly runId: string
+  readonly tag: string
+  readonly deploys: Map<string, typeof ReleaseDeploy.Type>
+}
+
+/** How a published Release stands by its Deploys. */
+const classifyPublished = (release: ReleaseState): ReleaseClassification => {
+  const deploys = [...release.deploys.values()]
+
+  if (deploys.some(deploy => deploy.status === 'pending')) return { _tag: 'DeployPending', runId: release.runId }
+
+  const failed = deploys.filter(deploy => deploy.status === 'failed' || deploy.status === 'canceled')
+
+  if (failed.length > 0)
+    return DeployFailed.make({
+      runId: release.runId,
+      tag: release.tag,
+      deployIds: failed.flatMap(deploy => (deploy.deployIds.length > 0 ? deploy.deployIds : [deploy.runId]))
+    })
+
+  return { _tag: 'ReleaseChecked', runId: release.runId, tag: release.tag, deploys: deploys.length }
+}
+
+/** Journals a classification that is settled; a pending one journals nothing. */
+const journalClassification = (name: string, at: string, classified: ReleaseClassification) => {
+  const subject = { type: 'release' as const, id: classified.runId }
+
+  switch (classified._tag) {
+    case 'DeployPending':
+      return Effect.void
+    case 'ReleaseChecked':
+      return action(name, {
+        v: 1,
+        at,
+        kind: 'release_checked',
+        subject,
+        reason:
+          classified.deploys === 0
+            ? `Released ${classified.tag}; no deploys`
+            : `Released ${classified.tag}; every deploy succeeded`
+      })
+    // Until pm-release-failure takes them, failures are only handed on.
+    case 'ReleaseFailed':
+      return action(name, { v: 1, at, kind: 'handed_on', subject, reason: 'ReleaseFailed: it published no tag' })
+    case 'DeployFailed':
+      return action(name, {
+        v: 1,
+        at,
+        kind: 'handed_on',
+        subject,
+        reason: `DeployFailed: ${classified.tag} deploys ${classified.deployIds.join(', ')} failed or were canceled`
+      })
+  }
+}
+
+const decodeReleaseFinished = Schema.decodeUnknownOption(ReleaseFinished)
+
+const decodeDeployFinished = Schema.decodeUnknownOption(DeployFinished)
+
 /** Journals an Event the Child Run read, as an action about its Mission. */
 const observed = (missionId: string, event: RecordedEvent) =>
   action(`event:${event.sequence}`, {
@@ -151,6 +255,57 @@ export default defineLoop({
     Effect.gen(function* () {
       const missionId = input.missionId
       let after = input.after ?? 0
+      const waiting = new Map<string, ReleaseState>()
+
+      const classifyEvent = (event: RecordedEvent) => {
+        const name = `classified:${event.sequence}`
+
+        if (event.type === 'release.finished') {
+          const finished = Option.getOrUndefined(decodeReleaseFinished(event.data))
+
+          if (finished === undefined || finished.outcome === 'not_released') return Effect.void
+
+          if (finished.outcome !== 'published' || finished.tag === undefined)
+            return journalClassification(
+              name,
+              event.occurredAt,
+              ReleaseFailed.make({ runId: finished.runId, published: false })
+            )
+
+          const release: ReleaseState = {
+            runId: finished.runId,
+            tag: finished.tag,
+            deploys: new Map((finished.deploys ?? []).map(deploy => [deploy.runId, deploy]))
+          }
+
+          const classified = classifyPublished(release)
+
+          if (classified._tag === 'DeployPending') waiting.set(release.runId, release)
+
+          return journalClassification(name, event.occurredAt, classified)
+        }
+
+        if (event.type === 'mission.deploy_finished') {
+          const finished = Option.getOrUndefined(decodeDeployFinished(event.data))
+          const release = finished === undefined ? undefined : waiting.get(finished.runId)
+
+          if (finished === undefined || release === undefined) return Effect.void
+
+          release.deploys.set(finished.deployRunId, {
+            runId: finished.deployRunId,
+            deployIds: finished.deployIds,
+            status: finished.status
+          })
+
+          const classified = classifyPublished(release)
+
+          if (classified._tag !== 'DeployPending') waiting.delete(release.runId)
+
+          return journalClassification(name, event.occurredAt, classified)
+        }
+
+        return Effect.void
+      }
 
       for (let round = 1; ; round++) {
         const read = yield* nextEvents(`events:${round}`, {
@@ -163,6 +318,7 @@ export default defineLoop({
 
         for (const event of read.events) {
           yield* observed(missionId, event)
+          yield* classifyEvent(event)
 
           if (event.type === 'run.failed') yield* followFailedBuild(missionId, event)
 
