@@ -34,6 +34,7 @@ import { decodePathSlashes } from './raw-query'
 import { actorPlugin } from './plugins/actor'
 import { effectPlugin } from './plugins/effect'
 import { compressionPlugin } from './plugins/compression'
+import { stepRefusalsPlugin } from './plugins/step-refusals'
 import { KitmanApiRoutes } from './contract'
 import { createAuthPageRoutes } from './routes/auth-pages'
 import { A2aDiscoveryRoutes, A2aRoutes } from './routes/a2a'
@@ -325,6 +326,12 @@ function buildApp<R>(
     )
     .use(effectPlugin(appContext))
     .use(compressionPlugin)
+    .use(
+      stepRefusalsPlugin(
+        // SAFETY: the app context is built from layers that provide these services.
+        Effect.runPromiseWith(appContext as Context.Context<R | RunnerService>)
+      )
+    )
     .onError(({ error: raised, request, set }) => {
       const error = raised instanceof InternalError && raised.cause instanceof Error ? raised.cause : raised
       const status = errorStatus(error)

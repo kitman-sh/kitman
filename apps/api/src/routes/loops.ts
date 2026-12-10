@@ -48,7 +48,6 @@ import {
   RunSteerSent,
   RunWaitResult,
   RunWaitUntils,
-  buildWholeAnswer,
   type Question as QuestionModel,
   type Run as RunModel,
   Question,
@@ -72,6 +71,7 @@ import { Elysia } from 'elysia'
 import type { ActorContext } from '../auth/actor-context'
 import type { RunEffect } from '../plugins/effect'
 import {
+  ApplicationError,
   KitmanDb,
   ProgramEvents,
   programAgents,
@@ -282,10 +282,9 @@ function requireResponder(
   return Effect.gen(function* () {
     if (question.runId !== run.id) return yield* new ForbiddenError('Question does not belong to this Run')
 
-    if (question.split !== undefined && actor.actorType !== 'human' && answer.value.trim() !== buildWholeAnswer)
-      return yield* new ForbiddenError(
-        `Only a person approves a split: an agent acting for one may answer "${buildWholeAnswer}"`
-      )
+    // A split from before Questions were marked human-only is a person's to answer too.
+    if ((question.humanOnly === true || question.split !== undefined) && actor.actorType !== 'human')
+      return yield* new ApplicationError('HumanOnly', 'Only a person may answer this Question')
     const membership = yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, run.workspaceId)
 
     const allowed =
@@ -939,6 +938,7 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
                 value: body.value,
                 ...(body.question === undefined ? undefined : { question: body.question }),
                 answeredByUserId,
+                ...(actor.actorType === 'human' ? undefined : { byAgent: true as const }),
                 idempotencyKey: body.idempotencyKey,
                 authorize: question =>
                   requireResponder(actor, currentRun, question, { userId: answeredByUserId, value: body.value }).pipe(
@@ -1192,6 +1192,7 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
               return (yield* (yield* ProgramRunStore).answerQuestion({
                 questionId: question.id,
                 answeredByUserId,
+                ...(actor.actorType === 'human' ? undefined : { byAgent: true as const }),
                 value: body.value,
                 idempotencyKey: body.idempotencyKey
               })) as never

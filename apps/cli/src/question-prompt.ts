@@ -13,6 +13,8 @@ type Asked = Pick<
   | 'recommendationReason'
   | 'informationOnly'
   | 'split'
+  | 'humanOnly'
+  | 'refusedOperation'
 >
 
 const indent = (text: string, by: string) =>
@@ -68,6 +70,11 @@ export const questionLines = (question: Asked): readonly string[] => {
     `Question ${question.stepKey}:`,
     indent(question.prompt, '  '),
     ...(question.split === undefined ? [] : splitLines(question.split)),
+    ...(question.humanOnly !== true
+      ? []
+      : question.refusedOperation === undefined
+        ? ['  Only a person may answer this.']
+        : [`  Only a person may answer this: Kitman refused the agent ${inlineValue(question.refusedOperation)}.`]),
     ...options.flatMap((option, index) => {
       const description = question.optionDescriptions?.[option]
       const isRecommended = option === recommended

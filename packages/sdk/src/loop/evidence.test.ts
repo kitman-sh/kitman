@@ -317,4 +317,14 @@ describe('suggestVerification', () => {
       expect(Exit.isSuccess(rejected.result) && rejected.result.value).toBe('rejected')
     })
   )
+
+  it.effect('declares its approval human-only, so full auto never answers it', () =>
+    Effect.gen(function* () {
+      const unanswered = yield* testLoop(suggesting, { input: {}, fullAuto: true })
+
+      expect(unanswered.questions[0]?.humanOnly).toBe(true)
+      expect(unanswered.answers).toEqual([])
+      expect(Exit.isFailure(unanswered.result)).toBe(true)
+    })
+  )
 })

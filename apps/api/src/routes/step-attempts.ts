@@ -162,6 +162,8 @@ export const StepAttemptRoutes = new Elysia({ prefix: '/step-attempts/:stepAttem
           recommended: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4_000))),
           recommendationReason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1_000))),
           informationOnly: Schema.optionalKey(Schema.Boolean),
+          /** Only a person may answer it. */
+          humanOnly: Schema.optionalKey(Schema.Boolean),
           /** Unbounded here: a criterion is as long as the Task's, and the service measures a title itself. */
           split: Schema.optionalKey(
             Schema.Array(

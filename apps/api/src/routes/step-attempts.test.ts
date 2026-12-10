@@ -96,6 +96,20 @@ const ask = (
 const split = [{ title: ' Show the split ', promise: 'A person sees it.', criteria: ['The web form shows the split.'] }]
 
 describe('StepAttempt questions route', () => {
+  it.effect('passes humanOnly to the service as the agent gave it', () =>
+    Effect.gen(function* () {
+      const { status, received } = yield* ask({
+        prompt: 'Approve?',
+        recommended: 'Yes',
+        recommendationReason: 'It is proved.',
+        humanOnly: true
+      })
+
+      expect(status).toBe(200)
+      expect(received[0]?.humanOnly).toBe(true)
+    })
+  )
+
   it.effect('passes a split to the service as the agent gave it', () =>
     Effect.gen(function* () {
       const { status, received } = yield* ask({

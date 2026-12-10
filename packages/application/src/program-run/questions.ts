@@ -28,6 +28,7 @@ import { questionFromRow, questionRow } from '../run.service'
 import { runQuestionAskedIn } from '../run-events'
 import { teamDelivery } from '../team-delivery'
 import { approveVerificationIn, refuseSuggestedCommandIn } from '../verification.store'
+import { humanOnlyClass } from './human-only'
 import { type ProgramLease, type StoreContext, requireGranted, rootRunOf } from './shared'
 
 export interface QuestionsStore {
@@ -42,6 +43,8 @@ export interface QuestionsStore {
       readonly answerSchema?: AnswerSchemaJson
       /** Answering `Approve` approves this verification for the Run's repository. */
       readonly verification?: ApprovedCheck
+      /** Only a person may answer it; Kitman also holds an approval to a person whether declared or not. */
+      readonly humanOnly?: boolean
       /** Taken at once when the Run is unattended, else when nobody answers within `timeoutMillis`. */
       readonly default?: string
       /** Taken at once, with nobody asked, when the Run's Team delivers in full auto. */
@@ -60,6 +63,8 @@ export interface QuestionsStore {
     readonly questionId: string
     readonly value: string
     readonly answeredByUserId: string
+    /** An agent acting for that person gave it, which a human-only Question refuses. */
+    readonly byAgent?: true
     readonly idempotencyKey: string
   }) => Effect.Effect<Question, Error>
   /** Answers each open Question whose default is due with that default; how many it answered. */
@@ -80,6 +85,7 @@ type Answer = {
   readonly answeredByUserId?: string
   readonly byDefault?: true
   readonly byAuto?: true
+  readonly byAgent?: true
   readonly evidence?: QuestionEvidence
 }
 
@@ -152,7 +158,11 @@ const fullAutoAnswer = (
 
 /** Takes a just-put Question's default when it is already due, rather than tell anyone; undefined when it is not. */
 export const takeDueDefault = (tx: Transaction, stored: typeof questions.$inferSelect, now: Date) =>
-  stored.status === 'open' && stored.defaultValue !== null && stored.defaultAt !== null && stored.defaultAt <= now
+  stored.status === 'open' &&
+  !stored.humanOnly &&
+  stored.defaultValue !== null &&
+  stored.defaultAt !== null &&
+  stored.defaultAt <= now
     ? answerIn(tx, stored.id, byDefault({ id: stored.id, defaultValue: stored.defaultValue }))
     : Effect.undefined
 
@@ -257,8 +267,12 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
           if (question.verification !== undefined && run.repoBindingId !== null)
             yield* refuseSuggestedCommandIn(tx, run.repoBindingId, question.verification.name)
 
+          const classed = humanOnlyClass({ declared: question.humanOnly, verification: question.verification })
+          // Only a person settles a human-only Question, so its default is never offered.
+          const fallback = classed.humanOnly ? undefined : question.default
+
           const defaultAt =
-            question.default === undefined ? undefined : yield* defaultDueAt(tx, run, now, question.timeoutMillis)
+            fallback === undefined ? undefined : yield* defaultDueAt(tx, run, now, question.timeoutMillis)
 
           const opened = yield* tx
             .insert(questions)
@@ -278,7 +292,8 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
               freeText: question.options === undefined && answerSchema === undefined,
               ...(answerSchema === undefined ? undefined : { answerSchemaJson: answerSchema }),
               ...questionRow(question),
-              ...(question.default === undefined ? undefined : { defaultValue: question.default }),
+              humanOnly: classed.humanOnly,
+              ...(fallback === undefined ? undefined : { defaultValue: fallback }),
               ...(defaultAt === undefined ? undefined : { defaultAt }),
               responderPolicyJson: {
                 eligibleMemberIds: RuntimeType.isString(requestedBy) ? [requestedBy] : [],
@@ -297,7 +312,8 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
           if (stored === undefined) return yield* new ApplicationNotFoundError('Question not found')
 
           // A full-auto Team has handed this decision to the Loop: its answer is taken now, asking nobody.
-          const auto = stored.status === 'open' ? yield* fullAutoAnswer(tx, run, question) : undefined
+          const auto =
+            stored.status === 'open' && !stored.humanOnly ? yield* fullAutoAnswer(tx, run, question) : undefined
 
           if (auto !== undefined)
             return yield* answerIn(tx, stored.id, {
@@ -311,7 +327,13 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
 
           if (taken !== undefined) return taken
 
-          if (opened.length > 0) yield* runQuestionAskedIn(tx, run, { id: stored.id, name: stored.stepKey, at: now })
+          if (opened.length > 0)
+            yield* runQuestionAskedIn(tx, run, {
+              id: stored.id,
+              name: stored.stepKey,
+              humanOnly: stored.humanOnly,
+              at: now
+            })
           yield* notify(tx, { run, kind: 'question_waiting', cause: stored.waitId, shown: stored.stepKey })
 
           return questionFromRow(stored)
@@ -324,6 +346,7 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
         answerIn(tx, input.questionId, {
           value: input.value,
           answeredByUserId: input.answeredByUserId,
+          ...(input.byAgent === true ? { byAgent: true } : undefined),
           idempotencyKey: input.idempotencyKey
         })
       )
@@ -338,6 +361,7 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
         .where(
           and(
             eq(questions.status, 'open'),
+            eq(questions.humanOnly, false),
             or(isNotNull(questions.deferredName), isNotNull(questions.stepAttemptId)),
             isNotNull(questions.defaultValue),
             lte(questions.defaultAt, now)
@@ -419,6 +443,9 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
     })
 })
 
+/** The code Kitman refuses an answer to a human-only Question with, when anyone but a person gave it. */
+export const humanOnlyCode = 'HumanOnly'
+
 /** Who gave a structured answer, which its Loop reads with it. */
 const takenBy = (answer: Answer) => (answer.byAuto === true ? 'auto' : answer.byDefault === true ? 'default' : 'person')
 
@@ -468,6 +495,12 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
 
       return yield* new ApplicationError('question_not_open', 'Question is already answered')
     }
+
+    if (question.humanOnly && (answer.byAgent === true || answer.byDefault === true || answer.byAuto === true))
+      return yield* new ApplicationError(
+        humanOnlyCode,
+        'Only a person may answer this Question: no agent, default or full auto can'
+      )
 
     if (question.options !== null && !question.options.includes(answer.value))
       return yield* new ApplicationError('answer_not_offered', `Answer must be one of: ${question.options.join(', ')}`)

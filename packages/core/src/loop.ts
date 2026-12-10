@@ -1362,6 +1362,10 @@ export const Question = Schema.Struct({
   informationOnly: Schema.optionalKey(Schema.Boolean),
   /** The split of the Run's Task that answering `Split` approves, as Kitman checked it. */
   split: Schema.optionalKey(QuestionSplit),
+  /** Only a person may answer it: no agent, default or full-auto answer settles it. */
+  humanOnly: Schema.optionalKey(Schema.Boolean),
+  /** The operation Kitman refused its Step attempt, which made it human-only. */
+  refusedOperation: Schema.optionalKey(Schema.String),
   /** What the Run takes when nobody answers: at once when it is unattended, else at `defaultAt`. */
   default: Schema.optionalKey(LoopSafeText),
   defaultAt: Schema.optionalKey(Timestamp),

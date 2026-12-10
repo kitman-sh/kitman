@@ -510,6 +510,7 @@ export const TaskRoutes = new Elysia({ tags: ['Tasks'] })
             .answerQuestion({
               questionId: question.id,
               answeredByUserId,
+              ...(actor.actorType === 'human' ? undefined : { byAgent: true as const }),
               value: body.value,
               idempotencyKey: body.idempotencyKey
             })

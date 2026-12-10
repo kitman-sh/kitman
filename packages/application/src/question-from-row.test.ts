@@ -26,6 +26,8 @@ const row: typeof questions.$inferSelect = {
   recommended: 'Replace it',
   recommendationReason: 'A token=abc123 in a prompt is already leaked.',
   informationOnly: false,
+  humanOnly: false,
+  refusedOperation: null,
   defaultValue: null,
   defaultAt: null,
   responderPolicyJson: { eligibleMemberIds: [], allowWorkspaceAdmins: true },

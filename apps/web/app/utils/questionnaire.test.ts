@@ -29,6 +29,13 @@ const question = (extra: Partial<Question> = {}): Question => ({
 })
 
 describe('questionView', () => {
+  test('carries to the form that only a person may answer, and what Kitman refused the agent', () => {
+    const view = questionView(question({ humanOnly: true, refusedOperation: 'POST /workspaces/:workspaceId/visions' }))
+
+    expect(view).toMatchObject({ humanOnly: true, refusedOperation: 'POST /workspaces/:workspaceId/visions' })
+    expect(questionView(question())).not.toHaveProperty('humanOnly')
+  })
+
   test('carries the split a Question records to the form', () => {
     const split = {
       taskId: 'task-1',

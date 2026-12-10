@@ -188,7 +188,13 @@ function applicationErrorStatus(error: ApplicationError) {
 
   if (error.code === 'journal_entry_too_large' || error.code === 'payload_too_large') return 413
 
-  if (error.code === 'forbidden' || error.code === 'capability_denied' || error.code === 'not_the_pm') return 403
+  if (
+    error.code === 'forbidden' ||
+    error.code === 'capability_denied' ||
+    error.code === 'not_the_pm' ||
+    error.code === 'HumanOnly'
+  )
+    return 403
 
   if (
     error.code === 'run_control_unavailable' ||

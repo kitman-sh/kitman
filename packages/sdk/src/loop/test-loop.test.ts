@@ -531,6 +531,31 @@ describe('testLoop', () => {
     })
   )
 
+  it.effect('leaves a human-only Question to a person: neither its default nor full auto answers it', () =>
+    Effect.gen(function* () {
+      const loop = catching(
+        ['ask'],
+        ask('approve', {
+          prompt: 'Approve?',
+          options: ['Approve', 'Reject'],
+          recommended: 'Approve',
+          recommendationReason: 'It is proved.',
+          default: 'Approve',
+          auto: 'Approve',
+          humanOnly: true
+        })
+      )
+
+      const unanswered = yield* testLoop(loop, { input: {}, fullAuto: true })
+      const answered = yield* testLoop(loop, { input: {}, fullAuto: true, answers: { approve: 'Reject' } })
+
+      expect(unanswered.questions[0]?.humanOnly).toBe(true)
+      expect(unanswered.answers).toEqual([])
+      expect(unanswered.result).toEqual(Exit.succeed('StepFailed'))
+      expect(answered.result).toEqual(Exit.succeed('Reject'))
+    })
+  )
+
   it.effect('takes the recommended answer of a Question with no default that nobody answers', () =>
     Effect.gen(function* () {
       const loop = catching(

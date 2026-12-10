@@ -2331,6 +2331,19 @@ export const stepAttempts = pgTable(
   ]
 )
 
+/** Each operation the Kitman API refused a StepAttempt as one only a person, or a wider grant, may take. */
+export const stepAttemptRefusals = pgTable(
+  'step_attempt_refusals',
+  {
+    stepAttemptId: text('step_attempt_id')
+      .notNull()
+      .references(() => stepAttempts.id, { onDelete: 'cascade' }),
+    operation: text('operation').notNull(),
+    refusedAt: timestamp('refused_at').defaultNow().notNull()
+  },
+  table => [primaryKey({ columns: [table.stepAttemptId, table.operation] })]
+)
+
 /** Immutable source payload retained when pre-cutover execution records become Loop attempts. */
 const preCutoverExecutionHistoryKindSql = sql.raw("'agent" + "_run'")
 
@@ -2393,6 +2406,10 @@ export const questions = pgTable(
     recommended: text('recommended'),
     recommendationReason: text('recommendation_reason'),
     informationOnly: boolean('information_only').default(false).notNull(),
+    /** Set by Kitman when it opens: only a person may answer it, and it is never lowered. */
+    humanOnly: boolean('human_only').default(false).notNull(),
+    /** The operation refused to its Step attempt that made it human-only. */
+    refusedOperation: text('refused_operation'),
     /** What the Run takes when nobody answers by `default_at`. */
     defaultValue: text('default_value'),
     defaultAt: timestamp('default_at'),

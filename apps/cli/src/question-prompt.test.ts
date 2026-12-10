@@ -12,6 +12,18 @@ const deploy = {
 }
 
 describe('questionLines', () => {
+  it('says only a person may answer a human-only Question, naming what Kitman refused the agent', () => {
+    expect(questionLines({ ...deploy, humanOnly: true }).slice(0, 3)).toEqual([
+      'Question decide:',
+      '  The checks pass.\n\n  Ship it?',
+      '  Only a person may answer this.'
+    ])
+    expect(
+      questionLines({ ...deploy, humanOnly: true, refusedOperation: 'POST /workspaces/:workspaceId/visions' })[2]
+    ).toBe('  Only a person may answer this: Kitman refused the agent POST /workspaces/:workspaceId/visions.')
+    expect(questionLines(deploy)[2]).toBe('  1) Ship  (recommended)')
+  })
+
   it('prints a split after the prompt and before the options, every line of a value under its label', () => {
     const split = {
       taskId: 'task-1',

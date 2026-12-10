@@ -153,6 +153,11 @@ const AskArguments: JsonObject = {
       description:
         'Set only when the Question purely asks for information you cannot guess, such as a secret name, so it recommends nothing.'
     },
+    humanOnly: {
+      type: 'boolean',
+      description:
+        'Set when only a person may answer it, such as an approval. Kitman also makes a split, or a Question asked after Kitman refused you an operation, human-only.'
+    },
     split: {
       type: 'array',
       minItems: 1,
@@ -173,7 +178,7 @@ const AskArguments: JsonObject = {
         additionalProperties: false
       },
       description:
-        "Asks the person to approve splitting the Run's Task: each entry is one promise that would move to a new Task. Kitman checks it against the Task and shows it to the person. The options must be exactly Split and Build it whole; nobody answering takes Build it whole."
+        "Asks the person to approve splitting the Run's Task: each entry is one promise that would move to a new Task. Kitman checks it against the Task and shows it to the person. The options must be exactly Split and Build it whole, and only a person answers it."
     }
   },
   required: ['prompt'],
@@ -207,6 +212,7 @@ const askBody = (args: JsonObject) => {
       ? { recommendationReason: args.recommendationReason }
       : undefined),
     ...(args.informationOnly === true ? { informationOnly: true } : undefined),
+    ...(args.humanOnly === true ? { humanOnly: true } : undefined),
     ...(args.split === undefined ? undefined : { split: splitEntries(args.split) })
   }
 }

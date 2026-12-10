@@ -99,6 +99,22 @@ describe('StepAttempt MCP tools', () => {
     })
   )
 
+  it.effect('ask sends humanOnly when the agent declares it', () =>
+    Effect.gen(function* () {
+      const { call, requests } = tools(() => Response.json(question('answered', 'Okta')))
+
+      yield* call('ask', {
+        prompt: 'Which identity provider?',
+        options: ['Okta', 'Entra'],
+        recommended: 'Okta',
+        recommendationReason: 'The team already uses it.',
+        humanOnly: true
+      })
+
+      expect(yield* Effect.promise(() => requests[0]?.text() ?? Promise.resolve(''))).toContain('"humanOnly":true')
+    })
+  )
+
   const splitAsk = (split: JsonObject[], options: readonly string[] = ['Split', 'Build it whole']) => ({
     prompt: 'Split this Task?',
     options: [...options],

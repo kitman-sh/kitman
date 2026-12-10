@@ -222,6 +222,8 @@ export interface RunOperationsValue {
     readonly value: string
     readonly question?: string
     readonly answeredByUserId: string
+    /** An agent acting for that person gave it, which a human-only Question refuses. */
+    readonly byAgent?: true
     readonly idempotencyKey: string
     readonly authorize: Authorize<Question>
   }) => Effect.Effect<Question, Error>
@@ -2451,6 +2453,7 @@ export const RunOperationsLive = Layer.effect(
             questionId: question.id,
             value: input.value,
             answeredByUserId: input.answeredByUserId,
+            ...(input.byAgent === true ? { byAgent: true } : undefined),
             idempotencyKey: input.idempotencyKey
           })
         }),

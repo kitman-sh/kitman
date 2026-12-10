@@ -9,11 +9,14 @@ import * as Semaphore from 'effect/Semaphore'
 import { readAuthStore, sessionForApi, writeSession, type StoredSession } from './auth'
 import { withAuthLock } from './auth-lock'
 import { refreshToken, toStoredSession } from './oauth'
+import { stepCredentialFromEnv } from './config'
 import { CliError } from './errors'
 
 const RefreshSkewMs = 5 * 60 * 1000
 
 const ClientId = 'kitman-cli'
+
+const StepCredentialHeader = 'x-kitman-step-credential'
 
 /** The client protocol the CLI speaks, sent on every Kitman call. */
 export const ClientProtocolHeaders = { [RunnerHeaders.protocolVersion]: String(RunnerRpcProtocolVersion) }
@@ -35,6 +38,8 @@ export function createSdkClient(input: {
   return Effect.gen(function* () {
     // The SDK calls back through Promises, so requests and refreshes run with the services captured here.
     const runPromise = Effect.runPromiseWith(yield* Effect.context<FileSystem.FileSystem | Path.Path>())
+    // In a Run, Kitman records on the agent's StepAttempt what it refuses the agent, so its next Question is human-only.
+    const stepCredential = yield* stepCredentialFromEnv
     const fetchImpl = input.fetch ?? (yield* FetchHttpClient.Fetch)
     let session = input.session
     const refreshPermit = Semaphore.makeUnsafe(1)
@@ -73,7 +78,11 @@ export function createSdkClient(input: {
     return new KitmanEffectClient({
       baseUrl: input.apiUrl,
       fetch: authorizedFetch,
-      headers: { authorization: `Bearer ${input.session.accessToken}`, ...ClientProtocolHeaders }
+      headers: {
+        authorization: `Bearer ${input.session.accessToken}`,
+        ...ClientProtocolHeaders,
+        ...(stepCredential === undefined ? undefined : { [StepCredentialHeader]: stepCredential })
+      }
     })
   })
 }

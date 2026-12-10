@@ -349,6 +349,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       informationOnly: Schema.optional(Schema.Boolean),
       /** Approving the Question approves this verification for the Run's repository. */
       verification: Schema.optional(SuggestedVerification),
+      /** Only a person may answer it. */
+      humanOnly: Schema.optionalKey(Schema.Literal(true)),
       /** Taken when the Run is unattended, or when nobody answers within `timeoutMillis`. */
       default: Schema.optional(Schema.String),
       /** Taken at once when the Run's Team delivers in full auto. */

@@ -109,6 +109,7 @@ export type ProgramCapabilities = {
       readonly options?: readonly string[]
       readonly answerSchema?: AnswerSchema
       readonly verification?: SuggestedVerification
+      readonly humanOnly?: true
       readonly default?: string
       readonly auto?: string
       readonly unattendedAuto?: string
@@ -532,6 +533,7 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.options === undefined ? undefined : { options: launch.options }),
         ...(launch.answerSchema === undefined ? undefined : { answerSchema: launch.answerSchema }),
         ...(launch.verification === undefined ? undefined : { verification: launch.verification }),
+        ...(launch.humanOnly === true ? { humanOnly: true } : undefined),
         ...(launch.default === undefined ? undefined : { default: launch.default }),
         ...(launch.auto === undefined ? undefined : { auto: launch.auto }),
         ...(launch.unattendedAuto === undefined ? undefined : { unattendedAuto: launch.unattendedAuto }),
@@ -901,6 +903,7 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
         ...(question.options === undefined ? undefined : { options: [...question.options] }),
         ...(question.answerSchema === undefined ? undefined : { answerSchema: question.answerSchema }),
         ...(question.verification === undefined ? undefined : { verification: question.verification }),
+        ...(question.humanOnly === true ? { humanOnly: true } : undefined),
         ...(question.default === undefined ? undefined : { default: question.default }),
         ...(question.auto === undefined ? undefined : { auto: question.auto }),
         ...(question.unattendedAuto === undefined ? undefined : { unattendedAuto: question.unattendedAuto }),

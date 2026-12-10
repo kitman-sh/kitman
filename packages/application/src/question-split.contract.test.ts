@@ -371,7 +371,8 @@ contract('An agent Question with a split, against Postgres', () => {
         ]
       })
       expect(asked.status).toBe('open')
-      expect(asked.default).toBe(buildWholeAnswer)
+      expect(asked.humanOnly).toBe(true)
+      expect(asked.default).toBeUndefined()
 
       const read = yield* run(RunService.use(service => service.getQuestion(asked.id)))
 
@@ -386,7 +387,7 @@ contract('An agent Question with a split, against Postgres', () => {
       const asked = yield* run(step.ask({ ...splitQuestion(), options: [buildWholeAnswer, splitAnswer] }))
 
       expect(asked.options).toEqual([buildWholeAnswer, splitAnswer])
-      expect(asked.default).toBe(buildWholeAnswer)
+      expect(asked.default).toBeUndefined()
     })
   )
 
@@ -528,7 +529,7 @@ contract('An agent Question with a split, against Postgres', () => {
       })
     )
 
-  it.live('answers Build it whole by default in a Run nobody attends, though the agent recommends Split', () =>
+  it.live('leaves a split open for a person in a Run nobody attends, gated or full auto', () =>
     Effect.gen(function* () {
       for (const delivery of ['gated', 'auto'] as const) {
         yield* run(
@@ -543,9 +544,8 @@ contract('An agent Question with a split, against Postgres', () => {
         const step = yield* agentStep({ task: taskId, unattended: true })
         const asked = yield* run(step.ask(splitQuestion()))
 
-        expect(asked.answer?.value).toBe(buildWholeAnswer)
-        expect(asked.answer?.byDefault).toBe(true)
-        expect(asked.answer?.answeredByUserId).toBeUndefined()
+        expect(asked.status).toBe('open')
+        expect(asked.answer).toBeUndefined()
       }
     }).pipe(
       Effect.ensuring(

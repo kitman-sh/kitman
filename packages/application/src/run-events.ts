@@ -183,7 +183,7 @@ export const runFailedIn = (tx: Transaction, run: RunRow) =>
 export const runQuestionAskedIn = (
   tx: Transaction,
   run: RunRow,
-  question: { readonly id: string; readonly name: string; readonly at: Date }
+  question: { readonly id: string; readonly name: string; readonly humanOnly: boolean; readonly at: Date }
 ) =>
   recordFor(tx, run, subjects =>
     Effect.succeed(
@@ -196,8 +196,7 @@ export const runQuestionAskedIn = (
           runId: run.id,
           questionId: question.id,
           name: question.name,
-          // Until Questions are classified human-only.
-          humanOnly: false,
+          humanOnly: question.humanOnly,
           ...subjects
         }
       })

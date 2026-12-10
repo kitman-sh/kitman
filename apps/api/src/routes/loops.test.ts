@@ -788,6 +788,7 @@ describe('Answering a split Question', () => {
     waitId: 'wait-1',
     prompt: 'Split this Task?',
     options: ['Split', 'Build it whole'],
+    humanOnly: true,
     split: {
       taskId: 'task-1',
       entries: [{ title: 'Audit', promise: 'Sign-ins are logged.', criteria: ['A sign-in is logged.'] }]
@@ -849,11 +850,11 @@ describe('Answering a split Question', () => {
     })
 
   it.effect.each(['run', 'question'] as const)(
-    'on the %s route, refuses Split from an agent acting for a person, and takes Build it whole from it',
+    'on the %s route, refuses an agent acting for a person either answer, as a split is human-only',
     route =>
       Effect.gen(function* () {
         expect(yield* answerAs(route, 'Split', true)).toEqual({ status: 403, answered: 0 })
-        expect(yield* answerAs(route, 'Build it whole', true)).toEqual({ status: 200, answered: 1 })
+        expect(yield* answerAs(route, 'Build it whole', true)).toEqual({ status: 403, answered: 0 })
       })
   )
 

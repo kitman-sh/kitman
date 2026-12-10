@@ -748,6 +748,12 @@ export interface RunnerServiceValue {
     credential: string,
     question: StepQuestion
   ) => Effect.Effect<Question, Error>
+  /** Records on the StepAttempt an operation the Kitman API refused it with a 403. */
+  readonly recordStepRefusal?: (
+    stepAttemptId: string,
+    credential: string,
+    operation: string
+  ) => Effect.Effect<void, Error>
   /** The agent's Question; with `wait`, an open one is read again once it closes, or when `wait` runs out. */
   readonly stepQuestion?: (
     stepAttemptId: string,
@@ -5068,6 +5074,17 @@ export const RunnerServiceLive = Layer.effect(
             credential,
             secret: yield* stepCredentialSecret,
             ...question
+          })
+        }),
+      recordStepRefusal: (stepAttemptId, credential, operation) =>
+        Effect.gen(function* () {
+          if (runs.recordStepRefusal === undefined) return
+
+          yield* runs.recordStepRefusal({
+            attemptId: stepAttemptId,
+            credential,
+            secret: yield* stepCredentialSecret,
+            operation
           })
         }),
       stepQuestion: (stepAttemptId, credential, questionId, wait) =>

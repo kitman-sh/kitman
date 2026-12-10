@@ -18,7 +18,6 @@ import {
   splitCriteriaProblem,
   splitEntriesProblem,
   trimmedSplitEntries,
-  buildWholeAnswer,
   type QuestionSplit,
   type SplitEntry,
   unansweredQuestionReason,
@@ -43,6 +42,7 @@ import {
   questions,
   runFiles,
   runs,
+  stepAttemptRefusals,
   stepAttempts,
   tasks,
   teams,
@@ -63,6 +63,7 @@ import { notify } from './notifications'
 import { isJudgement } from './oversight'
 import type { RunFileScope } from './run-file.store'
 import { settleAgentStep, type Transaction } from './program-journal'
+import { humanOnlyClass } from './program-run/human-only'
 import { attended, defaultDueAt, fullAuto, takeDueDefault } from './program-run/questions'
 import { uncheckedFailureSummary } from './program-run/shared'
 import { leaseHolderServes } from './runner-eligibility'
@@ -74,6 +75,8 @@ import { withoutStrayDoneWhen } from '@kitman/oversight'
 export type StepQuestion = QuestionRecommendation & {
   readonly prompt: string
   readonly split?: readonly SplitEntry[]
+  /** Only a person may answer it; Kitman also holds a split, or an ask after a refusal, to a person. */
+  readonly humanOnly?: boolean
 }
 
 interface StepCredentialInput {
@@ -117,6 +120,13 @@ export interface RunServiceValue {
   ) => Effect.Effect<void, Error>
   /** An agent's Question from its StepAttempt, put on the Run for a human to answer. */
   readonly askFromStep?: (input: StepCredentialInput & StepQuestion) => Effect.Effect<Question, Error>
+  /**
+   * Records on the StepAttempt an operation the Kitman API refused it as needing a person or a wider grant, so a
+   * Question it asks afterwards is human-only.
+   */
+  readonly recordStepRefusal?: (
+    input: StepCredentialInput & { readonly operation: string }
+  ) => Effect.Effect<void, Error>
   /** The scope the StepAttempt's agent keeps Run Files under, and its Step. */
   readonly stepFileScope?: (
     input: StepCredentialInput
@@ -301,6 +311,8 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
       : {
           split: row.splitJson
         }),
+    ...(row.humanOnly ? { humanOnly: true } : undefined),
+    ...(row.refusedOperation === null ? undefined : { refusedOperation: row.refusedOperation }),
     responderPolicy: row.responderPolicyJson,
     status: row.status,
     ...(row.defaultValue === null ? undefined : { default: row.defaultValue }),
@@ -458,16 +470,24 @@ export const RunServiceLive = Layer.effect(
         const requestedBy = run.triggerJson.metadata.requestedByUserId
         const offered = input.options === undefined ? undefined : splitQuestionOptions(input.options)
 
-        // Only a person approves a split, so nobody answering builds the Task whole.
-        const defaultValue = waitsForPerson
-          ? undefined
-          : input.split === undefined
-            ? recommendedDefault(input.recommended)
-            : buildWholeAnswer
+        const refusals = yield* tx
+          .select({ operation: stepAttemptRefusals.operation })
+          .from(stepAttemptRefusals)
+          .where(eq(stepAttemptRefusals.stepAttemptId, row.id))
+          .orderBy(asc(stepAttemptRefusals.refusedAt), asc(stepAttemptRefusals.operation))
+
+        const classed = humanOnlyClass({
+          declared: input.humanOnly,
+          split: input.split,
+          refusedOperations: refusals.map(refusal => refusal.operation)
+        })
+
+        const personOnly = waitsForPerson || classed.humanOnly
+        const defaultValue = personOnly ? undefined : recommendedDefault(input.recommended)
 
         // Nobody answers an unattended full-auto Run, so a Question with no default to take ends its Step.
         const endsStep =
-          !waitsForPerson && defaultValue === undefined && (yield* fullAuto(tx, run)) && !(yield* attended(tx, run))
+          !personOnly && defaultValue === undefined && (yield* fullAuto(tx, run)) && !(yield* attended(tx, run))
 
         if (endsStep) {
           // Before the reason is clipped to fit, so a clipped Secret value still matches.
@@ -507,6 +527,8 @@ export const RunServiceLive = Layer.effect(
             options: offered === undefined ? null : offered.options,
             freeText: offered === undefined,
             ...questionRow({ ...input, ...offered }),
+            humanOnly: classed.humanOnly,
+            ...(classed.refusedOperation === undefined ? undefined : { refusedOperation: classed.refusedOperation }),
             ...(split === undefined ? undefined : { splitJson: split }),
             ...(defaultValue === undefined ? undefined : { defaultValue }),
             ...(defaultAt === undefined ? undefined : { defaultAt }),
@@ -524,7 +546,12 @@ export const RunServiceLive = Layer.effect(
         const taken = yield* takeDueDefault(tx, stored, now)
 
         if (taken === undefined) {
-          yield* runQuestionAskedIn(tx, run, { id: stored.id, name: stored.stepKey, at: now })
+          yield* runQuestionAskedIn(tx, run, {
+            id: stored.id,
+            name: stored.stepKey,
+            humanOnly: stored.humanOnly,
+            at: now
+          })
           yield* notify(tx, { run, kind: 'question_waiting', cause: asked.waitId, shown: row.stepKey })
         }
 
@@ -851,6 +878,15 @@ export const RunServiceLive = Layer.effect(
             putStepQuestion(tx, run, row, input, { id, waitId: `${row.id}:${id}` }, now)
           )
         }).pipe(noticed),
+      recordStepRefusal: input =>
+        Effect.gen(function* () {
+          const row = yield* credentialedAttempt(input)
+
+          yield* db
+            .insert(stepAttemptRefusals)
+            .values({ stepAttemptId: row.id, operation: input.operation })
+            .onConflictDoNothing()
+        }),
       stepQuestion: input =>
         Effect.gen(function* () {
           const row = yield* credentialedAttempt(input)

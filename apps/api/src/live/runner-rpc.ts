@@ -629,6 +629,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
         options,
         answerSchema,
         verification,
+        humanOnly,
         default: fallback,
         auto,
         unattendedAuto,
@@ -655,6 +656,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
             ...(evidence === undefined ? undefined : { evidence }),
             ...(timeoutMillis === undefined ? undefined : { timeoutMillis }),
             ...(verification === undefined ? undefined : { verification: approvedCheck(verification) }),
+            ...(humanOnly === true ? { humanOnly: true } : undefined),
             ...(policy === undefined ? undefined : { questions: policy })
           })
           .pipe(Effect.map(question => ({ questionId: question.id })))

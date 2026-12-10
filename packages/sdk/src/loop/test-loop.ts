@@ -424,6 +424,8 @@ type QuestionRecord = {
   readonly default?: string
   /** What full auto takes when nobody attends. */
   readonly unattendedAuto?: string
+  /** Only a person may answer it: neither full auto nor its default does. */
+  readonly humanOnly?: true
 }
 
 type ConversationRecord = Pick<ConversationLaunch, 'step' | 'agent' | 'prompt' | 'output' | 'grants'>
@@ -627,13 +629,17 @@ const scriptedHost = (
         )
 
       // An unscripted Question takes its full-auto answer in a full-auto Team, else its default, as an unattended Run does.
+      // A person alone answers a human-only one.
       const attended = script.attended === true
+      const humanOnly = launch.humanOnly === true
 
       const auto =
-        script.fullAuto === true ? (launch.auto ?? (attended ? undefined : launch.unattendedAuto)) : undefined
+        script.fullAuto === true && !humanOnly
+          ? (launch.auto ?? (attended ? undefined : launch.unattendedAuto))
+          : undefined
 
       const scripted = script.answers?.[launch.step]
-      const answer = scripted ?? auto ?? (attended ? undefined : launch.default)
+      const answer = scripted ?? auto ?? (attended || humanOnly ? undefined : launch.default)
 
       if (answer !== undefined)
         answers.push({
@@ -651,7 +657,8 @@ const scriptedHost = (
             prompt: launch.prompt,
             ...(launch.answerSchema === undefined ? undefined : { answerSchema: launch.answerSchema }),
             ...(launch.default === undefined ? undefined : { default: launch.default }),
-            ...(launch.unattendedAuto === undefined ? undefined : { unattendedAuto: launch.unattendedAuto })
+            ...(launch.unattendedAuto === undefined ? undefined : { unattendedAuto: launch.unattendedAuto }),
+            ...(humanOnly ? { humanOnly: true } : undefined)
           })
         ),
         answer === undefined

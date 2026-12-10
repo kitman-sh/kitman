@@ -15276,6 +15276,44 @@ contract('ProgramRunStore journal against Postgres', () => {
         })
       )
 
+      it.live('records run.question_asked with humanOnly true for an approval', () =>
+        Effect.gen(function* () {
+          yield* run(seedSubjects)
+          const reader = yield* run(readerAt)
+          const asking = yield* run(admitWith({ missionId }))
+          const lease = leaseOf(yield* run(claimRun(asking.id)))
+
+          const approval = yield* run(
+            withStore(store =>
+              store.putQuestion(lease, {
+                step: 'approve-check',
+                prompt: 'Approve the verification "lint"?',
+                options: ['Approve', 'Reject'],
+                recommended: 'Approve',
+                recommendationReason: 'It proves the work.',
+                verification: { name: 'lint', command: 'bun run lint' },
+                deferredName: 'ask/approve-check'
+              })
+            )
+          )
+
+          const batch = yield* run(
+            readAfter(reader.lease, reader.cursor, { types: [runQuestionAskedEvent], correlate: { missionId } })
+          )
+
+          expect(batch.events.map(event => event.data)).toEqual([
+            {
+              runId: asking.id,
+              questionId: approval.id,
+              name: 'approve-check',
+              humanOnly: true,
+              missionId,
+              visionId
+            }
+          ])
+        })
+      )
+
       it.live("records a Vision-only Run's Events with its Vision alone, and none for a Run in neither", () =>
         Effect.gen(function* () {
           yield* run(seedSubjects)

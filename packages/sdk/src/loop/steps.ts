@@ -245,6 +245,8 @@ export type QuestionLaunch = Launch &
     readonly timeoutMillis?: number
     /** Approving the Question approves this verification. */
     readonly verification?: SuggestedVerification
+    /** Only a person may answer it. */
+    readonly humanOnly?: true
     /** The Run may ask nobody: Kitman refuses the Question with NeedsDecision before storing it. */
     readonly questions?: QuestionsPolicy
   }
@@ -750,6 +752,11 @@ type Fallback<Value> = {
    * answer when full auto takes it.
    */
   readonly evidence?: QuestionEvidence
+  /**
+   * Only a person may answer it, such as an approval: no agent, default or full-auto answer settles it, so its
+   * `default`, `auto` and `unattendedAuto` are never taken.
+   */
+  readonly humanOnly?: boolean
 }
 
 /** The answer the Loop would pick and why, in one or two sentences. */
@@ -866,6 +873,7 @@ const putQuestion = <Success extends Schema.Constraint>(
         ...(question.auto === undefined ? undefined : { auto: question.auto }),
         ...(question.unattendedAuto === undefined ? undefined : { unattendedAuto: question.unattendedAuto }),
         ...(question.evidence === undefined ? undefined : { evidence: question.evidence }),
+        ...(question.humanOnly === true ? { humanOnly: true } : undefined),
         ...(question.timeout === undefined
           ? undefined
           : { timeoutMillis: Duration.toMillis(Duration.fromInputUnsafe(question.timeout)) }),
@@ -933,6 +941,7 @@ const askStructured = <A>(name: string, question: StructuredQuestion<A>) =>
           ? undefined
           : { unattendedAuto: yield* declared('full-auto answer', question.unattendedAuto, true) }),
         ...(question.evidence === undefined ? undefined : { evidence: question.evidence }),
+        ...(question.humanOnly === undefined ? undefined : { humanOnly: question.humanOnly }),
         ...(question.timeout === undefined ? undefined : { timeout: question.timeout })
       },
       structuredAnswerDeferred(name)
@@ -1202,6 +1211,7 @@ export const suggestVerification = (name: string, verification: SuggestedVerific
           recommendationReason:
             'An agent suggested it to prove its own work, and an approved check guards later Builds too. Reject it if the command is not safe to run here.',
           verification,
+          humanOnly: true,
           ...(questions === undefined ? undefined : { questions }),
           token
         })

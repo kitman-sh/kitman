@@ -36,6 +36,10 @@ export type QuestionView = {
   /** A recommended answer in the person's own words, for a Question without options. */
   readonly suggestion?: string
   readonly split?: QuestionSplit
+  /** Only a person may answer it. */
+  readonly humanOnly?: true
+  /** What Kitman refused the asking agent, which made it human-only. */
+  readonly refusedOperation?: string
   readonly source?: QuestionSource
 }
 
@@ -68,6 +72,8 @@ export const questionView = (question: Question, source?: QuestionSource): Quest
       ? { suggestion: question.recommended }
       : undefined),
     ...(question.split === undefined ? undefined : { split: question.split }),
+    ...(question.humanOnly === true ? { humanOnly: true } : undefined),
+    ...(question.refusedOperation === undefined ? undefined : { refusedOperation: question.refusedOperation }),
     ...(source === undefined ? undefined : { source })
   }
 }
