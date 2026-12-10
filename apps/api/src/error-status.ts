@@ -18,6 +18,7 @@ import {
   type PeopleOnly,
   type DraftNotFound,
   type NoDraftRecipient,
+  type AutoPostNotAllowed,
   type MissionChanged,
   type InvalidPlannedVersion,
   type PlannedVersionNotAllowed,
@@ -262,6 +263,7 @@ const domainErrorStatuses: Record<
     | LastMember
     | DraftNotFound
     | NoDraftRecipient
+    | AutoPostNotAllowed
     | TaskTypeNameTaken
     | TaskTypeReplacementInvalid
     | TaskTypeIsDefault
@@ -302,6 +304,7 @@ const domainErrorStatuses: Record<
   ProjectNotFound: 404,
   DraftNotFound: 404,
   NoDraftRecipient: 409,
+  AutoPostNotAllowed: 403,
   VisionNotFound: 404,
   TaskTypeNotFound: 404,
   TaskRelationNotFound: 404,

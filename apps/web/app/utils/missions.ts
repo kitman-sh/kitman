@@ -117,8 +117,14 @@ export const latestUpdateCard = (updates: readonly ProjectUpdate[], nameOf: (use
     ? { empty: 'No update yet. Leads post one a week; Visions show the latest.' }
     : {
         latest: {
-          author: nameOf(latest.authorId),
-          byline: `Drafted by ${latest.draftedBy.kind === 'agent' ? latest.draftedBy.agent : nameOf(latest.draftedBy.userId)}, approved by ${nameOf(latest.approvedBy)}`,
+          author:
+            latest.autoPosted !== undefined && latest.draftedBy.kind === 'agent'
+              ? latest.draftedBy.agent
+              : nameOf(latest.authorId),
+          byline:
+            latest.autoPosted !== undefined
+              ? `Posted by the PM (auto-post allowed by ${nameOf(latest.autoPosted.grantedBy)})`
+              : `Drafted by ${latest.draftedBy.kind === 'agent' ? latest.draftedBy.agent : nameOf(latest.draftedBy.userId)}, approved by ${latest.approvedBy === undefined ? 'nobody' : nameOf(latest.approvedBy)}`,
           health: healthChip(latest.health),
           note: latest.note,
           postedAt: latest.postedAt
@@ -251,6 +257,24 @@ export const missionDraftsAtom = Atom.family((workspaceId: string) =>
 )
 
 type OfMission = { readonly workspaceId: string; readonly projectId: string }
+
+const autoPostKey = (workspaceId: string, projectId: string) => `workspace:${workspaceId}:mission:${projectId}:autopost`
+
+/** Whether the Mission's PM posts its Updates without approval, and who allowed it. */
+export const missionAutoPostAtom = Atom.family((workspaceId: string) =>
+  Atom.family((projectId: string) =>
+    kitmanRuntime
+      .atom(withApi(api => api.getMissionAutoPost(workspaceId, projectId)))
+      // A lead change lapses the grant, so a Mission edit reads it again.
+      .pipe(Atom.withReactivity([autoPostKey(workspaceId, projectId), missionsKey(workspaceId)]))
+  )
+)
+
+export const setMissionAutoPostAtom = kitmanRuntime.fn((input: OfMission & { readonly on: boolean }) =>
+  withApi(api => api.setMissionAutoPost(input.workspaceId, input.projectId, { on: input.on })).pipe(
+    Reactivity.mutation([autoPostKey(input.workspaceId, input.projectId)])
+  )
+)
 
 /** Starts the Project update Loop for the viewer; its draft arrives in their Inbox and on the Project. */
 export const draftMissionUpdateAtom = kitmanRuntime.fn((input: OfMission) =>

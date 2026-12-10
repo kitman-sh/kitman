@@ -799,6 +799,10 @@ export const missionUpdates = pgTable(
     draftKey: text('draft_key'),
     /** Who may approve, edit or discard it while it is a draft. */
     addresseeUserId: text('addressee_user_id').references(() => users.id, { onDelete: 'set null' }),
+    /** The grant it was posted under, without approval, when the Mission's PM drafted it. */
+    autoPostGrantId: text('auto_post_grant_id').references((): AnyPgColumn => missionPmPostGrants.id, {
+      onDelete: 'set null'
+    }),
     writtenFromJson: jsonb('written_from_json').$type<{
       readonly runs: number
       readonly taskChanges: number
@@ -877,6 +881,33 @@ export const pmRuns = pgTable(
     unique('pm_runs_start_unique')
       .on(table.workspaceId, table.startedBy, table.idempotencyKey, table.visionId, table.missionId)
       .nullsNotDistinct()
+  ]
+)
+
+/** A person's leave for a Mission's PM to post its Updates without approval; at most one active per Mission. */
+export const missionPmPostGrants = pgTable(
+  'mission_pm_post_grants',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    missionId: text('mission_id')
+      .notNull()
+      .references((): AnyPgColumn => missions.id, { onDelete: 'cascade' }),
+    grantedByUserId: text('granted_by_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    grantedAt: timestamp('granted_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    /** Null on a revoked grant when Kitman revoked it, as when the Mission's lead changed. */
+    revokedByUserId: text('revoked_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    revokedReason: text('revoked_reason')
+  },
+  table => [
+    uniqueIndex('mission_pm_post_grants_active_uidx')
+      .on(table.missionId)
+      .where(sql`${table.revokedAt} IS NULL`)
   ]
 )
 

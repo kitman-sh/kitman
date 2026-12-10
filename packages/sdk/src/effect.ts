@@ -16,6 +16,8 @@ import type {
   MissionProgressView as ProjectProgressSchema,
   MissionTaskList as ProjectTaskListSchema,
   MissionUpdateDraftList as ProjectUpdateDraftListSchema,
+  MissionAutoPostView as MissionAutoPostViewSchema,
+  MissionAutoPostSet as MissionAutoPostSetSchema,
   MissionUpdateList as ProjectUpdateListSchema,
   MissionUpdatePost as ProjectUpdatePostSchema,
   MissionUpdateView as ProjectUpdateViewSchema,
@@ -548,6 +550,11 @@ export type ProjectUpdateList = (typeof ProjectUpdateListSchema)['Encoded']
 export type ProjectUpdatePost = (typeof ProjectUpdatePostSchema)['Encoded']
 
 export type ProjectUpdateDraftList = (typeof ProjectUpdateDraftListSchema)['Encoded']
+
+/** Whether a Mission's PM posts its Updates without approval, and who allowed it. */
+export type MissionAutoPost = (typeof MissionAutoPostViewSchema)['Encoded']
+
+export type MissionAutoPostSet = (typeof MissionAutoPostSetSchema)['Encoded']
 
 export type ProjectProgress = (typeof ProjectProgressSchema)['Encoded']
 
@@ -1903,6 +1910,26 @@ export class KitmanEffectClient {
       'postMissionUpdate',
       `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/updates`,
       { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
+  }
+
+  getMissionAutoPost(workspaceId: string, missionId: string): Effect.Effect<MissionAutoPost, KitmanClientError> {
+    return this.request(
+      'getMissionAutoPost',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/updates/autopost`,
+      { headers: this.headers() }
+    )
+  }
+
+  setMissionAutoPost(
+    workspaceId: string,
+    missionId: string,
+    input: MissionAutoPostSet
+  ): Effect.Effect<MissionAutoPost, KitmanClientError> {
+    return this.request(
+      'setMissionAutoPost',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/updates/autopost`,
+      { method: 'PUT', headers: this.headers(true), body: JSON.stringify(input) }
     )
   }
 

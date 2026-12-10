@@ -1089,7 +1089,7 @@ const operationSpecs: readonly OperationSpec[] = [
   {
     name: 'listMissionUpdates',
     parameters: ['workspaceId', 'missionId'],
-    namespacePath: ['missions', 'updates'],
+    namespacePath: ['missions', 'updates', 'list'],
     tags: ['tasks'],
     readOnly: true,
     summary: "List a Mission's Updates, newest first; the newest one's health is the Mission's."
@@ -1101,6 +1101,23 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['tasks'],
     summary:
       'Post a Mission Update: a health of on_track, at_risk or off_track and a note. People only: an agent may draft an Update for a person to post, never post one. Nobody is notified.'
+  },
+  {
+    name: 'getMissionAutoPost',
+    parameters: ['workspaceId', 'missionId'],
+    namespacePath: ['missions', 'updates', 'autopostStatus'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary: "Whether the Mission's PM posts its Updates without approval, and who allowed it."
+  },
+  {
+    name: 'setMissionAutoPost',
+    parameters: ['workspaceId', 'missionId', 'input'],
+    namespacePath: ['missions', 'updates', 'autopost'],
+    tags: ['tasks'],
+    idempotent: true,
+    summary:
+      "Let the Mission's current PM Runs post their Updates without approval ({ on: true }), or make them wait for approval again ({ on: false }). Its lead or a Workspace admin who can see it, in person; an agent is refused with PeopleOnly. The grant lapses when the lead changes."
   },
   {
     name: 'listMissionDrafts',

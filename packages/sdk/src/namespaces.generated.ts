@@ -151,6 +151,11 @@ export interface KitmanSdkNamespaces {
     readonly progress: ClientMethod<'getMissionProgress'>
     readonly release: ClientMethod<'releaseMission'>
     readonly tasks: ClientMethod<'listMissionTasks'>
+    readonly updates: {
+      readonly list: ClientMethod<'listMissionUpdates'>
+      readonly autopost: ClientMethod<'setMissionAutoPost'>
+      readonly autopostStatus: ClientMethod<'getMissionAutoPost'>
+    }
     readonly drafts: ClientMethod<'listMissionDrafts'>
     readonly postDraft: ClientMethod<'postMissionDraft'>
     readonly discardDraft: ClientMethod<'discardMissionDraft'>

@@ -44,6 +44,9 @@ import {
   MissionUpdateId,
   MissionUpdateNote,
   WrittenFrom,
+  AutoPosted,
+  AutoPostNotAllowed,
+  MissionPmPostGrant,
   Progress,
   TargetDate,
   TeamId,
@@ -130,9 +133,13 @@ export type MissionView = typeof MissionView.Type
 export const MissionUpdateView = Schema.Struct({
   id: MissionUpdateId,
   projectId: MissionId,
+  /** Who posted it: its approver, or for an auto-posted Update the person who allowed auto-post; draftedBy names the PM. */
   authorId: UserId,
   draftedBy: Drafter,
-  approvedBy: UserId,
+  /** Unset when it posted without approval under the Mission's auto-post grant. */
+  approvedBy: Schema.optionalKey(UserId),
+  /** The grant it posted under without approval, and who gave it. */
+  autoPosted: Schema.optionalKey(AutoPosted),
   health: MissionHealth,
   note: Schema.String,
   postedAt: Schema.String
@@ -158,10 +165,25 @@ export const MissionUpdateDraftView = Schema.Struct({
   writtenFrom: WrittenFrom,
   draftedAt: Schema.String,
   /** Set when the draft under this key was already posted. */
-  postedAt: Schema.optionalKey(Schema.String)
+  postedAt: Schema.optionalKey(Schema.String),
+  /** Set when it posted at once under the Mission's auto-post grant. */
+  autoPosted: Schema.optionalKey(AutoPosted)
 })
 
 export type MissionUpdateDraftView = typeof MissionUpdateDraftView.Type
+
+/** Whether the Mission's PM posts its Updates without approval, and who allowed it. */
+export const MissionAutoPostView = Schema.Struct({
+  projectId: MissionId,
+  on: Schema.Boolean,
+  grantId: Schema.optionalKey(Schema.String),
+  grantedBy: Schema.optionalKey(UserId),
+  grantedAt: Schema.optionalKey(Schema.String)
+})
+
+export type MissionAutoPostView = typeof MissionAutoPostView.Type
+
+export const MissionAutoPostSet = Schema.Struct({ on: Schema.Boolean })
 
 /** The drafts waiting for the viewer, oldest first. */
 export const MissionUpdateDraftList = Schema.Struct({ items: Schema.Array(MissionUpdateDraftView) })
@@ -295,7 +317,7 @@ export const removedVisionLinksOf = (visions: typeof VisionRepository.Service, w
     }))
   )
 
-const draftView = (draft: MissionUpdateDraft, postedAt?: Date): MissionUpdateDraftView => ({
+const draftView = (draft: MissionUpdateDraft, postedAt?: Date, autoPosted?: AutoPosted): MissionUpdateDraftView => ({
   id: draft.id,
   projectId: draft.projectId,
   addresseeId: draft.addresseeId,
@@ -305,7 +327,8 @@ const draftView = (draft: MissionUpdateDraft, postedAt?: Date): MissionUpdateDra
   note: draft.note,
   writtenFrom: draft.writtenFrom,
   draftedAt: draft.draftedAt.toISOString(),
-  ...(postedAt === undefined ? undefined : { postedAt: postedAt.toISOString() })
+  ...(postedAt === undefined ? undefined : { postedAt: postedAt.toISOString() }),
+  ...(autoPosted === undefined ? undefined : { autoPosted })
 })
 
 const updateView = (update: MissionUpdate): MissionUpdateView => ({
@@ -313,11 +336,16 @@ const updateView = (update: MissionUpdate): MissionUpdateView => ({
   projectId: update.projectId,
   authorId: update.authorId,
   draftedBy: update.drafter,
-  approvedBy: update.authorId,
+  ...(update.autoPosted === undefined ? { approvedBy: update.authorId } : { autoPosted: update.autoPosted }),
   health: update.health,
   note: update.note,
   postedAt: update.postedAt.toISOString()
 })
+
+const autoPostView = (projectId: MissionId, grant: MissionPmPostGrant | undefined): MissionAutoPostView =>
+  grant === undefined
+    ? { projectId, on: false }
+    : { projectId, on: true, grantId: grant.id, grantedBy: grant.grantedBy, grantedAt: grant.grantedAt.toISOString() }
 
 type InWorkspace = { readonly workspaceId: string }
 
@@ -342,6 +370,7 @@ export class MissionQueries extends Context.Service<
     readonly drafts: (
       input: OfProject & { readonly addresseeId: UserId }
     ) => Effect.Effect<MissionUpdateDraftList, MissionNotFound>
+    readonly autoPost: (input: OfProject) => Effect.Effect<MissionAutoPostView, MissionNotFound>
   }
 >()('@kitman/tasks/ProjectQueries') {}
 
@@ -401,7 +430,14 @@ export class MissionCommands extends Context.Service<
     readonly discardDraft: (
       input: OfDraft & ByActor
     ) => Effect.Effect<void, MissionNotFound | DraftNotFound | PeopleOnly>
-    /** Readdresses the drafts waiting for a person who leaves the Workspace, or every Workspace when none is given. */
+    /**
+     * Lets the Mission's current PM Runs post their drafts at once, or makes them wait for approval again. For its lead
+     * or a Workspace admin who can see it, in person; revoking leaves posted Updates as they are.
+     */
+    readonly setAutoPost: (
+      input: OfProject & ByActor & typeof MissionAutoPostSet.Type
+    ) => Effect.Effect<MissionAutoPostView, MissionNotFound | PeopleOnly | AutoPostNotAllowed>
+    /** Readdresses the drafts waiting for a person who leaves the Workspace, or every Workspace when none is given, and lapses the auto-post grants of the Missions they lead. */
     readonly releaseAddressee: (input: {
       readonly userId: UserId
       readonly workspaceId?: string
@@ -567,6 +603,11 @@ export const MissionQueriesLive = Layer.effect(
         const project = yield* projectIn(missions, input.workspaceId, input.projectId)
 
         return { items: (yield* missions.draftsOf(project.id, input.addresseeId)).map(draft => draftView(draft)) }
+      }),
+      autoPost: Effect.fn('ProjectQueries.autoPost')(function* (input) {
+        const project = yield* projectIn(missions, input.workspaceId, input.projectId)
+
+        return autoPostView(project.id, Option.getOrUndefined(yield* missions.activeAutoPost(project.id)))
       })
     })
   })
@@ -688,6 +729,71 @@ export const MissionCommandsLive = Layer.effect(
             drafterActor(draft.drafter)
           )
         }
+      })
+
+    /** Posts a draft at once when its Run drives the Mission as its PM and the Mission has an active auto-post grant. */
+    const autoPostedBy = (
+      project: Mission,
+      input: ByActor & typeof MissionUpdateDraftCreate.Type & { readonly runId?: string; readonly agent?: string }
+    ) =>
+      Effect.gen(function* () {
+        const runId = input.runId
+
+        if (runId === undefined || input.actor.type === 'human') return undefined
+
+        if (!(yield* missions.pmRunsOf(project.id)).includes(runId)) return undefined
+
+        const grant = Option.getOrUndefined(yield* missions.activeAutoPost(project.id))
+
+        if (grant === undefined) return undefined
+
+        const at = yield* now
+        const autoPosted: AutoPosted = { grantId: grant.id, grantedBy: grant.grantedBy }
+        const drafter: Drafter = { kind: 'agent', agent: input.agent ?? input.actor.id, runId }
+
+        const draft = new MissionUpdateDraft({
+          id: MissionUpdateId.make(yield* ids.next),
+          projectId: project.id,
+          addresseeId: grant.grantedBy,
+          drafter,
+          draftKey: input.draftKey,
+          health: input.health,
+          note: input.note,
+          writtenFrom: input.writtenFrom,
+          draftedAt: at
+        })
+
+        const update = new MissionUpdate({
+          id: draft.id,
+          projectId: project.id,
+          authorId: grant.grantedBy,
+          drafter,
+          autoPosted,
+          health: input.health,
+          note: input.note,
+          postedAt: at
+        })
+
+        if (!(yield* missions.autoPost(project.workspaceId, draft, update))) {
+          const raced = Option.getOrUndefined(yield* missions.byDraftKey(project.id, input.draftKey))
+
+          return raced === undefined
+            ? yield* Effect.die(new Error(`Draft key ${input.draftKey} conflicted but holds no Update`))
+            : draftView(raced.draft, raced.postedAt, raced.autoPosted)
+        }
+
+        // Its earlier drafts waiting for approval are superseded by the Update it just posted.
+        for (const stale of yield* missions.draftsIn(project.id))
+          if (
+            stale.drafter.kind === 'agent' &&
+            stale.drafter.runId === runId &&
+            (yield* missions.discardDraft(stale.id))
+          )
+            yield* resolveDraftItem(stale.id)
+
+        yield* recorded({ workspaceId: project.workspaceId, actor: input.actor }, 'update_posted', project.id)
+
+        return draftView(draft, at, autoPosted)
       })
 
     const refuseStranger = (workspaceId: string, leadId: UserId | null | undefined) =>
@@ -824,8 +930,11 @@ export const MissionCommandsLive = Layer.effect(
           if (current.status !== next.status)
             yield* missionEvents.statusChanged({ ...revised, from: current.status, to: next.status })
 
-          if (current.leadId !== next.leadId)
+          if (current.leadId !== next.leadId) {
             yield* missionEvents.leadChanged({ ...revised, from: current.leadId, to: next.leadId })
+            // A new lead decides again whether the PM posts without approval.
+            yield* missions.revokeAutoPost(next.id, { reason: "The Mission's lead changed", at: revised.at })
+          }
 
           // Who can see the Mission decides whether its work counts toward its Vision's catalog measures.
           if (current.visibility !== next.visibility || !sameMembers(current.memberIds, next.memberIds))
@@ -1096,7 +1205,11 @@ export const MissionCommandsLive = Layer.effect(
             const project = yield* projectIn(missions, input.workspaceId, input.projectId)
             const replayed = Option.getOrUndefined(yield* missions.byDraftKey(project.id, input.draftKey))
 
-            if (replayed !== undefined) return draftView(replayed.draft, replayed.postedAt)
+            if (replayed !== undefined) return draftView(replayed.draft, replayed.postedAt, replayed.autoPosted)
+
+            const autoPosted = yield* autoPostedBy(project, input)
+
+            if (autoPosted !== undefined) return autoPosted
 
             const addresseeId = yield* addresseeOf(project, input.deliveryOwnerId)
 
@@ -1185,7 +1298,59 @@ export const MissionCommandsLive = Layer.effect(
           })
         )
       }),
+      setAutoPost: Effect.fn('ProjectCommands.setAutoPost')(function* (input) {
+        if (input.actor.type !== 'human')
+          return yield* new PeopleOnly({ action: "change whether a Mission's PM posts Updates without approval" })
+
+        const person = UserId.make(input.actor.id)
+
+        return yield* transaction.run(
+          Effect.gen(function* () {
+            const project = yield* projectIn(missions, input.workspaceId, input.projectId)
+
+            const allowed =
+              project.leadId === person ||
+              ((yield* directory.adminsOf(project.workspaceId)).includes(person) &&
+                (yield* missions.seenBy(project.id, [person])).length > 0)
+
+            if (!allowed) return yield* new AutoPostNotAllowed({ projectId: project.id })
+
+            const at = yield* now
+
+            if (!input.on) {
+              if (yield* missions.revokeAutoPost(project.id, { by: person, reason: 'Revoked', at }))
+                yield* recorded(input, 'autopost_revoked', project.id)
+
+              return autoPostView(project.id, undefined)
+            }
+
+            const active = Option.getOrUndefined(yield* missions.activeAutoPost(project.id))
+
+            if (active !== undefined) return autoPostView(project.id, active)
+
+            const grant = new MissionPmPostGrant({
+              id: yield* ids.next,
+              projectId: project.id,
+              grantedBy: person,
+              grantedAt: at
+            })
+
+            if (!(yield* missions.grantAutoPost(project.workspaceId, grant)))
+              return autoPostView(project.id, Option.getOrUndefined(yield* missions.activeAutoPost(project.id)))
+
+            yield* recorded(input, 'autopost_granted', project.id)
+
+            return autoPostView(project.id, grant)
+          })
+        )
+      }),
       releaseAddressee: Effect.fn('ProjectCommands.releaseAddressee')(function* (input) {
+        // Their Missions lose their lead, so a new lead decides again.
+        yield* missions.lapseAutoPostLedBy(input.userId, input.workspaceId, {
+          reason: "The Mission's lead left",
+          at: yield* now
+        })
+
         const waiting = yield* missions.draftsAddressedTo(input.userId, input.workspaceId)
 
         for (const projectId of new Set(waiting.map(draft => draft.projectId)))

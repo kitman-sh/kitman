@@ -311,7 +311,8 @@ function testApp(
         progress: () => Effect.succeed(launchProgress),
         tasks: () => Effect.succeed({ items: [task] }),
         updates: unused,
-        drafts: unused
+        drafts: unused,
+        autoPost: unused
       })
     ),
     Context.add(
@@ -329,6 +330,7 @@ function testApp(
         postDraft: unused,
         discardDraft: unused,
         releaseAddressee: unused,
+        setAutoPost: unused,
         addMember: unused,
         removeMember: unused,
         ...projectCommands

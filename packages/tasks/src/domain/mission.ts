@@ -68,12 +68,28 @@ export const Drafter = Schema.Union([
 
 export type Drafter = typeof Drafter.Type
 
+/** The grant a PM's Update was posted under without approval, and the person who gave it. */
+export const AutoPosted = Schema.Struct({ grantId: Schema.String, grantedBy: UserId })
+
+export type AutoPosted = typeof AutoPosted.Type
+
+/** A person's leave for a Mission's PM to post its Updates without approval. */
+export class MissionPmPostGrant extends Schema.Class<MissionPmPostGrant>('MissionPmPostGrant')({
+  id: Schema.String,
+  projectId: MissionId,
+  grantedBy: UserId,
+  grantedAt: Schema.Date
+}) {}
+
 /** A person's word on how a Project is going; the latest one is the Project's health. */
 export class MissionUpdate extends Schema.Class<MissionUpdate>('ProjectUpdate')({
   id: MissionUpdateId,
   projectId: MissionId,
+  /** Who approved it, or for an auto-posted Update, who allowed auto-post. */
   authorId: UserId,
   drafter: Drafter,
+  /** Set when it posted without approval under the Mission's auto-post grant. */
+  autoPosted: Schema.optionalKey(AutoPosted),
   health: MissionHealth,
   note: MissionUpdateNote,
   postedAt: Schema.Date
@@ -107,6 +123,15 @@ export class NoDraftRecipient extends Schema.TaggedError<NoDraftRecipient>()('No
 }) {
   override get message() {
     return "Nobody who could approve this draft can see its Mission: not its lead, its Vision's owner or the Run's Delivery Owner"
+  }
+}
+
+/** Only the Mission's lead or a Workspace admin who can see it lets its PM post Updates without approval, in person. */
+export class AutoPostNotAllowed extends Schema.TaggedError<AutoPostNotAllowed>()('AutoPostNotAllowed', {
+  projectId: Schema.String
+}) {
+  override get message() {
+    return "Only the Mission's lead or a Workspace admin who can see it lets its PM post Updates without approval"
   }
 }
 

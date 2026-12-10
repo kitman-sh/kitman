@@ -23,6 +23,8 @@ import {
   MissionEdit,
   MissionTaskList,
   MissionUpdateDraftList,
+  MissionAutoPostSet,
+  MissionAutoPostView,
   MissionUpdateList,
   MissionUpdatePost,
   MissionUpdateView,
@@ -1113,6 +1115,34 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
         )
       ),
     { params: ProjectParams, body: standard(MissionUpdatePost), response: { 200: standard(MissionUpdateView) } }
+  )
+  .get(
+    '/workspaces/:workspaceId/missions/:missionId/updates/autopost',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, () => Effect.flatMap(MissionQueries, queries => queries.autoPost(params))),
+    {
+      params: ProjectParams,
+      response: { 200: standard(MissionAutoPostView) },
+      detail: { description: "Whether the Mission's PM posts its Updates without approval, and who allowed it." }
+    }
+  )
+  .put(
+    '/workspaces/:workspaceId/missions/:missionId/updates/autopost',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        Effect.flatMap(MissionCommands, commands =>
+          commands.setAutoPost({ ...body, ...params, actor: taskActor(actor) })
+        )
+      ),
+    {
+      params: ProjectParams,
+      body: standard(MissionAutoPostSet),
+      response: { 200: standard(MissionAutoPostView) },
+      detail: {
+        description:
+          "Let the Mission's current PM Runs post their Updates at once, without approval (on), or make them wait for approval again (off). For its lead or a Workspace admin who can see it, in person: an agent is refused with PeopleOnly. The grant lapses when the lead changes; turning it off leaves posted Updates as they are."
+      }
+    }
   )
   .get(
     '/workspaces/:workspaceId/missions/:missionId/drafts',

@@ -175,12 +175,14 @@ const givenStatus = (given: string | undefined) =>
 
 type PostedUpdate = Effect.Success<ReturnType<KitmanEffectClient['listMissionUpdates']>>['items'][number]
 
-/** Who drafted and approved a posted Update. */
+/** Who drafted and approved a posted Update, or who allowed the PM to post it without approval. */
 export const draftedAndApproved = (
-  update: Pick<PostedUpdate, 'draftedBy' | 'approvedBy'>,
+  update: Pick<PostedUpdate, 'draftedBy' | 'approvedBy' | 'autoPosted'>,
   nameOf: (userId: string) => string
 ) =>
-  `Drafted by ${update.draftedBy.kind === 'agent' ? update.draftedBy.agent : nameOf(update.draftedBy.userId)}, approved by ${nameOf(update.approvedBy)}`
+  update.autoPosted !== undefined
+    ? `Posted by the PM (auto-post allowed by ${nameOf(update.autoPosted.grantedBy)})`
+    : `Drafted by ${update.draftedBy.kind === 'agent' ? update.draftedBy.agent : nameOf(update.draftedBy.userId)}, approved by ${update.approvedBy === undefined ? 'nobody' : nameOf(update.approvedBy)}`
 
 /** The Workspace's people by id; any Team lists them all, as its members or not. */
 const workspacePeople = (client: KitmanEffectClient, workspaceId: string) =>
@@ -248,6 +250,26 @@ export function missionCommand(args: readonly string[]) {
           ...(status === undefined ? [] : [`Status: ${updated.status}`])
         ].join('\n')
       )
+    }
+
+    const autoPostMode = command.args[1]
+
+    if (command.action === 'updates' && autoPostMode !== undefined) {
+      if (autoPostMode !== 'auto' && autoPostMode !== 'approve')
+        return yield* new CliError({
+          message: `${missionNoun.command} updates <${missionNoun.command}> takes auto or approve, not ${autoPostMode}`
+        })
+
+      const autoPost = yield* client.setMissionAutoPost(workspaceId, mission.id, { on: autoPostMode === 'auto' })
+
+      if (command.flags.json) return yield* printJson(autoPost)
+
+      if (!autoPost.on) return yield* Console.log(`${mission.name}: the PM's Updates wait for approval`)
+
+      const people = yield* workspacePeople(client, workspaceId)
+      const grantor = autoPost.grantedBy === undefined ? 'you' : (people.get(autoPost.grantedBy) ?? autoPost.grantedBy)
+
+      return yield* Console.log(`${mission.name}: the PM posts its Updates without approval (allowed by ${grantor})`)
     }
 
     if (command.action === 'updates') {

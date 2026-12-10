@@ -1,0 +1,475 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "947617b9-2cf2-428c-820d-f7efe359d417",
+  "prevIds": [
+    "6a577786-50fd-4026-b632-fec646da71b2"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "mission_pm_post_grants"
+      ],
+      "writes": [
+        "s|tbl|public.mission_pm_post_grants",
+        "n|tbl|public.mission_pm_post_grants",
+        "e|tbl|public.mission_pm_post_grants",
+        "n|rel|public.mission_pm_post_grants",
+        "n|type|public.mission_pm_post_grants",
+        "n|rel|public.mission_pm_post_grants_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "mission_updates",
+        "auto_post_grant_id"
+      ],
+      "writes": [
+        "s|col|public.mission_updates.auto_post_grant_id",
+        "n|col|public.mission_updates.auto_post_grant_id",
+        "e|col|public.mission_updates.auto_post_grant_id"
+      ],
+      "reads": [
+        "n|tbl|public.mission_updates",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "mission_pm_post_grants",
+        "mission_pm_post_grants_active_uidx"
+      ],
+      "writes": [
+        "s|idx|public.mission_pm_post_grants_active_uidx",
+        "n|idx|public.mission_pm_post_grants_active_uidx",
+        "e|idx|public.mission_pm_post_grants_active_uidx",
+        "n|rel|public.mission_pm_post_grants_active_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.mission_pm_post_grants",
+        "n|sch|public",
+        "n|col|public.mission_pm_post_grants.mission_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "mission_pm_post_grants"
+      ],
+      "writes": [
+        "s|fk|public.mission_pm_post_grants.mission_pm_post_grants_workspace_id_organizations_id_fkey",
+        "n|fk|public.mission_pm_post_grants.mission_pm_post_grants_workspace_id_organizations_id_fkey",
+        "e|fk|public.mission_pm_post_grants.mission_pm_post_grants_workspace_id_organizations_id_fkey",
+        "n|con|public.mission_pm_post_grants.mission_pm_post_grants_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.mission_pm_post_grants",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.mission_pm_post_grants.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "mission_pm_post_grants"
+      ],
+      "writes": [
+        "s|fk|public.mission_pm_post_grants.mission_pm_post_grants_mission_id_missions_id_fkey",
+        "n|fk|public.mission_pm_post_grants.mission_pm_post_grants_mission_id_missions_id_fkey",
+        "e|fk|public.mission_pm_post_grants.mission_pm_post_grants_mission_id_missions_id_fkey",
+        "n|con|public.mission_pm_post_grants.mission_pm_post_grants_mission_id_missions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.mission_pm_post_grants",
+        "n|sch|public",
+        "n|tbl|public.missions",
+        "n|sch|public",
+        "n|col|public.mission_pm_post_grants.mission_id",
+        "n|col|public.missions.id",
+        "e|uniqueness|public.missions.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "mission_pm_post_grants"
+      ],
+      "writes": [
+        "s|fk|public.mission_pm_post_grants.mission_pm_post_grants_granted_by_user_id_users_id_fkey",
+        "n|fk|public.mission_pm_post_grants.mission_pm_post_grants_granted_by_user_id_users_id_fkey",
+        "e|fk|public.mission_pm_post_grants.mission_pm_post_grants_granted_by_user_id_users_id_fkey",
+        "n|con|public.mission_pm_post_grants.mission_pm_post_grants_granted_by_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.mission_pm_post_grants",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.mission_pm_post_grants.granted_by_user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "mission_pm_post_grants"
+      ],
+      "writes": [
+        "s|fk|public.mission_pm_post_grants.mission_pm_post_grants_revoked_by_user_id_users_id_fkey",
+        "n|fk|public.mission_pm_post_grants.mission_pm_post_grants_revoked_by_user_id_users_id_fkey",
+        "e|fk|public.mission_pm_post_grants.mission_pm_post_grants_revoked_by_user_id_users_id_fkey",
+        "n|con|public.mission_pm_post_grants.mission_pm_post_grants_revoked_by_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.mission_pm_post_grants",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.mission_pm_post_grants.revoked_by_user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "mission_updates"
+      ],
+      "writes": [
+        "s|fk|public.mission_updates.mission_updates_ouBckbUWtMpH_fkey",
+        "n|fk|public.mission_updates.mission_updates_ouBckbUWtMpH_fkey",
+        "e|fk|public.mission_updates.mission_updates_ouBckbUWtMpH_fkey",
+        "n|con|public.mission_updates.mission_updates_ouBckbUWtMpH_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.mission_updates",
+        "n|sch|public",
+        "n|tbl|public.mission_pm_post_grants",
+        "n|sch|public",
+        "n|col|public.mission_updates.auto_post_grant_id",
+        "n|col|public.mission_pm_post_grants.id",
+        "e|uniqueness|public.mission_pm_post_grants.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "mission_pm_post_grants",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mission_pm_post_grants",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mission_pm_post_grants",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mission_pm_post_grants",
+        "name": "mission_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mission_pm_post_grants",
+        "name": "granted_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mission_pm_post_grants",
+        "name": "granted_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mission_pm_post_grants",
+        "name": "revoked_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mission_pm_post_grants",
+        "name": "revoked_by_user_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mission_pm_post_grants",
+        "name": "revoked_reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mission_updates",
+        "name": "auto_post_grant_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mission_pm_post_grants",
+        "name": "mission_pm_post_grants_active_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "mission_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"revoked_at\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mission_pm_post_grants",
+        "name": "mission_pm_post_grants_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mission_pm_post_grants",
+        "name": "mission_pm_post_grants_mission_id_missions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "mission_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "missions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mission_pm_post_grants",
+        "name": "mission_pm_post_grants_granted_by_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "granted_by_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mission_pm_post_grants",
+        "name": "mission_pm_post_grants_revoked_by_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "revoked_by_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mission_updates",
+        "name": "mission_updates_ouBckbUWtMpH_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "auto_post_grant_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "mission_pm_post_grants",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "mission_pm_post_grants",
+        "name": "mission_pm_post_grants_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

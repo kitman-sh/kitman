@@ -206,7 +206,7 @@ An ordered stage of one Mission, with an optional target date. A Task in a Missi
 
 ## Mission Update
 
-The word on how a Mission is going: a health of `on_track`, `at_risk` or `off_track`, and a note, with its author, its posting time and, when a person approved it, its approver. A Mission's health is the health of its latest Update by posting time; a Mission with no Update shows "No update". Posting an Update notifies nobody. A person posts one, or the [PM](#pm) drafts one and the Mission's lead approves, edits or discards it; it then shows who drafted it and who approved it. A lead may give the PM standing permission to post its Updates for that Mission; such an Update shows the PM as its author, no approver, and the lead who gave the permission.
+The word on how a Mission is going: a health of `on_track`, `at_risk` or `off_track`, and a note, with its author, its posting time and, when a person approved it, its approver. A Mission's health is the health of its latest Update by posting time; a Mission with no Update shows "No update". Posting an Update notifies nobody. A person posts one, or the [PM](#pm) drafts one and the Mission's lead approves, edits or discards it; it then shows who drafted it and who approved it. The Mission's lead, or a Workspace admin who can see it, may give the PM standing permission to post its Updates for that Mission; such an Update shows the PM as its author, no approver, and the person who gave the permission. The permission lapses when the Mission's lead changes.
 
 _Avoid_: Project Update, status update, check-in
 

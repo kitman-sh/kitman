@@ -129,6 +129,8 @@ import {
   type MissionGateEnsure,
   type ProjectUpdate,
   type ProjectUpdateDraftList,
+  type MissionAutoPost,
+  type MissionAutoPostSet,
   type ProjectUpdateList,
   type ProjectUpdatePost,
   type ProjectProgress,
@@ -512,6 +514,8 @@ export type {
   MissionGateEnsure,
   ProjectUpdate,
   ProjectUpdateDraftList,
+  MissionAutoPost,
+  MissionAutoPostSet,
   ProjectUpdateList,
   ProjectUpdatePost,
   ProjectProgress,
@@ -929,6 +933,14 @@ export class KitmanClient {
 
   postMissionUpdate(workspaceId: string, missionId: string, input: ProjectUpdatePost): Promise<ProjectUpdate> {
     return this.run(this.effectClient.postMissionUpdate(workspaceId, missionId, input))
+  }
+
+  getMissionAutoPost(workspaceId: string, missionId: string): Promise<MissionAutoPost> {
+    return this.run(this.effectClient.getMissionAutoPost(workspaceId, missionId))
+  }
+
+  setMissionAutoPost(workspaceId: string, missionId: string, input: MissionAutoPostSet): Promise<MissionAutoPost> {
+    return this.run(this.effectClient.setMissionAutoPost(workspaceId, missionId, input))
   }
 
   listMissionDrafts(workspaceId: string, missionId: string): Promise<ProjectUpdateDraftList> {

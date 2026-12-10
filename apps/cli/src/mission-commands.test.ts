@@ -165,6 +165,16 @@ const routes = (released: (body: JsonObject | undefined) => Response) => ({
           postedAt: '2026-11-27T10:00:00.000Z'
         },
         {
+          id: 'update-auto',
+          projectId: 'project-1',
+          authorId: 'ada',
+          draftedBy: { kind: 'agent', agent: 'PM', runId: 'run-2' },
+          autoPosted: { grantId: 'grant-1', grantedBy: 'ada' },
+          health: 'on_track',
+          note: 'Back on track.',
+          postedAt: '2026-11-25T10:00:00.000Z'
+        },
+        {
           id: 'update-0',
           projectId: 'project-1',
           authorId: 'bob',
@@ -298,7 +308,48 @@ describe('kitman mission', () => {
 
         expect(yield* logged).toContain(
           '2026-11-27T10:00:00.000Z at_risk\nDrafted by PM, approved by Ada Lovelace\nTwo Runs failed; retrying.\n\n' +
+            '2026-11-25T10:00:00.000Z on_track\nPosted by the PM (auto-post allowed by Ada Lovelace)\nBack on track.\n\n' +
             '2026-11-20T10:00:00.000Z on_track\nDrafted by Bob, approved by Bob\nStarted.'
+        )
+      })
+    )
+  )
+
+  it.live('updates auto lets the PM post without approval, and approve takes it back', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          ...routes(() => new Response('unused', { status: 500 })),
+          'PUT /v1/workspaces/workspace-1/missions/project-1/updates/autopost': body =>
+            Response.json(
+              body?.['on'] === true
+                ? {
+                    projectId: 'project-1',
+                    on: true,
+                    grantId: 'grant-1',
+                    grantedBy: 'ada',
+                    grantedAt: '2026-12-01T10:00:00.000Z'
+                  }
+                : { projectId: 'project-1', on: false }
+            )
+        })
+
+        yield* kitman(['mission', 'updates', 'project-1', 'auto'], api.fetch)
+        yield* kitman(['mission', 'updates', 'project-1', 'approve'], api.fetch)
+
+        expect(api.requests.filter(request => request.method === 'PUT')).toEqual([
+          { method: 'PUT', path: '/v1/workspaces/workspace-1/missions/project-1/updates/autopost', body: { on: true } },
+          { method: 'PUT', path: '/v1/workspaces/workspace-1/missions/project-1/updates/autopost', body: { on: false } }
+        ])
+
+        const output = yield* logged
+
+        expect(output).toContain('the PM posts its Updates without approval (allowed by Ada Lovelace)')
+        expect(output).toContain("the PM's Updates wait for approval")
+        expect(yield* failureMessage(kitman(['mission', 'updates', 'project-1', 'always'], api.fetch))).toContain(
+          'takes auto or approve, not always'
         )
       })
     )

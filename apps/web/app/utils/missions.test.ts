@@ -184,6 +184,26 @@ describe('Latest update card', () => {
     })
   })
 
+  test("shows an auto-posted Update as the PM's, naming who allowed auto-post", () => {
+    const card = latestUpdateCard(
+      [
+        {
+          id: 'u3',
+          projectId: 'launch',
+          authorId: 'ada',
+          draftedBy: { kind: 'agent', agent: 'PM', runId: 'run-1' },
+          autoPosted: { grantId: 'grant-1', grantedBy: 'ada' },
+          health: 'on_track',
+          note: 'Back on track.',
+          postedAt: '2026-10-30T16:00:00.000Z'
+        }
+      ],
+      nameOf
+    )
+
+    expect(card.latest).toMatchObject({ author: 'PM', byline: 'Posted by the PM (auto-post allowed by Ada Lovelace)' })
+  })
+
   test('says how Updates work while there is none', () => {
     expect(latestUpdateCard([], nameOf)).toEqual({
       empty: 'No update yet. Leads post one a week; Visions show the latest.'

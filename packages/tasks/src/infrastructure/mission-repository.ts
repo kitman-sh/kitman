@@ -5,6 +5,7 @@ import {
   missionMembers,
   missions,
   missionUpdates,
+  missionPmPostGrants,
   milestones,
   runEvents,
   runs,
@@ -23,6 +24,7 @@ import {
   MissionUpdate,
   MissionUpdateDraft,
   MissionUpdateId,
+  MissionPmPostGrant,
   Milestone,
   type Drafter,
   MilestoneId,
@@ -80,6 +82,9 @@ const updatesFromRows = (rows: readonly (typeof missionUpdates.$inferSelect)[]) 
             projectId: MissionId.make(row.missionId),
             authorId: UserId.make(row.approvedByUserId ?? row.authorId),
             drafter: drafterOf(row),
+            ...(row.autoPostGrantId === null
+              ? undefined
+              : { autoPosted: { grantId: row.autoPostGrantId, grantedBy: UserId.make(row.authorId) } }),
             health: row.health,
             note: row.note,
             postedAt: row.postedAt
@@ -388,7 +393,10 @@ export const MissionRepositoryLive = Layer.effect(
                 ? Option.none()
                 : Option.some({
                     draft: anyDraftFromRow(row),
-                    ...(row.postedAt === null ? undefined : { postedAt: row.postedAt })
+                    ...(row.postedAt === null ? undefined : { postedAt: row.postedAt }),
+                    ...(row.autoPostGrantId === null
+                      ? undefined
+                      : { autoPosted: { grantId: row.autoPostGrantId, grantedBy: UserId.make(row.authorId) } })
                   })
             ),
             Effect.orDie
@@ -534,6 +542,114 @@ export const MissionRepositoryLive = Layer.effect(
 
           return true
         }).pipe(Effect.orDie),
+      autoPost: (workspaceId, draft, update) =>
+        Effect.gen(function* () {
+          const inserted = yield* db
+            .insert(missionUpdates)
+            .values({
+              id: update.id,
+              workspaceId,
+              missionId: update.projectId,
+              authorId: update.autoPosted?.grantedBy ?? update.authorId,
+              ...drafterColumns(update.drafter),
+              draftKey: draft.draftKey,
+              health: update.health,
+              note: update.note,
+              draftedAt: draft.draftedAt,
+              postedAt: update.postedAt,
+              autoPostGrantId: update.autoPosted?.grantId ?? null,
+              writtenFromJson: draft.writtenFrom
+            })
+            .onConflictDoNothing({ target: [missionUpdates.missionId, missionUpdates.draftKey] })
+            .returning({ id: missionUpdates.id })
+
+          if (inserted.length === 0) return false
+          yield* posted(workspaceId)
+
+          return true
+        }).pipe(Effect.orDie),
+      pmRunsOf: projectId =>
+        db
+          .select({ pmRunId: missions.pmRunId, pmChildRunId: missions.pmChildRunId })
+          .from(missions)
+          .where(eq(missions.id, projectId))
+          .pipe(
+            Effect.map(rows => rows.flatMap(row => [row.pmRunId, row.pmChildRunId].filter(id => id !== null))),
+            Effect.orDie
+          ),
+      activeAutoPost: projectId =>
+        db
+          .select()
+          .from(missionPmPostGrants)
+          .where(and(eq(missionPmPostGrants.missionId, projectId), isNull(missionPmPostGrants.revokedAt)))
+          .for('share')
+          .pipe(
+            Effect.map(([row]) =>
+              row === undefined
+                ? Option.none()
+                : Option.some(
+                    new MissionPmPostGrant({
+                      id: row.id,
+                      projectId: MissionId.make(row.missionId),
+                      grantedBy: UserId.make(row.grantedByUserId),
+                      grantedAt: row.grantedAt
+                    })
+                  )
+            ),
+            Effect.orDie
+          ),
+      grantAutoPost: (workspaceId, grant) =>
+        db
+          .insert(missionPmPostGrants)
+          .values({
+            id: grant.id,
+            workspaceId,
+            missionId: grant.projectId,
+            grantedByUserId: grant.grantedBy,
+            grantedAt: grant.grantedAt
+          })
+          .onConflictDoNothing()
+          .returning({ id: missionPmPostGrants.id })
+          .pipe(
+            Effect.map(rows => rows.length > 0),
+            Effect.orDie
+          ),
+      revokeAutoPost: (projectId, revoked) =>
+        db
+          .update(missionPmPostGrants)
+          .set({ revokedAt: revoked.at, revokedByUserId: revoked.by ?? null, revokedReason: revoked.reason })
+          .where(and(eq(missionPmPostGrants.missionId, projectId), isNull(missionPmPostGrants.revokedAt)))
+          .returning({ id: missionPmPostGrants.id })
+          .pipe(
+            Effect.map(rows => rows.length > 0),
+            Effect.orDie
+          ),
+      lapseAutoPostLedBy: (leadId, workspaceId, lapsed) =>
+        db
+          .update(missionPmPostGrants)
+          .set({ revokedAt: lapsed.at, revokedByUserId: null, revokedReason: lapsed.reason })
+          .where(
+            and(
+              isNull(missionPmPostGrants.revokedAt),
+              inArray(
+                missionPmPostGrants.missionId,
+                db
+                  .select({ id: missions.id })
+                  .from(missions)
+                  .where(
+                    and(
+                      eq(missions.leadId, leadId),
+                      workspaceId === undefined ? undefined : eq(missions.workspaceId, workspaceId)
+                    )
+                  )
+              )
+            )
+          )
+          .returning({ id: missionPmPostGrants.id })
+          .pipe(
+            Effect.map(rows => rows.length),
+            Effect.orDie
+          ),
       discardDraft: draftId =>
         db
           .delete(missionUpdates)

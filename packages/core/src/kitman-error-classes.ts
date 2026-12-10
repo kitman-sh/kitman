@@ -16,6 +16,7 @@ export const kitmanErrorClasses = [
   'AgentUndeclared',
   'ApplicationError',
   'ApprovalRefused',
+  'AutoPostNotAllowed',
   'BaseUnpinned',
   'BlockingCycle',
   'BugEvidenceRefused',

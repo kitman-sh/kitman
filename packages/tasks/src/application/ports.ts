@@ -21,6 +21,8 @@ import {
   type TaskDelivery,
   type MissionUpdate,
   type MissionUpdateDraft,
+  type MissionPmPostGrant,
+  type AutoPosted,
   type MissionUpdateId,
   type MissionId,
   type Label,
@@ -690,7 +692,9 @@ export class MissionRepository extends Context.Service<
     readonly byDraftKey: (
       projectId: MissionId,
       draftKey: string
-    ) => Effect.Effect<Option.Option<{ readonly draft: MissionUpdateDraft; readonly postedAt?: Date }>>
+    ) => Effect.Effect<
+      Option.Option<{ readonly draft: MissionUpdateDraft; readonly postedAt?: Date; readonly autoPosted?: AutoPosted }>
+    >
     /** The Mission's unposted drafts, oldest first. */
     readonly draftsIn: (projectId: MissionId) => Effect.Effect<readonly MissionUpdateDraft[]>
     readonly draftsOf: (projectId: MissionId, addresseeId: UserId) => Effect.Effect<readonly MissionUpdateDraft[]>
@@ -711,6 +715,25 @@ export class MissionRepository extends Context.Service<
     readonly noteDraftDropped: (runId: string, draft: MissionUpdateDraft) => Effect.Effect<void>
     /** Posts the draft as `update`; false when it was posted or discarded first. */
     readonly publishDraft: (workspaceId: string, update: MissionUpdate) => Effect.Effect<boolean>
+    /** Posts the draft at once as `update`, with no approver; false when the Mission already holds the draft's key. */
+    readonly autoPost: (workspaceId: string, draft: MissionUpdateDraft, update: MissionUpdate) => Effect.Effect<boolean>
+    /** The PM Runs driving the Mission now: a standalone Mission's PM Run and its pm-mission Child Run. */
+    readonly pmRunsOf: (projectId: MissionId) => Effect.Effect<readonly string[]>
+    /** The Mission's active auto-post grant, locked against a revoke until the transaction ends. */
+    readonly activeAutoPost: (projectId: MissionId) => Effect.Effect<Option.Option<MissionPmPostGrant>>
+    /** False when the Mission already has an active grant. */
+    readonly grantAutoPost: (workspaceId: string, grant: MissionPmPostGrant) => Effect.Effect<boolean>
+    /** Revokes the active grant, by a person or, with none, by Kitman for `reason`; false when there was none. */
+    readonly revokeAutoPost: (
+      projectId: MissionId,
+      revoked: { readonly by?: UserId; readonly reason: string; readonly at: Date }
+    ) => Effect.Effect<boolean>
+    /** Lapses, by Kitman for `reason`, the active grants of the Missions the person leads; how many it lapsed. */
+    readonly lapseAutoPostLedBy: (
+      leadId: UserId,
+      workspaceId: string | undefined,
+      lapsed: { readonly reason: string; readonly at: Date }
+    ) => Effect.Effect<number>
     /** False when it was posted or discarded first. */
     readonly discardDraft: (draftId: MissionUpdateId) => Effect.Effect<boolean>
     /** What progress needs of every Task planned into the Workspace's Projects. */
