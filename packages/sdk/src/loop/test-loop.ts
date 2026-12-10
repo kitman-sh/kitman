@@ -15,6 +15,7 @@ import {
   testRunEvents,
   type TestRunEvents
 } from './child-runs'
+import { startedRunsOfJournal } from './started-runs'
 import { deployTargetOrder } from './deploy-target-order'
 import type {
   ApproveChangeRequestStep,
@@ -322,8 +323,9 @@ export type TestLoopScript = {
    */
   readonly recordedEvents?: readonly RecordedEvent[]
   /**
-   * How each Child Run `startChild` starts settles, by the Step that starts it: the first `nextEvents` read after it
-   * started while it is not paused records its `run.settled`. One left out runs until it is stopped.
+   * How each Child Run `startChild` starts, or Run `startRun` starts, settles, by the Step that starts it: the first
+   * `nextEvents` read after it started while it is not paused records its `run.settled`. One left out runs until it
+   * is stopped.
    */
   readonly childSettlements?: { readonly [step: string]: ScriptedSettlement }
   /** Results of host Steps by Step name, decoded against the Step's result; a Step left out runs its double. */
@@ -1112,6 +1114,7 @@ export const testLoopTaking =
     const runEvents: TestRunEvents = {
       recorded: [...(script.recordedEvents ?? [])],
       children: childRunsOfJournal(journal.activities),
+      started: startedRunsOfJournal(journal.activities),
       settlements: script.childSettlements ?? {}
     }
 

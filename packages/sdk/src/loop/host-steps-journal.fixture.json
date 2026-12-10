@@ -367,6 +367,23 @@
           "status": "canceled",
           "paused": false
         }
+      },
+      "start_run/start-run/1": {
+        "_tag": "Success",
+        "value": {
+          "runId": "test-started/plan/start-run",
+          "status": "running",
+          "startedByRunId": "test-run"
+        }
+      },
+      "run_result/run-result/1": {
+        "_tag": "Success",
+        "value": {
+          "runId": "test-started/plan/start-run",
+          "loop": "plan",
+          "status": "running",
+          "startedByRunId": "test-run"
+        }
       }
     },
     "deferreds": {}
@@ -586,6 +603,19 @@
         "step": "child",
         "status": "canceled",
         "paused": false
+      }
+    },
+    "started": {
+      "started": {
+        "runId": "test-started/plan/start-run",
+        "status": "running",
+        "startedByRunId": "test-run"
+      },
+      "result": {
+        "runId": "test-started/plan/start-run",
+        "loop": "plan",
+        "status": "running",
+        "startedByRunId": "test-run"
       }
     }
   },
@@ -1042,6 +1072,27 @@
         "step": "child",
         "status": "canceled",
         "paused": false
+      }
+    },
+    {
+      "name": "start-run",
+      "kind": "start_run",
+      "status": "succeeded",
+      "result": {
+        "runId": "test-started/plan/start-run",
+        "status": "running",
+        "startedByRunId": "test-run"
+      }
+    },
+    {
+      "name": "run-result",
+      "kind": "run_result",
+      "status": "succeeded",
+      "result": {
+        "runId": "test-started/plan/start-run",
+        "loop": "plan",
+        "status": "running",
+        "startedByRunId": "test-run"
       }
     }
   ]

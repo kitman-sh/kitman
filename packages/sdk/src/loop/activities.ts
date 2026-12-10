@@ -22,10 +22,13 @@ import {
   StopChildStep,
   testRunEvents
 } from './child-runs'
+import { RunResultStep, StartRunStep } from './started-runs'
 
 import { ProposalStep } from './mission-proposal'
 
 export { childRuns, pauseChild, resumeChild, startChild, stopChild } from './child-runs'
+
+export { runResult, startRun } from './started-runs'
 
 export { MissionProposalRead, proposal, ProposalStep } from './mission-proposal'
 
@@ -1297,7 +1300,9 @@ export type RecordedEvent = typeof RecordedEvent.Type
 export const EventCorrelation = Schema.Struct({
   missionId: Schema.optionalKey(Schema.String),
   visionId: Schema.optionalKey(Schema.String),
-  parentRunId: Schema.optionalKey(Schema.String)
+  parentRunId: Schema.optionalKey(Schema.String),
+  startedByRunId: Schema.optionalKey(Schema.String),
+  runId: Schema.optionalKey(Schema.String)
 })
 
 export const ReadEventsRequest = Schema.Struct({
@@ -1515,7 +1520,9 @@ export const hostSteps = [
   StopChildStep,
   PauseChildStep,
   ResumeChildStep,
-  ChildRunsStep
+  ChildRunsStep,
+  StartRunStep,
+  RunResultStep
 ] as const
 
 export type KitmanHostStep = (typeof hostSteps)[number]

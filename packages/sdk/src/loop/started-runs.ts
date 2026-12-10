@@ -1,0 +1,181 @@
+import { RunStatuses } from '@kitman/core/loop'
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+import { ChildSettled, type StartedInTest, testParentRunId, testRunEvents } from './child-runs'
+import { defineStep } from './host-step'
+import { type LoopById, StepFailed, toJson, type TypedLoop } from './steps'
+
+export const StartRunRequest = Schema.Struct({
+  loop: Schema.String,
+  input: Schema.Json,
+  /** The Loop is named by its id alone; Kitman checks the Input against its Input schema either way. */
+  byId: Schema.optionalKey(Schema.Boolean),
+  purpose: Schema.optionalKey(Schema.String),
+  idempotencyKey: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))),
+  taskId: Schema.optionalKey(Schema.String),
+  missionId: Schema.optionalKey(Schema.String),
+  visionId: Schema.optionalKey(Schema.String)
+})
+
+/** The Run started, or found by its idempotency key, and the Run that started it, which its `run.settled` is correlated by. */
+export const StartedRun = Schema.Struct({
+  runId: Schema.String,
+  status: Schema.Literals(RunStatuses),
+  startedByRunId: Schema.optionalKey(Schema.String)
+})
+
+export type StartedRun = typeof StartedRun.Type
+
+/** A Run as `runResult` reads it: its Output or failure once it settled. */
+export const RunResult = Schema.Struct({
+  runId: Schema.String,
+  loop: Schema.String,
+  status: Schema.Literals(RunStatuses),
+  parentRunId: Schema.optionalKey(Schema.String),
+  startedByRunId: Schema.optionalKey(Schema.String),
+  output: ChildSettled.fields.output,
+  outputTooLarge: ChildSettled.fields.outputTooLarge,
+  failure: ChildSettled.fields.failure
+})
+
+export type RunResult = typeof RunResult.Type
+
+const testStartedPrefix = 'test-started/'
+
+const keySuffix = (idempotencyKey: string) => `/key:${encodeURIComponent(idempotencyKey)}`
+
+/** A test Run's id names its Loop, then the Step that started it or its encoded idempotency key. */
+const testStartedId = (request: typeof StartRunRequest.Type, step: string) =>
+  `${testStartedPrefix}${request.loop}${request.idempotencyKey === undefined ? `/${step}` : keySuffix(request.idempotencyKey)}`
+
+const loopOfTestStarted = (runId: string) =>
+  runId.startsWith(testStartedPrefix) ? runId.slice(testStartedPrefix.length, runId.lastIndexOf('/')) : undefined
+
+const isJournaledStart = Schema.is(Schema.TaggedStruct('Success', { value: StartedRun }))
+
+/** The Runs a replayed test Run started, so the doubles find them as Kitman would. */
+export const startedRunsOfJournal = (activities: { readonly [key: string]: Schema.Json }) => {
+  const started = new Map<string, StartedInTest>()
+
+  for (const [key, recorded] of Object.entries(activities)) {
+    const step = /^start_run\/(.+)\/\d+$/.exec(key)?.[1]
+    const runId = isJournaledStart(recorded) ? recorded.value.runId : undefined
+    const loop = runId === undefined ? undefined : loopOfTestStarted(runId)
+
+    if (step !== undefined && runId !== undefined)
+      started.set(runId, { runId, loop: loop ?? 'unknown', step, status: 'running' })
+  }
+
+  return started
+}
+
+export const StartRunStep = defineStep({
+  id: 'startRun',
+  kind: 'start_run',
+  capability: 'call',
+  request: StartRunRequest,
+  result: StartedRun,
+  doubleEachRun: shared => (request, step) =>
+    Effect.sync(() => {
+      const test = shared(testRunEvents)
+      const suffix = request.idempotencyKey === undefined ? undefined : keySuffix(request.idempotencyKey)
+
+      const known =
+        suffix === undefined
+          ? test.started.get(testStartedId(request, step))
+          : [...test.started.values()].find(started => started.runId.endsWith(suffix))
+
+      if (known !== undefined) return { runId: known.runId, status: known.status, startedByRunId: testParentRunId }
+
+      const runId = testStartedId(request, step)
+
+      test.started.set(runId, { runId, loop: request.loop, step, status: 'running' })
+
+      return { runId, status: 'running' as const, startedByRunId: testParentRunId }
+    })
+})
+
+export const RunResultStep = defineStep({
+  id: 'runResult',
+  kind: 'run_result',
+  capability: undefined,
+  request: Schema.Struct({ runId: Schema.String }),
+  result: RunResult,
+  doubleEachRun: shared => (request, step) =>
+    Effect.gen(function* () {
+      const started = shared(testRunEvents).started.get(request.runId)
+
+      if (started === undefined)
+        return yield* new StepFailed({ step, code: 'not_found', reason: `Run ${request.runId} not found` })
+
+      const settlement = started.settlement
+
+      return {
+        runId: started.runId,
+        loop: started.loop,
+        status: started.status,
+        startedByRunId: testParentRunId,
+        ...(settlement?.output === undefined ? undefined : { output: settlement.output }),
+        ...(settlement?.failure === undefined ? undefined : { failure: settlement.failure })
+      }
+    })
+})
+
+export type StartRunOptions = {
+  /** Why the Run is started, such as `pm:retry`. */
+  readonly purpose?: string
+  /** A start with a key any Run of the same Delivery Owner used before returns that Run instead of starting one. */
+  readonly idempotencyKey?: string
+  /** The Task the Run is for. */
+  readonly taskId?: string
+  /** The Mission or Vision a Run with no Task works for. */
+  readonly scope?: { readonly missionId: string } | { readonly visionId: string }
+}
+
+/**
+ * Starts a top-level Run of `loop` with this Run's Delivery Owner, recording this Run as its starter, and returns its
+ * id at once; a replay returns the same id and starts nothing. Read its terminal transition as a `run.settled` Event
+ * with `nextEvents`, correlated by `startedByRunId` (this Run's id) or by `runId`, and its result with `runResult`.
+ */
+export function startRun<In, Out>(
+  name: string,
+  loop: TypedLoop<In, Out>,
+  input: In,
+  options?: StartRunOptions
+): ReturnType<typeof StartRunStep.step>
+export function startRun(
+  name: string,
+  loop: LoopById,
+  input: Schema.Json,
+  options?: StartRunOptions
+): ReturnType<typeof StartRunStep.step>
+export function startRun<In, Out>(
+  name: string,
+  loop: TypedLoop<In, Out> | LoopById,
+  input: In | Schema.Json,
+  options?: StartRunOptions
+) {
+  return Effect.gen(function* () {
+    const byId = !('input' in loop && 'output' in loop)
+
+    const json = byId
+      ? yield* Schema.decodeUnknownEffect(Schema.Json)(input).pipe(
+          Effect.mapError(error => new StepFailed({ step: name, reason: error.message }))
+        )
+      : // SAFETY: the first overload pairs a typed Loop with its own Input.
+        yield* toJson(name, loop.input, input as In)
+
+    return yield* StartRunStep.step(name, {
+      loop: loop.id,
+      input: json,
+      ...(byId ? { byId: true } : undefined),
+      ...(options?.purpose === undefined ? undefined : { purpose: options.purpose }),
+      ...(options?.idempotencyKey === undefined ? undefined : { idempotencyKey: options.idempotencyKey }),
+      ...(options?.taskId === undefined ? undefined : { taskId: options.taskId }),
+      ...options?.scope
+    })
+  })
+}
+
+/** A Run this Run's Delivery Owner may read: its status, and its Output or failure once it settled. */
+export const runResult = (name: string, runId: string) => RunResultStep.step(name, { runId })

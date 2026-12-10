@@ -798,6 +798,10 @@ const statusColor = (status: string) => {
                 <UIcon name="i-lucide-corner-left-up" />
                 <NuxtLink class="text-primary hover:underline" :to="`/runs/${run.parentRunId}`">Parent Run</NuxtLink>
               </li>
+              <li v-if="run.startedByRunId">
+                <UIcon name="i-lucide-corner-left-up" />
+                <span>Started by <NuxtLink class="text-primary hover:underline" :to="`/runs/${run.startedByRunId}`">Run {{ run.startedByRunId }}</NuxtLink></span>
+              </li>
               <li v-if="connected && !finished"><span class="kitman-run-live-dot" aria-hidden="true" /><span>Live</span></li>
             </ul>
             <p v-if="shown.closures.length" class="text-sm text-muted">

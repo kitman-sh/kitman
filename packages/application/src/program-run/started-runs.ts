@@ -1,0 +1,191 @@
+import type { Run } from '@kitman/core'
+import type { JsonValue } from '@kitman/core/runtime-type'
+import { missions, runs, visions } from '@kitman/db'
+import { readableMission, readableTeam, readableVision } from '@kitman/db/team-reader'
+import { and, eq, sql } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import { ApplicationError, ApplicationNotFoundError } from '../errors'
+import { deliveryOwnerOf } from '../notifications'
+import type { Transaction } from '../program-journal'
+import { settledResultOf } from '../run-events'
+import { admitIn, namedTask, refuseSecondRun } from './admission'
+import { readerOf } from './missions'
+import { type ProgramLease, type StoreContext, requireGranted, requireRunLease, unsettledStatuses } from './shared'
+
+export type StartRunRequest = {
+  /** The calling Run's Step, which a repeated start without an idempotency key finds its Run by. */
+  readonly step: string
+  readonly loop: string
+  readonly input: JsonValue
+  readonly purpose?: string
+  /** Finds the Run any earlier start with the same key by a Run of the same Delivery Owner started, instead. */
+  readonly idempotencyKey?: string
+  readonly taskId?: string
+  /** The Mission or Vision a Run with no Task works for. */
+  readonly missionId?: string
+  readonly visionId?: string
+}
+
+export type StartedRun = {
+  readonly runId: string
+  readonly status: Run['status']
+  /** The Run that started it, which its `run.settled` is correlated by. */
+  readonly startedByRunId?: string
+}
+
+export type RunResult = {
+  readonly runId: string
+  readonly loop: string
+  readonly status: Run['status']
+  readonly parentRunId?: string
+  readonly startedByRunId?: string
+  readonly output?: JsonValue
+  readonly outputTooLarge?: boolean
+  readonly failure?: { readonly summary?: string; readonly code?: string }
+}
+
+export interface StartedRunsStore {
+  /**
+   * Starts a top-level Run with the lease's Run's Delivery Owner, recording that Run as its starter; a start that
+   * repeats the same Step, or the Delivery Owner's `idempotencyKey`, returns the Run it already started.
+   */
+  readonly startRun: (lease: ProgramLease, request: StartRunRequest) => Effect.Effect<StartedRun, Error>
+  /** A Run the lease's Run's Delivery Owner may read, with its Output or failure once it settled. */
+  readonly runResult: (lease: ProgramLease, request: { readonly runId: string }) => Effect.Effect<RunResult, Error>
+}
+
+const startedRunOf = (row: typeof runs.$inferSelect): StartedRun => ({
+  runId: row.id,
+  status: row.status,
+  ...(row.startedByRunId === null ? undefined : { startedByRunId: row.startedByRunId })
+})
+
+const ownerOf = (run: typeof runs.$inferSelect) => {
+  const owner = deliveryOwnerOf(run)
+
+  return owner === undefined
+    ? Effect.fail(new ApplicationError('run_requester_missing', 'The calling Run has no Delivery Owner'))
+    : Effect.succeed(owner)
+}
+
+const requireScopeSeen = (tx: Transaction, workspaceId: string, person: string, request: StartRunRequest) =>
+  Effect.gen(function* () {
+    if (request.missionId !== undefined) {
+      const [seen] = yield* tx
+        .select({ id: missions.id })
+        .from(missions)
+        .where(
+          and(
+            eq(missions.id, request.missionId),
+            eq(missions.workspaceId, workspaceId),
+            readableMission(missions.id, { person })
+          )
+        )
+        .limit(1)
+
+      if (seen === undefined) return yield* new ApplicationNotFoundError('Mission not found')
+    }
+
+    if (request.visionId !== undefined) {
+      const [seen] = yield* tx
+        .select({ id: visions.id })
+        .from(visions)
+        .where(
+          and(
+            eq(visions.id, request.visionId),
+            eq(visions.workspaceId, workspaceId),
+            readableVision(visions.id, { person })
+          )
+        )
+        .limit(1)
+
+      if (seen === undefined) return yield* new ApplicationNotFoundError('Vision not found')
+    }
+  })
+
+export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStore => ({
+  startRun: (lease, request) =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          const caller = yield* requireGranted(tx, lease, 'call')
+          const owner = yield* ownerOf(caller)
+
+          const startKey =
+            request.idempotencyKey === undefined
+              ? `run:${caller.id}:${request.step}`
+              : `owner:${owner}:${request.idempotencyKey}`
+
+          // Orders concurrent starts with one key, such as an old and a replacement PM's, so the second finds the first.
+          yield* tx.execute(
+            sql`select pg_advisory_xact_lock(hashtextextended(${`start_run:${caller.workspaceId}:${startKey}`}, 0))`
+          )
+
+          const [started] = yield* tx
+            .select()
+            .from(runs)
+            .where(and(eq(runs.workspaceId, caller.workspaceId), eq(runs.startKey, startKey)))
+            .limit(1)
+
+          if (started !== undefined) return startedRunOf(started)
+
+          const taskId =
+            request.taskId === undefined
+              ? undefined
+              : yield* namedTask(tx, caller.workspaceId, { taskId: request.taskId }, { person: owner, teamId: null })
+
+          if (taskId !== undefined) yield* refuseSecondRun(tx, taskId, caller)
+
+          yield* requireScopeSeen(tx, caller.workspaceId, owner, request)
+
+          const run = yield* admitIn(tx, {
+            workspaceId: caller.workspaceId,
+            ...(caller.teamId === null ? undefined : { teamId: caller.teamId }),
+            loop: request.loop,
+            input: request.input,
+            actor: { actorType: 'human', actorId: owner },
+            requestedByUserId: owner,
+            ...(taskId === undefined ? undefined : { taskId }),
+            ...(request.missionId === undefined ? undefined : { missionId: request.missionId }),
+            ...(request.visionId === undefined ? undefined : { visionId: request.visionId }),
+            ...(request.purpose === undefined ? undefined : { purpose: request.purpose }),
+            startedBy: { runId: caller.id, startKey, granted: caller.grantedCapabilities ?? [] }
+          })
+
+          return { runId: run.id, status: run.status, startedByRunId: caller.id }
+        })
+      )
+      .pipe(noticed),
+  runResult: (lease, { runId }) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const { run: caller } = yield* requireRunLease(tx, lease)
+        const reader = yield* readerOf(tx, caller)
+
+        if (!reader.member) return yield* new ApplicationNotFoundError(`Run ${runId} not found`)
+
+        const [row] = yield* tx
+          .select()
+          .from(runs)
+          .where(
+            and(
+              eq(runs.id, runId),
+              eq(runs.workspaceId, caller.workspaceId),
+              readableTeam(runs.teamId, { person: reader.person })
+            )
+          )
+          .limit(1)
+
+        if (row === undefined) return yield* new ApplicationNotFoundError(`Run ${runId} not found`)
+
+        return {
+          runId: row.id,
+          loop: row.loopId,
+          status: row.status,
+          ...(row.parentRunId === null ? undefined : { parentRunId: row.parentRunId }),
+          ...(row.startedByRunId === null ? undefined : { startedByRunId: row.startedByRunId }),
+          ...(unsettledStatuses.includes(row.status) ? undefined : yield* settledResultOf(tx, row))
+        }
+      })
+    )
+})

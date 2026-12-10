@@ -232,7 +232,7 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
  * Refuses a Child Run on a Task that has an unsettled Run outside the child's own ancestry, such as one pickup
  * started, so no Task gets a second Run. The Task's row lock orders it with pickup's launch.
  */
-const refuseSecondRun = (tx: Transaction, taskId: string, parent: typeof runs.$inferSelect) =>
+export const refuseSecondRun = (tx: Transaction, taskId: string, parent: typeof runs.$inferSelect) =>
   Effect.gen(function* () {
     const [task] = yield* tx.select({ key: tasks.taskKey }).from(tasks).where(eq(tasks.id, taskId)).for('no key update')
 
@@ -284,6 +284,11 @@ type AdmitInput = Parameters<AdmissionStore['admit']>[0] & {
     readonly event: Event
     readonly when?: { readonly name: string; readonly values: JsonObject; readonly formerly?: string }
   }
+  /**
+   * A top-level Run another Run's program starts: its Input is checked against the Loop's Input schema, and it never
+   * exceeds the starting Run's grant.
+   */
+  readonly startedBy?: { readonly runId: string; readonly startKey: string; readonly granted: readonly string[] }
   /** The Loop as the caller already resolved it in this transaction. */
   readonly resolved?: NonNullable<Effect.Success<ReturnType<typeof resolveProgramLoop>>>
 }
@@ -766,13 +771,13 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
       )
     }
 
-    if (input.automatic !== undefined || input.parent?.byId === true) {
+    if (input.automatic !== undefined || input.parent?.byId === true || input.startedBy !== undefined) {
       const problem = loopInputProblem(bundle.manifest, input.input)
 
       if (problem !== undefined)
         return yield* new ApplicationError(
           'loop_input_invalid',
-          input.parent?.byId === true
+          input.parent?.byId === true || input.startedBy !== undefined
             ? `Loop "${input.loop}" refuses the Input: ${problem}`
             : `Loop Input is invalid: ${problem}`
         )
@@ -792,7 +797,13 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
 
     const manifest = manifestOf(bundle.manifest)
     const runId = input.runId ?? createId()
-    const lacking = input.parent?.byId === true ? capabilitiesLacking(manifest, input.parent.granted) : []
+
+    const lacking =
+      input.parent?.byId === true
+        ? capabilitiesLacking(manifest, input.parent.granted)
+        : input.startedBy === undefined
+          ? []
+          : capabilitiesLacking(manifest, input.startedBy.granted)
 
     if (lacking.length > 0)
       return yield* new ApplicationError(
@@ -800,10 +811,9 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         `Loop "${input.loop}" needs ${lacking.map(capability => `\`${capability}\``).join(', ')}, which this Run was not granted; declare ${lacking.length === 1 ? 'it' : 'them'} in the calling Loop's \`lends\``
       )
 
-    // A requester running a Loop by hand grants what it declares; a Child Run never exceeds its parent's grant.
-    const granted = manifest.capabilities.filter(
-      capability => input.parent === undefined || input.parent.granted.includes(capability)
-    )
+    // A requester running a Loop by hand grants what it declares; a Run another Run starts never exceeds its grant.
+    const bound = input.parent?.granted ?? input.startedBy?.granted
+    const granted = manifest.capabilities.filter(capability => bound === undefined || bound.includes(capability))
 
     const repoBinding = yield* repoBindingFor(tx, input)
 
@@ -948,6 +958,7 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
       requestedByUserId: input.requestedByUserId,
       automatic: input.automatic,
       parentRunId: input.parent?.runId,
+      startedByRunId: input.startedBy?.runId,
       releaseSetDue: releaseSetChild?.event,
       repoBinding,
       branch: ownBranch,
@@ -1022,6 +1033,9 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         ...(input.parent === undefined
           ? undefined
           : { parentRunId: input.parent.runId, parentDeferredName: input.parent.deferredName }),
+        ...(input.startedBy === undefined
+          ? undefined
+          : { startedByRunId: input.startedBy.runId, startKey: input.startedBy.startKey }),
         ...(repoBinding === undefined ? undefined : { repoBindingId: repoBinding.id }),
         branch: ownBranch,
         ...(base.baseBranch === undefined ? undefined : { baseBranch: base.baseBranch }),

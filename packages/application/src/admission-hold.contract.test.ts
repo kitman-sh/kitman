@@ -348,7 +348,10 @@ contract('holding Run admissions on a control plane', () => {
 
         expect(yield* runsOf('drain')).toEqual([{ id: admitted.id, status: 'completed', paused: false }])
         expect(yield* runsOf('child')).toHaveLength(1)
+        // Its settling is an Event recorded during the hold, dispatched once the hold is released.
+        expect(yield* queued).toEqual([{ eventType: 'run.settled' }])
         yield* release
+        expect(yield* dispatchHeld).toBe(1)
       }),
     120_000
   )

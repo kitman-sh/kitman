@@ -105,7 +105,7 @@ const notThePm = (missionId: string) =>
   new ApplicationError('not_the_pm', `Only the current PM Run of Mission ${missionId} may change who drives it`)
 
 /** The Run's Delivery Owner, when they are still in its Workspace; a former member reads nothing. */
-const readerOf = (
+export const readerOf = (
   tx: Transaction,
   run: { readonly workspaceId: string; readonly triggerJson: typeof runs.$inferSelect.triggerJson }
 ) =>

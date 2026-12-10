@@ -14,7 +14,15 @@ export const nextEventsDeferred = (step: string) =>
 export type NextEvents = {
   /** Registered Event types only, such as `task.state_changed`, `run.failed` or `run.question_asked`; any other is refused with `UnsupportedEventType`. */
   readonly types: readonly string[]
-  readonly correlate?: { readonly missionId?: string; readonly visionId?: string; readonly parentRunId?: string }
+  readonly correlate?: {
+    readonly missionId?: string
+    readonly visionId?: string
+    readonly parentRunId?: string
+    /** The Runs a Run started with `startRun`, by the starter's id. */
+    readonly startedByRunId?: string
+    /** One Run, by its id. */
+    readonly runId?: string
+  }
   /** The cursor the last read returned; 0 reads from the Workspace's first Event. */
   readonly after: number
   /** An ISO time: with nothing to read, the Step waits for the next matching Event until it, then returns none. */

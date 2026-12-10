@@ -931,6 +931,21 @@ describe('Runner RPC group', () => {
             reaches: ['childRuns'],
             answer: [{ runId: 'child-1', loop: 'build', status: 'completed', paused: false }],
             result: { children: [{ runId: 'child-1', loop: 'build', status: 'completed', paused: false }] }
+          },
+          startRun: {
+            request: { loop: 'plan', input: { missionId: 'mission-1' }, byId: true, idempotencyKey: 'plan:mission-1' },
+            reaches: [
+              'startRun',
+              { step: 's', loop: 'plan', input: { missionId: 'mission-1' }, idempotencyKey: 'plan:mission-1' }
+            ],
+            answer: { runId: 'run-2', status: 'running', startedByRunId: 'run-1' },
+            result: { runId: 'run-2', status: 'running', startedByRunId: 'run-1' }
+          },
+          runResult: {
+            request: { runId: 'run-2' },
+            reaches: ['runResult', { runId: 'run-2' }],
+            answer: { runId: 'run-2', loop: 'plan', status: 'completed', output: { planned: true } },
+            result: { runId: 'run-2', loop: 'plan', status: 'completed', output: { planned: true } }
           }
         } satisfies { readonly [Id in KitmanHostStep['id']]: Case }
 

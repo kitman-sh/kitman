@@ -1613,6 +1613,8 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     pause_child: ['pauseChild'],
     resume_child: ['resumeChild'],
     child_runs: ['childRuns'],
+    start_run: ['startRun'],
+    run_result: ['runResult'],
     merged_change_request: ['mergedChangeRequest'],
     record_revert: ['recordRevert'],
     transcripts: ['transcripts'],

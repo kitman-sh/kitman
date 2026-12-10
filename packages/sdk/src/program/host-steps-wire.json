@@ -2805,6 +2805,12 @@
               },
               "parentRunId": {
                 "type": "string"
+              },
+              "startedByRunId": {
+                "type": "string"
+              },
+              "runId": {
+                "type": "string"
               }
             },
             "additionalProperties": true
@@ -3532,6 +3538,123 @@
           }
         },
         "required": ["proposalId", "visionId", "status", "revision", "mission"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "startRun": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "loop": {
+            "type": "string"
+          },
+          "input": {},
+          "byId": {
+            "type": "boolean"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "missionId": {
+            "type": "string"
+          },
+          "visionId": {
+            "type": "string"
+          }
+        },
+        "required": ["loop", "input"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "running", "blocked", "completed", "failed", "canceled", "expired"]
+          },
+          "startedByRunId": {
+            "type": "string"
+          }
+        },
+        "required": ["runId", "status"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "runResult": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          }
+        },
+        "required": ["runId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "loop": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "running", "blocked", "completed", "failed", "canceled", "expired"]
+          },
+          "parentRunId": {
+            "type": "string"
+          },
+          "startedByRunId": {
+            "type": "string"
+          },
+          "output": {},
+          "outputTooLarge": {
+            "type": "boolean"
+          },
+          "failure": {
+            "type": "object",
+            "properties": {
+              "summary": {
+                "type": "string"
+              },
+              "code": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "required": ["runId", "loop", "status"],
         "additionalProperties": true
       },
       "definitions": {}

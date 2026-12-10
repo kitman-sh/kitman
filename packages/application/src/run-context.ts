@@ -58,6 +58,8 @@ export type RunContextRequest = {
   readonly requestedByUserId: string
   readonly automatic?: { readonly event: Event; readonly when?: { readonly name: string } | undefined } | undefined
   readonly parentRunId?: string | undefined
+  /** The Run whose program started this top-level Run. */
+  readonly startedByRunId?: string | undefined
   /** For a Release a release-set Run calls, the `release.due` Kitman recorded that started that Run. */
   readonly releaseSetDue?: ReleaseDueEvent | undefined
   readonly repoBinding?: typeof repoBindings.$inferSelect | undefined
@@ -68,13 +70,15 @@ export type RunContextRequest = {
 
 const startedByOf = (tx: Reader, request: RunContextRequest): Effect.Effect<RunStarter, Error> =>
   Effect.gen(function* () {
-    if (request.parentRunId !== undefined) {
-      const [parent] = yield* tx.select().from(runs).where(eq(runs.id, request.parentRunId)).limit(1)
+    const starterId = request.parentRunId ?? request.startedByRunId
+
+    if (starterId !== undefined) {
+      const [starter] = yield* tx.select().from(runs).where(eq(runs.id, starterId)).limit(1)
 
       return {
         kind: 'run',
-        runId: request.parentRunId,
-        attended: parent === undefined ? false : yield* attended(tx, parent)
+        runId: starterId,
+        attended: starter === undefined ? false : yield* attended(tx, starter)
       }
     }
 

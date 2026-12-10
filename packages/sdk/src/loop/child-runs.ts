@@ -43,6 +43,15 @@ export const ChildSettled = Schema.Struct({
 
 export type ChildSettled = typeof ChildSettled.Type
 
+/** What any Run's `run.settled` carries: a Child Run's has `parentRunId`, a Run `startRun` started `startedByRunId`. */
+export const RunSettled = Schema.Struct({
+  ...ChildSettled.fields,
+  parentRunId: Schema.optionalKey(Schema.String),
+  startedByRunId: Schema.optionalKey(Schema.String)
+})
+
+export type RunSettled = typeof RunSettled.Type
+
 /** How a test Run's Child Run settles, by the Step that starts it, the next time the parent reads Events. */
 export type ScriptedSettlement = {
   readonly status: ChildSettled['status']
@@ -57,14 +66,50 @@ export const testParentRunId = 'test-run'
 export type TestRunEvents = {
   readonly recorded: RecordedEvent[]
   readonly children: Map<string, ChildRun>
+  /** The top-level Runs `startRun` started, by id, with how each settled. */
+  readonly started: Map<string, StartedInTest>
   readonly settlements: { readonly [step: string]: ScriptedSettlement }
+}
+
+/** A top-level Run a test Run started, by the Step that started it. */
+export type StartedInTest = {
+  readonly runId: string
+  readonly loop: string
+  readonly step: string
+  readonly status: ChildRun['status']
+  readonly settlement?: ScriptedSettlement
 }
 
 export const testRunEvents = (): TestRunEvents => ({
   recorded: [],
   children: new Map(),
+  started: new Map(),
   settlements: {}
 })
+
+/** Records a `run.settled` in a test Run, correlated as Kitman correlates it. */
+export const recordSettledInTest = (
+  test: TestRunEvents,
+  run: { readonly runId: string; readonly loop: string; readonly step?: string },
+  related: { readonly parentRunId: string } | { readonly startedByRunId: string },
+  settlement: ScriptedSettlement
+) =>
+  test.recorded.push({
+    sequence: Math.max(0, ...test.recorded.map(event => event.sequence)) + 1,
+    id: `${runSettledEvent}:${run.runId}`,
+    type: runSettledEvent,
+    occurredAt: '1970-01-01T00:00:00.000Z',
+    correlation: { runId: run.runId, ...related },
+    data: {
+      runId: run.runId,
+      ...related,
+      loop: run.loop,
+      status: settlement.status,
+      ...(run.step === undefined ? undefined : { step: run.step }),
+      ...(settlement.output === undefined ? undefined : { output: settlement.output }),
+      ...(settlement.failure === undefined ? undefined : { failure: settlement.failure })
+    }
+  })
 
 const settleInTest = (test: TestRunEvents, child: ChildRun, settlement: ScriptedSettlement) => {
   test.children.set(child.runId, {
@@ -72,30 +117,32 @@ const settleInTest = (test: TestRunEvents, child: ChildRun, settlement: Scripted
     status: settlement.status,
     paused: false
   })
-  test.recorded.push({
-    sequence: Math.max(0, ...test.recorded.map(event => event.sequence)) + 1,
-    id: `${runSettledEvent}:${child.runId}`,
-    type: runSettledEvent,
-    occurredAt: '1970-01-01T00:00:00.000Z',
-    correlation: { parentRunId: testParentRunId },
-    data: {
-      runId: child.runId,
-      parentRunId: testParentRunId,
-      loop: child.loop,
-      status: settlement.status,
-      ...(child.step === undefined ? undefined : { step: child.step }),
-      ...(settlement.output === undefined ? undefined : { output: settlement.output }),
-      ...(settlement.failure === undefined ? undefined : { failure: settlement.failure })
-    }
-  })
+  recordSettledInTest(test, child, { parentRunId: testParentRunId }, settlement)
 }
 
-/** Settles each running, unpaused Child Run of a test Run that has a scripted settlement, as time passes on a read. */
+/**
+ * Settles each running, unpaused Child Run, and each running Run `startRun` started, of a test Run that has a scripted
+ * settlement, as time passes on a read.
+ */
 export const settleScriptedChildren = (test: TestRunEvents) => {
   for (const child of test.children.values()) {
     const settlement = child.step === undefined ? undefined : test.settlements[child.step]
 
     if (settlement !== undefined && child.status === 'running' && !child.paused) settleInTest(test, child, settlement)
+  }
+
+  for (const started of test.started.values()) {
+    const settlement = test.settlements[started.step]
+
+    if (settlement !== undefined && started.status === 'running') {
+      test.started.set(started.runId, { ...started, status: settlement.status, settlement })
+      recordSettledInTest(
+        test,
+        { runId: started.runId, loop: started.loop },
+        { startedByRunId: testParentRunId },
+        settlement
+      )
+    }
   }
 }
 

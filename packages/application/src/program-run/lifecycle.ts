@@ -44,7 +44,7 @@ import { settleChild, type Transaction } from '../program-journal'
 import { occupationEnded } from '../run-idle'
 import { runFromRow } from '../run.service'
 import { runSettledIn } from '../oversight'
-import { childSettledIn } from '../run-events'
+import { runSettledEventIn } from '../run-events'
 import { claimsSettledIn, dropClaimWaitsIn } from './claims'
 import { discardUploads } from '../run-file-uploads'
 import { claimableRun, leaseHolderServes, unpausedRun } from '../runner-eligibility'
@@ -684,7 +684,7 @@ export const stopIn = (
       yield* buildEndedIn(tx, stopped)
       yield* deployFinishedIn(tx, stopped)
       yield* releaseFinishedIn(tx, stopped)
-      yield* childSettledIn(tx, stopped)
+      yield* runSettledEventIn(tx, stopped)
     }
 
     // Last: it takes the Run's Intent lock, after every Task row this transaction locks.

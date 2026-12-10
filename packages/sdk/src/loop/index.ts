@@ -58,6 +58,7 @@ export {
   pauseChild,
   ResumeChildStep,
   resumeChild,
+  RunSettled,
   runSettledEvent,
   type ScriptedSettlement,
   StartChildStep,
@@ -66,6 +67,17 @@ export {
   StopChildStep,
   stopChild
 } from './child-runs'
+
+export {
+  RunResult,
+  RunResultStep,
+  runResult,
+  StartedRun,
+  StartRunRequest,
+  StartRunStep,
+  startRun,
+  type StartRunOptions
+} from './started-runs'
 
 export * from './green'
 

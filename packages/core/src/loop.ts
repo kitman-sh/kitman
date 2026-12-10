@@ -1027,6 +1027,8 @@ export const Run = Schema.Struct({
   loopVersion: Schema.optionalKey(Schema.String),
   /** A Child Run's parent. */
   parentRunId: Schema.optionalKey(Id),
+  /** The Run whose program started this top-level Run. */
+  startedByRunId: Schema.optionalKey(Id),
   /** Why the Run was launched, such as `pm:retry`. */
   purpose: Schema.optionalKey(RunPurpose),
   /** The earlier Run whose branch and ChangeRequest this Run continues. */

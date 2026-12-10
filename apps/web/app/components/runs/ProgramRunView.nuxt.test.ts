@@ -829,6 +829,32 @@ describe('ProgramRunView header for a finished Run', () => {
   })
 })
 
+describe('ProgramRunView header for a Run another Run started', () => {
+  test('links to the Run that started it', async () => {
+    const started: RunShow = { ...shown, run: { ...shown.run, id: 'run-started', startedByRunId: 'run-pm' } }
+
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) =>
+      (input instanceof Request ? input.url : input.toString()).includes('/overview')
+        ? Response.json(started)
+        : Response.json({ items: [], files: [] })
+    )
+
+    const wrapper = await mountSuspended(ProgramRunView, {
+      props: { runId: 'run-started' },
+      route: '/runs/run-started'
+    })
+
+    await settle()
+
+    const facts = wrapper.get('[aria-label="About this Run"]')
+
+    expect(facts.text()).toContain('Started by Run run-pm')
+    expect(facts.get('a[href="/runs/run-pm"]').text()).toBe('Run run-pm')
+
+    wrapper.unmount()
+  })
+})
+
 describe('ProgramRunView header for a Task’s Run', () => {
   test('links back to Runs and the Task, shortens the branch with a copy button, and marks a retried failure', async () => {
     const reached = {

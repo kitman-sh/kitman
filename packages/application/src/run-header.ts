@@ -167,10 +167,15 @@ export const runHeaderOf = (db: KitmanDb['Service'], run: typeof runs.$inferSele
       ...(run.inputSourcesJson === null || run.inputSourcesJson.length === 0
         ? undefined
         : { inputSources: run.inputSourcesJson }),
-      startedBy:
-        requester === undefined
-          ? { kind: 'event', event: run.triggerJson.event }
-          : { kind: 'person', name: requester.name },
+      // The Run page names the Run that started a Run another Run's program started.
+      ...(run.startedByRunId !== null
+        ? undefined
+        : {
+            startedBy:
+              requester === undefined
+                ? { kind: 'event' as const, event: run.triggerJson.event }
+                : { kind: 'person' as const, name: requester.name }
+          }),
       ...(yield* releaseFacts(db, run, manifest))
     }
   })

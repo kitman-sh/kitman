@@ -110,7 +110,7 @@ describe('startChild', () => {
           settled: [
             expect.objectContaining({
               type: 'run.settled',
-              correlation: { parentRunId: 'test-run' },
+              correlation: { runId: 'test-child/build/build-a', parentRunId: 'test-run' },
               data: {
                 runId: 'test-child/build/build-a',
                 parentRunId: 'test-run',

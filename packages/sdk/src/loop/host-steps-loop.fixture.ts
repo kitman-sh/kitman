@@ -26,6 +26,8 @@ import {
   getMission,
   claimMissionPm,
   releaseMissionPm,
+  runResult,
+  startRun,
   note,
   openChangeRequests,
   pauseChild,
@@ -145,6 +147,11 @@ export const hostStepsLoop = defineLoop({
             listed: yield* childRuns('children'),
             stopped: yield* stopChild('stopped', child.runId, 'Done')
           }
+        }),
+        started: yield* Effect.gen(function* () {
+          const started = yield* startRun('start-run', { id: 'plan' }, {})
+
+          return { started, result: yield* runResult('run-result', started.runId) }
         })
       }
     })

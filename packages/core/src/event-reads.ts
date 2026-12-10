@@ -29,7 +29,7 @@ export const runQuestionAskedEvent = 'run.question_asked'
 /** Nothing occupies a running Run any more, so nothing will move it; only Kitman records it. */
 export const runIdleEvent = 'run.idle'
 
-/** A Child Run reached a terminal status, correlated by its parent; only Kitman records it. */
+/** A Run reached a terminal status, correlated by its id and its parent or the Run that started it; only Kitman records it. */
 export const runSettledEvent = 'run.settled'
 
 const runInMission: readonly EventSubject[] = [
@@ -90,7 +90,7 @@ const registry = new Map<string, ReadableEventType>(Object.entries(readableEvent
 export const readableEventType = (type: string) => registry.get(type)
 
 /** The correlation keys `nextEvents` may narrow by; an Event correlated to several of one key holds them as a list. */
-export const eventCorrelationKeys = ['missionId', 'visionId', 'parentRunId'] as const
+export const eventCorrelationKeys = ['missionId', 'visionId', 'parentRunId', 'startedByRunId', 'runId'] as const
 
 export type EventCorrelation = { readonly [Key in (typeof eventCorrelationKeys)[number]]?: string }
 

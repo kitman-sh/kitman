@@ -2140,6 +2140,10 @@ export const runs = pgTable(
     /** A Child Run's parent, and the deferred its result resolves there. */
     parentRunId: text('parent_run_id'),
     parentDeferredName: text('parent_deferred_name'),
+    /** The Run whose program started this top-level Run with `startRun`. */
+    startedByRunId: text('started_by_run_id'),
+    /** What a repeated `startRun` finds this Run by: its Delivery Owner's idempotency key, or its starter's Step. */
+    startKey: text('start_key'),
     repoBindingId: text('repo_binding_id'),
     /** The Run's TaskBranch, which its write Steps push to. */
     branch: text('branch'),
@@ -2171,6 +2175,9 @@ export const runs = pgTable(
       .on(table.workspaceId, table.status, table.updatedAt)
       .where(sql`${table.teamId} IS NULL`),
     uniqueIndex('runs_id_task_uidx').on(table.id, table.taskId),
+    uniqueIndex('runs_workspace_start_key_uidx')
+      .on(table.workspaceId, table.startKey)
+      .where(sql`${table.startKey} IS NOT NULL`),
     index('runs_parent_idx').on(table.parentRunId),
     // What a Kit's removal, the hourly bundle prune and the bundle foreign key ask: whether any Run still holds one.
     index('runs_kit_version_idx').on(table.kitVersionId),

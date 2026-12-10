@@ -221,40 +221,55 @@ const settledOutput = (output: RunRow['outputJson']) => {
     : { outputTooLarge: true }
 }
 
+/** What a settled Run's `run.settled` and `runResult` say of how it ended. */
+export const settledResultOf = (tx: Transaction, run: RunRow) =>
+  Effect.gen(function* () {
+    const record = run.status === 'failed' ? yield* readRunFailure(tx, run.id) : undefined
+    const failureCode = record === undefined ? undefined : runFailureStep(record).errorClass
+
+    const failure = {
+      ...(run.failureSummary === null ? undefined : { summary: run.failureSummary }),
+      ...(failureCode === undefined ? undefined : { code: failureCode })
+    }
+
+    return {
+      ...settledOutput(run.outputJson),
+      ...(run.status === 'completed' || Object.keys(failure).length === 0 ? undefined : { failure })
+    }
+  })
+
 /**
- * Records `run.settled` for a Child Run that just reached a terminal status, correlated by its parent, in the
- * transaction of that transition. Each terminal transition records one; a Run that is not a child records none.
+ * Records `run.settled` for a Run that just reached a terminal status, in the transaction of that transition,
+ * correlated by its id and by its parent, or by the Run that started it with `startRun`. Each terminal transition
+ * records one.
  */
-export const childSettledIn = (tx: Transaction, run: RunRow) =>
-  run.parentRunId === null || !terminalStatuses.includes(run.status)
+export const runSettledEventIn = (tx: Transaction, run: RunRow) =>
+  !terminalStatuses.includes(run.status)
     ? Effect.void
     : Effect.gen(function* () {
-        const record = run.status === 'failed' ? yield* readRunFailure(tx, run.id) : undefined
-        const failureCode = record === undefined ? undefined : runFailureStep(record).errorClass
         const at = run.completedAt ?? run.updatedAt
         const step = parentStepOf(run.parentDeferredName)
 
-        const failure = {
-          ...(run.failureSummary === null ? undefined : { summary: run.failureSummary }),
-          ...(failureCode === undefined ? undefined : { code: failureCode })
+        const related = {
+          ...(run.parentRunId === null ? undefined : { parentRunId: run.parentRunId }),
+          ...(run.startedByRunId === null ? undefined : { startedByRunId: run.startedByRunId })
         }
 
         const event = runEvent(run, {
           eventType: runSettledEvent,
           at,
-          // A resumed Child Run that settles again settles anew.
+          // A resumed Run that settles again settles anew.
           occurrence: String(at.getTime()),
           subjects: {},
           data: {
             runId: run.id,
-            parentRunId: run.parentRunId,
+            ...related,
             loop: run.loopId,
             status: run.status,
             ...(step === undefined ? undefined : { step }),
-            ...settledOutput(run.outputJson),
-            ...(run.status === 'completed' || Object.keys(failure).length === 0 ? undefined : { failure })
+            ...(yield* settledResultOf(tx, run))
           }
         })
 
-        yield* intakeIn(tx, yield* storeEventIn(tx, { ...event, correlation: { parentRunId: run.parentRunId } }))
+        yield* intakeIn(tx, yield* storeEventIn(tx, { ...event, correlation: { runId: run.id, ...related } }))
       })

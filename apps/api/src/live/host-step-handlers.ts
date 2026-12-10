@@ -398,6 +398,10 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
     resumeChild: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.resumeChild(lease, request)),
     childRuns: (_request, { lease, options }) =>
-      journal(options.clientId, lease, store => Effect.map(store.childRuns(lease), children => ({ children })))
+      journal(options.clientId, lease, store => Effect.map(store.childRuns(lease), children => ({ children }))),
+    startRun: ({ byId: _byId, ...request }, { lease, step, options }) =>
+      journal(options.clientId, lease, store => store.startRun(lease, { step, ...request })),
+    runResult: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.runResult(lease, request))
   } satisfies HostStepHandlers<KitmanHostStep, StepCaller, never>
 }

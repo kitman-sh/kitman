@@ -89,16 +89,22 @@ const byDefault = (question: { readonly id: string; readonly defaultValue: strin
   byDefault: true
 })
 
-/** Whether a person started the Run, or the Run it is a Child of: a Schedule or an Event attends to nothing. */
+/**
+ * Whether a person started the Run, or the Run it is a Child of or was started by: a Schedule or an Event attends to
+ * nothing.
+ */
 export const attended = (tx: Pick<Transaction, 'select'>, run: typeof runs.$inferSelect) =>
   Effect.gen(function* () {
     let current = run
 
-    for (let depth = 0; current.parentRunId !== null && depth < 32; depth++) {
-      const [parent] = yield* tx.select().from(runs).where(eq(runs.id, current.parentRunId)).limit(1)
+    for (let depth = 0; depth < 32; depth++) {
+      const starterId = current.parentRunId ?? current.startedByRunId
 
-      if (parent === undefined) break
-      current = parent
+      if (starterId === null) break
+      const [starter] = yield* tx.select().from(runs).where(eq(runs.id, starterId)).limit(1)
+
+      if (starter === undefined) break
+      current = starter
     }
 
     return current.triggerJson.event === 'manual.requested'

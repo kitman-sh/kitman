@@ -121,7 +121,7 @@ import { dispatchPushes, pushDevices, PushSender } from './push'
 import { deployedLoop } from './deployed-loop.test-support'
 import { RunOperations, RunOperationsLive, type RunOperationsValue } from './run-operations'
 import type { EventRead, MissionScope, ProgramOutcome } from './program-run.store'
-import { childSettledIn } from './run-events'
+import { runSettledEventIn } from './run-events'
 import { storeEventIn } from './event.service'
 import { intakeIn } from './program-events'
 import { expireEventWaits } from './event-waits'
@@ -13587,6 +13587,207 @@ contract('ProgramRunStore journal against Postgres', () => {
       })
     )
 
+    describe('top-level Runs a Run starts with startRun', () => {
+      const settledAfter = (lease: ProgramLease, after: number, correlate: EventRead['correlate']) =>
+        readAfter(lease, after, { types: [runSettledEvent], ...(correlate === undefined ? undefined : { correlate }) })
+
+      /** The cursor past every `run.settled` recorded so far. */
+      const settledCursor = (lease: ProgramLease) =>
+        Effect.gen(function* () {
+          let batch = yield* readAfter(lease, 0, { types: [runSettledEvent] })
+
+          while (batch.more === true) batch = yield* readAfter(lease, batch.cursor, { types: [runSettledEvent] })
+
+          return batch.cursor
+        })
+
+      const startRun = (lease: ProgramLease, step: string, idempotencyKey?: string) =>
+        withStore(store =>
+          store.startRun(lease, {
+            step,
+            loop: loopSlug,
+            input: { name: step },
+            ...(idempotencyKey === undefined ? undefined : { idempotencyKey })
+          })
+        )
+
+      it.live(
+        'a later Run starting with the same idempotency key follows the first Run by its id and reads its result',
+        () =>
+          Effect.gen(function* () {
+            const first = yield* run(admit())
+            const firstLease = leaseOf(yield* run(claimRun(first.id)))
+            const key = `plan:${createId()}`
+            const started = yield* run(startRun(firstLease, 'plan', key))
+
+            expect(started).toEqual({ runId: expect.any(String), status: 'running', startedByRunId: first.id })
+
+            const startedLease = leaseOf(yield* run(claimRun(started.runId)))
+            const second = yield* run(admit())
+            const secondLease = leaseOf(yield* run(claimRun(second.id)))
+            const cursor = yield* run(settledCursor(secondLease))
+
+            expect(yield* run(startRun(secondLease, 'replan', key))).toEqual(started)
+            expect(yield* run(withStore(store => store.runResult(secondLease, { runId: started.runId })))).toEqual({
+              runId: started.runId,
+              loop: loopSlug,
+              status: 'running',
+              startedByRunId: first.id
+            })
+
+            yield* run(
+              withStore(store => store.finish(startedLease, { status: 'completed', output: { planned: true } }))
+            )
+
+            const batch = yield* run(settledAfter(secondLease, cursor, { runId: started.runId }))
+
+            expect(batch.events.map(event => ({ correlation: event.correlation, data: event.data }))).toEqual([
+              {
+                correlation: { runId: started.runId, startedByRunId: first.id },
+                data: {
+                  runId: started.runId,
+                  startedByRunId: first.id,
+                  loop: loopSlug,
+                  status: 'completed',
+                  output: { planned: true }
+                }
+              }
+            ])
+            expect(
+              (yield* run(settledAfter(secondLease, cursor, { startedByRunId: first.id }))).events.map(
+                event => event.data.runId
+              )
+            ).toEqual([started.runId])
+            expect(yield* run(withStore(store => store.runResult(secondLease, { runId: started.runId })))).toEqual({
+              runId: started.runId,
+              loop: loopSlug,
+              status: 'completed',
+              startedByRunId: first.id,
+              output: { planned: true }
+            })
+          })
+      )
+
+      it.live('refuses a Loop that needs a capability the starting Run was not granted', () =>
+        Effect.gen(function* () {
+          const starter = yield* run(admit())
+          const lease = leaseOf(yield* run(claimRun(starter.id)))
+
+          const refusal = yield* run(
+            Effect.flip(withStore(store => store.startRun(lease, { step: 'writes', loop: writerSlug, input: {} })))
+          )
+
+          expect(refusal instanceof ApplicationError ? refusal.code : refusal).toBe('loop_capability_missing')
+          expect(
+            yield* run(withDb(db => db.select({ id: runs.id }).from(runs).where(eq(runs.startedByRunId, starter.id))))
+          ).toEqual([])
+        })
+      )
+
+      it.live("a Run an unattended Run starts is unattended, and takes a Question's default at once", () =>
+        Effect.gen(function* () {
+          const starter = yield* run(admit())
+
+          yield* run(
+            withDb(db =>
+              db
+                .update(runs)
+                .set({
+                  triggerJson: {
+                    event: 'schedule.fired',
+                    eventId: createId(),
+                    occurredAt: toIso(wallClockMillis()),
+                    metadata: { requestedByUserId: 'user-1' }
+                  }
+                })
+                .where(eq(runs.id, starter.id))
+            )
+          )
+
+          const started = yield* run(startRun(leaseOf(yield* run(claimRun(starter.id))), 'unattended'))
+          const startedLease = leaseOf(yield* run(claimRun(started.runId)))
+
+          const question = yield* run(
+            withStore(store =>
+              store.putQuestion(startedLease, {
+                step: 'fix',
+                prompt: 'Start a fix?',
+                options: ['Start a fix', 'Not now'],
+                default: 'Not now',
+                deferredName: 'ask/fix'
+              })
+            )
+          )
+
+          expect(question).toMatchObject({ status: 'answered', answer: { value: 'Not now', byDefault: true } })
+        })
+      )
+
+      it.live('two Runs starting at once with the same idempotency key get the one Run', () =>
+        Effect.gen(function* () {
+          const [first, second] = yield* Effect.all([run(admit()), run(admit())])
+          const firstLease = leaseOf(yield* run(claimRun(first.id)))
+          const secondLease = leaseOf(yield* run(claimRun(second.id)))
+          const key = `plan:${createId()}`
+
+          const [a, b] = yield* Effect.all(
+            [run(startRun(firstLease, 'plan', key)), run(startRun(secondLease, 'plan', key))],
+            {
+              concurrency: 2
+            }
+          )
+
+          expect(b.runId).toBe(a.runId)
+        })
+      )
+
+      it.live(
+        'records run.settled with no Output for a started Run that expires, and a replayed start starts nothing',
+        () =>
+          Effect.gen(function* () {
+            const starter = yield* run(admit())
+            const lease = leaseOf(yield* run(claimRun(starter.id)))
+            const cursor = yield* run(settledCursor(lease))
+            const started = yield* run(startRun(lease, 'expires'))
+
+            expect(yield* run(startRun(lease, 'expires'))).toEqual(started)
+
+            const expire = Effect.flatMap(KitmanDb, db =>
+              db.transaction(tx =>
+                Effect.gen(function* () {
+                  const [expired] = yield* tx
+                    .update(runs)
+                    .set({ status: 'expired', completedAt: toDate(wallClockMillis()) })
+                    .where(eq(runs.id, started.runId))
+                    .returning()
+
+                  if (expired === undefined) return yield* Effect.die('no expired Run')
+                  yield* runSettledEventIn(tx, expired)
+                })
+              )
+            )
+
+            yield* run(expire)
+
+            expect(
+              (yield* run(settledAfter(lease, cursor, { startedByRunId: starter.id }))).events.map(event => event.data)
+            ).toEqual([{ runId: started.runId, startedByRunId: starter.id, loop: loopSlug, status: 'expired' }])
+            expect(yield* run(startRun(lease, 'expires'))).toEqual({ ...started, status: 'expired' })
+
+            const startedRows = yield* run(
+              withDb(db =>
+                db
+                  .select({ id: runs.id, parentRunId: runs.parentRunId })
+                  .from(runs)
+                  .where(eq(runs.startedByRunId, starter.id))
+              )
+            )
+
+            expect(startedRows).toEqual([{ id: started.runId, parentRunId: null }])
+          })
+      )
+    })
+
     describe('Child Runs a Run starts without awaiting them', () => {
       const settledAfter = (lease: ProgramLease, after: number, parentRunId: string) =>
         readAfter(lease, after, { types: [runSettledEvent], correlate: { parentRunId } })
@@ -13634,7 +13835,7 @@ contract('ProgramRunStore journal against Postgres', () => {
           ).toEqual([
             {
               type: 'run.settled',
-              correlation: { parentRunId: parent.id },
+              correlation: { runId: started.runId, parentRunId: parent.id },
               data: {
                 runId: started.runId,
                 parentRunId: parent.id,
@@ -13671,9 +13872,9 @@ contract('ProgramRunStore journal against Postgres', () => {
                   .returning()
 
                 if (expired === undefined) return yield* Effect.die('no expired child')
-                yield* childSettledIn(tx, expired)
+                yield* runSettledEventIn(tx, expired)
                 // The same transition recorded again is the one Event.
-                yield* childSettledIn(tx, expired)
+                yield* runSettledEventIn(tx, expired)
               })
             )
           )

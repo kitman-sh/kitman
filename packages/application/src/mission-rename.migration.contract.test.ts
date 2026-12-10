@@ -106,6 +106,8 @@ const runPurposeMigration = '20261209200641_run_purpose'
 
 const idleReportedMigration = '20261209210250_run_idle_reported'
 
+const runStartedByMigration = '20261210082141_run_started_by'
+
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
 contract('the Mission rename migration', () => {
@@ -223,7 +225,9 @@ contract('the Mission rename migration', () => {
       // The Run the retry reads has the columns later migrations add.
       yield* run(
         Effect.flatMap(Migrations, migrations =>
-          Effect.forEach([runPurposeMigration, idleReportedMigration], name => migrations.apply(name))
+          Effect.forEach([runPurposeMigration, idleReportedMigration, runStartedByMigration], name =>
+            migrations.apply(name)
+          )
         )
       )
 
@@ -294,12 +298,13 @@ const releaseDue = (): Event => {
 contract('the Mission rename runbook', () => {
   const { runtime, run, apply } = controlPlane()
 
-  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes and idle reports. */
+  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports and Run starters. */
   const later = [
     '20261208120000_event_sequence',
     '20261209113502_event_wait_kind',
     runPurposeMigration,
-    idleReportedMigration
+    idleReportedMigration,
+    runStartedByMigration
   ]
 
   const check = run(missionCutoverCheck([]))
