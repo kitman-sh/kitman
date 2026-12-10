@@ -2781,6 +2781,31 @@ export const herdrRunnerRootDir = Effect.gen(function* () {
   return root
 })
 
+/** What a sandbox hides of this machine's Runner state, and the toolchains it keeps readable. */
+const runnerStatePaths = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const { homeDirectories } = yield* agentRuntime
+  const runnerRootDir = yield* herdrRunnerRootDir
+  const authStore = yield* userAuthPath
+  const searchPath = yield* Config.String('PATH').pipe(Config.withDefault(''))
+  const kitmanOnPath = Bun.which('kitman')
+
+  // A Harness in srt starts `kitman mcp run`, whose install a link on PATH may point to.
+  const kitmanInstall =
+    kitmanOnPath === null
+      ? []
+      : [path.dirname(yield* fs.realPath(kitmanOnPath).pipe(Effect.orElseSucceed(() => kitmanOnPath)))]
+
+  return {
+    workRoot: path.join(runnerRootDir, '.kitman'),
+    bundleCache: yield* bundleCacheDir,
+    kitmanConfigDir: path.dirname(authStore),
+    authStore,
+    toolchain: homeDirectories([...searchPath.split(':'), ...kitmanInstall], homedir())
+  }
+})
+
 /** Measures the free space of the filesystems paths are on; tests substitute a disk, so the host's own cannot show. */
 export const RunnerDiskSpaceMeter = Context.Reference<
   Effect.Effect<
@@ -2960,7 +2985,6 @@ function startCanonicalHerdrRunnerCommand(input: {
       herdrRunnerCapabilities,
       herdrRunnerCapabilitiesForRepoBinding,
       harnessesInSrt,
-      homeDirectories,
       checkThreadBudget,
       runnerVerificationCap,
       readBytes,
@@ -3179,23 +3203,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     const bundleCache = yield* bundleCacheDir
     yield* fs.makeDirectory(bundleCache, { recursive: true })
 
-    const authStore = yield* userAuthPath
-    const searchPath = yield* Config.String('PATH').pipe(Config.withDefault(''))
-    const kitmanOnPath = Bun.which('kitman')
-
-    // A Harness in srt starts `kitman mcp run`, whose install a link on PATH may point to.
-    const kitmanInstall =
-      kitmanOnPath === null
-        ? []
-        : [path.dirname(yield* fs.realPath(kitmanOnPath).pipe(Effect.orElseSucceed(() => kitmanOnPath)))]
-
-    const runnerState = {
-      workRoot: path.join(runnerRootDir, '.kitman'),
-      bundleCache,
-      kitmanConfigDir: path.dirname(authStore),
-      authStore,
-      toolchain: homeDirectories([...searchPath.split(':'), ...kitmanInstall], homedir())
-    }
+    const runnerState = yield* runnerStatePaths
 
     const { dockerRoot } = machine
     const measureDiskSpace = yield* yield* RunnerDiskSpaceMeter
@@ -5915,9 +5923,22 @@ const currentRepoBinding = (client: Effect.Success<ReturnType<typeof loopClientF
     return binding
   })
 
+const loadVerify = Effect.promise(() => import('./verify'))
+
 function verifyCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
-    const command = parseCommand(args.length === 1 ? [...args, 'list'] : args)
+    if (args[1] === 'run')
+      return yield* (yield* loadVerify).verifyRunCommand(args.slice(2), {
+        apiUrl: resolveApiUrl,
+        runner: runnerStatePaths
+      })
+
+    const approved = args[1] === 'list' && args.includes('--approved')
+
+    if ((args[1] === undefined || args[1] === 'list') && !approved)
+      return yield* (yield* loadVerify).verifyListCommand(args.slice(2))
+
+    const command = parseCommand(approved ? args.filter(arg => arg !== '--approved') : args)
     const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
     const workspaceId = yield* activeWorkspaceId(command.flags)
     const binding = yield* currentRepoBinding(client, workspaceId)

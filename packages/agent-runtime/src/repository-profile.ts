@@ -3,7 +3,8 @@ import type { RepositoryProfile } from '@kitman-sh/sdk/repository'
 import {
   evaluateRepositoryConfig,
   findRepositoryConfig,
-  RepositoryConfigInvalid
+  RepositoryConfigInvalid,
+  resolveRepositoryConfig
 } from '@kitman-sh/sdk/repository/evaluate'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -177,6 +178,68 @@ export const profileAtBase = (source: ProfileSource, checkouts: RunCheckouts) =>
     if (!gone) return yield* Effect.failCause(atBase.cause)
 
     return yield* readRepositoryProfile(yield* at(), source.repoBinding.pathPrefix)
+  })
+
+/** A check with the file it comes from. */
+export type LocalCheck = RepositoryCheck & { readonly source: string }
+
+/**
+ * The checks the working tree at `checkout` resolves at `pathPrefix`, as a verification runs them, each with where it
+ * comes from: its `kitman.config.ts`, a config that extends, or the task runner file of a conventional task, at the
+ * checkout's root when `pathPrefix` has none. With them, what a verification gives them: the `setup` command, the
+ * hosts they may reach and the checks given a Postgres.
+ */
+export const readLocalChecks = (checkout: string, pathPrefix: string) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path
+    const found = yield* findRepositoryConfig(checkout, pathPrefix)
+
+    if (Option.isNone(found)) {
+      const directory = path.normalize(pathPrefix === '' ? '.' : pathPrefix)
+
+      const here = {
+        directory: directory === '.' ? '' : directory,
+        conventions: yield* readConventions(checkout, directory)
+      }
+
+      const read =
+        here.directory === '' || here.conventions.checks.length > 0
+          ? here
+          : { directory: '', conventions: yield* readConventions(checkout, '.') }
+
+      return {
+        checks: read.conventions.checks.map(({ name, command, source }): LocalCheck => ({
+          name,
+          command,
+          ...inDirectory(read.directory),
+          source
+        })),
+        setup: yield* profileCommand(read, 'setup'),
+        network: [],
+        postgresChecks: undefined
+      }
+    }
+
+    const resolved = yield* resolveRepositoryConfig(checkout, found.value)
+    const directory = path.dirname(found.value)
+
+    const read: ReadProfile = {
+      file: found.value,
+      directory: directory === '.' ? '' : directory,
+      profile: resolved.profile
+    }
+
+    const checks = yield* profileChecks(read)
+
+    return {
+      checks: checks.map((check): LocalCheck => ({
+        ...check,
+        source: resolved.sources.checks[check.name] ?? read.file
+      })),
+      setup: yield* profileCommand(read, 'setup'),
+      network: profileNetwork(read.profile),
+      postgresChecks: postgresChecks(read.profile)
+    }
   })
 
 /** The read's `kitman.config.ts` Profile; none for conventional tasks, which give no hosts or constraints. */

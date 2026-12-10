@@ -102,7 +102,7 @@ export const agentNetworkAllowlist = (input: {
   readonly apiUrl: string
   readonly storageOrigin?: string | undefined
   readonly providerHosts: readonly string[]
-  readonly repoBindingHost?: string
+  readonly repoBindingHost?: string | undefined
   readonly agent?: AgentSandboxNetwork
   /** The hosts the Step's Team and RepoBinding allow. */
   readonly allowed?: readonly string[]
@@ -126,7 +126,7 @@ export const agentNetworkAllowlist = (input: {
 export const verificationNetworkAllowlist = (input: {
   readonly apiUrl: string
   readonly storageOrigin?: string | undefined
-  readonly repoBindingHost: string
+  readonly repoBindingHost: string | undefined
   readonly hosts?: readonly string[]
 }) => agentNetworkAllowlist({ ...input, providerHosts: [], agent: { hosts: input.hosts ?? [] } })
 

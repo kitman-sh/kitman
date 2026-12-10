@@ -49,6 +49,7 @@ import * as Schema from 'effect/Schema'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
 import * as Stream from 'effect/Stream'
+import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as HttpClient from 'effect/http/HttpClient'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import {
@@ -129,6 +130,8 @@ export type VerificationSandbox = {
   readonly runner: RunnerStatePaths
   /** Hosts beyond Kitman, the registries and the git host that the Runner's owner lets checks reach. */
   readonly hosts?: readonly string[]
+  /** Paths beyond the checkout its checks may read, such as the git directory a worktree's objects are in. */
+  readonly readable?: readonly string[]
 } & (
   | {
       readonly backend: 'srt'
@@ -308,7 +311,8 @@ const postgresRoute = (backend: 'srt' | 'docker', postgres: CheckDatabase | unde
 
 /** What a check's sandbox reads of the work it runs for. */
 type SandboxedWork = Pick<VerificationWorkUnit, 'id' | 'storageOrigin' | 'hosts'> & {
-  readonly repoBinding: Pick<VerificationWorkUnit['repoBinding'], 'id' | 'host'>
+  /** `host` is the git host a sandboxed check may reach; none for a checkout without a remote. */
+  readonly repoBinding: { readonly id: string; readonly host: string | undefined }
 }
 
 /** A check's policy: its Run's agent read rules, its checkout writable, and Kitman, registries and the git host. */
@@ -324,6 +328,7 @@ const checkSandboxPolicy = (
   ...runnerStateSandboxPolicy(sandbox.runner, [
     repositoryClone(sandbox.runner.workRoot, work.repoBinding.id),
     checkout,
+    ...(sandbox.readable ?? []),
     ...(docker === undefined ? [] : [docker.clientDir]),
     ...(docker?.route.kind === 'relay' ? docker.route.encoder : [])
   ]),
@@ -632,12 +637,17 @@ type CheckServices = {
   readonly secrets?: CheckSecrets
 }
 
-/** The Secrets of a verification's checks: held as references when `sandboxed`, else as values. */
-type CheckSecrets = {
-  readonly values: Readonly<Record<string, string>>
-  readonly destinations: Readonly<Record<string, SecretDestination>>
-  readonly sandboxed: boolean
-}
+/**
+ * The Secrets of a verification's checks: held as references when `sandboxed`, else as values; or the values of a
+ * person's own environment variables, which name no host.
+ */
+type CheckSecrets =
+  | {
+      readonly values: Readonly<Record<string, string>>
+      readonly destinations: Readonly<Record<string, SecretDestination>>
+      readonly sandboxed: boolean
+    }
+  | { readonly values: Readonly<Record<string, string>>; readonly fromEnvironment: true }
 
 const decodeListeningPort = Schema.decodeUnknownEffect(Schema.Struct({ port: Schema.Finite }))
 
@@ -1098,12 +1108,19 @@ const heldSecrets = (check: RepositoryCheck, secrets: CheckSecrets | undefined) 
     const missing = names.filter(name => secrets?.values[name] === undefined)
 
     if (secrets === undefined || missing.length > 0)
-      return { failed: `Kitman delivered no value for the Secrets ${missing.join(', ')} that ${check.name} names.` }
+      return {
+        failed:
+          secrets !== undefined && 'fromEnvironment' in secrets
+            ? `No environment variable gives the Secrets ${missing.join(', ')} that ${check.name} names.`
+            : `Kitman delivered no value for the Secrets ${missing.join(', ')} that ${check.name} names.`
+      }
 
     const values = Object.fromEntries(names.map(name => [name, secrets.values[name] ?? '']))
     const reserved = threadBudgetCollision('Secrets', names)
 
     if (reserved !== undefined) return { failed: reserved }
+
+    if ('fromEnvironment' in secrets) return { env: values, exposed: Object.values(values) }
 
     const bound = yield* Effect.result(requireSecretHosts(values, secrets.destinations))
 
@@ -1146,6 +1163,160 @@ const runChecks = <E, R>(
 
     return yield* Effect.forEach(due, check => runCheck(worktree, check, run, keeper, services, postgres))
   })
+
+/**
+ * Writes text as it comes with each Secret value replaced, one split across writes too: the end of each write is held
+ * back until it is too short to start a value, and `end` writes what is held.
+ */
+const redactingWriter = (values: readonly string[], write: (text: string) => Effect.Effect<void>) => {
+  const replaced = replacingSecrets(values)
+  const held = Math.max(0, (longestFirst(values)[0]?.length ?? 0) - 1)
+  let carry = ''
+
+  return {
+    write: (chunk: string) =>
+      Effect.suspend(() => {
+        const text = replaced(carry + chunk)
+        const cut = Math.max(0, text.length - held)
+        carry = text.slice(cut)
+
+        return cut === 0 ? Effect.void : write(text.slice(0, cut))
+      }),
+    end: Effect.suspend(() => {
+      const rest = carry
+      carry = ''
+
+      return rest === '' ? Effect.void : write(rest)
+    })
+  }
+}
+
+/**
+ * Runs `checks` in a person's own `checkout` as a verification runs them at its head: its `setup`, else what its
+ * devcontainer or lockfiles install, the Postgres the checks ask for, then each check, on the host unless `sandbox` is
+ * given. A check's Secrets are the values given for them in `secrets`. A check that cannot start fails, saying why.
+ * Nothing is compared with a baseline or kept.
+ */
+export const runLocalChecks = (input: {
+  readonly checkout: string
+  readonly checks: readonly RepositoryCheck[]
+  readonly setup: SetupStep | undefined
+  /** The checks the Repository Profile gives a Postgres; without a Profile, `checkServicesFile` says. */
+  readonly postgresChecks?: readonly string[] | undefined
+  /** The hosts the Repository Profile lets its checks reach beyond the default. */
+  readonly network: readonly string[]
+  readonly secrets: Readonly<Record<string, string>>
+  /** The host of the repository's git remote, which a sandboxed check may reach; none without one. */
+  readonly repositoryHost: string | undefined
+  readonly sandbox?: VerificationSandbox
+  readonly postgres?: StartCheckPostgres
+  readonly onCheck?: (check: RepositoryCheck) => Effect.Effect<void>
+  /** Each command's output as it prints it, with the `secrets` values replaced. */
+  readonly onOutput?: (text: string) => Effect.Effect<void>
+}) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const id = `verify-run-${SecureRandom.uuidV4Unsafe()}`
+    const cache = yield* tempDirectoryScoped(fs, { prefix: 'kitman-verify-cache-' })
+    const inherited = yield* inheritedEnvironment(srtInheritedEnv)
+    const work = { id, repoBinding: { id: 'local', host: input.repositoryHost }, hosts: input.network }
+    const run = checkRunner(work, input.sandbox, cache, inherited, undefined, undefined)(input.checkout)
+    const { onOutput } = input
+    const exposed = Object.values(input.secrets)
+
+    const shown =
+      onOutput === undefined
+        ? run
+        : (call: CheckCall) =>
+            Effect.gen(function* () {
+              const writer = redactingWriter(exposed, onOutput)
+              const text = new TextDecoder()
+
+              const ran = yield* run({
+                ...call,
+                onOutput: chunk =>
+                  Effect.andThen(
+                    call.onOutput?.(chunk) ?? Effect.void,
+                    writer.write(text.decode(chunk, { stream: true }))
+                  )
+              })
+
+              yield* writer.write(text.decode())
+              yield* writer.end
+
+              return ran
+            })
+
+    const { sandbox } = input
+
+    const checkNetwork =
+      sandbox === undefined || sandbox.backend === undefined
+        ? 'open'
+        : checkSandboxPolicy(work, sandbox, input.checkout, cache, [cache], []).network
+
+    const network = checkNetwork === 'open' ? 'open' : { hosts: checkNetwork.hosts }
+
+    const services: CheckServices = {
+      id,
+      backend: sandbox?.backend,
+      platform: (sandbox?.backend === 'srt' ? sandbox.platform : undefined) ?? process.platform,
+      postgres: input.postgres,
+      docker: undefined,
+      network,
+      secrets: { values: input.secrets, fromEnvironment: true },
+      ...(input.postgresChecks === undefined ? undefined : { postgresChecks: input.postgresChecks })
+    }
+
+    if (input.checks.length === 0) return []
+
+    yield* installIn(input.checkout, shown, input.setup)
+
+    const postgres = yield* startedCheckPostgres(input.checkout, services, shown, input.checks).pipe(
+      Effect.catchTag('ServicesUnavailable', error => Effect.succeed({ unavailable: error.message }))
+    )
+
+    const startedPostgres = postgres !== undefined && 'unavailable' in postgres ? undefined : postgres
+
+    const unstarted = (check: RepositoryCheck) => {
+      if (check.pipeline === true && sandbox?.backend !== undefined)
+        return `The pipeline check ${check.name} runs with Docker, which kitman verify run --sandbox cannot give it; run it without --sandbox to use this machine's Docker.`
+
+      if (postgres === undefined || !('unavailable' in postgres)) return undefined
+
+      return input.postgresChecks === undefined || input.postgresChecks.includes(check.name)
+        ? postgres.unavailable
+        : undefined
+    }
+
+    return yield* Effect.forEach(input.checks, check =>
+      Effect.andThen(
+        input.onCheck?.(check) ?? Effect.void,
+        Effect.suspend(() => {
+          const reason = unstarted(check)
+
+          if (reason !== undefined) return Effect.succeed(unstartedEvidence(check, reason))
+
+          // On the host a pipeline check reaches this machine's own Docker, as gitlab-ci-local does for a person.
+          const local = check.pipeline === true ? { ...check, pipeline: false } : check
+
+          return runCheck(input.checkout, local, shown, undefined, services, startedPostgres).pipe(
+            Effect.map(ran => ran.evidence),
+            Effect.catchTag('ServicesUnavailable', error => Effect.succeed(unstartedEvidence(check, error.message)))
+          )
+        })
+      )
+    )
+  }).pipe(Effect.scoped)
+
+/** A check that could not start, failed with why. */
+const unstartedEvidence = (check: RepositoryCheck, reason: string): CheckEvidence & { readonly tests: CheckTests } => ({
+  name: check.name,
+  command: check.command,
+  status: 'failed',
+  durationMs: 0,
+  outputTail: redactedOutputTail(reason, 2_000),
+  tests: checkTests([])
+})
 
 const maxCheckFileIds = 51
 

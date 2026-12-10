@@ -5,4 +5,6 @@ export class CliError extends Data.TaggedError('CliError')<{
   readonly message: string
   readonly status?: number
   readonly cause?: unknown
+  /** What `--json` prints of the failure besides its message. */
+  readonly details?: unknown
 }> {}

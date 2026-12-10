@@ -1,0 +1,286 @@
+import { describe, expect, it } from '@effect/vitest'
+import { GitSourceLocation } from '@kitman-sh/sdk/build'
+import { decodeJsonStringSync } from '@kitman/core/json'
+import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import { runEffect } from './commands'
+import { chdirScoped, cliTest, exists, failureMessage, logged, makeDir, writeText } from './test-support'
+
+const repositoryConfig = (value: string) =>
+  `import { defineRepository } from '@kitman-sh/sdk/repository'\nexport default defineRepository(${value})\n`
+
+const git = (cwd: string, ...args: string[]) =>
+  Effect.flatMap(ChildProcessSpawner.ChildProcessSpawner, spawner =>
+    spawner.string(
+      ChildProcess.make(
+        'git',
+        ['-c', 'user.name=Kitman', '-c', 'user.email=kitman@example.test', '-c', 'commit.gpgsign=false', ...args],
+        { cwd }
+      )
+    )
+  )
+
+/** A git checkout at `dir` of `files`, with one commit. */
+const checkout = (dir: string, written: Readonly<Record<string, string>>) =>
+  Effect.gen(function* () {
+    for (const [file, content] of Object.entries(written)) {
+      yield* makeDir(`${dir}/${file}`.replace(/\/[^/]+$/u, ''), { recursive: true })
+      yield* writeText(`${dir}/${file}`, content)
+    }
+
+    yield* git(dir, 'init', '--quiet', '--initial-branch', 'main')
+    yield* git(dir, 'add', '.')
+    yield* git(dir, 'commit', '--quiet', '-m', 'init')
+
+    return dir
+  })
+
+/** Runs `kitman ${args}` in `dir`, logged out, with an API no request could reach. */
+const kitmanIn = (dir: string, args: readonly string[]) =>
+  Effect.scoped(Effect.andThen(chdirScoped(dir), runEffect([...args, '--api-url', 'http://127.0.0.1:9'])))
+
+const twoChecks = {
+  'kitman.config.ts': repositoryConfig(
+    "{ checks: { test: 'touch test-ran', lint: 'touch lint-ran && echo lint is broken && exit 3' } }"
+  )
+}
+
+describe('kitman verify run', () => {
+  it.live('runs every resolved check and fails naming the one that failed', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, twoChecks)
+        const message = yield* failureMessage(kitmanIn(repo, ['verify', 'run']))
+
+        expect(message).toContain('lint')
+        expect(message).not.toContain('test')
+        expect(yield* exists(`${repo}/test-ran`)).toBe(true)
+        expect(yield* exists(`${repo}/lint-ran`)).toBe(true)
+
+        const output = yield* logged
+
+        expect(output).toMatch(/passed test/u)
+        expect(output).toMatch(/failed lint .*exit 3/u)
+      })
+    )
+  )
+
+  it.live("runs a pipeline check with this machine's Docker and goes on to the next", () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, {
+          'kitman.config.ts': repositoryConfig(
+            "{ checks: { pipe: { command: 'touch pipe-ran', pipeline: true }, after: 'touch after-ran' } }"
+          )
+        })
+
+        yield* kitmanIn(repo, ['verify', 'run'])
+
+        expect(yield* exists(`${repo}/pipe-ran`)).toBe(true)
+        expect(yield* exists(`${repo}/after-ran`)).toBe(true)
+      })
+    )
+  )
+
+  it.live('fails a pipeline check in the sandbox, saying how to run it', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, {
+          'kitman.config.ts': repositoryConfig("{ checks: { pipe: { command: 'touch pipe-ran', pipeline: true } } }")
+        })
+
+        const message = yield* failureMessage(kitmanIn(repo, ['verify', 'run', '--sandbox']))
+
+        expect(message).toContain('1 of 1 checks failed: pipe')
+        expect(yield* logged).toContain('run it without --sandbox')
+        expect(yield* exists(`${repo}/pipe-ran`)).toBe(false)
+      })
+    )
+  )
+
+  it.live('fails each check whose services cannot start, saying why, and reports every one', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, {
+          Makefile: 'test:\n\ttrue\nlint:\n\ttrue\n',
+          '.kitman/checks.json': '{"services":["redis"]}'
+        })
+
+        const message = yield* failureMessage(kitmanIn(repo, ['verify', 'run']))
+        const output = yield* logged
+
+        expect(message).toContain('2 of 2 checks failed')
+        expect(output).toMatch(/failed lint/u)
+        expect(output).toMatch(/failed test/u)
+        expect(output).toContain('naming only "postgres"')
+      })
+    )
+  )
+
+  it.live('runs only the checks it names', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, twoChecks)
+
+        yield* kitmanIn(repo, ['verify', 'run', 'test'])
+
+        expect(yield* exists(`${repo}/test-ran`)).toBe(true)
+        expect(yield* exists(`${repo}/lint-ran`)).toBe(false)
+      })
+    )
+  )
+
+  it.live('refuses a name the repository gives no check', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, twoChecks)
+
+        expect(yield* failureMessage(kitmanIn(repo, ['verify', 'run', 'typecheck']))).toContain('typecheck')
+      })
+    )
+  )
+
+  it.live("runs a conventional check from the repository's task runner", () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, {
+          Makefile: 'test:\n\ttouch make-test-ran\n'
+        })
+
+        yield* kitmanIn(repo, ['verify', 'run'])
+
+        expect(yield* exists(`${repo}/make-test-ran`)).toBe(true)
+      })
+    )
+  )
+
+  it.live('gives a check its Secrets from the environment variables of the same names', () =>
+    cliTest(
+      root =>
+        Effect.gen(function* () {
+          const repo = yield* checkout(`${root}/repo`, {
+            'kitman.config.ts': repositoryConfig(
+              "{ checks: { test: { command: 'echo $TEST_TOKEN | grep -q 3cre && echo $TEST_TOKEN', secrets: ['TEST_TOKEN'] } } }"
+            )
+          })
+
+          yield* kitmanIn(repo, ['verify', 'run', '--json'])
+
+          const printed = yield* logged
+
+          expect(decodeJsonStringSync(printed)).toMatchObject({
+            checks: [{ name: 'test', status: 'passed', outputTail: '[REDACTED:secret]\n' }]
+          })
+          expect(printed).not.toContain('s3cret')
+        }),
+      { TEST_TOKEN: 's3cret' }
+    )
+  )
+
+  it.live('fails a check whose Secret no environment variable gives', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, {
+          'kitman.config.ts': repositoryConfig(
+            "{ checks: { test: { command: 'touch ran', secrets: ['TEST_TOKEN'] } } }"
+          )
+        })
+
+        yield* Effect.flip(kitmanIn(repo, ['verify', 'run']))
+
+        expect(yield* logged).toContain('TEST_TOKEN')
+        expect(yield* exists(`${repo}/ran`)).toBe(false)
+      })
+    )
+  )
+
+  it.live('resolves an extended config from the cache once its source is gone', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const presets = yield* checkout(`${root}/presets`, {
+          'kitman.config.ts': repositoryConfig("{ checks: { vet: 'touch vet-ran' } }")
+        })
+
+        yield* git(presets, 'tag', 'v2.1.0')
+
+        const repo = yield* checkout(`${root}/repo`, {
+          'kitman.config.ts': repositoryConfig("{ extends: ['github:acme/presets#v2.1.0'] }")
+        })
+
+        const fromPresets = Effect.provideService(GitSourceLocation, declared =>
+          declared.url === 'https://github.com/acme/presets.git' ? { ...declared, url: presets } : declared
+        )
+
+        yield* fromPresets(kitmanIn(repo, ['verify', 'list']))
+        yield* Effect.flatMap(FileSystem.FileSystem, fs => fs.remove(presets, { recursive: true }))
+        yield* kitmanIn(repo, ['verify', 'run'])
+
+        expect(yield* exists(`${repo}/vet-ran`)).toBe(true)
+      })
+    )
+  )
+})
+
+describe('kitman verify list', () => {
+  it.live('names where each check comes from: the file or a config it extends', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, {
+          'kitman.config.ts': repositoryConfig("{ extends: ['./shared'], checks: { test: 'go test ./...' } }"),
+          'shared/kitman.config.ts': repositoryConfig("{ checks: { vet: 'go vet ./...' } }")
+        })
+
+        yield* kitmanIn(repo, ['verify', 'list'])
+
+        const output = yield* logged
+
+        expect(output).toContain('test  go test ./...  from kitman.config.ts')
+        expect(output).toContain('vet  go vet ./...  from shared/kitman.config.ts')
+      })
+    )
+  )
+
+  it.live('names the task runner file a conventional check comes from', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, {
+          'package.json': '{"scripts":{"lint":"oxlint"}}'
+        })
+
+        yield* kitmanIn(repo, ['verify', 'list', '--json'])
+
+        expect(decodeJsonStringSync(yield* logged)).toEqual({
+          checks: [{ name: 'lint', command: 'npm run lint', source: 'package.json' }]
+        })
+      })
+    )
+  )
+
+  it.live("reads the checkout root's conventional tasks from a directory that has none", () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, {
+          Makefile: 'test:\n\ttrue\n',
+          'sub/README.md': 'hello\n'
+        })
+
+        yield* kitmanIn(`${repo}/sub`, ['verify', 'list'])
+
+        expect(yield* logged).toContain('test  make test  from Makefile')
+      })
+    )
+  )
+
+  it.live('says when the repository resolves no checks', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, { 'README.md': 'hello\n' })
+
+        yield* kitmanIn(repo, ['verify', 'list'])
+
+        expect(yield* logged).toContain('resolves no checks')
+      })
+    )
+  )
+})

@@ -2034,7 +2034,7 @@ describe('kitman verify', () => {
             Response.json({ removed: 'typecheck' })
         })
 
-        yield* kitman(['verify', 'list'], api.fetch)
+        yield* kitman(['verify', 'list', '--approved'], api.fetch)
         yield* kitman(['verify', 'add', 'typecheck', 'bun', 'run', 'typecheck', '--cwd', 'apps/api'], api.fetch)
         yield* kitman(['verify', 'add', 'platform-quality', 'scripts/check.sh', '--pipeline'], api.fetch)
         yield* kitman(
@@ -2112,7 +2112,7 @@ describe('kitman verify', () => {
         })
 
         yield* kitman(['verify', 'add', 'changelog', '.kitman/changelog', '--command'], api.fetch)
-        yield* kitman(['verify', 'list'], api.fetch)
+        yield* kitman(['verify', 'list', '--approved'], api.fetch)
 
         expect(api.requests.filter(request => request.method === 'PUT')).toEqual([
           {
@@ -2153,7 +2153,11 @@ describe('kitman verify', () => {
         const api = fakeApi({ 'GET /v1/workspaces/workspace-1/repo-bindings': bindings })
 
         const message = yield* failureMessage(
-          kitman(['verify', 'list'], api.fetch, new Map([['remote get-url origin', 'git@github.com:acme/other.git']]))
+          kitman(
+            ['verify', 'remove', 'typecheck'],
+            api.fetch,
+            new Map([['remote get-url origin', 'git@github.com:acme/other.git']])
+          )
         )
 
         expect(message).toBe('No repository of the Workspace matches git@github.com:acme/other.git')
