@@ -126,5 +126,6 @@ export const WorkerServicesLive = Layer.mergeAll(
   WorkerScheduleHostLive,
   HeldEventsLive.pipe(Layer.provide(WorkerDatabaseLive)),
   PushDispatcherFromConfig.pipe(Layer.provide([WorkerDatabaseLive, FetchHttpClient.layer])),
-  FeedbackForwarderFromConfig.pipe(Layer.provide([WorkerDatabaseLive, FetchHttpClient.layer]))
+  FeedbackForwarderFromConfig.pipe(Layer.provide([WorkerDatabaseLive, FetchHttpClient.layer])),
+  NotificationsPgLive.pipe(Layer.provide(PgClientLive))
 )

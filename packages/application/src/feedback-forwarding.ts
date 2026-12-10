@@ -8,8 +8,9 @@ import { AgentBugPayload, PersonFeedbackPayload } from '@kitman/core/kitman-feed
 import { randomBase64Url } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { currentDate, toDate } from '@kitman/core/time'
-import { feedbackSenderKeys, kitmanFeedback } from '@kitman/db'
-import { and, asc, eq, inArray, isNull, lte, notInArray, or } from 'drizzle-orm'
+import { feedbackBlockers, feedbackDrafts, feedbackSenderKeys, kitmanFeedback } from '@kitman/db'
+import { and, asc, eq, inArray, isNotNull, isNull, lte, notInArray, or, sql } from 'drizzle-orm'
+import * as Cause from 'effect/Cause'
 import * as Config from 'effect/Config'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Context from 'effect/Context'
@@ -67,8 +68,12 @@ export const FeedbackIntakeAnswer = Data.taggedEnum<FeedbackIntakeAnswer>()
 
 export interface FeedbackIntakeClientValue {
   readonly submit: (body: FeedbackIntake) => Effect.Effect<FeedbackIntakeAnswer>
-  /** None when the intake could not answer. */
-  readonly status: (receiptId: string, statusToken: string) => Effect.Effect<Option.Option<FeedbackIntakeStatus>>
+  /** None when the intake could not answer. With `after`, the intake answers once the status version differs from it. */
+  readonly status: (
+    receiptId: string,
+    statusToken: string,
+    after?: string
+  ) => Effect.Effect<Option.Option<FeedbackIntakeStatus>>
 }
 
 export class FeedbackIntakeClient extends Context.Service<FeedbackIntakeClient, FeedbackIntakeClientValue>()(
@@ -108,12 +113,13 @@ export const httpFeedbackIntakeClient = (baseUrl: string, http: HttpClient.HttpC
       }).pipe(
         Effect.orElseSucceed(() => FeedbackIntakeAnswer.Unavailable({ reason: 'The intake could not be reached' }))
       ),
-    status: (receiptId, statusToken) =>
+    status: (receiptId, statusToken, after) =>
       Effect.gen(function* () {
         const response = yield* http
           .execute(
             HttpClientRequest.get(`${baseUrl}/v1/feedback/intake/${encodeURIComponent(receiptId)}`, {
-              headers: { Authorization: `Bearer ${statusToken}` }
+              headers: { Authorization: `Bearer ${statusToken}` },
+              ...(after === undefined ? undefined : { urlParams: { after } })
             })
           )
           .pipe(Effect.timeout(intakeRequestTimeout))
@@ -279,9 +285,133 @@ export const refreshForwardedFeedback = (ids?: readonly string[]) =>
     return open.length
   })
 
+const firstWatchRetryMs = 1_000
+
+const lastWatchRetryMs = 5 * 60_000
+
+/** The wait before asking the intake again after `failures` failed status requests in a row. */
+export const watchBackoffMs = (failures: number) =>
+  Math.min(firstWatchRetryMs * 2 ** Math.max(failures - 1, 0), lastWatchRetryMs)
+
+/** How soon a receipt that gained a blocker starts being watched. */
+export const receiptWatchDiscoveryMs = 5_000
+
+/**
+ * A forwarded Feedback an open blocker waits on, directly or through the idea draft it was sent as. Settled ones too: a
+ * resolved Feedback's fix tag can still change.
+ */
+const watchedReceipt = and(
+  eq(kitmanFeedback.forwardState, 'forwarded'),
+  isNotNull(kitmanFeedback.intakeReceiptId),
+  isNotNull(kitmanFeedback.intakeStatusToken),
+  sql`EXISTS (SELECT 1 FROM ${feedbackBlockers} LEFT JOIN ${feedbackDrafts} ON ${feedbackDrafts.id} = ${feedbackBlockers.draftId} WHERE ${feedbackBlockers.fixedAt} IS NULL AND coalesce(${feedbackBlockers.feedbackId}, ${feedbackDrafts.sentFeedbackId}) = ${kitmanFeedback.id})`
+)
+
+const watchedReceipts = (id?: string) =>
+  KitmanDb.use(db =>
+    db
+      .select({
+        id: kitmanFeedback.id,
+        receiptId: kitmanFeedback.intakeReceiptId,
+        statusToken: kitmanFeedback.intakeStatusToken,
+        statusVersion: kitmanFeedback.intakeStatusVersion
+      })
+      .from(kitmanFeedback)
+      .where(and(watchedReceipt, id === undefined ? undefined : eq(kitmanFeedback.id, id)))
+  )
+
+/** Runs `effect` until it succeeds, waiting its backoff after each failure. */
+const untilDone = <E>(effect: Effect.Effect<void, E>, failed: string) =>
+  Effect.gen(function* () {
+    let failures = 0
+
+    while (true) {
+      const done = yield* effect.pipe(
+        Effect.as(true),
+        Effect.catchCause(cause => Effect.as(Effect.logWarning(failed, Cause.pretty(cause)), false))
+      )
+
+      if (done) return
+
+      failures++
+      yield* Effect.sleep(watchBackoffMs(failures))
+    }
+  })
+
+/**
+ * Holds one status request open at a time for the receipt, each after the last status version seen, and calls
+ * `changed` once the receipt's new status is stored; a failed request, or a failed `changed`, is retried with backoff.
+ * Ends, calling `changed` once more for a status another reader stored, once no open blocker waits on the receipt.
+ */
+const followReceipt = <E>(feedbackId: string, changed: (feedbackId: string) => Effect.Effect<void, E>) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const intake = yield* FeedbackIntakeClient
+    const reconcile = untilDone(changed(feedbackId), 'feedback_fix_reconcile_failed')
+    let failures = 0
+
+    while (true) {
+      const [row] = yield* watchedReceipts(feedbackId)
+
+      if (row === undefined || row.receiptId === null || row.statusToken === null) return yield* reconcile
+
+      const answer = yield* intake.status(row.receiptId, row.statusToken, row.statusVersion ?? undefined)
+
+      if (Option.isNone(answer)) {
+        failures++
+        yield* Effect.sleep(watchBackoffMs(failures))
+        continue
+      }
+
+      failures = 0
+
+      if (answer.value.statusVersion === row.statusVersion) continue
+
+      yield* db
+        .update(kitmanFeedback)
+        .set({
+          intakeStatus: answer.value.status,
+          intakeStatusVersion: answer.value.statusVersion,
+          resolution: answer.value.resolution ?? null,
+          fixReleaseTag: answer.value.fixReleaseTag ?? null
+        })
+        .where(eq(kitmanFeedback.id, feedbackId))
+
+      yield* reconcile
+    }
+  })
+
+/** Watches every receipt an open blocker waits on, each by `followReceipt`, picking up newly blocked ones as they come. */
+export const watchFeedbackReceipts = <E>(changed: (feedbackId: string) => Effect.Effect<void, E>) =>
+  Effect.gen(function* () {
+    const watching = new Set<string>()
+
+    const discover = Effect.gen(function* () {
+      for (const row of yield* watchedReceipts()) {
+        if (watching.has(row.id)) continue
+
+        watching.add(row.id)
+
+        yield* Effect.forkChild(
+          followReceipt(row.id, changed).pipe(
+            Effect.catchCause(cause => Effect.logWarning('feedback_receipt_watch_failed', Cause.pretty(cause))),
+            Effect.ensuring(Effect.sync(() => watching.delete(row.id)))
+          )
+        )
+      }
+    }).pipe(Effect.catchCause(cause => Effect.logWarning('feedback_receipt_discovery_failed', Cause.pretty(cause))))
+
+    while (true) {
+      yield* discover
+      yield* Effect.sleep(receiptWatchDiscoveryMs)
+    }
+  })
+
 export interface FeedbackForwarderValue {
   readonly forward: Effect.Effect<number, Error>
   readonly refresh: (ids?: readonly string[]) => Effect.Effect<number, Error>
+  /** Runs until interrupted; `changed` gets each watched Feedback whose status changed, again until it succeeds. */
+  readonly watch: <E>(changed: (feedbackId: string) => Effect.Effect<void, E>) => Effect.Effect<void, Error>
 }
 
 export class FeedbackForwarder extends Context.Service<FeedbackForwarder, FeedbackForwarderValue>()(
@@ -297,7 +427,8 @@ export const FeedbackForwarderLive = Layer.effect(
 
     return FeedbackForwarder.of({
       forward: forwardPendingFeedback.pipe(Effect.mapError(toError), Effect.provideContext(services)),
-      refresh: ids => refreshForwardedFeedback(ids).pipe(Effect.mapError(toError), Effect.provideContext(services))
+      refresh: ids => refreshForwardedFeedback(ids).pipe(Effect.mapError(toError), Effect.provideContext(services)),
+      watch: changed => watchFeedbackReceipts(changed).pipe(Effect.mapError(toError), Effect.provideContext(services))
     })
   })
 )
@@ -306,7 +437,12 @@ export const FeedbackForwarderLive = Layer.effect(
 export const FeedbackForwarderFromConfig = Layer.unwrap(
   Effect.map(feedbackIntakeUrlConfig, url =>
     Option.match(url, {
-      onNone: () => Layer.succeed(FeedbackForwarder)({ forward: Effect.succeed(0), refresh: () => Effect.succeed(0) }),
+      onNone: () =>
+        Layer.succeed(FeedbackForwarder)({
+          forward: Effect.succeed(0),
+          refresh: () => Effect.succeed(0),
+          watch: () => Effect.never
+        }),
       onSome: baseUrl =>
         FeedbackForwarderLive.pipe(
           Layer.provide(

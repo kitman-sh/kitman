@@ -1,8 +1,17 @@
-import { FeedbackForwarder, feedbackSenderKey, KitmanDb, settledFeedbackStatuses } from '@kitman/application'
+import {
+  FeedbackForwarder,
+  feedbackSenderKey,
+  KitmanDb,
+  reconcileFeedbackFixes,
+  type FeedbackFixScope,
+  settledFeedbackStatuses
+} from '@kitman/application'
 import { BugEvidenceRefused, type BugEvidence, type BugFailure } from '@kitman/core/bug-evidence'
 import { hmacSha256, timingSafeEqualText, digestSha256 } from '@kitman/core/crypto'
 import {
   type AgentBugPayload,
+  type FeedbackBlock,
+  type FeedbackBlocker,
   type FeedbackBugSend,
   type FeedbackDraft,
   type FeedbackDraftEdit,
@@ -45,6 +54,7 @@ import {
 } from '@kitman/core'
 import { deliveryOwnerOf } from '@kitman/application'
 import {
+  feedbackBlockers,
   feedbackDrafts,
   feedbackFingerprints,
   kitmanFeedback,
@@ -58,9 +68,10 @@ import {
 import { versionContains } from '@kitman/core/release'
 import { isUtcCursorInstant, utcCursorInstantOf } from '@kitman/db/cursor-instant'
 import { readableTeam } from '@kitman/db/team-reader'
-import { Notifications, TaskCommands } from '@kitman/tasks/application'
+import { Notifications, TaskCommands, TaskProgress } from '@kitman/tasks/application'
 import { TaskId, TeamId, UserId } from '@kitman/tasks/domain'
 import { and, desc, eq, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm'
+import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -391,6 +402,16 @@ interface KitmanFeedbackServiceValue {
     taskId: string,
     input: FeedbackResolve
   ) => Effect.Effect<FeedbackResolution, Error>
+  /**
+   * Links the Task as a blocker of its Mission on one of this Workspace's Feedback, or on an idea draft until it is sent;
+   * anyone who may edit the Task. Records feedback.fixed at once when the fix already runs here.
+   */
+  readonly block: (
+    actor: ActorContext,
+    workspaceId: string,
+    feedbackId: string,
+    input: FeedbackBlock
+  ) => Effect.Effect<FeedbackBlocker, Error>
   /** ADR-0111's public intake: unauthenticated, so it validates only what it can. `source` is the client's address. */
   readonly intake: (body: Schema.Json, source: string) => Effect.Effect<FeedbackIntakeReceipt, Error>
   /** With `after`, waits until the status version differs from it or the intake's request limit passes. */
@@ -455,6 +476,8 @@ const isFeedbackStatus = Schema.is(FeedbackStatus)
 /** How long reading Feedback waits for the intake before it answers with the statuses it already has. */
 const intakeRefreshWaitMs = 5_000
 
+const reconcileRetries = 2
+
 /** How long a status request with `after` waits for a change before it answers anyway. */
 export const intakeStatusWaitMs = 25_000
 
@@ -470,6 +493,7 @@ export const KitmanFeedbackServiceLive = Layer.effect(
     const access = yield* WorkspaceAccessService
     const tasks = yield* TaskCommands
     const notifications = yield* Notifications
+    const progress = yield* TaskProgress
     const context = yield* Effect.context<KitmanDb | WorkspaceAccessService | AppConfig>()
     const forwarder = yield* FeedbackForwarder
     const hosting = config.hosting ?? DefaultKitmanHosting
@@ -1002,7 +1026,14 @@ export const KitmanFeedbackServiceLive = Layer.effect(
 
       return open.length === 0
         ? Effect.succeed(rows)
-        : Effect.andThen(Effect.ignore(forwarder.refresh(open).pipe(Effect.timeout(intakeRefreshWaitMs))), again)
+        : Effect.andThen(
+            Effect.ignore(
+              forwarder
+                .refresh(open)
+                .pipe(Effect.timeout(intakeRefreshWaitMs), Effect.andThen(reconcileFixes({ feedbackIds: open })))
+            ),
+            again
+          )
     }
 
     const sent = (row: SentRow): SentFeedback => ({
@@ -1129,7 +1160,11 @@ export const KitmanFeedbackServiceLive = Layer.effect(
           })
         )
 
-        if (updated.length > 0) return { taskId, feedback: updated.length }
+        if (updated.length > 0) {
+          yield* reconcileFixes({ feedbackIds: updated.map(row => row.id) })
+
+          return { taskId, feedback: updated.length }
+        }
 
         if (!(yield* triageTeamInDestination(destination.teamId, destination.workspaceId)))
           return yield* refuse('not_configured')
@@ -1137,6 +1172,109 @@ export const KitmanFeedbackServiceLive = Layer.effect(
         if (!(yield* isTriager(person, destination.teamId))) return yield* refuse('not_triager')
 
         return yield* refuse('not_feedback_task')
+      }).pipe(Effect.mapError(error => asHttp(toError(error))))
+
+    /** After its trigger committed, so a failure leaves that write standing; the next start reconciles again. */
+    const reconcileFixes = (scope: FeedbackFixScope) =>
+      reconcileFeedbackFixes(config.build?.version, scope).pipe(
+        Effect.provideService(KitmanDb, db),
+        Effect.provideService(TaskProgress, progress),
+        Effect.provideService(Notifications, notifications),
+        Effect.retry({ times: reconcileRetries }),
+        Effect.catchCause(cause => Effect.logWarning('feedback_fix_reconcile_failed', Cause.pretty(cause))),
+        Effect.asVoid
+      )
+
+    /**
+     * This Workspace's Feedback, or an idea draft the actor may read, by id: a sent draft stands for the Feedback it was
+     * sent as. Drafts are read only by a person.
+     */
+    const blockTarget = (actor: ActorContext, workspaceId: string, id: string) =>
+      Effect.gen(function* () {
+        const [feedback] = yield* db
+          .select({ id: kitmanFeedback.id })
+          .from(kitmanFeedback)
+          .where(and(eq(kitmanFeedback.id, id), eq(kitmanFeedback.senderWorkspaceId, workspaceId)))
+
+        if (feedback !== undefined) return { feedbackId: feedback.id, draftId: null }
+
+        if (!isPerson(actor)) return undefined
+
+        const draft = yield* readableDraft(actor.userId, workspaceId, id, true)
+
+        if (draft === undefined) return undefined
+
+        return draft.sentFeedbackId === null
+          ? { feedbackId: null, draftId: draft.id }
+          : { feedbackId: draft.sentFeedbackId, draftId: null }
+      })
+
+    const block = (actor: ActorContext, workspaceId: string, feedbackId: string, input: FeedbackBlock) =>
+      Effect.gen(function* () {
+        yield* access.requireWorkspaceMember(actor, workspaceId)
+
+        const [task] = yield* db
+          .select({ id: taskRows.id, teamId: taskRows.teamId, missionId: taskRows.missionId })
+          .from(taskRows)
+          .where(and(eq(taskRows.id, input.taskId), eq(taskRows.workspaceId, workspaceId)))
+
+        if (task === undefined) return yield* new NotFoundError('Task not found')
+
+        yield* requireTeamContentAccessForActor(access, actor, { workspaceId, teamId: task.teamId })
+
+        if (task.missionId === null)
+          return yield* new BadRequestError('The blocker Task is in no Mission, so it blocks none')
+
+        const target = yield* blockTarget(actor, workspaceId, feedbackId)
+
+        // Another Workspace's Feedback reads as missing, not forbidden.
+        if (target === undefined) return yield* new NotFoundError('Feedback not found')
+
+        const actorId = isPerson(actor) ? actor.userId : actor.actorId
+
+        yield* db
+          .insert(feedbackBlockers)
+          .values({
+            id: createId(),
+            workspaceId,
+            feedbackId: target.feedbackId,
+            draftId: target.draftId,
+            missionId: task.missionId,
+            blockerTaskId: task.id,
+            linkedBy: actorId
+          })
+          .onConflictDoNothing()
+
+        const linked = () =>
+          db
+            .select()
+            .from(feedbackBlockers)
+            .where(
+              and(
+                eq(feedbackBlockers.blockerTaskId, task.id),
+                target.feedbackId === null
+                  ? eq(feedbackBlockers.draftId, target.draftId)
+                  : eq(feedbackBlockers.feedbackId, target.feedbackId)
+              )
+            )
+            .pipe(Effect.map(([row]) => row))
+
+        const row = yield* linked()
+
+        if (row === undefined) return yield* Effect.die(new Error('The Feedback blocker was not kept'))
+
+        yield* reconcileFixes({ blockerIds: [row.id] })
+
+        const fixed = (yield* linked())?.fixedAt != null
+
+        return {
+          id: row.id,
+          ...(row.feedbackId === null ? undefined : { feedbackId: row.feedbackId }),
+          ...(row.draftId === null ? undefined : { draftId: row.draftId }),
+          missionId: row.missionId,
+          blockerTaskId: row.blockerTaskId,
+          fixed
+        }
       }).pipe(Effect.mapError(error => asHttp(toError(error))))
 
     // ponytail: per API process and in memory, as the Pairing Code limit is.
@@ -1240,6 +1378,7 @@ export const KitmanFeedbackServiceLive = Layer.effect(
       editDraft,
       discardDraft,
       resolve,
+      block,
       intake,
       intakeStatus,
       preview: (actor, workspaceId, input) => previewFeedback(deps, actor, workspaceId, input),

@@ -40,6 +40,7 @@ const testApp = (overrides: Partial<KitmanFeedbackService['Service']>) =>
         list: notUsed,
         get: notUsed,
         resolve: notUsed,
+        block: notUsed,
         intake: notUsed,
         intakeStatus: notUsed,
         ...overrides

@@ -431,6 +431,37 @@ export const kitmanFeedback = pgTable(
   ]
 )
 
+/**
+ * A Task that waits on a Kitman Feedback, or on an idea draft until it is sent, blocking its Mission; fixedAt is set as
+ * feedback.fixed is recorded for it.
+ */
+export const feedbackBlockers = pgTable(
+  'feedback_blockers',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    feedbackId: text('feedback_id').references(() => kitmanFeedback.id, { onDelete: 'cascade' }),
+    draftId: text('draft_id').references(() => feedbackDrafts.id, { onDelete: 'cascade' }),
+    missionId: text('mission_id')
+      .notNull()
+      .references(() => missions.id, { onDelete: 'cascade' }),
+    blockerTaskId: text('blocker_task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    linkedBy: text('linked_by').notNull(),
+    fixedAt: timestamp('fixed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull()
+  },
+  table => [
+    uniqueIndex('feedback_blockers_feedback_task_unique').on(table.feedbackId, table.blockerTaskId),
+    uniqueIndex('feedback_blockers_draft_task_unique').on(table.draftId, table.blockerTaskId),
+    index('feedback_blockers_task_idx').on(table.blockerTaskId),
+    check('feedback_blockers_one_target_check', sql`(${table.feedbackId} IS NULL) <> (${table.draftId} IS NULL)`)
+  ]
+)
+
 /** The random key a forwarding control plane reports as each Workspace's sender; never derived from the Workspace. */
 export const feedbackSenderKeys = pgTable('feedback_sender_keys', {
   // No reference: Feedback still pending when its Workspace is deleted is forwarded under the same key.

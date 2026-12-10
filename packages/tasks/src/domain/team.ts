@@ -687,6 +687,15 @@ export const milestoneState = (
   return settled.has(task.stateCategory) && !shipsCompleted ? undefined : target.id
 }
 
+/** A Team's first completed state, for a Task not yet completed, canceled or a duplicate. */
+export const completedState = (team: Pick<Team, 'states'>, task: { readonly stateCategory: StateCategory }) => {
+  if (settled.has(task.stateCategory)) return undefined
+
+  return team.states
+    .filter(state => state.category === 'completed')
+    .toSorted((left, right) => left.position - right.position)[0]
+}
+
 /**
  * The state a Task goes back to once its merged change is reverted: its Team's first started state. None when it is
  * there already, or was canceled or made a duplicate.

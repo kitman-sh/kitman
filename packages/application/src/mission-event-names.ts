@@ -15,7 +15,7 @@ export const missionGateReadyScope = 'mission_gate_ready:'
 export const missionGateReadyIdPrefix = 'mission-gate-ready:'
 
 /** Who records an Event a PM drives on: Task Management, or Kitman's record of Releases and Deploys. */
-export type PmEventProducer = 'task_management' | 'release_records'
+export type PmEventProducer = 'task_management' | 'release_records' | 'kitman_feedback'
 
 type KitmanRecorded = {
   readonly producer: PmEventProducer
@@ -44,7 +44,8 @@ export const kitmanRecordedPmEvents: ReadonlyMap<string, KitmanRecorded> = new M
   recordedBy('vision.owner_changed', 'task_management'),
   recordedBy('vision.mission_accepted', 'task_management'),
   recordedBy('release.finished', 'release_records'),
-  recordedBy('mission.deploy_finished', 'release_records')
+  recordedBy('mission.deploy_finished', 'release_records'),
+  recordedBy('feedback.fixed', 'kitman_feedback')
 ])
 
 /** The deduplication scope and Event ID of one occurrence of a Kitman-recorded PM Event about `of`. */

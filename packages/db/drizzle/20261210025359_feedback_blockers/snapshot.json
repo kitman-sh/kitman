@@ -1,0 +1,571 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "374553e8-6ba2-4246-a52d-d3a634ac8939",
+  "prevIds": [
+    "7f6086a2-bc42-4e3f-90c3-8cd60b55d6c0"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "feedback_blockers"
+      ],
+      "writes": [
+        "s|tbl|public.feedback_blockers",
+        "n|tbl|public.feedback_blockers",
+        "e|tbl|public.feedback_blockers",
+        "n|rel|public.feedback_blockers",
+        "n|type|public.feedback_blockers",
+        "n|rel|public.feedback_blockers_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "feedback_blockers",
+        "feedback_blockers_feedback_task_unique"
+      ],
+      "writes": [
+        "s|idx|public.feedback_blockers_feedback_task_unique",
+        "n|idx|public.feedback_blockers_feedback_task_unique",
+        "e|idx|public.feedback_blockers_feedback_task_unique",
+        "n|rel|public.feedback_blockers_feedback_task_unique"
+      ],
+      "reads": [
+        "n|tbl|public.feedback_blockers",
+        "n|sch|public",
+        "n|col|public.feedback_blockers.feedback_id",
+        "n|col|public.feedback_blockers.blocker_task_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "feedback_blockers",
+        "feedback_blockers_draft_task_unique"
+      ],
+      "writes": [
+        "s|idx|public.feedback_blockers_draft_task_unique",
+        "n|idx|public.feedback_blockers_draft_task_unique",
+        "e|idx|public.feedback_blockers_draft_task_unique",
+        "n|rel|public.feedback_blockers_draft_task_unique"
+      ],
+      "reads": [
+        "n|tbl|public.feedback_blockers",
+        "n|sch|public",
+        "n|col|public.feedback_blockers.draft_id",
+        "n|col|public.feedback_blockers.blocker_task_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "feedback_blockers",
+        "feedback_blockers_task_idx"
+      ],
+      "writes": [
+        "s|idx|public.feedback_blockers_task_idx",
+        "n|idx|public.feedback_blockers_task_idx",
+        "e|idx|public.feedback_blockers_task_idx",
+        "n|rel|public.feedback_blockers_task_idx"
+      ],
+      "reads": [
+        "n|tbl|public.feedback_blockers",
+        "n|sch|public",
+        "n|col|public.feedback_blockers.blocker_task_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "feedback_blockers"
+      ],
+      "writes": [
+        "s|fk|public.feedback_blockers.feedback_blockers_workspace_id_organizations_id_fkey",
+        "n|fk|public.feedback_blockers.feedback_blockers_workspace_id_organizations_id_fkey",
+        "e|fk|public.feedback_blockers.feedback_blockers_workspace_id_organizations_id_fkey",
+        "n|con|public.feedback_blockers.feedback_blockers_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.feedback_blockers",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.feedback_blockers.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "feedback_blockers"
+      ],
+      "writes": [
+        "s|fk|public.feedback_blockers.feedback_blockers_feedback_id_kitman_feedback_id_fkey",
+        "n|fk|public.feedback_blockers.feedback_blockers_feedback_id_kitman_feedback_id_fkey",
+        "e|fk|public.feedback_blockers.feedback_blockers_feedback_id_kitman_feedback_id_fkey",
+        "n|con|public.feedback_blockers.feedback_blockers_feedback_id_kitman_feedback_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.feedback_blockers",
+        "n|sch|public",
+        "n|tbl|public.kitman_feedback",
+        "n|sch|public",
+        "n|col|public.feedback_blockers.feedback_id",
+        "n|col|public.kitman_feedback.id",
+        "e|uniqueness|public.kitman_feedback.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "feedback_blockers"
+      ],
+      "writes": [
+        "s|fk|public.feedback_blockers.feedback_blockers_draft_id_feedback_drafts_id_fkey",
+        "n|fk|public.feedback_blockers.feedback_blockers_draft_id_feedback_drafts_id_fkey",
+        "e|fk|public.feedback_blockers.feedback_blockers_draft_id_feedback_drafts_id_fkey",
+        "n|con|public.feedback_blockers.feedback_blockers_draft_id_feedback_drafts_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.feedback_blockers",
+        "n|sch|public",
+        "n|tbl|public.feedback_drafts",
+        "n|sch|public",
+        "n|col|public.feedback_blockers.draft_id",
+        "n|col|public.feedback_drafts.id",
+        "e|uniqueness|public.feedback_drafts.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "feedback_blockers"
+      ],
+      "writes": [
+        "s|fk|public.feedback_blockers.feedback_blockers_mission_id_missions_id_fkey",
+        "n|fk|public.feedback_blockers.feedback_blockers_mission_id_missions_id_fkey",
+        "e|fk|public.feedback_blockers.feedback_blockers_mission_id_missions_id_fkey",
+        "n|con|public.feedback_blockers.feedback_blockers_mission_id_missions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.feedback_blockers",
+        "n|sch|public",
+        "n|tbl|public.missions",
+        "n|sch|public",
+        "n|col|public.feedback_blockers.mission_id",
+        "n|col|public.missions.id",
+        "e|uniqueness|public.missions.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "feedback_blockers"
+      ],
+      "writes": [
+        "s|fk|public.feedback_blockers.feedback_blockers_blocker_task_id_tasks_id_fkey",
+        "n|fk|public.feedback_blockers.feedback_blockers_blocker_task_id_tasks_id_fkey",
+        "e|fk|public.feedback_blockers.feedback_blockers_blocker_task_id_tasks_id_fkey",
+        "n|con|public.feedback_blockers.feedback_blockers_blocker_task_id_tasks_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.feedback_blockers",
+        "n|sch|public",
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.feedback_blockers.blocker_task_id",
+        "n|col|public.tasks.id",
+        "e|uniqueness|public.tasks.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "feedback_blockers",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "feedback_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "draft_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "mission_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "blocker_task_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "linked_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "fixed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "feedback_blockers_feedback_task_unique",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "feedback_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "blocker_task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "feedback_blockers_draft_task_unique",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "draft_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "blocker_task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "feedback_blockers_task_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "blocker_task_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "feedback_blockers_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "feedback_blockers_feedback_id_kitman_feedback_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "feedback_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "kitman_feedback",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "feedback_blockers_draft_id_feedback_drafts_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "draft_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "feedback_drafts",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "feedback_blockers_mission_id_missions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "mission_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "missions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "feedback_blockers_blocker_task_id_tasks_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "blocker_task_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "tasks",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "feedback_blockers_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "feedback_blockers",
+        "name": "feedback_blockers_one_target_check",
+        "value": "(\"feedback_id\" IS NULL) <> (\"draft_id\" IS NULL)",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

@@ -11,7 +11,7 @@ import {
   ScheduleHost,
   StorageDisposer
 } from '@kitman/application'
-import { PickupRetry } from '@kitman/tasks/application'
+import { Notifications, PickupRetry, TaskProgress } from '@kitman/tasks/application'
 import { describe, expect, it } from '@effect/vitest'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as ConfigProvider from 'effect/ConfigProvider'
@@ -153,8 +153,10 @@ describe('worker readiness', () => {
         Layer.succeed(PushDispatcher)({ dispatch: Effect.void }),
         Layer.succeed(FeedbackForwarder)({
           forward: Deferred.succeed(forwarded, undefined).pipe(Effect.as(0)),
-          refresh: ids => Deferred.succeed(refreshedOnStart, ids).pipe(Effect.as(0))
+          refresh: ids => Deferred.succeed(refreshedOnStart, ids).pipe(Effect.as(0)),
+          watch: () => Effect.never
         }),
+        stillTasks,
         Layer.succeed(HeldEvents)({ dispatch: () => Effect.succeed(0) }),
         Layer.succeed(ProgramRunStore)(
           programs(
@@ -207,7 +209,12 @@ describe('worker shutdown', () => {
         unusedDb,
         Layer.succeed(StorageDisposer)({ dispose: Effect.void }),
         Layer.succeed(PushDispatcher)({ dispatch: Effect.void }),
-        Layer.succeed(FeedbackForwarder)({ forward: Effect.succeed(0), refresh: () => Effect.succeed(0) }),
+        Layer.succeed(FeedbackForwarder)({
+          forward: Effect.succeed(0),
+          refresh: () => Effect.succeed(0),
+          watch: () => Effect.never
+        }),
+        stillTasks,
         Layer.succeed(HeldEvents)({ dispatch: () => Effect.succeed(0) }),
         Layer.succeed(ProgramRunStore)(
           programs(
@@ -237,6 +244,22 @@ describe('worker shutdown', () => {
 class ScheduleHostTestFailure extends Data.TaggedError('ScheduleHostTestFailure')<{ readonly message: string }> {}
 
 const notUsed = () => Effect.fail(new ScheduleHostTestFailure({ message: 'not used' }))
+
+/** Without KITMAN_VERSION no fix is running, so the worker moves no Task and notifies nobody. */
+const stillTasks = Layer.mergeAll(
+  Layer.succeed(TaskProgress)({
+    applyMilestone: () => Effect.succeed(false),
+    reopen: () => Effect.undefined,
+    complete: () => Effect.succeed(false)
+  }),
+  Layer.succeed(Notifications)({
+    notify: () => Effect.void,
+    resolve: () => Effect.void,
+    taskEvents: () => Effect.void,
+    aboutTask: () => Effect.void,
+    commented: () => Effect.void
+  })
+)
 
 // SAFETY: a test double; the Transcript sweep's failure on it is logged, and nothing else here reads it.
 const unusedDb = Layer.succeed(KitmanDb)({} as never)

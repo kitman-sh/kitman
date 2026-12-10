@@ -333,6 +333,8 @@ import type {
   FeedbackSend,
   FeedbackResolve,
   FeedbackResolution,
+  FeedbackBlock,
+  FeedbackBlocker,
   FeedbackDraft,
   FeedbackDraftDiscarded,
   FeedbackDraftEdit,
@@ -1004,6 +1006,18 @@ export class KitmanEffectClient {
       'discardFeedbackDraft',
       `/workspaces/${segment(workspaceId)}/feedback/drafts/${segment(draftId)}`,
       { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  blockOnFeedback(
+    workspaceId: string,
+    feedbackId: string,
+    input: FeedbackBlock
+  ): Effect.Effect<FeedbackBlocker, KitmanClientError> {
+    return this.request(
+      'blockOnFeedback',
+      `/workspaces/${segment(workspaceId)}/feedback/${segment(feedbackId)}/blockers`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
     )
   }
 

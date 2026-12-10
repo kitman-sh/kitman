@@ -355,8 +355,11 @@ const nextSequenceIn = (tx: Transaction, workspaceId: string) =>
     ([row]) => row?.last ?? 1
   )
 
-/** Stores an Event once per deduplication key in the caller's transaction, giving back the one stored. */
-export const storeEventIn = (tx: Transaction, occurrence: Event) =>
+/**
+ * Stores an Event once per deduplication key in the caller's transaction, giving back the one stored and whether this
+ * call stored it.
+ */
+export const storeEventOnceIn = (tx: Transaction, occurrence: Event) =>
   Effect.gen(function* () {
     // Before the sequence, as every transaction that also delivers or waits on Events takes them.
     yield* lockEventWaits(tx, occurrence.workspaceId)
@@ -394,7 +397,7 @@ export const storeEventIn = (tx: Transaction, occurrence: Event) =>
     if (inserted !== undefined) {
       yield* recordDispatchIn(tx, inserted.id)
 
-      return occurrenceFromRow(inserted)
+      return { stored: occurrenceFromRow(inserted), inserted: true }
     }
 
     const [existing] = yield* tx
@@ -414,8 +417,12 @@ export const storeEventIn = (tx: Transaction, occurrence: Event) =>
     if (existing.payloadDigest !== occurrence.payload.digest)
       return yield* fail('idempotency_conflict', 'Trigger deduplication key was reused with a different payload digest')
 
-    return occurrenceFromRow(existing)
+    return { stored: occurrenceFromRow(existing), inserted: false }
   })
+
+/** Stores an Event once per deduplication key in the caller's transaction, giving back the one stored. */
+export const storeEventIn = (tx: Transaction, occurrence: Event) =>
+  Effect.map(storeEventOnceIn(tx, occurrence), ({ stored }) => stored)
 
 /** Events that only the deleted step-graph engine produced. */
 const engineOnlySources = new Set(['message', 'result', 'parent', 'child'])

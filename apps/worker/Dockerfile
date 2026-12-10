@@ -60,7 +60,10 @@ RUN case "${TARGETARCH}" in amd64) target=bun-linux-x64 ;; arm64) target=bun-lin
   && bun build --compile --bytecode --format=esm --no-compile-autoload-bunfig --target="$target" /app/apps/worker/src/index.ts --outfile=/out/kitman-worker
 
 FROM ${RUNTIME_IMAGE} AS runtime
+# Feedback fixes are reconciled against the version the control plane runs.
+ARG KITMAN_VERSION=0.0.0-dev
 WORKDIR /app
 COPY --from=build --chown=1000:1000 /out/kitman-worker /app/kitman-worker
+ENV KITMAN_VERSION=${KITMAN_VERSION}
 USER 1000:1000
 ENTRYPOINT ["/app/kitman-worker"]

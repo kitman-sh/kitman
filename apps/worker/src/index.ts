@@ -2,6 +2,9 @@ import { getProcessTelemetry, layerProcessTelemetryExport } from '@kitman/core'
 import { kitmanConfig } from '@kitman/core/config-provider'
 import {
   FeedbackForwarder,
+  type FeedbackFixScope,
+  reconcileFeedbackFixes,
+  runningKitmanVersionConfig,
   type KitmanDb,
   KitStore,
   ProgramRunStore,
@@ -11,7 +14,7 @@ import {
   ScheduleHost,
   StorageDisposer
 } from '@kitman/application'
-import { PickupRetry } from '@kitman/tasks/application'
+import { type Notifications, PickupRetry, type TaskProgress } from '@kitman/tasks/application'
 import * as BunRuntime from '@effect/platform-bun/BunRuntime'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Cause from 'effect/Cause'
@@ -153,6 +156,36 @@ export const refreshForwardedFeedbackStatus = FeedbackForwarder.use(forwarder =>
   logDefect('feedback_status_refresh_failed')
 )
 
+const reconcileFixes = (scope?: FeedbackFixScope) =>
+  Effect.gen(function* () {
+    const version = yield* runningKitmanVersionConfig
+
+    return yield* reconcileFeedbackFixes(version, scope)
+  })
+
+/** As the control plane starts, maybe on a new version: the statuses are read first, then every open blocker checked. */
+export const reconcileFeedbackFixesOnStart = Effect.andThen(
+  refreshForwardedFeedbackStatus,
+  reconcileFixes().pipe(
+    Effect.catch(error => Effect.logWarning('feedback_fix_reconcile_failed', error.message)),
+    logDefect('feedback_fix_reconcile_failed')
+  )
+)
+
+/** Self-hosted: follows each blocked receipt at the intake, and checks its blockers as soon as its status changes. */
+export const watchFeedbackReceipts = FeedbackForwarder.use(forwarder =>
+  Effect.gen(function* () {
+    const services = yield* Effect.context<KitmanDb | TaskProgress | Notifications>()
+
+    return yield* forwarder.watch(feedbackId =>
+      reconcileFixes({ feedbackIds: [feedbackId] }).pipe(Effect.asVoid, Effect.provideContext(services))
+    )
+  })
+).pipe(
+  Effect.catch(error => Effect.logWarning('feedback_receipt_watch_failed', error.message)),
+  logDefect('feedback_receipt_watch_failed')
+)
+
 /** Present only while worker services are initialised; liveness (`--healthcheck`) does not depend on it. */
 const readyFile = Config.String('KITMAN_WORKER_READY_FILE').pipe(Config.withDefault('/tmp/kitman-worker.ready'))
 
@@ -172,7 +205,9 @@ export function runWorker<Error>(
     | StorageDisposer
     | PushDispatcher
     | PickupRetry
-    | FeedbackForwarder,
+    | FeedbackForwarder
+    | TaskProgress
+    | Notifications,
     Error
   >
 ) {
@@ -204,7 +239,8 @@ export function runWorker<Error>(
       yield* Effect.forkScoped(
         Effect.forever(Effect.andThen(dispatchHeldEvents, Effect.sleep(heldEventDispatchIntervalMs)))
       )
-      yield* Effect.forkScoped(refreshForwardedFeedbackStatus)
+      yield* Effect.forkScoped(reconcileFeedbackFixesOnStart)
+      yield* Effect.forkScoped(watchFeedbackReceipts)
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(forwardFeedback, Effect.sleep(feedbackForwardIntervalMs))))
 
       return yield* Effect.forever(

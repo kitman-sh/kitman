@@ -209,6 +209,27 @@ export const FeedbackResolution = Schema.Struct({
 
 export type FeedbackResolution = typeof FeedbackResolution.Type
 
+export const FeedbackBlock = Schema.Struct({
+  /** The Task that waits on the fix; it must be in a Mission, which it blocks. */
+  taskId: Schema.String.check(Schema.isMinLength(1))
+})
+
+export type FeedbackBlock = typeof FeedbackBlock.Type
+
+/** A Task blocking its Mission until the Feedback's fix runs on this control plane. */
+export const FeedbackBlocker = Schema.Struct({
+  id: Schema.String,
+  /** The Feedback waited on; none while it is an idea draft not yet sent. */
+  feedbackId: Schema.optionalKey(Schema.String),
+  draftId: Schema.optionalKey(Schema.String),
+  missionId: Schema.String,
+  blockerTaskId: Schema.String,
+  /** Whether feedback.fixed is recorded for it: the fix runs here and the blocker Task is completed. */
+  fixed: Schema.Boolean
+})
+
+export type FeedbackBlocker = typeof FeedbackBlocker.Type
+
 /** A Feedback as its sending Workspace sees it: never the Task it was filed as, nor that Task's thread. */
 export const SentFeedback = Schema.Struct({
   id: Schema.String,

@@ -17,6 +17,8 @@ import {
   FeedbackDraft,
   FeedbackDraftDiscarded,
   FeedbackDraftEdit,
+  FeedbackBlock,
+  FeedbackBlocker,
   FeedbackDraftIdea,
   FeedbackDraftList,
   FeedbackDraftListQuery,
@@ -295,6 +297,24 @@ export const WorkspaceRoutes = new Elysia({ prefix: '/workspaces', tags: ['Works
     {
       params: standard(Schema.Struct({ workspaceId: Schema.String, draftId: Schema.String })),
       response: { 200: standardResponse(FeedbackDraftDiscarded) }
+    }
+  )
+  .post(
+    '/:workspaceId/feedback/:feedbackId/blockers',
+    ({ body, params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.flatMap(KitmanFeedbackService, feedback =>
+          feedback.block(actor, params.workspaceId, params.feedbackId, body)
+        )
+      )
+    },
+    {
+      body: standard(FeedbackBlock),
+      params: standard(Schema.Struct({ workspaceId: Schema.String, feedbackId: Schema.String })),
+      response: { 200: standardResponse(FeedbackBlocker) }
     }
   )
   .get(

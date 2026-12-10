@@ -600,6 +600,7 @@ function createService(
         sendBug: () => Effect.die('not used'),
         intake: () => Effect.die('not used'),
         intakeStatus: () => Effect.die('not used'),
+        block: () => Effect.die('not used'),
         draftIdea: (actualActor, workspaceId, draft) =>
           Effect.sync(() => {
             input.feedbackCalls?.push({ operation: 'draftIdea', actor: actualActor, args: { workspaceId, draft } })

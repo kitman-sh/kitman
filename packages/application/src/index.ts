@@ -152,6 +152,8 @@ export * from './push'
 
 export * from './feedback-forwarding'
 
+export * from './feedback-fixes'
+
 export * from './web-push'
 
 export * from './team-delivery'

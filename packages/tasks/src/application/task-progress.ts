@@ -2,7 +2,14 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
-import { milestoneState, reopenedState, type TaskId, type TaskMilestone, type WorkflowState } from '../domain'
+import {
+  completedState,
+  milestoneState,
+  reopenedState,
+  type TaskId,
+  type TaskMilestone,
+  type WorkflowState
+} from '../domain'
 import { type MilestoneSource, TaskRepository, TeamRepository, WorkTransaction } from './ports'
 import { TaskCommands } from './task-commands'
 
@@ -27,6 +34,14 @@ export class TaskProgress extends Context.Service<
       readonly taskId: TaskId
       readonly runId: string
     }) => Effect.Effect<WorkflowState | undefined>
+    /**
+     * Moves the Task to its Team's first completed state, by `actor`. False when it is completed, canceled or a duplicate
+     * already, or its Team has no completed state.
+     */
+    readonly complete: (input: {
+      readonly taskId: TaskId
+      readonly actor: { readonly type: 'system'; readonly id: string }
+    }) => Effect.Effect<boolean>
   }
 >()('@kitman/tasks/TaskProgress') {}
 
@@ -98,6 +113,29 @@ export const TaskProgressLive = Layer.effect(
               .pipe(Effect.orDie)
 
             return state
+          })
+        )
+      }),
+      complete: Effect.fn('TaskProgress.complete')(function* ({ taskId, actor }) {
+        return yield* transaction.run(
+          Effect.gen(function* () {
+            const task = Option.getOrUndefined(yield* tasks.find(taskId))
+            const team = task === undefined ? undefined : Option.getOrUndefined(yield* teams.find(task.teamId))
+            const state = task === undefined || team === undefined ? undefined : completedState(team, task)
+
+            if (task === undefined || state === undefined) return false
+
+            yield* commands
+              .changeState({
+                workspaceId: task.workspaceId,
+                taskId,
+                stateId: state.id,
+                actor,
+                cause: { kind: 'system' }
+              })
+              .pipe(Effect.orDie)
+
+            return true
           })
         )
       })

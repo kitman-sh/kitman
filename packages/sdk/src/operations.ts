@@ -364,6 +364,15 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: "One of this Workspace's Kitman Feedback, as feedback.list shows it; another Workspace's is not found."
   },
   {
+    name: 'blockOnFeedback',
+    parameters: ['workspaceId', 'feedbackId', 'input'],
+    namespacePath: ['feedback', 'block'],
+    tags: ['workspaces'],
+    idempotent: true,
+    summary:
+      "Link input.taskId, a Task in a Mission, as a blocker of that Mission on feedbackId: one of this Workspace's Kitman Feedback, or an idea draft until it is sent; anyone who may edit the Task. Once the Feedback is resolved with a fix Release tag this control plane runs, Kitman records feedback.fixed for the Mission and completes the Task, at once when it already runs."
+  },
+  {
     name: 'resolveFeedback',
     parameters: ['taskId', 'input'],
     namespacePath: ['feedback', 'resolve'],

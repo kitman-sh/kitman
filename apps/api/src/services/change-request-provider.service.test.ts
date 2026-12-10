@@ -2004,7 +2004,8 @@ describe('ChangeRequestProviderService', () => {
           ingresses,
           progress: TaskProgress.of({
             applyMilestone: input => Effect.sync(() => (milestones.push(input), true)),
-            reopen: () => Effect.undefined
+            reopen: () => Effect.undefined,
+            complete: () => Effect.succeed(false)
           }),
           decryptedCredentials: { webhookSecret: 'github-webhook-secret' }
         })
@@ -2636,7 +2637,8 @@ describe('Forgejo deliveries', () => {
           decryptedCredentials: { accessToken: 'forgejo-token' },
           progress: TaskProgress.of({
             applyMilestone: input => Effect.sync(() => (milestones.push(input), true)),
-            reopen: () => Effect.undefined
+            reopen: () => Effect.undefined,
+            complete: () => Effect.succeed(false)
           })
         })
       )

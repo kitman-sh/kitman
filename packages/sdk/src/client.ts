@@ -375,6 +375,8 @@ import type {
   FeedbackSend,
   FeedbackResolve,
   FeedbackResolution,
+  FeedbackBlock,
+  FeedbackBlocker,
   FeedbackDraft,
   FeedbackDraftDiscarded,
   FeedbackDraftEdit,
@@ -618,6 +620,10 @@ export class KitmanClient {
 
   discardFeedbackDraft(workspaceId: string, draftId: string): Promise<FeedbackDraftDiscarded> {
     return this.run(this.effectClient.discardFeedbackDraft(workspaceId, draftId))
+  }
+
+  blockOnFeedback(workspaceId: string, feedbackId: string, input: FeedbackBlock): Promise<FeedbackBlocker> {
+    return this.run(this.effectClient.blockOnFeedback(workspaceId, feedbackId, input))
   }
 
   resolveFeedback(taskId: string, input: FeedbackResolve): Promise<FeedbackResolution> {

@@ -61,6 +61,7 @@ const readableEventTypes = {
     subjects: [mission, { kind: 'run', key: 'runId' }, missionVision, { kind: 'task', key: 'taskIds', each: true }]
   },
   'mission.deploy_finished': { subjects: [mission, { kind: 'run', key: 'runId' }, missionVision] },
+  'feedback.fixed': { subjects: [mission, missionVision, { kind: 'task', key: 'blockerTaskId' }] },
   'mission.status_changed': ofMission,
   'mission.vision_changed': {
     subjects: [
