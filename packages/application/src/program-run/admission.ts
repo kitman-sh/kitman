@@ -47,6 +47,7 @@ import { branchDeliversInto, taskBranchLayers } from '../target-branch'
 import { withPlanReviewed } from '../plan-reviewed'
 import { withTaskCriteria } from '../task-criteria'
 import { withTaskOutOfScope } from '../task-out-of-scope'
+import { withTaskSplit } from '../task-split'
 import { ApplicationError } from '../errors'
 import { refuseUnreadyGateIn } from '../gate-standing'
 import { notifyIfNoRunner, resolveTakenOn, resolveTask } from '../notifications'
@@ -867,10 +868,14 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         defaultBranch: repoBinding?.defaultTargetBranch,
         layers
       },
-      yield* withTaskOutOfScope(
+      yield* withTaskSplit(
         tx,
         { workspaceId: input.workspaceId, taskId: input.taskId, manifest: bundle.manifest },
-        withoutKitmanBranches(input.input)
+        yield* withTaskOutOfScope(
+          tx,
+          { workspaceId: input.workspaceId, taskId: input.taskId, manifest: bundle.manifest },
+          withoutKitmanBranches(input.input)
+        )
       )
     )
 

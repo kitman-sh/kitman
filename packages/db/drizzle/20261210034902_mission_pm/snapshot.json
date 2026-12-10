@@ -1,0 +1,244 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "daef3b7e-9b52-4708-bf15-71946971c69d",
+  "prevIds": [
+    "374553e8-6ba2-4246-a52d-d3a634ac8939"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "missions",
+        "pm_run_id"
+      ],
+      "writes": [
+        "s|col|public.missions.pm_run_id",
+        "n|col|public.missions.pm_run_id",
+        "e|col|public.missions.pm_run_id"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "missions",
+        "pm_child_run_id"
+      ],
+      "writes": [
+        "s|col|public.missions.pm_child_run_id",
+        "n|col|public.missions.pm_child_run_id",
+        "e|col|public.missions.pm_child_run_id"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "visions",
+        "pm_run_id"
+      ],
+      "writes": [
+        "s|col|public.visions.pm_run_id",
+        "n|col|public.visions.pm_run_id",
+        "e|col|public.visions.pm_run_id"
+      ],
+      "reads": [
+        "n|tbl|public.visions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "missions"
+      ],
+      "writes": [
+        "s|fk|public.missions.missions_pm_run_id_runs_id_fkey",
+        "n|fk|public.missions.missions_pm_run_id_runs_id_fkey",
+        "e|fk|public.missions.missions_pm_run_id_runs_id_fkey",
+        "n|con|public.missions.missions_pm_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.missions.pm_run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "missions"
+      ],
+      "writes": [
+        "s|fk|public.missions.missions_pm_child_run_id_runs_id_fkey",
+        "n|fk|public.missions.missions_pm_child_run_id_runs_id_fkey",
+        "e|fk|public.missions.missions_pm_child_run_id_runs_id_fkey",
+        "n|con|public.missions.missions_pm_child_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.missions.pm_child_run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "visions"
+      ],
+      "writes": [
+        "s|fk|public.visions.visions_pm_run_id_runs_id_fkey",
+        "n|fk|public.visions.visions_pm_run_id_runs_id_fkey",
+        "e|fk|public.visions.visions_pm_run_id_runs_id_fkey",
+        "n|con|public.visions.visions_pm_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.visions",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.visions.pm_run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "missions",
+        "name": "pm_run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "missions",
+        "name": "pm_child_run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "visions",
+        "name": "pm_run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "missions",
+        "name": "missions_pm_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "pm_run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "missions",
+        "name": "missions_pm_child_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "pm_child_run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "visions",
+        "name": "visions_pm_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "pm_run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    }
+  ]
+}

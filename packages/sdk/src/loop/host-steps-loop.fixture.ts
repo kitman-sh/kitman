@@ -22,6 +22,10 @@ import {
   mergeChangeRequest,
   mergedChangeRequest,
   nextEvents,
+  listMissions,
+  getMission,
+  claimMissionPm,
+  releaseMissionPm,
   note,
   openChangeRequests,
   pauseChild,
@@ -127,6 +131,10 @@ export const hostStepsLoop = defineLoop({
         criteria: yield* taskCriteria('criteria'),
         missionProposal: yield* proposal('proposal', 'proposal-1', 1),
         events: yield* nextEvents('events', { types: ['task.state_changed'], after: 0 }),
+        missions: yield* listMissions('missions', { visionId: 'vision' }),
+        mission: yield* getMission('mission', 'mission'),
+        claimed: yield* claimMissionPm('claimed', 'mission', 'child'),
+        unclaimed: yield* releaseMissionPm('unclaimed', 'mission', 'child'),
         measured: yield* recordMeasure('measured', { visionId: 'vision', measureId: 'measure', value: 42 }),
         child: yield* Effect.gen(function* () {
           const child = yield* startChild('child', { id: 'build' }, {})

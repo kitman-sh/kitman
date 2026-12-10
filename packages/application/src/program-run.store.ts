@@ -20,6 +20,7 @@ import { revertsStore, type RevertsStore } from './program-run/reverts'
 import { taskCriteriaStore, type TaskCriteriaStore } from './program-run/task-criteria'
 import { missionProposalStore, type MissionProposalStore } from './program-run/mission-proposal'
 import { eventReadsStore, type EventReadsStore } from './program-run/event-reads'
+import { missionReadsStore, type MissionReadsStore } from './program-run/missions'
 import { childRunsStore, type ChildRunsStore } from './program-run/child-runs'
 import { storeContext } from './program-run/shared'
 
@@ -36,6 +37,15 @@ export type { WorkWaitingOnRunner } from './program-run/claim-order'
 export type { ProgramOutcome } from './program-run/journal'
 
 export type { EventBatch, EventRead, ReadEvent } from './program-run/event-reads'
+
+export type {
+  MissionPmClaim,
+  MissionPmRelease,
+  MissionScope,
+  MissionsSnapshot,
+  PmMission,
+  PmMissionWithPermissions
+} from './program-run/missions'
 
 export { childRunsOf, type ChildRun } from './program-run/child-runs'
 
@@ -80,6 +90,7 @@ export type ProgramRunStoreValue = AdmissionStore &
   TaskCriteriaStore &
   MissionProposalStore &
   EventReadsStore &
+  MissionReadsStore &
   ChildRunsStore
 
 export class ProgramRunStore extends Context.Service<ProgramRunStore, ProgramRunStoreValue>()('ProgramRunStore') {}
@@ -107,6 +118,7 @@ export const ProgramRunStoreLive = Layer.effect(
       ...taskCriteriaStore(context),
       ...missionProposalStore(context),
       ...eventReadsStore(context),
+      ...missionReadsStore(context),
       ...childRunsStore(context)
     })
   )

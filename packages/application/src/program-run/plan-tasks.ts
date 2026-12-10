@@ -23,6 +23,7 @@ import { ApplicationError } from '../errors'
 import type { Transaction } from '../program-journal'
 import { priorityValue, MilestoneId, MissionId, TaskId, TeamId, UserId, WorkflowStateId } from '@kitman/tasks/domain'
 import { allRead, readersOf } from '../release-trigger'
+import { splitKind, splitOffsOf } from '../split-offs'
 import { postRunNote } from './artifacts'
 import { type ProgramLease, type StoreContext, requireGranted, unsettledStatuses } from './shared'
 
@@ -144,8 +145,6 @@ export const followUpDigest = (kind: string, subject: readonly string[]) =>
 
 /** Keys a `followUp` call's record by its Step name, escaped so no two names share a digest. */
 export const followUpStepDigest = (step: string) => digestSha256(encodeJsonStringSync(step), 'hex')
-
-const splitKind = 'split'
 
 /** Orders text by Unicode code point, as a split's subject is. */
 const byCodePoint = (left: string, right: string) => {
@@ -416,32 +415,6 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
         .limit(1),
       ([last]) => last
     )
-
-  /** The source Task's split-off Tasks that still hold their criteria: every one but the canceled and duplicate. */
-  const splitOffsOf = (tx: Transaction, workspaceId: string, sourceTaskId: string) =>
-    tx
-      .select({
-        id: tasks.id,
-        taskKey: tasks.taskKey,
-        digest: sql<string>`${tasks.originJson} ->> 'digest'`,
-        holds: sql<readonly string[]>`${tasks.originJson} -> 'split' -> 'criteria'`,
-        pickup: workflowStates.agentPickup,
-        visibility: teams.visibility
-      })
-      .from(tasks)
-      .innerJoin(teams, eq(teams.id, tasks.teamId))
-      .innerJoin(workflowStates, eq(workflowStates.id, tasks.stateId))
-      .where(
-        and(
-          eq(tasks.workspaceId, workspaceId),
-          sql`${tasks.originJson} ->> 'kind' = 'follow_up'`,
-          sql`${tasks.originJson} ->> 'sourceTaskId' = ${sourceTaskId}`,
-          sql`${tasks.originJson} ->> 'followUpKind' = ${splitKind}`,
-          sql`jsonb_typeof(${tasks.originJson} -> 'split' -> 'criteria') = 'array'`,
-          notInArray(tasks.stateCategory, ['canceled', 'duplicate'])
-        )
-      )
-      .orderBy(asc(tasks.createdAt))
 
   /**
    * Where a split-off Task waits, read under the Team row lock a workflow edit takes: the default state when it is a

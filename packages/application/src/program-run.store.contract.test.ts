@@ -120,7 +120,7 @@ import { notify, observedChangeRequest } from './notifications'
 import { dispatchPushes, pushDevices, PushSender } from './push'
 import { deployedLoop } from './deployed-loop.test-support'
 import { RunOperations, RunOperationsLive, type RunOperationsValue } from './run-operations'
-import type { EventRead, ProgramOutcome } from './program-run.store'
+import type { EventRead, MissionScope, ProgramOutcome } from './program-run.store'
 import { childSettledIn } from './run-events'
 import { storeEventIn } from './event.service'
 import { intakeIn } from './program-events'
@@ -14549,6 +14549,151 @@ contract('ProgramRunStore journal against Postgres', () => {
             ])
           })
       )
+
+      describe('Missions a PM Loop reads and drives', () => {
+        const pmOf = (lease: ProgramLease) => ({
+          list: (scope: MissionScope) => withStore(store => store.listMissions(lease, scope)),
+          get: (missionId: string) => withStore(store => store.getMission(lease, missionId)),
+          claim: (missionId: string, childRunId: string) =>
+            withStore(store => store.claimMissionPm(lease, { missionId, childRunId })),
+          release: (missionId: string, childRunId: string) =>
+            withStore(store => store.releaseMissionPm(lease, { missionId, childRunId }))
+        })
+
+        const statusChanged = (missionId: string, visionId: string, to: string) =>
+          record(
+            missionChange(
+              'mission.status_changed',
+              missionId,
+              { missionId, visionId },
+              { missionId, visionId, from: 'planned', to }
+            )
+          )
+
+        it.live(
+          "lists a Vision's Missions its Delivery Owner may see, with a cursor nextEvents reads every later change after",
+          () =>
+            Effect.gen(function* () {
+              const admitted = yield* run(admit())
+              const lease = leaseOf(yield* run(claimRun(admitted.id)))
+              const visionId = yield* run(visionOf('Listed'))
+              const shown = yield* run(missionOf('Shown', { visionId }))
+              const secret = yield* run(missionOf('Secret', { visibility: 'private', visionId }))
+              yield* run(missionOf('Elsewhere'))
+
+              yield* run(statusChanged(shown, visionId, 'active'))
+
+              const snapshot = yield* run(pmOf(lease).list({ visionId }))
+
+              yield* run(statusChanged(shown, visionId, 'paused'))
+
+              expect(snapshot.missions).toEqual([
+                { id: shown, name: 'Shown', status: 'active', visionId, gateReady: false }
+              ])
+              expect(snapshot.missions.map(mission => mission.id)).not.toContain(secret)
+              expect(
+                (yield* run(
+                  readTypes(lease, snapshot.cursor, ['mission.status_changed'], { correlate: { missionId: shown } })
+                )).events.map(event => event.data.to)
+              ).toEqual(['paused'])
+              expect((yield* run(pmOf(lease).list({ missionId: shown }))).missions.map(mission => mission.id)).toEqual([
+                shown
+              ])
+              expect((yield* run(pmOf(lease).list({ missionId: secret }))).missions).toEqual([])
+            })
+        )
+
+        it.live("lets only the Vision's current PM Run claim a Mission, until the Child Run holding it settles", () =>
+          Effect.gen(function* () {
+            const pm = yield* run(admit())
+            const pmLease = leaseOf(yield* run(claimRun(pm.id)))
+            const visionId = yield* run(visionOf('Driven'))
+            const missionId = yield* run(missionOf('Driven', { visionId }))
+
+            yield* run(withDb(db => db.update(visions).set({ pmRunId: pm.id }).where(eq(visions.id, visionId))))
+
+            const first = yield* run(releaseRun({ loopId: 'build', status: 'running', parentRunId: pm.id }))
+            const second = yield* run(releaseRun({ loopId: 'build', status: 'running', parentRunId: pm.id }))
+
+            expect((yield* run(pmOf(pmLease).claim(missionId, first.id)))._tag).toBe('Claimed')
+
+            const held = yield* run(pmOf(pmLease).claim(missionId, second.id))
+
+            expect([held._tag, 'runId' in held ? held.runId : undefined]).toEqual(['HeldBy', first.id])
+            expect((yield* run(pmOf(pmLease).get(missionId))).pmChildRunId).toBe(first.id)
+
+            yield* run(withDb(db => db.update(runs).set({ status: 'failed' }).where(eq(runs.id, first.id))))
+
+            expect((yield* run(pmOf(pmLease).claim(missionId, second.id)))._tag).toBe('Claimed')
+            expect(yield* run(pmOf(pmLease).release(missionId, first.id))).toEqual({ released: false })
+
+            const other = yield* run(admit())
+            const otherLease = leaseOf(yield* run(claimRun(other.id)))
+
+            expect(yield* failure(pmOf(otherLease).claim(missionId, other.id))).toBe('not_the_pm')
+            expect(yield* failure(pmOf(otherLease).release(missionId, second.id))).toBe('not_the_pm')
+            expect(yield* run(pmOf(pmLease).release(missionId, second.id))).toEqual({ released: true })
+            expect((yield* run(pmOf(pmLease).get(missionId))).pmChildRunId).toBeUndefined()
+
+            const third = yield* run(releaseRun({ loopId: 'build', status: 'running', parentRunId: pm.id }))
+            const fourth = yield* run(releaseRun({ loopId: 'build', status: 'running', parentRunId: pm.id }))
+
+            expect((yield* run(pmOf(pmLease).claim(missionId, third.id)))._tag).toBe('Claimed')
+
+            yield* run(withDb(db => db.update(runs).set({ status: 'expired' }).where(eq(runs.id, third.id))))
+
+            expect((yield* run(pmOf(pmLease).claim(missionId, fourth.id)))._tag).toBe('Claimed')
+          })
+        )
+
+        it.live('lets a PM Run claim a Mission only for a live Child Run of its own', () =>
+          Effect.gen(function* () {
+            const pm = yield* run(admit())
+            const pmLease = leaseOf(yield* run(claimRun(pm.id)))
+            const missionId = yield* run(missionOf('Standalone'))
+
+            yield* run(withDb(db => db.update(missions).set({ pmRunId: pm.id }).where(eq(missions.id, missionId))))
+
+            const stranger = yield* run(releaseRun({ loopId: 'build', status: 'running' }))
+            const settled = yield* run(releaseRun({ loopId: 'build', status: 'completed', parentRunId: pm.id }))
+            const child = yield* run(releaseRun({ loopId: 'build', status: 'running', parentRunId: pm.id }))
+
+            expect(yield* failure(pmOf(pmLease).claim(missionId, stranger.id))).toBe('not_found')
+            expect(yield* failure(pmOf(pmLease).claim(missionId, settled.id))).toBe('child_run_settled')
+            expect((yield* run(pmOf(pmLease).claim(missionId, child.id)))._tag).toBe('Claimed')
+          })
+        )
+
+        it.live("says what a Mission's lead may do to it, and that its Vision's owner may only start its gate", () =>
+          Effect.gen(function* () {
+            const admitted = yield* run(admit())
+            const lease = leaseOf(yield* run(claimRun(admitted.id)))
+            const visionId = yield* run(visionOf('Owned'))
+
+            yield* run(withDb(db => db.update(visions).set({ ownerId: 'user-1' }).where(eq(visions.id, visionId))))
+
+            const led = yield* run(missionOf('Led', { visionId }))
+            const unled = yield* run(missionOf('Unled', { visionId }))
+
+            yield* run(withDb(db => db.update(missions).set({ leadId: 'user-1' }).where(eq(missions.id, led))))
+
+            expect((yield* run(pmOf(lease).get(led))).may.updateTargetDate).toBe(true)
+            expect((yield* run(pmOf(lease).get(unled))).may).toEqual({
+              updateTargetDate: false,
+              moveGateToPickup: false
+            })
+
+            const gateTaskId = yield* run(taskOf(unled))
+
+            yield* run(withDb(db => db.update(missions).set({ gateTaskId }).where(eq(missions.id, unled))))
+
+            expect((yield* run(pmOf(lease).get(unled))).may).toEqual({
+              updateTargetDate: false,
+              moveGateToPickup: true
+            })
+          })
+        )
+      })
     })
 
     describe('Run Events of Runs in a Mission or Vision', () => {

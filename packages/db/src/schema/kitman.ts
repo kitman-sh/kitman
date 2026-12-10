@@ -692,6 +692,10 @@ export const missions = pgTable(
     gateTaskId: text('gate_task_id').references((): AnyPgColumn => tasks.id, { onDelete: 'set null' }),
     /** The gate Task last recorded ready, so mission.gate_ready is recorded once per transition; null while not ready. */
     gateReadyTaskId: text('gate_ready_task_id'),
+    /** The PM Loop Run of a standalone Mission; a Mission in a Vision is driven by its Vision's. */
+    pmRunId: text('pm_run_id').references((): AnyPgColumn => runs.id, { onDelete: 'set null' }),
+    /** The PM's Child Run driving the Mission now; set and cleared only through claimMissionPm and releaseMissionPm. */
+    pmChildRunId: text('pm_child_run_id').references((): AnyPgColumn => runs.id, { onDelete: 'set null' }),
     /** The mission Proposal whose accepted revision holds its scope, rationale and Team. */
     proposalId: text('proposal_id').references((): AnyPgColumn => proposals.id, { onDelete: 'set null' }),
     proposalRevision: integer('proposal_revision'),
@@ -825,6 +829,8 @@ export const visions = pgTable(
     activatedAt: timestamp('activated_at', { withTimezone: true }),
     /** When the Vision last became active; a catalog measure's auto window starts then. */
     lastActivatedAt: timestamp('last_activated_at', { withTimezone: true }),
+    /** The PM Loop Run that drives the Vision's Missions. */
+    pmRunId: text('pm_run_id').references((): AnyPgColumn => runs.id, { onDelete: 'set null' }),
     revision: integer('revision').default(1).notNull(),
     ...timestamps
   },

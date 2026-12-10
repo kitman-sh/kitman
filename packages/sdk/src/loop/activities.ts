@@ -1363,6 +1363,101 @@ export const ReadEventsStep = defineStep({
     })
 })
 
+/** A Mission as a PM Loop reads it, for the Run's Delivery Owner. */
+export const PmMission = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  status: Schema.String,
+  visionId: Schema.optionalKey(Schema.String),
+  leadId: Schema.optionalKey(Schema.String),
+  targetDate: Schema.optionalKey(Schema.String),
+  gateTaskId: Schema.optionalKey(Schema.String),
+  gateReady: Schema.Boolean,
+  /** The Child Run of the PM driving the Mission now. */
+  pmChildRunId: Schema.optionalKey(Schema.String),
+  /** The Proposal the Mission was made from. */
+  proposalId: Schema.optionalKey(Schema.String)
+})
+
+export type PmMission = typeof PmMission.Type
+
+export const ListMissionsRequest = Schema.Union([
+  Schema.Struct({ visionId: Schema.String }),
+  Schema.Struct({ missionId: Schema.String })
+])
+
+export type ListMissionsRequest = typeof ListMissionsRequest.Type
+
+export const MissionsSnapshot = Schema.Struct({
+  missions: Schema.Array(PmMission),
+  /** The Workspace's Event sequence as the snapshot was read: `nextEvents` after it misses no later change. */
+  cursor: EventSequence
+})
+
+export type MissionsSnapshot = typeof MissionsSnapshot.Type
+
+export const ListMissionsStep = defineStep({
+  id: 'listMissions',
+  kind: 'list_missions',
+  capability: undefined,
+  request: ListMissionsRequest,
+  result: MissionsSnapshot,
+  double: () => Effect.succeed({ missions: [], cursor: 0 })
+})
+
+export const MissionWithPermissions = Schema.Struct({
+  ...PmMission.fields,
+  may: Schema.Struct({ updateTargetDate: Schema.Boolean, moveGateToPickup: Schema.Boolean })
+})
+
+export type MissionWithPermissions = typeof MissionWithPermissions.Type
+
+export const GetMissionStep = defineStep({
+  id: 'getMission',
+  kind: 'get_mission',
+  capability: undefined,
+  request: Schema.Struct({ missionId: Schema.String }),
+  result: MissionWithPermissions,
+  double: request =>
+    Effect.succeed({
+      id: request.missionId,
+      name: request.missionId,
+      status: 'active',
+      gateReady: false,
+      may: { updateTargetDate: false, moveGateToPickup: false }
+    })
+})
+
+export const MissionPmRequest = Schema.Struct({ missionId: Schema.String, childRunId: Schema.String })
+
+export const MissionPmClaimed = Schema.TaggedStruct('Claimed', {})
+
+export const MissionPmHeldBy = Schema.TaggedStruct('HeldBy', { runId: Schema.String })
+
+export const MissionPmClaim = Schema.Union([MissionPmClaimed, MissionPmHeldBy])
+
+export type MissionPmClaim = typeof MissionPmClaim.Type
+
+export const ClaimMissionPmStep = defineStep({
+  id: 'claimMissionPm',
+  kind: 'claim_mission_pm',
+  capability: undefined,
+  request: MissionPmRequest,
+  result: MissionPmClaim,
+  double: () => Effect.succeed(MissionPmClaimed.make({}))
+})
+
+export const MissionPmRelease = Schema.Struct({ released: Schema.Boolean })
+
+export const ReleaseMissionPmStep = defineStep({
+  id: 'releaseMissionPm',
+  kind: 'release_mission_pm',
+  capability: undefined,
+  request: MissionPmRequest,
+  result: MissionPmRelease,
+  double: () => Effect.succeed({ released: true })
+})
+
 export const TaskCriteriaStep = defineStep({
   id: 'taskCriteria',
   kind: 'task_criteria',
@@ -1412,6 +1507,10 @@ export const hostSteps = [
   TaskCriteriaStep,
   ProposalStep,
   ReadEventsStep,
+  ListMissionsStep,
+  GetMissionStep,
+  ClaimMissionPmStep,
+  ReleaseMissionPmStep,
   StartChildStep,
   StopChildStep,
   PauseChildStep,
@@ -1638,3 +1737,24 @@ export const liveBranches = LiveBranchesStep.step
 
 /** The Run's Task's acceptance criteria, read when the Step runs, so they show edits a person made since the Run started. */
 export const taskCriteria = (name: string) => TaskCriteriaStep.step(name, {})
+
+/**
+ * The Missions of a Vision, or the one Mission, that the Run's Delivery Owner may see, read when the Step runs, with
+ * the `cursor` to read every later change after with `nextEvents`.
+ */
+export const listMissions = (name: string, scope: ListMissionsRequest) => ListMissionsStep.step(name, scope)
+
+/** A Mission the Run's Delivery Owner may see, and what they may do to it, read when the Step runs. */
+export const getMission = (name: string, missionId: string) => GetMissionStep.step(name, { missionId })
+
+/**
+ * Makes `childRunId` the Run driving the Mission when none does or the one that did has settled; `HeldBy` names the
+ * one that still does. Only the Mission's current PM Run may: any other Run's Step fails with code `not_the_pm`.
+ * A `childRunId` that is not the calling Run's Child Run fails with `not_found`, and a settled one with `child_run_settled`.
+ */
+export const claimMissionPm = (name: string, missionId: string, childRunId: string) =>
+  ClaimMissionPmStep.step(name, { missionId, childRunId })
+
+/** Stops `childRunId` driving the Mission, when it does; the same authority as `claimMissionPm`. */
+export const releaseMissionPm = (name: string, missionId: string, childRunId: string) =>
+  ReleaseMissionPmStep.step(name, { missionId, childRunId })

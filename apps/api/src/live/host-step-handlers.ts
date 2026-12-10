@@ -347,6 +347,14 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       ),
     taskCriteria: (_request, { lease, options }) =>
       journal(options.clientId, lease, store => store.taskCriteria(lease)),
+    listMissions: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.listMissions(lease, request)),
+    getMission: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.getMission(lease, request.missionId)),
+    claimMissionPm: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.claimMissionPm(lease, request)),
+    releaseMissionPm: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.releaseMissionPm(lease, request)),
     proposal: (request, { lease, options }) =>
       Effect.flatMap(checked(ProposalStep.request, request), read =>
         journal(options.clientId, lease, store => store.missionProposal(lease, read))

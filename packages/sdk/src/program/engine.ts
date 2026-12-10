@@ -393,15 +393,20 @@ const refusedFields = (issue: SchemaIssue.Issue) =>
 
 const unconfirmedEffect = (cause: Error) => 'code' in cause && cause.code === effectUnconfirmed
 
+/** Refusals of the request whose status would otherwise read as a lost lease. */
+const refusedCodes = new Set<unknown>([
+  'capability_denied',
+  'step_refused',
+  needsDecisionCode,
+  'not_the_pm',
+  'child_run_settled'
+])
+
 /** A refusal of the request itself, as opposed to a lost lease or a failure of Kitman's. */
 export const refusedStep = (cause: Error) => {
   if (isRunFileRefused(cause)) return true
 
-  if (
-    'code' in cause &&
-    (cause.code === 'capability_denied' || cause.code === 'step_refused' || cause.code === needsDecisionCode)
-  )
-    return true
+  if ('code' in cause && refusedCodes.has(cause.code)) return true
 
   return isRunnerRpcError(cause) && cause.status >= 400 && cause.status < 500 && !replayStatuses.has(cause.status)
 }

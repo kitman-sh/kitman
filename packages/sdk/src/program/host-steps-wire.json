@@ -3174,6 +3174,247 @@
       "definitions": {}
     }
   },
+  "listMissions": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "visionId": {
+                "type": "string"
+              }
+            },
+            "required": ["visionId"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "missionId": {
+                "type": "string"
+              }
+            },
+            "required": ["missionId"],
+            "additionalProperties": true
+          }
+        ]
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "visionId": {
+                  "type": "string"
+                },
+                "leadId": {
+                  "type": "string"
+                },
+                "targetDate": {
+                  "type": "string"
+                },
+                "gateTaskId": {
+                  "type": "string"
+                },
+                "gateReady": {
+                  "type": "boolean"
+                },
+                "pmChildRunId": {
+                  "type": "string"
+                },
+                "proposalId": {
+                  "type": "string"
+                }
+              },
+              "required": ["id", "name", "status", "gateReady"],
+              "additionalProperties": true
+            }
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["missions", "cursor"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "getMission": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          }
+        },
+        "required": ["missionId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "visionId": {
+            "type": "string"
+          },
+          "leadId": {
+            "type": "string"
+          },
+          "targetDate": {
+            "type": "string"
+          },
+          "gateTaskId": {
+            "type": "string"
+          },
+          "gateReady": {
+            "type": "boolean"
+          },
+          "pmChildRunId": {
+            "type": "string"
+          },
+          "proposalId": {
+            "type": "string"
+          },
+          "may": {
+            "type": "object",
+            "properties": {
+              "updateTargetDate": {
+                "type": "boolean"
+              },
+              "moveGateToPickup": {
+                "type": "boolean"
+              }
+            },
+            "required": ["updateTargetDate", "moveGateToPickup"],
+            "additionalProperties": true
+          }
+        },
+        "required": ["id", "name", "status", "gateReady", "may"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
+  "claimMissionPm": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          },
+          "childRunId": {
+            "type": "string"
+          }
+        },
+        "required": ["missionId", "childRunId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "_tag": {
+                "type": "string",
+                "enum": ["Claimed"]
+              }
+            },
+            "required": ["_tag"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "_tag": {
+                "type": "string",
+                "enum": ["HeldBy"]
+              },
+              "runId": {
+                "type": "string"
+              }
+            },
+            "required": ["_tag", "runId"],
+            "additionalProperties": true
+          }
+        ]
+      },
+      "definitions": {}
+    }
+  },
+  "releaseMissionPm": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          },
+          "childRunId": {
+            "type": "string"
+          }
+        },
+        "required": ["missionId", "childRunId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "released": {
+            "type": "boolean"
+          }
+        },
+        "required": ["released"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
   "proposal": {
     "request": {
       "dialect": "draft-2020-12",

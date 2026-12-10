@@ -278,6 +278,38 @@
           "cursor": 0
         }
       },
+      "list_missions/missions/1": {
+        "_tag": "Success",
+        "value": {
+          "missions": [],
+          "cursor": 0
+        }
+      },
+      "get_mission/mission/1": {
+        "_tag": "Success",
+        "value": {
+          "id": "mission",
+          "name": "mission",
+          "status": "active",
+          "gateReady": false,
+          "may": {
+            "updateTargetDate": false,
+            "moveGateToPickup": false
+          }
+        }
+      },
+      "claim_mission_pm/claimed/1": {
+        "_tag": "Success",
+        "value": {
+          "_tag": "Claimed"
+        }
+      },
+      "release_mission_pm/unclaimed/1": {
+        "_tag": "Success",
+        "value": {
+          "released": true
+        }
+      },
       "record_measure/measured/1": {
         "_tag": "Success",
         "value": {
@@ -497,6 +529,26 @@
     "events": {
       "events": [],
       "cursor": 0
+    },
+    "missions": {
+      "missions": [],
+      "cursor": 0
+    },
+    "mission": {
+      "id": "mission",
+      "name": "mission",
+      "status": "active",
+      "gateReady": false,
+      "may": {
+        "updateTargetDate": false,
+        "moveGateToPickup": false
+      }
+    },
+    "claimed": {
+      "_tag": "Claimed"
+    },
+    "unclaimed": {
+      "released": true
     },
     "measured": {
       "at": "1970-01-01T00:00:00.000Z",
@@ -880,6 +932,46 @@
       "result": {
         "events": [],
         "cursor": 0
+      }
+    },
+    {
+      "name": "missions",
+      "kind": "list_missions",
+      "status": "succeeded",
+      "result": {
+        "missions": [],
+        "cursor": 0
+      }
+    },
+    {
+      "name": "mission",
+      "kind": "get_mission",
+      "status": "succeeded",
+      "result": {
+        "id": "mission",
+        "name": "mission",
+        "status": "active",
+        "gateReady": false,
+        "may": {
+          "updateTargetDate": false,
+          "moveGateToPickup": false
+        }
+      }
+    },
+    {
+      "name": "claimed",
+      "kind": "claim_mission_pm",
+      "status": "succeeded",
+      "result": {
+        "_tag": "Claimed"
+      }
+    },
+    {
+      "name": "unclaimed",
+      "kind": "release_mission_pm",
+      "status": "succeeded",
+      "result": {
+        "released": true
       }
     },
     {

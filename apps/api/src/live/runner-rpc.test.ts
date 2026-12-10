@@ -39,7 +39,7 @@ import * as Schema from 'effect/Schema'
 import { ConnectionError, SqlError, UnknownError } from 'effect/sql/SqlError'
 import * as Stream from 'effect/Stream'
 import { RpcClient, RpcTest } from 'effect/rpc'
-import { hostSteps, type KitmanHostStep } from '@kitman-sh/sdk/program'
+import { hostSteps, MissionPmHeldBy, refusedStep, type KitmanHostStep } from '@kitman-sh/sdk/program'
 import { AgentBindings } from '../auth/agent-actor'
 import { HeldWorkProtocols } from '../auth/client-protocol'
 import { BetterAuthService } from '../auth/auth'
@@ -558,6 +558,17 @@ describe('Runner RPC group', () => {
         const head = { repoBindingId: 'repo-2', branch: 'release/1.0', revision: 'r1', created: true }
         const citations = [{ runId: 'run-0', stepAttemptId: 'attempt-0', sequence: 1 }]
 
+        const pmMission = {
+          id: 'mission-1',
+          name: 'Ship',
+          status: 'active',
+          visionId: 'vision-1',
+          leadId: 'user-1',
+          gateTaskId: 'task-9',
+          gateReady: true,
+          pmChildRunId: 'run-2'
+        }
+
         const cases = {
           changeRequest: {
             request: { title: 'T', body: 'B', integration: 'feature/x' },
@@ -858,6 +869,30 @@ describe('Runner RPC group', () => {
             answer: { events: [], cursor: 3, waiting: true },
             result: { events: [], cursor: 3, waiting: true }
           },
+          listMissions: {
+            request: { visionId: 'vision-1' },
+            reaches: ['listMissions', { visionId: 'vision-1' }],
+            answer: { missions: [{ id: 'mission-1', name: 'Ship', status: 'active', gateReady: false }], cursor: 7 },
+            result: { missions: [{ id: 'mission-1', name: 'Ship', status: 'active', gateReady: false }], cursor: 7 }
+          },
+          getMission: {
+            request: { missionId: 'mission-1' },
+            reaches: ['getMission', 'mission-1'],
+            answer: { ...pmMission, may: { updateTargetDate: true, moveGateToPickup: false } },
+            result: { ...pmMission, may: { updateTargetDate: true, moveGateToPickup: false } }
+          },
+          claimMissionPm: {
+            request: { missionId: 'mission-1', childRunId: 'run-2' },
+            reaches: ['claimMissionPm', { missionId: 'mission-1', childRunId: 'run-2' }],
+            answer: MissionPmHeldBy.make({ runId: 'run-3' }),
+            result: MissionPmHeldBy.make({ runId: 'run-3' })
+          },
+          releaseMissionPm: {
+            request: { missionId: 'mission-1', childRunId: 'run-2' },
+            reaches: ['releaseMissionPm', { missionId: 'mission-1', childRunId: 'run-2' }],
+            answer: { released: true },
+            result: { released: true }
+          },
           startChild: {
             request: { loop: 'build', input: { taskId: 'task-1' }, constraints: ['No new dependencies'] },
             reaches: [
@@ -947,6 +982,48 @@ describe('Runner RPC group', () => {
             reached: reaches === undefined ? [] : [reaches]
           })
         }
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect.each([
+    { hostStep: 'claimMissionPm', code: 'not_the_pm', status: 403 },
+    { hostStep: 'releaseMissionPm', code: 'not_the_pm', status: 403 },
+    { hostStep: 'claimMissionPm', code: 'child_run_settled', status: 409 }
+  ] as const)(
+    'answers $hostStep refused with $code and $status, which fails the Step rather than replaying it',
+    ({ hostStep, code, status }) =>
+      Effect.gen(function* () {
+        const refusal = new ApplicationError(code, 'refused')
+
+        const store: Pick<ProgramRunStoreValue, 'claimMissionPm' | 'releaseMissionPm'> = {
+          claimMissionPm: () => Effect.fail(refusal),
+          releaseMissionPm: () => Effect.fail(refusal)
+        }
+
+        const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
+          // SAFETY: a store double; this call reaches only the Mission PM methods.
+          authorizeProgramLease: () => Effect.succeed(store as ProgramRunStoreValue)
+        })
+
+        const client = yield* harness.client
+
+        const refused = yield* RpcClient.withHeaders(
+          Effect.flip(
+            client.RunHostStep({
+              lease: { workUnitId: 'work-1', ...lease },
+              step: 's',
+              hostStep,
+              request: { missionId: 'mission-1', childRunId: 'run-2' }
+            })
+          ),
+          programHeaders
+        )
+
+        expect({ code: refused.code, status: refused.status, refused: refusedStep(refused) }).toEqual({
+          code,
+          status,
+          refused: true
+        })
       }).pipe(Effect.scoped)
   )
 

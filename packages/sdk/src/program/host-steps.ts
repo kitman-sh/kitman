@@ -10,6 +10,7 @@ export {
   hostSteps,
   LiveBranchesStep,
   MergedChangeRequestStep,
+  MissionPmHeldBy,
   nextEventsDeferredName,
   ProposalStep,
   ReadEventsStep,

@@ -18,6 +18,8 @@ describe('errorStatus', () => {
     ['stale_lease', 409],
     ['change_request_repository_mismatch', 409],
     ['effect_unconfirmed', 503],
+    ['not_the_pm', 403],
+    ['child_run_settled', 409],
     ['run_not_admitted', 500]
   ])('answers the application error %s with %i', (code, status) => {
     expect(errorStatus(new ApplicationError(code, 'refused'))).toBe(status)

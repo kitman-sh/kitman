@@ -78,6 +78,7 @@ const ApplicationConflictCodes = new Set([
   'run_not_pausable',
   'run_not_running',
   'run_closed',
+  'child_run_settled',
   'run_child_not_closable',
   'action_not_offered',
   'kit_deploy_overtaken',
@@ -183,7 +184,7 @@ function applicationErrorStatus(error: ApplicationError) {
 
   if (error.code === 'journal_entry_too_large' || error.code === 'payload_too_large') return 413
 
-  if (error.code === 'forbidden' || error.code === 'capability_denied') return 403
+  if (error.code === 'forbidden' || error.code === 'capability_denied' || error.code === 'not_the_pm') return 403
 
   if (
     error.code === 'run_control_unavailable' ||
