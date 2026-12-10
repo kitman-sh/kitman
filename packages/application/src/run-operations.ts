@@ -29,6 +29,7 @@ import {
   RunActorRef,
   type RunList,
   type RunResourceRef,
+  type RunRecovery,
   type RunSteerSent,
   type RunStatuses,
   type RunShow,
@@ -69,7 +70,7 @@ import {
 } from '@kitman/db'
 import { openBlockers } from '@kitman/db/task-blockers'
 import { readableMission, readableTeam, readableVision, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
-import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, notInArray, or } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -99,6 +100,7 @@ import {
   stepNode,
   type Transaction
 } from './program-journal'
+import { occupiedIn } from './run-idle'
 import { isJudgement } from './oversight'
 import { nothingSpent, retryLaunch } from './program-run/agent-steps'
 import { manifestOf as declarationsOf, repoBindingFor, usualRepoBinding } from './program-run/admission'
@@ -127,7 +129,7 @@ import {
 } from './run-displays'
 import { activitySucceeded, runGraphOf, runGraphsOf, stoppedByFirst, succeeded } from './run-graph'
 import { listRuns, type RunListInput } from './run-list'
-import { lockedUnsettled, pauseIn, unpauseIn } from './run-pause'
+import { lockedUnsettled, pauseIn, recordControlEvent, unpauseIn } from './run-pause'
 import { childRunsOf, type ChildRun } from './program-run/child-runs'
 import { runHeaderOf } from './run-header'
 import { questionFromRow, runFromRow } from './run.service'
@@ -255,6 +257,17 @@ export interface RunOperationsValue {
     steer?: { readonly text: string; readonly sender: RunActorRef; readonly idempotencyKey: string },
     actor?: RunActorRef
   ) => Effect.Effect<Run, Error>
+  /**
+   * Drives a Run Kitman reported idle again from its last checkpoint, journaling `reason`. A Run occupied since the
+   * report is `not_idle` and left as it is; a paused, failed or finished Run is refused, as resume or retry fits it.
+   */
+  readonly recover: (input: {
+    readonly runId: string
+    readonly reason: string
+    readonly actor: RunActorRef
+    /** Fails unless the caller may resume the Run. */
+    readonly authorize: Authorize<Run>
+  }) => Effect.Effect<RunRecovery, Error>
   readonly actions: (runId: string) => Effect.Effect<readonly RunActionSummary[], Error>
   /** A Run's Child Runs with their status, oldest first. */
   readonly children: (runId: string) => Effect.Effect<readonly ChildRun[], Error>
@@ -540,6 +553,50 @@ export const renewEffectWindows = (
         ne(externalEffects.state, 'confirmed_applied')
       )
     )
+
+/** Offers an idle Run's program afresh, replacing an orchestration Work Unit whose lease was released or ran out. */
+const recoverIn = (tx: Transaction, runId: string, reason: string, actor: RunActorRef) =>
+  Effect.gen(function* () {
+    const [run] = yield* tx.select().from(runs).where(eq(runs.id, runId)).for('no key update').limit(1)
+
+    if (run === undefined) return yield* new ApplicationNotFoundError('Run not found')
+
+    if (programDigest(run) === null)
+      return yield* new ApplicationError('not_a_program_run', 'Only a program Run can be recovered')
+    yield* refuseClosed(run)
+
+    if (run.status !== 'running')
+      return yield* new ApplicationError(
+        'run_not_recoverable',
+        `A ${run.status} Run is not idle; resume it to retry its unfinished Steps`
+      )
+
+    if (run.pausedAt !== null)
+      return yield* new ApplicationError('run_not_recoverable', 'A paused Run is not idle; resume it instead')
+
+    const now = yield* currentDate
+
+    if (run.idleReportedAt === null || (yield* occupiedIn(tx, runId, now))) return { outcome: 'not_idle' as const, run }
+
+    yield* tx
+      .update(workUnits)
+      .set({ status: 'canceled', settledAt: now, updatedAt: now })
+      .where(and(eq(workUnits.runId, runId), eq(workUnits.kind, 'orchestration'), eq(workUnits.status, 'active')))
+    yield* insertOrchestration(tx, run, now)
+
+    const [recovered] = yield* tx
+      .update(runs)
+      .set({ idleReportedAt: null, resumeRequested: false, updatedAt: now })
+      .where(eq(runs.id, runId))
+      .returning()
+
+    yield* recordControlEvent(tx, run, 'run.recovered', actor, now, reason)
+    yield* tx.execute(
+      sql`SELECT pg_notify('kitman_work_signal_fanout', json_build_object('workspaceId', ${run.workspaceId}::text)::text)`
+    )
+
+    return { outcome: 'recovered' as const, run: recovered ?? run }
+  })
 
 /** The journal Activity a defined Step's visit records its outcome in. */
 const visitOutcome = 'step/'
@@ -1563,6 +1620,17 @@ export const RunOperationsLive = Layer.effect(
           noticed
         )
 
+    const recover: RunOperationsValue['recover'] = input =>
+      Effect.gen(function* () {
+        yield* input.authorize(runFromRow(yield* runRow(input.runId)))
+
+        const recovery = yield* db
+          .transaction(tx => recoverIn(tx, input.runId, input.reason, input.actor))
+          .pipe(noticed)
+
+        return { outcome: recovery.outcome, run: runFromRow(recovery.run) }
+      })
+
     const actions = (runId: string) =>
       Effect.gen(function* () {
         const run = yield* runRow(runId)
@@ -2385,6 +2453,7 @@ export const RunOperationsLive = Layer.effect(
         }),
       pause,
       resume,
+      recover,
       actions,
       myTeams: input =>
         Effect.gen(function* () {

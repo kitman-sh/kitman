@@ -34,6 +34,8 @@ import {
   RunDisplayStates,
   RunChangesRequest,
   RunChangesRequested,
+  RunRecoverInput,
+  RunRecovery,
   RunResumeInput,
   RunSteerInput,
   RunSteerSent,
@@ -1229,6 +1231,43 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
       detail: {
         description:
           'Continues a paused Run where it was held, or a stopped or failed Run, retrying its unfinished Steps from their checkpoints.'
+      }
+    }
+  )
+  .post(
+    '/runs/:runId/recover',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseLoopRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const runService = yield* RunService
+          const run = yield* runService.get(params.runId)
+
+          const access = Effect.provideService(
+            Effect.asVoid(requireRunAccess(actor, run)),
+            WorkspaceAccessService,
+            yield* WorkspaceAccessService
+          )
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* (yield* RunOperations).recover({
+            runId: run.id,
+            reason: body.reason,
+            actor: actorRef(actor),
+            authorize: () => access
+          })) as never
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runId: Schema.String })),
+      body: standard(RunRecoverInput),
+      response: { 200: standardResponse(RunRecovery) },
+      detail: {
+        description:
+          'Drives a Run Kitman reported idle again from its last checkpoint, recording why. A Run something occupied since the report is `not_idle` and left as it is; a paused, failed or finished Run is refused: resume it instead.'
       }
     }
   )

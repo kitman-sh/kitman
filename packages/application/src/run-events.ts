@@ -89,13 +89,14 @@ export const runSubjectsIn = (tx: Transaction, run: RunRow) =>
     return {}
   })
 
-const runEvent = (
+export const runEvent = (
   run: RunRow,
   of: {
     readonly eventType: string
     readonly at: Date
     readonly occurrence: string
     readonly subjects: Subjects
+    readonly correlation?: { readonly parentRunId: string } | undefined
     readonly data: JsonObject
   }
 ): Event => {
@@ -121,7 +122,7 @@ const runEvent = (
     },
     auth: { mode: 'transactional_outbox', producer, transactionId: id },
     subject: { kind: 'run', id: run.id },
-    correlation: { ...of.subjects },
+    correlation: { ...of.subjects, ...of.correlation },
     occurredAt: time,
     receivedAt: time,
     ordering: { key: `run:${run.id}`, guarantee: 'transaction', gapPolicy: 'process_arrival' },

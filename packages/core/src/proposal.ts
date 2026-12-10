@@ -2,6 +2,7 @@ import * as Schema from 'effect/Schema'
 import type { JsonValue } from './runtime-type'
 import * as RuntimeType from './runtime-type'
 import { ActorType, Id, Timestamp } from './common'
+import { isDate } from './schema'
 
 export const ProposalStatuses = [
   'proposed',
@@ -30,6 +31,7 @@ export const ProposalTargetTypes = [
   'task',
   'team_context',
   'context_relevance',
+  'mission',
   ...KitMarketplaceProposalTargetTypes
 ] as const
 
@@ -71,6 +73,8 @@ const ProposalRenderedDiffRefKinds = [
   'task',
   'team_context',
   'context_relevance',
+  'mission',
+  'vision',
   ...KitMarketplaceProposalTargetTypes,
   'session',
   'step_attempt',
@@ -175,6 +179,34 @@ export const ProposalSafeMetadata = Schema.Record(
   ProposalSafeMetadataValue
 )
 
+const MissionProposalText = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(4000),
+  Schema.isPattern(new RegExp(ProposalSafeStringPattern, 'u'))
+)
+
+/** A proposed Mission for a Vision; the accepted revision is the Mission's scope, rationale and Team. */
+export const MissionProposalDiff = Schema.Struct({
+  name: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(120),
+    Schema.isPattern(new RegExp(ProposalSafeStringPattern, 'u'))
+  ),
+  promise: MissionProposalText,
+  scope: Schema.Struct({
+    in: Schema.Array(MissionProposalText).check(Schema.isMaxLength(100)),
+    out: Schema.Array(MissionProposalText).check(Schema.isMaxLength(100))
+  }),
+  rationale: MissionProposalText,
+  /** The Vision's measures it serves, which the rationale names. */
+  measureIds: Schema.Array(Id).check(Schema.isMaxLength(100)),
+  /** 1 is first. */
+  rank: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  /** The Team whose Plan plans it. */
+  teamId: Id,
+  targetDate: Schema.optionalKey(Schema.String.check(isDate))
+})
+
 export const ProposalPayload = Schema.Struct({
   memory: Schema.optionalKey(ProposalSafeMetadata),
   kit: Schema.optionalKey(ProposalSafeMetadata),
@@ -187,7 +219,8 @@ export const ProposalPayload = Schema.Struct({
   decision: Schema.optionalKey(ProposalSafeMetadata),
   task: Schema.optionalKey(ProposalSafeMetadata),
   team_context: Schema.optionalKey(ProposalSafeMetadata),
-  context_relevance: Schema.optionalKey(ProposalSafeMetadata)
+  context_relevance: Schema.optionalKey(ProposalSafeMetadata),
+  mission: Schema.optionalKey(MissionProposalDiff)
 })
 
 export const ProposalTargetRef = Schema.Struct({
@@ -270,6 +303,8 @@ export const Proposal = Schema.Struct({
   proposedByActorType: ActorType,
   proposedByActorId: Id,
   delegatedByUserId: Schema.optionalKey(Id),
+  /** The Mission an applied mission Proposal created. */
+  missionId: Schema.optionalKey(Id),
   createdAt: Timestamp,
   updatedAt: Timestamp
 })
@@ -437,6 +472,8 @@ type ProposalRenderedDiffSectionRisk = (typeof ProposalRenderedDiffSectionRisk)[
 type ProposalRenderedDiffRefKind = (typeof ProposalRenderedDiffRefKind)['Type']
 
 export type ProposalPayload = (typeof ProposalPayload)['Type']
+
+export type MissionProposalDiff = (typeof MissionProposalDiff)['Type']
 
 export type ProposalSafeMetadata = (typeof ProposalSafeMetadata)['Type']
 

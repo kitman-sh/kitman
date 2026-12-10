@@ -108,6 +108,8 @@ export const MissionView = Schema.Struct({
   promise: Schema.optionalKey(Schema.String),
   /** Left out when it has none, or the reader cannot see its Team. */
   gateTaskId: Schema.optionalKey(TaskId),
+  /** The accepted mission Proposal revision whose scope, rationale and Team it was created from. */
+  proposal: Schema.optionalKey(Schema.Struct({ id: Schema.String, revision: Schema.Int })),
   milestones: Schema.Array(MilestoneView),
   progress: Progress,
   /** Left out while the Project has no Update. */
@@ -271,6 +273,7 @@ export const missionView = (
   ...(project.plannedVersion === undefined ? undefined : { plannedVersion: project.plannedVersion }),
   ...(project.promise === undefined ? undefined : { promise: project.promise }),
   ...(gateTaskId === undefined ? undefined : { gateTaskId }),
+  ...(project.proposal === undefined ? undefined : { proposal: project.proposal }),
   milestones: project.milestones.map(milestoneView),
   progress,
   ...(health === undefined ? undefined : { health }),

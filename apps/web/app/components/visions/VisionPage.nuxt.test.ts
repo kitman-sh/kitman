@@ -83,6 +83,54 @@ const openBugs: Measure = {
 
 let measures: Measure[] = [weeklyUsers, openBugs]
 
+const missionProposal = (id: string, name: string, rank: number, status: 'proposed' | 'approved' = 'proposed') => ({
+  proposal: {
+    id,
+    workspaceId: 'ws-1',
+    teamId: 'platform',
+    target: { type: 'mission', id: 'growth' },
+    title: name,
+    summary: `${name} promise`,
+    status,
+    riskLevel: 'medium',
+    approvalPolicy: {
+      mode: 'require_workspace_owner_or_admin',
+      autonomousAgentApprovalAllowed: false,
+      deniedViolationCodes: []
+    },
+    proposedByActorType: 'agent',
+    proposedByActorId: 'pm',
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z'
+  },
+  revision: {
+    id: `${id}-r1`,
+    proposalId: id,
+    revisionNumber: 1,
+    payload: {
+      mission: {
+        name,
+        promise: `${name} promise`,
+        scope: { in: [`${name} in`], out: [`${name} out`] },
+        rationale: `${name} moves Weekly users`,
+        measureIds: ['users'],
+        rank,
+        teamId: 'platform'
+      }
+    },
+    renderedDiff: { format: 'summary', title: name, summary: name, sections: [], refs: [] },
+    riskSummary: { level: 'medium', summary: 'Creates a Mission.', reasons: [] },
+    createdByActorType: 'agent',
+    createdByActorId: 'pm',
+    createdAt: '2026-12-01T00:00:00.000Z'
+  }
+})
+
+let missionProposals = [
+  missionProposal('second', 'Onboarding', 2),
+  missionProposal('first', 'Faster triage', 1, 'approved')
+]
+
 type Sent = { method: string; path: string; body: unknown }
 
 const sent = new Array<Sent>()
@@ -101,6 +149,24 @@ const registryFor = (vision: Vision) => {
 
       sent.push({ method: request.method, path, body: text === '' ? undefined : JSON.parse(text) })
 
+      if (path.startsWith('/v1/proposals/')) {
+        const decided = missionProposals.find(item => path.includes(`/${item.proposal.id}/`))
+
+        if (path.endsWith('/approve')) return Response.json({ ...decided?.proposal, status: 'approved' })
+
+        return Response.json({
+          id: 'application-1',
+          proposalId: decided?.proposal.id,
+          revisionId: decided?.revision.id,
+          action: path.endsWith('/apply') ? 'applied' : 'rejected',
+          target: decided?.proposal.target,
+          appliedByActorType: 'human',
+          appliedByActorId: 'ada',
+          appliedAt: '2026-12-02T00:00:00.000Z',
+          ...(path.endsWith('/apply') ? { missionId: 'mission-new' } : undefined)
+        })
+      }
+
       return Response.json(path.endsWith('/values') ? { recorded: weeklyUsers.latest, measure: weeklyUsers } : vision)
     }
 
@@ -108,6 +174,10 @@ const registryFor = (vision: Vision) => {
       return measuresStatus === 200
         ? Response.json({ items: measures })
         : Response.json({ message: 'Measures not read' }, { status: measuresStatus })
+
+    if (path === `/v1/visions/${vision.id}/mission-proposals`) return Response.json({ items: missionProposals })
+
+    if (path === '/v1/workspaces/ws-1/teams') return Response.json({ items: [{ id: 'platform', name: 'Platform' }] })
 
     if (path === `/v1/workspaces/ws-1/visions/${vision.id}`)
       return visionStatus === 200
@@ -158,6 +228,10 @@ afterEach(() => {
   visionStatus = 200
   measuresStatus = 200
   measures = [weeklyUsers, openBugs]
+  missionProposals = [
+    missionProposal('second', 'Onboarding', 2),
+    missionProposal('first', 'Faster triage', 1, 'approved')
+  ]
   sent.length = 0
   document.body.innerHTML = ''
 })
@@ -175,6 +249,60 @@ describe('a Vision page', () => {
     expect(sent).toEqual([
       { method: 'PATCH', path: '/v1/workspaces/ws-1/visions/growth', body: { name: 'Growth 2027' } }
     ])
+  })
+
+  test('lists its open mission Proposals by rank, each with its Promise, scope, rationale and Team', async () => {
+    const wrapper = await mountVision()
+    const listed = wrapper.findAll('ol[aria-label="Proposed Missions"] > li')
+
+    expect(listed.map(item => item.get('.font-medium').text())).toEqual(['Faster triage', 'Onboarding'])
+    expect(listed[0]?.text()).toContain('#1')
+    expect(listed[0]?.text()).toContain('Faster triage promise')
+    expect(listed[0]?.text()).toContain('Faster triage in')
+    expect(listed[0]?.text()).toContain('Faster triage out')
+    expect(listed[0]?.text()).toContain('Faster triage moves Weekly users')
+    expect(listed[0]?.text()).toContain('Platform')
+    expect(listed[1]?.find('button[aria-label="Accept Onboarding"]').exists()).toBe(true)
+    expect(listed[1]?.find('button[aria-label="Reject Onboarding"]').exists()).toBe(true)
+    expect(listed[0]?.find('button[aria-label="Reject Faster triage"]').exists()).toBe(false)
+  })
+
+  test('accepts a proposed Mission by approving it and applying its latest revision', async () => {
+    const wrapper = await mountVision()
+
+    await wrapper.get('button[aria-label="Accept Onboarding"]').trigger('click')
+    await flushPromises()
+
+    expect(sent).toEqual([
+      { method: 'POST', path: '/v1/proposals/second/approve', body: {} },
+      { method: 'POST', path: '/v1/proposals/second/apply', body: { revisionId: 'second-r1' } }
+    ])
+  })
+
+  test('applies an approved proposed Mission without approving it again', async () => {
+    const wrapper = await mountVision()
+
+    await wrapper.get('button[aria-label="Accept Faster triage"]').trigger('click')
+    await flushPromises()
+
+    expect(sent).toEqual([{ method: 'POST', path: '/v1/proposals/first/apply', body: { revisionId: 'first-r1' } }])
+  })
+
+  test('rejects a proposed Mission, sending its latest revision', async () => {
+    const wrapper = await mountVision()
+
+    await wrapper.get('button[aria-label="Reject Onboarding"]').trigger('click')
+    await flushPromises()
+
+    expect(sent).toEqual([{ method: 'POST', path: '/v1/proposals/second/reject', body: { revisionId: 'second-r1' } }])
+  })
+
+  test('says so when no Mission is proposed for it', async () => {
+    missionProposals = []
+
+    const wrapper = await mountVision()
+
+    expect(wrapper.text()).toContain('No Missions proposed for this Vision.')
   })
 
   test('has a Memory section to add Memory about the Vision', async () => {

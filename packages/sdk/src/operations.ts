@@ -1993,7 +1993,37 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['proposals', 'listWorkspace'],
     tags: ['proposals']
   },
-  { name: 'getProposal', parameters: ['proposalId'], namespacePath: ['proposals', 'get'], tags: ['proposals'] },
+  {
+    name: 'getProposal',
+    parameters: ['proposalId', ['options', false]],
+    namespacePath: ['proposals', 'get'],
+    tags: ['proposals'],
+    summary:
+      'A Proposal with its revisions, comments and checks; with `revision`, only that revision, such as the accepted revision a Mission records as the source of its scope, rationale and Team.'
+  },
+  {
+    name: 'applyProposal',
+    parameters: ['proposalId', 'input'],
+    namespacePath: ['proposals', 'apply'],
+    tags: ['proposals'],
+    summary:
+      "Apply an approved Proposal's latest revision; a mission Proposal creates its planned Mission once, and applying it again returns that Mission."
+  },
+  {
+    name: 'listMissionProposals',
+    parameters: ['visionId'],
+    namespacePath: ['proposals', 'listMission'],
+    tags: ['proposals'],
+    summary: "A Vision's open mission Proposals, by rank, each with its latest revision."
+  },
+  {
+    name: 'proposeMission',
+    parameters: ['visionId', 'input'],
+    namespacePath: ['proposals', 'proposeMission'],
+    tags: ['proposals'],
+    summary:
+      "Propose a Mission for a Vision: its name, Promise, scope in and out, rationale naming the Vision's measures it serves, rank, Team and optional target date. Only the Vision's owner or a Workspace admin accepts it."
+  },
   { name: 'approveProposal', parameters: ['proposalId'], namespacePath: ['proposals', 'approve'], tags: ['proposals'] },
   {
     name: 'rejectProposal',
@@ -2336,6 +2366,14 @@ const operationSpecs: readonly OperationSpec[] = [
       'Hold an unsettled Run and its Child Runs: Runners are offered none of their work until `runs.resume`. Nothing is canceled, so a live agent finishes its Step and the Run keeps its context; steers queue meanwhile.'
   },
   { name: 'resumeRun', parameters: ['runId'], namespacePath: ['runs', 'resume'], tags: ['runs'] },
+  {
+    name: 'recoverRun',
+    parameters: ['runId', 'input'],
+    namespacePath: ['runs', 'recover'],
+    tags: ['runs'],
+    summary:
+      'Drive a Run Kitman reported idle (`run.idle`) again from its last checkpoint, with the `reason` it records. Allowed to whoever may resume the Run. A Run something occupied since the report comes back `not_idle`, unchanged; a paused, failed or finished Run is refused: resume it instead.'
+  },
   {
     name: 'steerRun',
     parameters: ['runId', 'input'],

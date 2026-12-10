@@ -161,7 +161,12 @@ describe('Workspace Proposals', () => {
 
       expect(response.status).toBe(200)
       expect(yield* Effect.promise(() => response.json())).toMatchObject({ items: [{ id: 'proposal-retro' }] })
-      expect(asked).toEqual([{ workspaceId: 'workspace-1', options: { status: 'proposed', limit: 20 } }])
+      expect(asked).toEqual([
+        {
+          workspaceId: 'workspace-1',
+          options: { status: 'proposed', limit: 20, readFor: expect.objectContaining({ userId: 'user-2' }) }
+        }
+      ])
     })
   )
 

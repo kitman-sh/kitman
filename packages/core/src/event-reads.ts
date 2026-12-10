@@ -26,6 +26,9 @@ export const runFailedEvent = 'run.failed'
 /** A Question opened in a Run in a Mission or Vision; only Kitman records it. */
 export const runQuestionAskedEvent = 'run.question_asked'
 
+/** Nothing occupies a running Run any more, so nothing will move it; only Kitman records it. */
+export const runIdleEvent = 'run.idle'
+
 /** A Child Run reached a terminal status, correlated by its parent; only Kitman records it. */
 export const runSettledEvent = 'run.settled'
 
@@ -73,8 +76,10 @@ const readableEventTypes = {
   'vision.status_changed': ofVision,
   'vision.owner_changed': ofVision,
   'vision.measure_moved': ofVision,
+  'vision.mission_accepted': { subjects: [{ kind: 'vision', key: 'visionId' }, mission] },
   [runFailedEvent]: { subjects: runInMission },
   [runQuestionAskedEvent]: { subjects: runInMission },
+  [runIdleEvent]: { subjects: runInMission },
   [runSettledEvent]: { subjects: [{ kind: 'run', key: 'runId' }] }
 } satisfies Record<string, ReadableEventType>
 

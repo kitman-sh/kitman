@@ -18,6 +18,7 @@ import { deploysStore, type DeploysStore } from './program-run/deploys'
 import { mergedChangesStore, type MergedChangesStore } from './program-run/merged-changes'
 import { revertsStore, type RevertsStore } from './program-run/reverts'
 import { taskCriteriaStore, type TaskCriteriaStore } from './program-run/task-criteria'
+import { missionProposalStore, type MissionProposalStore } from './program-run/mission-proposal'
 import { eventReadsStore, type EventReadsStore } from './program-run/event-reads'
 import { childRunsStore, type ChildRunsStore } from './program-run/child-runs'
 import { storeContext } from './program-run/shared'
@@ -77,6 +78,7 @@ export type ProgramRunStoreValue = AdmissionStore &
   MergedChangesStore &
   RevertsStore &
   TaskCriteriaStore &
+  MissionProposalStore &
   EventReadsStore &
   ChildRunsStore
 
@@ -103,6 +105,7 @@ export const ProgramRunStoreLive = Layer.effect(
       ...mergedChangesStore(context),
       ...revertsStore(context),
       ...taskCriteriaStore(context),
+      ...missionProposalStore(context),
       ...eventReadsStore(context),
       ...childRunsStore(context)
     })

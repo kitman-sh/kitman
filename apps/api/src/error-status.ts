@@ -74,6 +74,7 @@ const ApplicationConflictCodes = new Set([
   'question_not_open',
   'question_name_required',
   'run_not_resumable',
+  'run_not_recoverable',
   'run_not_pausable',
   'run_not_running',
   'run_closed',

@@ -41,6 +41,8 @@ A Run whose Child Run asks a Question needs you too. Its Run page asks the Quest
 
 Pause holds a Run and its Child Runs without stopping them: Runners are offered none of their work until you resume it. A Child Run started or resumed meanwhile waits too, and a Child Run you paused yourself stays paused when its parent resumes. Nothing is canceled, so an agent Step already running finishes, its Output and the Run's journal are kept, and steers wait for the next agent Step. Resume lets the Run carry on from where it was held. The Timeline shows who paused and resumed it. With the API, use `runs.pause` and `runs.resume`.
 
+When nothing will move a running Run any more, with no Step, Question, wait, Child Run, verification or Runner claim left, Kitman records a `run.idle` Event for it once. Whoever may resume the Run can then recover it with `runs.recover` and a reason: Kitman drives it again from its last checkpoint and shows the reason on the Timeline. A Run something occupied since the report is left as it is and answers `not_idle`; a paused, failed or finished Run is refused, so resume it instead.
+
 ## Reviewing a plan
 
 Before you are asked to approve a plan, a plan reviewer checks each of its tickets: one Promise with its Out of scope list, small enough for one agent session, no design decision left open, and the right blockers. When it has concerns, the planner revises the plan once and the reviewer checks it again. What it still disputes is listed at the end of the plan under **Still disputed**, with the planner's reason when it gave one. Each revision you ask for is checked the same way.

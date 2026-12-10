@@ -41,7 +41,7 @@ import {
   workSessionUpdates,
   workSessions
 } from '@kitman/db'
-import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -104,6 +104,9 @@ type MemoryRow = typeof memories.$inferSelect
 type TeamRow = { readonly id: string; readonly workspaceId: string; readonly name: string }
 
 type ProposalRow = typeof proposals.$inferSelect
+
+/** A mission Proposal is for a Vision the Pack's readers may not see, so no Pack carries one. */
+const notMissionProposal = ne(proposals.targetType, 'mission')
 
 type RepoBindingRow = typeof repoBindings.$inferSelect
 
@@ -326,7 +329,8 @@ export const ContextPackServiceLive = Layer.effect(
         .where(
           and(
             eq(proposals.workspaceId, workspaceId),
-            teamId === undefined ? isNull(proposals.teamId) : eq(proposals.teamId, teamId)
+            teamId === undefined ? isNull(proposals.teamId) : eq(proposals.teamId, teamId),
+            notMissionProposal
           )
         )
         .orderBy(desc(proposals.createdAt), desc(proposals.id))
@@ -600,6 +604,7 @@ export const ContextPackServiceLive = Layer.effect(
               and(
                 eq(proposals.workspaceId, contextPack.workspaceId),
                 contextPack.teamId === null ? isNull(proposals.teamId) : eq(proposals.teamId, contextPack.teamId),
+                notMissionProposal,
                 eq(proposals.id, ref.id)
               )
             )

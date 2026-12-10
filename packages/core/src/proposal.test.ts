@@ -108,6 +108,7 @@ describe('Proposal spine contracts', () => {
       'task',
       'team_context',
       'context_relevance',
+      'mission',
       'kit_source',
       'kit_version',
       'kit_installation',
@@ -129,6 +130,7 @@ describe('Proposal spine contracts', () => {
       'proposedByActorType',
       'proposedByActorId',
       'delegatedByUserId',
+      'missionId',
       'createdAt',
       'updatedAt'
     ])

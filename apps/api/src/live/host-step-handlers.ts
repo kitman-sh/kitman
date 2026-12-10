@@ -13,6 +13,7 @@ import {
   LiveBranchesStep,
   MergedChangeRequestStep,
   nextEventsDeferredName,
+  ProposalStep,
   ReadEventsStep,
   RecordDeployStep,
   RecordMeasureStep,
@@ -346,6 +347,10 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       ),
     taskCriteria: (_request, { lease, options }) =>
       journal(options.clientId, lease, store => store.taskCriteria(lease)),
+    proposal: (request, { lease, options }) =>
+      Effect.flatMap(checked(ProposalStep.request, request), read =>
+        journal(options.clientId, lease, store => store.missionProposal(lease, read))
+      ),
     nextEvents: (request, { lease, step, options }) =>
       Effect.flatMap(checked(ReadEventsStep.request, request), ({ until, wait, ...read }) => {
         const untilAt = until === undefined ? undefined : parseDate(until)

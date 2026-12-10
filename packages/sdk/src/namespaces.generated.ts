@@ -268,7 +268,7 @@ export interface KitmanSdkNamespaces {
     readonly automaticStarts: ClientMethod<'listAutomaticStarts'>
   }
   readonly agents: { readonly listPrograms: ClientMethod<'listProgramAgents'> }
-  readonly proposals: { readonly list: ClientMethod<'listProposals'>; readonly listWorkspace: ClientMethod<'listWorkspaceProposals'>; readonly get: ClientMethod<'getProposal'>; readonly approve: ClientMethod<'approveProposal'>; readonly reject: ClientMethod<'rejectProposal'> }
+  readonly proposals: { readonly list: ClientMethod<'listProposals'>; readonly listWorkspace: ClientMethod<'listWorkspaceProposals'>; readonly get: ClientMethod<'getProposal'>; readonly apply: ClientMethod<'applyProposal'>; readonly listMission: ClientMethod<'listMissionProposals'>; readonly proposeMission: ClientMethod<'proposeMission'>; readonly approve: ClientMethod<'approveProposal'>; readonly reject: ClientMethod<'rejectProposal'> }
   readonly decisions: { readonly list: ClientMethod<'listDecisions'>; readonly get: ClientMethod<'getDecision'>; readonly move: ClientMethod<'moveDecision'> }
   readonly artifacts: { readonly search: ClientMethod<'searchArtifacts'> }
   readonly inbox: {
@@ -297,6 +297,7 @@ export interface KitmanSdkNamespaces {
     readonly children: ClientMethod<'listRunChildren'>
     readonly action: ClientMethod<'takeRunAction'>
     readonly resume: ClientMethod<'resumeRun'>
+    readonly recover: ClientMethod<'recoverRun'>
     readonly steer: ClientMethod<'steerRun'>
     readonly stop: ClientMethod<'stopRun'>
     readonly close: ClientMethod<'closeRun'>

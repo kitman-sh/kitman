@@ -111,7 +111,7 @@ let projectStatus = 200
 
 let tasksStatus = 200
 
-let projectExtra: Pick<ProjectDetail, 'promise' | 'gateTaskId'> = {}
+let projectExtra: Pick<ProjectDetail, 'promise' | 'gateTaskId' | 'proposal'> = {}
 
 let mountedRegistry: AtomRegistry.AtomRegistry | undefined
 
@@ -190,6 +190,55 @@ const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
 
     return Response.json({ ...project, ...projectExtra, removedVisionLinks })
   }
+
+  if (path === '/v1/proposals/proposal-1' && url.searchParams.get('revision') === '2')
+    return Response.json({
+      proposal: {
+        id: 'proposal-1',
+        workspaceId: 'ws-1',
+        teamId: 'team-1',
+        target: { type: 'mission', id: 'vision-1' },
+        title: 'Faster triage',
+        summary: 'Every bug is triaged within a day.',
+        status: 'applied',
+        riskLevel: 'medium',
+        approvalPolicy: {
+          mode: 'require_workspace_owner_or_admin',
+          autonomousAgentApprovalAllowed: false,
+          deniedViolationCodes: []
+        },
+        proposedByActorType: 'agent',
+        proposedByActorId: 'pm',
+        missionId: 'project-1',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z'
+      },
+      revisions: [
+        {
+          id: 'proposal-1-r2',
+          proposalId: 'proposal-1',
+          revisionNumber: 2,
+          payload: {
+            mission: {
+              name: 'Faster triage',
+              promise: 'Every bug is triaged within a day.',
+              scope: { in: ['Triage rules'], out: ['Support tooling'] },
+              rationale: 'Open bugs falls when triage is quick.',
+              measureIds: [],
+              rank: 1,
+              teamId: 'team-1'
+            }
+          },
+          renderedDiff: { format: 'summary', title: 'Faster triage', summary: 'Faster triage', sections: [], refs: [] },
+          riskSummary: { level: 'medium', summary: 'Creates a Mission.', reasons: [] },
+          createdByActorType: 'agent',
+          createdByActorId: 'pm',
+          createdAt: '2026-12-01T00:00:00.000Z'
+        }
+      ],
+      comments: [],
+      checks: []
+    })
 
   if (path.endsWith('/missions/project-1/progress')) return Response.json(progress)
 
@@ -284,11 +333,25 @@ describe('the head of a Mission page', () => {
     expect(wrapper.find('[data-testid="mission-gate"]').text()).toBe('Gate Task: could not be read')
   })
 
+  test('shows its scope, rationale and Team from the Proposal revision it was accepted from', async () => {
+    projectExtra = { promise: 'Every bug is triaged within a day.', proposal: { id: 'proposal-1', revision: 2 } }
+
+    const wrapper = await mountProject()
+    const scope = wrapper.get('section[aria-labelledby="mission-proposal-source"]')
+
+    expect(scope.text()).toContain('Triage rules')
+    expect(scope.text()).toContain('Out of scope')
+    expect(scope.text()).toContain('Support tooling')
+    expect(scope.text()).toContain('Open bugs falls when triage is quick.')
+    expect(scope.text()).toContain('Kitman')
+  })
+
   test('shows no Promise or gate Task when it has none', async () => {
     const wrapper = await mountProject()
 
     expect(wrapper.find('[data-testid="mission-promise"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="mission-gate"]').exists()).toBe(false)
+    expect(wrapper.find('section[aria-labelledby="mission-proposal-source"]').exists()).toBe(false)
   })
 })
 

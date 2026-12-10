@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "e77d226a-5f93-416f-a636-424fe8a4db23",
+  "prevIds": [
+    "f81b48a7-b35d-403c-98d4-179e30f71d6f"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "runs",
+        "idle_reported_at"
+      ],
+      "writes": [
+        "s|col|public.runs.idle_reported_at",
+        "n|col|public.runs.idle_reported_at",
+        "e|col|public.runs.idle_reported_at"
+      ],
+      "reads": [
+        "n|tbl|public.runs",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "runs",
+        "name": "idle_reported_at",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

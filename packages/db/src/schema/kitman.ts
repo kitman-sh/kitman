@@ -659,6 +659,9 @@ export const missions = pgTable(
     gateTaskId: text('gate_task_id').references((): AnyPgColumn => tasks.id, { onDelete: 'set null' }),
     /** The gate Task last recorded ready, so mission.gate_ready is recorded once per transition; null while not ready. */
     gateReadyTaskId: text('gate_ready_task_id'),
+    /** The mission Proposal whose accepted revision holds its scope, rationale and Team. */
+    proposalId: text('proposal_id').references((): AnyPgColumn => proposals.id, { onDelete: 'set null' }),
+    proposalRevision: integer('proposal_revision'),
     revision: integer('revision').default(1).notNull(),
     ...timestamps
   },
@@ -669,6 +672,9 @@ export const missions = pgTable(
       .on(table.gateTaskId)
       .where(sql`${table.gateTaskId} IS NOT NULL`),
     index('missions_vision_idx').on(table.visionId),
+    uniqueIndex('missions_proposal_uidx')
+      .on(table.proposalId)
+      .where(sql`${table.proposalId} IS NOT NULL`),
     check('missions_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 120`),
     check('missions_status_check', sql`${table.status} IN ('planned', 'active', 'paused', 'completed', 'canceled')`),
     check(
@@ -1790,6 +1796,8 @@ export const proposals = pgTable(
     proposedByActorType: text('proposed_by_actor_type').notNull(),
     proposedByActorId: text('proposed_by_actor_id').notNull(),
     delegatedByUserId: text('delegated_by_user_id'),
+    /** The Mission an applied mission Proposal created. */
+    missionId: text('mission_id').references((): AnyPgColumn => missions.id, { onDelete: 'set null' }),
     ...timestamps
   },
   table => [
@@ -2084,6 +2092,8 @@ export const runs = pgTable(
     pausedByJson: jsonb('paused_by_json').$type<RunActorRef>(),
     /** A deferred resolved while an orchestration Work Unit held the Run; offer another once it is released. */
     resumeRequested: boolean('resume_requested').default(false).notNull(),
+    /** When Kitman last recorded `run.idle` for the Run; cleared once something occupies it again. */
+    idleReportedAt: timestamp('idle_reported_at'),
     /** What the program may ask for: its declared capabilities as granted at admission. */
     grantedCapabilities: text('granted_capabilities').array(),
     /** Why the Run was launched, such as `pm:retry`; a resume keeps it. */

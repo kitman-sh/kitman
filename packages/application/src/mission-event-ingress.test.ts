@@ -69,13 +69,15 @@ describe('Events a PM drives on at Event ingress', () => {
   })
 })
 
-describe('run.failed and run.question_asked at Event ingress', () => {
+describe('run.failed, run.question_asked and run.idle at Event ingress', () => {
   test('are refused from anyone but a Run, by their name, their deduplication scope or their ID', () => {
     expect(ingest(manual('run.failed', 'manual'))).toThrow('Only Kitman records run.failed')
     expect(ingest(manual('run.signalled', 'run.failed:run-1'))).toThrow('Only Kitman records run.failed')
     expect(ingest(manual('run.signalled', 'manual', 'run.question_asked:run-1:q-1'))).toThrow(
       'Only Kitman records run.question_asked'
     )
+    expect(ingest(manual('run.idle', 'manual'))).toThrow('Only Kitman records run.idle')
+    expect(ingest(manual('run.signalled', 'run.idle:run-1'))).toThrow('Only Kitman records run.idle')
     expect(ingest(manual('run.signalled', 'manual'))).not.toThrow()
   })
 })

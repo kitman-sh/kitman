@@ -1,6 +1,7 @@
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { ForbiddenError } from '../http-error'
 import {
+  ApplicationError,
   ApplicationNotFoundError,
   EventService,
   ProgramRunStore,
@@ -469,6 +470,102 @@ describe('Close Run route', () => {
   it.effect('refuses someone without the authority to stop the Run', () =>
     Effect.gen(function* () {
       expect(yield* closeWith(false)).toEqual({ status: 403, closes: [] })
+    })
+  )
+})
+
+describe('Recover Run route', () => {
+  const run: Run = {
+    id: 'run-1',
+    workspaceId: 'workspace-1',
+    teamId: team.id,
+    loopId: 'loop-1',
+    resourceVersion: 1,
+    status: 'running',
+    trigger: { event: 'manual.requested', eventId: 'event-1', occurredAt: ingress.event.occurredAt, metadata: {} },
+    state: { stepStates: [], resultMetadata: {} },
+    createdAt: '2026-08-23T00:00:00.000Z',
+    updatedAt: '2026-08-23T00:00:00.000Z'
+  }
+
+  const recoverAs = (
+    access: 'member' | 'outsider' | 'hidden team',
+    options: { readonly paused?: boolean; readonly agentSession?: typeof delegatedAgentSession } = {}
+  ) =>
+    Effect.gen(function* () {
+      const recovered: unknown[] = []
+
+      const context = baseContext().pipe(
+        Context.add(
+          WorkspaceAccessService,
+          WorkspaceAccessService.of({
+            requireWorkspaceMember: () =>
+              access === 'outsider'
+                ? Effect.fail(new ForbiddenError('Workspace membership required'))
+                : Effect.succeed({
+                    workspaceRole: 'member',
+                    ...(access === 'hidden team' ? { hiddenTeamIds: new Set([team.id]) } : undefined)
+                  })
+          })
+        ),
+        Context.add(
+          RunService,
+          // SAFETY: test double; only the members this test exercises are provided.
+          RunService.of({ get: () => Effect.succeed(run) } as never)
+        ),
+        Context.add(
+          RunOperations,
+          // SAFETY: test double; only the members this test exercises are provided.
+          RunOperations.of({
+            recover: (input: Parameters<RunOperationsValue['recover']>[0]) =>
+              Effect.gen(function* () {
+                yield* input.authorize(run)
+
+                if (options.paused === true)
+                  return yield* new ApplicationError('run_not_recoverable', 'A paused Run is not idle')
+                recovered.push({ runId: input.runId, reason: input.reason, actor: input.actor })
+
+                return { outcome: 'recovered', run }
+              })
+          } as never)
+        )
+      )
+
+      const app = yield* routeApp(context, options.agentSession ?? null)
+
+      const response = yield* Effect.promise(() =>
+        app.handle(
+          new Request(`http://localhost/v1/runs/${run.id}/recover`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: encodeJsonStringSync({ reason: 'Nothing would move it' })
+          })
+        )
+      )
+
+      return { status: response.status, recovered }
+    })
+
+  it.effect('recovers the Run for someone who may resume it, and for an agent acting for them', () =>
+    Effect.gen(function* () {
+      expect(yield* recoverAs('member')).toEqual({
+        status: 200,
+        recovered: [{ runId: run.id, reason: 'Nothing would move it', actor: expect.anything() }]
+      })
+      expect((yield* recoverAs('member', { agentSession: delegatedAgentSession })).status).toBe(200)
+    })
+  )
+
+  it.effect('refuses someone who may not resume the Run', () =>
+    Effect.gen(function* () {
+      expect(yield* recoverAs('outsider')).toEqual({ status: 403, recovered: [] })
+      expect(yield* recoverAs('hidden team')).toEqual({ status: 404, recovered: [] })
+    })
+  )
+
+  it.effect('refuses a paused Run as a conflict', () =>
+    Effect.gen(function* () {
+      expect(yield* recoverAs('member', { paused: true })).toEqual({ status: 409, recovered: [] })
     })
   )
 })

@@ -166,7 +166,7 @@ export const announceMissionDelivery = (db: LiveWriter, workspaceId: string) =>
 
 /** Announces a change to a Team, Label, Triage Rule, Project or Saved View. */
 export const announceSettings = (
-  db: TasksDb['Service'],
+  db: LiveWriter,
   input: {
     readonly workspaceId: string
     readonly teamId?: string

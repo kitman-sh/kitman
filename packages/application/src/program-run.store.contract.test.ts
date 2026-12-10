@@ -31,7 +31,7 @@ import {
 } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { Answer } from '@kitman/core/question-answer'
-import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
+import { currentDate, toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import { decodeJsonStringOption, encodeJsonStringSync } from '@kitman/core/json'
 import {
   agentHosts,
@@ -60,6 +60,7 @@ import {
   releaseCommits,
   releases,
   runEventWaits,
+  runEvents,
   repoBindings,
   runArtifacts,
   runFiles,
@@ -10612,6 +10613,248 @@ contract('ProgramRunStore journal against Postgres', () => {
       })
     })
   )
+
+  describe('an idle Run', () => {
+    const idleReports = (runId: string) =>
+      withDb(db =>
+        db
+          .select({ data: events.payloadJson })
+          .from(events)
+          .where(and(eq(events.eventType, 'run.idle'), sql`${events.payloadJson} ->> 'runId' = ${runId}`))
+          .orderBy(asc(events.sequence))
+      ).pipe(Effect.map(rows => rows.map(row => row.data)))
+
+    const lapseLease = (runId: string, at = toDate(wallClockMillis() - 1_000)) =>
+      withDb(db =>
+        db
+          .update(workUnits)
+          .set({ leaseExpiresAt: at })
+          .where(and(eq(workUnits.runId, runId), eq(workUnits.kind, 'orchestration'), eq(workUnits.status, 'active')))
+      )
+
+    const failStep = (claimed: ClaimedAgentStep) =>
+      withStore(store => store.completeAgentStep(stepLease(claimed), { status: 'failed', failureSummary: 'crashed' }))
+
+    const recover = (runId: string, authorize: () => Effect.Effect<void, Error> = () => Effect.void) =>
+      withOperations(operations =>
+        operations.recover({ runId, reason: 'Nothing would move it', actor: operator, authorize })
+      )
+
+    /** A Run whose program suspended with nothing open, so nothing will move it. */
+    const idleRun = Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      yield* run(Effect.flatMap(claimRun(admitted.id), claimed => withStore(store => store.suspend(leaseOf(claimed)))))
+
+      return admitted
+    })
+
+    it.live('records run.idle once when its last Step attempt ends and no orchestration is queued or leased', () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        yield* run(launchStep(lease, 'draft'))
+        const claimed = yield* run(claimStepOf(admitted.id))
+
+        // The orchestration's Runner went away: its lease ran out, and nothing has swept it yet.
+        yield* run(lapseLease(admitted.id))
+        expect(yield* run(idleReports(admitted.id))).toEqual([])
+
+        yield* run(failStep(claimed))
+
+        const reports = yield* run(idleReports(admitted.id))
+
+        expect(reports).toEqual([{ runId: admitted.id, idleSince: expect.any(String) }])
+
+        // Sweeping the lapsed lease is no new stretch: nothing occupied the Run since.
+        yield* run(withStore(store => store.reofferExpiredLeases()))
+        expect(yield* run(idleReports(admitted.id))).toEqual(reports)
+      })
+    )
+
+    it.live('records run.idle when its program suspends with nothing open after its Step ended', () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        yield* run(launchStep(lease, 'draft'))
+        yield* run(withStore(store => store.suspend(lease)))
+        yield* run(failStep(yield* run(claimStepOf(admitted.id))))
+
+        // The Step's end offers the program again, which occupies the Run.
+        expect(yield* run(idleReports(admitted.id))).toEqual([])
+
+        yield* run(
+          Effect.flatMap(claimRun(admitted.id), claimed => withStore(store => store.suspend(leaseOf(claimed))))
+        )
+
+        expect(yield* run(idleReports(admitted.id))).toHaveLength(1)
+      })
+    )
+
+    it.live('records none for a Run a Child Run, Question, Durable Wait, queued attempt or live lease occupies', () =>
+      Effect.gen(function* () {
+        const occupied = (
+          occupy: (lease: ProgramLease, runId: string) => Effect.Effect<unknown, Error, Services>,
+          suspend = true
+        ) =>
+          Effect.gen(function* () {
+            const admitted = yield* run(admit())
+            const lease = leaseOf(yield* run(claimRun(admitted.id)))
+            yield* run(occupy(lease, admitted.id))
+
+            if (suspend) yield* run(withStore(store => store.suspend(lease)))
+
+            return admitted.id
+          })
+
+        const runIds = [
+          yield* occupied(lease =>
+            withStore(store =>
+              store.admitChild(lease, {
+                step: 'child',
+                loop: loopSlug,
+                input: { name: 'child' },
+                deferredName: 'call/child'
+              })
+            )
+          ),
+          yield* occupied(lease =>
+            withStore(store =>
+              store.putQuestion(lease, {
+                step: 'proceed',
+                prompt: 'Proceed?',
+                options: ['yes'],
+                deferredName: 'ask/proceed'
+              })
+            )
+          ),
+          yield* occupied(lease =>
+            withStore(store =>
+              store.scheduleClock(lease, {
+                name: 'nap',
+                deferredName: 'DurableClock/nap',
+                firesAt: toDate(wallClockMillis() + 3_600_000)
+              })
+            )
+          ),
+          yield* occupied(lease => launchStep(lease, 'draft')),
+          // A Step ends while the program's lease, heartbeating, still holds the Run.
+          yield* occupied(
+            (lease, runId) =>
+              Effect.gen(function* () {
+                yield* launchStep(lease, 'draft')
+                yield* failStep(yield* claimStepOf(runId))
+                yield* withStore(store => store.heartbeat(lease, 60))
+              }),
+            false
+          )
+        ]
+
+        for (const runId of runIds) expect(yield* run(idleReports(runId))).toEqual([])
+      })
+    )
+
+    it.live('records run.idle when its orchestration lease expires with nothing else occupying it', () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        yield* run(claimRun(admitted.id))
+        const expiredAt = toDate(wallClockMillis() - 1_000)
+        yield* run(lapseLease(admitted.id, expiredAt))
+
+        // Another suite's sweep may take this lease back first; either way the Run is reported once.
+        yield* run(withStore(store => store.reofferExpiredLeases()))
+
+        expect(yield* run(idleReports(admitted.id))).toEqual([
+          { runId: admitted.id, idleSince: expiredAt.toISOString() }
+        ])
+      })
+    )
+
+    it.live('records a second run.idle only once the Run was occupied again and became idle again', () =>
+      Effect.gen(function* () {
+        const admitted = yield* idleRun
+
+        expect(yield* run(idleReports(admitted.id))).toHaveLength(1)
+        // Checking it again without anything occupying it in between is the same stretch.
+        yield* run(withStore(store => store.reofferExpiredLeases()))
+        expect(yield* run(idleReports(admitted.id))).toHaveLength(1)
+
+        yield* run(
+          withDb(db => db.transaction(tx => Effect.flatMap(currentDate, now => offerResume(tx, admitted.id, now))))
+        )
+        yield* run(
+          Effect.flatMap(claimRun(admitted.id), claimed => withStore(store => store.suspend(leaseOf(claimed))))
+        )
+
+        expect(yield* run(idleReports(admitted.id))).toHaveLength(2)
+      })
+    )
+
+    it.live('recovers an idle Run from its last checkpoint, which then makes progress, saying why', () =>
+      Effect.gen(function* () {
+        const admitted = yield* idleRun
+
+        const recovery = yield* run(recover(admitted.id))
+
+        expect(recovery).toMatchObject({ outcome: 'recovered', run: { id: admitted.id, status: 'running' } })
+        expect(yield* run(activeWorkUnits(admitted.id))).toBe(1)
+
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        yield* run(launchStep(lease, 'draft'))
+        expect((yield* run(claimStepOf(admitted.id))).attempt).toMatchObject({ stepKey: 'draft', attempt: 1 })
+
+        const recorded = yield* run(
+          withDb(db =>
+            db
+              .select({ actor: runEvents.actorJson, data: runEvents.dataJson })
+              .from(runEvents)
+              .where(and(eq(runEvents.streamId, admitted.id), eq(runEvents.type, 'run.recovered')))
+          )
+        )
+
+        expect(recorded).toEqual([
+          { actor: operator, data: { type: 'run.recovered', value: { reason: 'Nothing would move it' } } }
+        ])
+      })
+    )
+
+    it.live('changes nothing and says not_idle for a Run occupied since it was reported idle', () =>
+      Effect.gen(function* () {
+        const admitted = yield* idleRun
+        yield* run(
+          withDb(db => db.transaction(tx => Effect.flatMap(currentDate, now => offerResume(tx, admitted.id, now))))
+        )
+
+        const unitsOf = withDb(db =>
+          db.select().from(workUnits).where(eq(workUnits.runId, admitted.id)).orderBy(asc(workUnits.id))
+        )
+
+        const before = yield* run(unitsOf)
+
+        expect(yield* run(recover(admitted.id))).toMatchObject({ outcome: 'not_idle' })
+        expect(yield* run(unitsOf)).toEqual(before)
+        expect(yield* run(activeWorkUnits(admitted.id))).toBe(1)
+
+        const shown = yield* run(withOperations(operations => operations.show(admitted.id)))
+
+        expect(shown.events.filter(event => event.type === 'run.recovered')).toEqual([])
+      })
+    )
+
+    it.live('refuses to recover a Run for an actor who may not resume it, and a paused Run', () =>
+      Effect.gen(function* () {
+        const admitted = yield* idleRun
+
+        expect(
+          yield* failure(recover(admitted.id, () => Effect.fail(new ApplicationError('forbidden', 'Not your Run'))))
+        ).toBe('forbidden')
+
+        yield* run(withOperations(operations => operations.pause(admitted.id, operator)))
+
+        expect(yield* failure(recover(admitted.id))).toBe('run_not_recoverable')
+        expect(yield* run(activeWorkUnits(admitted.id))).toBe(0)
+      })
+    )
+  })
 
   it.live('resumes a Run stopped while paused as no longer paused', () =>
     Effect.gen(function* () {

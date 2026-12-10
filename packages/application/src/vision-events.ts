@@ -18,6 +18,48 @@ export const visionStatusChangedEvent = 'vision.status_changed'
 
 export const visionOwnerChangedEvent = 'vision.owner_changed'
 
+export const visionMissionAcceptedEvent = 'vision.mission_accepted'
+
+/** A person accepted a mission Proposal for a Vision, and applying it created the Mission. */
+export type MissionAccepted = {
+  readonly workspaceId: string
+  readonly visionId: string
+  readonly missionId: string
+  readonly proposalId: string
+  readonly revision: number
+  readonly teamId: string
+  readonly at: Date
+}
+
+/** The `vision.mission_accepted` Event of one applied Proposal; the Proposal's id keeps it to one. */
+export const missionAcceptedOf = (accepted: MissionAccepted): Event => {
+  const { scope, id } = pmEventKeys(visionMissionAcceptedEvent, accepted.visionId, accepted.proposalId)
+
+  return pmEvent({
+    eventType: visionMissionAcceptedEvent,
+    workspaceId: accepted.workspaceId,
+    producer: 'task_management',
+    subject: { kind: 'vision', id: accepted.visionId },
+    version: accepted.at.getTime(),
+    at: accepted.at,
+    id,
+    scope,
+    occurrence: accepted.proposalId,
+    correlation: { visionId: accepted.visionId, missionId: accepted.missionId },
+    data: {
+      visionId: accepted.visionId,
+      missionId: accepted.missionId,
+      proposalId: accepted.proposalId,
+      revision: accepted.revision,
+      teamId: accepted.teamId
+    }
+  })
+}
+
+/** Records `vision.mission_accepted` in the transaction that created the Mission. */
+export const recordMissionAcceptedIn = (tx: Transaction, accepted: MissionAccepted) =>
+  Effect.flatMap(storeEventIn(tx, missionAcceptedOf(accepted)), event => intakeIn(tx, event)).pipe(Effect.asVoid)
+
 /** A change of one of the Vision's fields; it names the Vision only, as no Mission changed. */
 const visionChangedOf = (eventType: string, changed: VisionFieldChanged): Event => {
   const { scope, id } = pmEventKeys(eventType, changed.visionId, changed.occurrence)

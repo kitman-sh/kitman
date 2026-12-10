@@ -15,6 +15,7 @@ import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError } from './errors'
 import { boundaryReachedIn, isBaseSync, isChangeApply, isJudgement, judgementSettledIn } from './oversight'
+import { occupationEnded } from './run-idle'
 import { failPendingSteers } from './steering'
 
 /** A transaction, or the database inside the caller's ambient one. */
@@ -113,14 +114,11 @@ export const offerResume = (tx: Transaction, runId: string, now: Date) =>
       .for('update')
       .limit(1)
 
-    if (active === undefined) {
-      yield* insertOrchestration(tx, run, now)
-
-      return
-    }
-
-    if (active.leaseExpiresAt !== null && active.leaseExpiresAt.getTime() > now.getTime())
+    if (active === undefined) yield* insertOrchestration(tx, run, now)
+    else if (active.leaseExpiresAt !== null && active.leaseExpiresAt.getTime() > now.getTime())
       yield* tx.update(runs).set({ resumeRequested: true, updatedAt: now }).where(eq(runs.id, runId))
+
+    yield* occupationEnded(tx, runId, now)
   })
 
 /** What a claim's or let-go's deferred says of the resource: its name, and the claims a let-go ended. */
@@ -211,6 +209,7 @@ export const settleAgentStep = (
       })
       .where(eq(stepAttempts.id, attempt.id))
     yield* settleWorkUnit(tx, attempt.id, result.status, now)
+    yield* occupationEnded(tx, attempt.runId, now)
     yield* failPendingSteers(tx, attempt.id)
     // An attempt that ends leaves no Question open: its agent is gone, so an answer would reach no one.
     yield* tx

@@ -104,6 +104,8 @@ const controlPlane = () => {
 
 const runPurposeMigration = '20261209200641_run_purpose'
 
+const idleReportedMigration = '20261209210250_run_idle_reported'
+
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
 contract('the Mission rename migration', () => {
@@ -218,8 +220,12 @@ contract('the Mission rename migration', () => {
 
   it.live('refuses to retry a failed Run started before the cutover', () =>
     Effect.gen(function* () {
-      // The Run the retry reads has the column a later migration adds.
-      yield* run(Effect.flatMap(Migrations, migrations => migrations.apply(runPurposeMigration)))
+      // The Run the retry reads has the columns later migrations add.
+      yield* run(
+        Effect.flatMap(Migrations, migrations =>
+          Effect.forEach([runPurposeMigration, idleReportedMigration], name => migrations.apply(name))
+        )
+      )
 
       const refused = yield* attempt(
         Effect.flatMap(RunOperations, operations => operations.resume('cutover-failed-run'))
@@ -288,8 +294,13 @@ const releaseDue = (): Event => {
 contract('the Mission rename runbook', () => {
   const { runtime, run, apply } = controlPlane()
 
-  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds and Run purposes. */
-  const later = ['20261208120000_event_sequence', '20261209113502_event_wait_kind', runPurposeMigration]
+  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes and idle reports. */
+  const later = [
+    '20261208120000_event_sequence',
+    '20261209113502_event_wait_kind',
+    runPurposeMigration,
+    idleReportedMigration
+  ]
 
   const check = run(missionCutoverCheck([]))
 

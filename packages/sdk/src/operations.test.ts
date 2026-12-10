@@ -240,6 +240,7 @@ describe('public SDK operation descriptors', () => {
       updateTeamDeliverySettings: 'governance',
       approveProposal: 'governance',
       rejectProposal: 'governance',
+      applyProposal: 'governance',
       rescopeRunner: 'authority',
       removeRunner: 'authority',
       updateRunnerSettings: 'authority',

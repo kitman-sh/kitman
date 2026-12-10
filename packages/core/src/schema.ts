@@ -43,6 +43,12 @@ function isRfc3339Time(value: string) {
   return ((utcMinutes % 1440) + 1440) % 1440 === 1439
 }
 
+/** An RFC 3339 full date, such as 2027-02-28, that exists in the calendar. */
+export const isDate = Schema.makeFilter<string>(isRfc3339Date, {
+  expected: 'an RFC 3339 date',
+  toJsonSchema: () => ({ format: 'date' })
+})
+
 /** An RFC 3339 date-time string with a zone, as JSON Schema's `date-time` format requires. */
 export const isDateTime = Schema.makeFilter<string>(
   value => {

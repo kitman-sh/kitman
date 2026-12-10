@@ -46,6 +46,8 @@ export class Mission extends Schema.Class<Mission>('Project')({
   promise: Schema.optionalKey(Schema.String),
   /** The Task in the Mission whose completion, once every other Task is closed, completes it. */
   gateTaskId: Schema.optionalKey(TaskId),
+  /** The accepted mission Proposal revision that holds its scope, rationale and Team. */
+  proposal: Schema.optionalKey(Schema.Struct({ id: Schema.String, revision: Schema.Int })),
   milestones: Schema.Array(Milestone),
   visibility: Visibility,
   memberIds: Schema.Array(UserId),

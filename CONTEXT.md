@@ -710,6 +710,8 @@ Agents may propose durable changes by default where authorized, but autonomous e
 
 Loops and Agents are not Proposal targets: they change when a Kit is deployed or installed, and a deployed Kit's merge request is their review.
 
+A mission Proposal proposes a Mission for a [Vision](#vision): its name, Promise, scope in and out, rationale naming the Vision's measures it serves, rank and Team. Anyone who can see the Vision proposes one; only its owner or a Workspace admin who can see it, as a person, accepts or rejects it, whatever approval policy it asks for. Applying it creates the planned Mission once, which records the accepted ProposalRevision as the durable source of its scope, rationale and Team.
+
 ## ProposalRevision
 
 One version of a Proposal's proposed change. A Proposal may have multiple revisions as humans or agents amend the proposed payload, safe rendered diff, risk summary, or target-specific metadata before approval.

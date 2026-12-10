@@ -41,6 +41,7 @@ import { notifySettled, resolveRun } from '../notifications'
 import { resolveAskedApproval, waitedChangeRequest } from '../event-waits'
 import { declaredNetwork, runManifest } from '../loop-catalog'
 import { settleChild, type Transaction } from '../program-journal'
+import { occupationEnded } from '../run-idle'
 import { runFromRow } from '../run.service'
 import { runSettledIn } from '../oversight'
 import { childSettledIn } from '../run-events'
@@ -503,6 +504,12 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
       Effect.gen(function* () {
         const released = yield* releaseLease(db, lease, 'orchestration', crashed !== undefined)
 
+        // Its own transaction, after the Work Unit's: the Run's lock comes before its orchestration Work Unit's.
+        if (!released.exhausted)
+          yield* db
+            .transaction(tx => Effect.flatMap(currentDate, now => occupationEnded(tx, released.runId, now)))
+            .pipe(noticed)
+
         if (!released.exhausted || crashed === undefined) return { exhausted: released.exhausted }
 
         if (released.refused !== undefined) return { exhausted: true, failureSummary: released.refused }
@@ -534,16 +541,39 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
                 discard: true
               })
 
-              const units = yield* tx
-                .update(workUnits)
-                .set({ ...noLease, updatedAt: now })
+              const lapsed = yield* tx
+                .select({ id: workUnits.id, runId: workUnits.runId, until: workUnits.leaseExpiresAt })
+                .from(workUnits)
                 .where(expiredOrchestration)
-                .returning({ id: workUnits.id })
+                .for('update', { skipLocked: true })
 
-              return attempts.length + verifications.length + units.length
+              const units =
+                lapsed.length === 0
+                  ? []
+                  : yield* tx
+                      .update(workUnits)
+                      .set({ ...noLease, updatedAt: now })
+                      .where(
+                        inArray(
+                          workUnits.id,
+                          lapsed.map(unit => unit.id)
+                        )
+                      )
+                      .returning({ id: workUnits.id })
+
+              return { count: attempts.length + verifications.length + units.length, lapsed }
             })
           )
-          .pipe(noticed)
+          .pipe(
+            // Each in its own transaction, as the Run's lock comes before its orchestration Work Unit's.
+            Effect.tap(({ lapsed }) =>
+              Effect.forEach(lapsed, unit => db.transaction(tx => occupationEnded(tx, unit.runId, unit.until ?? now)), {
+                discard: true
+              })
+            ),
+            Effect.map(({ count }) => count),
+            noticed
+          )
       }),
     stop: (runId, reason = 'Stopped', byUserId) =>
       db.transaction(tx => stopIn(tx, runId, reason, byUserId)).pipe(noticed),

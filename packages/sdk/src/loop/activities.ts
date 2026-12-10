@@ -23,7 +23,11 @@ import {
   testRunEvents
 } from './child-runs'
 
+import { ProposalStep } from './mission-proposal'
+
 export { childRuns, pauseChild, resumeChild, startChild, stopChild } from './child-runs'
+
+export { MissionProposalRead, proposal, ProposalStep } from './mission-proposal'
 
 /** The Run's ChangeRequest, from its branch to its base branch. */
 export const ChangeRequestRequest = Schema.Struct({
@@ -1404,6 +1408,7 @@ export const hostSteps = [
   LiveBranchesStep,
   RecordRevertStep,
   TaskCriteriaStep,
+  ProposalStep,
   ReadEventsStep,
   StartChildStep,
   StopChildStep,

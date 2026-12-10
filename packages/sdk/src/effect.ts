@@ -90,6 +90,7 @@ import type {
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type {
+  MissionProposalDiff,
   FixFlowRecoveryPlan,
   FixFlowRecoveryRequest,
   FixFlowRecoveryResult,
@@ -214,6 +215,8 @@ import type {
   StandingConstraint,
   StandingConstraintList,
   RunIntentAmend,
+  RunRecoverInput,
+  RunRecovery,
   RunResumeInput,
   RunSteerInput,
   RunSteerSent,
@@ -364,6 +367,7 @@ import * as Effect from 'effect/Effect'
 import * as Schedule from 'effect/Schedule'
 
 export type {
+  MissionProposalDiff,
   RepoBinding,
   RepoBindingCreate,
   RepoBindingList,
@@ -742,6 +746,13 @@ export type ProposalDetail = {
 
 export type ProposalApproval = { readonly teamId?: string }
 
+/** With `revision`, the Proposal with only that revision. */
+export type ProposalGetOptions = { readonly revision?: number }
+
+export type MissionProposalList = {
+  readonly items: readonly { readonly proposal: Proposal; readonly revision: ProposalRevision }[]
+}
+
 export type ProposalApplicationInput = {
   readonly revisionId: string
   readonly targetVersionBefore?: string
@@ -760,6 +771,8 @@ export type ProposalApplicationResult = {
   readonly targetVersionBefore?: string
   readonly targetVersionAfter?: string
   readonly revertOfApplicationId?: string
+  /** The Mission an applied mission Proposal created. */
+  readonly missionId?: string
   readonly appliedAt: string
 }
 
@@ -2950,8 +2963,37 @@ export class KitmanEffectClient {
     )
   }
 
-  getProposal(proposalId: string): Effect.Effect<ProposalDetail, KitmanClientError> {
-    return this.request('getProposal', `/proposals/${segment(proposalId)}`, { headers: this.headers() })
+  getProposal(proposalId: string, options: ProposalGetOptions = {}): Effect.Effect<ProposalDetail, KitmanClientError> {
+    const query = options.revision === undefined ? '' : `?revision=${options.revision}`
+
+    return this.request('getProposal', `/proposals/${segment(proposalId)}${query}`, { headers: this.headers() })
+  }
+
+  /** Applying an approved mission Proposal creates its Mission once; applying it again returns that Mission. */
+  applyProposal(
+    proposalId: string,
+    input: ProposalApplicationInput
+  ): Effect.Effect<ProposalApplicationResult, KitmanClientError> {
+    return this.request('applyProposal', `/proposals/${segment(proposalId)}/apply`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  /** The Vision's open mission Proposals, by rank. */
+  listMissionProposals(visionId: string): Effect.Effect<MissionProposalList, KitmanClientError> {
+    return this.request('listMissionProposals', `/visions/${segment(visionId)}/mission-proposals`, {
+      headers: this.headers()
+    })
+  }
+
+  proposeMission(visionId: string, input: MissionProposalDiff): Effect.Effect<Proposal, KitmanClientError> {
+    return this.request('proposeMission', `/visions/${segment(visionId)}/mission-proposals`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
   }
 
   /** A Task Proposal needs the Team its Task goes to. */
@@ -3015,6 +3057,15 @@ export class KitmanEffectClient {
       method: 'POST',
       headers: this.headers(input.steer !== undefined),
       ...(input.steer === undefined ? undefined : { body: JSON.stringify(input) })
+    })
+  }
+
+  /** Drives a Run Kitman reported idle again from its last checkpoint; `not_idle` when something occupied it since. */
+  recoverRun(runId: string, input: RunRecoverInput): Effect.Effect<RunRecovery, KitmanClientError> {
+    return this.request('recoverRun', `/runs/${segment(runId)}/recover`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
     })
   }
 

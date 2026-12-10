@@ -68,6 +68,15 @@ describe('command parser', () => {
     })
   })
 
+  test('lists mission Proposals by target type', () => {
+    expect(parseCommand(['proposal', 'list', '--target-type', 'mission'])).toEqual({
+      group: 'proposal',
+      action: 'list',
+      args: [],
+      flags: { targetType: 'mission' }
+    })
+  })
+
   test('parses workspace and team commands', () => {
     expect(parseCommand(['workspace', 'create', 'Demo Team'])).toEqual({
       group: 'workspace',

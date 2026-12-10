@@ -8,10 +8,10 @@ import type { Transaction } from './program-journal'
 import { programDigest } from './program-run/admission'
 import { unsettledStatuses as unsettled } from './program-run/shared'
 
-const recordControlEvent = (
+export const recordControlEvent = (
   tx: Transaction,
   run: typeof runs.$inferSelect,
-  type: 'run.paused' | 'run.resumed',
+  type: 'run.paused' | 'run.resumed' | 'run.recovered',
   actor: RunActorRef | undefined,
   now: Date,
   reason?: string

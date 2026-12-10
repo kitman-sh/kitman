@@ -38,6 +38,7 @@ import {
   reportPipeline,
   rerunPipeline,
   reviewThreads,
+  proposal,
   taskCriteria,
   transcripts,
   writeBack
@@ -124,6 +125,7 @@ export const hostStepsLoop = defineLoop({
         live: yield* liveBranches('live', { changeRequestId: 'merged' }),
         reverted: yield* recordRevert('reverted', { changeRequestId: 'merged', revertedBy: opened.id }),
         criteria: yield* taskCriteria('criteria'),
+        missionProposal: yield* proposal('proposal', 'proposal-1', 1),
         events: yield* nextEvents('events', { types: ['task.state_changed'], after: 0 }),
         measured: yield* recordMeasure('measured', { visionId: 'vision', measureId: 'measure', value: 42 }),
         child: yield* Effect.gen(function* () {

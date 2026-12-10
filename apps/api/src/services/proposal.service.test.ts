@@ -94,6 +94,7 @@ function proposalRow(overrides: Partial<typeof proposals.$inferSelect> = {}): ty
     proposedByActorType: 'delegated_agent',
     proposedByActorId: 'opencode-1',
     delegatedByUserId: 'user-1',
+    missionId: null,
     createdAt: toDate(0),
     updatedAt: toDate(0),
     ...overrides

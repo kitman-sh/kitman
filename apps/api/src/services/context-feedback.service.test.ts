@@ -164,6 +164,10 @@ function createService(
         approve: () => Effect.fail(new TestFailure({ message: 'not used' })),
         reject: () => Effect.fail(new TestFailure({ message: 'not used' })),
         apply: () => Effect.fail(new TestFailure({ message: 'not used' })),
+        applyMission: () => Effect.fail(new TestFailure({ message: 'not used' })),
+        requireMissionProposalVisible: () => Effect.fail(new TestFailure({ message: 'not used' })),
+        listForVision: () => Effect.fail(new TestFailure({ message: 'not used' })),
+        proposeMission: () => Effect.fail(new TestFailure({ message: 'not used' })),
         revert: () => Effect.fail(new TestFailure({ message: 'not used' }))
       })
     )

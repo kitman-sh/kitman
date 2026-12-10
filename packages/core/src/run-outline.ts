@@ -1601,6 +1601,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     deploy_target: ['deployTarget'],
     live_branches: ['liveBranches'],
     task_criteria: ['taskCriteria'],
+    proposal: ['proposal'],
     next_events: ['nextEvents'],
     next_events_again: ['nextEvents'],
     start_child: ['startChild'],

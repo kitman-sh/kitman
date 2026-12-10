@@ -1,0 +1,245 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "7f6086a2-bc42-4e3f-90c3-8cd60b55d6c0",
+  "prevIds": [
+    "e77d226a-5f93-416f-a636-424fe8a4db23"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "missions",
+        "proposal_id"
+      ],
+      "writes": [
+        "s|col|public.missions.proposal_id",
+        "n|col|public.missions.proposal_id",
+        "e|col|public.missions.proposal_id"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "missions",
+        "proposal_revision"
+      ],
+      "writes": [
+        "s|col|public.missions.proposal_revision",
+        "n|col|public.missions.proposal_revision",
+        "e|col|public.missions.proposal_revision"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "proposals",
+        "mission_id"
+      ],
+      "writes": [
+        "s|col|public.proposals.mission_id",
+        "n|col|public.proposals.mission_id",
+        "e|col|public.proposals.mission_id"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "missions",
+        "missions_proposal_uidx"
+      ],
+      "writes": [
+        "s|idx|public.missions_proposal_uidx",
+        "n|idx|public.missions_proposal_uidx",
+        "e|idx|public.missions_proposal_uidx",
+        "n|rel|public.missions_proposal_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public",
+        "n|col|public.missions.proposal_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "missions"
+      ],
+      "writes": [
+        "s|fk|public.missions.missions_proposal_id_proposals_id_fkey",
+        "n|fk|public.missions.missions_proposal_id_proposals_id_fkey",
+        "e|fk|public.missions.missions_proposal_id_proposals_id_fkey",
+        "n|con|public.missions.missions_proposal_id_proposals_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public",
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|col|public.missions.proposal_id",
+        "n|col|public.proposals.id",
+        "e|uniqueness|public.proposals.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposals"
+      ],
+      "writes": [
+        "s|fk|public.proposals.proposals_mission_id_missions_id_fkey",
+        "n|fk|public.proposals.proposals_mission_id_missions_id_fkey",
+        "e|fk|public.proposals.proposals_mission_id_missions_id_fkey",
+        "n|con|public.proposals.proposals_mission_id_missions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|tbl|public.missions",
+        "n|sch|public",
+        "n|col|public.proposals.mission_id",
+        "n|col|public.missions.id",
+        "e|uniqueness|public.missions.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "missions",
+        "name": "proposal_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "missions",
+        "name": "proposal_revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "mission_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "missions",
+        "name": "missions_proposal_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "proposal_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"proposal_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "missions",
+        "name": "missions_proposal_id_proposals_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "proposal_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "proposals",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "proposals_mission_id_missions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "mission_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "missions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    }
+  ]
+}

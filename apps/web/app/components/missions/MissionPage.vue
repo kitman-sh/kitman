@@ -29,6 +29,7 @@ import MissionVisions from './MissionVisions.vue'
 import MissionLatestUpdate from './MissionLatestUpdate.vue'
 import MissionProgressBar from './MissionProgressBar.vue'
 import MissionReleases from './MissionReleases.vue'
+import MissionProposalSource from './MissionProposalSource.vue'
 
 type Milestone = Project['milestones'][number]
 
@@ -436,6 +437,12 @@ const groups = computed(() =>
         @keydown.enter="($event.target as HTMLInputElement).blur()"
       />
       <p v-if="view.value.promise" class="text-muted" data-testid="mission-promise">{{ view.value.promise }}</p>
+      <MissionProposalSource
+        v-if="view.value.proposal"
+        :workspace-id="workspaceId"
+        :proposal-id="view.value.proposal.id"
+        :revision="view.value.proposal.revision"
+      />
       <p v-if="view.value.gateTaskId" class="text-sm" data-testid="mission-gate">
         Gate Task:
         <NuxtLink v-if="gateTask" :to="`/work/tasks/${encodeURIComponent(gateTask.key)}`" class="underline">

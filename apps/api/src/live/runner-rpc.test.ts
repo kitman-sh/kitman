@@ -206,6 +206,23 @@ const mergedChange = {
   later: []
 }
 
+const missionProposalRead = {
+  proposalId: 'proposal-1',
+  visionId: 'vision-1',
+  status: 'applied',
+  revision: 2,
+  missionId: 'mission-1',
+  mission: {
+    name: 'Faster triage',
+    promise: 'Every bug is triaged within a day.',
+    scope: { in: ['Triage rules'], out: ['Support tooling'] },
+    rationale: 'Open bugs falls when triage is quick.',
+    measureIds: ['measure-1'],
+    rank: 1,
+    teamId: 'team-1'
+  }
+}
+
 const recordedRevert = {
   revertedAt: '2026-01-02T00:00:00.000Z',
   revision: 'r2',
@@ -820,6 +837,12 @@ describe('Runner RPC group', () => {
             reaches: ['taskCriteria'],
             answer: { acceptanceCriteria: ['Prints totals'] },
             result: { acceptanceCriteria: ['Prints totals'] }
+          },
+          proposal: {
+            request: { proposalId: 'proposal-1', revision: 2 },
+            reaches: ['missionProposal', { proposalId: 'proposal-1', revision: 2 }],
+            answer: missionProposalRead,
+            result: missionProposalRead
           },
           nextEvents: {
             request: { types: ['task.state_changed'], after: 3, until: '2026-01-01T00:00:00.000Z', wait: true },

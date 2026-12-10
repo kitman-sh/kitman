@@ -3,6 +3,7 @@ import {
   createId,
   findForbiddenProposalPayloadPath,
   isKitMarketplaceProposalTargetType,
+  MissionProposalDiff,
   type ActorType,
   type Proposal,
   type ProposalApplicationAction,
@@ -22,30 +23,38 @@ import {
   type ProposalTargetType
 } from '@kitman/core'
 import {
+  auditEvents,
   members,
+  missionMembers,
   proposalApplications,
   proposalChecks,
   proposalComments,
   proposalRevisions,
   missions,
   proposals,
-  teams
+  teams,
+  visionMeasures,
+  visionMembers,
+  visions
 } from '@kitman/db'
-import { readableMission, readableTeam } from '@kitman/db/team-reader'
-import { and, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
+import { recordMissionAcceptedIn } from '@kitman/application'
+import { readableMission, readableTeam, readableVision } from '@kitman/db/team-reader'
+import { and, asc, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import { Notifications, TaskCommands } from '@kitman/tasks/application'
+import { announceSettings } from '@kitman/tasks/infrastructure'
 import { MissionId, TeamId, UserId } from '@kitman/tasks/domain'
 import { taskActor, teamReaderOf, type ActorContext } from '../auth/actor-context'
-import { BadRequestError, ConflictError, NotFoundError } from '../http-error'
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../http-error'
 import { Db, type DbValue } from '../infra/db'
 import { recordAuditEvent, type AuditAction } from './audit.service'
 import { proposalActionAuthority } from './proposal-action-authority'
 import { nobodyElseCanApprove } from './proposal-sole-approver'
+import { readableMissionProposal } from './mission-proposal-visibility'
 import { requireTeamContentAccessForActor, WorkspaceAccessService, teamContent } from './workspace-access.service'
 
 type Transaction = Parameters<Parameters<DbValue['transaction']>[0]>[0]
@@ -97,7 +106,7 @@ export interface ProposalApplicationInput {
   readonly revertOfApplicationId?: string
 }
 
-interface ProposalApplicationValue {
+export interface ProposalApplicationValue {
   readonly id: string
   readonly proposalId: string
   readonly revisionId: string
@@ -108,6 +117,8 @@ interface ProposalApplicationValue {
   readonly targetVersionBefore?: string
   readonly targetVersionAfter?: string
   readonly revertOfApplicationId?: string
+  /** The Mission an applied mission Proposal created. */
+  readonly missionId?: string
   readonly appliedAt: string
 }
 
@@ -116,6 +127,14 @@ export interface ProposalListOptions {
   readonly targetType?: ProposalTargetType
   readonly limit?: number
   readonly offset?: number
+  /** Leaves out mission Proposals for Visions this actor cannot see. */
+  readonly readFor?: ActorContext
+}
+
+/** An open mission Proposal for a Vision, with its latest revision. */
+export interface MissionProposalItem {
+  readonly proposal: Proposal
+  readonly revision: ProposalRevision
 }
 
 export interface ProposalDetail {
@@ -135,7 +154,20 @@ export interface ProposalServiceValue {
     workspaceId: string,
     options?: ProposalListOptions
   ) => Effect.Effect<{ readonly items: readonly Proposal[] }, Error>
-  readonly get: (proposalId: string) => Effect.Effect<ProposalDetail, Error>
+  /** With `revision`, only that revision; NotFound when it has none. */
+  readonly get: (proposalId: string, options?: { readonly revision?: number }) => Effect.Effect<ProposalDetail, Error>
+  /** Refuses an actor who cannot see what a mission Proposal is for; other Proposals are checked by their caller. */
+  readonly requireMissionProposalVisible: (actor: ActorContext, proposal: Proposal) => Effect.Effect<void, Error>
+  /** The Vision's open mission Proposals, by rank; NotFound to an actor who cannot see the Vision. */
+  readonly listForVision: (
+    actor: ActorContext,
+    visionId: string
+  ) => Effect.Effect<{ readonly items: readonly MissionProposalItem[] }, Error>
+  readonly proposeMission: (
+    actor: ActorContext,
+    visionId: string,
+    diff: MissionProposalDiff
+  ) => Effect.Effect<Proposal, Error>
   /** `within` runs in the transaction that inserts the Proposal. */
   readonly propose: (
     actor: ActorContext,
@@ -169,6 +201,12 @@ export interface ProposalServiceValue {
     input: ProposalApplicationInput
   ) => Effect.Effect<ProposalApplicationValue, Error>
   readonly apply: (
+    actor: ActorContext,
+    proposalId: string,
+    input: ProposalApplicationInput
+  ) => Effect.Effect<ProposalApplicationValue, Error>
+  /** Applies a mission Proposal; refuses every other target type, whose application changes nothing here. */
+  readonly applyMission: (
     actor: ActorContext,
     proposalId: string,
     input: ProposalApplicationInput
@@ -228,6 +266,7 @@ function toProposal(row: ProposalRow): Proposal {
     proposedByActorType: actorType(row.proposedByActorType),
     proposedByActorId: row.proposedByActorId,
     ...(row.delegatedByUserId === null ? undefined : { delegatedByUserId: row.delegatedByUserId }),
+    ...(row.missionId === null ? undefined : { missionId: row.missionId }),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString()
   }
@@ -327,6 +366,13 @@ function authorityActionForApplication(action: ProposalApplicationAction): 'appl
   return 'reject'
 }
 
+/** What a mission Proposal records as its policy; no auto-approval or Team rule decides one. */
+const missionApprovalPolicy: ProposalApprovalPolicy = {
+  mode: 'require_workspace_owner_or_admin',
+  autonomousAgentApprovalAllowed: false,
+  deniedViolationCodes: ['autonomous_self_approval']
+}
+
 export const ProposalServiceLive = Layer.effect(
   ProposalService,
   Effect.gen(function* () {
@@ -344,9 +390,11 @@ export const ProposalServiceLive = Layer.effect(
           .where(eq(members.organizationId, proposal.workspaceId))
 
         const alone = yield* nobodyElseCanApprove(database, proposal)
+        const vision = proposal.targetType === 'mission' ? yield* visionDeciding(database, proposal) : undefined
 
         const deciders = people.filter(
           person =>
+            (vision?.readers === undefined || vision.readers.has(person.userId)) &&
             proposalActionAuthority({
               actor: { actorType: 'human', actorId: person.userId, userId: person.userId },
               workspaceRole: person.role,
@@ -357,7 +405,8 @@ export const ProposalServiceLive = Layer.effect(
               proposedByActorId: proposal.proposedByActorId,
               delegatedByUserId: proposal.delegatedByUserId,
               targetType: proposal.targetType,
-              nobodyElseCanApprove: alone
+              nobodyElseCanApprove: alone,
+              visionOwnerId: vision?.ownerId ?? null
             }).available
         )
 
@@ -370,6 +419,81 @@ export const ProposalServiceLive = Layer.effect(
           payload: { proposalTitle: proposal.title },
           actor: taskActor(actor)
         })
+      })
+
+    /** The owner of the Vision a mission Proposal is for, and, when the Vision is private, the only people who see it. */
+    const visionDeciding = (database: Pick<DbValue, 'select'>, proposal: ProposalRow) =>
+      Effect.gen(function* () {
+        const [vision] = yield* database
+          .select({ ownerId: visions.ownerId, visibility: visions.visibility })
+          .from(visions)
+          .where(eq(visions.id, proposal.targetId ?? ''))
+          .limit(1)
+
+        if (vision === undefined) return { ownerId: null, readers: new Set<string>() }
+
+        if (vision.visibility !== 'private') return { ownerId: vision.ownerId, readers: undefined }
+
+        const readers = yield* database
+          .select({ userId: visionMembers.userId })
+          .from(visionMembers)
+          .where(eq(visionMembers.visionId, proposal.targetId ?? ''))
+
+        return { ownerId: vision.ownerId, readers: new Set(readers.map(reader => reader.userId)) }
+      })
+
+    /** The Vision `visionId` names, and the actor's Workspace access, when the actor may see it; NotFound otherwise. */
+    const visibleVision = (actor: ActorContext, visionId: string) =>
+      Effect.gen(function* () {
+        const [vision] = yield* db
+          .select({
+            id: visions.id,
+            workspaceId: visions.workspaceId,
+            ownerId: visions.ownerId,
+            visibility: visions.visibility
+          })
+          .from(visions)
+          .where(and(eq(visions.id, visionId), readableVision(visions.id, teamReaderOf(actor))))
+          .limit(1)
+
+        if (!vision) return yield* new NotFoundError('Vision not found')
+
+        const access = yield* workspaceAccess.requireWorkspaceMember(actor, vision.workspaceId).pipe(
+          Effect.catchIf(
+            error => error instanceof ForbiddenError,
+            () => Effect.fail(new NotFoundError('Vision not found'))
+          )
+        )
+
+        return { vision, access }
+      })
+
+    const decodeMissionDiff = (value: ProposalPayload['mission']) =>
+      Schema.decodeUnknownEffect(MissionProposalDiff)(value).pipe(
+        Effect.mapError(() => new BadRequestError('A mission Proposal needs a valid mission diff'))
+      )
+
+    /** Refuses a mission diff whose Team the actor cannot read in the Workspace, or whose measures are not the Vision's. */
+    const requireMissionDiffInVision = (
+      actor: ActorContext,
+      vision: { readonly id: string; readonly workspaceId: string },
+      payload: ProposalPayload
+    ) =>
+      Effect.gen(function* () {
+        const diff = yield* decodeMissionDiff(payload.mission)
+        yield* requireTeamInWorkspace(actor, vision.workspaceId, diff.teamId)
+
+        if (diff.measureIds.length > 0) {
+          const found = yield* db
+            .select({ id: visionMeasures.id })
+            .from(visionMeasures)
+            .where(and(eq(visionMeasures.visionId, vision.id), inArray(visionMeasures.id, [...diff.measureIds])))
+
+          if (found.length !== new Set(diff.measureIds).size)
+            return yield* new BadRequestError("A mission Proposal's measures must be the Vision's")
+        }
+
+        return diff
       })
 
     /** The Project `projectId` names in the Workspace, when the actor may read it. */
@@ -503,6 +627,8 @@ export const ProposalServiceLive = Layer.effect(
         if (options.status !== undefined) filters.push(eq(proposals.status, options.status))
 
         if (options.targetType !== undefined) filters.push(eq(proposals.targetType, options.targetType))
+
+        if (options.readFor !== undefined) filters.push(readableMissionProposal(teamReaderOf(options.readFor)))
         const limit = options.limit ?? 50
         const offset = options.offset ?? 0
 
@@ -522,6 +648,8 @@ export const ProposalServiceLive = Layer.effect(
 
     const requireProposalAccess = (actor: ActorContext, row: ProposalRow) =>
       Effect.gen(function* () {
+        if (row.targetType === 'mission') return (yield* visibleVision(actor, row.targetId ?? '')).access
+
         if (row.teamId === null) {
           return yield* workspaceAccess.requireWorkspaceMember(actor, row.workspaceId)
         }
@@ -557,7 +685,8 @@ export const ProposalServiceLive = Layer.effect(
           proposedByActorId: row.proposedByActorId,
           delegatedByUserId: row.delegatedByUserId,
           targetType: row.targetType,
-          nobodyElseCanApprove: yield* nobodyElseCanApprove(db, row, filingTeamId)
+          nobodyElseCanApprove: yield* nobodyElseCanApprove(db, row, filingTeamId),
+          visionOwnerId: row.targetType === 'mission' ? (yield* visionDeciding(db, row)).ownerId : null
         })
 
         if (!authority.available) return yield* new BadRequestError(authority.reason)
@@ -687,6 +816,159 @@ export const ProposalServiceLive = Layer.effect(
         return application
       })
 
+    /**
+     * A mission Proposal as the Vision's reader proposes it: filed under the Team it plans in, and decided only as
+     * `missionAuthority` allows, whatever approval policy it asked for.
+     */
+    const missionProposalInput = (actor: ActorContext, input: ProposalCreateInput) =>
+      Effect.gen(function* () {
+        const { vision } = yield* visibleVision(actor, input.target.id ?? '')
+
+        if (vision.workspaceId !== input.workspaceId) return yield* new NotFoundError('Vision not found')
+        const diff = yield* requireMissionDiffInVision(actor, vision, input.payload)
+        const target: ProposalTargetRef = { type: 'mission', id: vision.id }
+
+        return {
+          ...input,
+          teamId: diff.teamId,
+          target,
+          approvalPolicy: missionApprovalPolicy
+        } satisfies ProposalCreateInput
+      })
+
+    /** The applied application of a mission Proposal and the Mission it created, as a replayed apply returns them. */
+    const recordedMissionApplication = (proposal: ProposalRow) =>
+      Effect.gen(function* () {
+        const [application] = yield* db
+          .select()
+          .from(proposalApplications)
+          .where(and(eq(proposalApplications.proposalId, proposal.id), eq(proposalApplications.action, 'applied')))
+          .orderBy(desc(proposalApplications.createdAt))
+          .limit(1)
+
+        if (!application || proposal.missionId === null)
+          return yield* new ConflictError('The mission Proposal was applied without a Mission')
+
+        return { ...toApplication(application), missionId: proposal.missionId }
+      })
+
+    /** The person who approved a mission Proposal, who leads the Mission it creates. */
+    const missionApprover = (proposal: ProposalRow) =>
+      Effect.gen(function* () {
+        const [approval] = yield* db
+          .select({ actorId: auditEvents.actorId })
+          .from(auditEvents)
+          .where(
+            and(
+              eq(auditEvents.entityType, 'proposal'),
+              eq(auditEvents.entityId, proposal.id),
+              eq(auditEvents.action, 'proposal_approved'),
+              eq(auditEvents.actorType, 'human')
+            )
+          )
+          .orderBy(desc(auditEvents.createdAt), desc(auditEvents.id))
+          .limit(1)
+
+        if (!approval) return yield* new ConflictError('The mission Proposal has no recorded approver')
+
+        return approval.actorId
+      })
+
+    /**
+     * Creates the accepted Mission under the Vision, records it on the Proposal and records `vision.mission_accepted`,
+     * in one transaction; applying it again returns that Mission and records nothing.
+     */
+    const applyMission = (actor: ActorContext, proposal: ProposalRow, input: ProposalApplicationInput) =>
+      Effect.gen(function* () {
+        if (proposal.status === 'applied') {
+          yield* assertActorMayAct(actor, { ...proposal, status: 'approved' }, 'apply')
+
+          return yield* recordedMissionApplication(proposal)
+        }
+
+        yield* assertActorMayAct(actor, proposal, 'apply')
+
+        if (actor.actorType !== 'human') return yield* new BadRequestError('Only a person applies a mission Proposal.')
+        const revision = yield* findRevision(proposal.id, input.revisionId)
+
+        if (revision.revisionNumber !== (yield* latestRevisionNumber(db, proposal.id)))
+          return yield* new ConflictError("Apply the mission Proposal's latest revision")
+        const diff = yield* decodeMissionDiff(revision.payloadJson.mission)
+        const { vision } = yield* visibleVision(actor, proposal.targetId ?? '')
+        const leadId = yield* missionApprover(proposal)
+        const now = yield* currentDate
+
+        return yield* db
+          .transaction(tx =>
+            Effect.gen(function* () {
+              const application = yield* recordApplication(tx, actor, proposal, 'applied', input, now)
+              const missionId = createId()
+
+              yield* tx.insert(missions).values({
+                id: missionId,
+                workspaceId: proposal.workspaceId,
+                name: diff.name,
+                promise: diff.promise,
+                leadId,
+                status: 'planned',
+                targetDate: diff.targetDate ?? null,
+                visibility: vision.visibility,
+                visionId: vision.id,
+                proposalId: proposal.id,
+                proposalRevision: revision.revisionNumber,
+                createdAt: now,
+                updatedAt: now
+              })
+
+              if (vision.visibility === 'private') {
+                const readers = yield* tx
+                  .select({ userId: visionMembers.userId })
+                  .from(visionMembers)
+                  .where(eq(visionMembers.visionId, vision.id))
+
+                if (readers.length > 0)
+                  yield* tx
+                    .insert(missionMembers)
+                    .values(readers.map(reader => ({ missionId, userId: reader.userId, createdAt: now })))
+              }
+
+              yield* tx.update(proposals).set({ missionId }).where(eq(proposals.id, proposal.id))
+              yield* announceSettings(tx, {
+                workspaceId: proposal.workspaceId,
+                resource: 'projects',
+                keys: [
+                  `workspace:${proposal.workspaceId}:projects`,
+                  `workspace:${proposal.workspaceId}:visions`,
+                  `workspace:${proposal.workspaceId}`
+                ]
+              })
+              yield* resolveDecision(proposal.id)
+              yield* recordMissionAcceptedIn(tx, {
+                workspaceId: proposal.workspaceId,
+                visionId: vision.id,
+                missionId,
+                proposalId: proposal.id,
+                revision: revision.revisionNumber,
+                teamId: diff.teamId,
+                at: now
+              }).pipe(Effect.provideService(Notifications, notifications), Effect.orDie)
+
+              return { ...toApplication(application), missionId }
+            })
+          )
+          .pipe(
+            Effect.catchIf(
+              error => error instanceof ConflictError,
+              conflict =>
+                Effect.flatMap(findProposal(proposal.id), current =>
+                  current.status === 'applied' && current.missionId !== null
+                    ? recordedMissionApplication(current)
+                    : Effect.fail(conflict)
+                )
+            )
+          )
+      })
+
     const applyApplicationAction = (
       actor: ActorContext,
       proposalId: string,
@@ -707,19 +989,27 @@ export const ProposalServiceLive = Layer.effect(
         return toApplication(application)
       })
 
-    return ProposalService.of({
+    const service: ProposalServiceValue = ProposalService.of({
       list: (teamId, options = {}) => listForTeam(teamId, options),
       listForWorkspace: (workspaceId, options = {}) =>
         listWhere(and(eq(proposals.workspaceId, workspaceId), isNull(proposals.teamId)), options),
-      get: proposalId =>
+      get: (proposalId, options = {}) =>
         Effect.gen(function* () {
           const proposal = yield* findProposal(proposalId)
 
           const revisionRows = yield* db
             .select()
             .from(proposalRevisions)
-            .where(eq(proposalRevisions.proposalId, proposalId))
+            .where(
+              and(
+                eq(proposalRevisions.proposalId, proposalId),
+                options.revision === undefined ? undefined : eq(proposalRevisions.revisionNumber, options.revision)
+              )
+            )
             .orderBy(desc(proposalRevisions.revisionNumber), desc(proposalRevisions.id))
+
+          if (options.revision !== undefined && revisionRows.length === 0)
+            return yield* new NotFoundError('ProposalRevision not found')
 
           const commentRows = yield* db
             .select()
@@ -740,10 +1030,14 @@ export const ProposalServiceLive = Layer.effect(
             checks: checkRows.map(toCheck)
           }
         }),
-      propose: (actor, input, within) =>
+      propose: (actor, proposed, within) =>
         Effect.gen(function* () {
-          yield* requireCreateAccess(actor, input)
-          yield* requireProposedTaskInWorkspace(actor, input.workspaceId, input.payload)
+          const input = proposed.target.type === 'mission' ? yield* missionProposalInput(actor, proposed) : proposed
+
+          if (input.target.type !== 'mission') {
+            yield* requireCreateAccess(actor, input)
+            yield* requireProposedTaskInWorkspace(actor, input.workspaceId, input.payload)
+          }
 
           if (input.target.type === 'kit' || isKitMarketplaceProposalTargetType(input.target.type))
             return yield* new BadRequestError("Kits are no longer edited in Kitman; change the Kit's source")
@@ -801,13 +1095,27 @@ export const ProposalServiceLive = Layer.effect(
           const proposal = yield* findProposal(proposalId)
           yield* requireProposalAccess(actor, proposal)
           yield* requireProposedTaskInWorkspace(actor, proposal.workspaceId, input.payload)
+
+          const missionTeamId =
+            proposal.targetType === 'mission'
+              ? (yield* requireMissionDiffInVision(
+                  actor,
+                  { id: proposal.targetId ?? '', workspaceId: proposal.workspaceId },
+                  input.payload
+                )).teamId
+              : undefined
+
           const now = yield* currentDate
 
           const revision = yield* db.transaction(tx =>
             Effect.gen(function* () {
               const [updated] = yield* tx
                 .update(proposals)
-                .set({ status: 'in_review', updatedAt: now })
+                .set({
+                  status: 'in_review',
+                  updatedAt: now,
+                  ...(missionTeamId === undefined ? undefined : { teamId: missionTeamId })
+                })
                 .where(
                   and(
                     eq(proposals.id, proposal.id),
@@ -980,8 +1288,101 @@ export const ProposalServiceLive = Layer.effect(
           return toProposal(approved)
         }),
       reject: (actor, proposalId, input) => applyApplicationAction(actor, proposalId, 'rejected', input),
-      apply: (actor, proposalId, input) => applyApplicationAction(actor, proposalId, 'applied', input),
+      apply: (actor, proposalId, input) =>
+        Effect.flatMap(findProposal(proposalId), proposal =>
+          proposal.targetType === 'mission'
+            ? applyMission(actor, proposal, input)
+            : applyApplicationAction(actor, proposalId, 'applied', input)
+        ),
+      applyMission: (actor, proposalId, input) =>
+        Effect.gen(function* () {
+          const proposal = yield* findProposal(proposalId)
+
+          if (proposal.targetType !== 'mission') {
+            yield* requireProposalAccess(actor, proposal)
+
+            return yield* new BadRequestError('Only a mission Proposal is applied through this route')
+          }
+
+          return yield* applyMission(actor, proposal, input)
+        }),
+      requireMissionProposalVisible: (actor, proposal) =>
+        proposal.target.type === 'mission'
+          ? Effect.asVoid(visibleVision(actor, proposal.target.id ?? ''))
+          : Effect.void,
+      listForVision: (actor, visionId) =>
+        Effect.gen(function* () {
+          yield* visibleVision(actor, visionId)
+
+          const rows = yield* db
+            .select()
+            .from(proposals)
+            .where(
+              and(
+                eq(proposals.targetType, 'mission'),
+                eq(proposals.targetId, visionId),
+                inArray(proposals.status, ['proposed', 'in_review', 'approved'])
+              )
+            )
+            .orderBy(asc(proposals.createdAt), asc(proposals.id))
+
+          const revisions =
+            rows.length === 0
+              ? []
+              : yield* db
+                  .select()
+                  .from(proposalRevisions)
+                  .where(
+                    inArray(
+                      proposalRevisions.proposalId,
+                      rows.map(row => row.id)
+                    )
+                  )
+                  .orderBy(asc(proposalRevisions.revisionNumber))
+
+          // Ascending, so each Proposal's latest revision is set last.
+          const latest = new Map(revisions.map(revision => [revision.proposalId, revision]))
+
+          const items = rows.flatMap(row => {
+            const revision = latest.get(row.id)
+
+            return revision === undefined ? [] : [{ proposal: toProposal(row), revision: toRevision(revision) }]
+          })
+
+          const rank = (item: MissionProposalItem) => item.revision.payload.mission?.rank ?? Number.MAX_SAFE_INTEGER
+
+          return { items: items.toSorted((left, right) => rank(left) - rank(right)) }
+        }),
+      proposeMission: (actor, visionId, diff) =>
+        Effect.gen(function* () {
+          const { vision } = yield* visibleVision(actor, visionId)
+
+          return yield* service.propose(actor, {
+            workspaceId: vision.workspaceId,
+            teamId: diff.teamId,
+            target: { type: 'mission', id: vision.id },
+            title: diff.name,
+            summary: diff.promise,
+            riskLevel: 'medium',
+            approvalPolicy: missionApprovalPolicy,
+            payload: { mission: diff },
+            renderedDiff: {
+              format: 'summary',
+              title: diff.name,
+              summary: diff.promise,
+              sections: [{ title: 'New Mission', afterSummary: diff.name, risk: 'medium' }],
+              refs: [{ kind: 'vision', id: vision.id }]
+            },
+            riskSummary: {
+              level: 'medium',
+              summary: 'Creates one planned Mission under the Vision.',
+              reasons: ["Only the Vision's owner or a Workspace admin accepts it."]
+            }
+          })
+        }),
       revert: (actor, proposalId, input) => applyApplicationAction(actor, proposalId, 'reverted', input)
     })
+
+    return service
   })
 )

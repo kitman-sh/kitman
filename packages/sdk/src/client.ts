@@ -41,6 +41,8 @@ import {
   type ProposalApplicationResult,
   type ProposalApproval,
   type ProposalDetail,
+  type ProposalGetOptions,
+  type MissionProposalList,
   type ProposalList,
   type ProposalListOptions,
   type WorkspaceContextOptions,
@@ -263,6 +265,8 @@ import type {
   StandingConstraint,
   StandingConstraintList,
   RunIntentAmend,
+  RunRecoverInput,
+  RunRecovery,
   RunResumeInput,
   RunSteerInput,
   RunSteerSent,
@@ -379,7 +383,8 @@ import type {
   FeedbackDraftListQuery,
   SentFeedback,
   SentFeedbackList,
-  SentFeedbackListQuery
+  SentFeedbackListQuery,
+  MissionProposalDiff
 } from '@kitman/core'
 
 export type {
@@ -1485,8 +1490,20 @@ export class KitmanClient {
     return this.run(this.effectClient.listWorkspaceProposals(workspaceId, options))
   }
 
-  getProposal(proposalId: string): Promise<ProposalDetail> {
-    return this.run(this.effectClient.getProposal(proposalId))
+  getProposal(proposalId: string, options: ProposalGetOptions = {}): Promise<ProposalDetail> {
+    return this.run(this.effectClient.getProposal(proposalId, options))
+  }
+
+  applyProposal(proposalId: string, input: ProposalApplicationInput): Promise<ProposalApplicationResult> {
+    return this.run(this.effectClient.applyProposal(proposalId, input))
+  }
+
+  listMissionProposals(visionId: string): Promise<MissionProposalList> {
+    return this.run(this.effectClient.listMissionProposals(visionId))
+  }
+
+  proposeMission(visionId: string, input: MissionProposalDiff): Promise<Proposal> {
+    return this.run(this.effectClient.proposeMission(visionId, input))
   }
 
   approveProposal(proposalId: string, input: ProposalApproval = {}): Promise<Proposal> {
@@ -1523,6 +1540,10 @@ export class KitmanClient {
 
   resumeRun(runId: string, input?: RunResumeInput): Promise<Run> {
     return this.run(this.effectClient.resumeRun(runId, input))
+  }
+
+  recoverRun(runId: string, input: RunRecoverInput): Promise<RunRecovery> {
+    return this.run(this.effectClient.recoverRun(runId, input))
   }
 
   steerRun(runId: string, input: RunSteerInput): Promise<RunSteerSent> {

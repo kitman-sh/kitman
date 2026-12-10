@@ -250,6 +250,27 @@
           "acceptanceCriteria": []
         }
       },
+      "proposal/proposal/1": {
+        "_tag": "Success",
+        "value": {
+          "proposalId": "proposal-1",
+          "visionId": "vision",
+          "status": "applied",
+          "revision": 1,
+          "mission": {
+            "name": "Mission",
+            "promise": "Its Promise.",
+            "scope": {
+              "in": [],
+              "out": []
+            },
+            "rationale": "Its rationale.",
+            "measureIds": [],
+            "rank": 1,
+            "teamId": "team"
+          }
+        }
+      },
       "next_events/events/1": {
         "_tag": "Success",
         "value": {
@@ -454,6 +475,24 @@
     },
     "criteria": {
       "acceptanceCriteria": []
+    },
+    "missionProposal": {
+      "proposalId": "proposal-1",
+      "visionId": "vision",
+      "status": "applied",
+      "revision": 1,
+      "mission": {
+        "name": "Mission",
+        "promise": "Its Promise.",
+        "scope": {
+          "in": [],
+          "out": []
+        },
+        "rationale": "Its rationale.",
+        "measureIds": [],
+        "rank": 1,
+        "teamId": "team"
+      }
     },
     "events": {
       "events": [],
@@ -809,6 +848,29 @@
       "status": "succeeded",
       "result": {
         "acceptanceCriteria": []
+      }
+    },
+    {
+      "name": "proposal",
+      "kind": "proposal",
+      "status": "succeeded",
+      "result": {
+        "proposalId": "proposal-1",
+        "visionId": "vision",
+        "status": "applied",
+        "revision": 1,
+        "mission": {
+          "name": "Mission",
+          "promise": "Its Promise.",
+          "scope": {
+            "in": [],
+            "out": []
+          },
+          "rationale": "Its rationale.",
+          "measureIds": [],
+          "rank": 1,
+          "teamId": "team"
+        }
       }
     },
     {

@@ -12,17 +12,18 @@ import {
   type Proposal,
   type ProposalRiskLevel
 } from '@kitman/core'
-import { approvalQueueSnapshotItems, approvalQueueSnapshots, hostedMcpApprovals, proposals } from '@kitman/db'
-import { and, asc, desc, eq, gt, gte, ilike, isNull, lte, notInArray, or, sql } from 'drizzle-orm'
+import { approvalQueueSnapshotItems, approvalQueueSnapshots, hostedMcpApprovals, proposals, visions } from '@kitman/db'
+import { and, asc, desc, eq, gt, gte, ilike, inArray, isNull, lte, notInArray, or, sql } from 'drizzle-orm'
 import { digestSha256 } from '@kitman/core/crypto'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import type { ActorContext } from '../auth/actor-context'
-import { canonicalActorIdentity } from '../auth/actor-context'
+import { canonicalActorIdentity, teamReaderOf } from '../auth/actor-context'
 import { BadRequestError } from '../http-error'
 import { Db, type DbValue } from '../infra/db'
 import { approvalFromRow } from './hosted-mcp-approval.service'
+import { readableMissionProposal } from './mission-proposal-visibility'
 import { proposalActionAuthority } from './proposal-action-authority'
 import { aloneInTeam, proposalTeamIds } from './proposal-sole-approver'
 
@@ -195,6 +196,8 @@ export function approvalCapabilities(input: {
   delegatedByUserId?: string | null
   targetType?: string
   nobodyElseCanApprove?: boolean
+  /** The owner of the Vision a mission Proposal is for. */
+  visionOwnerId?: string | null
   expiresAt?: Date
   asOf: Date
 }): ApprovalQueueItem['capabilities'] {
@@ -238,7 +241,8 @@ export function approvalCapabilities(input: {
     proposedByActorId: input.proposedByActorId ?? 'unknown',
     delegatedByUserId: input.delegatedByUserId ?? null,
     ...(input.targetType === undefined ? undefined : { targetType: input.targetType }),
-    ...(input.nobodyElseCanApprove === undefined ? undefined : { nobodyElseCanApprove: input.nobodyElseCanApprove })
+    ...(input.nobodyElseCanApprove === undefined ? undefined : { nobodyElseCanApprove: input.nobodyElseCanApprove }),
+    ...(input.visionOwnerId === undefined ? undefined : { visionOwnerId: input.visionOwnerId })
   }
 
   const approve = proposalActionAuthority({ ...authorityInput, action: 'approve' })
@@ -394,6 +398,7 @@ export const ApprovalQueueServiceLive = Layer.effect(
                   and(
                     eq(proposals.workspaceId, input.workspaceId),
                     proposalScopeCondition(input.query.scope, input.teamId),
+                    readableMissionProposal(teamReaderOf(input.actor)),
                     input.hiddenProposalIds?.length
                       ? notInArray(proposals.id, [...input.hiddenProposalIds])
                       : undefined,
@@ -490,6 +495,23 @@ export const ApprovalQueueServiceLive = Layer.effect(
           proposalSnapshotRows.filter(row => viewer !== undefined && row.delegatedByUserId === viewer)
         )
 
+        const missionVisionIds = [
+          ...new Set(
+            proposalSnapshotRows.flatMap(row =>
+              row.targetType === 'mission' && row.targetId !== null ? [row.targetId] : []
+            )
+          )
+        ]
+
+        const visionOwners = new Map(
+          missionVisionIds.length === 0
+            ? []
+            : (yield* database
+                .select({ id: visions.id, ownerId: visions.ownerId })
+                .from(visions)
+                .where(inArray(visions.id, missionVisionIds))).map(vision => [vision.id, vision.ownerId] as const)
+        )
+
         const viewerAloneIn = new Map<string | null, boolean>()
 
         if (viewer !== undefined)
@@ -546,6 +568,9 @@ export const ApprovalQueueServiceLive = Layer.effect(
                   nobodyElseCanApprove:
                     teamOfViewersProposal.has(row.id) &&
                     viewerAloneIn.get(teamOfViewersProposal.get(row.id) ?? null) === true,
+                  ...(row.targetType === 'mission'
+                    ? { visionOwnerId: visionOwners.get(row.targetId ?? '') ?? null }
+                    : undefined),
                   asOf
                 })
               }

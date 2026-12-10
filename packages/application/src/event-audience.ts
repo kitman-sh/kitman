@@ -2,6 +2,7 @@ import {
   measureMovedEvent,
   readableEventType,
   runFailedEvent,
+  runIdleEvent,
   runQuestionAskedEvent,
   type Event,
   type EventSubjectKind
@@ -66,7 +67,7 @@ const namedIn = (tx: Transaction, event: Seen) =>
   Effect.gen(function* () {
     if (event.subject?.kind === 'vision') return { missionId: undefined, visionIds: [event.subject.id] }
 
-    if (event.eventType === runFailedEvent || event.eventType === runQuestionAskedEvent) {
+    if ([runFailedEvent, runQuestionAskedEvent, runIdleEvent].includes(event.eventType)) {
       const data = RuntimeType.isJsonObject(event.payload?.data) ? event.payload.data : {}
 
       return {

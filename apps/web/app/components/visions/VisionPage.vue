@@ -12,6 +12,7 @@ import {
 import { readValue, readView, revalidatedValue } from '~/utils/kitman-atoms'
 import { missionStatuses, missionsAtom } from '~/utils/missions'
 import VisionMeasures from './VisionMeasures.vue'
+import VisionMissionProposals from './VisionMissionProposals.vue'
 
 const props = defineProps<{ workspaceId: string; visionId: string }>()
 
@@ -261,6 +262,8 @@ async function describe(current: Vision) {
         </li>
       </ul>
     </section>
+
+    <VisionMissionProposals :workspace-id="workspaceId" :vision-id="visionId" />
 
     <VisionMeasures :workspace-id="workspaceId" :vision-id="visionId" :activated-at="view.value.activatedAt" />
 

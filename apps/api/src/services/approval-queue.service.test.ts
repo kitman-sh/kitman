@@ -40,6 +40,7 @@ const proposalRow = {
   proposedByActorType: 'human',
   proposedByActorId: 'user-1',
   delegatedByUserId: null,
+  missionId: null,
   createdAt: now,
   updatedAt: now
 } satisfies typeof proposals.$inferSelect
@@ -243,6 +244,29 @@ describe('ApprovalQueueService', () => {
         asOf: now
       }).approve
     ).toMatchObject({ available: false, reason: expect.stringContaining('expired') })
+  })
+
+  test("lets the Vision's owner, a plain member, decide its mission Proposals", () => {
+    const owner = { actorType: 'human', actorId: 'owner', userId: 'owner' } as const
+
+    const mission = {
+      actor: owner,
+      workspaceRole: 'member',
+      type: 'proposal' as const,
+      status: 'proposed' as const,
+      policyMode: 'require_workspace_owner_or_admin',
+      proposedByActorType: 'agent',
+      proposedByActorId: 'agent-1',
+      delegatedByUserId: null,
+      targetType: 'mission',
+      asOf: now
+    }
+
+    expect(approvalCapabilities({ ...mission, visionOwnerId: 'owner' })).toMatchObject({
+      approve: { available: true },
+      reject: { available: true }
+    })
+    expect(approvalCapabilities({ ...mission, visionOwnerId: 'someone-else' }).approve.available).toBe(false)
   })
 
   test('uses the same owner-admin author policy for Proposal approve and reject capabilities', () => {

@@ -3,7 +3,9 @@ import * as Schema from 'effect/Schema'
 import { Numeric, standard, standardResponse } from '@kitman/core/schema'
 import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
 import {
+  MissionProposalDiff,
   Proposal,
+  ProposalApplication,
   ProposalCheck,
   ProposalComment,
   ProposalRevision,
@@ -44,6 +46,21 @@ const ProposalDetail = Schema.Struct({
   checks: Schema.Array(ProposalCheck)
 })
 
+const ProposalRevisionQuery = Schema.Struct({
+  revision: Schema.optionalKey(Numeric.check(Schema.isGreaterThanOrEqualTo(1)))
+})
+
+const MissionProposalList = Schema.Struct({
+  items: Schema.Array(Schema.Struct({ proposal: Proposal, revision: ProposalRevision }))
+})
+
+/** An applied mission Proposal's application names the Mission it created. */
+const AppliedProposal = Schema.Struct({
+  ...ProposalApplication.fields,
+  revertOfApplicationId: Schema.optionalKey(Schema.String),
+  missionId: Schema.optionalKey(Schema.String)
+})
+
 const ProposalQuery = Schema.Struct({
   status: Schema.optionalKey(ProposalStatus),
   targetType: Schema.optionalKey(ProposalTargetType),
@@ -80,7 +97,10 @@ export const ProposalRoutes = new Elysia({ tags: ['Proposals'] })
         Effect.gen(function* () {
           yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, params.workspaceId)
 
-          const { items } = yield* (yield* ProposalService).listForWorkspace(params.workspaceId, query)
+          const { items } = yield* (yield* ProposalService).listForWorkspace(params.workspaceId, {
+            ...query,
+            readFor: actor
+          })
 
           // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
           return { items: yield* shownTo(actor, params.workspaceId, 'proposal', items) } as never
@@ -109,7 +129,7 @@ export const ProposalRoutes = new Elysia({ tags: ['Proposals'] })
 
           yield* requireTeamContentAccessForActor(workspaceAccess, actor, teamContent(team))
 
-          const { items } = yield* proposalService.list(team.id, query)
+          const { items } = yield* proposalService.list(team.id, { ...query, readFor: actor })
 
           // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
           return { items: yield* shownTo(actor, team.workspaceId, 'proposal', items) } as never
@@ -125,7 +145,7 @@ export const ProposalRoutes = new Elysia({ tags: ['Proposals'] })
   )
   .get(
     '/proposals/:proposalId',
-    ({ params, ...context }) => {
+    ({ params, query, ...context }) => {
       const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
       const { actor, run } = parseProposalRouteContext(actorCandidate, runCandidate)
 
@@ -134,9 +154,15 @@ export const ProposalRoutes = new Elysia({ tags: ['Proposals'] })
           const teamService = yield* TeamService
           const proposalService = yield* ProposalService
           const workspaceAccess = yield* WorkspaceAccessService
-          const detail = yield* proposalService.get(params.proposalId)
 
-          if (detail.proposal.teamId === undefined) {
+          const detail = yield* proposalService.get(
+            params.proposalId,
+            query.revision === undefined ? {} : { revision: query.revision }
+          )
+
+          if (detail.proposal.target.type === 'mission') {
+            yield* hideForbiddenProposalAccess(proposalService.requireMissionProposalVisible(actor, detail.proposal))
+          } else if (detail.proposal.teamId === undefined) {
             yield* hideForbiddenProposalAccess(
               workspaceAccess.requireWorkspaceMember(actor, detail.proposal.workspaceId)
             )
@@ -156,6 +182,8 @@ export const ProposalRoutes = new Elysia({ tags: ['Proposals'] })
     },
     {
       params: standard(Schema.Struct({ proposalId: Schema.String })),
+      transform: rawQuery,
+      query: standard(ProposalRevisionQuery),
       response: { 200: standardResponse(ProposalDetail) }
     }
   )
@@ -195,6 +223,61 @@ export const ProposalRoutes = new Elysia({ tags: ['Proposals'] })
     {
       params: standard(Schema.Struct({ proposalId: Schema.String })),
       body: standard(ProposalApplicationInputSchema),
+      response: { 200: standardResponse(Proposal) }
+    }
+  )
+  .post(
+    '/proposals/:proposalId/apply',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseProposalRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* (yield* ProposalService).applyMission(actor, params.proposalId, body)) as never
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ proposalId: Schema.String })),
+      body: standard(ProposalApplicationInputSchema),
+      response: { 200: standardResponse(AppliedProposal) }
+    }
+  )
+  .get(
+    '/visions/:visionId/mission-proposals',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseProposalRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* (yield* ProposalService).listForVision(actor, params.visionId)) as never
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ visionId: Schema.String })),
+      response: { 200: standardResponse(MissionProposalList) }
+    }
+  )
+  .post(
+    '/visions/:visionId/mission-proposals',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseProposalRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          return yield* (yield* ProposalService).proposeMission(actor, params.visionId, body)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ visionId: Schema.String })),
+      body: standard(MissionProposalDiff),
       response: { 200: standardResponse(Proposal) }
     }
   )

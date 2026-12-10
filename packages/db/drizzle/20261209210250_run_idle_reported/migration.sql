@@ -1,0 +1,1 @@
+ALTER TABLE "runs" ADD COLUMN "idle_reported_at" timestamp;

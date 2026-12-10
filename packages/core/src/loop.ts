@@ -1512,6 +1512,19 @@ export const RunResumeInput = Schema.Struct({
 
 export type RunResumeInput = (typeof RunResumeInput)['Type']
 
+/** Why a Run Kitman reported idle is driven again from its last checkpoint. */
+export const RunRecoverInput = Schema.Struct({ reason: LoopSafeText })
+
+export type RunRecoverInput = (typeof RunRecoverInput)['Type']
+
+/** `not_idle`: something occupied the Run since it was reported idle, so nothing changed. */
+export const RunRecovery = Schema.Struct({
+  outcome: Schema.Literals(['recovered', 'not_idle']),
+  run: Run
+})
+
+export type RunRecovery = (typeof RunRecovery)['Type']
+
 /** Where a steer went: into a live Session, or queued for the Run's next agent Step. */
 export const RunSteerSent = Schema.Struct({
   steer: RunSteer,

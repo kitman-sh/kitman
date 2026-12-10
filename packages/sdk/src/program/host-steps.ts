@@ -11,6 +11,7 @@ export {
   LiveBranchesStep,
   MergedChangeRequestStep,
   nextEventsDeferredName,
+  ProposalStep,
   ReadEventsStep,
   RecordDeployStep,
   RecordMeasureStep,

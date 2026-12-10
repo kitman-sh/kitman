@@ -1,6 +1,16 @@
 import { createId } from '@kitman/core'
 import { currentDate, wallClockMillis } from '@kitman/core/time'
-import { members, memories, organizations, kitBundles, kits, kitVersions, repoBindings, users } from '@kitman/db'
+import {
+  members,
+  memories,
+  organizations,
+  kitBundles,
+  kits,
+  kitVersions,
+  proposals,
+  repoBindings,
+  users
+} from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
@@ -46,6 +56,10 @@ const teamKit = '@acme/review'
 const workspaceKit = '@acme/house-style'
 
 const otherKit = '@acme/elsewhere'
+
+const teamProposalId = `${id}-team-proposal`
+
+const missionProposalId = `${id}-mission-proposal`
 
 const digest = (character: string) => character.repeat(64)
 
@@ -203,6 +217,32 @@ contract("A Run's ContextPack Memory on real PostgreSQL", () => {
             createdByActorId: member.actorId
           }))
         )
+        yield* db.insert(proposals).values(
+          (
+            [
+              [teamProposalId, 'memory', 'Team proposal'],
+              [missionProposalId, 'mission', 'Private Vision mission']
+            ] as const
+          ).map(([proposalId, targetType, title]) => ({
+            id: proposalId,
+            workspaceId,
+            teamId,
+            targetType,
+            targetId: `${id}-vision`,
+            title,
+            summary: `${title} summary`,
+            riskLevel: 'low' as const,
+            approvalPolicyJson: {
+              mode: 'require_workspace_owner_or_admin' as const,
+              autonomousAgentApprovalAllowed: false as const,
+              deniedViolationCodes: []
+            },
+            proposedByActorType: 'human',
+            proposedByActorId: member.actorId,
+            createdAt: now,
+            updatedAt: now
+          }))
+        )
       })
     )
   )
@@ -255,6 +295,31 @@ contract("A Run's ContextPack Memory on real PostgreSQL", () => {
         'Remember the team.',
         'Remember the task.'
       ])
+    })
+  )
+
+  it.live("leaves out the Team's mission Proposals, whose Vision its readers may not see", () =>
+    Effect.gen(function* () {
+      const pack = yield* Effect.promise(() =>
+        runtime.runPromise(ContextPackService.use(packs => packs.generate(member, taskId, { mode: 'implementation' })))
+      )
+
+      expect(pack.includedProposalIds).toEqual([teamProposalId])
+      expect(pack.contentMarkdown).toContain('Team proposal')
+      expect(pack.contentMarkdown).not.toContain('Private Vision mission')
+
+      const retrieved = yield* Effect.promise(() =>
+        runtime.runPromise(
+          ContextPackService.use(packs =>
+            packs.retrieve(member, {
+              contextPackId: pack.contextPackId,
+              ref: { kind: 'proposal', id: missionProposalId, label: 'Private Vision mission' }
+            })
+          ).pipe(Effect.flip)
+        )
+      )
+
+      expect(retrieved.message).toBe('ContextPack retrieval reference not found')
     })
   )
 })

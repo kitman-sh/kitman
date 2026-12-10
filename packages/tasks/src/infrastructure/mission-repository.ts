@@ -50,6 +50,9 @@ const projectFromRows = (
     ...(row.plannedVersion === null ? undefined : { plannedVersion: row.plannedVersion }),
     ...(row.promise === null ? undefined : { promise: row.promise }),
     ...(row.gateTaskId === null ? undefined : { gateTaskId: TaskId.make(row.gateTaskId) }),
+    ...(row.proposalId === null || row.proposalRevision === null
+      ? undefined
+      : { proposal: { id: row.proposalId, revision: row.proposalRevision } }),
     milestones: stages.flatMap(stage =>
       stage.missionId === row.id
         ? [

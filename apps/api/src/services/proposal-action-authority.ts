@@ -13,6 +13,8 @@ type ProposalActionAuthorityInput = {
   readonly targetType?: string
   /** Nobody but the person the proposing Run acted for may approve the proposal. */
   readonly nobodyElseCanApprove?: boolean
+  /** The owner of the Vision a mission Proposal is for. */
+  readonly visionOwnerId?: string | null
 }
 
 type ProposalActionAuthority = { readonly available: boolean; readonly reason: string }
@@ -46,6 +48,22 @@ function soleStarterMayDecide(input: ProposalActionAuthorityInput, userId: strin
   )
 }
 
+/** Only a person decides a mission Proposal, whatever its approval policy: the Vision's owner or a Workspace admin. */
+function missionAuthority(input: ProposalActionAuthorityInput): ProposalActionAuthority {
+  if (input.action === 'revert') return { available: false, reason: 'An applied mission Proposal cannot be reverted.' }
+
+  if (input.actor.actorType !== 'human')
+    return { available: false, reason: 'Only a person decides or applies a mission Proposal.' }
+
+  if (input.workspaceRole === 'owner' || input.workspaceRole === 'admin')
+    return { available: true, reason: 'A Workspace admin may decide a mission Proposal.' }
+
+  if (input.visionOwnerId != null && input.visionOwnerId === input.actor.userId)
+    return { available: true, reason: "The Vision's owner may decide a mission Proposal." }
+
+  return { available: false, reason: "The Vision's owner or a Workspace admin decides a mission Proposal." }
+}
+
 function lifecycleAllows(action: ProposalActionAuthorityInput['action'], status: Proposal['status']) {
   if (action === 'approve' || action === 'reject') return status === 'proposed' || status === 'in_review'
 
@@ -64,6 +82,8 @@ export function proposalActionAuthority(input: ProposalActionAuthorityInput): Pr
 
     return { available: false, reason: `The Proposal cannot be ${verb} from ${input.status}.` }
   }
+
+  if (input.targetType === 'mission') return missionAuthority(input)
 
   const userId = effectiveUserId(input.actor)
 

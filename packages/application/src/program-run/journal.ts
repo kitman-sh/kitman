@@ -32,6 +32,7 @@ import { ApplicationError } from '../errors'
 import { expireEventWaits, expiredWaitWhere } from '../event-waits'
 import { notifySettled } from '../notifications'
 import { insertOrchestration, offerResume, resolveDeferred, settleChild, type Transaction } from '../program-journal'
+import { occupationEnded } from '../run-idle'
 import { runFinishedIn, runSettledIn } from '../oversight'
 import { buildEndedIn } from '../catalog-measures'
 import { deployFinishedIn, releaseFinishedIn } from '../release-events'
@@ -273,12 +274,15 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
       ),
     suspend: lease =>
       settle(lease, 'suspended', (tx, run, now) =>
-        run.resumeRequested
-          ? Effect.andThen(
-              tx.update(runs).set({ resumeRequested: false, updatedAt: now }).where(eq(runs.id, run.id)),
-              insertOrchestration(tx, run, now)
-            )
-          : Effect.void
+        Effect.andThen(
+          run.resumeRequested
+            ? Effect.andThen(
+                tx.update(runs).set({ resumeRequested: false, updatedAt: now }).where(eq(runs.id, run.id)),
+                insertOrchestration(tx, run, now)
+              )
+            : Effect.void,
+          occupationEnded(tx, run.id, now)
+        )
       ),
     finish: (lease, outcome) =>
       settle(lease, outcome.status, (tx, run, now) =>
