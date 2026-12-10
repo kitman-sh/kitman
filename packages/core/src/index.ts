@@ -174,6 +174,10 @@ export * from './step-brief'
 
 export * from './program-credential'
 
+export * from './conversation'
+
+export * from './converse-credential'
+
 export * from './trigger-dispatch'
 
 export * from './schedule'

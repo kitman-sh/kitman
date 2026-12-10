@@ -78,6 +78,7 @@ export type {
   ConversationEnd,
   ConversationLease,
   ConversationOperations,
+  ConverseSession,
   OpenConversation,
   SettledConversation
 } from './run-conversations'

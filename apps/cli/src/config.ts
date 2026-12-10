@@ -94,6 +94,18 @@ export function resolveConfig(input: ResolveConfigInput): Required<Pick<CliConfi
 /** KITMAN_API_URL, when set. */
 export const apiUrlFromEnv = Config.String('KITMAN_API_URL').pipe(Config.option, Effect.map(Option.getOrUndefined))
 
+/** KITMAN_CONVERSE_CREDENTIAL, the credential a converse claim minted for the session it launched. */
+export const converseCredentialFromEnv = Config.String('KITMAN_CONVERSE_CREDENTIAL').pipe(
+  Config.option,
+  Effect.map(Option.getOrUndefined)
+)
+
+/** KITMAN_CONVERSE_WORKSPACE, the Workspace of the Run whose conversation the session holds. */
+export const converseWorkspaceFromEnv = Config.String('KITMAN_CONVERSE_WORKSPACE').pipe(
+  Config.option,
+  Effect.map(Option.getOrUndefined)
+)
+
 /** KITMAN_STEP_CREDENTIAL, set by a Runner for the agent it launched. */
 export const stepCredentialFromEnv = Config.String('KITMAN_STEP_CREDENTIAL').pipe(
   Config.option,

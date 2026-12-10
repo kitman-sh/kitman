@@ -5,7 +5,9 @@ import {
   loadMcpConfig,
   McpPlatformLive,
   startMcpServer,
+  startConverseMcpServer,
   startStepMcpServer,
+  type ConverseToolsInput,
   type LoadedMcpConfig,
   type StepToolsInput
 } from '@kitman/mcp'
@@ -20,6 +22,8 @@ import { agentCredentialForApi, readAuthStore, sessionForApi } from './auth'
 import { refreshSession, shouldRefresh } from './client'
 import {
   apiUrlFromEnv,
+  converseCredentialFromEnv,
+  converseWorkspaceFromEnv,
   mcpCredentialNameFromEnv,
   stepCredentialFromEnv,
   stepOutputOnlyFromEnv,
@@ -38,6 +42,15 @@ import { setupMcpAgentCredential } from './mcp-auth'
 export const StepMcpServerStarter = Context.Reference<(input: StepToolsInput) => Effect.Effect<void, CliError>>(
   'kitman/cli/StepMcpServerStarter',
   { defaultValue: () => input => startStepMcpServer(input).pipe(Effect.mapError(toCliError)) }
+)
+
+/** Starts the stdio MCP server of a converse session; tests substitute their own. */
+export const ConverseMcpServerStarter = Context.Reference<(input: ConverseToolsInput) => Effect.Effect<void, CliError>>(
+  'kitman/cli/ConverseMcpServerStarter',
+  {
+    defaultValue: () => input =>
+      startConverseMcpServer(input).pipe(Effect.provide(McpPlatformLive), Effect.mapError(toCliError))
+  }
 )
 
 /** Starts the stdio MCP server for a loaded config; tests substitute their own. */
@@ -102,6 +115,19 @@ export function runMcpServerCommand(input: RunMcpServerCommandInput = {}) {
               ...(fittingSkills.length === 0 ? undefined : { fittingSkills })
             })
       })
+
+    const converseCredential = yield* converseCredentialFromEnv
+
+    // A converse session reaches Kitman only with its converse credential, never with the person's own.
+    if (converseCredential !== undefined) {
+      const workspaceId = yield* converseWorkspaceFromEnv
+
+      return yield* (yield* ConverseMcpServerStarter)({
+        apiUrl: config.apiUrl,
+        converseCredential,
+        ...(workspaceId === undefined ? undefined : { workspaceId })
+      })
+    }
 
     const credentialName =
       input.flags?.name ??

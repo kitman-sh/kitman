@@ -25,6 +25,7 @@ import { createAgentAuthSignedFetch } from './sdk-auth-fetch'
 import { createSdkOperationDispatcher } from './sdk-operation-dispatcher'
 import { McpToolInputError } from './result'
 import { registerStepTools, type StepToolsInput } from './step-tools'
+import { converseFetch, registerConverseTools, type ConverseToolsInput } from './converse-tools'
 
 type ToolArguments = JsonObject
 
@@ -66,6 +67,24 @@ type CodeModeSession = { workspaceId: string | undefined }
 export type CreateKitmanMcpServerOptions = RegisterKitmanToolsOptions & {
   readonly config?: LoadedMcpConfig
   readonly fetch?: typeof fetch
+}
+
+/**
+ * The MCP server of a converse session: Code Mode and `submit_output`, all on its converse credential, so Kitman lets
+ * it read what the Run's starter may and write only what its Step grants.
+ */
+export function createConverseMcpServer(input: ConverseToolsInput, adaptJsonSchema = defaultSchemaAdapter) {
+  const server = createKitmanMcpServer({
+    adaptJsonSchema,
+    ...(input.workspaceId === undefined ? undefined : { workspaceId: input.workspaceId }),
+    dispatchOperation: createSdkOperationDispatcher(
+      new KitmanClient({ baseUrl: input.apiUrl, fetch: converseFetch(input) })
+    )
+  })
+
+  registerConverseTools(server, adaptJsonSchema, input)
+
+  return server
 }
 
 /** The MCP server of an agent a Runner launched: its StepAttempt tools alone, all on its step credential. */

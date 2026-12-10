@@ -10,10 +10,16 @@ const ActorWorkspaceFields = {
 export const ActorCredentialType = Schema.Union([
   Schema.Literal('human_session'),
   Schema.Literal('human_oauth'),
-  Schema.Literal('agent_auth')
+  Schema.Literal('agent_auth'),
+  Schema.Literal('converse')
 ])
 
-const HumanCredentialType = Schema.Union([Schema.Literal('human_session'), Schema.Literal('human_oauth')])
+/** `converse`: a converse session's credential, acting as the Run's starter with only its Step's grants. */
+const HumanCredentialType = Schema.Union([
+  Schema.Literal('human_session'),
+  Schema.Literal('human_oauth'),
+  Schema.Literal('converse')
+])
 
 function isTimeZone(value: string) {
   try {

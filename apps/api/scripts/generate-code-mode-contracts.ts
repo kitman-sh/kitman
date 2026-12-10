@@ -6,12 +6,19 @@ import { hoistDefinitions, withNullableEnums } from '@kitman/core/schema'
 import { parseSync, Visitor, type Argument } from 'oxc-parser'
 import { publicOperationDescriptors } from '../../../packages/sdk/src/operations'
 import { kitmanApiContract } from '../src/contract'
-import { operationContractsFile, type OperationContract } from './operation-contracts-file'
+import {
+  codeModeRoutesFile,
+  operationContractsFile,
+  type CodeModeRoute,
+  type OperationContract
+} from './operation-contracts-file'
 
 const effectClientPath = new URL('../../../packages/sdk/src/effect.ts', import.meta.url).pathname
 
 const outputPath = new URL('../../../packages/sdk/src/openapi-operation-contracts.generated.ts', import.meta.url)
   .pathname
+
+const routesPath = new URL('../src/auth/code-mode-routes.generated.ts', import.meta.url).pathname
 
 const sourceText = await Bun.file(effectClientPath).text()
 
@@ -33,6 +40,22 @@ const schemas: { [schemaId: string]: OpenApiObject } = {}
 
 const contracts: { [operationName: string]: OperationContract } = {}
 
+const routes: { [route: string]: CodeModeRoute } = {}
+
+const recordRoute = (
+  descriptor: (typeof publicOperationDescriptors)[number],
+  operation: { readonly method: string; readonly path: string }
+) => {
+  const route = `${operation.method} ${structuralPath(operation.path)}`
+  const named = { operation: descriptor.namespacePath.join('.'), readOnly: descriptor.readOnly }
+  const known = routes[route]
+
+  if (known !== undefined && known.operation !== named.operation)
+    throw new Error(`${route} is both ${known.operation} and ${named.operation}.`)
+
+  routes[route] = named
+}
+
 for (const descriptor of publicOperationDescriptors) {
   const request = requests.get(descriptor.name)
 
@@ -47,6 +70,7 @@ for (const descriptor of publicOperationDescriptors) {
   const operation = candidates[0]
 
   if (operation === undefined) throw new Error(`${descriptor.name} matched no OpenAPI operation.`)
+  recordRoute(descriptor, operation)
   const contract = operationContract(descriptor.sdk, request, operation)
   contracts[descriptor.name] = {
     inputSchemaId: registerSchema(contract.inputSchema),
@@ -91,6 +115,8 @@ for (const [name, action] of [
 
   if (descriptor === undefined || operation === undefined)
     throw new Error(`Missing Memory transition contract for ${name}.`)
+
+  recordRoute(descriptor, operation)
 
   const contract = operationContract(
     descriptor.sdk,
@@ -144,15 +170,23 @@ if (uncovered.length > 0) throw new Error(`SDK operations without OpenAPI contra
 
 const content = operationContractsFile(schemas, contracts)
 
+const routesContent = codeModeRoutesFile(routes)
+
 if (process.argv.includes('--check')) {
-  if (
-    (await Bun.file(outputPath)
-      .text()
-      .catch(() => '')) !== content
-  )
-    throw new Error('Generated Code Mode OpenAPI contracts are stale.')
+  for (const [path, expected] of [
+    [outputPath, content],
+    [routesPath, routesContent]
+  ] as const) {
+    if (
+      (await Bun.file(path)
+        .text()
+        .catch(() => '')) !== expected
+    )
+      throw new Error('Generated Code Mode OpenAPI contracts are stale.')
+  }
 } else {
   await Bun.write(outputPath, content)
+  await Bun.write(routesPath, routesContent)
 }
 
 type SdkRequest = { readonly method: string; readonly path: string; readonly pathParameters: readonly string[] }

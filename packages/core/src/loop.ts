@@ -22,6 +22,7 @@ import { needsDecisionReason } from './needs-decision'
 import { RunOutline } from './run-outline'
 import { EnvironmentFailure } from './test-report'
 import { AnswerSchemaJson } from './question-answer'
+import { ConversationGrant } from './conversation'
 
 const LoopStatuses = ['draft', 'active', 'disabled', 'archived'] as const
 
@@ -1556,7 +1557,8 @@ export const RunConversation = Schema.Struct({
   agent: JsonDocumentObject,
   /** The JSON Schema the Output must match. */
   output: JsonDocumentObject,
-  grants: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The writes, besides its Output, a session may make: each operation about the one subject it names. */
+  grants: Schema.optionalKey(Schema.Array(ConversationGrant)),
   attached: Schema.Boolean
 })
 
@@ -1574,7 +1576,9 @@ export type RunConversationClaimInput = (typeof RunConversationClaimInput)['Type
 export const RunConversationLease = Schema.Struct({
   lease: Schema.String,
   epoch: Schema.Int,
-  expiresAt: Schema.String
+  expiresAt: Schema.String,
+  /** A claim's converse credential: the session's own, as the starter, revoked with the lease. */
+  credential: Schema.optionalKey(Schema.String)
 })
 
 export type RunConversationLease = (typeof RunConversationLease)['Type']
@@ -1590,6 +1594,11 @@ export const RunConversationCompleteInput = Schema.Union([
 ])
 
 export type RunConversationCompleteInput = (typeof RunConversationCompleteInput)['Type']
+
+/** The Output a session submits with its converse credential, which names the lease. */
+export const RunConversationOutputInput = Schema.Struct({ output: JsonDocumentObject })
+
+export type RunConversationOutputInput = (typeof RunConversationOutputInput)['Type']
 
 export const RunConversationEndInput = Schema.Struct({ step: Schema.String })
 

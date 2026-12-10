@@ -83,6 +83,8 @@ export {
 
 export { converse, type Conversation, ConversationSettled, type Ended, type Submitted } from './converse'
 
+export { ConversationGrant, ConversationGrantSubject } from '@kitman/core/conversation'
+
 export * from './green'
 
 export {

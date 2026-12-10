@@ -2432,7 +2432,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runs', 'converse', 'claim'],
     tags: ['runs'],
     summary:
-      'Claim the converse Step `input.step` for a session, as the person who started the Run: returns `{ lease, epoch, expiresAt }`. Refused with `conversation_attached` while a lease is live, unless `takeOver`, which fences out the old lease.'
+      'Claim the converse Step `input.step` for a session, as the person who started the Run: returns `{ lease, epoch, expiresAt, credential }`, the converse credential of the session, revoked by a takeover or when the lease ends. Refused with `conversation_attached` while a lease is live, unless `takeOver`, which fences out the old lease.'
   },
   {
     name: 'renewRunConversation',

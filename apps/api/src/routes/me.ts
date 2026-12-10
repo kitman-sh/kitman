@@ -22,6 +22,15 @@ function credentialTypeForActor(actor: ActorContext) {
   return actor.actorType === 'human' ? 'human_session' : 'agent_auth'
 }
 
+/** Who the actor is; a converse session's grants are not part of that. */
+function withoutConverseScope(actor: ActorContext) {
+  if (actor.actorType !== 'human') return actor
+
+  const { converse: _scope, ...person } = actor
+
+  return person
+}
+
 export const MeRoutes = new Elysia({ prefix: '/me', tags: ['Me'] }).get(
   '/',
   ({ query, ...context }) => {
@@ -30,7 +39,7 @@ export const MeRoutes = new Elysia({ prefix: '/me', tags: ['Me'] }).get(
     const activeWorkspaceId = query.workspaceId ?? actor.activeWorkspaceId ?? actor.workspaceId
 
     const base = {
-      ...actor,
+      ...withoutConverseScope(actor),
       credentialType: credentialTypeForActor(actor),
       ...(activeWorkspaceId === undefined
         ? undefined

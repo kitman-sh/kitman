@@ -1,8 +1,17 @@
 import type { TeamReaderValue } from '@kitman/db/team-reader'
+import type { ConversationGrant } from '@kitman/core/conversation'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { UserId, type Actor } from '@kitman/tasks/domain'
 
-export type ActorCredentialType = 'human_session' | 'human_oauth' | 'agent_auth'
+export type ActorCredentialType = 'human_session' | 'human_oauth' | 'agent_auth' | 'converse'
+
+/** What a converse credential is bound to: one conversation's live lease, and the writes its Step grants. */
+export type ConverseScope = {
+  readonly runId: string
+  readonly step: string
+  readonly lease: string
+  readonly grants: readonly ConversationGrant[]
+}
 
 export type ActorContext =
   | {
@@ -19,6 +28,8 @@ export type ActorContext =
       readonly credentialType?: ActorCredentialType
       /** The OAuth client the bearer was issued to. */
       readonly oauthClientId?: string
+      /** Set for a converse session acting as the Run's starter: its writes are limited to its Step's grants. */
+      readonly converse?: ConverseScope
     }
   | {
       readonly actorType: 'delegated_agent'

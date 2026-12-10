@@ -1,7 +1,7 @@
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { TeamReader } from '@kitman/db/team-reader'
 import * as Effect from 'effect/Effect'
-import { teamReaderOf, type ActorContext, type ActorCredentialType } from '../auth/actor-context'
+import { teamReaderOf, type ActorContext, type ActorCredentialType, type ConverseScope } from '../auth/actor-context'
 import type { RunEffect } from '../plugins/effect'
 
 export type RouteContextCandidates = {
@@ -34,9 +34,29 @@ function nonEmptyStringProperty<ValueObject extends object>(value: ValueObject, 
 function credentialTypeProperty<ValueObject extends object>(value: ValueObject): ActorCredentialType | undefined {
   const credentialType = nonEmptyStringProperty(value, 'credentialType')
 
-  return credentialType === 'human_session' || credentialType === 'human_oauth' || credentialType === 'agent_auth'
+  return credentialType === 'human_session' ||
+    credentialType === 'human_oauth' ||
+    credentialType === 'agent_auth' ||
+    credentialType === 'converse'
     ? credentialType
     : undefined
+}
+
+/** The converse scope the actor plugin attached; it only ever comes from a verified converse credential. */
+function converseProperty<ValueObject extends object>(value: ValueObject): ConverseScope | undefined {
+  const scope: unknown = Object.getOwnPropertyDescriptor(value, 'converse')?.value
+
+  if (!RuntimeType.isObject(scope) || scope === null) return undefined
+
+  const runId = nonEmptyStringProperty(scope, 'runId')
+  const step = nonEmptyStringProperty(scope, 'step')
+  const lease = nonEmptyStringProperty(scope, 'lease')
+  const grants: unknown = Object.getOwnPropertyDescriptor(scope, 'grants')?.value
+
+  if (runId === undefined || step === undefined || lease === undefined || !Array.isArray(grants)) return undefined
+
+  // SAFETY: the actor plugin builds this scope from the Step's recorded grants.
+  return { runId, step, lease, grants: grants as ConverseScope['grants'] }
 }
 
 function optionalActorProperties<ValueObject extends object>(value: ValueObject) {
@@ -68,6 +88,7 @@ function parseActorContext<CandidateType>(candidate: CandidateType): ActorContex
     const email = nonEmptyStringProperty(candidate, 'email')
     const avatarUrl = nonEmptyStringProperty(candidate, 'avatarUrl')
     const timezone = nonEmptyStringProperty(candidate, 'timezone')
+    const converse = converseProperty(candidate)
 
     return {
       actorType,
@@ -77,6 +98,7 @@ function parseActorContext<CandidateType>(candidate: CandidateType): ActorContex
       ...(email === undefined ? undefined : { email }),
       ...(avatarUrl === undefined ? undefined : { avatarUrl }),
       ...(timezone === undefined ? undefined : { timezone }),
+      ...(converse === undefined ? undefined : { converse }),
       ...optionalActorProperties(candidate)
     }
   }

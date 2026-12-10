@@ -6,7 +6,13 @@ import { decodeJsonString } from '@kitman/core/json'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
 import { McpPlatformLive } from './platform'
-import { createKitmanMcpServer, createStepMcpServer, registerKitmanCodeModeTools, type ToolRegistrar } from './server'
+import {
+  createConverseMcpServer,
+  createKitmanMcpServer,
+  createStepMcpServer,
+  registerKitmanCodeModeTools,
+  type ToolRegistrar
+} from './server'
 
 describe('Kitman MCP Code Mode server', () => {
   test('registers only Code Mode tools', () => {
@@ -27,6 +33,12 @@ describe('Kitman MCP Code Mode server', () => {
     })
 
     expect(registeredToolNames(server)).toEqual(['execute', 'skills', 'resume', 'wait_run'])
+  })
+
+  test('gives a converse session Code Mode and submit_output, on its converse credential', () => {
+    const server = createConverseMcpServer({ apiUrl: 'https://kitman.test', converseCredential: 'credential' })
+
+    expect(registeredToolNames(server)).toEqual(['execute', 'skills', 'resume', 'wait_run', 'submit_output'])
   })
 
   test('gives a tool-less Step agent its brief and its Output, and nothing else', () => {

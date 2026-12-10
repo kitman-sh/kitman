@@ -38,6 +38,8 @@ import {
   RunRecovery,
   RunConversation,
   RunConversationClaimInput,
+  RunConversationOutputInput,
+  mintConverseCredential,
   RunConversationCompleteInput,
   RunConversationEndInput,
   RunConversationLease,
@@ -85,6 +87,7 @@ import {
   type RunAuthorization
 } from '@kitman/application'
 import { RunService, type RunServiceValue } from '../services/run.service'
+import { stepCredentialSecret } from '../services/runner.service'
 import { TeamService } from '../services/team-context.service'
 import {
   requireTeamContentAccessForActor,
@@ -1285,7 +1288,14 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
             ...(body.takeOver === undefined ? undefined : { takeOver: body.takeOver })
           })
 
-          return { ...claimed, expiresAt: claimed.expiresAt.toISOString() }
+          const credential = mintConverseCredential(yield* stepCredentialSecret, {
+            runId: params.runId,
+            step: body.step,
+            lease: claimed.lease,
+            epoch: claimed.epoch
+          })
+
+          return { ...claimed, expiresAt: claimed.expiresAt.toISOString(), credential }
         })
       )
     },
@@ -1295,7 +1305,7 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
       response: { 200: standardResponse(RunConversationLease) },
       detail: {
         description:
-          "Claims the converse Step for a session, by the person who started the Run, with a lease as long as a Runner's. Refused with `conversation_attached` while a lease is live, unless `takeOver`, which fences out the old lease."
+          "Claims the converse Step for a session, by the person who started the Run, with a lease as long as a Runner's, and the session's converse credential, which lives and dies with the lease. Refused with `conversation_attached` while a lease is live, unless `takeOver`, which fences out the old lease and its credential."
       }
     }
   )
@@ -1307,6 +1317,11 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
 
       return parsed.run(
         Effect.gen(function* () {
+          const scope = parsed.actor.actorType === 'human' ? parsed.actor.converse : undefined
+
+          if (scope !== undefined && scope.lease !== body.lease)
+            return yield* new ForbiddenError('A converse credential renews only its own lease')
+
           const renewed = yield* (yield* RunOperations).converse.renew(body.lease)
 
           return { ...renewed, expiresAt: renewed.expiresAt.toISOString() }
@@ -1340,6 +1355,33 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
       detail: {
         description:
           "Settles the converse Step under the live lease: an `output` its Step's schema refuses leaves the lease for another try; `ended` settles it as Ended."
+      }
+    }
+  )
+  .post(
+    '/runs/conversation/output',
+    ({ body, ...context }) => {
+      const { actor: actorCandidate, run } = routeContextCandidates(context)
+      const parsed = parseLoopRouteContext(actorCandidate, run)
+
+      return parsed.run(
+        Effect.gen(function* () {
+          const scope = parsed.actor.actorType === 'human' ? parsed.actor.converse : undefined
+
+          if (scope === undefined)
+            return yield* new ForbiddenError('Only a converse credential submits a conversation’s Output')
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* (yield* RunOperations).converse.complete(scope.lease, { output: body.output })) as never
+        })
+      )
+    },
+    {
+      body: standard(RunConversationOutputInput),
+      response: { 200: standardResponse(RunConversationSettled) },
+      detail: {
+        description:
+          "Completes the converse Step the request's converse credential holds the live lease on with its Output, which the Step's schema must match; a refused Output keeps the lease for another try."
       }
     }
   )

@@ -8,7 +8,8 @@ import * as Result from 'effect/Result'
 import type { AgentAuthClientError } from './agent-auth-client'
 import type { LoadedMcpConfig } from './config'
 import { McpLiveBridgeError, startMcpLiveBridge, type McpLiveBridgeHandle } from './live-bridge'
-import { createKitmanMcpServer, createStepMcpServer } from './server'
+import { createConverseMcpServer, createKitmanMcpServer, createStepMcpServer } from './server'
+import type { ConverseToolsInput } from './converse-tools'
 import { warmCodeModeGuest } from './code-mode-executor'
 import type { StepToolsInput } from './step-tools'
 
@@ -31,6 +32,8 @@ export {
 export { createAgentAuthSignedFetch } from './sdk-auth-fetch'
 
 export type { StepToolsInput } from './step-tools'
+
+export type { ConverseToolsInput } from './converse-tools'
 
 export { createSdkOperationDispatcher } from './sdk-operation-dispatcher'
 
@@ -88,6 +91,7 @@ export {
   CodeModeOperationDescriptors,
   createAgentAuthCapabilityExecutor,
   createStepMcpServer,
+  createConverseMcpServer,
   createKitmanMcpServer,
   type CreateKitmanMcpServerOptions,
   type RegisterKitmanToolsOptions,
@@ -148,6 +152,15 @@ export type StartMcpServerHandle = {
 /** Serves an agent launched by a Runner its StepAttempt tools, which reach Kitman only with its step credential. */
 export const startStepMcpServer = Effect.fn('startStepMcpServer')(function* (input: StepToolsInput) {
   const server = createStepMcpServer(input)
+
+  yield* Effect.promise(() => server.connect(new StdioServerTransport()))
+  process.stderr.write('Kitman MCP server running on stdio.\n')
+})
+
+/** Serves a converse session Code Mode and `submit_output`, which reach Kitman only with its converse credential. */
+export const startConverseMcpServer = Effect.fn('startConverseMcpServer')(function* (input: ConverseToolsInput) {
+  yield* warmCodeModeGuest
+  const server = createConverseMcpServer(input)
 
   yield* Effect.promise(() => server.connect(new StdioServerTransport()))
   process.stderr.write('Kitman MCP server running on stdio.\n')

@@ -1,3 +1,4 @@
+import { ConverseCredentialHeader } from '@kitman/core/converse-credential'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { RunnerHeaders } from '@kitman/live/rpc/runner'
 import { APIError } from 'better-auth/api'
@@ -9,7 +10,9 @@ import { oauthUserInfoToActorContext, type ActorContext } from '../auth/actor-co
 import { agentSessionActor, type AgentBindings } from '../auth/agent-actor'
 import { finishesHeldWork, outdatedClientProtocol, speaksClientProtocol } from '../auth/client-protocol'
 import { HttpError, toApiError } from '../http-error'
-import { RunnerService } from '../services/runner.service'
+import { ApplicationError, RunOperations } from '@kitman/application'
+import { converseRefusal } from '../auth/converse-grants'
+import { RunnerService, stepCredentialSecret } from '../services/runner.service'
 import type { RunEffect } from './effect'
 
 function hasBearerCredential(headers: Headers) {
@@ -65,6 +68,84 @@ const agentSessionOf = (auth: BetterAuthService['Service']['auth'], headers: Hea
       error instanceof HttpError && error.status < 500 ? credentialRefused(headers) : Effect.void
     )
   )
+
+/** The Run's starter, as a converse credential bound to the live lease acts: in the Run's Workspace, with its Step's grants. */
+const converseActor = (credential: string) =>
+  Effect.gen(function* () {
+    const operations = Option.getOrUndefined(yield* Effect.serviceOption(RunOperations))
+
+    const session =
+      operations === undefined
+        ? undefined
+        : yield* operations.converse.session(credential, yield* stepCredentialSecret).pipe(
+            Effect.catchIf(
+              error => error instanceof ApplicationError && error.code === 'conversation_credential_refused',
+              () => Effect.undefined
+            )
+          )
+
+    if (session === undefined)
+      return yield* new HttpError(
+        401,
+        'converse_credential_refused',
+        'The converse credential is not live; claim the conversation again'
+      )
+
+    return {
+      actorType: 'human',
+      actorId: session.userId,
+      userId: session.userId,
+      credentialType: 'converse',
+      workspaceId: session.workspaceId,
+      activeWorkspaceId: session.workspaceId,
+      converse: { runId: session.runId, step: session.step, lease: session.lease, grants: session.grants }
+    } satisfies ActorContext
+  })
+
+const reads = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+/** A converse session's write, copied before the route parses it, so the grant check reads its subject. */
+const converseBodies = new WeakMap<Request, Request>()
+
+const copyConverseBody = (request: Request) => {
+  if (request.headers.has(ConverseCredentialHeader) && !reads.has(request.method.toUpperCase()))
+    converseBodies.set(request, request.clone())
+}
+
+const jsonBodyOf = (request: Request) => {
+  const copy = converseBodies.get(request)
+
+  return copy !== undefined && (copy.headers.get('content-type') ?? '').includes('application/json')
+    ? Effect.promise(() =>
+        copy
+          .json()
+          .then(body => RuntimeType.toJsonValue(body))
+          .catch(() => undefined)
+      )
+    : Effect.undefined
+}
+
+/** The converse session's actor, for a request it may make: a read, its own lease, or a write its Step grants. */
+const grantedConverseActor = (credential: string, request: Request, route: string) =>
+  Effect.gen(function* () {
+    const actor = yield* converseActor(credential)
+
+    const refused = converseRefusal(actor.converse, {
+      method: request.method,
+      pathname: new URL(request.url).pathname,
+      route,
+      body: yield* jsonBodyOf(request)
+    })
+
+    if (refused !== undefined)
+      return yield* new HttpError(
+        403,
+        'NotGranted',
+        `NotGranted: this converse Step grants no ${refused} about that subject`
+      )
+
+    return actor
+  })
 
 export const resolveActor = (headers: Headers) =>
   Effect.gen(function* () {
@@ -136,42 +217,54 @@ const pipelineToken = (request: Request) => {
 /** The heartbeats that keep a Runner's leases live, and its replica's stop: all a Runner finishing its held work sends. */
 const heldWorkRoute = /\/runners\/[^/]+\/(?:heartbeat|replicas\/[^/]+\/(?:heartbeat|stop))$/
 
+type Resolved = { readonly actor: ActorContext | undefined; readonly ciIdToken: string | undefined }
+
 export function actorPlugin(run: RunEffect<BetterAuthService | AgentBindings>, cliOauthClientId: string) {
-  return new Elysia({ name: 'kitman/actor' }).resolve({ as: 'scoped' }, ({ request, set }) => {
-    const sent = request.headers.get(RunnerHeaders.protocolVersion)
+  return new Elysia({ name: 'kitman/actor' })
+    .onRequest(({ request }) => copyConverseBody(request))
+    .resolve({ as: 'scoped' }, ({ request, set, route }) => {
+      const converseCredential = request.headers.get(ConverseCredentialHeader)
 
-    const outdatedFor = (actor: ActorContext) =>
-      speaksClientProtocol(actor, cliOauthClientId) ? outdatedClientProtocol(sent) : undefined
-
-    const heldWorkCall = request.method === 'POST' && heldWorkRoute.test(new URL(request.url).pathname)
-
-    return run(
-      Effect.gen(function* () {
-        const actor = yield* resolveActor(request.headers)
-
-        if (actor === null || outdatedFor(actor) === undefined) return { actor, finishingHeldWork: false }
-        yield* protocolOutdated(actor, sent)
-
-        return {
+      if (converseCredential !== null)
+        return run(grantedConverseActor(converseCredential, request, route)).then((actor): Resolved => ({
           actor,
-          finishingHeldWork: actor.actorType === 'agent' && heldWorkCall && (yield* finishesHeldWork(sent))
+          ciIdToken: undefined
+        }))
+
+      const sent = request.headers.get(RunnerHeaders.protocolVersion)
+
+      const outdatedFor = (actor: ActorContext) =>
+        speaksClientProtocol(actor, cliOauthClientId) ? outdatedClientProtocol(sent) : undefined
+
+      const heldWorkCall = request.method === 'POST' && heldWorkRoute.test(new URL(request.url).pathname)
+
+      return run(
+        Effect.gen(function* () {
+          const actor = yield* resolveActor(request.headers)
+
+          if (actor === null || outdatedFor(actor) === undefined) return { actor, finishingHeldWork: false }
+          yield* protocolOutdated(actor, sent)
+
+          return {
+            actor,
+            finishingHeldWork: actor.actorType === 'agent' && heldWorkCall && (yield* finishesHeldWork(sent))
+          }
+        })
+      ).then(({ actor, finishingHeldWork }): Resolved => {
+        if (actor) {
+          const outdated = outdatedFor(actor)
+
+          if (outdated && !finishingHeldWork) throw new HttpError(outdated.status, outdated.code, outdated.message)
+
+          return { actor, ciIdToken: undefined }
         }
+
+        const ciIdToken = pipelineToken(request)
+
+        if (ciIdToken !== undefined) return { actor: undefined, ciIdToken }
+
+        set.status = 401
+        throw new Error('Authentication required')
       })
-    ).then(({ actor, finishingHeldWork }) => {
-      if (actor) {
-        const outdated = outdatedFor(actor)
-
-        if (outdated && !finishingHeldWork) throw new HttpError(outdated.status, outdated.code, outdated.message)
-
-        return { actor, ciIdToken: undefined }
-      }
-
-      const ciIdToken = pipelineToken(request)
-
-      if (ciIdToken !== undefined) return { actor: undefined, ciIdToken }
-
-      set.status = 401
-      throw new Error('Authentication required')
     })
-  })
 }

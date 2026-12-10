@@ -1,3 +1,4 @@
+import { type ConversationGrant, encodeConversationGrant } from '@kitman/core/conversation'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { DurableDeferred } from 'effect/workflow'
@@ -45,8 +46,11 @@ export type Conversation<Out> = {
   readonly agent: string
   readonly prompt: string
   readonly output: LoopSchema<Out>
-  /** What the session may write besides its Output. */
-  readonly grants?: readonly string[]
+  /**
+   * The writes the session may make besides its Output, each an operation about one Vision, Mission or Run; any other
+   * write is refused with NotGranted.
+   */
+  readonly grants?: readonly ConversationGrant[]
 }
 
 /**
@@ -81,7 +85,9 @@ export const converse = <Out>(name: string, conversation: Conversation<Out>) =>
             agent: agentId,
             prompt: conversation.prompt,
             output,
-            ...(conversation.grants === undefined ? undefined : { grants: conversation.grants }),
+            ...(conversation.grants === undefined
+              ? undefined
+              : { grants: conversation.grants.map(encodeConversationGrant) }),
             token
           }),
         step

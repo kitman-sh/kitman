@@ -49,6 +49,7 @@ export const kitmanErrorClasses = [
   'ConstraintSpellingInvalid',
   'ContainerError',
   'ContextPackTooLargeError',
+  'ConverseRequestError',
   'DeclarationsInvalid',
   'DeliveryAttemptConflictError',
   'DeliveryPolicyInvariantError',

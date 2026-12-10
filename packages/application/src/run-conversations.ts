@@ -1,4 +1,13 @@
-import { createId, journalSuccess, runFileReferences, validateAgentOutput } from '@kitman/core'
+import {
+  type ConversationGrant,
+  converseCredentialMatches,
+  converseCredentialStep,
+  createId,
+  decodeConversationGrant,
+  journalSuccess,
+  runFileReferences,
+  validateAgentOutput
+} from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
@@ -21,7 +30,7 @@ export type OpenConversation = {
   /** The Agent the session runs as, resolved as the Run's Kits declare it, with its skills. */
   readonly agent: { readonly id: string; readonly role: string } & JsonObject
   readonly output: JsonValue
-  readonly grants?: readonly string[]
+  readonly grants?: readonly ConversationGrant[]
   /** A lease is live, so a claim needs `takeOver`. */
   readonly attached: boolean
 }
@@ -40,6 +49,9 @@ const attached = () =>
 
 const staleLease = () =>
   new ApplicationError('conversation_lease_stale', 'The lease is not the live lease on an open conversation')
+
+/** The Step's grants as it opened with them; one naming no subject grants nothing. */
+const grantsOf = (row: ConversationRow) => (row.grants ?? []).flatMap(grant => decodeConversationGrant(grant) ?? [])
 
 const leaseLive = (row: ConversationRow, now: Date) =>
   row.leaseId !== null && row.leaseExpiresAt !== null && row.leaseExpiresAt.getTime() > now.getTime()
@@ -155,6 +167,22 @@ const agentOf = (tx: Transaction, run: typeof runs.$inferSelect, row: Conversati
     })
   )
 
+/** What a converse credential acts as: the Run's starter, in the conversation its live lease holds, with its Step's grants. */
+export type ConverseSession = {
+  readonly runId: string
+  readonly workspaceId: string
+  readonly step: string
+  readonly lease: string
+  readonly userId: string
+  readonly grants: readonly ConversationGrant[]
+}
+
+const credentialRefused = () =>
+  new ApplicationError(
+    'conversation_credential_refused',
+    'The converse credential is not bound to the live lease on an open conversation'
+  )
+
 /** A settled conversation, as `complete` and `end` report it. */
 export type SettledConversation = { readonly runId: string; readonly step: string } & ConversationEnd
 
@@ -172,6 +200,8 @@ export type ConversationOperations = {
     readonly takeOver?: boolean
   }) => Effect.Effect<ConversationLease, Error>
   readonly renew: (lease: string) => Effect.Effect<ConversationLease, Error>
+  /** The session a converse credential acts as, while the lease and epoch it was minted for are live. */
+  readonly session: (credential: string, secret: string) => Effect.Effect<ConverseSession, Error>
   readonly complete: (lease: string, end: ConversationEnd) => Effect.Effect<SettledConversation, Error>
   readonly end: (input: {
     readonly runId: string
@@ -197,7 +227,7 @@ export const conversationOperations = (
           prompt: row.prompt,
           agent: yield* agentOf(tx, run, row),
           output: row.outputSchemaJson,
-          ...(row.grants === null ? undefined : { grants: row.grants }),
+          ...(row.grants === null ? undefined : { grants: grantsOf(row) }),
           attached: leaseLive(row, now)
         } satisfies OpenConversation
       })
@@ -240,6 +270,50 @@ export const conversationOperations = (
         return { lease, epoch: row.epoch, expiresAt } satisfies ConversationLease
       })
     ),
+
+  session: (credential, secret) =>
+    Effect.gen(function* () {
+      const bound = converseCredentialStep(credential)
+
+      if (bound === undefined) return yield* credentialRefused()
+
+      const now = yield* currentDate
+      const [run] = yield* db.select().from(runs).where(eq(runs.id, bound.runId)).limit(1)
+
+      const [row] = yield* db
+        .select()
+        .from(runConversations)
+        .where(
+          and(
+            eq(runConversations.runId, bound.runId),
+            eq(runConversations.step, bound.step),
+            isNull(runConversations.settledAt)
+          )
+        )
+        .limit(1)
+
+      const userId = run === undefined ? undefined : deliveryOwnerOf(run)
+
+      if (
+        run === undefined ||
+        run.status !== 'running' ||
+        userId === undefined ||
+        row === undefined ||
+        row.leaseId === null ||
+        !leaseLive(row, now) ||
+        !converseCredentialMatches(secret, credential, { ...bound, lease: row.leaseId, epoch: row.epoch })
+      )
+        return yield* credentialRefused()
+
+      return {
+        runId: run.id,
+        workspaceId: run.workspaceId,
+        step: row.step,
+        lease: row.leaseId,
+        userId,
+        grants: grantsOf(row)
+      } satisfies ConverseSession
+    }),
 
   complete: (lease, end) =>
     db
