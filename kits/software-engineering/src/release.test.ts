@@ -186,6 +186,28 @@ const failing: VerifyResult = {
   ]
 }
 
+/** The Runner a verification ran on, busy with `others` other Work Units and `load` its 1 minute load. */
+const environment = (isolated: boolean, others: number, load: number) => {
+  const busy = {
+    at: '2026-12-10T08:00:00.000Z',
+    loadAverage: [load, load, load],
+    freeMemoryMb: 2_000,
+    otherWork: { verifications: others, agentSteps: others, programs: 0 }
+  }
+
+  return { cores: 8, totalMemoryMb: 32_000, isolated, started: busy, finished: busy }
+}
+
+/** What the gate's first verify found on a Runner running three other Builds' checks. */
+const failingBusy: VerifyResult = { ...failing, environment: environment(false, 3, 14) }
+
+/** The same check failing again, alone on its Runner process. */
+const failingAlone: VerifyResult = {
+  ...failing,
+  checks: failing.checks.map(check => ({ ...check, evidenceId: 'e2', outputTail: 'expected 3 Runs, got 2' })),
+  environment: environment(true, 0, 1)
+}
+
 /** A Release that lands release/next on main with the Land Loop, which merges it at merge-1 as ChangeRequest !9. */
 const landing = {
   input: { branch: 'release/next', land: true },
@@ -273,25 +295,71 @@ describe('release', () => {
       })
     ))
 
-  it('stops before asking anyone when the gate fails and fails again in a fresh checkout, naming the failing check', () =>
+  it('stops before asking anyone when the gate fails and fails again alone on its Runner process, recording it as the code', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const { released, stored, activities } = host()
 
         const run = yield* releaseRun({
           input: { revision: 'abc123' },
-          verifications: { 'gate/verify': failing, 'gate/retry': failing },
+          verifications: { 'gate/verify': failingBusy, 'gate/retry': failingAlone },
           activities
         })
 
         expect(value(run.result)).toEqual({
           releaseWhen: releaseContext.releaseTrigger,
           status: 'gate_failed',
-          reason: 'The checks fail at abc123, and again in a fresh checkout: test',
+          reason: 'The checks fail at abc123, and again alone on its Runner process in a fresh checkout: test',
           revision: 'abc123'
         })
-        expect(run.steps.map(step => step.name)).toEqual(['gate/verify', 'gate/retry'])
-        expect(stored).toEqual([])
+        expect(run.steps.map(step => step.name)).toEqual(['gate/verify', 'gate/retry', 'gate/code-failure'])
+        // What tells the code's failure from the environment's: the retry ran with nothing beside it.
+        expect(stored).toEqual([
+          expect.objectContaining({
+            kind: 'gate_code_failure',
+            title: 'test failed at abc123, and again alone on its Runner process',
+            data: {
+              revision: 'abc123',
+              checks: [
+                { name: 'test', failedEvidenceId: 'e1', retryEvidenceId: 'e2', outputTail: 'expected 3 Runs, got 2' }
+              ],
+              environment: { gate: environment(false, 3, 14), retry: environment(true, 0, 1) }
+            }
+          })
+        ])
+        expect(released).toEqual([])
+      })
+    ))
+
+  it('does not charge the code with a retry that failed beside other work', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { released, stored, activities } = host()
+
+        const run = yield* releaseRun({
+          input: { revision: 'abc123' },
+          verifications: {
+            'gate/verify': failingBusy,
+            'gate/retry': { ...failingAlone, environment: environment(true, 2, 9) }
+          },
+          activities
+        })
+
+        expect(value(run.result)).toEqual({
+          releaseWhen: releaseContext.releaseTrigger,
+          status: 'gate_failed',
+          reason: 'The checks fail at abc123, and again in a fresh checkout that did not run alone: test',
+          revision: 'abc123'
+        })
+        expect(run.steps.map(step => step.name)).toEqual(['gate/verify', 'gate/retry', 'gate/unisolated-failure'])
+        expect(stored).toEqual([
+          expect.objectContaining({
+            kind: 'gate_unisolated_failure',
+            data: expect.objectContaining({
+              environment: { gate: environment(false, 3, 14), retry: environment(true, 2, 9) }
+            })
+          })
+        ])
         expect(released).toEqual([])
       })
     ))
@@ -309,7 +377,7 @@ describe('release', () => {
 
         expect(run.verifyLaunches).toEqual([
           { step: 'gate/verify', revision: 'master', rerunFailed: true },
-          { step: 'gate/retry', revision: 'abc123', checks: ['test'], rerunFailed: true }
+          { step: 'gate/retry', revision: 'abc123', checks: ['test'], rerunFailed: true, isolated: true }
         ])
       })
     ))
@@ -326,7 +394,8 @@ describe('release', () => {
             'gate/retry': {
               ...failing,
               passed: true,
-              checks: failing.checks.map(check => ({ ...check, preExisting: true, evidenceId: 'e2' }))
+              checks: failing.checks.map(check => ({ ...check, preExisting: true, evidenceId: 'e2' })),
+              environment: environment(true, 0, 1)
             }
           },
           activities
@@ -335,16 +404,16 @@ describe('release', () => {
         expect(value(run.result)).toEqual({
           releaseWhen: releaseContext.releaseTrigger,
           status: 'gate_failed',
-          reason: 'The checks fail at abc123, and again in a fresh checkout: test',
+          reason: 'The checks fail at abc123, and again alone on its Runner process in a fresh checkout: test',
           revision: 'abc123'
         })
-        expect(run.steps.map(step => step.name)).toEqual(['gate/verify', 'gate/retry'])
-        expect(stored).toEqual([])
+        expect(run.steps.map(step => step.name)).toEqual(['gate/verify', 'gate/retry', 'gate/code-failure'])
+        expect(stored).toEqual([expect.objectContaining({ kind: 'gate_code_failure' })])
         expect(released).toEqual([])
       })
     ))
 
-  it('records a check that passes in a fresh checkout as an environment failure, and releases', () =>
+  it('records a check that fails beside other work and passes alone on its Runner as an environment failure, and releases', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const { released, stored, activities } = host()
@@ -353,11 +422,12 @@ describe('release', () => {
           input: { revision: 'abc123' },
           outputs: { 'notes/draft': drafted },
           verifications: {
-            'gate/verify': failing,
+            'gate/verify': failingBusy,
             'gate/retry': {
               ...failing,
               passed: true,
-              checks: failing.checks.map(check => ({ ...check, status: 'passed' as const, evidenceId: 'e2' }))
+              checks: failing.checks.map(check => ({ ...check, status: 'passed' as const, evidenceId: 'e2' })),
+              environment: environment(true, 0, 1)
             }
           },
           answers: { 'approve/ask': 'Approve' },
@@ -372,7 +442,11 @@ describe('release', () => {
         ])
         expect(stored[0]).toMatchObject({
           kind: 'gate_environment_failure',
-          data: { revision: 'abc123', checks: [{ name: 'test', failedEvidenceId: 'e1' }] }
+          data: {
+            revision: 'abc123',
+            checks: [{ name: 'test', failedEvidenceId: 'e1', retryEvidenceId: 'e2' }],
+            environment: { gate: environment(false, 3, 14), retry: environment(true, 0, 1) }
+          }
         })
         expect(released).toEqual([
           { tag: 'v1.4.0', revision: 'abc123', title: 'Release 1.4.0', notes: drafted.notes, previousTag: 'v1.3.2' }
@@ -3211,7 +3285,7 @@ describe("Release's Steps alone", () => {
 
   const input = {}
 
-  it('gate: Gated at the revision it proved, or GateFailed after a fresh checkout fails too', () =>
+  it('gate: Gated at the revision it proved, or GateFailed after a fresh checkout alone on its Runner process fails too', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const loop = alone('gate', () => gate({ revision: 'abc123' }))
@@ -3219,13 +3293,13 @@ describe("Release's Steps alone", () => {
 
         const failed = yield* testLoop(loop, {
           input,
-          verifications: { 'gate/verify': failing, 'gate/retry': failing }
+          verifications: { 'gate/verify': failing, 'gate/retry': failingAlone }
         })
 
         expect(ended(passed.result)).toEqual({ _tag: 'Gated', revision: 'abc123' })
         expect(ended(failed.result)).toEqual({
           _tag: 'GateFailed',
-          reason: 'The checks fail at abc123, and again in a fresh checkout: test',
+          reason: 'The checks fail at abc123, and again alone on its Runner process in a fresh checkout: test',
           revision: 'abc123'
         })
       })
@@ -3487,14 +3561,14 @@ describe('release in two halves', () => {
           context: { startedBy: { kind: 'run', runId: 'set-1', attended: false } },
           verifications: {
             'gate/verify': { ...failing, revision: 'gated-1' },
-            'gate/retry': { ...failing, revision: 'gated-1' }
+            'gate/retry': { ...failingAlone, revision: 'gated-1' }
           },
           activities
         })
 
         expect(value(run.result)).toMatchObject({ status: 'gate_failed', revision: 'gated-1' })
         expect(released).toEqual([])
-        expect(stored).toEqual([])
+        expect(stored.map(artifact => artifact.kind)).toEqual(['gate_code_failure'])
       })
     ))
 })

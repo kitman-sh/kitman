@@ -18,6 +18,7 @@ import {
   defaultDeployCommand,
   type Redact,
   type VerificationEvidence,
+  type VerificationEnvironment,
   journalSuccess,
   storableTests,
   testsNotRun,
@@ -105,6 +106,8 @@ export interface VerificationsStore {
       readonly extra?: readonly ApprovedCheck[]
       /** Runs a check again whose evidence at the tree failed, and records its new evidence over the failure. */
       readonly rerunFailed?: boolean
+      /** Runs with no other Verification beside it on its Runner process. */
+      readonly isolated?: boolean
       /** Benchmarks the revision against `base`, the Run's base branch head when left out, in place of checks. */
       readonly measure?: Omit<MeasureSpec, 'base'> & { readonly base?: string }
       /** Resolves these revisions to the commits they name now, in place of checks. */
@@ -152,6 +155,8 @@ export interface VerificationsStore {
     readonly runsCommands?: boolean
     /** The Runner reports it reads the Repository Profile; otherwise it is offered no command or Profile-selected verify. */
     readonly readsProfiles?: boolean
+    /** The Runner reports it runs a verify isolated; otherwise it is offered no isolated verify. */
+    readonly isolates?: boolean
     /** Takes back only a lease this claim already holds, never offered work. */
     readonly heldOnly?: boolean
   }) => Effect.Effect<VerificationClaim | undefined, Error>
@@ -343,6 +348,7 @@ export const offeredVerification = (
     readonly compares?: boolean | undefined
     readonly runsCommands?: boolean | undefined
     readonly readsProfiles?: boolean | undefined
+    readonly isolates?: boolean | undefined
   },
   now: Date
 ) => {
@@ -424,6 +430,17 @@ export const offeredVerification = (
                 eq(runVerifications.id, workUnits.id),
                 or(isNotNull(runVerifications.requestJson), isNotNull(runVerifications.commandJson))
               )
+            )
+        ),
+    // A Runner from before isolation would run it beside other work, and its failure would be charged to the code.
+    input.isolates === true
+      ? undefined
+      : notExists(
+          q
+            .select({ id: runVerifications.id })
+            .from(runVerifications)
+            .where(
+              and(eq(runVerifications.id, workUnits.id), sql`(${runVerifications.requestJson} ->> 'isolated') = 'true'`)
             )
         ),
     // Any deploying Runner can find there is no script; one found runs with its Runner's own credentials, so only the
@@ -635,7 +652,8 @@ export const verificationsStore = ({
           ...(launch.suggested === undefined || launch.suggested.length === 0
             ? undefined
             : { suggested: launch.suggested }),
-          ...(launch.extra === undefined || launch.extra.length === 0 ? undefined : { extra: launch.extra })
+          ...(launch.extra === undefined || launch.extra.length === 0 ? undefined : { extra: launch.extra }),
+          ...(launch.isolated === true ? { isolated: true } : undefined)
         }
 
         // The Runner selects again once it has read the base branch's Repository Profile, which may hold other checks.
@@ -1089,7 +1107,7 @@ export const verificationsStore = ({
         yield* recordEvidence(tx, verification, head)
 
         if (baseline !== undefined) yield* recordEvidence(tx, verification, baseline)
-        const result = yield* verifyResult(tx, verification, head, baseline?.tree)
+        const result = yield* verifyResult(tx, verification, head, baseline?.tree, outcome.evidence.environment)
 
         yield* tx
           .update(runVerifications)
@@ -1472,7 +1490,8 @@ const verifyResult = (
   tx: Transaction,
   verification: Verification,
   checked: { readonly revision: string; readonly tree: string },
-  baselineTree: string | undefined
+  baselineTree: string | undefined,
+  environment: VerificationEnvironment | undefined
 ) =>
   Effect.gen(function* () {
     const headTree = checked.tree
@@ -1531,6 +1550,7 @@ const verifyResult = (
       passed: recorded.every(check => check.status === 'passed' || check.preExisting),
       ...(baselineTree === undefined ? { unchanged: true } : undefined),
       checks: recorded,
+      ...(environment === undefined ? undefined : { environment }),
       ...(runnable === undefined ? undefined : { runnable })
     }
   })

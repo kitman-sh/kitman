@@ -113,6 +113,7 @@ export type RunnerCapability =
   | 'versions'
   | 'command'
   | 'profile'
+  | 'isolate'
   | 'applyChange'
 
 /** Why an online Runner that reaches a Work Unit cannot run it. */
@@ -142,6 +143,7 @@ const capabilityWords: Record<RunnerCapability, string> = {
   versions: 'version reads',
   command: 'commands',
   profile: 'checks from kitman.config.ts',
+  isolate: 'isolated checks',
   applyChange: 'applyChange Steps'
 }
 

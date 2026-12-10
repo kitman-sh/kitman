@@ -1,3 +1,4 @@
+import { VerificationEnvironment } from '@kitman/core/work-unit'
 import * as Schema from 'effect/Schema'
 import type { LoopOutcome } from './define'
 import type { Measurement } from './measure'
@@ -49,6 +50,8 @@ export const VerifyResult = Schema.Struct({
   /** The tree is the baseline's, so no baseline ran: a failure here is the baseline's, though not `preExisting`. */
   unchanged: Schema.optionalKey(Schema.Boolean),
   checks: Schema.Array(EvidenceCheck),
+  /** The Runner's load and other work while the checks ran; absent from older Runners. */
+  environment: Schema.optionalKey(VerificationEnvironment),
   /** The repository's approved checks, when a check an agent named did not start: what it can run instead. */
   runnable: Schema.optionalKey(
     Schema.Array(

@@ -139,7 +139,8 @@ const capabilities: RunnerCapabilities = {
   bun: { available: true },
   secretProviderTypes: [],
   resourceLimits: { maxConcurrentRuns: 2, maxRunSeconds: 3_600 },
-  profile: true
+  profile: true,
+  isolate: true
 }
 
 const seed = Effect.gen(function* () {
@@ -2930,7 +2931,8 @@ contract('Runner RPC group against Postgres', () => {
             yield* store.startVerification(checked.lease, {
               step: 'verify',
               deferredName: 'verify/verify',
-              revision: 'head-1'
+              revision: 'head-1',
+              isolated: true
             })
             yield* store.suspend(checked.lease)
 
@@ -2969,7 +2971,8 @@ contract('Runner RPC group against Postgres', () => {
 
         expect(yield* claimOf(checked, 'hosts-check-claim')).toMatchObject({
           kind: 'verification',
-          hosts: ['check-repo.example', 'check-team.example']
+          hosts: ['check-repo.example', 'check-team.example'],
+          isolated: true
         })
         expect(yield* claimOf(stepped, 'hosts-step-claim')).toMatchObject({
           kind: 'agent_step',

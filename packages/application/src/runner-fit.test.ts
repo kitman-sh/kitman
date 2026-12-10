@@ -100,6 +100,7 @@ describe('why no online Runner can run a Work Unit', () => {
     compare: false,
     command: false,
     profile: false,
+    isolated: false,
     requestedByUserId: null
   }
 
@@ -115,6 +116,23 @@ describe('why no online Runner can run a Work Unit', () => {
     expect(unrunnable([older], inTeam, verify)?.why).toContain('does not run checks from kitman.config.ts')
     expect(unrunnable([current], inTeam, command)).toBeUndefined()
     expect(unrunnable([current], inTeam, verify)).toBeUndefined()
+  })
+
+  test('an isolated verify waits for a Runner that runs it isolated', () => {
+    const isolated = verificationNeed({
+      ...verification,
+      deploy: false,
+      deployScriptFound: false,
+      profile: true,
+      isolated: true
+    })
+
+    const inTeam = { ...teamless, teamId: 'team-1' }
+
+    expect(unrunnable([personal('ada', { profile: true })], inTeam, isolated)?.why).toContain(
+      'does not run isolated checks'
+    )
+    expect(unrunnable([personal('ada', { profile: true, isolate: true })], inTeam, isolated)).toBeUndefined()
   })
 
   test('a found deploy script of a Run with no requester waits for a Runner no one can bring online', () => {

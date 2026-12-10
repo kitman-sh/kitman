@@ -39,6 +39,8 @@ import {
   step,
   StepFailed,
   type LoopEvent,
+  type EvidenceCheck,
+  type VerifyResult,
   verify,
   type VersionRequest,
   VersionScheme,
@@ -567,9 +569,45 @@ const releaseChanges = (contents: ComparedSide | undefined): readonly ReleaseCha
 const releaseResource = (input: Input, context: RunContext) =>
   `release:${input.repoBindingId ?? context.repository?.repoBinding.id ?? 'repository'}`
 
+/** Each failed check with its retry's evidence, and the Runners both ran on, which tell the code's failure from theirs. */
+const gateFailureData = (first: VerifyResult, retry: VerifyResult, failed: readonly EvidenceCheck[]) => ({
+  revision: first.revision,
+  checks: failed.map(check => {
+    const again = retry.checks.find(other => other.name === check.name)
+    const outputTail = again?.status === 'failed' ? again.outputTail : check.outputTail
+
+    return {
+      name: check.name,
+      failedEvidenceId: check.evidenceId,
+      ...(again === undefined ? undefined : { retryEvidenceId: again.evidenceId }),
+      ...(outputTail === undefined ? undefined : { outputTail })
+    }
+  }),
+  ...(first.environment === undefined && retry.environment === undefined
+    ? undefined
+    : {
+        environment: {
+          ...(first.environment === undefined ? undefined : { gate: first.environment }),
+          ...(retry.environment === undefined ? undefined : { retry: retry.environment })
+        }
+      })
+})
+
+/** The verification ran with no other Verification or agent Step on its Runner process, from start to finish. */
+const ranAlone = (result: VerifyResult) => {
+  const environment = result.environment
+
+  if (environment?.isolated !== true) return false
+
+  return [environment.started, environment.finished].every(
+    load => load.otherWork.verifications === 0 && load.otherWork.agentSteps === 0
+  )
+}
+
 /**
  * Proves the revision to release before anyone is asked: the approved checks pass on it. A failed check runs once more
- * in a fresh checkout; one that passes there is recorded as an environment failure.
+ * in a fresh checkout, alone on its Runner process; one that passes there is recorded as an environment failure, and
+ * one that fails there too as the code's, each with how busy the Runner was on both runs.
  */
 export const gate = step('gate', {
   payload: {
@@ -591,11 +629,13 @@ export const gate = step('gate', {
 
       const failed = first.checks.filter(check => check.status !== 'passed' && !check.preExisting)
 
-      // Once more in a fresh checkout of the same commit: a check that passes there failed on its environment.
+      // Once more in a fresh checkout of the same commit, with no other check or agent Step beside it: one that passes
+      // there failed on its environment, such as the load or shared services of other Runs' work.
       const retry = yield* verify('retry', {
         revision: first.revision,
         ...(failed.length === 0 ? undefined : { checks: failed.map(check => check.name) }),
-        rerunFailed: true
+        rerunFailed: true,
+        isolated: true
       })
 
       const environmental = failed.filter(check =>
@@ -608,25 +648,50 @@ export const gate = step('gate', {
         yield* artifact('environment-failure', {
           kind: 'gate_environment_failure',
           title: `${names} failed on the gate's checkout at ${first.revision}`,
-          text: `These checks failed at ${first.revision} and passed in a fresh checkout of it, so the first checkout's environment failed them, not the code: ${names}.`,
-          data: {
-            revision: first.revision,
-            checks: environmental.map(check => ({
-              name: check.name,
-              failedEvidenceId: check.evidenceId,
-              ...(check.outputTail === undefined ? undefined : { outputTail: check.outputTail })
-            }))
-          }
+          text: `These checks failed at ${first.revision} and passed in a fresh checkout of it${ranAlone(retry) ? ', alone on its Runner process' : ''}, so the first checkout's environment failed them, not the code: ${names}.`,
+          data: gateFailureData(first, retry, environmental)
         })
 
       // A retry passes only when its checks passed: one failing again may read as pre-existing against a moved target.
       const failing = retry.checks.filter(check => check.status !== 'passed').map(check => check.name)
 
-      if (!retry.passed || retry.checks.length === 0 || failing.length > 0)
+      if (!retry.passed || retry.checks.length === 0 || failing.length > 0) {
+        const charged = failing.length > 0 ? failing : failed.map(check => check.name)
+        const listed = charged.join(', ')
+
+        const data = gateFailureData(
+          first,
+          retry,
+          failed.filter(check => charged.includes(check.name))
+        )
+
+        if (ranAlone(retry)) {
+          yield* artifact('code-failure', {
+            kind: 'gate_code_failure',
+            title: `${listed} failed at ${retry.revision}, and again alone on its Runner process`,
+            text: `These checks failed at ${retry.revision}, and again in a fresh checkout of it with no other Verification or agent Step on its Runner process, so the code fails them: ${listed}.`,
+            data
+          })
+
+          return yield* new GateFailed({
+            reason: `The checks fail at ${retry.revision}, and again alone on its Runner process in a fresh checkout: ${listed}`,
+            revision: retry.revision
+          })
+        }
+
+        // A retry that did not run alone, as on a Runner that does not report how, cannot tell the code from its load.
+        yield* artifact('unisolated-failure', {
+          kind: 'gate_unisolated_failure',
+          title: `${listed} failed at ${retry.revision}, and again beside other work`,
+          text: `These checks failed at ${retry.revision}, and again in a fresh checkout of it that did not run alone on its Runner process, so the code or that work may fail them: ${listed}.`,
+          data
+        })
+
         return yield* new GateFailed({
-          reason: `The checks fail at ${retry.revision}, and again in a fresh checkout: ${(failing.length > 0 ? failing : failed.map(check => check.name)).join(', ')}`,
+          reason: `The checks fail at ${retry.revision}, and again in a fresh checkout that did not run alone: ${listed}`,
           revision: retry.revision
         })
+      }
 
       return new Gated({ revision: first.revision })
     })
@@ -1011,7 +1076,7 @@ const landTarget = (input: Input, defaultBranch: () => string | undefined) =>
 export const releaseWith = (versioning: ReleaseVersioning = {}) =>
   defineLoop({
     id: 'release',
-    version: '5.4.0',
+    version: '5.5.0',
     intent: {
       goal: "Release the merged work it was started for: cut the next version, publish it, and deploy it where the repository's Deploy Targets say, or say why it stopped.",
       doneWhen: [

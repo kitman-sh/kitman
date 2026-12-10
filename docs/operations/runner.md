@@ -146,6 +146,16 @@ machine)". A Runner's effective cores are those its affinity allows, lowered to 
 cgroup and those above it, so 3.5 CPUs gives 2 Verifications. A Runner running as its service is in its slice (below),
 so a CPU limit set on the slice counts too.
 
+A `verify` Step that asks to run `isolated`, as the Release gate's retry does, is offered only to a Runner that reports
+the `isolate` capability, and runs alone on the process that claims it: that process claims no new work of any kind,
+only leases it already holds, while the isolated one waits or runs; the isolated one starts once the Verifications and
+agent Steps the process was running end; and a Verification or agent Step it had claimed but not started waits for it
+to finish. Orchestration already running keeps running. An agent Step waiting on a person's answer keeps the isolated one
+waiting too. Each wait ends at once when its lease is lost, its Run is stopped or the Runner stops. Other replicas, and
+other Runners on the same machine, are not held back. Each Verification's result holds the `environment` it ran in: the
+machine's cores, memory and load averages, which other processes' work shows in, and the other Work Units its process
+ran, as they were when it started and when it finished.
+
 ### Priority and the Runner's slice
 
 Each Runner has its own systemd user slice, `kitman-runner-<runner-id>`, beside the user's `app.slice`. Its unit name is

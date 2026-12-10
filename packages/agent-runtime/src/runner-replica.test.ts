@@ -1305,6 +1305,124 @@ describe('superviseReplica', () => {
       })
   )
 
+  it.effect(
+    'runs an isolated Verification alone: it waits for those running, and none starts or is claimed beside it',
+    () =>
+      Effect.gen(function* () {
+        const permits = verificationPermits(Effect.succeed(3))
+        const started: string[] = []
+        const ends = { shared: yield* Deferred.make<void>(), isolated: yield* Deferred.make<void>() }
+
+        const verification = (name: string, end: Deferred.Deferred<void>) =>
+          Effect.andThen(
+            Effect.sync(() => started.push(name)),
+            Deferred.await(end)
+          )
+
+        expect(yield* permits.take).toBe(true)
+        yield* Effect.forkChild(permits.shared(verification('shared', ends.shared)))
+        yield* Effect.yieldNow
+        expect(yield* permits.take).toBe(true)
+        yield* Effect.forkChild(permits.isolated(verification('isolated', ends.isolated)))
+        yield* Effect.yieldNow
+
+        // It waits for the running one, and meanwhile this process takes no other Verification.
+        expect(started).toEqual(['shared'])
+        expect(yield* permits.full).toBe(true)
+        expect(yield* permits.take).toBe(false)
+
+        const later = yield* Effect.forkChild(permits.shared(verification('later', ends.shared)))
+        yield* Deferred.succeed(ends.shared, undefined)
+        yield* permits.give
+        yield* Effect.yieldNow
+
+        expect(started).toEqual(['shared', 'isolated'])
+
+        yield* Deferred.succeed(ends.isolated, undefined)
+        yield* permits.give
+        yield* Fiber.join(later)
+
+        expect(started).toEqual(['shared', 'isolated', 'later'])
+        expect(yield* permits.full).toBe(false)
+      })
+  )
+
+  it.effect(
+    'interrupts a Work Unit waiting behind an isolated Verification, and an isolated one waiting for others',
+    () =>
+      Effect.gen(function* () {
+        const permits = verificationPermits(Effect.succeed(3))
+        const started: string[] = []
+        const end = yield* Deferred.make<void>()
+
+        const running = (name: string) =>
+          Effect.andThen(
+            Effect.sync(() => started.push(name)),
+            Deferred.await(end)
+          )
+
+        const agentStep = yield* Effect.forkChild(permits.shared(running('agent step')))
+        yield* Effect.yieldNow
+        const isolated = yield* Effect.forkChild(permits.isolated(running('isolated')))
+        yield* Effect.yieldNow
+        const waiting = yield* Effect.forkChild(permits.shared(running('waiting')))
+        yield* Effect.yieldNow
+
+        // Neither waits out the agent Step: a revoked lease or a stopping Runner ends them at once.
+        yield* Fiber.interrupt(waiting)
+        yield* Fiber.interrupt(isolated)
+
+        expect(started).toEqual(['agent step'])
+        expect(yield* permits.isolating).toBe(false)
+        expect(yield* permits.full).toBe(false)
+
+        // Nothing they held is left behind: a later isolated one starts once the agent Step ends.
+        const later = yield* Effect.forkChild(permits.isolated(Effect.sync(() => started.push('later'))))
+        yield* Deferred.succeed(end, undefined)
+        yield* Fiber.join(agentStep)
+        yield* Fiber.join(later)
+
+        expect(started).toEqual(['agent step', 'later'])
+      })
+  )
+
+  it.effect('claims no new work of any kind while an isolated Verification waits or runs', () =>
+    Effect.gen(function* () {
+      const permits = verificationPermits(Effect.succeed(3))
+      const asked: (ClaimOptions | undefined)[] = []
+      const end = yield* Deferred.make<void>()
+
+      const control = (slot: string): RunnerReplicaControl => ({
+        ...idleControl([])(slot),
+        claim: (_idempotencyKey, options) => Effect.sync(() => (asked.push(options), {}))
+      })
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const isolated = yield* Effect.forkScoped(permits.isolated(Deferred.await(end)))
+          yield* Effect.yieldNow
+          yield* Effect.forkScoped(
+            superviseReplica({
+              slots: ['slot-1'],
+              verifications: permits,
+              control,
+              executor: { execute: () => Effect.never }
+            })
+          )
+          yield* Effect.yieldNow
+
+          expect(asked).toEqual([{ takesVerifications: false, heldOnly: true }])
+
+          yield* Deferred.succeed(end, undefined)
+          yield* Fiber.join(isolated)
+          yield* TestClock.testClockWith(clock => clock.adjust(60_000))
+
+          expect(asked.at(-1)).toBeUndefined()
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+    })
+  )
+
   it.effect('gives a permit back when a claim that may take a Verification gets other work', () =>
     Effect.gen(function* () {
       const asked: (boolean | undefined)[] = []

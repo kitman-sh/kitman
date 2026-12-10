@@ -127,6 +127,7 @@ export type ProgramCapabilities = {
     readonly suggested?: readonly SuggestedVerification[]
     readonly extra?: readonly SuggestedVerification[]
     readonly rerunFailed?: boolean
+    readonly isolated?: boolean
     readonly measure?: MeasureLaunch
     readonly resolve?: ResolveLaunch
     readonly deploy?: DeployLaunch
@@ -568,6 +569,7 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.suggested === undefined ? undefined : { suggested: launch.suggested }),
         ...(launch.extra === undefined ? undefined : { extra: launch.extra }),
         ...(launch.rerunFailed === undefined ? undefined : { rerunFailed: launch.rerunFailed }),
+        ...(launch.isolated === undefined ? undefined : { isolated: launch.isolated }),
         ...(launch.measure === undefined ? undefined : { measure: launch.measure }),
         ...(launch.resolve === undefined ? undefined : { resolve: launch.resolve }),
         ...(launch.deploy === undefined ? undefined : { deploy: launch.deploy }),
@@ -921,6 +923,7 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
         ...(verification.suggested === undefined ? undefined : { suggested: [...verification.suggested] }),
         ...(verification.extra === undefined ? undefined : { extra: [...verification.extra] }),
         ...(verification.rerunFailed === undefined ? undefined : { rerunFailed: verification.rerunFailed }),
+        ...(verification.isolated === undefined ? undefined : { isolated: verification.isolated }),
         ...(verification.measure === undefined ? undefined : { measure: verification.measure }),
         ...(verification.resolve === undefined
           ? undefined

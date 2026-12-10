@@ -2986,7 +2986,9 @@ function startCanonicalHerdrRunnerCommand(input: {
       runnerStepAttemptFromAgentStep,
       superviseReplica,
       verificationExecutor,
-      verificationPermits
+      verificationPermits,
+      withVerificationEnvironment,
+      hostMachine
     } = yield* agentRuntime
 
     const openRunnerRpc = yield* OpenRunnerRpc
@@ -3758,10 +3760,13 @@ function startCanonicalHerdrRunnerCommand(input: {
                   ...inSlice
                 })
 
+          const machine = hostMachine()
+
           const runVerification = (work: VerificationWorkUnit) => {
             const sandbox = checkSandbox()
+            const permitted = work.isolated === true ? verifications.isolated : verifications.shared
 
-            return verificationExecutor({
+            const execution = verificationExecutor({
               rootDir: path.join(runnerRootDir, '.kitman'),
               known: rpcKnownEvidence(rpc),
               resolveChecks: rpcResolveChecks(rpc),
@@ -3781,6 +3786,10 @@ function startCanonicalHerdrRunnerCommand(input: {
                 ? undefined
                 : { sandbox: { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts } })
             })(work)
+
+            return permitted(
+              withVerificationEnvironment(work, { machine, running: Effect.sync(() => runningWork) })(execution)
+            )
           }
 
           const control = (capacitySlot: string): RunnerReplicaControl => {
@@ -3850,29 +3859,42 @@ function startCanonicalHerdrRunnerCommand(input: {
             }
           }
 
+          const runningWork = new Map<string, WorkUnit['kind']>()
+
+          const executeWork = (work: WorkUnit) => {
+            switch (work.kind) {
+              case 'orchestration':
+                return runKitProgram(work).pipe(Effect.provideContext(platform))
+              case 'agent_step':
+                return verifications
+                  .shared(
+                    Effect.suspend(() => {
+                      stepSandboxes.set(work.id, live.sandbox)
+
+                      return runAgentStep(work)
+                    })
+                  )
+                  .pipe(
+                    Effect.ensuring(Effect.sync(() => stepSandboxes.delete(work.id))),
+                    Effect.provideContext(platform),
+                    failedWhenUnrun('agent Step')
+                  )
+              case 'verification':
+                return runVerification(work).pipe(Effect.provideContext(platform), failedWhenUnrun('verification'))
+            }
+          }
+
           const supervised = superviseReplica({
             concurrency: Effect.sync(() => appliedRunnerSettings().concurrency),
             verifications,
             control,
             executor: {
-              execute: work => {
-                switch (work.kind) {
-                  case 'orchestration':
-                    return runKitProgram(work).pipe(Effect.provideContext(platform))
-                  case 'agent_step':
-                    return Effect.suspend(() => {
-                      stepSandboxes.set(work.id, live.sandbox)
-
-                      return runAgentStep(work)
-                    }).pipe(
-                      Effect.ensuring(Effect.sync(() => stepSandboxes.delete(work.id))),
-                      Effect.provideContext(platform),
-                      failedWhenUnrun('agent Step')
-                    )
-                  case 'verification':
-                    return runVerification(work).pipe(Effect.provideContext(platform), failedWhenUnrun('verification'))
-                }
-              },
+              execute: work =>
+                Effect.acquireUseRelease(
+                  Effect.sync(() => runningWork.set(work.id, work.kind)),
+                  () => executeWork(work),
+                  () => Effect.sync(() => runningWork.delete(work.id))
+                ),
               spent: workUnitId =>
                 Effect.sync(() => {
                   const spend = spending.get(workUnitId)

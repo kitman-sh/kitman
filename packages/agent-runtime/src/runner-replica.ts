@@ -463,27 +463,92 @@ const idleBackoff = (idleIterations: number) => Duration.millis(Math.min(1_000 *
 
 /** The permits for the Verifications one Runner process runs at once, as many as its verification concurrency. */
 export type VerificationPermits = {
-  /** Every permit is held: this process takes no Verifications now. */
+  /** Every permit is held, or an isolated Verification waits or runs: this process takes no Verifications now. */
   readonly full: Effect.Effect<boolean>
+  /** An isolated Verification waits or runs: this process claims no new work of any kind. */
+  readonly isolating: Effect.Effect<boolean>
   /** Takes a permit when one is free; true when it did. */
   readonly take: Effect.Effect<boolean>
   readonly give: Effect.Effect<void>
+  /** Runs a Verification or agent Step beside others; it waits while an isolated Verification waits or runs. */
+  readonly shared: <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+  /**
+   * Runs a Verification alone: it waits for the Verifications and agent Steps running to end, and none starts or is
+   * claimed until it ends.
+   */
+  readonly isolated: <A, E, R>(verification: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
 }
 
 export const verificationPermits = (cap: Effect.Effect<number>): VerificationPermits => {
   let held = 0
+  let running = 0
+  let isolating = 0
+  let changed = Deferred.makeUnsafe<void>()
+  const oneAlone = Semaphore.makeUnsafe(1)
+
+  const change = Effect.sync(() => {
+    const signalled = changed
+    changed = Deferred.makeUnsafe<void>()
+    Deferred.doneUnsafe(signalled, Exit.void)
+  })
+
+  // Waits in the interruptible part, so a revoked lease or a stopping Runner interrupts a waiting Work Unit at once.
+  const until = (ready: () => boolean): Effect.Effect<void> =>
+    Effect.suspend(() => (ready() ? Effect.void : Effect.andThen(Deferred.await(changed), until(ready))))
+
+  const shared = <A, E, R>(work: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        if (isolating > 0) return false
+        running += 1
+
+        return true
+      }),
+      entered =>
+        entered
+          ? work
+          : Effect.andThen(
+              until(() => isolating === 0),
+              shared(work)
+            ),
+      entered =>
+        entered
+          ? Effect.andThen(
+              Effect.sync(() => (running -= 1)),
+              change
+            )
+          : Effect.void
+    )
 
   return {
-    full: Effect.map(cap, limit => held >= limit),
+    full: Effect.map(cap, limit => isolating > 0 || held >= limit),
+    isolating: Effect.sync(() => isolating > 0),
     take: Effect.map(cap, limit => {
-      if (held >= limit) return false
+      if (isolating > 0 || held >= limit) return false
       held += 1
 
       return true
     }),
     give: Effect.sync(() => {
       held -= 1
-    })
+    }),
+    shared,
+    isolated: verification =>
+      oneAlone.withPermit(
+        Effect.acquireUseRelease(
+          Effect.sync(() => (isolating += 1)),
+          () =>
+            Effect.andThen(
+              until(() => running === 0),
+              verification
+            ),
+          () =>
+            Effect.andThen(
+              Effect.sync(() => (isolating -= 1)),
+              change
+            )
+        )
+      )
   }
 }
 
@@ -522,11 +587,15 @@ export function superviseReplica(
     })
 
     const ask = (options?: ClaimOptions) =>
-      Effect.map(held ? Effect.succeed(true) : permits.take, taken => {
-        held = taken
+      Effect.flatMap(permits.isolating, isolating =>
+        Effect.map(held ? Effect.succeed(true) : permits.take, (taken): ClaimOptions | undefined => {
+          held = taken
 
-        return taken ? options : { ...options, takesVerifications: false }
-      })
+          const asked = taken ? options : { ...options, takesVerifications: false }
+
+          return isolating ? { ...asked, heldOnly: true } : asked
+        })
+      )
 
     const settle = (claimed: WorkUnitClaimResult) => (claimed.workUnit?.kind === 'verification' ? Effect.void : free)
 
@@ -583,10 +652,11 @@ export function superviseReplica(
 
             const { claimed, asked } = yield* claimThrough(control, gate, idempotencyKey, options)
 
-            // A claim that took no Verifications says nothing about whether one waits.
+            // A claim that took no Verifications, or no new work, says nothing about whether any waits.
             if (
               claimed.workUnit === undefined &&
               asked?.takesVerifications !== false &&
+              asked?.heldOnly !== true &&
               (demand === undefined || (yield* demand.offeredNew))
             )
               emptyAt = Math.max(emptyAt, generation)

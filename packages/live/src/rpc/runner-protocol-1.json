@@ -822,6 +822,9 @@
           "rerunFailed": {
             "type": "boolean"
           },
+          "isolated": {
+            "type": "boolean"
+          },
           "measure": {
             "type": "object",
             "properties": {

@@ -252,7 +252,9 @@ export const RepositoryCheck = Schema.Struct({
 export const VerifyRequest = Schema.Struct({
   checks: Schema.optionalKey(Schema.Array(CheckName)),
   suggested: Schema.optionalKey(Schema.Array(ApprovedCheck)),
-  extra: Schema.optionalKey(Schema.Array(ApprovedCheck))
+  extra: Schema.optionalKey(Schema.Array(ApprovedCheck)),
+  /** Runs with no other Verification beside it on its Runner process. */
+  isolated: Schema.optionalKey(Schema.Literal(true))
 })
 
 /** The checks of the Repository Profile a Runner read at the Run's base branch head, from `file`. */
@@ -613,6 +615,8 @@ export const VerificationWorkUnit = Schema.Struct({
   versions: Schema.optionalKey(VersionsSpec),
   compare: Schema.optionalKey(CompareSpec),
   command: Schema.optionalKey(CommandWork),
+  /** Runs with no other Verification beside it on its Runner process. */
+  isolated: Schema.optionalKey(Schema.Literal(true)),
   /** Hosts the Run's Team and RepoBinding allow, which the check's sandbox adds. */
   hosts: Schema.optionalKey(Schema.Array(NetworkHost)),
   storageOrigin: StorageOrigin
@@ -740,8 +744,36 @@ export const BoundaryChange = Schema.Struct({
   truncated: Schema.Boolean
 })
 
+const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+
+/** How busy a Runner was at one moment: its machine's load and free memory, and the other Work Units its process ran. */
+export const RunnerLoad = Schema.Struct({
+  at: Schema.String.check(Schema.isMaxLength(40)),
+  /** The machine's 1, 5 and 15 minute load averages. */
+  loadAverage: Schema.Array(Schema.Finite).check(Schema.isMaxLength(3)),
+  freeMemoryMb: Count,
+  /** The Work Units besides this one its Runner process ran, by kind. */
+  otherWork: Schema.Struct({ verifications: Count, agentSteps: Count, programs: Count })
+})
+
+/** The Runner a verification ran on, as it was when the verification started and finished. */
+export const VerificationEnvironment = Schema.Struct({
+  cores: Count,
+  totalMemoryMb: Count,
+  /** It ran with no other Verification beside it. */
+  isolated: Schema.Boolean,
+  started: RunnerLoad,
+  finished: RunnerLoad
+})
+
+export type RunnerLoad = (typeof RunnerLoad)['Type']
+
+export type VerificationEnvironment = (typeof VerificationEnvironment)['Type']
+
 export const VerificationEvidence = Schema.Struct({
   head: TreeEvidence,
+  /** The Runner's load and other work while the checks ran; absent from older Runners. */
+  environment: Schema.optionalKey(VerificationEnvironment),
   baseline: Schema.optionalKey(TreeEvidence),
   measurement: Schema.optionalKey(MeasureEvidence),
   resolved: Schema.optionalKey(ResolvedRevisions),

@@ -429,6 +429,11 @@ export const RunnerCapabilities = Schema.Struct({
    * no `verify` that Kitman selects checks for from it, and no command.
    */
   profile: Schema.optionalKey(Schema.Boolean),
+  /**
+   * It runs an `isolated` verify with no other Verification or agent Step beside it on its process; a Runner without it
+   * is offered none, since it would run one beside other work.
+   */
+  isolate: Schema.optionalKey(Schema.Boolean),
   /** It cherry-picks or reverts a merged change for an `applyChange` Step; a Runner without it is offered none. */
   applyChange: Schema.optionalKey(Schema.Boolean),
   /** It reads verification concurrency `auto` and concurrency above 32; a Runner without it runs `legacyRunnerSettings`. */

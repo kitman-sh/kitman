@@ -1724,6 +1724,7 @@ export const RunnerServiceLive = Layer.effect(
 
         if (
           capabilities.appliesChanges &&
+          capabilities.isolates &&
           measures &&
           resolves &&
           deploys &&
@@ -2432,7 +2433,8 @@ export const RunnerServiceLive = Layer.effect(
               deploy: { ...verification.deployJson, ...(claimed.runsDeployScript ? { runsScript: true } : undefined) }
             }),
         ...(verification.versionsJson === null ? undefined : { versions: verification.versionsJson }),
-        ...(verification.compareJson === null ? undefined : { compare: verification.compareJson })
+        ...(verification.compareJson === null ? undefined : { compare: verification.compareJson }),
+        ...(verification.requestJson?.isolated === true ? { isolated: true } : undefined)
       } satisfies VerificationWorkUnit
 
       return Effect.gen(function* () {
@@ -2692,7 +2694,8 @@ export const RunnerServiceLive = Layer.effect(
               ? undefined
               : { defaultHarness: runner.capabilities.defaultHarness }),
             sandboxBackends: runner.capabilities.sandboxBackends,
-            appliesChanges: runner.capabilities.applyChange === true
+            appliesChanges: runner.capabilities.applyChange === true,
+            isolates: runner.capabilities.isolate === true
           },
           measures: runner.capabilities.measure === true,
           resolves: runner.capabilities.resolve === true,
@@ -4427,6 +4430,7 @@ export const RunnerServiceLive = Layer.effect(
             const claimVerification = Effect.gen(function* () {
               const verification = yield* programs.claimVerification({
                 ...claimant,
+                isolates: capabilities.isolates,
                 measures,
                 resolves,
                 deploys,

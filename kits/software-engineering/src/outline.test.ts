@@ -71,7 +71,7 @@ describe('the shipped Loops read for their outlines', () => {
       'land-epic': 4,
       plan: 51,
       'mission-update': 5,
-      release: 31,
+      release: 33,
       'release-set': 6,
       research: 8,
       review: 18,
@@ -723,6 +723,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
     const red = journal(
       ['check', 'gate/verify', 'failed'],
       ['check', 'gate/retry', 'failed'],
+      ['activity', 'artifact/gate/code-failure'],
       ['activity', 'step/gate', 'failed']
     )
 

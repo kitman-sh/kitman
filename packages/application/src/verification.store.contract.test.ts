@@ -348,7 +348,8 @@ contract('Evidence against Postgres', () => {
     personalOwnerUserId?: string,
     readsVersions = true,
     compares = true,
-    readsProfiles = true
+    readsProfiles = true,
+    isolates = true
   ) =>
     Effect.gen(function* () {
       const store = yield* ProgramRunStore
@@ -367,6 +368,7 @@ contract('Evidence against Postgres', () => {
         readsVersions,
         compares,
         readsProfiles,
+        isolates,
         ...(personalOwnerUserId === undefined ? undefined : { personalOwnerUserId })
       })
     })
@@ -2760,6 +2762,85 @@ contract('Evidence against Postgres', () => {
       // A failure on the base branch's own tree still fails the Step, so a Release never ships a red branch.
       expect(Exit.isSuccess(exit) && exit.value).toMatchObject({ passed: false, unchanged: true })
     })
+  )
+
+  it.live(
+    "hands an isolated verify only to a Runner that runs it isolated, and gives the program the Runner's environment",
+    () =>
+      Effect.gen(function* () {
+        yield* run(approve('test', 'bun run test'))
+        const { run: admitted, lease } = yield* run(orchestrate(loopSlug, { repoBindingId }))
+
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.startVerification(lease, {
+              step: 'retry',
+              deferredName: 'verify/retry',
+              revision: 'head-isolated',
+              checks: ['test'],
+              isolated: true
+            })
+          )
+        )
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+        // A Runner from before isolation would run it beside other work.
+        const claimOld = claimVerificationAs(true, true, true, undefined, true, true, true, false)
+
+        const offeredToOld: string[] = []
+
+        for (let old = yield* run(claimOld); old !== undefined && offeredToOld.length < 20;) {
+          offeredToOld.push(old.verification.runId)
+          const leftover = old
+          yield* run(Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(leftover))))
+          old = yield* run(claimOld)
+        }
+
+        expect(offeredToOld).not.toContain(admitted.id)
+
+        let claimed = yield* run(claimVerification)
+
+        while (claimed !== undefined && claimed.verification.runId !== admitted.id) {
+          const leftover = claimed
+          yield* run(Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(leftover))))
+          claimed = yield* run(claimVerification)
+        }
+
+        if (claimed === undefined) return yield* Effect.die('no verification claimed')
+
+        expect(claimed.verification.requestJson).toMatchObject({ checks: ['test'], isolated: true })
+
+        const load = {
+          at: '2026-12-10T08:00:00.000Z',
+          loadAverage: [1.5, 1, 0.5],
+          freeMemoryMb: 6_000,
+          otherWork: { verifications: 0, agentSteps: 2, programs: 1 }
+        }
+
+        const environment = { cores: 8, totalMemoryMb: 32_000, isolated: true, started: load, finished: load }
+
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.completeVerification(verificationLease(claimed), {
+              status: 'completed',
+              evidence: {
+                head: evidence('head-isolated', tree('head-isolated'), [
+                  { name: 'test', command: 'bun run test', status: 'passed', durationMs: 12, outputTail: 'ok' }
+                ]),
+                environment
+              }
+            })
+          )
+        )
+
+        const [settled] = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.select().from(runVerifications).where(eq(runVerifications.runId, admitted.id))
+          )
+        )
+
+        expect(settled?.resultJson).toMatchObject({ passed: true, environment })
+      })
   )
 
   it.live('records a check whose output and test ids hold NUL bytes, which Postgres cannot store', () =>

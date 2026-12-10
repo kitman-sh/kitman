@@ -49,6 +49,8 @@ type Claimant = TeamReach & {
   readonly runsCommands?: boolean
   /** The Runner reads the Repository Profile at a Run's base branch head. */
   readonly readsProfiles?: boolean
+  /** The Runner runs a verify isolated. */
+  readonly isolates?: boolean
   /** The Runner applies a merged change. */
   readonly appliesChanges?: boolean
   readonly now?: Date
@@ -73,7 +75,8 @@ const VerificationCapabilities: readonly VerificationCapability[] = [
   'resolve',
   'versions',
   'command',
-  'profile'
+  'profile',
+  'isolate'
 ]
 
 const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolean> => ({
@@ -83,7 +86,8 @@ const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolea
   resolve: claimant.resolves === true,
   versions: claimant.readsVersions === true,
   command: claimant.runsCommands === true,
-  profile: claimant.readsProfiles === true
+  profile: claimant.readsProfiles === true,
+  isolate: claimant.isolates === true
 })
 
 const needsCapability: Record<VerificationCapability, SQL | undefined> = {
@@ -93,7 +97,8 @@ const needsCapability: Record<VerificationCapability, SQL | undefined> = {
   resolve: isNotNull(runVerifications.resolveJson),
   versions: isNotNull(runVerifications.versionsJson),
   command: isNotNull(runVerifications.commandJson),
-  profile: or(isNotNull(runVerifications.requestJson), isNotNull(runVerifications.commandJson))
+  profile: or(isNotNull(runVerifications.requestJson), isNotNull(runVerifications.commandJson)),
+  isolate: sql`(${runVerifications.requestJson} ->> 'isolated') = 'true'`
 }
 
 export interface ClaimOrderStore {
@@ -219,7 +224,8 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                       readsVersions: true,
                       compares: true,
                       runsCommands: true,
-                      readsProfiles: true
+                      readsProfiles: true,
+                      isolates: true
                     },
                     now
                   ),

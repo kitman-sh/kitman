@@ -393,7 +393,10 @@ type AnswerRecord = {
 
 type WaitRecord = Pick<EventWaitLaunch, 'step' | 'event' | 'filter' | 'since' | 'or' | 'timeoutMillis'>
 
-type VerifyRecord = Pick<VerificationLaunch, 'step' | 'revision' | 'checks' | 'suggested' | 'extra' | 'rerunFailed'>
+type VerifyRecord = Pick<
+  VerificationLaunch,
+  'step' | 'revision' | 'checks' | 'suggested' | 'extra' | 'rerunFailed' | 'isolated'
+>
 
 type DeployRecord = { readonly step: string } & DeployLaunch
 
@@ -875,7 +878,8 @@ const scriptedHost = (
           ...(launch.checks === undefined ? undefined : { checks: launch.checks }),
           ...(launch.suggested === undefined ? undefined : { suggested: launch.suggested }),
           ...(launch.extra === undefined ? undefined : { extra: launch.extra }),
-          ...(launch.rerunFailed === undefined ? undefined : { rerunFailed: launch.rerunFailed })
+          ...(launch.rerunFailed === undefined ? undefined : { rerunFailed: launch.rerunFailed }),
+          ...(launch.isolated === undefined ? undefined : { isolated: launch.isolated })
         })
 
       if (launch.measure !== undefined) {
