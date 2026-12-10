@@ -113,6 +113,8 @@ import {
   type VisionList,
   type VisionCreate,
   type VisionUpdate,
+  type PmStart,
+  type PmRunStarted,
   type Measure,
   type MeasureList,
   type MeasureAdd,
@@ -494,6 +496,8 @@ export type {
   VisionList,
   VisionCreate,
   VisionUpdate,
+  PmStart,
+  PmRunStarted,
   Measure,
   MeasureList,
   MeasureAdd,
@@ -991,6 +995,22 @@ export class KitmanClient {
 
   unlinkVisionMission(workspaceId: string, visionId: string, missionId: string): Promise<Vision> {
     return this.run(this.effectClient.unlinkVisionMission(workspaceId, visionId, missionId))
+  }
+
+  startVisionPm(workspaceId: string, visionId: string, input: PmStart = {}): Promise<PmRunStarted> {
+    return this.run(this.effectClient.startVisionPm(workspaceId, visionId, input))
+  }
+
+  stopVisionPm(workspaceId: string, visionId: string): Promise<PmRunStarted> {
+    return this.run(this.effectClient.stopVisionPm(workspaceId, visionId))
+  }
+
+  startMissionPm(workspaceId: string, missionId: string, input: PmStart = {}): Promise<PmRunStarted> {
+    return this.run(this.effectClient.startMissionPm(workspaceId, missionId, input))
+  }
+
+  stopMissionPm(workspaceId: string, missionId: string): Promise<PmRunStarted> {
+    return this.run(this.effectClient.stopMissionPm(workspaceId, missionId))
   }
 
   addMissionMember(workspaceId: string, missionId: string, input: { readonly userId: string }): Promise<Project> {

@@ -131,6 +131,7 @@ import {
 import { activitySucceeded, runGraphOf, runGraphsOf, stoppedByFirst, succeeded } from './run-graph'
 import { listRuns, type RunListInput } from './run-list'
 import { lockedUnsettled, pauseIn, recordControlEvent, unpauseIn } from './run-pause'
+import { retakePmIn } from './pm'
 import { childRunsOf, type ChildRun } from './program-run/child-runs'
 import { runHeaderOf } from './run-header'
 import { questionFromRow, runFromRow } from './run.service'
@@ -632,6 +633,7 @@ const resumeIn = (tx: Transaction, runId: string): Effect.Effect<typeof runs.$in
 
     if (run.notResumableReason !== null) return yield* new ApplicationError('run_not_resumable', run.notResumableReason)
     yield* refuseTakenBranch(tx, run)
+    yield* retakePmIn(tx, run)
     const now = yield* currentDate
 
     const resolved = new Set<string>()

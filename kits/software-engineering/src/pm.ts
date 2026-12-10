@@ -1,0 +1,253 @@
+import {
+  action,
+  type ActionSubjectType,
+  claimMissionPm,
+  defineLoop,
+  getMission,
+  listMissions,
+  nextEvents,
+  pauseChild,
+  type RecordedEvent,
+  releaseMissionPm,
+  resumeChild,
+  runSettledEvent,
+  startChild,
+  stopChild
+} from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import { flow } from 'effect/Function'
+import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
+import pmMission from './pm-mission'
+
+const Input = Schema.Struct({
+  visionId: Schema.optional(Schema.String).annotate({ description: 'The Vision whose Missions the PM drives.' }),
+  missionId: Schema.optional(Schema.String).annotate({
+    description: 'The standalone Mission the PM drives, one that serves no Vision.'
+  })
+})
+
+const Output = Schema.Struct({
+  status: Schema.Literals(['completed', 'canceled']).annotate({
+    description: 'Whether its Vision or standalone Mission completed or was canceled.'
+  }),
+  reason: Schema.String.annotate({ description: 'Why the PM ended.' })
+})
+
+export class PmSubjectMissing extends Schema.TaggedError<PmSubjectMissing>()('PmSubjectMissing', {
+  message: Schema.String
+}) {}
+
+/** The Events the PM reads: its Missions' and Vision's changes, and its Child Runs settling. */
+export const pmEventTypes = [
+  'mission.status_changed',
+  'mission.vision_changed',
+  'mission.completed',
+  'vision.status_changed',
+  runSettledEvent
+] as const
+
+/** A Mission's Child Run, while it drives it. */
+type Driving = { readonly runId: string; paused: boolean }
+
+const text = flow(Schema.decodeUnknownOption(Schema.String), Option.getOrUndefined)
+
+/**
+ * The PM Loop of a Vision or a standalone Mission: one Child Run of `pm-mission` drives each of its active Missions,
+ * started when the Mission first becomes active, paused and resumed with it, and stopped when it is canceled or leaves
+ * the Vision. It completes once its subject completed and its Child Runs settled.
+ */
+export default defineLoop({
+  id: 'pm',
+  version: '1.0.0',
+  title: 'PM',
+  description:
+    "Drives a Vision's Missions, or a standalone Mission, each as one Child Run that follows the Mission's status.",
+  intent: {
+    goal: 'Drive each active Mission of its Vision, or its standalone Mission, as exactly one Child Run.',
+    doneWhen: ["The Output's `status` is one of `completed` and `canceled`, and its `reason` says why the PM ended."]
+  },
+  input: Input,
+  output: Output,
+  agents: { pm: 'pm' },
+  checkout: 'none',
+  capabilities: ['call'],
+  calls: () => [pmMission],
+  run: ({ visionId, missionId }) =>
+    Effect.gen(function* () {
+      if ((visionId === undefined) === (missionId === undefined))
+        return yield* new PmSubjectMissing({ message: 'A PM drives either a Vision or a standalone Mission' })
+
+      const snapshot = yield* listMissions(
+        'missions',
+        visionId === undefined ? { missionId: missionId ?? '' } : { visionId }
+      )
+
+      const driving = new Map<string, Driving>()
+      /** How many Child Runs each Mission has had, which names the next. */
+      const started = new Map<string, number>()
+      const ours = new Set(snapshot.missions.map(mission => mission.id))
+      let self: string | undefined
+      let cursor = snapshot.cursor
+      let ended: 'completed' | 'canceled' | undefined
+
+      const journal = (
+        name: string,
+        kind: string,
+        subject: { type: ActionSubjectType; id: string },
+        reason: string,
+        at?: string
+      ) => action(name, { v: 1, kind, subject, reason, ...(at === undefined ? undefined : { at }) })
+
+      /** Starts a Child Run that reads its Mission's Events from `after`, the Event or snapshot that started it. */
+      const start = (id: string, reason: string, after: number, at?: string) =>
+        Effect.gen(function* () {
+          const count = (started.get(id) ?? 0) + 1
+          const name = count === 1 ? `mission:${id}` : `mission:${id}#${count}`
+
+          started.set(id, count)
+
+          const child = yield* startChild(name, pmMission, { missionId: id, after })
+
+          self = child.parentRunId
+          driving.set(id, { runId: child.runId, paused: false })
+          yield* claimMissionPm(`claim:${name}`, id, child.runId)
+          yield* journal(`child_started:${name}`, 'child_started', { type: 'mission', id }, reason, at)
+        })
+
+      const stop = (id: string, reason: string, at?: string) =>
+        Effect.gen(function* () {
+          const child = driving.get(id)
+
+          if (child === undefined) return
+
+          const name = `${id}:${child.runId}`
+
+          yield* stopChild(`stop:${name}`, child.runId, reason)
+          yield* releaseMissionPm(`release:${name}`, id, child.runId)
+          driving.delete(id)
+          yield* journal(`child_stopped:${name}`, 'child_stopped', { type: 'mission', id }, reason, at)
+        })
+
+      const pause = (id: string, sequence: number, reason: string, at: string) =>
+        Effect.gen(function* () {
+          const child = driving.get(id)
+
+          if (child === undefined || child.paused) return
+
+          yield* pauseChild(`pause:${id}:${sequence}`, child.runId, reason)
+          child.paused = true
+          yield* journal(`child_paused:${id}:${sequence}`, 'child_paused', { type: 'mission', id }, reason, at)
+        })
+
+      const resume = (id: string, sequence: number, reason: string, at: string) =>
+        Effect.gen(function* () {
+          const child = driving.get(id)
+
+          if (child === undefined || !child.paused) return
+
+          yield* resumeChild(`resume:${id}:${sequence}`, child.runId, reason)
+          child.paused = false
+          yield* journal(`child_resumed:${id}:${sequence}`, 'child_resumed', { type: 'mission', id }, reason, at)
+        })
+
+      for (const mission of snapshot.missions)
+        if (mission.status === 'active') yield* start(mission.id, `Mission ${mission.name} is active`, snapshot.cursor)
+
+      /** Follows one Mission's status: a first activation starts its Child Run, a pause pauses it, a cancel stops it. */
+      const followStatus = (id: string, to: string, event: RecordedEvent) => {
+        const at = event.occurredAt
+
+        if (to === 'active')
+          return driving.has(id)
+            ? resume(id, event.sequence, 'Its Mission was resumed', at)
+            : start(id, 'Its Mission became active', event.sequence, at)
+
+        if (to === 'paused') return pause(id, event.sequence, 'Its Mission was paused', at)
+
+        if (to === 'canceled') return stop(id, 'Its Mission was canceled', at)
+
+        return Effect.void
+      }
+
+      const handle = (event: RecordedEvent) =>
+        Effect.gen(function* () {
+          const data = event.data
+          const id = text(data.missionId)
+
+          switch (event.type) {
+            case 'mission.status_changed': {
+              const to = text(data.to)
+
+              if (id !== undefined && to !== undefined && ours.has(id)) yield* followStatus(id, to, event)
+
+              if (missionId !== undefined && id === missionId && to === 'canceled') ended = 'canceled'
+
+              return
+            }
+
+            case 'mission.vision_changed': {
+              if (visionId === undefined || id === undefined) return
+
+              if (text(data.from) === visionId && text(data.to) !== visionId) {
+                ours.delete(id)
+                yield* stop(id, 'Its Mission left the Vision', event.occurredAt)
+              }
+
+              if (text(data.to) === visionId && !ours.has(id)) {
+                ours.add(id)
+
+                const joined = yield* getMission(`joined:${id}:${event.sequence}`, id)
+
+                if (joined.status === 'active')
+                  yield* start(id, 'An active Mission joined the Vision', event.sequence, event.occurredAt)
+              }
+
+              return
+            }
+
+            case 'mission.completed': {
+              if (missionId !== undefined && id === missionId) ended = 'completed'
+
+              return
+            }
+
+            case 'vision.status_changed': {
+              if (visionId === undefined || text(data.visionId) !== visionId) return
+
+              const to = text(data.to)
+
+              if (to === 'completed') ended = 'completed'
+
+              if (to === 'canceled') {
+                ended = 'canceled'
+
+                for (const id of Array.from(driving.keys()))
+                  yield* stop(id, 'Its Vision was canceled', event.occurredAt)
+              }
+
+              return
+            }
+
+            case runSettledEvent: {
+              if (self === undefined || text(data.parentRunId) !== self) return
+
+              for (const [id, child] of driving) if (child.runId === text(data.runId)) driving.delete(id)
+            }
+          }
+        })
+
+      for (let round = 1; ended === undefined || driving.size > 0; round++) {
+        const read = yield* nextEvents(`events:${round}`, { types: pmEventTypes, after: cursor })
+
+        cursor = read.cursor
+
+        for (const event of read.events) yield* handle(event)
+      }
+
+      const status = ended ?? 'completed'
+      const subject = visionId === undefined ? 'Mission' : 'Vision'
+
+      return { status, reason: `Its ${subject} was ${status} and its Child Runs settled` }
+    })
+})

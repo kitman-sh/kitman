@@ -42,6 +42,7 @@ const efforts = new Map([
   ['researcher', 'high'],
   ['reviewer', 'high'],
   ['writer', 'medium'],
+  ['pm', 'high'],
   // These extend another of the Kit's Agents and take its effort, but for the planned-implementer's own.
   ['planned-implementer', 'low'],
   ['code-reviewer', 'high'],
@@ -327,6 +328,14 @@ const declaredIntents = {
   'mission-update': {
     goal: "Draft the Mission's next Update from its recent Runs and Task changes, for a person to post; draft nothing when nothing happened.",
     doneWhen: ['The Output has `draftId` and `health`, or neither because nothing happened since the last Update.']
+  },
+  pm: {
+    goal: 'Drive each active Mission of its Vision, or its standalone Mission, as exactly one Child Run.',
+    doneWhen: ["The Output's `status` is one of `completed` and `canceled`, and its `reason` says why the PM ended."]
+  },
+  'pm-mission': {
+    goal: "Follow one Mission's Events for its PM until it completes.",
+    doneWhen: ["The Output's `status` is `completed`, and its `reason` says it handled its Mission's completion."]
   },
   release: {
     goal: "Release the merged work it was started for: cut the next version, publish it, and deploy it where the repository's Deploy Targets say, or say why it stopped.",
@@ -664,6 +673,17 @@ const endings = {
       ]
     ],
     outputs: { drafted: { draftId: 'draft-1', health: 'on_track' }, 'nothing to draft': {} }
+  }),
+  pm: endingsOf({
+    conditions: [endedWith('reason')],
+    outputs: {
+      completed: { status: 'completed', reason: 'Its Vision was completed and its Child Runs settled' },
+      canceled: { status: 'canceled', reason: 'Its Vision was canceled and its Child Runs settled' }
+    }
+  }),
+  'pm-mission': endingsOf({
+    conditions: [endedWith('reason')],
+    outputs: { completed: { missionId: 'mission-1', status: 'completed', reason: 'Its Mission completed' } }
   }),
   release: endingsOf({
     conditions: [

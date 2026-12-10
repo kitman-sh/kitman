@@ -28,6 +28,7 @@ import {
 } from './mission-event-names'
 import type { Transaction } from './program-journal'
 import { missionCorrelation, pmEvent } from './pm-event-envelope'
+import { followPmSubjectIn } from './pm'
 
 export const missionStatusChangedEvent = 'mission.status_changed'
 
@@ -153,7 +154,15 @@ const recorderOn = (tx: Transaction, notifications: typeof Notifications.Service
     completed: (completed: MissionCompleted) => record(completedEvent(completed)),
     statusChanged: (changed: MissionFieldChanged) =>
       Effect.flatMap(visionOf(tx, changed.missionId), visionId =>
-        record(changedEvent(missionStatusChangedEvent, changed, visionId))
+        Effect.andThen(
+          record(changedEvent(missionStatusChangedEvent, changed, visionId)),
+          visionId === undefined
+            ? followPmSubjectIn(tx, { kind: 'mission', id: changed.missionId }, changed).pipe(
+                Effect.provideService(Notifications, notifications),
+                Effect.orDie
+              )
+            : Effect.void
+        )
       ),
     leadChanged: (changed: MissionFieldChanged) =>
       Effect.flatMap(visionOf(tx, changed.missionId), visionId =>

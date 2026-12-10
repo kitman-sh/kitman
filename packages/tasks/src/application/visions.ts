@@ -13,6 +13,7 @@ import {
   VisionNotFound,
   VisionOwnerNotAllowed,
   visionRollup,
+  MissionHasOwnPm,
   type LastMember,
   MemberNotInWorkspace,
   membersWithout,
@@ -142,9 +143,10 @@ export class VisionCommands extends Context.Service<
     /** Deletes the Vision and its measures; the Projects it grouped stay. For its owner or an admin, in person. */
     readonly delete: (input: OfVision & ByActor) => Effect.Effect<void, VisionNotFound | VisionDeleteNotAllowed>
     /** Changing the Vision of a Mission that has a lead or serves a Vision is for its lead, that Vision's owner or an admin. */
+    /** A Mission with its own PM joins no Vision until that PM is turned off. */
     readonly linkProject: (
       input: OfLink
-    ) => Effect.Effect<VisionView, VisionNotFound | MissionNotFound | MissionLinkNotAllowed>
+    ) => Effect.Effect<VisionView, VisionNotFound | MissionNotFound | MissionLinkNotAllowed | MissionHasOwnPm>
     readonly unlinkProject: (
       input: OfLink
     ) => Effect.Effect<VisionView, VisionNotFound | MissionNotFound | MissionLinkNotAllowed>
@@ -297,17 +299,17 @@ export const VisionCommandsLive = Layer.effect(
     /** The Vision's owner reviews its Missions' Memory, so a Mission already led or served keeps who it serves unless they agree. */
     const refuseRelink = (input: OfLink, vision: Vision, change: 'link' | 'unlink') =>
       Effect.gen(function* () {
-        const { leadId, served } = yield* visions.assignment(vision, input.projectId)
+        const { leadId, served, pmRunId } = yield* visions.assignment(vision, input.projectId)
         const changes = change === 'link' ? served?.id !== vision.id : served?.id === vision.id
 
-        if (!changes || (leadId === undefined && served === undefined)) return
+        if (!changes || (leadId === undefined && served === undefined)) return { changes, pmRunId }
 
         const person = input.actor.type === 'human' ? input.actor.id : input.actor.onBehalfOf
 
         if (person !== undefined) {
-          if (person === leadId || person === served?.ownerId) return
+          if (person === leadId || person === served?.ownerId) return { changes, pmRunId }
 
-          if ((yield* directory.adminsOf(input.workspaceId)).includes(UserId.make(person))) return
+          if ((yield* directory.adminsOf(input.workspaceId)).includes(UserId.make(person))) return { changes, pmRunId }
         }
 
         return yield* new MissionLinkNotAllowed({ projectId: input.projectId })
@@ -491,7 +493,10 @@ export const VisionCommandsLive = Layer.effect(
             const vision = yield* visionIn(visions, input.workspaceId, input.visionId)
 
             yield* projectIn(input.workspaceId, input.projectId)
-            yield* refuseRelink(input, vision, 'link')
+            const { changes, pmRunId } = yield* refuseRelink(input, vision, 'link')
+
+            if (changes && pmRunId !== undefined)
+              return yield* new MissionHasOwnPm({ missionId: input.projectId, runId: pmRunId })
             // Before the Mission row it writes, as recording its Vision change takes it.
             yield* completion.lock(input.workspaceId)
 

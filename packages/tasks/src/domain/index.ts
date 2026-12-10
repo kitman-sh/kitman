@@ -6,6 +6,8 @@ export * from './ids'
 
 export * from './vision'
 
+export * from './pm'
+
 export * from './measure'
 
 export * from './catalog-measure'

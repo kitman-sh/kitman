@@ -18,6 +18,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   vector,
   type AnyPgColumn
@@ -709,6 +710,13 @@ export const missions = pgTable(
       .on(table.gateTaskId)
       .where(sql`${table.gateTaskId} IS NOT NULL`),
     index('missions_vision_idx').on(table.visionId),
+    // Partial, as most Missions have no PM: a settling Run looks up what it held by them.
+    index('missions_pm_run_idx')
+      .on(table.pmRunId)
+      .where(sql`${table.pmRunId} IS NOT NULL`),
+    index('missions_pm_child_run_idx')
+      .on(table.pmChildRunId)
+      .where(sql`${table.pmChildRunId} IS NOT NULL`),
     uniqueIndex('missions_proposal_uidx')
       .on(table.proposalId)
       .where(sql`${table.proposalId} IS NOT NULL`),
@@ -836,8 +844,39 @@ export const visions = pgTable(
   },
   table => [
     index('visions_workspace_idx').on(table.workspaceId),
+    index('visions_pm_run_idx')
+      .on(table.pmRunId)
+      .where(sql`${table.pmRunId} IS NOT NULL`),
     check('visions_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 120`),
     check('visions_status_check', sql`${table.status} IN ('planned', 'active', 'paused', 'completed', 'canceled')`)
+  ]
+)
+
+/** Every PM Run a Vision or a standalone Mission has had, for its history and spend. */
+export const pmRuns = pgTable(
+  'pm_runs',
+  {
+    runId: text('run_id')
+      .primaryKey()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    visionId: text('vision_id').references(() => visions.id, { onDelete: 'set null' }),
+    missionId: text('mission_id').references((): AnyPgColumn => missions.id, { onDelete: 'set null' }),
+    /** The person who turned it on, and the key their turn on of this subject gave, which a retry finds it by. */
+    startedBy: text('started_by').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    startedAt: timestamp('started_at', { withTimezone: true }).defaultNow().notNull(),
+    /** When the Run settled; null while it drives. */
+    endedAt: timestamp('ended_at', { withTimezone: true })
+  },
+  table => [
+    index('pm_runs_vision_idx').on(table.visionId),
+    index('pm_runs_mission_idx').on(table.missionId),
+    unique('pm_runs_start_unique')
+      .on(table.workspaceId, table.startedBy, table.idempotencyKey, table.visionId, table.missionId)
+      .nullsNotDistinct()
   ]
 )
 

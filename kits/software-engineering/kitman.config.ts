@@ -9,6 +9,8 @@ import {
   firewatch,
   plan,
   missionUpdate,
+  pm,
+  pmMission,
   release,
   releaseSet,
   research,
@@ -219,6 +221,8 @@ export default defineKit({
     firewatch,
     plan,
     missionUpdate,
+    pm,
+    pmMission,
     release,
     releaseSet,
     research,
@@ -289,7 +293,8 @@ export default defineKit({
       skills: ['research'],
       instructions: { file: 'agents/researcher.md' }
     },
-    writer: { effort: 'medium', fallbacks, instructions: { file: 'agents/writer.md' } }
+    writer: { effort: 'medium', fallbacks, instructions: { file: 'agents/writer.md' } },
+    pm: { effort: 'high', fallbacks, instructions: { file: 'agents/pm.md' } }
   },
   setup: {
     instructions: 'INSTRUCTIONS.md',

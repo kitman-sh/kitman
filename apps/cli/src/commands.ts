@@ -276,6 +276,7 @@ import {
 import { missionNoun } from './mission-noun'
 import { validateCommand } from './validate'
 import { visionCommand } from './vision-commands'
+import { pmCommand } from './pm-commands'
 import type * as TuiModule from './tui/index'
 
 type CommandFlags = {
@@ -551,6 +552,8 @@ export function runEffect(args: readonly string[]) {
     if (command === missionNoun.command) return yield* missionCommand(args)
 
     if (command === 'vision') return yield* visionCommand(args)
+
+    if (command === 'pm') return yield* pmCommand(args)
 
     if (command === 'deploy-target') return yield* deployTargetCommand(args)
 

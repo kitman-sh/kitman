@@ -1,0 +1,322 @@
+import { describe, expect, it } from 'bun:test'
+import { actionsOfJournal, testLoop, type PmMission, type RecordedEvent } from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
+import pm from './pm'
+import pmMission from './pm-mission'
+
+const visionId = 'vision-1'
+
+const mission = (id: string, status: string, fields: Partial<PmMission> = {}): PmMission => ({
+  id,
+  name: id,
+  status,
+  gateReady: false,
+  ...fields
+})
+
+let sequence = 100
+
+const event = (type: string, data: RecordedEvent['data']): RecordedEvent => {
+  sequence += 1
+
+  return {
+    sequence,
+    id: `${type}:${sequence}`,
+    type,
+    occurredAt: `2026-12-10T10:00:${String(sequence % 60).padStart(2, '0')}.000Z`,
+    correlation: Object.fromEntries(
+      ['missionId', 'visionId'].flatMap(key =>
+        Option.match(Schema.decodeUnknownOption(Schema.String)(data[key]), {
+          onNone: () => [],
+          onSome: value => [[key, value]]
+        })
+      )
+    ),
+    data
+  }
+}
+
+const statusChanged = (missionId: string, from: string, to: string, vision: string | undefined = visionId) =>
+  event('mission.status_changed', { missionId, ...(vision === undefined ? undefined : { visionId: vision }), from, to })
+
+const visionStatus = (from: string, to: string) => event('vision.status_changed', { visionId, from, to })
+
+const listed = (...missions: readonly PmMission[]) => ({ missions: { missions, cursor: 100 } })
+
+const childOf = (missionId: string, name = `mission:${missionId}`) => `test-child/pm-mission/${name}`
+
+const actionKinds = (journal: Parameters<typeof actionsOfJournal>[0]) =>
+  actionsOfJournal(journal).map(({ entry }) => `${entry.kind} ${entry.subject.id}`)
+
+const startedSteps = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }) =>
+  ran.steps.filter(step => step.kind === 'start_child').map(step => step.name)
+
+const run = (script: Parameters<typeof testLoop>[1]) => Effect.runPromise(testLoop(pm, script))
+
+describe('pm on a Vision', () => {
+  it('starts one Child Run for the active Mission, one when the planned one becomes active, and none twice on replay', async () => {
+    const script = {
+      input: { visionId },
+      hostSteps: listed(mission('active-1', 'active', { visionId }), mission('planned-1', 'planned', { visionId })),
+      recordedEvents: [statusChanged('planned-1', 'planned', 'active'), visionStatus('active', 'canceled')]
+    }
+
+    const ran = await run(script)
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(ran.result).toEqual(
+      Exit.succeed({ status: 'canceled', reason: 'Its Vision was canceled and its Child Runs settled' })
+    )
+    expect(startedSteps(ran)).toEqual(['mission:active-1', 'mission:planned-1'])
+    expect(ran.steps.filter(step => step.kind === 'claim_mission_pm').map(step => step.name)).toEqual([
+      'claim:mission:active-1',
+      'claim:mission:planned-1'
+    ])
+
+    const replayed = await run({ ...script, journal: ran.journal })
+
+    expect(startedSteps(replayed)).toEqual(startedSteps(ran))
+    expect(replayed.childRuns).toHaveLength(2)
+    expect(replayed.activities).toEqual([])
+    expect(replayed.result).toEqual(ran.result)
+  })
+
+  it('journals child_started as a v1 action that reads back with its kind, subject and reason', async () => {
+    const ran = await run({
+      input: { visionId },
+      hostSteps: listed(mission('active-1', 'active', { visionId })),
+      recordedEvents: [visionStatus('active', 'canceled')]
+    })
+
+    const [started] = actionsOfJournal(ran.journal.activities)
+
+    expect(started).toEqual({
+      step: 'child_started:mission:active-1',
+      entry: {
+        v: 1,
+        at: expect.any(String),
+        kind: 'child_started',
+        subject: { type: 'mission', id: 'active-1' },
+        reason: 'Mission active-1 is active'
+      }
+    })
+  })
+
+  it("pauses a paused Mission's Child Run while its sibling runs on, resumes the same one, and stops it when canceled", async () => {
+    const ran = await run({
+      input: { visionId },
+      hostSteps: listed(mission('m-1', 'active', { visionId }), mission('m-2', 'active', { visionId })),
+      recordedEvents: [
+        statusChanged('m-1', 'active', 'paused'),
+        statusChanged('m-1', 'paused', 'active'),
+        statusChanged('m-1', 'active', 'canceled'),
+        visionStatus('active', 'canceled')
+      ]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(startedSteps(ran)).toEqual(['mission:m-1', 'mission:m-2'])
+
+    const pausedOne = ran.steps.find(step => step.kind === 'pause_child')
+    const resumedOne = ran.steps.find(step => step.kind === 'resume_child')
+
+    expect(pausedOne).toMatchObject({ status: 'succeeded', result: { runId: childOf('m-1'), paused: true } })
+    expect(resumedOne).toMatchObject({ status: 'succeeded', result: { runId: childOf('m-1'), paused: false } })
+    expect(ran.steps.filter(step => step.kind === 'pause_child')).toHaveLength(1)
+    expect(actionKinds(ran.journal.activities)).toEqual([
+      'child_started m-1',
+      'child_started m-2',
+      'child_paused m-1',
+      'child_resumed m-1',
+      'child_stopped m-1',
+      'child_stopped m-2'
+    ])
+    expect(ran.steps.filter(step => step.kind === 'release_mission_pm').map(step => step.name)).toEqual([
+      `release:m-1:${childOf('m-1')}`,
+      `release:m-2:${childOf('m-2')}`
+    ])
+  })
+
+  it('pauses, resumes and pauses again a Mission whose changes arrive in one read', async () => {
+    const ran = await run({
+      input: { visionId },
+      hostSteps: listed(mission('m-1', 'active', { visionId })),
+      recordedEvents: [
+        statusChanged('m-1', 'active', 'paused'),
+        statusChanged('m-1', 'paused', 'active'),
+        statusChanged('m-1', 'active', 'paused'),
+        visionStatus('active', 'canceled')
+      ]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(ran.steps.filter(step => step.kind === 'pause_child')).toHaveLength(2)
+    expect(actionKinds(ran.journal.activities)).toEqual([
+      'child_started m-1',
+      'child_paused m-1',
+      'child_resumed m-1',
+      'child_paused m-1',
+      'child_stopped m-1'
+    ])
+  })
+
+  it("stops a Mission's Child Run when the Mission leaves the Vision, and its sibling keeps running", async () => {
+    const ran = await run({
+      input: { visionId },
+      hostSteps: listed(mission('m-1', 'active', { visionId }), mission('m-2', 'active', { visionId })),
+      recordedEvents: [
+        event('mission.vision_changed', { missionId: 'm-1', from: visionId }),
+        statusChanged('m-1', 'active', 'paused', undefined),
+        visionStatus('active', 'canceled')
+      ]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+
+    const stopped = ran.steps.filter(step => step.kind === 'stop_child')
+
+    expect(stopped.map(step => step.name)).toEqual([`stop:m-1:${childOf('m-1')}`, `stop:m-2:${childOf('m-2')}`])
+    // A Mission that left is no longer the PM's: its later pause pauses nothing.
+    expect(ran.steps.filter(step => step.kind === 'pause_child')).toEqual([])
+    expect(actionKinds(ran.journal.activities)).toEqual([
+      'child_started m-1',
+      'child_started m-2',
+      'child_stopped m-1',
+      'child_stopped m-2'
+    ])
+  })
+
+  it('starts a Child Run for an active Mission that joins the Vision', async () => {
+    const joined = event('mission.vision_changed', { missionId: 'm-3', to: visionId })
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        ...listed(),
+        [`joined:m-3:${joined.sequence}`]: {
+          ...mission('m-3', 'active', { visionId }),
+          may: { updateTargetDate: false, moveGateToPickup: false }
+        }
+      },
+      recordedEvents: [joined, visionStatus('active', 'canceled')]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(startedSteps(ran)).toEqual(['mission:m-3'])
+  })
+
+  it('completes once its Vision completed and its Child Runs settled', async () => {
+    const ran = await run({
+      input: { visionId },
+      hostSteps: listed(mission('m-1', 'active', { visionId })),
+      recordedEvents: [visionStatus('active', 'completed')],
+      childSettlements: {
+        'mission:m-1': {
+          status: 'completed',
+          output: { missionId: 'm-1', status: 'completed', reason: 'Its Mission completed' }
+        }
+      }
+    })
+
+    expect(ran.result).toEqual(expect.objectContaining({ value: expect.objectContaining({ status: 'completed' }) }))
+    expect(ran.childRuns.map(child => child.status)).toEqual(['completed'])
+  })
+})
+
+describe('pm on a standalone Mission', () => {
+  it('starts its Child Run when the Mission becomes active, and completes after the Child Run settles', async () => {
+    const missionId = 'solo'
+
+    const recordedEvents = [
+      statusChanged(missionId, 'planned', 'active', undefined),
+      event('mission.completed', { missionId, by: 'auto' })
+    ]
+
+    const ran = await run({
+      input: { missionId },
+      hostSteps: listed(mission(missionId, 'planned')),
+      recordedEvents,
+      childSettlements: {
+        'mission:solo': {
+          status: 'completed',
+          output: { missionId, status: 'completed', reason: 'Its Mission completed' }
+        }
+      }
+    })
+
+    expect(ran.result).toEqual(expect.objectContaining({ value: expect.objectContaining({ status: 'completed' }) }))
+    expect(startedSteps(ran)).toEqual(['mission:solo'])
+    expect(ran.childRuns.map(child => child.status)).toEqual(['completed'])
+
+    // pm starts the Child Run after its activation, so it reads mission.completed from the same batch and ends.
+    const child = await Effect.runPromise(
+      testLoop(pmMission, { input: { missionId, after: recordedEvents[0]?.sequence ?? 0 }, recordedEvents })
+    )
+
+    expect(child.result).toEqual(Exit.succeed({ missionId, status: 'completed', reason: 'Its Mission completed' }))
+  })
+
+  it('refuses an Input with neither a Vision nor a Mission', async () => {
+    const ran = await run({ input: {} })
+
+    expect(Exit.isFailure(ran.result)).toBe(true)
+  })
+})
+
+describe('pm-mission', () => {
+  const missionId = 'solo'
+
+  it('journals each Event of its Mission as an action, and handles mission.completed before it ends', async () => {
+    const ran = await Effect.runPromise(
+      testLoop(pmMission, {
+        input: { missionId, after: 100 },
+        recordedEvents: [
+          event('task.state_changed', { taskId: 'task-1', missionId }),
+          event('mission.completed', { missionId, by: 'auto' })
+        ]
+      })
+    )
+
+    expect(ran.result).toEqual(Exit.succeed({ missionId, status: 'completed', reason: 'Its Mission completed' }))
+    expect(actionsOfJournal(ran.journal.activities).map(({ entry }) => [entry.kind, entry.subject])).toEqual([
+      ['task.state_changed', { type: 'mission', id: missionId }],
+      ['mission.completed', { type: 'mission', id: missionId }]
+    ])
+  })
+
+  it('resumed from its checkpoint, handles the Event it had read and not yet handled, and runs nothing twice', async () => {
+    const script = {
+      input: { missionId, after: 100 },
+      recordedEvents: [
+        event('task.state_changed', { taskId: 'task-1', missionId }),
+        event('mission.completed', { missionId, by: 'auto' })
+      ]
+    }
+
+    const first = await Effect.runPromise(testLoop(pmMission, script))
+    const [handled] = actionsOfJournal(first.journal.activities)
+
+    // Held after its read and its first handler: the checkpoint a pause keeps.
+    const checkpoint = {
+      ...first.journal,
+      activities: Object.fromEntries(
+        Object.entries(first.journal.activities).filter(
+          ([key]) => key.startsWith('next_events/') || key.startsWith(`action/${handled?.step}/`)
+        )
+      )
+    }
+
+    const resumed = await Effect.runPromise(testLoop(pmMission, { ...script, journal: checkpoint }))
+
+    expect(resumed.result).toEqual(Exit.succeed({ missionId, status: 'completed', reason: 'Its Mission completed' }))
+    expect(resumed.activities.filter(name => name.startsWith('next_events'))).toEqual([])
+    expect(resumed.activities.filter(name => name.startsWith('action/'))).toHaveLength(1)
+    expect(actionsOfJournal(resumed.journal.activities).map(({ entry }) => entry.kind)).toEqual([
+      'task.state_changed',
+      'mission.completed'
+    ])
+  })
+})

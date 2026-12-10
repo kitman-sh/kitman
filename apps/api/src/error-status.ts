@@ -34,6 +34,12 @@ import {
   type LeadTransferNotAllowed,
   type VisionDeleteNotAllowed,
   type MissionLinkNotAllowed,
+  type MissionHasOwnPm,
+  type PmAlreadyOn,
+  type PmMissionInVision,
+  type PmNotAllowed,
+  type PmNotOn,
+  type PmSubjectClosed,
   type LabelNameTaken,
   type RelationError,
   type SavedViewNotFound,
@@ -234,6 +240,12 @@ const domainErrorStatuses: Record<
     | LeadTransferNotAllowed
     | VisionDeleteNotAllowed
     | MissionLinkNotAllowed
+    | MissionHasOwnPm
+    | PmAlreadyOn
+    | PmMissionInVision
+    | PmNotAllowed
+    | PmNotOn
+    | PmSubjectClosed
     | VisionNotFound
     | VisionChanged
     | MeasureNotFound
@@ -281,6 +293,7 @@ const domainErrorStatuses: Record<
   LeadTransferNotAllowed: 403,
   VisionDeleteNotAllowed: 403,
   MissionLinkNotAllowed: 403,
+  PmNotAllowed: 403,
   NotTeamMember: 403,
   TeamNotFound: 404,
   TaskNotFound: 404,
@@ -306,6 +319,11 @@ const domainErrorStatuses: Record<
   GateNotReady: 409,
   GateInProgress: 409,
   VisionChanged: 409,
+  PmAlreadyOn: 409,
+  PmMissionInVision: 409,
+  PmSubjectClosed: 409,
+  PmNotOn: 409,
+  MissionHasOwnPm: 409,
   TaskTypeNameTaken: 409,
   TaskTypeIsDefault: 409,
   RelationExists: 409,

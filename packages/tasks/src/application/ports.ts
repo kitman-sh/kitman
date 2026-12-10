@@ -746,14 +746,19 @@ export class VisionRepository extends Context.Service<
     /** False when the Project did not serve the Vision; not found when the reader can no longer see either side. */
     readonly unlink: (vision: Vision, projectId: MissionId) => Effect.Effect<boolean, VisionNotFound | MissionNotFound>
     /**
-     * The Project's lead and the Vision it serves with that Vision's owner, whether or not the reader can see that Vision;
-     * locked for the transaction as `link` and `unlink` lock it. Not found when the reader can no longer see either side.
+     * The Project's lead, its own PM Run when it has one, and the Vision it serves with that Vision's owner, whether or
+     * not the reader can see that Vision; locked for the transaction as `link` and `unlink` lock it. Not found when the
+     * reader can no longer see either side.
      */
     readonly assignment: (
       vision: Vision,
       projectId: MissionId
     ) => Effect.Effect<
-      { readonly leadId?: UserId; readonly served?: { readonly id: VisionId; readonly ownerId?: UserId } },
+      {
+        readonly leadId?: UserId
+        readonly pmRunId?: string
+        readonly served?: { readonly id: VisionId; readonly ownerId?: UserId }
+      },
       VisionNotFound | MissionNotFound
     >
     /** The Vision each of the Workspace's Projects serves, among those the reader can see. */

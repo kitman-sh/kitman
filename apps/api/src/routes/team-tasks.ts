@@ -115,8 +115,8 @@ import {
   type TaskError,
   type TaskNotFound
 } from '@kitman/tasks/domain'
-import { MissionReleases, RunOperations } from '@kitman/application'
-import { MissionDelivery, TaskThreadEntry, TaskThreadReactionSet } from '@kitman/core'
+import { MissionReleases, ProgramRunStore, RunOperations, type PmSubject } from '@kitman/application'
+import { createId, MissionDelivery, TaskThreadEntry, TaskThreadReactionSet } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { standardSchemaV1 } from '@kitman/core/schema'
@@ -148,6 +148,7 @@ type TaskServices =
   | TaskTemplateCommands
   | TaskTemplateQueries
   | RunOperations
+  | ProgramRunStore
   | TaskThreadService
   | WorkspaceAccessService
   | MissionReleases
@@ -291,6 +292,41 @@ const personOf = (actor: ActorContext, refusal = 'My tasks belong to a person') 
 
   return person === undefined ? Effect.fail(new ForbiddenError(refusal)) : Effect.succeed(person)
 }
+
+/** Turning a PM on or off is a person's own act, never an agent's for them. */
+const pmPersonOf = (actor: ActorContext) =>
+  actor.actorType === 'human'
+    ? Effect.succeed(actor.userId)
+    : Effect.fail(new ForbiddenError('Only a person turns a PM on or off'))
+
+const PmStartBody = Schema.Struct({
+  idempotencyKey: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)).annotate({
+      description: 'A retry with the same key from the same person returns the PM Run the first turn on started.'
+    })
+  )
+})
+
+const PmRunView = Schema.Struct({ runId: Schema.String, status: Schema.String })
+
+const startPm = (actor: ActorContext, workspaceId: string, subject: PmSubject, idempotencyKey: string | undefined) =>
+  Effect.gen(function* () {
+    const personId = yield* pmPersonOf(actor)
+
+    return yield* (yield* ProgramRunStore).startPm({
+      workspaceId,
+      subject,
+      personId,
+      idempotencyKey: idempotencyKey ?? createId()
+    })
+  })
+
+const stopPm = (actor: ActorContext, workspaceId: string, subject: PmSubject) =>
+  Effect.gen(function* () {
+    const personId = yield* pmPersonOf(actor)
+
+    return yield* (yield* ProgramRunStore).stopPm({ workspaceId, subject, personId })
+  })
 
 const viewerOf = (actor: ActorContext) => personOf(actor, 'Saved Views belong to a person')
 
@@ -1312,6 +1348,68 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
       detail: {
         description:
           'Record a value of a measure as at a time no later than now, now when left out. A newest value that differs from the one before it records vision.measure_moved.'
+      }
+    }
+  )
+  .post(
+    '/workspaces/:workspaceId/visions/:visionId/pm',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        startPm(actor, params.workspaceId, { kind: 'vision', id: params.visionId }, body.idempotencyKey)
+      ),
+    {
+      params: VisionParams,
+      body: standard(PmStartBody),
+      response: { 200: standard(PmRunView) },
+      detail: {
+        description:
+          "Turn on the Vision's PM: one PM Run, owned by you, that drives each of its active Missions as a Child Run. For its owner or a Workspace admin, in person. Refused with PmAlreadyOn naming the PM Run it has, and with PmSubjectClosed for a completed or canceled Vision."
+      }
+    }
+  )
+  .delete(
+    '/workspaces/:workspaceId/visions/:visionId/pm',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        stopPm(actor, params.workspaceId, { kind: 'vision', id: params.visionId })
+      ),
+    {
+      params: VisionParams,
+      response: { 200: standard(PmRunView) },
+      detail: {
+        description:
+          "Turn off the Vision's PM: cancels its PM Run and the Child Runs driving its Missions, as abandoned. For its owner or a Workspace admin, in person."
+      }
+    }
+  )
+  .post(
+    '/workspaces/:workspaceId/missions/:missionId/pm',
+    ({ params, body, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        startPm(actor, params.workspaceId, { kind: 'mission', id: params.projectId }, body.idempotencyKey)
+      ),
+    {
+      params: ProjectParams,
+      body: standard(PmStartBody),
+      response: { 200: standard(PmRunView) },
+      detail: {
+        description:
+          'Turn on the PM of a Mission that serves no Vision: one PM Run, owned by you, that drives it as a Child Run. For its lead or a Workspace admin, in person. Refused with PmMissionInVision naming the Vision it serves, PmAlreadyOn naming the PM Run it has, and PmSubjectClosed for a completed or canceled Mission.'
+      }
+    }
+  )
+  .delete(
+    '/workspaces/:workspaceId/missions/:missionId/pm',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        stopPm(actor, params.workspaceId, { kind: 'mission', id: params.projectId })
+      ),
+    {
+      params: ProjectParams,
+      response: { 200: standard(PmRunView) },
+      detail: {
+        description:
+          "Turn off the Mission's own PM: cancels its PM Run and its Child Run, as abandoned. For its lead or a Workspace admin, in person."
       }
     }
   )

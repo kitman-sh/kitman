@@ -131,6 +131,7 @@ export type StepKind =
   | 'let_go'
   | 'first'
   | 'converse'
+  | 'action'
   | HostStepKind
 
 /** A Step a Run took, as its program saw it. */

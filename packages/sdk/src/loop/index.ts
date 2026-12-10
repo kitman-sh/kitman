@@ -47,6 +47,8 @@ export {
 
 export { first, type FirstEntries, type FirstSettled } from './first'
 
+export { action, ActionEntry, type ActionRequest, actionsOfJournal, ActionSubjectType } from './action'
+
 export { nextEvents, type NextEvents, type EventsRead, UnsupportedEventType } from './next-events'
 
 export {

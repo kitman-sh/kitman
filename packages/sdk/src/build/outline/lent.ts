@@ -20,6 +20,7 @@ export const lentSteps = new Map<string, LentStep>(
     applyChange: { name: 0, agent: 1 },
     converse: { name: 0, agent: 1 },
     ask: named,
+    action: named,
     suggestVerification: named,
     waitFor: named,
     nextEvents: named,

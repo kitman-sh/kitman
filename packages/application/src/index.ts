@@ -40,6 +40,8 @@ export * from './github-delivery-operation-plan'
 
 export * from './program-run.store'
 
+export { pmLoop, type PmRun, type PmSubject } from './pm'
+
 export * from './host-effect'
 
 export * from './reported-pipeline'

@@ -1,0 +1,593 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "6a577786-50fd-4026-b632-fec646da71b2",
+  "prevIds": [
+    "a17920f0-0f9d-4b98-9603-485551be78f8"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "pm_runs"
+      ],
+      "writes": [
+        "s|tbl|public.pm_runs",
+        "n|tbl|public.pm_runs",
+        "e|tbl|public.pm_runs",
+        "n|rel|public.pm_runs",
+        "n|type|public.pm_runs",
+        "n|rel|public.pm_runs_pkey",
+        "n|rel|public.pm_runs_start_unique"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "missions",
+        "missions_pm_run_idx"
+      ],
+      "writes": [
+        "s|idx|public.missions_pm_run_idx",
+        "n|idx|public.missions_pm_run_idx",
+        "e|idx|public.missions_pm_run_idx",
+        "n|rel|public.missions_pm_run_idx"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public",
+        "n|col|public.missions.pm_run_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "missions",
+        "missions_pm_child_run_idx"
+      ],
+      "writes": [
+        "s|idx|public.missions_pm_child_run_idx",
+        "n|idx|public.missions_pm_child_run_idx",
+        "e|idx|public.missions_pm_child_run_idx",
+        "n|rel|public.missions_pm_child_run_idx"
+      ],
+      "reads": [
+        "n|tbl|public.missions",
+        "n|sch|public",
+        "n|col|public.missions.pm_child_run_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "pm_runs",
+        "pm_runs_vision_idx"
+      ],
+      "writes": [
+        "s|idx|public.pm_runs_vision_idx",
+        "n|idx|public.pm_runs_vision_idx",
+        "e|idx|public.pm_runs_vision_idx",
+        "n|rel|public.pm_runs_vision_idx"
+      ],
+      "reads": [
+        "n|tbl|public.pm_runs",
+        "n|sch|public",
+        "n|col|public.pm_runs.vision_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "pm_runs",
+        "pm_runs_mission_idx"
+      ],
+      "writes": [
+        "s|idx|public.pm_runs_mission_idx",
+        "n|idx|public.pm_runs_mission_idx",
+        "e|idx|public.pm_runs_mission_idx",
+        "n|rel|public.pm_runs_mission_idx"
+      ],
+      "reads": [
+        "n|tbl|public.pm_runs",
+        "n|sch|public",
+        "n|col|public.pm_runs.mission_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "visions",
+        "visions_pm_run_idx"
+      ],
+      "writes": [
+        "s|idx|public.visions_pm_run_idx",
+        "n|idx|public.visions_pm_run_idx",
+        "e|idx|public.visions_pm_run_idx",
+        "n|rel|public.visions_pm_run_idx"
+      ],
+      "reads": [
+        "n|tbl|public.visions",
+        "n|sch|public",
+        "n|col|public.visions.pm_run_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "pm_runs"
+      ],
+      "writes": [
+        "s|fk|public.pm_runs.pm_runs_run_id_runs_id_fkey",
+        "n|fk|public.pm_runs.pm_runs_run_id_runs_id_fkey",
+        "e|fk|public.pm_runs.pm_runs_run_id_runs_id_fkey",
+        "n|con|public.pm_runs.pm_runs_run_id_runs_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.pm_runs",
+        "n|sch|public",
+        "n|tbl|public.runs",
+        "n|sch|public",
+        "n|col|public.pm_runs.run_id",
+        "n|col|public.runs.id",
+        "e|uniqueness|public.runs.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "pm_runs"
+      ],
+      "writes": [
+        "s|fk|public.pm_runs.pm_runs_workspace_id_organizations_id_fkey",
+        "n|fk|public.pm_runs.pm_runs_workspace_id_organizations_id_fkey",
+        "e|fk|public.pm_runs.pm_runs_workspace_id_organizations_id_fkey",
+        "n|con|public.pm_runs.pm_runs_workspace_id_organizations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.pm_runs",
+        "n|sch|public",
+        "n|tbl|public.organizations",
+        "n|sch|public",
+        "n|col|public.pm_runs.workspace_id",
+        "n|col|public.organizations.id",
+        "e|uniqueness|public.organizations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "pm_runs"
+      ],
+      "writes": [
+        "s|fk|public.pm_runs.pm_runs_vision_id_visions_id_fkey",
+        "n|fk|public.pm_runs.pm_runs_vision_id_visions_id_fkey",
+        "e|fk|public.pm_runs.pm_runs_vision_id_visions_id_fkey",
+        "n|con|public.pm_runs.pm_runs_vision_id_visions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.pm_runs",
+        "n|sch|public",
+        "n|tbl|public.visions",
+        "n|sch|public",
+        "n|col|public.pm_runs.vision_id",
+        "n|col|public.visions.id",
+        "e|uniqueness|public.visions.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "pm_runs"
+      ],
+      "writes": [
+        "s|fk|public.pm_runs.pm_runs_mission_id_missions_id_fkey",
+        "n|fk|public.pm_runs.pm_runs_mission_id_missions_id_fkey",
+        "e|fk|public.pm_runs.pm_runs_mission_id_missions_id_fkey",
+        "n|con|public.pm_runs.pm_runs_mission_id_missions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.pm_runs",
+        "n|sch|public",
+        "n|tbl|public.missions",
+        "n|sch|public",
+        "n|col|public.pm_runs.mission_id",
+        "n|col|public.missions.id",
+        "e|uniqueness|public.missions.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "pm_runs",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pm_runs",
+        "name": "run_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pm_runs",
+        "name": "workspace_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pm_runs",
+        "name": "vision_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pm_runs",
+        "name": "mission_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pm_runs",
+        "name": "started_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pm_runs",
+        "name": "idempotency_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pm_runs",
+        "name": "started_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pm_runs",
+        "name": "ended_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "missions",
+        "name": "missions_pm_run_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "pm_run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"pm_run_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "missions",
+        "name": "missions_pm_child_run_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "pm_child_run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"pm_child_run_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pm_runs",
+        "name": "pm_runs_vision_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "vision_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pm_runs",
+        "name": "pm_runs_mission_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "mission_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "visions",
+        "name": "visions_pm_run_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "pm_run_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"pm_run_id\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pm_runs",
+        "name": "pm_runs_run_id_runs_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "run_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "runs",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pm_runs",
+        "name": "pm_runs_workspace_id_organizations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "workspace_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organizations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pm_runs",
+        "name": "pm_runs_vision_id_visions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "vision_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "visions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pm_runs",
+        "name": "pm_runs_mission_id_missions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "mission_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "missions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pm_runs",
+        "name": "pm_runs_pkey",
+        "columns": [
+          "run_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pm_runs",
+        "name": "pm_runs_start_unique",
+        "nameExplicit": true,
+        "columns": [
+          "workspace_id",
+          "started_by",
+          "idempotency_key",
+          "vision_id",
+          "mission_id"
+        ],
+        "nullsNotDistinct": true,
+        "entityType": "uniques"
+      }
+    }
+  ]
+}

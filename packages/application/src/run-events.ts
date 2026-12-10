@@ -16,6 +16,7 @@ import { storeEventIn } from './event.service'
 import { intakeIn } from './program-events'
 import type { Transaction } from './program-journal'
 import { readRunFailure } from './run-failure'
+import { pmRunEndedIn } from './pm'
 
 type RunRow = typeof runs.$inferSelect
 
@@ -246,6 +247,8 @@ export const runSettledEventIn = (tx: Transaction, run: RunRow) =>
   !terminalStatuses.includes(run.status)
     ? Effect.void
     : Effect.gen(function* () {
+        yield* pmRunEndedIn(tx, run)
+
         const at = run.completedAt ?? run.updatedAt
         const step = parentStepOf(run.parentDeferredName)
 

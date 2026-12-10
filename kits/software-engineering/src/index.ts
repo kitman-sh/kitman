@@ -86,6 +86,8 @@ import plan, {
   ticketBuilt
 } from './plan'
 import missionUpdate, { posted, written } from './mission-update'
+import pm, { PmSubjectMissing } from './pm'
+import pmMission from './pm-mission'
 import {
   BaseUnpinned,
   DisputeStands,
@@ -237,6 +239,8 @@ export const loops = {
   firewatch,
   plan,
   'mission-update': missionUpdate,
+  pm,
+  'pm-mission': pmMission,
   release,
   'release-set': releaseSet,
   research,
@@ -544,6 +548,9 @@ export {
   firewatch,
   plan,
   missionUpdate,
+  pm,
+  pmMission,
+  PmSubjectMissing,
   release,
   releaseSet,
   research,

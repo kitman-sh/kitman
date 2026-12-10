@@ -213,7 +213,12 @@ export const VisionRepositoryLive = Layer.effect(
 
           const [row] = yield* Effect.orDie(
             db
-              .select({ leadId: missions.leadId, visionId: missions.visionId, ownerId: visions.ownerId })
+              .select({
+                leadId: missions.leadId,
+                visionId: missions.visionId,
+                ownerId: visions.ownerId,
+                pmRunId: missions.pmRunId
+              })
               .from(missions)
               .leftJoin(visions, eq(visions.id, missions.visionId))
               .where(eq(missions.id, projectId))
@@ -221,6 +226,7 @@ export const VisionRepositoryLive = Layer.effect(
 
           return {
             ...(row?.leadId == null ? undefined : { leadId: UserId.make(row.leadId) }),
+            ...(row?.pmRunId == null ? undefined : { pmRunId: row.pmRunId }),
             ...(row?.visionId == null
               ? undefined
               : {

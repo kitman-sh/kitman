@@ -1577,6 +1577,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
   Object.entries({
     agent_work: ['agentWorkAs', ...launchedAgent],
     ask: ['ask', 'suggestVerification'],
+    action: ['action'],
     call: ['call'],
     converse: ['converse'],
     open_conversation: ['converse'],

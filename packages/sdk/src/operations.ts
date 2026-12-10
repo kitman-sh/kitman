@@ -1215,6 +1215,40 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'Take a Mission out of a Vision; it then serves none.'
   },
   {
+    name: 'startVisionPm',
+    parameters: ['workspaceId', 'visionId', 'input'],
+    namespacePath: ['visions', 'pm', 'start'],
+    tags: ['tasks'],
+    idempotent: false,
+    summary:
+      "Turn on a Vision's PM: one PM Run you own drives each of its active Missions as a Child Run. For its owner or a Workspace admin, in person; a retry with the same idempotencyKey returns the same Run. Refused with PmAlreadyOn naming the PM Run it has."
+  },
+  {
+    name: 'stopVisionPm',
+    parameters: ['workspaceId', 'visionId'],
+    namespacePath: ['visions', 'pm', 'stop'],
+    tags: ['tasks'],
+    idempotent: false,
+    summary: "Turn off a Vision's PM: cancels its PM Run and the Child Runs driving its Missions, as abandoned."
+  },
+  {
+    name: 'startMissionPm',
+    parameters: ['workspaceId', 'missionId', 'input'],
+    namespacePath: ['missions', 'pm', 'start'],
+    tags: ['tasks'],
+    idempotent: false,
+    summary:
+      'Turn on the PM of a Mission that serves no Vision: one PM Run you own drives it as a Child Run. For its lead or a Workspace admin, in person. Refused with PmMissionInVision for a Mission in a Vision.'
+  },
+  {
+    name: 'stopMissionPm',
+    parameters: ['workspaceId', 'missionId'],
+    namespacePath: ['missions', 'pm', 'stop'],
+    tags: ['tasks'],
+    idempotent: false,
+    summary: "Turn off a Mission's own PM: cancels its PM Run and its Child Run, as abandoned."
+  },
+  {
     name: 'addMissionMember',
     parameters: ['workspaceId', 'missionId', 'input'],
     namespacePath: ['missions', 'addMember'],

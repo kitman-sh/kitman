@@ -13,6 +13,7 @@ import { intakeIn } from './program-events'
 import type { Transaction } from './program-journal'
 import { pmEventKeys } from './mission-event-names'
 import { pmEvent } from './pm-event-envelope'
+import { followPmSubjectIn } from './pm'
 
 export const visionStatusChangedEvent = 'vision.status_changed'
 
@@ -160,7 +161,14 @@ export const visionEventsOn = (
 
   return {
     measureMoved: moved => record(measureMovedOf(moved)),
-    statusChanged: changed => record(visionChangedOf(visionStatusChangedEvent, changed)),
+    statusChanged: changed =>
+      Effect.andThen(
+        record(visionChangedOf(visionStatusChangedEvent, changed)),
+        followPmSubjectIn(tx, { kind: 'vision', id: changed.visionId }, changed).pipe(
+          Effect.provideService(Notifications, notifications),
+          Effect.orDie
+        )
+      ),
     ownerChanged: changed => record(visionChangedOf(visionOwnerChangedEvent, changed))
   }
 }

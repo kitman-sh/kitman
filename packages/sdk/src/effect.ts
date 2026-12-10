@@ -561,6 +561,12 @@ export type VisionCreate = (typeof VisionCreateSchema)['Encoded']
 
 export type VisionUpdate = (typeof VisionUpdateSchema)['Encoded']
 
+/** Turning a PM on: a retry with the same `idempotencyKey` from the same person returns the Run the first started. */
+export type PmStart = { readonly idempotencyKey?: string }
+
+/** A Vision's or Mission's PM Run, as turning the PM on or off leaves it. */
+export type PmRunStarted = { readonly runId: string; readonly status: string }
+
 export type Measure = (typeof MeasureViewSchema)['Encoded']
 
 export type MeasureList = (typeof MeasureListSchema)['Encoded']
@@ -2047,6 +2053,44 @@ export class KitmanEffectClient {
       `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/missions/${segment(missionId)}`,
       { method: 'DELETE', headers: this.headers() }
     )
+  }
+
+  startVisionPm(
+    workspaceId: string,
+    visionId: string,
+    input: PmStart = {}
+  ): Effect.Effect<PmRunStarted, KitmanClientError> {
+    return this.request('startVisionPm', `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/pm`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  stopVisionPm(workspaceId: string, visionId: string): Effect.Effect<PmRunStarted, KitmanClientError> {
+    return this.request('stopVisionPm', `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/pm`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  startMissionPm(
+    workspaceId: string,
+    missionId: string,
+    input: PmStart = {}
+  ): Effect.Effect<PmRunStarted, KitmanClientError> {
+    return this.request('startMissionPm', `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/pm`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  stopMissionPm(workspaceId: string, missionId: string): Effect.Effect<PmRunStarted, KitmanClientError> {
+    return this.request('stopMissionPm', `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/pm`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
   }
 
   addMissionMember(

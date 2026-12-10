@@ -8,3 +8,5 @@ export const plannedImplementer = agent('planned-implementer')
 export const investigator = agent('investigator')
 
 export const reviewer = agent('reviewer')
+
+export const pm = agent('pm')

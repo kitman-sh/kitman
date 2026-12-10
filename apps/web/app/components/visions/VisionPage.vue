@@ -13,6 +13,7 @@ import { readValue, readView, revalidatedValue } from '~/utils/kitman-atoms'
 import { missionStatuses, missionsAtom } from '~/utils/missions'
 import VisionMeasures from './VisionMeasures.vue'
 import VisionMissionProposals from './VisionMissionProposals.vue'
+import PmToggle from '../pm/PmToggle.vue'
 
 const props = defineProps<{ workspaceId: string; visionId: string }>()
 
@@ -179,6 +180,7 @@ async function describe(current: Vision) {
           />
         </UFormField>
       </div>
+      <PmToggle :workspace-id="workspaceId" kind="vision" :id="visionId" />
       <template v-if="editingDescription || !view.value.description">
         <label for="vision-description" class="sr-only">Description</label>
         <UTextarea
