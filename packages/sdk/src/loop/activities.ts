@@ -23,6 +23,7 @@ import {
   testRunEvents
 } from './child-runs'
 import { RunResultStep, StartRunStep } from './started-runs'
+import { OpenConversationStep } from './converse'
 
 import { ProposalStep } from './mission-proposal'
 
@@ -1522,8 +1523,15 @@ export const hostSteps = [
   ResumeChildStep,
   ChildRunsStep,
   StartRunStep,
-  RunResultStep
+  RunResultStep,
+  OpenConversationStep
 ] as const
+
+/** Host Steps a lent Step takes for the author, who never calls them by name: `converse` opens its conversation so. */
+const takenForAuthors: ReadonlySet<string> = new Set([OpenConversationStep.id])
+
+/** The host Steps an author calls by name. */
+export const authorsHostSteps = hostSteps.filter(step => !takenForAuthors.has(step.id))
 
 export type KitmanHostStep = (typeof hostSteps)[number]
 

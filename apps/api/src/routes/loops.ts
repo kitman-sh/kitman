@@ -36,6 +36,13 @@ import {
   RunChangesRequested,
   RunRecoverInput,
   RunRecovery,
+  RunConversation,
+  RunConversationClaimInput,
+  RunConversationCompleteInput,
+  RunConversationEndInput,
+  RunConversationLease,
+  RunConversationLeaseInput,
+  RunConversationSettled,
   RunResumeInput,
   RunSteerInput,
   RunSteerSent,
@@ -1231,6 +1238,133 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
       detail: {
         description:
           'Continues a paused Run where it was held, or a stopped or failed Run, retrying its unfinished Steps from their checkpoints.'
+      }
+    }
+  )
+  .get(
+    '/runs/:runId/conversation',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run } = routeContextCandidates(context)
+      const parsed = parseLoopRouteContext(actorCandidate, run)
+
+      return parsed.run(
+        Effect.gen(function* () {
+          const userId = yield* requesterOf(parsed.actor, 'Only the person who started the Run attaches to it')
+          yield* requireRunAccess(parsed.actor, yield* (yield* RunService).get(params.runId))
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* (yield* RunOperations).converse.open({ runId: params.runId, userId })) as never
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runId: Schema.String })),
+      response: { 200: standardResponse(RunConversation) },
+      detail: {
+        description:
+          "The Run's open converse Step, for the person who started the Run: its prompt, Agent with its skills, Output schema, and whether a session holds a live lease. `no_open_conversation` when the Run waits on none."
+      }
+    }
+  )
+  .post(
+    '/runs/:runId/conversation/claim',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run } = routeContextCandidates(context)
+      const parsed = parseLoopRouteContext(actorCandidate, run)
+
+      return parsed.run(
+        Effect.gen(function* () {
+          const userId = yield* requesterOf(parsed.actor, 'Only the person who started the Run attaches to it')
+          yield* requireRunAccess(parsed.actor, yield* (yield* RunService).get(params.runId))
+
+          const claimed = yield* (yield* RunOperations).converse.claim({
+            runId: params.runId,
+            step: body.step,
+            userId,
+            ...(body.takeOver === undefined ? undefined : { takeOver: body.takeOver })
+          })
+
+          return { ...claimed, expiresAt: claimed.expiresAt.toISOString() }
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runId: Schema.String })),
+      body: standard(RunConversationClaimInput),
+      response: { 200: standardResponse(RunConversationLease) },
+      detail: {
+        description:
+          "Claims the converse Step for a session, by the person who started the Run, with a lease as long as a Runner's. Refused with `conversation_attached` while a lease is live, unless `takeOver`, which fences out the old lease."
+      }
+    }
+  )
+  .post(
+    '/runs/conversation/renew',
+    ({ body, ...context }) => {
+      const { actor: actorCandidate, run } = routeContextCandidates(context)
+      const parsed = parseLoopRouteContext(actorCandidate, run)
+
+      return parsed.run(
+        Effect.gen(function* () {
+          const renewed = yield* (yield* RunOperations).converse.renew(body.lease)
+
+          return { ...renewed, expiresAt: renewed.expiresAt.toISOString() }
+        })
+      )
+    },
+    {
+      body: standard(RunConversationLeaseInput),
+      response: { 200: standardResponse(RunConversationLease) },
+      detail: { description: 'Extends a live conversation lease; a taken-over or expired one is refused.' }
+    }
+  )
+  .post(
+    '/runs/conversation/complete',
+    ({ body, ...context }) => {
+      const { actor: actorCandidate, run } = routeContextCandidates(context)
+      const parsed = parseLoopRouteContext(actorCandidate, run)
+
+      return parsed.run(
+        Effect.gen(function* () {
+          const { lease, ...end } = body
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* (yield* RunOperations).converse.complete(lease, end)) as never
+        })
+      )
+    },
+    {
+      body: standard(RunConversationCompleteInput),
+      response: { 200: standardResponse(RunConversationSettled) },
+      detail: {
+        description:
+          "Settles the converse Step under the live lease: an `output` its Step's schema refuses leaves the lease for another try; `ended` settles it as Ended."
+      }
+    }
+  )
+  .post(
+    '/runs/:runId/conversation/end',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run } = routeContextCandidates(context)
+      const parsed = parseLoopRouteContext(actorCandidate, run)
+
+      return parsed.run(
+        Effect.gen(function* () {
+          const userId = yield* requesterOf(parsed.actor, 'Only the person who started the Run ends its conversation')
+          yield* requireRunAccess(parsed.actor, yield* (yield* RunService).get(params.runId))
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return (yield* (yield* RunOperations).converse.end({ runId: params.runId, step: body.step, userId })) as never
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runId: Schema.String })),
+      body: standard(RunConversationEndInput),
+      response: { 200: standardResponse(RunConversationSettled) },
+      detail: {
+        description:
+          'Settles an open converse Step as Ended, by the person who started the Run, when no session holds a live lease.'
       }
     }
   )

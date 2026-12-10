@@ -20,6 +20,8 @@ export {
   type KitmanHostStep
 } from '../loop/activities'
 
+export { conversationDeferred } from '../loop/converse'
+
 export { lentSteps } from '../build/outline/lent'
 
 /** What a Runner sends Kitman for a host Step: its definition's id and its request as JSON. */

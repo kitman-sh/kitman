@@ -75,6 +75,9 @@ const ApplicationConflictCodes = new Set([
   'question_name_required',
   'run_not_resumable',
   'run_not_recoverable',
+  'no_open_conversation',
+  'conversation_attached',
+  'conversation_lease_stale',
   'run_not_pausable',
   'run_not_running',
   'run_closed',
@@ -93,6 +96,7 @@ const ApplicationConflictCodes = new Set([
 ])
 
 const ApplicationBadRequestCodes = new Set([
+  'output_invalid',
   'private_team_link',
   'release_plan_unconfirmed',
   'invalid_cursor',

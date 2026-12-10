@@ -946,6 +946,22 @@ describe('Runner RPC group', () => {
             reaches: ['runResult', { runId: 'run-2' }],
             answer: { runId: 'run-2', loop: 'plan', status: 'completed', output: { planned: true } },
             result: { runId: 'run-2', loop: 'plan', status: 'completed', output: { planned: true } }
+          },
+          openConversation: {
+            request: { role: 'pm', agent: 'agent-pm', prompt: 'Shape it', output: { type: 'object' } },
+            reaches: [
+              'openConversation',
+              {
+                step: 's',
+                deferredName: 'converse/s',
+                role: 'pm',
+                agent: 'agent-pm',
+                prompt: 'Shape it',
+                output: { type: 'object' }
+              }
+            ],
+            answer: {},
+            result: {}
           }
         } satisfies { readonly [Id in KitmanHostStep['id']]: Case }
 

@@ -3,6 +3,7 @@ import { currentDate } from '@kitman/core/time'
 import {
   questions,
   runClaimWaits,
+  runConversations,
   runEventWaits,
   runJournalClocks,
   runs,
@@ -24,9 +25,10 @@ import { runEvent, runSubjectsIn } from './run-events'
 const child = alias(runs, 'awaited_child')
 
 /**
- * Whether anything will move the Run: a Step attempt, open Question, Durable Wait, awaited Child Run, running
- * verification or Runner claim, or an orchestration Work Unit not yet claimed or claimed under a live lease. One whose
- * lease was released or ran out waits for nothing to call it back, so it does not count.
+ * Whether anything will move the Run: a Step attempt, open Question, Durable Wait (an open conversation among them,
+ * claimed or not), awaited Child Run, running verification or Runner claim, or an orchestration Work Unit not yet
+ * claimed or claimed under a live lease. One whose lease was released or ran out waits for nothing to call it back, so
+ * it does not count.
  */
 export const occupiedIn = (tx: Transaction, runId: string, now: Date) => {
   const one = { one: sql`1` }
@@ -61,6 +63,12 @@ export const occupiedIn = (tx: Transaction, runId: string, now: Date) => {
                 .select(one)
                 .from(runEventWaits)
                 .where(and(eq(runEventWaits.runId, runId), isNull(runEventWaits.settledAt)))
+            ),
+            exists(
+              tx
+                .select(one)
+                .from(runConversations)
+                .where(and(eq(runConversations.runId, runId), isNull(runConversations.settledAt)))
             ),
             exists(
               tx

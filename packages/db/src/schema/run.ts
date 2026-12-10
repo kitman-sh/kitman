@@ -304,6 +304,41 @@ export const runEventWaits = pgTable(
 )
 
 /**
+ * A program's `converse` Step: an attended conversation the Run's starter claims with a lease, which no Runner takes.
+ * Open until its Output or an end settles `deferredName`; an expired lease leaves it open to be claimed again.
+ */
+export const runConversations = pgTable(
+  'run_conversations',
+  {
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    deferredName: text('deferred_name').notNull(),
+    step: text('step').notNull(),
+    /** The Loop's own name for the Agent, and the Agent it resolved to. */
+    role: text('role').notNull(),
+    agentId: text('agent_id').notNull(),
+    prompt: text('prompt').notNull(),
+    outputSchemaJson: jsonb('output_schema_json').$type<JsonValue>().notNull(),
+    grants: text('grants').array(),
+    /** The live lease; a claim replaces it, so an older one is refused. */
+    leaseId: text('lease_id'),
+    /** Counts the claims, so each lease is told apart from the ones before it. */
+    epoch: integer('epoch').default(0).notNull(),
+    leaseExpiresAt: timestamp('lease_expires_at'),
+    settledAt: timestamp('settled_at'),
+    ...immutableTimestamps
+  },
+  table => [
+    primaryKey({ columns: [table.runId, table.deferredName] }),
+    uniqueIndex('run_conversations_lease_uidx').on(table.leaseId),
+    index('run_conversations_open_idx')
+      .on(table.runId)
+      .where(sql`${table.settledAt} IS NULL`)
+  ]
+)
+
+/**
  * A Run's hold on a shared resource, such as a deploy target, by name in its Workspace. A Run whose program died
  * without ending keeps its claims, with why, until another Run takes them over or a person releases them; a deleted
  * Run's claims go with it.

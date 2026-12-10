@@ -76,6 +76,7 @@ import { type DeployOutcome, deployDeferred } from './deploy'
 import { type TagVersions, versionsDeferred } from './versions'
 import { type Comparison, compareDeferred } from './compare'
 import { type CommandResult, commandDeferred } from './command'
+import { conversationDeferred, type ConversationSettled } from './converse'
 import {
   agentDeferredNamed,
   answerDeferred,
@@ -95,6 +96,7 @@ import {
   type CommandLaunch,
   type VersionsLaunch,
   type CompareLaunch,
+  type ConversationLaunch,
   type EventWaitLaunch,
   type QuestionLaunch,
   type LoopEvent,
@@ -262,6 +264,8 @@ export type TestLoopScript = {
   /** The Outputs an agent submits each time one is sent back, in order, by Step name; past them, its `outputs` again. */
   readonly sentBack?: { readonly [step: string]: readonly ScriptedRound[] }
   readonly answers?: { readonly [step: string]: string }
+  /** How each `converse` Step settles, by Step name: the Output its session submits, or `{ ended: true }`; one left out fails. */
+  readonly conversations?: { readonly [step: string]: ConversationSettled }
   /** Runs as a full-auto Team's Run: an unscripted Question with a full-auto answer takes it. */
   readonly fullAuto?: boolean
   /**
@@ -372,6 +376,8 @@ export type TestLoopResult<Out, E> = {
   readonly questions: readonly QuestionRecord[]
   /** Every Question answered, in order, with what full auto relied on when it took the answer. */
   readonly answers: readonly AnswerRecord[]
+  /** Every conversation a `converse` Step opened, in order. */
+  readonly conversations: readonly ConversationRecord[]
   /** Every launch a `first` stopped, in order: a wait dropped, a Question withdrawn or a Child Run canceled. */
   readonly stopped: readonly StoppedLaunch[]
   /** Every Child Run `startChild` started in this test Run, with how it stands at its end. */
@@ -419,6 +425,8 @@ type QuestionRecord = {
   /** What full auto takes when nobody attends. */
   readonly unattendedAuto?: string
 }
+
+type ConversationRecord = Pick<ConversationLaunch, 'step' | 'agent' | 'prompt' | 'output' | 'grants'>
 
 type AgentLaunchRecord = {
   readonly step: string
@@ -561,6 +569,7 @@ const scriptedHost = (
   commandLaunches: CommandRecord[],
   questions: QuestionRecord[],
   answers: AnswerRecord[],
+  conversations: ConversationRecord[],
   stopped: StoppedLaunch[],
   launched: Map<DurableDeferred.Token, Exit.Exit<void, StepFailed>>,
   /** Holds each launch's settling here by its deferred's name, as for an entry scripted to lose a `first`. */
@@ -715,6 +724,25 @@ const scriptedHost = (
         event === undefined
           ? Exit.fail(new WaitTimedOut({ step: launch.step, event: launch.event }))
           : Exit.succeed(event)
+      )
+    },
+    openConversation: launch => {
+      const settled = script.conversations?.[launch.step]
+
+      conversations.push({
+        step: launch.step,
+        agent: launch.agent,
+        prompt: launch.prompt,
+        output: launch.output,
+        ...(launch.grants === undefined ? undefined : { grants: launch.grants })
+      })
+
+      return resolve(
+        conversationDeferred(launch.step),
+        launch.token,
+        settled === undefined
+          ? Exit.fail(new StepFailed({ step: launch.step, reason: 'nothing was scripted for this conversation' }))
+          : Exit.succeed(settled)
       )
     },
     claimResource: launch =>
@@ -923,7 +951,8 @@ const launchedOnce = (
     admitChild: once(host.admitChild),
     awaitEvent: once(host.awaitEvent),
     startVerification: once(host.startVerification),
-    claimResource: once(host.claimResource)
+    claimResource: once(host.claimResource),
+    openConversation: once(host.openConversation)
   }
 }
 
@@ -1082,6 +1111,7 @@ export const testLoopTaking =
     const commandLaunches: CommandRecord[] = []
     const questions: QuestionRecord[] = []
     const answers: AnswerRecord[] = []
+    const conversations: ConversationRecord[] = []
     const stopped: StoppedLaunch[] = []
     const launched = new Map<DurableDeferred.Token, Exit.Exit<void, StepFailed>>()
 
@@ -1156,6 +1186,7 @@ export const testLoopTaking =
             commandLaunches,
             questions,
             answers,
+            conversations,
             stopped,
             launched,
             holding
@@ -1207,6 +1238,7 @@ export const testLoopTaking =
         commandLaunches,
         questions,
         answers,
+        conversations,
         stopped,
         childRuns: [...runEvents.children.values()]
       }

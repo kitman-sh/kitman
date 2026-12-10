@@ -11,6 +11,7 @@ export {
   type ClaimLaunch,
   type CommandLaunch,
   type CompareLaunch,
+  type ConversationLaunch,
   type DeployLaunch,
   effectUnconfirmed,
   eventDeferred,
@@ -39,9 +40,11 @@ export {
   type VersionsLaunch
 } from './steps'
 
+export { conversationDeferred, OpenConversationStep } from './converse'
+
 export { definedSteps, outsideVisits, stepDefinedTwice, stepManifests } from './step'
 
-export { followUpStepNameMaxBytes, followUpStepNameRefusal, hostSteps } from './activities'
+export { authorsHostSteps, followUpStepNameMaxBytes, followUpStepNameRefusal, hostSteps } from './activities'
 
 export {
   claimDeferred,

@@ -43,6 +43,8 @@ Pause holds a Run and its Child Runs without stopping them: Runners are offered 
 
 When nothing will move a running Run any more, with no Step, Question, wait, Child Run, verification or Runner claim left, Kitman records a `run.idle` Event for it once. Whoever may resume the Run can then recover it with `runs.recover` and a reason: Kitman drives it again from its last checkpoint and shows the reason on the Timeline. A Run something occupied since the report is left as it is and answers `not_idle`; a paused, failed or finished Run is refused, so resume it instead.
 
+A Run waiting on a `converse` Step is not idle: it waits for the person who started it. They read the Step's prompt, Agent and Output schema with `runs.converse.open`, claim it with `runs.converse.claim`, which gives a lease that `runs.converse.renew` extends, and complete it with `runs.converse.complete` and that lease, with an Output or `ended: true`. A claim while a lease is live is refused unless it takes over, which makes the old lease useless; an expired lease leaves the Step open to be claimed again. `runs.converse.end` ends a Step no session holds.
+
 ## Reviewing a plan
 
 Before you are asked to approve a plan, a plan reviewer checks each of its tickets: one Promise with its Out of scope list, small enough for one agent session, no design decision left open, and the right blockers. When it has concerns, the planner revises the plan once and the reviewer checks it again. What it still disputes is listed at the end of the plan under **Still disputed**, with the planner's reason when it gave one. Each revision you ask for is checked the same way.

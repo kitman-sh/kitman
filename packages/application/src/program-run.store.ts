@@ -23,6 +23,7 @@ import { eventReadsStore, type EventReadsStore } from './program-run/event-reads
 import { missionReadsStore, type MissionReadsStore } from './program-run/missions'
 import { childRunsStore, type ChildRunsStore } from './program-run/child-runs'
 import { startedRunsStore, type StartedRunsStore } from './program-run/started-runs'
+import { conversationsStore, type ConversationsStore } from './program-run/conversations'
 import { storeContext } from './program-run/shared'
 
 export { maxProgramCrashes, requireLease, type ProgramLease } from './program-run/shared'
@@ -95,7 +96,8 @@ export type ProgramRunStoreValue = AdmissionStore &
   EventReadsStore &
   MissionReadsStore &
   ChildRunsStore &
-  StartedRunsStore
+  StartedRunsStore &
+  ConversationsStore
 
 export class ProgramRunStore extends Context.Service<ProgramRunStore, ProgramRunStoreValue>()('ProgramRunStore') {}
 
@@ -124,7 +126,8 @@ export const ProgramRunStoreLive = Layer.effect(
       ...eventReadsStore(context),
       ...missionReadsStore(context),
       ...childRunsStore(context),
-      ...startedRunsStore(context)
+      ...startedRunsStore(context),
+      ...conversationsStore(context)
     })
   )
 )

@@ -2384,6 +2384,46 @@ const operationSpecs: readonly OperationSpec[] = [
       'Drive a Run Kitman reported idle (`run.idle`) again from its last checkpoint, with the `reason` it records. Allowed to whoever may resume the Run. A Run something occupied since the report comes back `not_idle`, unchanged; a paused, failed or finished Run is refused: resume it instead.'
   },
   {
+    name: 'openRunConversation',
+    parameters: ['runId'],
+    namespacePath: ['runs', 'converse', 'open'],
+    tags: ['runs'],
+    readOnly: true,
+    summary:
+      "Read the Run's open converse Step, as the person who started the Run: its prompt, Agent with its skills, Output schema, and whether a session holds a live lease. Anyone else is refused; a Run waiting on none is `no_open_conversation`."
+  },
+  {
+    name: 'claimRunConversation',
+    parameters: ['runId', 'input'],
+    namespacePath: ['runs', 'converse', 'claim'],
+    tags: ['runs'],
+    summary:
+      'Claim the converse Step `input.step` for a session, as the person who started the Run: returns `{ lease, epoch, expiresAt }`. Refused with `conversation_attached` while a lease is live, unless `takeOver`, which fences out the old lease.'
+  },
+  {
+    name: 'renewRunConversation',
+    parameters: ['input'],
+    namespacePath: ['runs', 'converse', 'renew'],
+    tags: ['runs'],
+    summary: 'Extend a live conversation `lease`; a taken-over or expired one is refused.'
+  },
+  {
+    name: 'completeRunConversation',
+    parameters: ['input'],
+    namespacePath: ['runs', 'converse', 'complete'],
+    tags: ['runs'],
+    summary:
+      "Settle the converse Step under the live `lease` with its `output`, which the Step's schema must match (a refused one keeps the lease), or with `ended: true`."
+  },
+  {
+    name: 'endRunConversation',
+    parameters: ['runId', 'input'],
+    namespacePath: ['runs', 'converse', 'end'],
+    tags: ['runs'],
+    summary:
+      'End the open converse Step `input.step` without an Output, as the person who started the Run, when no session holds a live lease.'
+  },
+  {
     name: 'steerRun',
     parameters: ['runId', 'input'],
     namespacePath: ['runs', 'steer'],

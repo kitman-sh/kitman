@@ -101,6 +101,7 @@ import {
   type Transaction
 } from './program-journal'
 import { occupiedIn } from './run-idle'
+import { conversationOperations, type ConversationOperations } from './run-conversations'
 import { isJudgement } from './oversight'
 import { nothingSpent, retryLaunch } from './program-run/agent-steps'
 import { manifestOf as declarationsOf, repoBindingFor, usualRepoBinding } from './program-run/admission'
@@ -257,6 +258,8 @@ export interface RunOperationsValue {
     steer?: { readonly text: string; readonly sender: RunActorRef; readonly idempotencyKey: string },
     actor?: RunActorRef
   ) => Effect.Effect<Run, Error>
+  /** The open `converse` Step the person who started a Run attaches a session to, under a fenced lease. */
+  readonly converse: ConversationOperations
   /**
    * Drives a Run Kitman reported idle again from its last checkpoint, journaling `reason`. A Run occupied since the
    * report is `not_idle` and left as it is; a paused, failed or finished Run is refused, as resume or retry fits it.
@@ -2454,6 +2457,7 @@ export const RunOperationsLive = Layer.effect(
       pause,
       resume,
       recover,
+      converse: conversationOperations(db, noticed),
       actions,
       myTeams: input =>
         Effect.gen(function* () {

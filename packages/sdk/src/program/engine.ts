@@ -53,6 +53,7 @@ import {
   commandDeferred,
   claimDeferred,
   letGoDeferred,
+  OpenConversationStep,
   partialRunContext
 } from '../loop/internal'
 import { journalLoss, JournalWriteFailed, ParkSinks } from '../loop/unfinished'
@@ -617,6 +618,17 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.claims === undefined ? undefined : { claims: launch.claims.map(step => claimDeferred(step).name) })
       })
     ),
+  openConversation: launch =>
+    hostStepCall(OpenConversationStep, payload => requested(payload.step, capabilities.runHostStep(payload)))(
+      {
+        role: launch.role,
+        agent: launch.agent,
+        prompt: launch.prompt,
+        output: launch.output,
+        ...(launch.grants === undefined ? undefined : { grants: launch.grants })
+      },
+      launch.step
+    ).pipe(Effect.asVoid),
   stopLaunches: stop =>
     requested(
       stop.step,

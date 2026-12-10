@@ -9,6 +9,7 @@ import {
   startedChildPrefix
 } from '@kitman/application'
 import {
+  conversationDeferred,
   DeployTargetStep,
   LiveBranchesStep,
   MergedChangeRequestStep,
@@ -402,6 +403,10 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
     startRun: ({ byId: _byId, ...request }, { lease, step, options }) =>
       journal(options.clientId, lease, store => store.startRun(lease, { step, ...request })),
     runResult: (request, { lease, options }) =>
-      journal(options.clientId, lease, store => store.runResult(lease, request))
+      journal(options.clientId, lease, store => store.runResult(lease, request)),
+    openConversation: (request, { lease, step, options }) =>
+      journal(options.clientId, lease, store =>
+        store.openConversation(lease, { step, deferredName: conversationDeferred(step).name, ...request })
+      )
   } satisfies HostStepHandlers<KitmanHostStep, StepCaller, never>
 }

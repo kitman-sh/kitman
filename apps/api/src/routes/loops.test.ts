@@ -1,4 +1,5 @@
 import { encodeJsonStringSync } from '@kitman/core/json'
+import { toDate } from '@kitman/core/time'
 import { ForbiddenError } from '../http-error'
 import {
   ApplicationError,
@@ -566,6 +567,123 @@ describe('Recover Run route', () => {
   it.effect('refuses a paused Run as a conflict', () =>
     Effect.gen(function* () {
       expect(yield* recoverAs('member', { paused: true })).toEqual({ status: 409, recovered: [] })
+    })
+  )
+})
+
+describe('Run conversation routes', () => {
+  const run: Run = {
+    id: 'run-1',
+    workspaceId: 'workspace-1',
+    teamId: team.id,
+    loopId: 'loop-1',
+    resourceVersion: 1,
+    status: 'running',
+    trigger: { event: 'manual.requested', eventId: 'event-1', occurredAt: ingress.event.occurredAt, metadata: {} },
+    state: { stepStates: [], resultMetadata: {} },
+    createdAt: '2026-08-23T00:00:00.000Z',
+    updatedAt: '2026-08-23T00:00:00.000Z'
+  }
+
+  const requests = {
+    open: () => new Request(`http://localhost/v1/runs/${run.id}/conversation`),
+    claim: () =>
+      new Request(`http://localhost/v1/runs/${run.id}/conversation/claim`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: encodeJsonStringSync({ step: 'talk' })
+      }),
+    end: () =>
+      new Request(`http://localhost/v1/runs/${run.id}/conversation/end`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: encodeJsonStringSync({ step: 'talk' })
+      }),
+    complete: () =>
+      new Request('http://localhost/v1/runs/conversation/complete', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: encodeJsonStringSync({ lease: 'lease-1', output: { goal: 7 } })
+      })
+  }
+
+  const conversationAs = (access: 'member' | 'outsider' | 'hidden team', request: keyof typeof requests) =>
+    Effect.gen(function* () {
+      const reached: string[] = []
+
+      const context = baseContext().pipe(
+        Context.add(
+          WorkspaceAccessService,
+          WorkspaceAccessService.of({
+            requireWorkspaceMember: () =>
+              access === 'outsider'
+                ? Effect.fail(new ForbiddenError('Workspace membership required'))
+                : Effect.succeed({
+                    workspaceRole: 'member',
+                    ...(access === 'hidden team' ? { hiddenTeamIds: new Set([team.id]) } : undefined)
+                  })
+          })
+        ),
+        Context.add(
+          RunService,
+          // SAFETY: test double; only the members this test exercises are provided.
+          RunService.of({ get: () => Effect.succeed(run) } as never)
+        ),
+        Context.add(
+          RunOperations,
+          // SAFETY: test double; only the members this test exercises are provided.
+          RunOperations.of({
+            converse: {
+              open: () =>
+                Effect.sync(() => {
+                  reached.push('open')
+
+                  return {
+                    runId: run.id,
+                    step: 'talk',
+                    prompt: 'Shape the next Mission',
+                    agent: { id: 'pm-agent', role: 'pm' },
+                    output: { type: 'object' },
+                    attached: false
+                  }
+                }),
+              claim: () =>
+                Effect.sync(() => {
+                  reached.push('claim')
+
+                  return { lease: 'lease-1', epoch: 1, expiresAt: toDate('2026-08-23T00:05:00.000Z') }
+                }),
+              end: () =>
+                Effect.sync(() => {
+                  reached.push('end')
+
+                  return { runId: run.id, step: 'talk', ended: true as const }
+                }),
+              complete: () => Effect.fail(new ApplicationError('output_invalid', 'goal must be a string'))
+            }
+          } as never)
+        )
+      )
+
+      const app = yield* routeApp(context)
+      const response = yield* Effect.promise(() => app.handle(requests[request]()))
+
+      return { status: response.status, reached }
+    })
+
+  it.effect.each(['open', 'claim', 'end'] as const)(
+    '%s reaches the conversation only for someone who may still act in the Run’s Workspace and Team',
+    request =>
+      Effect.gen(function* () {
+        expect(yield* conversationAs('member', request)).toEqual({ status: 200, reached: [request] })
+        expect(yield* conversationAs('outsider', request)).toEqual({ status: 403, reached: [] })
+        expect(yield* conversationAs('hidden team', request)).toEqual({ status: 404, reached: [] })
+      })
+  )
+
+  it.effect('refuses an Output its Step’s schema does not match as a bad request', () =>
+    Effect.gen(function* () {
+      expect((yield* conversationAs('member', 'complete')).status).toBe(400)
     })
   )
 })

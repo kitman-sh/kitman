@@ -1578,6 +1578,8 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     agent_work: ['agentWorkAs', ...launchedAgent],
     ask: ['ask', 'suggestVerification'],
     call: ['call'],
+    converse: ['converse'],
+    open_conversation: ['converse'],
     callable_loops: ['callableLoops'],
     wait_for: ['waitFor', 'pipelineMoved'],
     verify: ['verify'],

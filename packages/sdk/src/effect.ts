@@ -216,6 +216,13 @@ import type {
   StandingConstraintList,
   RunIntentAmend,
   RunRecoverInput,
+  RunConversation,
+  RunConversationClaimInput,
+  RunConversationCompleteInput,
+  RunConversationEndInput,
+  RunConversationLease,
+  RunConversationLeaseInput,
+  RunConversationSettled,
   RunRecovery,
   RunResumeInput,
   RunSteerInput,
@@ -3077,6 +3084,55 @@ export class KitmanEffectClient {
   /** Drives a Run Kitman reported idle again from its last checkpoint; `not_idle` when something occupied it since. */
   recoverRun(runId: string, input: RunRecoverInput): Effect.Effect<RunRecovery, KitmanClientError> {
     return this.request('recoverRun', `/runs/${segment(runId)}/recover`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  /** The Run's open converse Step, for the person who started the Run: what a session is launched from. */
+  openRunConversation(runId: string): Effect.Effect<RunConversation, KitmanClientError> {
+    return this.request('openRunConversation', `/runs/${segment(runId)}/conversation`, { headers: this.headers() })
+  }
+
+  /** Claims the Run's converse Step with a lease; `takeOver` fences out a live one. */
+  claimRunConversation(
+    runId: string,
+    input: RunConversationClaimInput
+  ): Effect.Effect<RunConversationLease, KitmanClientError> {
+    return this.request('claimRunConversation', `/runs/${segment(runId)}/conversation/claim`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  /** Extends a live conversation lease. */
+  renewRunConversation(input: RunConversationLeaseInput): Effect.Effect<RunConversationLease, KitmanClientError> {
+    return this.request('renewRunConversation', '/runs/conversation/renew', {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  /** Settles the converse Step under the live lease with its Output, or as Ended. */
+  completeRunConversation(
+    input: RunConversationCompleteInput
+  ): Effect.Effect<RunConversationSettled, KitmanClientError> {
+    return this.request('completeRunConversation', '/runs/conversation/complete', {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify(input)
+    })
+  }
+
+  /** Settles an unclaimed converse Step as Ended. */
+  endRunConversation(
+    runId: string,
+    input: RunConversationEndInput
+  ): Effect.Effect<RunConversationSettled, KitmanClientError> {
+    return this.request('endRunConversation', `/runs/${segment(runId)}/conversation/end`, {
       method: 'POST',
       headers: this.headers(true),
       body: JSON.stringify(input)

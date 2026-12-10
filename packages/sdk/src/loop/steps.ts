@@ -130,6 +130,7 @@ export type StepKind =
   | 'claim'
   | 'let_go'
   | 'first'
+  | 'converse'
   | HostStepKind
 
 /** A Step a Run took, as its program saw it. */
@@ -335,6 +336,17 @@ export type EventWaitLaunch = Launch & {
   readonly or?: readonly OtherEvent[]
 }
 
+export type ConversationLaunch = Launch & {
+  readonly deferredName: string
+  readonly role: string
+  readonly agent: string
+  readonly prompt: string
+  /** JSON Schema the Output must match. */
+  readonly output: Schema.Json
+  /** What the session may write besides its Output. */
+  readonly grants?: readonly string[]
+}
+
 /** A launch a `first` stopped, by the Step that launched it and the deferred its result would resolve. */
 export type StoppedLaunch = { readonly step: string; readonly deferredName: string }
 
@@ -351,6 +363,8 @@ export class LoopHost extends Context.Service<
     readonly awaitEvent: (launch: EventWaitLaunch) => Effect.Effect<void, StepFailed>
     readonly startVerification: (launch: VerificationLaunch) => Effect.Effect<void, StepFailed>
     readonly claimResource: (launch: ClaimLaunch) => Effect.Effect<void, StepFailed>
+    /** Opens an attended conversation the Run's starter claims; no Runner takes it. */
+    readonly openConversation: (launch: ConversationLaunch) => Effect.Effect<void, StepFailed>
     /**
      * Stops what the losing entries of the `first` named `step` launched: drops a wait or a queued claim, withdraws a
      * Question, cancels a Child Run, an agent Step or a verification. One already settled is left as it is.
@@ -615,7 +629,7 @@ const submittedBy = <Out>(step: string, deferred: ReturnType<typeof agentDeferre
     return yield* DurableDeferred.await(deferred)
   })
 
-const decodeOutput = <Out>(step: string, schema: LoopSchema<Out>, submitted: Schema.Json) =>
+export const decodeOutput = <Out>(step: string, schema: LoopSchema<Out>, submitted: Schema.Json) =>
   Schema.decodeEffect(Schema.toCodecJson(schema))(submitted).pipe(
     Effect.mapError(error => new OutputInvalid({ step, message: error.message }))
   )

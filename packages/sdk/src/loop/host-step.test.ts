@@ -21,7 +21,7 @@ import {
   type LoopServices,
   type StepKind
 } from './index'
-import { hostSteps } from './internal'
+import { authorsHostSteps, type hostSteps } from './internal'
 import { defineStep } from './host-step'
 import { testLoopTaking } from './test-loop'
 import { hostStepsLoop } from './host-steps-loop.fixture'
@@ -125,7 +125,7 @@ describe('host Steps', () => {
       const run = yield* testLoop(hostStepsLoop, { input: {} })
 
       expect(run.result._tag).toBe('Success')
-      expect(new Set(run.steps.map(step => step.kind))).toEqual(new Set(hostSteps.map(step => step.kind)))
+      expect(new Set(run.steps.map(step => step.kind))).toEqual(new Set(authorsHostSteps.map(step => step.kind)))
       expect(Object.keys(run.journal.activities)).toEqual(run.steps.map(step => `${step.kind}/${step.name}/1`))
     })
   )
@@ -186,8 +186,8 @@ describe('host Steps', () => {
       })
     )
 
-    expect(Object.fromEntries(hostSteps.map(step => [step.id, rows.get(step.id)]))).toEqual(
-      Object.fromEntries(hostSteps.map(step => [step.id, step.capability ?? 'none']))
+    expect(Object.fromEntries(authorsHostSteps.map(step => [step.id, rows.get(step.id)]))).toEqual(
+      Object.fromEntries(authorsHostSteps.map(step => [step.id, step.capability ?? 'none']))
     )
   })
 })

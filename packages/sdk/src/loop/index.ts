@@ -79,6 +79,8 @@ export {
   type StartRunOptions
 } from './started-runs'
 
+export { converse, type Conversation, ConversationSettled, type Ended, type Submitted } from './converse'
+
 export * from './green'
 
 export {

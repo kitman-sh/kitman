@@ -20,6 +20,7 @@ import {
   runClosures,
   runEvents,
   runJournalClocks,
+  runConversations,
   runEventWaits,
   runs,
   runVerifications,
@@ -231,7 +232,7 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
       const reader = yield* TeamReader
 
       // Independent reads of what the Runs wait on, made at once; each keeps a Run's oldest first.
-      const { open, clocks, waits, claims, steps, verifying, children, queued } = yield* Effect.all(
+      const { open, clocks, waits, conversations, claims, steps, verifying, children, queued } = yield* Effect.all(
         {
           queued: queuedWork(db, runIds, now),
           claims: db
@@ -290,6 +291,15 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
             .from(runEventWaits)
             .where(and(inArray(runEventWaits.runId, runIds), isNull(runEventWaits.settledAt)))
             .orderBy(asc(runEventWaits.createdAt)),
+          conversations: db
+            .select({
+              runId: runConversations.runId,
+              step: runConversations.step,
+              leaseExpiresAt: runConversations.leaseExpiresAt
+            })
+            .from(runConversations)
+            .where(and(inArray(runConversations.runId, runIds), isNull(runConversations.settledAt)))
+            .orderBy(asc(runConversations.createdAt)),
           steps: db
             .select({ runId: stepAttempts.runId, id: stepAttempts.id, name: stepAttempts.stepKey })
             .from(stepAttempts)
@@ -352,6 +362,13 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
           event: wait.eventType,
           timesOutAt: wait.timeoutAt.toISOString(),
           ...waitedChangeRequest(wait.filterJson)
+        })
+
+      for (const conversation of conversations)
+        add(conversation.runId, {
+          kind: 'conversation',
+          name: conversation.step,
+          attached: conversation.leaseExpiresAt !== null && conversation.leaseExpiresAt.getTime() > now.getTime()
         })
 
       for (const wait of claims) {
@@ -812,6 +829,15 @@ const stopLaunchesIn = (
       discard: true
     })
     yield* dropClaimWaitsIn(tx, run, deferredNames)
+    yield* tx
+      .delete(runConversations)
+      .where(
+        and(
+          eq(runConversations.runId, run.id),
+          inArray(runConversations.deferredName, deferredNames),
+          isNull(runConversations.settledAt)
+        )
+      )
 
     const children = yield* tx
       .select({ id: runs.id })

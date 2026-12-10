@@ -180,6 +180,8 @@ export const runWaitingReasons = (shown: RunShow) =>
         return `Event ${waiting.event} for ${waiting.name} until ${waiting.timesOutAt}`
       case 'verification':
         return `Verification ${waiting.name} on a Runner`
+      case 'conversation':
+        return `${waiting.attached ? 'A session attached to' : 'The person who started the Run to attach to'} ${waiting.name}`
       case 'claim':
         return `${turnWords(waiting)}, for ${waiting.name}`
       case 'queue':

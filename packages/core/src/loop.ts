@@ -850,6 +850,12 @@ export const RunWaiting = Schema.Union([
     name: Schema.String.check(Schema.isMinLength(1)),
     verificationId: Id
   }),
+  /** A `converse` Step waiting for the person who started the Run; `attached` while a session holds a live lease. */
+  Schema.Struct({
+    kind: Schema.Literal('conversation'),
+    name: Schema.String.check(Schema.isMinLength(1)),
+    attached: Schema.Boolean
+  }),
   /**
    * A resource the Run waits its turn for, and the Run holding it, no holder for a Run of a private Team; or the person
    * holding it by hand, since when and why.
@@ -1536,6 +1542,63 @@ export const RunRecovery = Schema.Struct({
 })
 
 export type RunRecovery = (typeof RunRecovery)['Type']
+
+/** A Run's open `converse` Step, as its starter launches a session from it; `attached` when a lease is live. */
+export const RunConversation = Schema.Struct({
+  runId: Schema.String,
+  step: Schema.String,
+  prompt: Schema.String,
+  /** The Agent the session runs as, resolved with its skills, and the Loop's own name for it as `role`. */
+  agent: JsonDocumentObject,
+  /** The JSON Schema the Output must match. */
+  output: JsonDocumentObject,
+  grants: Schema.optionalKey(Schema.Array(Schema.String)),
+  attached: Schema.Boolean
+})
+
+export type RunConversation = (typeof RunConversation)['Type']
+
+export const RunConversationClaimInput = Schema.Struct({
+  step: Schema.String,
+  /** Fences out a live lease, as a later attach recovers a session that went away. */
+  takeOver: Schema.optionalKey(Schema.Boolean)
+})
+
+export type RunConversationClaimInput = (typeof RunConversationClaimInput)['Type']
+
+/** A conversation's lease: only its holder may renew it or complete the Step, until `expiresAt` or a takeover. */
+export const RunConversationLease = Schema.Struct({
+  lease: Schema.String,
+  epoch: Schema.Int,
+  expiresAt: Schema.String
+})
+
+export type RunConversationLease = (typeof RunConversationLease)['Type']
+
+export const RunConversationLeaseInput = Schema.Struct({ lease: Schema.String })
+
+export type RunConversationLeaseInput = (typeof RunConversationLeaseInput)['Type']
+
+/** The Output the session submits, decoded against the Step's schema, or `ended`, which settles the Step as Ended. */
+export const RunConversationCompleteInput = Schema.Union([
+  Schema.Struct({ lease: Schema.String, output: JsonDocumentObject }),
+  Schema.Struct({ lease: Schema.String, ended: Schema.Literal(true) })
+])
+
+export type RunConversationCompleteInput = (typeof RunConversationCompleteInput)['Type']
+
+export const RunConversationEndInput = Schema.Struct({ step: Schema.String })
+
+export type RunConversationEndInput = (typeof RunConversationEndInput)['Type']
+
+export const RunConversationSettled = Schema.Struct({
+  runId: Schema.String,
+  step: Schema.String,
+  output: Schema.optionalKey(JsonDocumentObject),
+  ended: Schema.optionalKey(Schema.Literal(true))
+})
+
+export type RunConversationSettled = (typeof RunConversationSettled)['Type']
 
 /** Where a steer went: into a live Session, or queued for the Run's next agent Step. */
 export const RunSteerSent = Schema.Struct({

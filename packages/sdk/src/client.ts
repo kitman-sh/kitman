@@ -266,6 +266,13 @@ import type {
   StandingConstraintList,
   RunIntentAmend,
   RunRecoverInput,
+  RunConversation,
+  RunConversationClaimInput,
+  RunConversationCompleteInput,
+  RunConversationEndInput,
+  RunConversationLease,
+  RunConversationLeaseInput,
+  RunConversationSettled,
   RunRecovery,
   RunResumeInput,
   RunSteerInput,
@@ -1550,6 +1557,26 @@ export class KitmanClient {
 
   recoverRun(runId: string, input: RunRecoverInput): Promise<RunRecovery> {
     return this.run(this.effectClient.recoverRun(runId, input))
+  }
+
+  openRunConversation(runId: string): Promise<RunConversation> {
+    return this.run(this.effectClient.openRunConversation(runId))
+  }
+
+  claimRunConversation(runId: string, input: RunConversationClaimInput): Promise<RunConversationLease> {
+    return this.run(this.effectClient.claimRunConversation(runId, input))
+  }
+
+  renewRunConversation(input: RunConversationLeaseInput): Promise<RunConversationLease> {
+    return this.run(this.effectClient.renewRunConversation(input))
+  }
+
+  completeRunConversation(input: RunConversationCompleteInput): Promise<RunConversationSettled> {
+    return this.run(this.effectClient.completeRunConversation(input))
+  }
+
+  endRunConversation(runId: string, input: RunConversationEndInput): Promise<RunConversationSettled> {
+    return this.run(this.effectClient.endRunConversation(runId, input))
   }
 
   steerRun(runId: string, input: RunSteerInput): Promise<RunSteerSent> {

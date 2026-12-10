@@ -59,6 +59,7 @@ import {
   questions,
   releaseCommits,
   releases,
+  runConversations,
   runEventWaits,
   runEvents,
   repoBindings,
@@ -122,6 +123,7 @@ import { deployedLoop } from './deployed-loop.test-support'
 import { RunOperations, RunOperationsLive, type RunOperationsValue } from './run-operations'
 import type { EventRead, MissionScope, ProgramOutcome } from './program-run.store'
 import { runSettledEventIn } from './run-events'
+import { occupiedIn } from './run-idle'
 import { storeEventIn } from './event.service'
 import { intakeIn } from './program-events'
 import { expireEventWaits } from './event-waits'
@@ -12442,6 +12444,241 @@ contract('ProgramRunStore journal against Postgres', () => {
       expect(yield* run(launchStep(lease, 'plan'))).toEqual(yield* run(launchStep(lease, 'plan')))
     })
   )
+
+  describe('a converse Step its Run’s starter attaches to', () => {
+    const converseSlug = `${id}-converse`
+    const pmAgent = `${id}-pm-agent`
+    const someoneElse = 'user-2'
+
+    const outputSchema = {
+      type: 'object',
+      properties: { goal: { type: 'string' } },
+      required: ['goal'],
+      additionalProperties: false
+    }
+
+    beforeAll(() =>
+      runtime.runPromise(
+        deployedLoop({
+          workspaceId,
+          digest: digestSha256(`${id}:converse`, 'hex'),
+          loopSlug: converseSlug,
+          manifest: { id: converseSlug, capabilities: ['agent_work'], checkout: 'none', agents: { pm: pmAgent } },
+          bundle: 'converse',
+          agents: { [pmAgent]: { instructions: 'Shape Missions with the person', skills: ['grilling'] } }
+        })
+      )
+    )
+
+    const converse = <A>(use: (operations: RunOperationsValue['converse']) => Effect.Effect<A, Error>) =>
+      withOperations(operations => use(operations.converse))
+
+    /** A Run whose program opened the `talk` conversation and suspended, waiting on it. */
+    const conversing = Effect.gen(function* () {
+      const admitted = yield* run(admit(converseSlug))
+      const lease = leaseOf(yield* run(claimRun(admitted.id)))
+
+      yield* run(
+        withStore(store =>
+          store.openConversation(lease, {
+            step: 'talk',
+            deferredName: 'converse/talk',
+            role: 'pm',
+            agent: pmAgent,
+            prompt: 'Shape the next Mission',
+            output: outputSchema
+          })
+        )
+      )
+      yield* run(withStore(store => store.suspend(lease)))
+
+      return admitted.id
+    })
+
+    const claimTalk = (runId: string, takeOver?: boolean, userId = 'user-1') =>
+      converse(operations =>
+        operations.claim({ runId, step: 'talk', userId, ...(takeOver === undefined ? undefined : { takeOver }) })
+      )
+
+    const deferredsOf = (runId: string) =>
+      Effect.map(run(withStore(store => store.journal(runId))), journal => journal.deferreds)
+
+    const lapseConversationLease = (runId: string) =>
+      run(
+        withDb(db =>
+          db
+            .update(runConversations)
+            .set({ leaseExpiresAt: toDate(wallClockMillis() - 1_000) })
+            .where(eq(runConversations.runId, runId))
+        )
+      )
+
+    it.live(
+      'gives the Run’s starter the open Step’s prompt, Agent with its skills and Output schema, and nobody else',
+      () =>
+        Effect.gen(function* () {
+          const runId = yield* conversing
+
+          expect(yield* run(converse(operations => operations.open({ runId, userId: 'user-1' })))).toEqual({
+            runId,
+            step: 'talk',
+            prompt: 'Shape the next Mission',
+            agent: expect.objectContaining({ id: pmAgent, role: 'pm', skills: ['grilling'] }),
+            output: outputSchema,
+            attached: false
+          })
+          expect(yield* failure(converse(operations => operations.open({ runId, userId: someoneElse })))).toBe(
+            'forbidden'
+          )
+
+          const quiet = yield* run(admit())
+
+          expect(yield* failure(converse(operations => operations.open({ runId: quiet.id, userId: 'user-1' })))).toBe(
+            'no_open_conversation'
+          )
+        })
+    )
+
+    it.live('offers no Runner the Step, and refuses a claim by anyone but the Run’s starter', () =>
+      Effect.gen(function* () {
+        const runId = yield* conversing
+
+        const attempts = yield* run(
+          withDb(db => db.select({ id: stepAttempts.id }).from(stepAttempts).where(eq(stepAttempts.runId, runId)))
+        )
+
+        expect(attempts).toEqual([])
+
+        for (let tries = 0; tries < 5; tries++) {
+          const claimed = yield* run(claimStep())
+
+          if (claimed === undefined) break
+          expect(claimed.run.id).not.toBe(runId)
+          yield* run(withStore(store => store.releaseAgentStep(stepLease(claimed))))
+        }
+
+        expect(yield* failure(claimTalk(runId, undefined, someoneElse))).toBe('forbidden')
+      })
+    )
+
+    it.live('refuses a second claim while a lease is live, and fences out the old lease once taken over', () =>
+      Effect.gen(function* () {
+        const runId = yield* conversing
+        const first = yield* run(claimTalk(runId))
+
+        expect(first).toEqual({ lease: expect.any(String), epoch: 1, expiresAt: expect.any(Date) })
+        expect((yield* run(converse(operations => operations.open({ runId, userId: 'user-1' })))).attached).toBe(true)
+        expect(yield* failure(claimTalk(runId))).toBe('conversation_attached')
+
+        const taken = yield* run(claimTalk(runId, true))
+
+        expect(taken.epoch).toBe(2)
+        expect(yield* failure(converse(operations => operations.renew(first.lease)))).toBe('conversation_lease_stale')
+        expect(
+          yield* failure(converse(operations => operations.complete(first.lease, { output: { goal: 'Late' } })))
+        ).toBe('conversation_lease_stale')
+        expect(yield* run(converse(operations => operations.renew(taken.lease)))).toMatchObject({
+          lease: taken.lease,
+          epoch: 2
+        })
+        expect(yield* deferredsOf(runId)).toEqual({})
+      })
+    )
+
+    it.live('takes a claim once the lease expired, refuses an Output that does not decode, and accepts an end', () =>
+      Effect.gen(function* () {
+        const runId = yield* conversing
+        const expired = yield* run(claimTalk(runId))
+
+        yield* lapseConversationLease(runId)
+        expect(yield* failure(converse(operations => operations.renew(expired.lease)))).toBe('conversation_lease_stale')
+
+        const again = yield* run(claimTalk(runId))
+
+        expect(again.epoch).toBe(2)
+        expect(yield* failure(converse(operations => operations.complete(again.lease, { output: { goal: 7 } })))).toBe(
+          'output_invalid'
+        )
+        // The lease stays, so the session can submit again.
+        expect(yield* run(converse(operations => operations.renew(again.lease)))).toMatchObject({ epoch: 2 })
+
+        expect(yield* run(converse(operations => operations.complete(again.lease, { ended: true })))).toEqual({
+          runId,
+          step: 'talk',
+          ended: true
+        })
+        expect(yield* deferredsOf(runId)).toEqual({ 'converse/talk': journalSuccess({ ended: true }) })
+        expect(yield* failure(converse(operations => operations.open({ runId, userId: 'user-1' })))).toBe(
+          'no_open_conversation'
+        )
+      })
+    )
+
+    it.live('settles the Step with the Output the lease holder submits', () =>
+      Effect.gen(function* () {
+        const runId = yield* conversing
+        const claimed = yield* run(claimTalk(runId))
+
+        yield* run(converse(operations => operations.complete(claimed.lease, { output: { goal: 'Ship it' } })))
+
+        expect(yield* deferredsOf(runId)).toEqual({ 'converse/talk': journalSuccess({ output: { goal: 'Ship it' } }) })
+        expect(yield* failure(converse(operations => operations.renew(claimed.lease)))).toBe('conversation_lease_stale')
+      })
+    )
+
+    it.live('lets the Run’s starter end an unclaimed Step as Ended, and nobody else, nor while a lease is live', () =>
+      Effect.gen(function* () {
+        const runId = yield* conversing
+        const end = (userId: string) => converse(operations => operations.end({ runId, step: 'talk', userId }))
+
+        expect(yield* failure(end(someoneElse))).toBe('forbidden')
+
+        yield* run(claimTalk(runId))
+        expect(yield* failure(end('user-1'))).toBe('conversation_attached')
+
+        yield* lapseConversationLease(runId)
+        expect(yield* run(end('user-1'))).toEqual({ runId, step: 'talk', ended: true })
+        expect(yield* deferredsOf(runId)).toEqual({ 'converse/talk': journalSuccess({ ended: true }) })
+      })
+    )
+
+    it.live('lists an open conversation among what its Run waits on, attached while a lease is live', () =>
+      Effect.gen(function* () {
+        const runId = yield* conversing
+
+        expect(yield* run(withStore(store => store.waiting(runId)))).toEqual([
+          { kind: 'conversation', name: 'talk', attached: false }
+        ])
+
+        yield* run(claimTalk(runId))
+        expect(yield* run(withStore(store => store.waiting(runId)))).toEqual([
+          { kind: 'conversation', name: 'talk', attached: true }
+        ])
+      })
+    )
+
+    it.live('records no run.idle for a Run waiting on an unclaimed conversation with nothing else occupying it', () =>
+      Effect.gen(function* () {
+        const runId = yield* conversing
+
+        const occupied = yield* run(
+          withDb(db => db.transaction(tx => Effect.flatMap(currentDate, now => occupiedIn(tx, runId, now))))
+        )
+
+        expect(occupied).toBe(true)
+        expect(
+          yield* run(
+            withDb(db =>
+              db
+                .select({ data: events.payloadJson })
+                .from(events)
+                .where(and(eq(events.eventType, 'run.idle'), sql`${events.payloadJson} ->> 'runId' = ${runId}`))
+            )
+          )
+        ).toEqual([])
+      })
+    )
+  })
 
   describe('resuming a Run that failed over a refused Output', () => {
     const drafted = { tickets: ['api', 'api'] }

@@ -72,6 +72,14 @@ export * from './run-launcher'
 
 export * from './run-operations'
 
+export type {
+  ConversationEnd,
+  ConversationLease,
+  ConversationOperations,
+  OpenConversation,
+  SettledConversation
+} from './run-conversations'
+
 export * from './my-teams'
 
 export * from './review-queue'
