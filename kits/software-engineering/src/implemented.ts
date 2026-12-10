@@ -4,6 +4,7 @@ import * as Schema from 'effect/Schema'
 import { implementer, plannedImplementer } from './agents'
 import { CriterionAnswer, taskOf } from './build-schemas'
 import { caseOf, numberedCases } from './out-of-scope'
+import { splitOffTo, TaskSplitEntry } from './task-split'
 import {
   clashingChecks,
   refusedCheck,
@@ -27,7 +28,18 @@ const Change = Schema.Struct({
   /** Each acceptance criterion of the Task, answered; empty when it has none, left out when building from words. */
   criteria: Schema.optional(Schema.Array(CriterionAnswer)),
   /** Checks to run when the repository has none approved, from its package scripts or CI config. */
-  checks: Schema.optional(Schema.Array(SuggestedCheck))
+  checks: Schema.optional(Schema.Array(SuggestedCheck)),
+  /** Each entry of the split a person approved, which Kitman files as a new Task. */
+  split: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        /** The criteria it moves, in the Task's exact words. */
+        criteria: Schema.Array(Schema.String),
+        /** The new Task's description. */
+        body: Schema.String
+      })
+    )
+  )
 })
 
 type SuggestedCheckType = typeof SuggestedCheck.Type
@@ -68,11 +80,28 @@ const checksGuidance =
 export const implementAdaptation =
   'You run the implement skill as a Kitman Step. The work is in this prompt and your brief, so fetch no ticket. Leave your changes uncommitted: the Run owns the branch. Skip its final code-review: a Review run or a person reviews the change.'
 
+const splitOfferGuidance = [
+  "Before changing anything, read the Task's Promise and acceptance criteria. If the criteria serve more than one promise, meaning two outcomes that could each land as their own change, ask the person one Question with the Kitman `ask` tool and its `split` argument: one entry for each promise that would move to a new Task, with a `title`, a `promise` and its `criteria` in the Task's exact words. The options are exactly `Split` (build the first promise now; the rest becomes a new Task that starts when this one lands) and `Build it whole`; recommend one. If Kitman refuses the proposal, correct it as the refusal says, or build the Task whole. Ask it at most once: an answer under Answers so far settles it.",
+  "On `Split`, build only the first promise, give each approved entry in `split` with its `criteria` in the Task's exact words and a `body`, the new Task's description, and answer each criterion it moves `split`. Otherwise give no `split`."
+].join(' ')
+
+const movedGuidance = (moved: readonly TaskSplitEntry[]) =>
+  [
+    'These acceptance criteria of the Task moved to another Task. Build none of them, and answer each `split`:',
+    ...moved.flatMap(entry => entry.criteria.map(criterion => `- ${criterion} (${splitOffTo(entry)})`))
+  ].join('\n')
+
+const splitGuidance = (offersSplit: boolean, moved: readonly TaskSplitEntry[]) => [
+  ...(offersSplit ? [splitOfferGuidance] : []),
+  ...(moved.length === 0 ? [] : [movedGuidance(moved)])
+]
+
 const implementPrompt = (
   task: string,
   outcome: LoopOutcome | undefined,
   continuing: Continuing | undefined,
-  cases: readonly string[]
+  cases: readonly string[],
+  split: readonly string[]
 ) =>
   [
     ...(continuing === undefined ? [] : [continuingBrief(continuing), 'Fix forward from there.']),
@@ -80,6 +109,7 @@ const implementPrompt = (
     implementAdaptation,
     ...(outcome === undefined ? [] : [outcomeGuidance[outcome]]),
     'Commit nothing yourself: Kitman pushes what you leave in the workspace. Give the ChangeRequest a title and a summary, and list as claims what you believe but Kitman has not checked, such as "the tests pass".',
+    ...split,
     ...outOfScopeGuidance(cases),
     criteriaGuidance,
     checksGuidance
@@ -177,7 +207,7 @@ const runnableProofs = (
     }
   })
 
-const caution = { met: 0, after_merge: 1, not_met: 2 } as const
+const caution = { met: 0, after_merge: 1, split: 2, not_met: 3 } as const
 
 /** One answer per criterion; one answered two ways counts as the less settled. */
 const oneAnswerEach = (criteria: readonly CriterionAnswer[]) => [
@@ -221,14 +251,30 @@ export const implemented = step('implemented', {
     planReviewed: Schema.optional(Schema.Boolean).annotate({
       description:
         'Plan review passed the Task and this is its first implementation: the `planned-implementer` makes it.'
+    }),
+    offersSplit: Schema.optional(Schema.Boolean).annotate({
+      description: 'The implementer may ask whether to split a Task whose criteria serve more than one promise.'
+    }),
+    taskSplit: Schema.optional(Schema.Array(TaskSplitEntry)).annotate({
+      description: "The Task's criteria that moved to another Task, which the implementer builds none of."
     })
   },
   success: Implemented,
-  run: ({ words, taskId, outcome, continuing, cases = [], reproducing, planReviewed }) =>
+  run: ({
+    words,
+    taskId,
+    outcome,
+    continuing,
+    cases = [],
+    reproducing,
+    planReviewed,
+    offersSplit = false,
+    taskSplit = []
+  }) =>
     Effect.gen(function* () {
       const work = {
         skill: 'implement',
-        prompt: implementPrompt(taskOf(words), outcome, continuing, cases),
+        prompt: implementPrompt(taskOf(words), outcome, continuing, cases, splitGuidance(offersSplit, taskSplit)),
         output: Change
       }
 

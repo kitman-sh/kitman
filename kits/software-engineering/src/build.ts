@@ -1,13 +1,15 @@
 import {
   type CalledLoop,
+  callableLoops,
   defineLoop,
   deliveryBase,
   evidenceGate,
   failsOn,
   followUp,
-  type LoopOutcome,
+  LoopOutcome,
   note,
   runContext,
+  splitOff,
   step,
   taskCriteria,
   testsNotRunReasons,
@@ -48,6 +50,7 @@ import type { ReviewedScope } from './reviewed-scope'
 import shepherd from './shepherd'
 import { BuildBlocked, standing } from './standing'
 import { SuggestedCheck } from './suggested-check'
+import { movedCriteria, splitOffTo, splitRefusals, TaskSplitEntry } from './task-split'
 
 export { BuildInput, BuildOutput, SuggestedCheck }
 
@@ -70,6 +73,28 @@ interface NothingToDoEnd {
   readonly output: typeof NothingToDo.Type
 }
 
+/** The criteria a split moved, by their trimmed text; those answered or named split that no Task took; and those no answer puts out of scope. */
+interface Split {
+  readonly moved: ReadonlyMap<string, Omit<TaskSplitEntry, 'criteria'>>
+  readonly unsplit: ReadonlySet<string>
+  readonly asked: ReadonlySet<string>
+}
+
+const noSplit: Split = { moved: new Map(), unsplit: new Set(), asked: new Set() }
+
+/** A moved criterion is answered split, and one answered or named split that no Task took is answered not met. */
+const splitAnswers = (answers: readonly CriterionAnswer[], { moved, unsplit }: Split): readonly CriterionAnswer[] =>
+  answers.map(answer =>
+    moved.has(answer.criterion.trim())
+      ? { ...answer, status: 'split' }
+      : answer.status === 'split' || unsplit.has(answer.criterion.trim())
+        ? { ...answer, status: 'not_met' }
+        : answer
+  )
+
+const isUnsplit = (answer: CriterionAnswer, { unsplit }: Split) =>
+  answer.status === 'not_met' && unsplit.has(answer.criterion.trim())
+
 const answerLine = (answer: CriterionAnswer, cases: readonly string[]) => {
   const line = `${answer.criterion}: ${answer.status.replaceAll('_', ' ')}, ${answer.detail}`
   const item = answer.status === 'not_met' ? caseOf(cases, answer) : undefined
@@ -78,12 +103,21 @@ const answerLine = (answer: CriterionAnswer, cases: readonly string[]) => {
 }
 
 /** Only the last review settles a criterion, and without a Task's list only one answered after merge. */
-const reviewedAs = (answer: CriterionAnswer, cases: readonly string[], scope: ReviewedScope | undefined) => {
+const reviewedAs = (
+  answer: CriterionAnswer,
+  cases: readonly string[],
+  scope: ReviewedScope | undefined,
+  split: Split = noSplit
+) => {
   const { criterion } = answer
   const afterMerge = answer.status === 'after_merge'
 
   if (scope === undefined) return undefined
   const judged = scope.criteria?.find(entry => entry.criterion === criterion)
+
+  // Only Review finding it met settles a criterion of a split no Task took.
+  if (isUnsplit(answer, split))
+    return judged?.status === 'met' ? ({ status: 'met' } as const) : ({ status: 'open' } as const)
 
   // A line that is no acceptance criterion of the Task holds nothing, with or without an Out of scope list.
   if (judged?.status === 'gap') return { status: 'gap' } as const
@@ -96,7 +130,8 @@ const reviewedAs = (answer: CriterionAnswer, cases: readonly string[], scope: Re
 
   if (afterMerge) return scope.afterMerge?.includes(criterion) ? ({ status: 'after_merge' } as const) : undefined
 
-  if (judged?.status === 'reported' || scope.reported?.includes(criterion)) return { status: 'reported' } as const
+  if (!split.asked.has(criterion.trim()) && (judged?.status === 'reported' || scope.reported?.includes(criterion)))
+    return { status: 'reported' } as const
 
   const item = judged?.item ?? scope.outOfScope?.find(entry => entry.part === criterion)?.item
 
@@ -104,8 +139,14 @@ const reviewedAs = (answer: CriterionAnswer, cases: readonly string[], scope: Re
 }
 
 /** A criterion as the ChangeRequest reports it: the review's judgement, with the implementer's answer as its claim. */
-const criterionLine = (answer: CriterionAnswer, cases: readonly string[], scope: ReviewedScope | undefined) => {
-  const final = reviewedAs(answer, cases, scope)
+const criterionLine = (
+  answer: CriterionAnswer,
+  cases: readonly string[],
+  scope: ReviewedScope | undefined,
+  split: Split
+) => {
+  if (answer.status === 'split') return movedLine(answer.criterion, split)
+  const final = reviewedAs(answer, cases, scope, split)
   const answered = `answered ${answer.status.replaceAll('_', ' ')}: ${answer.detail}`
 
   if (final === undefined || (final.status === 'met' && answer.status === 'met')) return answerLine(answer, cases)
@@ -129,15 +170,70 @@ const criterionLine = (answer: CriterionAnswer, cases: readonly string[], scope:
     : inCase(`${answer.criterion}: not done, as Review judged it (${answered})`, final.item)
 }
 
+const movedLine = (criterion: string, { moved }: Split) =>
+  `${criterion}: split off to ${splitOffTo(moved.get(criterion.trim()))}`
+
 /** Review judges criteria answered met or not met only for a Task with an Out of scope list. */
 const answeredAs = (
   criteria: readonly CriterionAnswer[],
   cases: readonly string[],
-  status: CriterionAnswer['status']
+  status: CriterionAnswer['status'],
+  split: Split = noSplit
 ) =>
   cases.length === 0 && status !== 'after_merge'
     ? []
-    : criteria.flatMap(answer => (answer.status === status ? [answer.criterion] : []))
+    : criteria.flatMap(answer => (answer.status === status && !isUnsplit(answer, split) ? [answer.criterion] : []))
+
+const declaresSplit = Schema.is(
+  Schema.Struct({ properties: Schema.Struct({ taskSplit: Schema.Unknown, taskSplitAsked: Schema.Unknown }) })
+)
+
+/** The Loops a Build's Reviews and Rebuild start from, as they resolve now, are told what a split moved. */
+const toldOfSplits = (taskId: string) =>
+  Effect.map(callableLoops('split:loops', { taskId }), ({ loops }) =>
+    ['review', 'build'].every(id => declaresSplit(loops.find(loop => loop.id === id)?.inputSchema))
+  )
+
+/** Files one entry of the approved split; an entry Kitman refuses files nothing. Each entry is a Step of its own. */
+const splitFiled = step('split-filed', {
+  payload: {
+    position: Schema.Finite,
+    criteria: Schema.Array(Schema.String),
+    body: Schema.String,
+    outcome: Schema.optional(LoopOutcome)
+  },
+  success: Schema.Struct({ split: Schema.optional(TaskSplitEntry) }),
+  key: ({ position }) => String(position),
+  run: ({ criteria, body, outcome }) =>
+    splitOff('file', { criteria, body, ...(outcome === undefined ? undefined : { outcome }) }).pipe(
+      Effect.map(({ taskId, taskKey, criteria: moved }) =>
+        moved.length === 0
+          ? {}
+          : {
+              split: {
+                criteria: moved,
+                ...(taskId === undefined ? undefined : { taskId }),
+                ...(taskKey === undefined ? undefined : { taskKey })
+              }
+            }
+      ),
+      Effect.catchTag('StepFailed', failed =>
+        failed.code !== undefined && splitRefusals.has(failed.code) ? Effect.succeed({}) : Effect.fail(failed)
+      )
+    )
+})
+
+/** Files each entry of the approved split. */
+const filedSplits = (
+  entries: readonly { readonly criteria: readonly string[]; readonly body: string }[],
+  outcome: LoopOutcome | undefined
+) =>
+  Effect.map(
+    Effect.forEach(entries, ({ criteria, body }, index) =>
+      splitFiled({ position: index + 1, criteria, body, ...(outcome === undefined ? undefined : { outcome }) })
+    ),
+    results => results.flatMap(({ split }) => (split === undefined ? [] : [split]))
+  )
 
 const stoppedAs = {
   Settled: 'settled',
@@ -255,8 +351,10 @@ const gated = ({
   cases,
   stale,
   minors,
-  laterNote
+  laterNote,
+  split
 }: {
+  readonly split: Split
   /** The last review's minors, which "Left for later" lists. */
   readonly minors: readonly Minor[]
   /** Where they are filed, or why not, above them. */
@@ -322,7 +420,7 @@ const gated = ({
       ...scopeItems,
       ...last.conflicts,
       ...criteria.flatMap(answer =>
-        answer.status === 'not_met' && (reviewedAs(answer, cases, scope)?.status ?? 'open') === 'open'
+        answer.status === 'not_met' && (reviewedAs(answer, cases, scope, split)?.status ?? 'open') === 'open'
           ? [`Criterion not met: ${answer.criterion} (${answer.detail})`]
           : []
       ),
@@ -340,7 +438,12 @@ const gated = ({
     head: last.head,
     claims,
     unsettled,
-    criteria: criteria.map(answer => criterionLine(answer, cases, scope)),
+    criteria: [
+      ...criteria.map(answer => criterionLine(answer, cases, scope, split)),
+      ...[...split.moved.keys()].flatMap(criterion =>
+        criteria.some(answer => answer.criterion.trim() === criterion) ? [] : [movedLine(criterion, split)]
+      )
+    ],
     later: minors.map(laterLine),
     ...(laterNote === undefined ? undefined : { laterNote }),
     outOfScope: outOfScopeLines(last.outOfScope, scope),
@@ -465,7 +568,7 @@ const outputOf = (
  */
 const build = defineLoop({
   id: 'build',
-  version: '4.3.0',
+  version: '4.4.0',
   title: 'Build',
   intent: 'task',
   reviewsScope: true,
@@ -487,7 +590,8 @@ const build = defineLoop({
     'write_back',
     'post_comment',
     'approve_change_request',
-    'create_tasks'
+    'create_tasks',
+    'call'
   ],
   calls: (): readonly CalledLoop[] => [review, shepherd, build],
   run: input =>
@@ -510,7 +614,18 @@ const build = defineLoop({
       const cases = listedCases(input.taskOutOfScope)
       const before = yield* reproduced({ words, outcome, continuing })
 
+      const offersSplit =
+        taskId !== undefined &&
+        continuing === undefined &&
+        before._tag !== 'Reproduced' &&
+        input.taskSplit?.length === 0 &&
+        (yield* toldOfSplits(taskId))
+
+      const earlierSplits = input.taskSplit ?? []
+
       const change = yield* implemented({
+        ...(offersSplit ? { offersSplit } : undefined),
+        ...(earlierSplits.length === 0 ? undefined : { taskSplit: earlierSplits }),
         words,
         taskId,
         outcome,
@@ -519,6 +634,26 @@ const build = defineLoop({
         ...(before._tag === 'Reproduced' ? { reproducing: before.check } : undefined),
         ...(input.planReviewed === true ? { planReviewed: true } : undefined)
       })
+
+      const splits = [...earlierSplits, ...(offersSplit ? yield* filedSplits(change.split ?? [], outcome) : [])]
+      const moved = movedCriteria(splits)
+      const unsplit = new Set<string>()
+      const split: Split = { moved, unsplit, asked: new Set((input.taskSplitAsked ?? []).map(item => item.trim())) }
+
+      // Every criterion answered or named split that no Task took is answered not met, and only Review settles it.
+      const splitAs = (given: readonly CriterionAnswer[]) => {
+        const named = [
+          ...(change.split ?? []).flatMap(entry => entry.criteria),
+          ...given.flatMap(answer => (answer.status === 'split' ? [answer.criterion] : []))
+        ]
+
+        for (const criterion of named) if (!moved.has(criterion.trim())) unsplit.add(criterion.trim())
+
+        return splitAnswers(given, split)
+      }
+
+      const splitOutput = splits.length === 0 ? undefined : { split: splits }
+      const firstAnswers = splitAs(change.criteria)
 
       const proven = [...(before._tag === 'Reproduced' ? [before.check] : []), ...proofsOf(outcome, change)]
 
@@ -532,7 +667,8 @@ const build = defineLoop({
       }
 
       const judging = (answers: readonly CriterionAnswer[], on: readonly string[] | undefined) => ({
-        unmetCriteria: answeredAs(answers, cases, 'not_met'),
+        unmetCriteria: answeredAs(answers, cases, 'not_met', split),
+        unsplitCriteria: answers.flatMap(answer => (isUnsplit(answer, split) ? [answer.criterion] : [])),
         metCriteria: answeredAs(answers, cases, 'met'),
         afterMergeCriteria: answeredAs(answers, cases, 'after_merge'),
         answeredCriteria: on
@@ -544,7 +680,8 @@ const build = defineLoop({
           status: 'nothing_to_do',
           summary: change.summary,
           claims: change.claims,
-          criteria: change.criteria,
+          criteria: firstAnswers,
+          ...splitOutput,
           revision: head.revision,
           tree: head.tree,
           ...(reverted ? { reverted: true } : undefined)
@@ -554,13 +691,13 @@ const build = defineLoop({
       const rally = yield* rallied({
         ...rallying,
         maxRounds: input.maxRounds ?? 3,
-        claims: [...change.claims, ...answerClaims(change.criteria, cases)],
+        claims: [...change.claims, ...answerClaims(firstAnswers, cases)],
         reviewed: input.reviewed,
         earlier: input.earlier,
         outOfScopeFindings: input.outOfScopeFindings,
         scope: input.scope,
         judgedCriteria: input.judgedCriteria,
-        ...judging(change.criteria, answeredOn)
+        ...judging(firstAnswers, answeredOn)
       })
 
       if (rally._tag === 'Unchanged') return nothingToDo(rally)
@@ -568,7 +705,7 @@ const build = defineLoop({
       let last: Rallied = rally
       let rounds = rally.round
       let claims = rally.claims
-      let answers = change.criteria
+      let answers = firstAnswers
       let answersOn = answeredOn
       let stale = false
 
@@ -590,7 +727,7 @@ const build = defineLoop({
         if (!answeredNow) {
           const stated = answerClaims(answers, cases)
 
-          answers = (yield* reanswered({ criteria: now, cases })).criteria
+          answers = splitAs((yield* reanswered({ criteria: now, cases })).criteria)
           answersOn = now
           claims = [...claims.filter(claim => !stated.includes(claim)), ...answerClaims(answers, cases)]
         }
@@ -636,7 +773,8 @@ const build = defineLoop({
         cases,
         stale,
         minors,
-        laterNote: filed.note
+        laterNote: filed.note,
+        split
       })
 
       const { changeRequest, approval } = yield* opened({
@@ -649,6 +787,7 @@ const build = defineLoop({
 
       let built: Built = {
         ...gate.found,
+        ...splitOutput,
         ...(filed.followUp === undefined ? undefined : { followUp: filed.followUp }),
         ...(approval === undefined ? undefined : { approval })
       }
@@ -681,7 +820,11 @@ const build = defineLoop({
         const { followUp: rebuiltFollowUp, ...rebuilt } = decided.built
         const carried = followUpAfter(built.followUp, rebuiltFollowUp)
 
-        built = { ...rebuilt, ...(carried === undefined ? undefined : { followUp: carried }) }
+        built = {
+          ...rebuilt,
+          ...(rebuilt.split === undefined && built.split !== undefined ? { split: built.split } : undefined),
+          ...(carried === undefined ? undefined : { followUp: carried })
+        }
       }
 
       const shepherded = yield* landed({

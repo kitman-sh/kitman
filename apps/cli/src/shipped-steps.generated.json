@@ -12,6 +12,10 @@
       "exported": "steps.implemented"
     },
     {
+      "name": "split-filed",
+      "from": "@kitman-sh/software-engineering"
+    },
+    {
       "name": "rallied",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.rallied"

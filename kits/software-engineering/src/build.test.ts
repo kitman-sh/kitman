@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import {
   agent,
+  type CallableLoop,
   capabilitiesOf,
   defineLoop,
   type followUp,
@@ -14,6 +15,8 @@ import {
   type NoteRequest,
   type WriteBackRequest,
   type ChangeRequestResult,
+  type SplitOffRequest,
+  type SplitOffResult,
   type Finding,
   type MergedFinding,
   type Rebuttal,
@@ -4974,6 +4977,433 @@ describe('build, landing a change with criteria shown after merge', () => {
         })
 
         expect(Exit.isFailure(run.result)).toBe(true)
+      })
+    ))
+})
+
+describe('build, of a Task whose criteria serve more than one promise', () => {
+  const kept = { criterion: 'Prints totals', status: 'met', detail: 'src/totals.test.ts' }
+  const movedText = 'Emails the totals'
+  const moved = { criterion: movedText, status: 'split', detail: 'moved to a new Task' }
+  const notMet = { criterion: 'Works offline', status: 'not_met', detail: 'needs the network' }
+  const entry = { criteria: [movedText], body: 'Email the totals.' }
+
+  const loopOf = (id: string, properties: readonly string[]): CallableLoop => ({
+    id,
+    title: id,
+    input: [],
+    inputSchema: { type: 'object', properties: Object.fromEntries(properties.map(name => [name, {}])) },
+    output: { type: 'object' },
+    ends: [],
+    capabilities: []
+  })
+
+  const told = [loopOf('review', ['taskSplit', 'taskSplitAsked']), loopOf('build', ['taskSplit', 'taskSplitAsked'])]
+
+  type Filing = (request: typeof SplitOffRequest.Type, step: string) => Effect.Effect<SplitOffResult, StepFailed>
+
+  const filed = (request: { readonly criteria: readonly string[] }) =>
+    Effect.succeed<SplitOffResult>({
+      taskId: 'task-split',
+      taskKey: 'KIT-9',
+      created: true,
+      pickup: true,
+      criteria: [...request.criteria],
+      dropped: []
+    })
+
+  const refused =
+    (code: string): Filing =>
+    (_request, step) =>
+      Effect.fail(new StepFailed({ step, code, reason: 'Refused' }))
+
+  const building = (
+    script: Partial<TestLoopScript> & {
+      readonly answered?: readonly Schema.Json[]
+      readonly entries?: readonly Schema.Json[] | undefined
+      readonly loops?: readonly CallableLoop[]
+      readonly filing?: Filing
+    } = {}
+  ) => {
+    const { opened, approvals, activities } = host()
+    const requests: Schema.Json[] = []
+    const { answered = [kept, moved], entries: _entries, loops = told, filing = filed, ...rest } = script
+    const split = 'entries' in script ? script.entries : [entry]
+
+    return Effect.map(
+      testLoop(build, {
+        context: buildContext,
+        input: { taskId: 'task-1', outcome: 'feature', land: false, taskSplit: [] },
+        verifications: { 'rallied/reviewed/verify': passing('r1') },
+        children: { 'rallied/reviewed/review': review([]) },
+        ...rest,
+        activities: {
+          ...activities,
+          loopCatalog: { callable: () => Effect.succeed({ loops: [...loops] }) },
+          splitOff: {
+            run: (request: typeof SplitOffRequest.Type, step: string) =>
+              Effect.suspend(() => {
+                requests.push({
+                  criteria: [...request.criteria],
+                  body: request.body,
+                  ...(request.outcome === undefined ? undefined : { outcome: request.outcome })
+                })
+
+                return filing(request, step)
+              })
+          },
+          ...rest.activities
+        },
+        outputs: {
+          ...synced,
+          'implemented/implement': {
+            ...implemented,
+            criteria: [...answered],
+            ...(split === undefined ? undefined : { split: [...split] })
+          },
+          ...rest.outputs
+        }
+      }),
+      run => ({ run, opened, approvals, requests })
+    )
+  }
+
+  const promptOf = (run: { readonly agentLaunches: readonly { readonly step: string; readonly prompt: string }[] }) =>
+    run.agentLaunches.find(launch => launch.step === 'implemented/implement')?.prompt ?? ''
+
+  const output = (run: { readonly result: Exit.Exit<BuildOutput, unknown> }) => {
+    if (Exit.isFailure(run.result)) throw new Error(String(run.result.cause))
+
+    return changed(run.result.value)
+  }
+
+  const reviewInput = (
+    run: { readonly childLaunches: readonly { readonly step: string; readonly input: Schema.Json }[] },
+    step = 'rallied/reviewed/review'
+  ) => run.childLaunches.find(child => child.step === step)?.input
+
+  const ReviewLists = Schema.Struct({
+    unmetCriteria: Schema.optional(Schema.Array(Schema.String)),
+    metCriteria: Schema.optional(Schema.Array(Schema.String)),
+    afterMergeCriteria: Schema.optional(Schema.Array(Schema.String)),
+    unsplitCriteria: Schema.optional(Schema.Array(Schema.String))
+  })
+
+  /** The criteria lists a Review was given. */
+  const listsOf = (input: Schema.Json | undefined) =>
+    JSON.stringify(input === undefined ? [] : Schema.decodeUnknownSync(ReviewLists)(input))
+
+  const asks = 'ask the person one Question with the Kitman `ask` tool and its `split` argument'
+
+  it('asks for the split Question when it can tell its later Runs, files the approved entry, and never counts the moved criterion unmet', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, opened, requests } = yield* building()
+
+        expect(promptOf(run)).toContain(asks)
+        expect(promptOf(run)).toContain('`Split`')
+        expect(promptOf(run)).toContain('`Build it whole`')
+        expect(requests).toEqual([{ criteria: [movedText], body: entry.body, outcome: 'feature' }])
+        expect(run.steps.map(step => step.name)).toContain('split-filed[1]/file')
+
+        const result = output(run)
+
+        expect(result).toMatchObject({
+          settled: true,
+          unsettled: [],
+          split: [{ criteria: [movedText], taskId: 'task-split', taskKey: 'KIT-9' }]
+        })
+        expect(listsOf(reviewInput(run))).not.toContain(movedText)
+        expect(opened[0]?.body).toContain(`${movedText}: split off to KIT-9`)
+      })
+    ))
+
+  it('does not ask, and files nothing, from words, after reproducing a bug, with an earlier split, or without taskSplit', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const cases: readonly Partial<TestLoopScript>[] = [
+          { input: { words: 'Print totals', outcome: 'feature', land: false, taskSplit: [] } },
+          {
+            input: {
+              taskId: 'task-1',
+              outcome: 'feature',
+              land: false,
+              taskSplit: [{ criteria: ['Mails'], taskKey: 'KIT-8' }]
+            }
+          },
+          { input: { taskId: 'task-1', outcome: 'feature', land: false } },
+          {
+            input: { taskId: 'task-1', outcome: 'bug', land: false, taskSplit: [] },
+            outputs: { 'reproduced/reproduce': { check: regression, summary: 'Added a failing test' } },
+            verifications: {
+              'reproduced/verify': verified('r0', [check('regression', 'failed')]),
+              'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
+            }
+          }
+        ]
+
+        for (const script of cases) {
+          const { run, requests } = yield* building(script)
+
+          expect(promptOf(run)).not.toContain(asks)
+          expect(requests).toEqual([])
+          expect(Exit.isSuccess(run.result) && run.result.value).not.toHaveProperty('split', [
+            { criteria: [movedText], taskId: 'task-split', taskKey: 'KIT-9' }
+          ])
+        }
+
+        const reproducedRun = yield* building(cases[3])
+
+        expect(reproducedRun.run.visits[0]).toMatchObject({ name: 'reproduced', outcome: 'Reproduced' })
+      })
+    ))
+
+  it('does not ask, and files nothing, when a Loop it calls is missing or does not declare the split fields', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        for (const loops of [
+          [loopOf('review', ['taskSplitAsked']), loopOf('build', ['taskSplit', 'taskSplitAsked'])],
+          [loopOf('review', ['taskSplit', 'taskSplitAsked'])]
+        ]) {
+          const { run, requests } = yield* building({ loops })
+
+          expect(promptOf(run)).not.toContain(asks)
+          expect(requests).toEqual([])
+          expect(output(run).unsettled).toContain(`Criterion not met: ${movedText} (${moved.detail})`)
+          expect(output(run)).not.toHaveProperty('split')
+        }
+      })
+    ))
+
+  it('counts a criterion answered split as not met, and files nothing, for a Build whose Input has no taskSplit', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, requests } = yield* building({ input: { taskId: 'task-1', outcome: 'feature', land: false } })
+
+        expect(requests).toEqual([])
+        expect(output(run).unsettled).toContain(`Criterion not met: ${movedText} (${moved.detail})`)
+        expect(reviewInput(run)).toMatchObject({ unsplitCriteria: [movedText] })
+      })
+    ))
+
+  it('goes on when Kitman refuses the entry, and has Review judge the criterion as unsplit', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        for (const code of ['split_not_approved', 'split_no_state']) {
+          const { run } = yield* building({ filing: refused(code) })
+          const result = output(run)
+
+          expect(result).not.toHaveProperty('split')
+          expect(result.unsettled).toContain(`Criterion not met: ${movedText} (${moved.detail})`)
+          expect(reviewInput(run)).toMatchObject({ unsplitCriteria: [movedText] })
+          expect(reviewInput(run)).not.toHaveProperty('unmetCriteria')
+        }
+      })
+    ))
+
+  it('fails on any other failure of the Step', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run } = yield* building({ filing: refused('boom') })
+
+        expect(Exit.isFailure(run.result)).toBe(true)
+      })
+    ))
+
+  it("settles nothing by a report of a refused entry's criterion as put out of scope", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, approvals } = yield* building({
+          filing: refused('split_not_approved'),
+          input: { taskId: 'task-1', outcome: 'feature', land: false, taskSplit: [], taskOutOfScope: ['SAML'] },
+          children: {
+            'rallied/reviewed/review': {
+              ...review([]),
+              scope: {
+                met: true,
+                unmet: [],
+                reported: [movedText],
+                criteria: [{ criterion: movedText, status: 'reported' }]
+              }
+            }
+          }
+        })
+
+        expect(output(run).unsettled).toContain(`Criterion not met: ${movedText} (${moved.detail})`)
+        expect(approvals).toEqual([])
+      })
+    ))
+
+  it("takes Review judging a refused entry's criterion met for a Task with no Out of scope list, and only that", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const judged = (status: string) => ({
+          filing: refused('split_not_approved'),
+          answered: [kept, moved, notMet],
+          input: { taskId: 'task-1', outcome: 'feature', land: false, taskSplit: [], maxRounds: 1 },
+          outputs: { 'implemented/criteria': { criteria: [kept, moved, notMet] } },
+          children: {
+            'rallied/reviewed/review': {
+              ...review([]),
+              scope: {
+                met: status === 'met',
+                unmet: status === 'met' ? [] : [movedText],
+                criteria: [{ criterion: movedText, status }]
+              }
+            }
+          }
+        })
+
+        const met = yield* building(judged('met'))
+        const result = output(met.run)
+
+        expect(result.unsettled.filter(item => item.includes(movedText))).toEqual([])
+        expect(result.unsettled).toContain(`Criterion not met: ${notMet.criterion} (${notMet.detail})`)
+        expect(met.opened[0]?.body).toContain(`${movedText}: met, as Review judged it`)
+        expect(reviewInput(met.run)).not.toHaveProperty('unmetCriteria')
+
+        for (const status of ['open', 'out_of_scope']) {
+          const open = yield* building(judged(status))
+
+          expect(output(open.run).unsettled).toContain(`Criterion not met: ${movedText} (${moved.detail})`)
+        }
+
+        const listed = judged('out_of_scope')
+
+        const apart = yield* building({
+          ...listed,
+          input: { ...listed.input, taskOutOfScope: ['SAML'] },
+          children: {
+            'rallied/reviewed/review': {
+              ...review([]),
+              scope: {
+                met: true,
+                unmet: [],
+                outOfScope: [{ part: movedText, item: 'SAML' }],
+                criteria: [{ criterion: movedText, status: 'out_of_scope', item: 'SAML' }]
+              }
+            }
+          }
+        })
+
+        expect(output(apart.run).unsettled).toContain(`Criterion not met: ${movedText} (${moved.detail})`)
+      })
+    ))
+
+  it('counts as not moved the one of two criteria that differ by a line break that splitOff did not return', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const twins = ['Keeps the totals\nin cents', 'Keeps the totals in cents']
+        const [broken = '', flat = ''] = twins
+
+        const { run, opened } = yield* building({
+          answered: twins.map(criterion => ({ criterion, status: 'split', detail: 'moved' })),
+          entries: [{ criteria: twins, body: 'Cents.' }],
+          filing: () => filed({ criteria: [broken] })
+        })
+
+        expect(output(run).unsettled).toContain(`Criterion not met: ${flat} (moved)`)
+        expect(output(run).unsettled.filter(item => item.includes(broken))).toEqual([])
+        expect(reviewInput(run)).toMatchObject({ unsplitCriteria: [flat] })
+        expect(opened[0]?.body).toContain(`${broken}: split off to KIT-9`)
+      })
+    ))
+
+  it('continuing a ChangeRequest with an earlier split, tells the implementer what moved and counts none of it, also with no key', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const taskSplit = [{ criteria: [movedText], taskId: 'task-split', taskKey: 'KIT-9' }, { criteria: ['Mails'] }]
+
+        const reported: string[] = []
+
+        const { run, requests } = yield* building({
+          activities: {
+            comment: {
+              run: (request: { readonly body: string }) => Effect.sync(() => void reported.push(request.body))
+            }
+          },
+          context: {
+            continuing: {
+              changeRequestId: 'cr-1',
+              number: '7',
+              url: 'https://code.example/acme/app/pull/7',
+              branch: 'kitman/KIT-2/run-1',
+              targetBranch: 'main',
+              lastRunId: 'run-1',
+              lastRunStatus: 'failed'
+            }
+          },
+          input: { taskId: 'task-1', outcome: 'feature', land: false, changeRequestId: 'cr-1', taskSplit },
+          answered: [kept, moved, { criterion: 'Mails', status: 'met', detail: 'built anyway' }],
+          entries: undefined
+        })
+
+        expect(promptOf(run)).not.toContain(asks)
+        expect(promptOf(run)).toContain(`- ${movedText} (KIT-9)`)
+        expect(promptOf(run)).toContain('- Mails (another Task)')
+        expect(requests).toEqual([])
+        expect(output(run)).toMatchObject({ unsettled: [], split: taskSplit })
+        expect(reported[0]).toContain('Mails: split off to another Task')
+        expect(reported[0]).toContain(`${movedText}: split off to KIT-9`)
+        expect(listsOf(reviewInput(run))).not.toContain('Mails')
+      })
+    ))
+
+  it('neither files nor reports a split when the implementer gives none', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, requests } = yield* building({ answered: [kept], entries: undefined })
+
+        expect(requests).toEqual([])
+        expect(output(run)).not.toHaveProperty('split')
+        expect(output(run).settled).toBe(true)
+      })
+    ))
+
+  it('leaves out a criterion splitOff dropped, which the Task no longer lists, and holds one no entry names', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const dropped = { criterion: 'Faxes the totals', status: 'split', detail: 'moved' }
+        const unnamed = { criterion: 'Posts the totals', status: 'split', detail: 'moved too' }
+        const criteriaNow = (...criteria: readonly string[]) => ({ acceptanceCriteria: criteria })
+        const now = criteriaNow(kept.criterion, movedText, unnamed.criterion)
+
+        const { run, opened } = yield* building({
+          answered: [kept, moved, dropped, unnamed],
+          entries: [{ criteria: [movedText, dropped.criterion], body: 'Send the totals.' }],
+          filing: request =>
+            Effect.succeed({
+              taskId: 'task-split',
+              taskKey: 'KIT-9',
+              created: true,
+              pickup: true,
+              criteria: request.criteria.filter(criterion => criterion !== dropped.criterion),
+              dropped: [dropped.criterion]
+            }),
+          hostSteps: {
+            'criteria:start': criteriaNow(kept.criterion, movedText, dropped.criterion, unnamed.criterion),
+            'rallied/reviewed/criteria': now,
+            'currentCriteria/read': now,
+            'rallied#2/reviewed/criteria': now,
+            'currentCriteria#2/read': now
+          },
+          outputs: {
+            'reanswered/reanswer': { criteria: [kept, moved, unnamed] },
+            'rallied#2/reviewed/sync': upToDate
+          },
+          verifications: { 'rallied/reviewed/verify': passing('r1'), 'rallied#2/reviewed/verify': passing('r1') },
+          children: { 'rallied/reviewed/review': review([]), 'rallied#2/reviewed/review': review([]) }
+        })
+
+        const result = output(run)
+
+        expect(result.split).toEqual([{ criteria: [movedText], taskId: 'task-split', taskKey: 'KIT-9' }])
+        expect(result.unsettled).toContain(`Criterion not met: ${unnamed.criterion} (${unnamed.detail})`)
+        expect(JSON.stringify(result.unsettled)).not.toContain(dropped.criterion)
+
+        for (const child of run.childLaunches) expect(listsOf(child.input)).not.toContain(dropped.criterion)
+
+        expect(opened[0]?.body).not.toContain(dropped.criterion)
       })
     ))
 })

@@ -35,6 +35,7 @@ import { verifyHead } from './change-request-body'
 import { DeliveryFields, ownDeliveryTarget } from './delivery'
 import { caseOf, inCase, listedCases, numberedCases, OutOfScopeFinding, outOfScopeCase } from './out-of-scope'
 import { type CriterionDisposition, ReviewedScope } from './reviewed-scope'
+import { splitOffTo, taskSplitAskedField, taskSplitField } from './task-split'
 import { FindingDetail, OneSentence, ShortStatement } from './text-limits'
 
 /** Build, by its schemas: the module imports this one, so its definition is not ready when this one loads. */
@@ -160,6 +161,12 @@ const Input = Schema.Struct({
     description:
       "The Task's Out of scope list, the only cases a finding or unmet part may be waived for; Kitman sets it when the Run starts."
   }),
+  taskSplit: taskSplitField,
+  taskSplitAsked: taskSplitAskedField,
+  unsplitCriteria: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description:
+      'The acceptance criteria the implementer answered split that no Task took, numbered first for the scope seat to judge in every review; only a met judgement settles one.'
+  }),
   criteriaEdited: Schema.optional(Schema.Boolean).annotate({
     description:
       "A person edited the Task's acceptance criteria since the implementer answered them or the earlier review judged them: the reviewers judge them as the Task in their brief has them."
@@ -226,23 +233,28 @@ export const criteriaNamed = (text: string, criteria: readonly string[]): readon
 type Based = { readonly basis: Basis; readonly cites: string }
 
 /** A basis that counts, with a criterion cited in its own words; undefined when it gives none that counts. */
-const basedOn = (entry: Pick<Finding, 'basis' | 'cites'>, criteria: readonly string[]): Based | undefined => {
+const basedOn = (
+  entry: Pick<Finding, 'basis' | 'cites'>,
+  criteria: readonly string[],
+  moved: ReadonlySet<string> = new Set()
+): Based | undefined => {
   const { basis, cites } = entry
 
   if (basis === undefined || cites === undefined || cites.trim() === '') return undefined
 
   if (basis !== 'criterion') return { basis, cites }
-  const [named] = criteriaNamed(cites, criteria)
+  // A criterion that moved to another Task is none of this change's.
+  const [named] = criteriaNamed(cites, criteria).filter(criterion => !moved.has(criterion.trim()))
 
   return named === undefined ? undefined : { basis, cites: named }
 }
 
 /** A seat's blocker or major without a basis that counts is a minor with its detail. */
-const groundedSeat = (finding: SeatFinding, criteria: readonly string[]): SeatFinding => {
+const groundedSeat = (finding: SeatFinding, criteria: readonly string[], moved: ReadonlySet<string>): SeatFinding => {
   const { basis: _, cites: _cites, ...plain } = finding
 
   if (!isBlocking(finding)) return finding
-  const based = basedOn(finding, criteria)
+  const based = basedOn(finding, criteria, moved)
 
   return based === undefined ? { ...plain, severity: 'minor' } : { ...plain, ...based }
 }
@@ -771,15 +783,40 @@ const wholeChange = (input: typeof Input.Type) => input.files === undefined && i
 
 const casesOf = (input: typeof Input.Type) => listedCases(input.taskOutOfScope)
 
-const unmetCriteriaOf = (input: typeof Input.Type) => (casesOf(input).length === 0 ? [] : (input.unmetCriteria ?? []))
+/** The criteria that moved to another Task, by their trimmed text, which Kitman set when this Review started. */
+const movedOf = (input: typeof Input.Type): ReadonlySet<string> =>
+  new Set((input.taskSplit ?? []).flatMap(entry => entry.criteria.map(criterion => criterion.trim())))
 
-const afterMergeCriteriaOf = (input: typeof Input.Type) => [...new Set(input.afterMergeCriteria ?? [])]
+const notMoved = (input: typeof Input.Type, criteria: readonly string[] = []) => {
+  const moved = movedOf(input)
 
-/** The criteria the scope seat judges by number: the unmet ones first; without an Out of scope list, only those answered after merge. */
+  return criteria.filter(criterion => !moved.has(criterion.trim()))
+}
+
+/** The criteria of a split no Task took, which only a met judgement settles. */
+const unsplitOf = (input: typeof Input.Type) => [...new Set(notMoved(input, input.unsplitCriteria))]
+
+/** The criteria a split Question named and no Task took, by their trimmed text: no answer puts one out of scope. */
+const askedOf = (input: typeof Input.Type): ReadonlySet<string> =>
+  new Set([...notMoved(input, input.taskSplitAsked), ...unsplitOf(input)].map(criterion => criterion.trim()))
+
+const unmetCriteriaOf = (input: typeof Input.Type) =>
+  casesOf(input).length === 0 ? [] : notMoved(input, input.unmetCriteria)
+
+const afterMergeCriteriaOf = (input: typeof Input.Type) => [...new Set(notMoved(input, input.afterMergeCriteria))]
+
+/** The criteria the scope seat judges by number: those of a split no Task took, then the unmet ones; without an Out of scope list, only those and the ones answered after merge. */
 const criteriaOf = (input: typeof Input.Type) =>
   casesOf(input).length === 0
-    ? afterMergeCriteriaOf(input)
-    : [...new Set([...unmetCriteriaOf(input), ...(input.metCriteria ?? []), ...afterMergeCriteriaOf(input)])]
+    ? [...new Set([...unsplitOf(input), ...afterMergeCriteriaOf(input)])]
+    : [
+        ...new Set([
+          ...unsplitOf(input),
+          ...unmetCriteriaOf(input),
+          ...notMoved(input, input.metCriteria),
+          ...afterMergeCriteriaOf(input)
+        ])
+      ]
 
 /** The lines that can hold a change: the Task's criteria Kitman gave, or without them the numbered entries. */
 const reviewCriteriaOf = (input: typeof Input.Type) => input.taskCriteria ?? criteriaOf(input)
@@ -829,11 +866,154 @@ const rejudgedScopePrompt = (
 /** A review of a fix: given an earlier review's findings, or the head an earlier review read. */
 const fixRound = (input: typeof Input.Type) => (input.earlier?.length ?? 0) > 0 || input.reviewed !== undefined
 
+/** The lines a seat's text may name: the Task's criteria, the numbered ones, and those a split moved or asked. */
+const namingPoolOf = (input: typeof Input.Type) => [
+  ...new Set([
+    ...(input.taskCriteria ?? []),
+    ...criteriaOf(input),
+    ...(input.taskSplit ?? []).flatMap(entry => entry.criteria),
+    ...(input.taskSplitAsked ?? [])
+  ])
+]
+
+/** A reported line less the criteria a split asked: a line naming only those is dropped. */
+const reportedUnasked = (lines: readonly string[], pool: readonly string[], asked: ReadonlySet<string>) =>
+  lines.flatMap(line => {
+    const named = criteriaNamed(line, pool)
+
+    return named.some(criterion => asked.has(criterion.trim()))
+      ? named.filter(criterion => !asked.has(criterion.trim()))
+      : [line]
+  })
+
+/** What a split asked is never reported, what no Task took is never waived by a case, and what moved is never unmet. */
+const withoutSplitWaivers = (scope: ReviewedScope, input: typeof Input.Type): ReviewedScope => {
+  const moved = movedOf(input)
+  const asked = askedOf(input)
+  const unsplit = new Set(unsplitOf(input).map(criterion => criterion.trim()))
+  const pool = namingPoolOf(input)
+  const reported = reportedUnasked(scope.reported ?? [], pool, asked)
+  const outOfScope = (scope.outOfScope ?? []).filter(({ part }) => !unsplit.has(part.trim()))
+  const { reported: _, outOfScope: _outOfScope, ...rest } = scope
+
+  return {
+    ...rest,
+    unmet: scope.unmet.filter(line => !moved.has(line.trim())),
+    ...(scope.criteria === undefined
+      ? undefined
+      : { criteria: scope.criteria.filter(entry => !moved.has(entry.criterion.trim())) }),
+    ...(reported.length === 0 ? undefined : { reported }),
+    ...(outOfScope.length === 0 ? undefined : { outOfScope })
+  }
+}
+
+/**
+ * The scope seat's judgement less what a split settles: an entry naming only moved criteria is dropped, and a report
+ * or case on a criterion a split asked and no Task took is no judgement of it. `dropped` says an entry was dropped.
+ */
+const splitSeatScope = (seat: typeof SeatScope.Type, input: typeof Input.Type) => {
+  const moved = movedOf(input)
+  const asked = askedOf(input)
+  const unsplit = new Set(unsplitOf(input).map(criterion => criterion.trim()))
+  const numbered = criteriaOf(input)
+  const pool = namingPoolOf(input)
+  const isMoved = (criterion: string) => moved.has(criterion.trim())
+  const isUnsplit = (criterion: string) => unsplit.has(criterion.trim())
+  let dropped = false
+
+  const unmoved = (named: readonly string[]) => {
+    if (named.some(isMoved)) dropped = true
+
+    return named.filter(criterion => !isMoved(criterion))
+  }
+
+  const unmet = seat.unmet.flatMap((entry): readonly (typeof seat.unmet)[number][] => {
+    const text = isText(entry)
+      ? entry
+      : entry.criterion === undefined && entry.quotes === undefined
+        ? entry.part
+        : undefined
+
+    if (text !== undefined) {
+      const named = criteriaNamed(text, pool)
+      const waivesUnsplit = !isText(entry) && entry.outOfScope !== undefined && named.some(isUnsplit)
+
+      if (!named.some(isMoved) && !waivesUnsplit) return [entry]
+      const kept = unmoved(named)
+
+      if (isText(entry)) return kept
+      const { outOfScope: _, ...plain } = entry
+
+      return kept.map(criterion => ({ ...(isUnsplit(criterion) ? plain : entry), part: criterion, quotes: criterion }))
+    }
+
+    if (isText(entry)) return [entry]
+    const { outOfScope: _, ...plain } = entry
+    const numberedText = entry.criterion === undefined ? undefined : numbered[entry.criterion - 1]
+
+    if (numberedText !== undefined) return [unsplit.has(numberedText.trim()) ? plain : entry]
+
+    const named = entry.quotes === undefined ? [] : criteriaNamed(entry.quotes, input.taskCriteria ?? pool)
+
+    if (!named.some(isMoved) && !named.some(criterion => unsplit.has(criterion.trim()))) return [entry]
+
+    return unmoved(named).map(criterion => ({
+      ...(unsplit.has(criterion.trim()) ? plain : entry),
+      part: criterion,
+      quotes: criterion
+    }))
+  })
+
+  const reported = reportedUnasked(seat.reported ?? [], pool, asked)
+
+  const criteria = seat.criteria?.map(entry => {
+    const criterion = numbered[entry.criterion - 1]
+
+    if (criterion === undefined || !asked.has(criterion.trim())) return entry
+    const { reported: _, outOfScope: _outOfScope, ...rest } = entry
+
+    return unsplit.has(criterion.trim()) || entry.outOfScope === undefined
+      ? rest
+      : { ...rest, outOfScope: entry.outOfScope }
+  })
+
+  const { reported: _, criteria: _criteria, ...rest } = seat
+
+  return {
+    scope: {
+      ...rest,
+      unmet,
+      ...(reported.length === 0 ? undefined : { reported }),
+      ...(criteria === undefined ? undefined : { criteria })
+    },
+    dropped
+  }
+}
+
+/** The criteria a split moved are reported, never unmet; a scope only they held unmet is met. */
+const withMoved = (
+  scope: ReviewedScope | undefined,
+  input: typeof Input.Type,
+  dropped: boolean
+): ReviewedScope | undefined => {
+  if (scope === undefined) return undefined
+  const split = withoutSplitWaivers(scope, input)
+  const listed = [...new Set((input.taskSplit ?? []).flatMap(entry => entry.criteria))]
+
+  if (listed.length === 0) return split
+
+  return {
+    ...split,
+    met: split.met || (dropped && split.unmet.length === 0),
+    reported: [...new Set([...(split.reported ?? []), ...listed])]
+  }
+}
+
 /** In a review of a fix, the earlier judgement; a part put in a case the Task no longer lists is unmet again. */
 const earlierScope = (input: typeof Input.Type): ReviewedScope | undefined => {
   if (!fixRound(input) || input.scope === undefined) return undefined
 
-  const { outOfScope = [], judged: _, ...scope } = input.scope
+  const { outOfScope = [], judged: _, ...scope } = withoutSplitWaivers(input.scope, input)
   const listed = outOfScope.filter(({ item }) => casesOf(input).includes(item))
   const unlisted = outOfScope.flatMap(entry => (listed.includes(entry) ? [] : [entry.part]))
 
@@ -871,31 +1051,47 @@ const unconfirmedCriteriaOf = (input: typeof Input.Type) => {
 
 /** The numbered criteria the scope seat must judge in every review: those answered not met, those found not done, and those after merge not yet confirmed. */
 const requiredCriteriaOf = (input: typeof Input.Type) => [
-  ...new Set([...unmetCriteriaOf(input), ...earlierOpenCriteriaOf(input), ...unconfirmedCriteriaOf(input)])
+  ...new Set([
+    ...unsplitOf(input),
+    ...unmetCriteriaOf(input),
+    ...earlierOpenCriteriaOf(input),
+    ...unconfirmedCriteriaOf(input)
+  ])
 ]
 
 const numbersOf = (input: typeof Input.Type, criteria: readonly string[]) =>
   criteriaOf(input).flatMap((criterion, index) => (criteria.includes(criterion) ? [index + 1] : []))
 
 const answeredPrompt = (input: typeof Input.Type) => {
-  const notMet = numbersOf(input, unmetCriteriaOf(input))
+  const unsplit = numbersOf(input, unsplitOf(input))
+  const notMet = numbersOf(input, unmetCriteriaOf(input)).filter(number => !unsplit.includes(number))
   const afterMerge = numbersOf(input, afterMergeCriteriaOf(input))
 
   const reopened = numbersOf(input, earlierOpenCriteriaOf(input)).filter(number => !notMet.includes(number))
   const unconfirmed = numbersOf(input, unconfirmedCriteriaOf(input))
   const confirmed = afterMerge.filter(number => !unconfirmed.includes(number) && !reopened.includes(number))
 
-  const required = [...new Set([...notMet, ...reopened, ...unconfirmed])].toSorted((left, right) => left - right)
+  const required = [...new Set([...unsplit, ...notMet, ...reopened, ...unconfirmed])].toSorted(
+    (left, right) => left - right
+  )
 
-  const others = criteriaOf(input).length > notMet.length + afterMerge.length
+  const others = criteriaOf(input).length > unsplit.length + notMet.length + afterMerge.length
+
+  const answered = [
+    ...(unsplit.length === 0 ? [] : [`${unsplit.join(', ')} split, though no Task took them`]),
+    ...(notMet.length === 0 ? [] : [`${notMet.join(', ')} not met`]),
+    ...(afterMerge.length === 0 ? [] : [`${afterMerge.join(', ')} after merge`])
+  ]
 
   return [
-    notMet.length === 0 && afterMerge.length === 0
+    answered.length === 0
       ? 'The implementer answered each of them met.'
-      : `The implementer answered ${[
-          ...(notMet.length === 0 ? [] : [`${notMet.join(', ')} not met`]),
-          ...(afterMerge.length === 0 ? [] : [`${afterMerge.join(', ')} after merge`])
-        ].join(', and ')}${others ? ', and the rest met' : ''}.`,
+      : `The implementer answered ${answered.join(', and ')}${others ? ', and the rest met' : ''}.`,
+    ...(unsplit.length === 0
+      ? []
+      : [
+          `Judge ${unsplit.join(', ')} as any criterion: no answer about a split puts one out of scope, so never set \`reported\` or \`outOfScope\` on one, and give \`met: true\` only if the change does it.`
+        ]),
     ...(afterMerge.length === 0
       ? []
       : [
@@ -919,6 +1115,34 @@ const taskCriteriaPrompt = (criteria: readonly string[]) =>
     ...(criteria.length === 0 ? ['None: the Task has no acceptance criteria.'] : criteria.map(item => `- ${item}`)),
     'For one of these that is not done and has no number, give it in `unmet` as `{ part, quotes }`, with the criterion copied from this list into `quotes`. A part of the Promise or the description that no criterion states is reported as a gap and holds nothing.'
   ].join('\n')
+
+const movedPrompt = (input: typeof Input.Type) => {
+  const entries = (input.taskSplit ?? []).filter(entry => entry.criteria.length > 0)
+
+  return entries.length === 0
+    ? []
+    : [
+        [
+          'These acceptance criteria of the Task moved to another Task:',
+          ...entries.flatMap(entry => entry.criteria.map(criterion => `- ${criterion} (${splitOffTo(entry)})`)),
+          'These, and the work only they describe, are not part of this change: do not give them, or a part of the Promise or description that only they cover, as not done.'
+        ].join('\n')
+      ]
+}
+
+const askedPrompt = (input: typeof Input.Type) => {
+  const asked = [...new Set([...unsplitOf(input), ...notMoved(input, input.taskSplitAsked)])]
+
+  return asked.length === 0
+    ? []
+    : [
+        [
+          'A split of these acceptance criteria was asked and no Task took them:',
+          ...asked.map(criterion => `- ${criterion}`),
+          'No answer about a split puts them out of scope: judge each as any criterion, and never list one in `reported`.'
+        ].join('\n')
+      ]
+}
 
 const scopePrompt = (input: typeof Input.Type) => {
   const earlier = scopeToRejudge(input)
@@ -946,6 +1170,8 @@ const scopePrompt = (input: typeof Input.Type) => {
           ].join('\n')
         ]),
     ...(input.taskCriteria === undefined ? [] : [taskCriteriaPrompt(input.taskCriteria)]),
+    ...movedPrompt(input),
+    ...askedPrompt(input),
     ...(input.outcome === undefined ? [] : [`The Outcome to prove is ${input.outcome}.`]),
     ...(input.claims === undefined || input.claims.length === 0
       ? []
@@ -1339,12 +1565,13 @@ type SeatedFollowUp = typeof SeatFollowUp.Type & { readonly seat: string }
 const currentOf = (
   finding: MergedFinding,
   answers: readonly SeatedFollowUp[],
-  criteria: readonly string[]
+  criteria: readonly string[],
+  moved: ReadonlySet<string>
 ): MergedFinding => {
   const unfixed = answers.filter(({ id, status }) => id === finding.id && status !== 'fixed')
   const { blockingSeats: _, basis: _basis, cites: _cites, ...plain } = finding
-  const own = basedOn(finding, criteria)
-  const given = unfixed.flatMap(answer => basedOn(answer, criteria) ?? [])[0]
+  const own = basedOn(finding, criteria, moved)
+  const given = unfixed.flatMap(answer => basedOn(answer, criteria, moved) ?? [])[0]
 
   const base: MergedFinding = !isBlocking(finding)
     ? finding
@@ -1356,7 +1583,7 @@ const currentOf = (
 
   const judging = unfixed.flatMap(({ severity, seat, ...answer }) => {
     if (severity === undefined) return []
-    const based = basedOn(answer, criteria)
+    const based = basedOn(answer, criteria, moved)
 
     return severityRank[severity] < severityRank[base.severity] && based === undefined
       ? []
@@ -1573,6 +1800,7 @@ export const judged = step('judged', {
       const earlier = earlierOf(input)
       const cases = casesOf(input)
       const criteria = reviewCriteriaOf(input)
+      const moved = movedOf(input)
       const earlierById = new Map(earlier.map(finding => [finding.id, finding]))
 
       const answers = outputs.flatMap(({ seat, output }) =>
@@ -1591,7 +1819,7 @@ export const judged = step('judged', {
 
       const open = new Map(
         [...earlierById].flatMap(([id, finding]) =>
-          standing.has(id) && !withdrawn.has(id) ? [[id, currentOf(finding, answers, criteria)] as const] : []
+          standing.has(id) && !withdrawn.has(id) ? [[id, currentOf(finding, answers, criteria, moved)] as const] : []
         )
       )
 
@@ -1675,7 +1903,7 @@ export const judged = step('judged', {
           outputs.map(({ seat, output }) => [
             seat,
             output.findings
-              .map(finding => groundedSeat(finding, criteria))
+              .map(finding => groundedSeat(finding, criteria, moved))
               .map(finding => (fixRound(input) && !keepsSeverity(finding) ? outsideFixAsMinor(finding) : finding))
               .filter(holds)
           ])
@@ -1748,7 +1976,9 @@ export const judged = step('judged', {
         freshIds.has(verdict.findingId) ? { ...verdict, accepted: false } : verdict
       )
 
-      const judgedScope = outputs.find(({ seat }) => seat === scopeSeat)?.output.scope
+      const seatScope = outputs.find(({ seat }) => seat === scopeSeat)?.output.scope
+      const split = seatScope === undefined ? undefined : splitSeatScope(seatScope, input)
+      const judgedScope = split?.scope
 
       const carried = carriedScope(
         judgedScope,
@@ -1760,11 +1990,15 @@ export const judged = step('judged', {
       )
 
       const gapped = wholeChange(input)
-        ? withGaps(
-            withAfterMerge(withUnjudged(carried, requiredCriteriaOf(input)), afterMergeCriteriaOf(input)),
-            criteria,
-            criteriaOf(input),
-            input.taskCriteria !== undefined
+        ? withMoved(
+            withGaps(
+              withAfterMerge(withUnjudged(carried, requiredCriteriaOf(input)), afterMergeCriteriaOf(input)),
+              criteria,
+              criteriaOf(input),
+              input.taskCriteria !== undefined
+            ),
+            input,
+            split?.dropped ?? false
           )
         : undefined
 
@@ -1983,7 +2217,7 @@ const outputOf = (
  */
 export default defineLoop({
   id: 'review',
-  version: '4.3.0',
+  version: '4.4.0',
   intent: {
     goal: 'Review the ChangeRequest or revision range it was given and return the findings.',
     doneWhen: [

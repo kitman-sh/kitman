@@ -130,10 +130,12 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 | `cases` | `string[]` | no | The Task's Out of scope list, which the implementer does not build. |
 | `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, whose name the implementer's checks may not take for another command. |
 | `planReviewed` | `boolean` | no | Plan review passed the Task and this is its first implementation: the `planned-implementer` makes it. |
+| `offersSplit` | `boolean` | no | The implementer may ask whether to split a Task whose criteria serve more than one promise. |
+| `taskSplit` | `({ criteria, taskId?, taskKey? })[]` | no | The Task's criteria that moved to another Task, which the implementer builds none of. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `Implemented` | result | `title`, `summary`, `claims`, `documented?`, `rollback?`, `criteria`, `checks?` |
+| `Implemented` | result | `title`, `summary`, `claims`, `documented?`, `rollback?`, `criteria`, `checks?`, `split?` |
 
 ### `guard`
 
@@ -883,6 +885,7 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 | `unmetCriteria` | `string[]` | no | The acceptance criteria the implementer answered not met, for the scope seat to judge. |
 | `metCriteria` | `string[]` | no | The acceptance criteria the implementer answered met. |
 | `afterMergeCriteria` | `string[]` | no | The acceptance criteria the implementer answered can only be seen once merged. |
+| `unsplitCriteria` | `string[]` | no | The acceptance criteria the implementer answered split that no Task took, which each Review judges, with or without an Out of scope list. |
 | `scope` | `{ met, unmet, reported?, outOfScope?, criteria?, afterMerge?, gaps?, judged? }` | no | That earlier review's scope judgement, which the first round judges again. |
 | `answeredCriteria` | `string[]` | no | The Task's acceptance criteria as Kitman read them when the implementer answered them. With it, each round reads them again before its Review, which judges them as the Task has them then. |
 | `judgedCriteria` | `string[]` | no | The Task's acceptance criteria the earlier review that gave `earlier` and `scope` judged; when the Task has others now, the first round judges them afresh. |
@@ -945,6 +948,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `unmetCriteria` | `string[]` | no | The acceptance criteria the implementer answered not met, for the scope seat to judge. |
 | `metCriteria` | `string[]` | no | The acceptance criteria the implementer answered met. |
 | `afterMergeCriteria` | `string[]` | no | The acceptance criteria the implementer answered can only be seen once merged. |
+| `unsplitCriteria` | `string[]` | no | The acceptance criteria the implementer answered split that no Task took, which each Review judges, with or without an Out of scope list. |
 | `scope` | `{ met, unmet, reported?, outOfScope?, criteria?, afterMerge?, gaps?, judged? }` | no | That earlier review's scope judgement, which the first round judges again. |
 | `answeredCriteria` | `string[]` | no | The Task's acceptance criteria as Kitman read them when the implementer answered them. With it, each round reads them again before its Review, which judges them as the Task has them then. |
 | `judgedCriteria` | `string[]` | no | The Task's acceptance criteria the earlier review that gave `earlier` and `scope` judged; when the Task has others now, the first round judges them afresh. |
@@ -1004,6 +1008,21 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `RebuildUnchanged` | result | `built` |
 | `BuildBlocked` | error | `message` |
 
+### `split-filed`
+
+Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../kits/software-engineering/src/build.ts) calls it. Called by Build.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `position` | `number` | yes |  |
+| `criteria` | `string[]` | yes |  |
+| `body` | `string` | yes |  |
+| `outcome` | `'feature' \| 'bug' \| 'refactor' \| 'investigation' \| 'docs' \| 'migration' \| 'performance'` | no |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ split?: { criteria, taskId?, taskKey? } \| null }` |
+
 ### `show-task`
 
 Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../kits/software-engineering/src/build.ts) calls it. Called by Build.
@@ -1026,7 +1045,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, taskSplit?, taskSplitAsked?, unsplitCriteria?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -1041,7 +1060,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, taskSplit?, taskSplitAsked?, unsplitCriteria?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
 | `range` | `Ranged` | yes |  |
 
 | Outcome | Kind | Carries |
@@ -1054,7 +1073,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, taskSplit?, taskSplitAsked?, unsplitCriteria?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
 | `range` | `Ranged` | yes |  |
 | `checks` | `Checked` | yes |  |
 | `seat` | `{ name, skill, focus }` | yes |  |
@@ -1070,7 +1089,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, earlier?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, taskSplit?, taskSplitAsked?, unsplitCriteria?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
 | `range` | `Ranged` | yes |  |
 | `checks` | `Checked` | yes |  |
 | `outputs` | `({ seat, output })[]` | yes | Each seat's review, in the seats' order. |
@@ -1085,7 +1104,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
+| `input` | `{ changeRequestId?, base?, head?, files?, since?, approved?, failing?, notRun?, reviewed?, deliveredBy?, rebuttals?, outcome?, claims?, scope?, outOfScopeFindings?, unmetCriteria?, metCriteria?, afterMergeCriteria?, taskCriteria?, taskOutOfScope?, taskSplit?, taskSplitAsked?, unsplitCriteria?, criteriaEdited?, next?, deliveryTarget?, deliversTo?, epic?, targetBranch? }` | yes |  |
 | `range` | `Ranged` | yes |  |
 | `checks` | `Checked` | yes |  |
 | `changeRequestId` | `string` | yes |  |

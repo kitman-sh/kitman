@@ -205,6 +205,10 @@ const given = {
   afterMergeCriteria: Schema.optional(Schema.Array(Schema.String)).annotate({
     description: 'The acceptance criteria the implementer answered can only be seen once merged.'
   }),
+  unsplitCriteria: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description:
+      'The acceptance criteria the implementer answered split that no Task took, which each Review judges, with or without an Out of scope list.'
+  }),
   scope: Schema.optional(ReviewedScope).annotate({
     description: "That earlier review's scope judgement, which the first round judges again."
   }),
@@ -350,6 +354,7 @@ export const reviewed = step('reviewed', {
       const unmetCriteria = current(payload.unmetCriteria)
       const metCriteria = current(payload.metCriteria)
       const afterMergeCriteria = current(payload.afterMergeCriteria)
+      const unsplitCriteria = current(payload.unsplitCriteria)
       const judged = judgedEdited ? undefined : payload.scope
 
       const { findings, verdicts, scope, ...apart } = yield* call('review', review, {
@@ -363,6 +368,7 @@ export const reviewed = step('reviewed', {
         ...(unmetCriteria.length === 0 ? undefined : { unmetCriteria }),
         ...(metCriteria.length === 0 ? undefined : { metCriteria }),
         ...(afterMergeCriteria.length === 0 ? undefined : { afterMergeCriteria }),
+        ...(unsplitCriteria.length === 0 ? undefined : { unsplitCriteria }),
         ...(judged === undefined ? undefined : { scope: judged }),
         ...(answersEdited || judgedEdited ? { criteriaEdited: true } : undefined),
         ...(outcome === undefined ? undefined : { outcome }),

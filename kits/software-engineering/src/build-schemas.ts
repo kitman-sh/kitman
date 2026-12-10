@@ -11,6 +11,7 @@ import { DeliveryFields } from './delivery'
 import { OutOfScopeFinding, outOfScopeCase } from './out-of-scope'
 import { ReviewedScope } from './reviewed-scope'
 import { ShepherdOutput } from './shepherd-output'
+import { TaskSplitEntry, taskSplitAskedField, taskSplitField } from './task-split'
 import { ShortStatement } from './text-limits'
 
 /** A follow-up Task that lists a Build's minor findings. */
@@ -90,19 +91,26 @@ export const BuildInput = Schema.Struct({
     description:
       'Plan review passed the Task, and this is its first implementation, which the `planned-implementer` makes; Kitman sets it when the Run starts.'
   }),
+  taskSplit: taskSplitField,
+  taskSplitAsked: taskSplitAskedField,
   ...DeliveryFields
 })
 
 /** The implementer's answer to one acceptance criterion of the Task. */
 export const CriterionAnswer = Schema.Struct({
   criterion: Schema.String,
-  status: Schema.Literals(['met', 'after_merge', 'not_met']),
+  status: Schema.Literals(['met', 'after_merge', 'not_met', 'split']),
   /** The test or file that shows it met, or why it is after merge or not met. */
   detail: ShortStatement,
   ...outOfScopeCase
 })
 
 export type CriterionAnswer = typeof CriterionAnswer.Type
+
+const splitField = Schema.optional(Schema.Array(TaskSplitEntry)).annotate({
+  description:
+    "Each split-off Task with the Task's acceptance criteria it took, from this Build's split and the Task's earlier ones; absent without a split."
+})
 
 /** A Build that opened or fixed forward a ChangeRequest. */
 export const ChangeBuilt = Schema.Struct({
@@ -162,6 +170,7 @@ export const ChangeBuilt = Schema.Struct({
     description:
       'The "Show: <criterion>" Task filed for each after-merge criterion once the change merged; absent when none was filed.'
   }),
+  split: splitField,
   next: Schema.Struct({ changeRequestId: Schema.String }).annotate({
     description: 'The input its Shepherd and Review offers start from.'
   }),
@@ -190,6 +199,7 @@ export const NothingToDo = Schema.Struct({
   reverted: Schema.optionalKey(Schema.Boolean).annotate({
     description: "True when a fix after a review returned the head to the base, reverting the implementer's change."
   }),
+  split: splitField,
   changeRequest: Schema.optionalKey(ChangeRequestResult).annotate({
     description: 'The open ChangeRequest a rebuild found with nothing left on it, for a person to close.'
   })

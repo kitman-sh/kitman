@@ -4862,6 +4862,239 @@ describe('a finding blocks only for what it names it breaks', () => {
   })
 })
 
+describe('a Review of a Task that was split', () => {
+  const kept = 'Prints totals'
+  const moved = 'Emails the totals'
+  const taskCriteria = [kept, moved]
+  const taskSplit = [{ criteria: [moved], taskId: 'task-9', taskKey: 'KIT-9' }]
+  const crHead = 'c0ffee'.padEnd(40, '0')
+
+  const seat = (scope: Schema.Json, findings: readonly Schema.Json[] = []) => ({
+    summary: 'Seen.',
+    findings: [...findings],
+    scope
+  })
+
+  const reviewed = (
+    scope: Schema.Json,
+    input: { readonly [field: string]: Schema.Json } = {},
+    findings: readonly Schema.Json[] = []
+  ) =>
+    testLoop(review, { input: { ...range, taskCriteria, ...input }, outputs: panel({ code: seat(scope, findings) }) })
+
+  it('reports the moved criteria, tells the scope seat where they went, and drops one the seat gives as unmet', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        for (const unmet of [[moved], [{ part: 'Emails', quotes: moved }]]) {
+          const run = yield* reviewed({ met: false, unmet }, { taskSplit }, [
+            { severity: 'major', file: 'src/x.ts', line: 1, detail: 'No email', basis: 'criterion', cites: moved }
+          ])
+
+          const result = value(run.result)
+
+          expect(result.scope).toMatchObject({ met: true, unmet: [], reported: [moved] })
+          expect(result.findings).toMatchObject([{ severity: 'minor' }])
+          expect(promptOf(run)).toContain(
+            `These acceptance criteria of the Task moved to another Task:\n- ${moved} (KIT-9)`
+          )
+          expect(promptOf(run)).toContain('are not part of this change')
+        }
+      })
+    ))
+
+  it('takes a line restating a moved criterion in the words of the description as a gap, and approves', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const restated = 'The totals reach the team by email'
+        const asked: string[] = []
+
+        const run = yield* testLoop(review, {
+          input: { changeRequestId: 'cr-123', taskCriteria, taskSplit },
+          outputs: panel({ code: seat({ met: false, unmet: [restated] }) }),
+          activities: {
+            changeRequestRead: {
+              pipeline: () =>
+                Effect.succeed({
+                  head: crHead,
+                  status: 'success' as const,
+                  source: 'forge' as const,
+                  jobs: [],
+                  targetBranch: 'main'
+                })
+            },
+            mergeChangeRequest: {
+              approve: (request: { readonly head: string }) =>
+                Effect.sync(() => {
+                  asked.push(request.head)
+
+                  return { approved: true as const, reviewId: 'review-1' }
+                })
+            }
+          }
+        })
+
+        const result = value(run.result)
+
+        expect(result.scope).toMatchObject({ met: true, unmet: [], gaps: [restated], reported: [moved] })
+        expect(result.findings).toMatchObject([{ id: `gap: ${restated}`, severity: 'minor' }])
+        expect(asked).toEqual([crHead])
+        expect(result.approval).toEqual({ head: crHead, approved: true })
+      })
+    ))
+
+  it('drops nothing as moved without taskSplit', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* reviewed({ met: false, unmet: [{ part: 'Emails', quotes: moved }] })
+
+        expect(value(run.result).scope).toMatchObject({ met: false, unmet: [moved] })
+        expect(value(run.result).scope?.reported).toBeUndefined()
+      })
+    ))
+
+  it('takes no report of a criterion a split asked as put out of scope, and keeps that of another', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const other = 'Works offline'
+        const criteria = [kept, moved, other]
+        const given = { taskCriteria: criteria, taskSplitAsked: [moved] }
+
+        const byLine = yield* reviewed({ met: true, unmet: [], reported: [moved, other] }, given)
+
+        expect(value(byLine.result).scope).toMatchObject({ met: true, reported: [other] })
+        expect(value(byLine.result).scope?.reported).not.toContain(moved)
+
+        const numbered = yield* reviewed(
+          {
+            met: true,
+            unmet: [],
+            criteria: [
+              { criterion: 1, reported: true },
+              { criterion: 2, reported: true }
+            ]
+          },
+          { ...given, taskOutOfScope: ['SAML'], unmetCriteria: [moved, other] }
+        )
+
+        const scope = value(numbered.result).scope
+
+        expect(scope).toMatchObject({ met: false, unmet: [moved], reported: [other] })
+        expect(scope?.reported).not.toContain(moved)
+        expect(promptOf(numbered)).toContain(
+          'A split of these acceptance criteria was asked and no Task took them:\n- ' + moved
+        )
+      })
+    ))
+
+  it('numbers the criteria of a split no Task took without an Out of scope list, and settles one only by a met judgement', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const [first, second, third] = ['Emails the totals', 'Faxes the totals', 'Posts the totals']
+        const unsplitCriteria = [first, second, third]
+        const given = { taskCriteria: unsplitCriteria, unsplitCriteria }
+
+        const run = yield* reviewed(
+          {
+            met: true,
+            unmet: [],
+            reported: [third],
+            criteria: [
+              { criterion: 1, met: true },
+              { criterion: 3, reported: true }
+            ]
+          },
+          given
+        )
+
+        const scope = value(run.result).scope
+
+        expect(promptOf(run)).toContain(`1. ${first}\n2. ${second}\n3. ${third}`)
+        expect(promptOf(run)).toContain('Judge 1, 2, 3 every time')
+        expect(scope?.criteria).toContainEqual({ criterion: first, status: 'met' })
+        expect(scope?.met).toBe(false)
+        expect([...(scope?.unmet ?? [])].toSorted()).toEqual([second, third].toSorted())
+        expect(scope?.reported).toBeUndefined()
+
+        const apart = yield* reviewed(
+          {
+            met: true,
+            unmet: [],
+            criteria: [
+              { criterion: 1, outOfScope: 1 },
+              { criterion: 2, met: true },
+              { criterion: 3, met: true }
+            ]
+          },
+          { ...given, taskOutOfScope: ['SAML'] }
+        )
+
+        expect(value(apart.result).scope).toMatchObject({ met: false, unmet: [first] })
+        expect(value(apart.result).scope?.outOfScope).toBeUndefined()
+
+        for (const part of [first, 'Emails  the\ntotals']) {
+          const byPart = yield* reviewed(
+            {
+              met: true,
+              unmet: [{ part, outOfScope: 1 }],
+              criteria: [
+                { criterion: 2, met: true },
+                { criterion: 3, met: true }
+              ]
+            },
+            { ...given, taskOutOfScope: ['SAML'] }
+          )
+
+          expect(value(byPart.result).scope).toMatchObject({ met: false, unmet: [first] })
+          expect(value(byPart.result).scope?.outOfScope).toBeUndefined()
+          expect(value(byPart.result).scope?.criteria).not.toContainEqual(
+            expect.objectContaining({ criterion: first, status: 'out_of_scope' })
+          )
+        }
+
+        const carried = yield* reviewed(
+          {
+            met: true,
+            unmet: [],
+            criteria: [
+              { criterion: 2, met: true },
+              { criterion: 3, met: true }
+            ]
+          },
+          {
+            ...given,
+            taskOutOfScope: ['SAML'],
+            reviewed: 'reviewed-head',
+            scope: { met: true, unmet: [], outOfScope: [{ part: first, item: 'SAML' }], reported: [first] }
+          }
+        )
+
+        expect(value(carried.result).scope).toMatchObject({ met: false, unmet: [first] })
+        expect(value(carried.result).scope?.outOfScope).toBeUndefined()
+        expect(value(carried.result).scope?.reported).toBeUndefined()
+      })
+    ))
+
+  it('of two criteria that differ by a line break, waives only the one that moved', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const twins = ['Keeps the totals\nin cents', 'Keeps the totals in cents']
+        const [broken = '', flat = ''] = twins
+        const given = { taskCriteria: twins, taskSplit: [{ criteria: [broken], taskKey: 'KIT-9' }] }
+
+        const exact = yield* reviewed({ met: false, unmet: [{ part: 'Cents', quotes: flat }] }, given)
+
+        expect(value(exact.result).scope).toMatchObject({ met: false, unmet: [flat] })
+
+        const collapsed = yield* reviewed(
+          { met: false, unmet: [{ part: 'Cents', quotes: 'Keeps  the totals\n in cents' }] },
+          given
+        )
+
+        expect(value(collapsed.result).scope).toMatchObject({ met: false, unmet: [flat], reported: [broken] })
+      })
+    ))
+})
+
 const promptOf = (run: { readonly agentLaunches: readonly { readonly step: string; readonly prompt: string }[] }) =>
   run.agentLaunches.find(launch => launch.step === 'seated[code-review]/review')?.prompt ?? ''
 
