@@ -13,6 +13,7 @@ import * as Predicate from 'effect/Predicate'
 import * as Schema from 'effect/Schema'
 import type { RunCheckouts } from './agent-step-executor'
 import { runCommand } from './command'
+import { readConventions, type Conventions } from './repository-conventions'
 
 /** The Repository Profile a checkout's `kitman.config.ts` gives, and the directory, from the checkout's root, it runs in. */
 export type ReadProfile = {
@@ -21,22 +22,48 @@ export type ReadProfile = {
   readonly profile: RepositoryProfile
 }
 
+/** What a checkout's task runners give at a directory, from the checkout's root, without a `kitman.config.ts`. */
+export type ReadConventions = {
+  readonly directory: string
+  readonly conventions: Conventions
+}
+
+export type ReadRepository = ReadProfile | ReadConventions
+
+/** Whether a repository gave its conventional tasks, so what they lack falls back to what Kitman approved. */
+export const isConventions = (read: ReadRepository): read is ReadConventions => 'conventions' in read
+
 /**
- * The Repository Profile of the `kitman.config.ts` that applies at `pathPrefix` in `checkout`, or none without one. A
- * file that does not evaluate fails with its error; nothing falls back.
+ * The Repository Profile of the `kitman.config.ts` that applies at `pathPrefix` in `checkout`; without one, the
+ * conventional tasks of its task runners there, or none when they give none. A file that does not evaluate fails with
+ * its error; nothing falls back.
  */
 export const readRepositoryProfile = (checkout: string, pathPrefix?: string) =>
   Effect.gen(function* () {
     const path = yield* Path.Path
     const found = yield* findRepositoryConfig(checkout, pathPrefix ?? '')
 
-    if (Option.isNone(found)) return Option.none<ReadProfile>()
+    if (Option.isNone(found)) {
+      const directory = path.normalize(pathPrefix ?? '.')
+      const conventions = yield* readConventions(checkout, directory)
+
+      return conventions.checks.length === 0 && Object.keys(conventions.commands).length === 0
+        ? Option.none<ReadRepository>()
+        : Option.some<ReadRepository>({ directory: directory === '.' ? '' : directory, conventions })
+    }
 
     const profile = yield* evaluateRepositoryConfig(checkout, found.value)
     const directory = path.dirname(found.value)
 
-    return Option.some<ReadProfile>({ file: found.value, directory: directory === '.' ? '' : directory, profile })
+    return Option.some<ReadRepository>({ file: found.value, directory: directory === '.' ? '' : directory, profile })
   })
+
+/** Where a read's checks come from: its `kitman.config.ts`, or the task runner files that declare them. */
+export const checksSource = (read: ReadRepository) =>
+  isConventions(read) ? [...new Set(read.conventions.checks.map(check => check.source))].join(', ') : read.file
+
+/** `directory` from the checkout's root as a check or command carries it: none for the root. */
+const inDirectory = (directory: string) => (directory === '' ? undefined : { workingDirectory: directory })
 
 const isCheckName = Schema.is(CheckName)
 
@@ -68,8 +95,11 @@ const carried = <A>(read: ReadProfile, at: string, decoded: Effect.Effect<A, Sch
   )
 
 /** A Profile's checks as a verification runs them, each in its directory from the checkout's root. */
-export const profileChecks = (read: ReadProfile) =>
+export const profileChecks = (read: ReadRepository) =>
   Effect.gen(function* () {
+    if (isConventions(read))
+      return read.conventions.checks.map(({ name, command }) => ({ name, command, ...inDirectory(read.directory) }))
+
     const declared = Object.entries(read.profile.checks ?? {})
 
     const checks = yield* Effect.forEach(declared, ([name, given]) =>
@@ -112,8 +142,8 @@ type ProfileSource = {
 }
 
 /**
- * The Repository Profile at the Run's base branch head, the default branch's when its branch is gone; none without a
- * `kitman.config.ts`. A file that does not evaluate fails with its error.
+ * The Repository Profile at the Run's base branch head, the default branch's when its branch is gone; without a
+ * `kitman.config.ts` its conventional tasks, or none. A file that does not evaluate fails with its error.
  */
 export const profileAtBase = (source: ProfileSource, checkouts: RunCheckouts) =>
   Effect.gen(function* () {
@@ -149,6 +179,10 @@ export const profileAtBase = (source: ProfileSource, checkouts: RunCheckouts) =>
     return yield* readRepositoryProfile(yield* at(), source.repoBinding.pathPrefix)
   })
 
+/** The read's `kitman.config.ts` Profile; none for conventional tasks, which give no hosts or constraints. */
+export const configProfile = (read: Option.Option<ReadRepository>) =>
+  Option.isSome(read) && !isConventions(read.value) ? read.value : undefined
+
 /** The hosts a Profile lets its repository's Steps and checks reach beyond the default, lower-cased as Kitman keeps hosts. */
 export const profileNetwork = (profile: RepositoryProfile) => [
   ...new Set((profile.network ?? []).map(host => host.toLowerCase()))
@@ -171,8 +205,14 @@ export const postgresChecks = (profile: RepositoryProfile) => [
 ]
 
 /** A Profile's command of this name as a `command` Step runs it, in its directory from the checkout's root. */
-export const profileCommand = (read: ReadProfile, name: string) =>
+export const profileCommand = (read: ReadRepository, name: string) =>
   Effect.gen(function* () {
+    if (isConventions(read)) {
+      const task = Object.entries(read.conventions.commands).find(([reserved]) => reserved === name)?.[1]
+
+      return task === undefined ? undefined : { command: task.command, ...inDirectory(read.directory) }
+    }
+
     const declared = read.profile.commands?.[name]
 
     if (declared === undefined) return undefined
@@ -189,4 +229,23 @@ export const profileCommand = (read: ReadProfile, name: string) =>
         ...(workingDirectory === undefined ? undefined : { workingDirectory })
       })
     )
+  })
+
+/**
+ * The command of this name a repository gives: its `kitman.config.ts`'s, or without one the one Kitman approved, else
+ * its conventional task. A config that lacks it gives none.
+ */
+export const repositoryCommand = <A>(read: Option.Option<ReadRepository>, name: string, approved: A | undefined) =>
+  Effect.gen(function* () {
+    if (Option.isNone(read)) return approved
+
+    if (isConventions(read.value)) return approved ?? (yield* profileCommand(read.value, name))
+
+    return yield* profileCommand(read.value, name)
+  })
+
+/** The repository's `setup` command, which prepares any checkout in its place; none leaves each checkout to its own. */
+export const setupCommand = (read: Option.Option<ReadRepository>) =>
+  Effect.gen(function* () {
+    return Option.isNone(read) ? undefined : yield* profileCommand(read.value, 'setup')
   })

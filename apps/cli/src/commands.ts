@@ -3655,7 +3655,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             transcripts: (work, entries) => rpc.appendTranscript({ workUnitId: work.id, entries }),
             runnerScope: scope,
             holdConstraints: rpcHoldConstraints(rpc),
-            runAfterMerge: (work, worktree, command, args) => {
+            runAfterMerge: (work, worktree, command, args, setup) => {
               const sandbox = checkSandbox()
 
               return afterMergeRunner(
@@ -3664,7 +3664,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                   : { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts },
                 checkThreadBudget(appliedRunnerSettings()),
                 hostDocker
-              )(work, worktree, command, args)
+              )(work, worktree, command, args, setup)
             },
             runAgent: (work, worktree, session, steered, refused, launched) =>
               Effect.flatMap(Clock.currentTimeMillis, now =>

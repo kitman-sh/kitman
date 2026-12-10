@@ -98,18 +98,12 @@ describe('GitLab through the forges gateway', () => {
     })
   )
 
-  it.effect('reads a project with the files at its root', () =>
+  it.effect('reads a project by its full path', () =>
     Effect.gen(function* () {
-      const tree = step('tree')
-
-      const { provider } = replayedProvider('gitlab', [
-        ...recorded('gitlab', 'repo'),
-        { ...tree, request: { ...tree.request, url: `${tree.request.url}&ref=main` } }
-      ])
+      const { provider } = replayedProvider('gitlab', recorded('gitlab', 'repo'))
 
       expect(yield* readRepository(provider, 'gitlab.com', 'gitlab-org/cli')).toEqual({
-        repository: expect.objectContaining({ providerRepositoryId: '34675721', fullPath: 'gitlab-org/cli' }),
-        checks: []
+        repository: expect.objectContaining({ providerRepositoryId: '34675721', fullPath: 'gitlab-org/cli' })
       })
     })
   )

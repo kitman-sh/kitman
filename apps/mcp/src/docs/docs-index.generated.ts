@@ -63,7 +63,7 @@ export const docsIndex: readonly DocSection[] = [
     "path": "getting-started#choose-repositories",
     "level": 2,
     "link": "https://kitman.sh/knowledge/docs/getting-started#choose-repositories",
-    "text": "## Choose repositories\n\nTick the repositories to bring in. They belong to the Workspace, or to the one Team you pick. Each is bound on its default branch, and the check scripts its `package.json` declares (`typecheck`, `type-check`, `lint`, `test`, `check`) are approved as its verifications. When you pick a Team, the first repository becomes the Team's default. A repository the Workspace has bound already stays where it is.\n\nSkipped, Runs have no repository to work in. You can still create Tasks and run Investigations, which need no repository."
+    "text": "## Choose repositories\n\nTick the repositories to bring in. They belong to the Workspace, or to the one Team you pick. Each is bound on its default branch. Without a `kitman.config.ts`, its checks are the `typecheck`, `type-check`, `lint`, `test` and `check` tasks of its task runner: mise, a justfile, a Makefile or its `package.json` scripts. When you pick a Team, the first repository becomes the Team's default. A repository the Workspace has bound already stays where it is.\n\nSkipped, Runs have no repository to work in. You can still create Tasks and run Investigations, which need no repository."
   },
   {
     "title": "Getting Started › Set up your machine",

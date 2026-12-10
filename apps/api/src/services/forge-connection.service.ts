@@ -2,7 +2,6 @@ import { currentDate, parseDate, toIso } from '@kitman/core/time'
 import {
   certifyEnterpriseForgeSetup,
   createId,
-  type ApprovedCheck,
   type ForgeCapability,
   type ForgeConnection,
   type ForgeConnectionWrite,
@@ -90,12 +89,12 @@ interface ForgeConnectionServiceValue {
     groupPath: string,
     limit: number
   ) => Effect.Effect<ForgeRepository[], Error>
-  /** A repository the connection reaches, by full path, with the check scripts its default branch declares. */
+  /** A repository the connection reaches, by full path. */
   readonly readRepository: (
     workspaceId: string,
     connectionId: string,
     fullPath: string
-  ) => Effect.Effect<{ readonly repository: ForgeRepository; readonly checks: ApprovedCheck[] }, Error>
+  ) => Effect.Effect<{ readonly repository: ForgeRepository }, Error>
   /** The live connection, in any Workspace, of a GitHub.com App installation. */
   readonly findGithubInstallation: (installationId: string) => Effect.Effect<ForgeConnection | undefined, Error>
   readonly degrade: (connectionId: string, healthMessage: string) => Effect.Effect<void, Error>

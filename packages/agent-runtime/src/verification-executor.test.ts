@@ -303,6 +303,7 @@ describe('deploying', () => {
     readonly main: string | null
     readonly tag: string | null
     readonly mode?: number
+    readonly mainFiles?: Readonly<Record<string, string>>
   }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -328,6 +329,10 @@ describe('deploying', () => {
       yield* git('init', '--initial-branch', 'main')
       yield* commitWith(scripts.tag, 'tagged')
       yield* git('tag', 'v2')
+
+      for (const [name, content] of Object.entries(scripts.mainFiles ?? {}))
+        yield* fs.writeFileString(`${seed}/${name}`, content)
+
       yield* commitWith(scripts.main, 'main')
       yield* runCommand('git', ['clone', '--bare', seed, origin])
 
@@ -363,6 +368,22 @@ describe('deploying', () => {
 
       expect(outcome).toMatchObject({ status: 'completed', evidence: { deployed: { status: 'none' } } })
       expect(outcome.evidence?.deployed).not.toHaveProperty('exitCode')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect("runs the tag's script ahead of a conventional deploy task when the base branch head has none", () =>
+    Effect.gen(function* () {
+      const origin = yield* deployForge({
+        main: null,
+        tag: script('echo "kitman-deploy: deployed $1 by its script"'),
+        mainFiles: { 'package.json': '{"scripts":{"deploy":"echo kitman-deploy: deployed by the task"}}' }
+      })
+
+      expect((yield* deploy(origin)).evidence?.deployed).toEqual({
+        status: 'deployed',
+        exitCode: 0,
+        detail: 'v2 by its script'
+      })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -853,7 +874,7 @@ describe('verificationExecutor', () => {
       }
     })
 
-  it.effect('installs what the root lockfile names in both checkouts before a benchmark prepares', () =>
+  it.effect('installs both checkouts from their lockfiles before a benchmark prepares', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const host = yield* withManifest(bunProject('touch installed'))
@@ -880,7 +901,7 @@ describe('verificationExecutor', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('installs what the root lockfile names before its checks run', () =>
+  it.effect('installs each checkout from its lockfiles before its checks run', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
 
@@ -3037,6 +3058,11 @@ const runFileCapability = (refuse: readonly string[] = []) => {
   return { runFiles, created, body, storage }
 }
 
+/** The PATH this process started with, which stand-in tools go before. */
+const inheritedPath = await Effect.runPromise(
+  Effect.map(Config.option(Config.String('PATH')), path => Option.getOrElse(path, () => ''))
+)
+
 describe("the base branch's Repository Profile", () => {
   const config = (body: string) =>
     `import { defineRepository } from '@kitman-sh/sdk/repository'\n\nexport default defineRepository(${body})\n`
@@ -3160,6 +3186,160 @@ describe("the base branch's Repository Profile", () => {
 
       expect(kitman.given).toEqual([undefined])
       expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'approved', outputTail: 'approved' }])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  /** Stand-ins for a stack's tools, first on PATH, each a shell script. */
+  const tools = (scripts: Record<string, string>) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const bin = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-tools-' })
+
+      for (const [tool, script] of Object.entries(scripts)) {
+        yield* fs.writeFileString(`${bin}/${tool}`, `#!/bin/sh\n${script}\n`)
+        yield* fs.chmod(`${bin}/${tool}`, 0o755)
+      }
+
+      vi.stubEnv('PATH', `${bin}:${inheritedPath}`)
+    })
+
+  it.live("runs a Go repository's justfile test recipe as its test check, without a kitman.config.ts", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      yield* tools({
+        just: `if [ "$1" = --justfile ]; then echo '{"aliases":{},"recipes":{"test":{"name":"test"},"build":{"name":"build"}}}'; else test -f downloaded && printf "just $1"; fi`,
+        go: 'echo "$@" > downloaded'
+      })
+
+      const host = yield* configured({
+        main: { 'go.mod': 'module demo\n', justfile: 'test:\n\tgo test ./...\n' },
+        feature: { 'go.mod': 'module demo\n' }
+      })
+
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const kitman = selectingAll()
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        resolveChecks: kitman.resolveChecks
+      })({ ...work(host.origin, host.revision), checks: [] })
+
+      expect(kitman.given).toEqual([
+        { file: 'justfile', checks: [{ name: 'test', command: 'just test' }], conventional: true }
+      ])
+      expect(outcome.evidence?.head.checks).toMatchObject([
+        { name: 'test', command: 'just test', status: 'passed', outputTail: 'just test' }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('installs a Python repository with uv sync --frozen and runs its mise test task', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      yield* tools({
+        mise: 'printf "mise $* after uv $(cat synced)"',
+        uv: 'printf "$*" > synced'
+      })
+
+      const host = yield* configured({
+        main: {
+          'pyproject.toml': '[project]\nname = "demo"\n',
+          'uv.lock': '',
+          'mise.toml': '[tasks.test]\nrun = "pytest"\n'
+        },
+        feature: { 'uv.lock': '' }
+      })
+
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const kitman = selectingAll()
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        resolveChecks: kitman.resolveChecks
+      })({ ...work(host.origin, host.revision), checks: [] })
+
+      expect(kitman.given).toEqual([
+        { file: 'mise.toml', checks: [{ name: 'test', command: 'mise run test' }], conventional: true }
+      ])
+      expect(outcome.evidence?.head.checks).toMatchObject([
+        { name: 'test', status: 'passed', outputTail: 'mise run test after uv sync --frozen' }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('runs cargo fetch --locked as setup in a Rust repository with only a Cargo.lock', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      yield* tools({ cargo: 'printf "$*" > fetched' })
+
+      const host = yield* configured({
+        main: { 'Cargo.toml': '[package]\nname = "demo"\n', 'Cargo.lock': '' },
+        feature: { 'Cargo.lock': '' }
+      })
+
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const kitman = selectingAll()
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        resolveChecks: kitman.resolveChecks
+      })({ ...work(host.origin, host.revision), checks: [{ name: 'approved', command: 'cat fetched' }] })
+
+      expect(kitman.given).toEqual([undefined])
+      expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'approved', outputTail: 'fetch --locked' }])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("installs the head from its own lockfiles, not the base branch's", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      yield* tools({ cargo: 'printf cargo > installed', uv: 'printf uv > installed' })
+
+      const host = yield* configured({
+        main: { 'Cargo.lock': '' },
+        feature: { 'uv.lock': '' }
+      })
+
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        resolveChecks: selectingAll().resolveChecks
+      })({ ...work(host.origin, host.revision), checks: [{ name: 'installed', command: 'cat installed' }] })
+
+      expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'installed', outputTail: 'uv' }])
+      expect(outcome.evidence?.baseline?.checks).toMatchObject([{ name: 'installed', outputTail: 'cargo' }])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("runs the base branch's conventional setup task in place of any install", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      yield* tools({ cargo: 'exit 1', make: 'test "$1" = setup && printf made > prepared' })
+
+      const host = yield* configured({
+        main: { 'Cargo.lock': '', Makefile: 'setup:\n\tprintf made > prepared\n' },
+        feature: { 'Cargo.lock': '', Makefile: 'setup:\n\tprintf made > prepared\n' }
+      })
+
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        resolveChecks: selectingAll().resolveChecks
+      })({ ...work(host.origin, host.revision), checks: [{ name: 'approved', command: 'cat prepared' }] })
+
+      expect(outcome).toMatchObject({ evidence: { head: { checks: [{ name: 'approved', outputTail: 'made' }] } } })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -4103,7 +4283,8 @@ describe("running a base sync's after-merge", () => {
         syncStep(worktree),
         worktree,
         { command: `sh -c 'printf "%s|" "$@" > TARGET; echo done' sh --target`, workingDirectory: 'app' },
-        ['origin/main; rm -rf .']
+        ['origin/main; rm -rf .'],
+        undefined
       )
 
       expect(ran).toMatchObject({ exitCode: 0, output: 'done\n' })
@@ -4114,7 +4295,8 @@ describe("running a base sync's after-merge", () => {
         syncStep(worktree),
         worktree,
         { command: 'echo no; exit 3' },
-        []
+        [],
+        undefined
       )
 
       expect(failed).toMatchObject({ exitCode: 3, output: 'no\n' })
@@ -4142,7 +4324,8 @@ describe("running a base sync's after-merge", () => {
         syncStep(worktree),
         worktree,
         { command: 'cat node_modules/installed left.txt tracked.txt deleted.txt; echo rewritten > command.txt; true' },
-        []
+        [],
+        undefined
       )
 
       expect(ran).toMatchObject({ exitCode: 0, output: 'yes\nyes\nas merged\nas merged\n' })
@@ -4179,7 +4362,8 @@ describe("running a base sync's after-merge", () => {
           command:
             'echo c > gen/mine && echo c > x && rm gen/replaced && mkdir gen/replaced && echo c > gen/replaced/mine'
         },
-        []
+        [],
+        undefined
       )
 
       expect(ran.exitCode).toBe(0)
@@ -4207,7 +4391,8 @@ describe("running a base sync's after-merge", () => {
         {
           command: `rm -r a left leaf && ln -s '${outside}' a && ln -s '${outside}' left && ln -s '${outside}/file' leaf`
         },
-        []
+        [],
+        undefined
       )
 
       expect(ran.exitCode).toBe(0)
@@ -4232,7 +4417,7 @@ describe("running a base sync's after-merge", () => {
             authStore: worktree
           },
           backend: undefined
-        })(syncStep(worktree), worktree, { command: 'true' }, [])
+        })(syncStep(worktree), worktree, { command: 'true' }, [], undefined)
       )
 
       expect(refused.message).toBe('A shared Runner runs commands only in `srt` or `docker`.')

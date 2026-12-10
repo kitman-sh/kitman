@@ -2217,6 +2217,30 @@ contract('Evidence against Postgres', () => {
         expect((yield* resolving('approved', {}, undefined)).resolved).toMatchObject({
           checks: expect.arrayContaining([{ name: 'test', command: 'bun run test' }])
         })
+
+        // Conventional tasks add to the approved checks, which keep the names they share.
+        const conventional = yield* resolving(
+          'conventional',
+          {},
+          {
+            file: 'package.json, justfile',
+            conventional: true,
+            checks: [
+              { name: 'test', command: 'npm run test' },
+              { name: 'check', command: 'just check' }
+            ]
+          }
+        )
+
+        expect(conventional.resolved).toMatchObject({
+          checks: expect.arrayContaining([
+            { name: 'test', command: 'bun run test' },
+            { name: 'check', command: 'just check' }
+          ])
+        })
+        expect(conventional.resolved).not.toMatchObject({
+          checks: expect.arrayContaining([{ name: 'test', command: 'npm run test' }])
+        })
       })
   )
 

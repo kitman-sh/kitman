@@ -6,7 +6,7 @@ import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import { runCommand, runProcess, shellOutputTailChars } from './command'
 import type { runCheckouts } from './agent-step-executor'
-import { profileCommand, readRepositoryProfile } from './repository-profile'
+import { isConventions, readRepositoryProfile, repositoryCommand } from './repository-profile'
 
 const deployScript = '.kitman/deploy'
 
@@ -80,8 +80,8 @@ export const deployDetail = (output: string, exitCode: number | undefined, ran =
  * Runs the base branch's Repository Profile's `deploy` command with the tag and previous tag as its arguments, or
  * without one `.kitman/deploy <tag> [previousTag]`, with the Runner's own environment and `env`: from the base branch
  * head when it has an executable one, so a rerun of an older tag gets the script's later fixes, else from the tag's
- * own. A Runner that may not run it (`mayRun` false) answers none for a repository without one, and hands the deploy
- * back when it finds one.
+ * own. A conventional `deploy` task runs only when neither has such a script. A Runner that may not run it
+ * (`mayRun` false) answers none for a repository without one, and hands the deploy back when it finds one.
  */
 export const deployTag = (
   work: VerificationWorkUnit,
@@ -100,8 +100,36 @@ export const deployTag = (
     const path = yield* Path.Path
     const tags = [deploy.tag, ...(deploy.previousTag === undefined ? [] : [deploy.previousTag])]
 
+    const tagRef = `refs/tags/${deploy.tag}`
+    const scriptAtHead = yield* executableAt(checkout, 'HEAD')
+
+    // A fetch follows only tags on the branches it fetches.
+    const fetchTag = Effect.gen(function* () {
+      if (Exit.isSuccess(yield* tagCommit(checkout, tagRef))) return true
+
+      yield* Effect.ignore(
+        runCommand('git', ['-C', checkout, 'fetch', '--quiet', 'origin', `+${tagRef}:${tagRef}`], {
+          env: yield* checkouts.transferEnv(work.repoBinding),
+          timeout: '5 minutes'
+        })
+      )
+
+      return Exit.isSuccess(yield* tagCommit(checkout, tagRef))
+    })
+
+    // An executable `.kitman/deploy` at the base branch head or the tag keeps deploying until the cutover, ahead of a
+    // conventional `deploy` task.
+    const scriptDeploys = Effect.gen(function* () {
+      return scriptAtHead || ((yield* fetchTag) && (yield* executableAt(checkout, tagRef)))
+    })
+
     const fromProfile = yield* readRepositoryProfile(checkout, work.repoBinding.pathPrefix).pipe(
-      Effect.flatMap(read => (Option.isNone(read) ? Effect.undefined : profileCommand(read.value, 'deploy'))),
+      Effect.flatMap(read =>
+        Effect.flatMap(
+          Option.isSome(read) && isConventions(read.value) ? scriptDeploys : Effect.succeed(false),
+          deploysByScript => (deploysByScript ? Effect.undefined : repositoryCommand(read, 'deploy', undefined))
+        )
+      ),
       Effect.map(command => ({ command })),
       Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message }))
     )
@@ -121,23 +149,8 @@ export const deployTag = (
       )
     }
 
-    const tagRef = `refs/tags/${deploy.tag}`
-
-    if (!(yield* executableAt(checkout, 'HEAD'))) {
-      let tagged = yield* tagCommit(checkout, tagRef)
-
-      // A fetch follows only tags on the branches it fetches.
-      if (Exit.isFailure(tagged)) {
-        yield* Effect.ignore(
-          runCommand('git', ['-C', checkout, 'fetch', '--quiet', 'origin', `+${tagRef}:${tagRef}`], {
-            env: yield* checkouts.transferEnv(work.repoBinding),
-            timeout: '5 minutes'
-          })
-        )
-        tagged = yield* tagCommit(checkout, tagRef)
-      }
-
-      if (Exit.isFailure(tagged))
+    if (!scriptAtHead) {
+      if (!(yield* fetchTag))
         return { failed: `The tag ${deploy.tag} is not in ${work.repoBinding.id}'s clone` } as const
 
       if (!(yield* executableAt(checkout, tagRef))) {

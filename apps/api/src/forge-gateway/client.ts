@@ -925,14 +925,6 @@ export class ForgeClient {
     )
   }
 
-  rootEntries(ref: string) {
-    return Effect.andThen(requireVerb(this.provider, 'contents.tree', 'listing files'), () =>
-      Stream.runCollect(
-        forgeListing(this.provider, 'contents_read', this.provider.contents.tree(this.repo, { ref }))
-      ).pipe(Effect.map(entries => entries.map(entry => entry.path)))
-    )
-  }
-
   /** Returns the hook's id. */
   createWebhook(hook: ProjectHook) {
     if (rawSupported(this.provider, 'projectHook')) return this.raw().projectHook(this.repo, hook)

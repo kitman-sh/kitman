@@ -23,7 +23,7 @@ const current = computed(() => props.view.steps.find(step => step.id === props.v
 const explanations = computed<Record<SetupStepId, string>>(() => ({
   connect: 'Kitman reads your repositories and opens ChangeRequests there.',
   repositories:
-    'Repositories you pick together become one Team. Their check scripts become the verifications agents must pass.',
+    'Repositories you pick together become one Team. Their lint, typecheck and test tasks become the checks agents must pass.',
   machine: 'Agents run on Runners: your machine, a server or CI. This step is done once your machine checks in.',
   invite: `They join ${props.workspaceName} and see every Team. You can skip this.`,
   handOff:

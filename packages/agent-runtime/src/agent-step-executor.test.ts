@@ -783,6 +783,32 @@ describe('agentStepExecutor', () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
+    it.live("runs the target's conventional after-merge task after its setup task, without a kitman.config.ts", () =>
+      Effect.gen(function* () {
+        const { origin, rootDir, branchHead, main } = yield* movedOn('hello\n', {
+          Makefile: 'setup:\n\t./prepare\nafter-merge:\n\t./regenerate\n',
+          'package.json': '{"scripts":{"after-merge":"./regenerate.sh"}}'
+        })
+
+        const ran: { command: string; args: readonly string[]; setup: unknown }[] = []
+
+        const synced = yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.die('a sync that ran no agent asked for a heartbeat'),
+          runAgent: () => Effect.die('a clean sync started the agent'),
+          runAfterMerge: (_work, _worktree, command, args, setup) =>
+            Effect.sync(() => {
+              ran.push({ command: command.command, args, setup })
+
+              return { exitCode: 0, output: 'regenerated\n' }
+            })
+        })(mergeStep(origin, branchHead))
+
+        expect(ran).toEqual([{ command: 'npm run after-merge', args: [main], setup: { command: 'make setup' } }])
+        expect(synced).toMatchObject({ status: 'completed', cleanSync: 'merged', syncedTarget: main })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
     it.live(
       "fails the sync with its evaluation error, starting nothing, when the target's kitman.config.ts does not evaluate",
       () =>

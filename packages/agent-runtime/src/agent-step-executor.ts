@@ -68,13 +68,16 @@ import { controlFailureKind, type HarnessSpend, type ReplicaSignals } from './ru
 import { DANGEROUS_DIRECTORIES, DANGEROUS_FILES } from '@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js'
 import { tempDirectoryScoped } from './temp-directory'
 import {
+  configProfile,
   profileAtBase,
-  profileCommand,
   profileConstraints,
   profileNetwork,
   readRepositoryProfile,
+  repositoryCommand,
+  setupCommand,
   withHosts
 } from './repository-profile'
+import { conventionFiles, type SetupStep } from './repository-conventions'
 import { repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
 
 const newSessionId = SecureRandom.SecureRandom.pipe(
@@ -799,8 +802,9 @@ const automergedTree = (worktree: string, conflicted: readonly string[]) =>
   })
 
 /**
- * The `after-merge` command of the Repository Profile at the head of the branch a base sync merges, or without a
- * `kitman.config.ts` the one Kitman approved; a file that does not evaluate fails the Step with its error.
+ * The `after-merge` and `setup` commands of the Repository Profile at the head of the branch a base sync merges: its
+ * `kitman.config.ts`'s, or without one the `after-merge` Kitman approved, else its conventional tasks. A file that
+ * does not evaluate fails the Step with its error.
  */
 const afterMergeAtTarget = (
   checkouts: RunCheckouts,
@@ -811,8 +815,8 @@ const afterMergeAtTarget = (
   approved: AfterMergeCommand | undefined
 ) =>
   Effect.gen(function* () {
-    if (!(yield* hasRepositoryConfig(worktree, `origin/${target}`, repoBinding.pathPrefix)))
-      return { command: approved }
+    if (!(yield* describesItself(worktree, `origin/${target}`, repoBinding.pathPrefix)))
+      return { command: approved, setup: undefined }
 
     const base = yield* checkouts.checkout(
       { runId: work.runId, id: `${work.id}-profile`, baseRevision: `origin/${target}` },
@@ -821,12 +825,15 @@ const afterMergeAtTarget = (
 
     const read = yield* readRepositoryProfile(base, repoBinding.pathPrefix)
 
-    return { command: Option.isNone(read) ? approved : yield* profileCommand(read.value, afterMergeCommandName) }
+    return {
+      command: yield* repositoryCommand(read, afterMergeCommandName, approved),
+      setup: yield* setupCommand(read)
+    }
   }).pipe(
     Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })),
     Effect.catch(error =>
       Effect.succeed({
-        failed: redactCredentials(`The ${repositoryConfigFile} of origin/${target} could not be read: ${error.message}`)
+        failed: redactCredentials(`The Repository Profile of origin/${target} could not be read: ${error.message}`)
       })
     )
   )
@@ -851,11 +858,13 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
       checkouts
     )
 
-    if (Option.isNone(read)) return { work }
+    const config = configProfile(read)
+
+    if (config === undefined) return { work }
 
     return {
-      work: withHosts(work, profileNetwork(read.value.profile)),
-      constraints: { file: read.value.file, constraints: profileConstraints(read.value.profile) }
+      work: withHosts(work, profileNetwork(config.profile)),
+      constraints: { file: config.file, constraints: profileConstraints(config.profile) }
     }
   }).pipe(
     Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })),
@@ -904,6 +913,22 @@ const heldConstraintsNote = (file: string, held: readonly string[]) =>
 
 /** Whether `revision` has a `kitman.config.ts` at `pathPrefix` or above it, as `findRepositoryConfig` looks. */
 const hasRepositoryConfig = (worktree: string, revision: string, pathPrefix: string | undefined) =>
+  holdsFileAbove(worktree, revision, pathPrefix, new Set([repositoryConfigFile]))
+
+/**
+ * Whether `revision` has a `kitman.config.ts` or a task runner's file at `pathPrefix` or above it, so its Repository
+ * Profile is worth a checkout to read.
+ */
+const describesItself = (worktree: string, revision: string, pathPrefix: string | undefined) =>
+  holdsFileAbove(worktree, revision, pathPrefix, new Set([repositoryConfigFile, ...conventionFiles]))
+
+/** Whether `revision` has one of `names` at `pathPrefix` or in a directory above it. */
+const holdsFileAbove = (
+  worktree: string,
+  revision: string,
+  pathPrefix: string | undefined,
+  names: ReadonlySet<string>
+) =>
   Effect.gen(function* () {
     const path = yield* Path.Path
     const directories: string[] = []
@@ -914,22 +939,17 @@ const hasRepositoryConfig = (worktree: string, revision: string, pathPrefix: str
       if (directory === '.' || directory === path.dirname(directory)) break
     }
 
-    const found = yield* Effect.forEach(directories, directory =>
-      Effect.map(
-        Effect.exit(
-          runCommand('git', [
-            '-C',
-            worktree,
-            'cat-file',
-            '-e',
-            `${revision}:${path.join(directory, repositoryConfigFile)}`
-          ])
-        ),
-        Exit.isSuccess
-      )
+    const listed = yield* Effect.forEach(directories, directory =>
+      runCommand('git', [
+        '-C',
+        worktree,
+        'ls-tree',
+        '--name-only',
+        `${revision}:${directory === '.' ? '' : directory}`
+      ]).pipe(Effect.orElseSucceed(() => ''))
     )
 
-    return found.some(Boolean)
+    return listed.some(entries => entries.split('\n').some(entry => names.has(entry)))
   })
 
 /** The command line as the agent is told it, with the directory it runs in. */
@@ -1140,12 +1160,16 @@ const concludeMerge = (worktree: string, conflicted: readonly string[], answered
 /** What a base sync's `after-merge` command came to: its exit code, undefined when it did not exit in time, and output. */
 export type AfterMergeRan = { readonly exitCode: number | undefined; readonly output: string }
 
-/** Runs a base sync's `after-merge` command in `worktree` with `args` appended, each one argument. */
+/**
+ * Runs a base sync's `after-merge` command in `worktree` with `args` appended, each one argument, after preparing it
+ * with the target's `setup` command or, without one, the worktree's own devcontainer or lockfiles.
+ */
 export type AfterMergeRun = (
   work: AgentStepWorkUnit,
   worktree: string,
   command: AfterMergeCommand,
-  args: readonly string[]
+  args: readonly string[],
+  setup: SetupStep | undefined
 ) => Effect.Effect<AfterMergeRan, Error, FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner>
 
 /** The most of a failed `after-merge` command's output the agent is given. */
@@ -1160,13 +1184,14 @@ const runAfterMerge = (
   worktree: string,
   targetCommit: string,
   command: AfterMergeCommand,
+  setup: SetupStep | undefined,
   run: AfterMergeRun | undefined
 ) =>
   Effect.gen(function* () {
     const ran =
       run === undefined
         ? { exitCode: undefined, output: 'This Runner cannot run it.', unstarted: true }
-        : yield* run(work, worktree, command, [targetCommit]).pipe(
+        : yield* run(work, worktree, command, [targetCommit], setup).pipe(
             Effect.catch(error => Effect.succeed({ exitCode: undefined, output: error.message, unstarted: true }))
           )
 
@@ -1374,7 +1399,7 @@ const stepAttempt =
 
       const afterMerge =
         merging === undefined || repoBinding === undefined
-          ? { command: work.afterMerge }
+          ? { command: work.afterMerge, setup: undefined }
           : yield* afterMergeAtTarget(checkouts, work, repoBinding, worktree, merging, work.afterMerge)
 
       if ('failed' in afterMerge)
@@ -1450,7 +1475,14 @@ const stepAttempt =
 
       const afterMergeFailed =
         merge?.clean === 'merged' && afterMerge.command !== undefined
-          ? yield* runAfterMerge(hosted.work, worktree, merge.target, afterMerge.command, input.runAfterMerge)
+          ? yield* runAfterMerge(
+              hosted.work,
+              worktree,
+              merge.target,
+              afterMerge.command,
+              afterMerge.setup,
+              input.runAfterMerge
+            )
           : undefined
 
       // A change that applied cleanly, or was there already, leaves no agent anything to do.

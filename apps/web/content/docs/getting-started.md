@@ -21,7 +21,7 @@ Skipped, Kitman cannot list your repositories, open ChangeRequests or hear about
 
 ## Choose repositories
 
-Tick the repositories to bring in. They belong to the Workspace, or to the one Team you pick. Each is bound on its default branch, and the check scripts its `package.json` declares (`typecheck`, `type-check`, `lint`, `test`, `check`) are approved as its verifications. When you pick a Team, the first repository becomes the Team's default. A repository the Workspace has bound already stays where it is.
+Tick the repositories to bring in. They belong to the Workspace, or to the one Team you pick. Each is bound on its default branch. Without a `kitman.config.ts`, its checks are the `typecheck`, `type-check`, `lint`, `test` and `check` tasks of its task runner: mise, a justfile, a Makefile or its `package.json` scripts. When you pick a Team, the first repository becomes the Team's default. A repository the Workspace has bound already stays where it is.
 
 Skipped, Runs have no repository to work in. You can still create Tasks and run Investigations, which need no repository.
 

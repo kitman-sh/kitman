@@ -250,7 +250,7 @@ RepoBinding identifies the repository, optional repository-relative path prefix,
 
 ## Repository Profile
 
-What Kitman knows about a repository at one revision so that Loops can work in it without assuming its language or stack: its checks, its Repository Commands, its standing constraints and the network hosts its Steps and checks may reach. A repository states them in a `kitman.config.ts` whose default export is `defineRepository`, which may extend others; without one, Kitman reads the conventional task names in the repository's own task runner, and then the checks approved in Kitman. Kitman reads the Profile from the base branch, so merging a change to it is what approves it, and evaluates it without the network or the repository's dependencies. Kitman keeps no editable copy. Services, toolchains and system packages belong to the sandbox, not the Repository Profile. Stack knowledge belongs to the model and to Kits' skills, never to a Loop ([ADR-0112](docs/adr/0112-describe-a-repository-to-kitman-with-define-repository.md)).
+What Kitman knows about a repository at one revision so that Loops can work in it without assuming its language or stack: its checks, its Repository Commands, its standing constraints and the network hosts its Steps and checks may reach. A repository states them in a `kitman.config.ts` whose default export is `defineRepository`, which may extend others; without one, Kitman reads the conventional task names in the repository's own task runner, and then the checks approved in Kitman, which keep the names they share until they are deleted. Kitman reads the Profile from the base branch, so merging a change to it is what approves it, and evaluates it without the network or the repository's dependencies. Kitman keeps no editable copy. Services, toolchains and system packages belong to the sandbox, not the Repository Profile. Stack knowledge belongs to the model and to Kits' skills, never to a Loop ([ADR-0112](docs/adr/0112-describe-a-repository-to-kitman-with-define-repository.md)).
 
 _Avoid_: Codebase, manifest, repo config
 
@@ -270,7 +270,7 @@ Kitman calls a forge only at public addresses, unless the operator allows a self
 
 Kitman is authoritative for Tasks, Runs and their evidence, and forges for code delivery. Kitman never copies a Task into a forge issue.
 
-A ForgeConnection exposes repositories as binding candidates but never binds, unbinds, or remaps them on its own. Choosing a repository is explicit; choosing it binds it, with the check scripts it declares approved as verifications. A repository is bound with an Owner: the Workspace, or a Team the person picks. Moving it to another Owner, monorepo scope, and ChangeRequestAutomation are later, explicit changes.
+A ForgeConnection exposes repositories as binding candidates but never binds, unbinds, or remaps them on its own. Choosing a repository is explicit; choosing it binds it, and approves nothing: its checks come from its Repository Profile. A repository is bound with an Owner: the Workspace, or a Team the person picks. Moving it to another Owner, monorepo scope, and ChangeRequestAutomation are later, explicit changes.
 
 Disconnecting a ForgeConnection revokes future provider authority and degrades dependent delivery state without erasing safe historical activity or Audit. Reconnection resumes only for the same external installation or grant; replacement connections require explicit RepoBinding reassignment.
 

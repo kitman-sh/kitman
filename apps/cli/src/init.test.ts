@@ -218,17 +218,10 @@ describe('kitman init', () => {
           'POST /v1/workspaces',
           'POST /v1/workspaces/ws-1/repo-bindings',
           'POST /v1/workspaces/ws-1/runners',
-          'POST /v1/runners/runner-1/credential',
-          'PUT /v1/workspaces/ws-1/repo-bindings/binding-1/verifications/typecheck',
-          'PUT /v1/workspaces/ws-1/repo-bindings/binding-1/verifications/lint',
-          'PUT /v1/workspaces/ws-1/repo-bindings/binding-1/verifications/test'
+          'POST /v1/runners/runner-1/credential'
         ])
         expect(api.state.bindings[0]).toMatchObject({ provider: 'gitlab', owner: 'acme', name: 'platform' })
-        expect(api.state.verifications).toEqual([
-          { name: 'typecheck', command: 'bun run typecheck' },
-          { name: 'lint', command: 'bun run lint' },
-          { name: 'test', command: 'bun run test' }
-        ])
+        expect(api.state.verifications).toEqual([])
         expect(services.calls).toContain('systemctl --user restart kitman-runner-runner-1.service')
         expect(yield* readText(`${root}/.config/systemd/user/kitman-runner-runner-1.service`)).toContain(
           `ExecStart=${root}/.local/bin/kitman runner start --runner runner-1 --api-url ${apiUrl}\n`
@@ -238,7 +231,7 @@ describe('kitman init', () => {
 
         for (const piece of ['Login', 'Workspace', 'Repository', 'Runner', 'Runner service', 'Harness'])
           expect(first).toContain(`${piece}: set up`)
-        expect(first).toContain('Verifications: set up (typecheck, lint, test)')
+        expect(first).toContain('Verifications: already set up (typecheck from package.json')
 
         api.changes.length = 0
         services.calls.length = 0
@@ -324,10 +317,7 @@ describe('kitman init', () => {
 
           expect(api.changes).toEqual([
             'POST /v1/workspaces/ws-1/repo-bindings',
-            'POST /v1/runners/runner-1/credential',
-            'PUT /v1/workspaces/ws-1/repo-bindings/binding-1/verifications/typecheck',
-            'PUT /v1/workspaces/ws-1/repo-bindings/binding-1/verifications/lint',
-            'PUT /v1/workspaces/ws-1/repo-bindings/binding-1/verifications/test'
+            'POST /v1/runners/runner-1/credential'
           ])
 
           const second = (yield* logged).slice(before)
@@ -340,21 +330,19 @@ describe('kitman init', () => {
     )
   )
 
-  it.live('approves suggested verifications only when the user confirms them', () =>
+  it.live("reports the repository's conventional checks, approving none of them", () =>
     cliTest(
       root =>
         Effect.gen(function* () {
           const { api, kitman } = yield* setup(root)
 
-          const prompts = yield* kitman(['init'], ['Acme', 'n'])
+          const prompts = yield* kitman(['init'], ['Acme'])
 
-          expect(prompts).toContainEqual(expect.stringContaining('Approve these verifications'))
+          expect(prompts).not.toContainEqual(expect.stringContaining('Approve'))
           expect(api.state.verifications).toEqual([])
-          expect(yield* logged).toContain('Verifications: skipped')
-
-          yield* kitman(['init', '--yes'])
-
-          expect(api.state.verifications.map(check => check.name)).toEqual(['typecheck', 'lint', 'test'])
+          expect(yield* logged).toContain(
+            'Verifications: already set up (typecheck from package.json, lint from package.json, test from package.json)'
+          )
         }),
       env
     )

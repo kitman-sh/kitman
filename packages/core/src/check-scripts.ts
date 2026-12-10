@@ -1,43 +1,5 @@
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
-import { decodeJsonStringOption } from './json'
-import { isJsonObject } from './runtime-type'
-import type { ApprovedCheck } from './work-unit'
-
-const verificationScripts = ['typecheck', 'type-check', 'lint', 'test', 'check']
-
-/** The check scripts a package.json declares, run with the package manager the repository's root lockfile names. */
-export function declaredChecks(manifest: string | undefined, rootFiles: readonly string[]): ApprovedCheck[] {
-  const value = manifest === undefined ? undefined : Option.getOrUndefined(decodeJsonStringOption(manifest))
-  const scripts = isJsonObject(value) && isJsonObject(value.scripts) ? value.scripts : {}
-  const has = (file: string) => rootFiles.includes(file)
-
-  const runner =
-    has('bun.lock') || has('bun.lockb')
-      ? 'bun run'
-      : has('pnpm-lock.yaml')
-        ? 'pnpm run'
-        : has('yarn.lock')
-          ? 'yarn'
-          : 'npm run'
-
-  return verificationScripts.flatMap(name => (name in scripts ? [{ name, command: `${runner} ${name}` }] : []))
-}
-
-/** What installs a repository's dependencies from its root lockfile, so its checks can run; none without a manifest. */
-export function installCommand(rootFiles: readonly string[]): string | undefined {
-  const has = (file: string) => rootFiles.includes(file)
-
-  if (has('bun.lock') || has('bun.lockb')) return 'bun install --frozen-lockfile'
-
-  if (has('pnpm-lock.yaml')) return 'pnpm install --frozen-lockfile'
-
-  if (has('yarn.lock')) return 'yarn install'
-
-  if (has('package-lock.json')) return 'npm ci'
-
-  return has('package.json') ? 'npm install' : undefined
-}
 
 /** Where a repository declares the services its checks need, relative to its root. */
 export const checkServicesFile = '.kitman/checks.json'

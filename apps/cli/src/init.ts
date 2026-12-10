@@ -3,8 +3,8 @@ import { repositoryKey } from '@kitman/core/run-launch'
 import { CommandFailed, runCommand } from '@kitman/agent-runtime/command'
 import { detectHarnesses } from '@kitman/agent-runtime/harness-detection'
 import { herdrRunnerCapabilities } from '@kitman/agent-runtime/herdr-capabilities'
+import { readConventions } from '@kitman/agent-runtime/repository-conventions'
 import { runnerSliceName } from '@kitman/agent-runtime/runner-slice'
-import { declaredChecks } from '@kitman/core/check-scripts'
 import { KitmanEffectClient } from '@kitman-sh/sdk/effect'
 import * as Config from 'effect/Config'
 import * as Console from 'effect/Console'
@@ -36,8 +36,6 @@ import { Git, parseGitRemote, repoBindingInputFromCurrentRepo } from './repo-bin
 type Outcome = 'set_up' | 'already' | 'repaired' | 'skipped'
 
 type Ask = (prompt: string, fallback: string) => Effect.Effect<string, Error, Terminal.Terminal>
-
-type Confirm = (prompt: string, fallback: boolean) => Effect.Effect<boolean, Error, Terminal.Terminal>
 
 type Step = { readonly name: string; readonly outcome: Outcome; readonly detail: string }
 
@@ -113,9 +111,6 @@ export function initCommand(args: readonly string[]) {
             Effect.map(answer => answer.trim() || fallback)
           )
 
-    const confirm: Confirm = (prompt, fallback) =>
-      Effect.map(ask(`${prompt} (y/n)`, fallback ? 'y' : 'n'), answer => /^y(es)?$/i.test(answer))
-
     const existingSession = yield* sessionForApiWithRefresh(apiUrl)
     const session: StoredSession = existingSession ?? (yield* (yield* Login)(apiUrl))
     yield* step('Login', existingSession === undefined ? 'set_up' : 'already', apiUrl)
@@ -182,7 +177,7 @@ export function initCommand(args: readonly string[]) {
       yield* step('Harness', before === undefined ? 'set_up' : before === after ? 'already' : 'repaired', 'synced')
     }
 
-    yield* verificationStep(client, workspace.id, binding, confirm, step)
+    yield* verificationStep(client, workspace.id, binding, step)
 
     const changed = steps.filter(entry => entry.outcome === 'set_up' || entry.outcome === 'repaired')
 
@@ -478,46 +473,43 @@ export const managedRunnerService = (runnerId: string, apiUrl: string) =>
 const readText = (path: string) =>
   Effect.flatMap(FileSystem.FileSystem, fs => fs.readFileString(path)).pipe(Effect.orElseSucceed(() => undefined))
 
-/** Suggests the repository's check scripts not yet approved, and approves them once confirmed. */
+/**
+ * Reports the checks the repository's task runners give by convention, which its verifications run without approving
+ * them in Kitman, or those Kitman approved where they give none.
+ */
 const verificationStep = (
   client: KitmanEffectClient,
   workspaceId: string,
   binding: RepoBinding,
-  confirm: Confirm,
   step: (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
 ) =>
   Effect.gen(function* () {
-    const approved = (yield* client.listApprovedVerifications(workspaceId, binding.id)).items
-    const suggested = (yield* scriptChecks).filter(check => !approved.some(entry => entry.name === check.name))
+    const conventional = (yield* conventionalChecks).checks
 
-    if (suggested.length === 0)
+    if (conventional.length > 0)
       return yield* step(
         'Verifications',
-        approved.length === 0 ? 'skipped' : 'already',
-        approved.length === 0
-          ? 'no check scripts found; add one with kitman verify add'
-          : approved.map(check => check.name).join(', ')
+        'already',
+        conventional.map(check => `${check.name} from ${check.source}`).join(', ')
       )
 
-    for (const check of suggested) yield* Console.log(`  ${check.name}: ${check.command}`)
+    const approved = (yield* client.listApprovedVerifications(workspaceId, binding.id)).items
 
-    if (!(yield* confirm('Approve these verifications as evidence for every Run', true)))
-      return yield* step('Verifications', 'skipped', 'not approved; run kitman init again or kitman verify add')
-
-    for (const check of suggested) yield* client.approveVerification(workspaceId, binding.id, check)
-
-    yield* step('Verifications', 'set_up', suggested.map(check => check.name).join(', '))
+    yield* step(
+      'Verifications',
+      approved.length === 0 ? 'skipped' : 'already',
+      approved.length === 0
+        ? 'no lint, typecheck, test or check task found; add one to the task runner'
+        : approved.map(check => check.name).join(', ')
+    )
   })
 
-/** The check scripts of the repository's package.json, as the web offers them for the same repository. */
-const scriptChecks = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem
+/** The conventional tasks of the repository's task runners at its root. */
+const conventionalChecks = Effect.gen(function* () {
   const path = yield* Path.Path
   const top = yield* (yield* Git)(['rev-parse', '--show-toplevel']).pipe(Effect.orElseSucceed(() => ''))
-  const root = top === '' ? path.resolve('.') : top
-  const rootFiles = yield* fs.readDirectory(root).pipe(Effect.orElseSucceed((): string[] => []))
 
-  return declaredChecks(yield* readText(path.join(root, 'package.json')), rootFiles)
+  return yield* readConventions(top === '' ? path.resolve('.') : top, '')
 })
 
 const systemdUnit = (spec: RunnerServiceSpec) =>

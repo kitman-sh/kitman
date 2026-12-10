@@ -1,4 +1,3 @@
-import { encodeJsonStringSync } from '@kitman/core/json'
 import { isJsonObject, type JsonObject } from '@kitman/core/runtime-type'
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
@@ -188,40 +187,13 @@ describe('GitHub through the forges gateway', () => {
     })
   )
 
-  it.effect('reads a repository with the files at its root', () =>
+  it.effect('reads a repository by its full path', () =>
     Effect.gen(function* () {
-      const tree = step('tree')
-
-      const manifest = encodeJsonStringSync({ scripts: { lint: 'oxlint', test: 'vitest', build: 'obuild' } })
-
-      const { provider } = replayedProvider('github', [
-        ...recorded('github', 'repo'),
-        { ...tree, request: { ...tree.request, url: tree.request.url.replace(/HEAD$/, 'main') } },
-        documented('GET', 'https://api.github.com/repos/h3js/h3/contents/package.json?ref=main', 200, {
-          type: 'file',
-          path: 'package.json',
-          encoding: 'base64',
-          content: Buffer.from(manifest).toString('base64')
-        })
-      ])
+      const { provider } = replayedProvider('github', recorded('github', 'repo'))
 
       const read = yield* readRepository(provider, 'github.com', 'h3js/h3')
 
       expect(read.repository).toMatchObject({ providerRepositoryId: '313641207', fullPath: 'h3js/h3' })
-      expect(read.checks).toEqual([
-        { name: 'lint', command: 'pnpm run lint' },
-        { name: 'test', command: 'pnpm run test' }
-      ])
-    })
-  )
-
-  it.effect('lists the files at the root of a branch', () =>
-    Effect.gen(function* () {
-      const { client: github } = client(h3, recorded('github', 'tree'))
-
-      expect(yield* github.rootEntries('HEAD')).toEqual(
-        expect.arrayContaining(['.config', '.github', '.gitignore', 'AGENTS.md'])
-      )
     })
   )
 

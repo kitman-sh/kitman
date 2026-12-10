@@ -258,7 +258,9 @@ export const VerifyRequest = Schema.Struct({
 /** The checks of the Repository Profile a Runner read at the Run's base branch head, from `file`. */
 export const ProfileChecks = Schema.Struct({
   file: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
-  checks: Schema.Array(RepositoryCheck).check(Schema.isMaxLength(200))
+  checks: Schema.Array(RepositoryCheck).check(Schema.isMaxLength(200)),
+  /** Read from the repository's task runners: they add to the checks approved in Kitman, which keep the names they share. */
+  conventional: Schema.optionalKey(Schema.Literal(true))
 })
 
 /** The standing constraints of the Repository Profile a Runner read at the Run's base branch head, from `file`. */

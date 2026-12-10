@@ -1,10 +1,8 @@
 import type { ForgeRepository } from '@kitman/core'
-import { declaredChecks } from '@kitman/core/check-scripts'
 import * as Effect from 'effect/Effect'
 import * as Stream from 'effect/Stream'
 import { namespaceRef, repoRef, type ForgeProvider, type Repo } from 'forges'
 import { BadRequestError } from '../http-error'
-import { ForgeClient } from './client'
 import { forgeCall, forgeLabel, forgeListing, requireVerb } from './errors'
 import { rawCalls } from './raw'
 
@@ -85,11 +83,10 @@ export function groupRepositories(provider: ForgeProvider, host: string, groupPa
   )
 }
 
-/** The repository at `fullPath`, and the check scripts its default branch's package.json declares. */
+/** The repository at `fullPath`, which must have a default branch to bind. */
 export function readRepository(provider: ForgeProvider, host: string, fullPath: string) {
   return Effect.gen(function* () {
     const ref = repoRef(provider, fullPath)
-    const client = new ForgeClient(provider, { owner: ref.owner, name: ref.name })
     yield* requireVerb(provider, 'repos.get', 'reading a repository')
     const repo = yield* forgeCall(provider, 'repository_read', false, () => provider.repos.get(ref))
 
@@ -101,15 +98,6 @@ export function readRepository(provider: ForgeProvider, host: string, fullPath: 
       catch: error => (error instanceof BadRequestError ? error : new BadRequestError(String(error)))
     })
 
-    // An empty repository has no tree to list, and so declares no checks.
-    const rootFiles = yield* client
-      .rootEntries(repository.defaultTargetBranch)
-      .pipe(Effect.orElseSucceed((): readonly string[] => []))
-
-    const manifest = rootFiles.includes('package.json')
-      ? yield* client.textFile('package.json', repository.defaultTargetBranch)
-      : undefined
-
-    return { repository, checks: declaredChecks(manifest, rootFiles) }
+    return { repository }
   })
 }

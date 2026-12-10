@@ -199,6 +199,12 @@ type CheckSource = { readonly profile?: string }
 
 const approvedSource: CheckSource = {}
 
+/** The approved checks, then the conventional checks of the names they lack. */
+const withConventionalChecks = (approved: readonly RepositoryCheck[], conventional: readonly RepositoryCheck[]) => [
+  ...approved,
+  ...conventional.filter(check => !approved.some(kept => kept.name === check.name))
+]
+
 const approvedCheck = (check: typeof approvedVerifications.$inferSelect): RepositoryCheck => ({
   name: check.name,
   command: check.command,
@@ -803,23 +809,35 @@ export const verificationsStore = ({
         // Launched before Repository Profiles, it keeps the approved checks it launched with.
         if (verification.requestJson === null) return { checks: verification.checksJson }
 
-        const available =
-          profile?.checks ??
-          (yield* tx
-            .select()
-            .from(approvedVerifications)
-            .where(
-              and(
-                eq(approvedVerifications.repoBindingId, verification.repoBindingId),
-                eq(approvedVerifications.kind, 'check')
+        const approved = () =>
+          Effect.gen(function* () {
+            const rows = yield* tx
+              .select()
+              .from(approvedVerifications)
+              .where(
+                and(
+                  eq(approvedVerifications.repoBindingId, verification.repoBindingId),
+                  eq(approvedVerifications.kind, 'check')
+                )
               )
-            )
-            .orderBy(asc(approvedVerifications.name))).map(approvedCheck)
+              .orderBy(asc(approvedVerifications.name))
+
+            return rows.map(approvedCheck)
+          })
+
+        const available =
+          profile === undefined
+            ? yield* approved()
+            : profile.conventional === true
+              ? withConventionalChecks(yield* approved(), profile.checks)
+              : profile.checks
 
         const selected = selectChecks(
           available,
           verification.requestJson,
-          profile === undefined ? approvedSource : { profile: profile.file }
+          profile === undefined || (profile.conventional === true && available.length === 0)
+            ? approvedSource
+            : { profile: profile.file }
         )
 
         if ('checks' in selected)

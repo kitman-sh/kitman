@@ -1,4 +1,3 @@
-import { VerificationStore } from '@kitman/application'
 import { ForgeBindLimit, type ForgeRepository, type ForgeRepositoryBind, type RepoBinding } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import type { ActorContext } from '../auth/actor-context'
@@ -36,7 +35,7 @@ export const choosableGroups = (workspaceId: string, connectionId: string) =>
   )
 
 /**
- * Binds the chosen repositories, and the projects the chosen GitLab groups hold, into the Workspace or the chosen Team, each on its default branch with its declared checks approved.
+ * Binds the chosen repositories, and the projects the chosen GitLab groups hold, into the Workspace or the chosen Team, each on its default branch.
  * A repository the Workspace has bound already stays where it is. Every repository is read before anything is written.
  */
 export const bindChosenRepositories = (
@@ -48,7 +47,6 @@ export const bindChosenRepositories = (
   Effect.gen(function* () {
     const connections = yield* ForgeConnectionService
     const bindings = yield* RepoBindingService
-    const verifications = yield* VerificationStore
 
     const inGroups = yield* Effect.forEach(
       input.groups ?? [],
@@ -77,7 +75,7 @@ export const bindChosenRepositories = (
     const bound: RepoBinding[] = []
     const alreadyBound: RepoBinding[] = []
 
-    for (const { repository, checks } of chosen) {
+    for (const { repository } of chosen) {
       const existing = active.find(binding => sameRepository(binding, repository))
 
       if (existing !== undefined) {
@@ -94,15 +92,6 @@ export const bindChosenRepositories = (
         repositoryUrl: repository.repositoryUrl,
         defaultTargetBranch: repository.defaultTargetBranch
       })
-
-      for (const check of checks)
-        yield* verifications.approve({
-          workspaceId,
-          teamId,
-          repoBindingId: binding.id,
-          check,
-          actor: { actorType: 'human', actorId: actor.userId }
-        })
 
       bound.push(binding)
     }

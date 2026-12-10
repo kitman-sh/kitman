@@ -36,7 +36,7 @@ import {
   type VerificationEvidence,
   type WorkUnitOutcome
 } from '@kitman/core'
-import { checkServices, checkServicesFile, installCommand, serviceChecks } from '@kitman/core/check-scripts'
+import { checkServices, checkServicesFile, serviceChecks } from '@kitman/core/check-scripts'
 import * as Arr from 'effect/Array'
 import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
@@ -96,13 +96,20 @@ import { programLease, rpcRunFiles, uploadRunFile } from '@kitman-sh/sdk/program
 import { tempDirectoryScoped } from './temp-directory'
 import type * as Scope from 'effect/Scope'
 import { threadBudgetCollision, threadBudgetEnvironment } from './thread-budget'
+import { jsonFromJsonc } from './jsonc'
+import { setupSteps, type SetupStep } from './repository-conventions'
 import {
+  checksSource,
+  configProfile,
+  isConventions,
   postgresChecks,
   profileAtBase,
   profileChecks,
-  profileCommand,
   profileConstraints,
   profileNetwork,
+  readRepositoryProfile,
+  repositoryCommand,
+  setupCommand,
   withHosts
 } from './repository-profile'
 import { repositoryConfigFile } from '@kitman-sh/sdk/repository/evaluate'
@@ -738,39 +745,6 @@ class InstallFailed extends Data.TaggedError('InstallFailed')<{ readonly command
   }
 }
 
-const closing = /(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*[}\]]/y
-
-const closesNext = (text: string, at: number) => {
-  closing.lastIndex = at
-
-  return closing.test(text)
-}
-
-/** JSON from Bun's lockfile syntax, JSONC: drops comments and trailing commas outside strings. */
-const jsonFromJsonc = (text: string) => {
-  let json = ''
-
-  for (let at = 0; at < text.length; at++) {
-    const char = text[at]
-
-    if (char === '"') {
-      const from = at
-
-      for (at++; at < text.length && text[at] !== '"'; at++) if (text[at] === '\\') at++
-      json += text.slice(from, at + 1)
-    } else if (char === '/' && text[at + 1] === '/') {
-      while (at < text.length && text[at] !== '\n') at++
-    } else if (char === '/' && text[at + 1] === '*') {
-      at = text.indexOf('*/', at + 2)
-
-      if (at === -1) return json
-      at++
-    } else if (char !== ',' || !closesNext(text, at + 1)) json += char
-  }
-
-  return json
-}
-
 const declaredNames = (manifest: JsonValue | undefined, fields: readonly string[]) => {
   if (!isJsonObject(manifest)) return []
   const optional = isJsonObject(manifest.optionalDependencies) ? Object.keys(manifest.optionalDependencies) : []
@@ -868,20 +842,34 @@ const unresolvedDependencies = (worktree: string) =>
   })
 
 /**
- * What the root lockfile names: a checkout starts with none of it. A Bun install that left a workspace's dependency
- * unlinked, though its store holds it, is forced once, so the checks see what a clean install gives.
+ * Prepares a fresh checkout, which starts with none of its dependencies: with the repository's `setup` command, or
+ * without one with what the checkout's own devcontainer or lockfiles give. A Bun install that left a workspace's
+ * dependency unlinked, though its store holds it, is forced once, so the checks see what a clean install gives.
  */
-const installIn = <E, R>(worktree: string, run: (call: CheckCall) => Effect.Effect<ProcessResult, E, R>) =>
+const installIn = <E, R>(
+  worktree: string,
+  run: (call: CheckCall) => Effect.Effect<ProcessResult, E, R>,
+  setup: SetupStep | undefined
+) =>
+  Effect.flatMap(setupSteps(worktree, setup), steps =>
+    Effect.forEach(steps, step => installStep(worktree, run, step), { discard: true })
+  )
+
+const installStep = <E, R>(
+  worktree: string,
+  run: (call: CheckCall) => Effect.Effect<ProcessResult, E, R>,
+  step: SetupStep
+) =>
   Effect.gen(function* () {
     const files = yield* FileSystem.FileSystem
-    const install = installCommand(yield* files.readDirectory(worktree))
-
-    if (install === undefined) return
+    const path = yield* Path.Path
+    const install = step.command
+    const cwd = path.join(worktree, step.workingDirectory ?? '.')
     const filesDir = yield* tempDirectoryScoped(files, { prefix: 'kitman-check-files-' })
 
     const installWith = (command: string) =>
       Effect.gen(function* () {
-        const installed = yield* run({ command, cwd: worktree, filesDir })
+        const installed = yield* run({ command, cwd, filesDir })
 
         if (installed.exitCode !== 0)
           return yield* new InstallFailed({ command, output: redactedOutputTail(installed.output, 2_000) })
@@ -1144,7 +1132,8 @@ const runChecks = <E, R>(
   known: readonly KnownEvidence[],
   run: (call: CheckCall) => Effect.Effect<ProcessResult, E, R>,
   keeper: { readonly keep: CheckFileKeeper; readonly prefix: string } | undefined,
-  services: CheckServices
+  services: CheckServices,
+  setup: SetupStep | undefined
 ) =>
   Effect.gen(function* () {
     const due = checks.filter(
@@ -1152,7 +1141,7 @@ const runChecks = <E, R>(
     )
 
     if (due.length === 0) return []
-    yield* installIn(worktree, run)
+    yield* installIn(worktree, run, setup)
     const postgres = yield* startedCheckPostgres(worktree, services, run, due)
 
     return yield* Effect.forEach(due, check => runCheck(worktree, check, run, keeper, services, postgres))
@@ -1430,8 +1419,11 @@ const measureRevisions = <E, R>(
     const call = (checkout: string, command: string) =>
       runIn(checkout)({ command, cwd: path.join(checkout, measure.plan.workingDirectory ?? '.'), filesDir })
 
+    // The measure's base gives both sides its setup command.
+    const setup = yield* setupCommand(yield* readRepositoryProfile(base, work.repoBinding.pathPrefix))
+
     for (const checkout of [base, head]) {
-      yield* installIn(checkout, runIn(checkout))
+      yield* installIn(checkout, runIn(checkout), setup)
 
       if (measure.plan.prepare === undefined) continue
       const prepared = yield* call(checkout, measure.plan.prepare)
@@ -1728,14 +1720,14 @@ const removeUntracked = (worktree: string, files: readonly string[]) =>
 
 /**
  * Runs a base sync's `after-merge` command in its agent Step's worktree, in the sandbox and network a check gets, after
- * installing what the root lockfile names, as `verify` does. Tracked files the install changed are put back before the
+ * preparing it with the target's `setup` command or its own devcontainer or lockfiles, as `verify` does. Tracked files the install changed are put back before the
  * command, and what else it left that git does not ignore is removed after, so the push commits only what the command
  * changed. A shared Runner without a sandbox refuses it, as it refuses
  * checks.
  */
 export const afterMergeRunner =
   (sandbox: VerificationSandbox | undefined, threadBudget?: number, hostDocker?: HostDocker): AfterMergeRun =>
-  (work, worktree, command, args) =>
+  (work, worktree, command, args, setup) =>
     Effect.gen(function* () {
       const { repoBinding } = work
 
@@ -1764,7 +1756,7 @@ export const afterMergeRunner =
         hostDocker
       )(worktree)
 
-      yield* installIn(worktree, run)
+      yield* installIn(worktree, run, setup)
       yield* runCommand('git', ['-C', worktree, 'reset', '--hard', '--quiet', 'HEAD'])
 
       const installed = yield* untrackedFiles(worktree)
@@ -2038,17 +2030,27 @@ const pushCommandChange = (checkouts: RunCheckouts, work: VerificationWorkUnit, 
 const treeOf = (worktree: string) =>
   Effect.map(runCommand('git', ['-C', worktree, 'rev-parse', 'HEAD^{tree}']), tree => tree.trim())
 
-/** The checks of the Repository Profile at the Run's base branch head; a file that does not evaluate fails. */
+/**
+ * The checks of the Repository Profile at the Run's base branch head, and its `setup` command; a file that does not
+ * evaluate fails. Conventional tasks add to Kitman's approved checks, which keep the names they share.
+ */
 const checksAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
   Effect.gen(function* () {
     const read = yield* profileAtBase(work, checkouts)
+    const setup = yield* setupCommand(read)
 
-    if (Option.isNone(read)) return {}
+    if (Option.isNone(read)) return { setup }
 
     const checks = yield* profileChecks(read.value)
 
+    if (isConventions(read.value))
+      return checks.length === 0
+        ? { setup }
+        : { setup, profile: { file: checksSource(read.value), checks, conventional: true } satisfies ProfileChecks }
+
     return {
-      profile: { file: read.value.file, checks } satisfies ProfileChecks,
+      setup,
+      profile: { file: checksSource(read.value), checks } satisfies ProfileChecks,
       postgresChecks: postgresChecks(read.value.profile),
       network: profileNetwork(read.value.profile),
       constraints: { file: read.value.file, constraints: profileConstraints(read.value.profile) }
@@ -2058,37 +2060,40 @@ const checksAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
 /** What the Repository Profile at the Run's base branch head adds to a measure; a file that does not evaluate fails. */
 const measureProfileAtBase = (work: VerificationWorkUnit, checkouts: RunCheckouts) =>
   Effect.gen(function* () {
-    const read = yield* profileAtBase(work, checkouts)
+    const config = configProfile(yield* profileAtBase(work, checkouts))
 
-    return Option.isNone(read)
+    return config === undefined
       ? { network: [] }
       : {
-          network: profileNetwork(read.value.profile),
-          constraints: { file: read.value.file, constraints: profileConstraints(read.value.profile) }
+          network: profileNetwork(config.profile),
+          constraints: { file: config.file, constraints: profileConstraints(config.profile) }
         }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
 
 /**
  * The command line a `command` Step runs: the base branch's Repository Profile's command of its name, or without a
- * `kitman.config.ts` the one Kitman approved. `deploy` is the repository's `.kitman/deploy` until either gives one.
+ * `kitman.config.ts` the one Kitman approved, else its conventional task. `deploy` is the repository's `.kitman/deploy`
+ * until one of them gives one.
  * None, so the Step is missing, when neither does; a file that does not evaluate fails.
  */
 const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkouts: RunCheckouts) =>
   Effect.gen(function* () {
     const read = yield* profileAtBase(work, checkouts)
 
-    const given = Option.isNone(read)
-      ? command.command === undefined
+    const approved =
+      command.command === undefined
         ? undefined
         : { command: command.command, workingDirectory: command.workingDirectory }
-      : yield* profileCommand(read.value, command.run)
+
+    const given = yield* repositoryCommand(read, command.run, approved)
 
     const line =
       given ?? (command.run === defaultDeployCommand.name ? { command: defaultDeployCommand.command } : undefined)
 
-    const constraints = Option.isNone(read)
-      ? undefined
-      : { file: read.value.file, constraints: profileConstraints(read.value.profile) }
+    const config = configProfile(read)
+
+    const constraints =
+      config === undefined ? undefined : { file: config.file, constraints: profileConstraints(config.profile) }
 
     return line === undefined
       ? { missing: true as const, constraints }
@@ -2098,7 +2103,7 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
             command: line.command,
             ...(line.workingDirectory === undefined ? undefined : { workingDirectory: line.workingDirectory })
           } satisfies RunnableCommand,
-          network: Option.isNone(read) ? [] : profileNetwork(read.value.profile),
+          network: config === undefined ? [] : profileNetwork(config.profile),
           constraints
         }
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
@@ -2106,10 +2111,13 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
 /** A `command` Step with the command line it runs. */
 type RunnableCommand = CommandWork & { readonly command: string }
 
-/** Without Kitman to select from a Profile, a verification runs the checks it was given, and none from a Profile. */
+/**
+ * Without Kitman to select from a Profile, a verification runs the checks it was given, and none from a
+ * `kitman.config.ts`.
+ */
 const unresolvedChecks = (work: VerificationWorkUnit, profile: ProfileChecks | undefined) =>
   Effect.succeed<ResolvedChecks>(
-    profile === undefined
+    profile === undefined || profile.conventional === true
       ? { checks: work.checks }
       : { refused: `This Runner cannot ask Kitman to select checks from ${profile.file}.` }
   )
@@ -2437,7 +2445,8 @@ export const verificationExecutor =
         headKnown,
         runChecksIn(head),
         keeper(''),
-        services(work.id)
+        services(work.id),
+        atBase.setup
       ).pipe(Effect.scoped)
 
       const failedOnPostgres = firstHead.filter(
@@ -2459,7 +2468,8 @@ export const verificationExecutor =
             known.filter(entry => !rejudged(entry)),
             runChecksIn(baseline),
             keeper('baseline-'),
-            services(`${work.id}-baseline`)
+            services(`${work.id}-baseline`),
+            atBase.setup
           ).pipe(Effect.scoped)
         : []
 
@@ -2476,7 +2486,7 @@ export const verificationExecutor =
           const run = runChecksIn(worktree)
           const fresh = services(`${work.id}-rerun-${attempt}`)
 
-          yield* installIn(worktree, run)
+          yield* installIn(worktree, run, atBase.setup)
           const postgres = yield* startedCheckPostgres(worktree, fresh, run, [check])
 
           return postgres === undefined && onPostgres
