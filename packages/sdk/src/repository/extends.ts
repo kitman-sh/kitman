@@ -293,6 +293,76 @@ const overlay = (top: Layer, below: RepositoryProfile): RepositoryProfile => {
   }
 }
 
+/** The config each named entry of a Repository Profile comes from, as `kitman validate` names it. */
+export type RepositoryProfileSources = {
+  readonly checks: Readonly<Record<string, string>>
+  readonly commands: Readonly<Record<string, string>>
+  readonly constraints: Readonly<Record<string, string>>
+  readonly network: Readonly<Record<string, string>>
+  /** By the service's kind. */
+  readonly services: Readonly<Record<string, string>>
+}
+
+export type ResolvedRepositoryConfig = {
+  readonly profile: RepositoryProfile
+  readonly sources: RepositoryProfileSources
+}
+
+const sourcesOf = (profile: RepositoryProfile, source: string): RepositoryProfileSources => {
+  const all = (keys: readonly string[]) => Object.fromEntries(keys.map(key => [key, source]))
+
+  return {
+    checks: all(Object.keys(profile.checks ?? {})),
+    commands: all(Object.keys(profile.commands ?? {})),
+    constraints: all(profile.constraints ?? []),
+    network: all(profile.network ?? []),
+    services: all((profile.sandbox?.services ?? []).map(service => service.kind))
+  }
+}
+
+/** Each entry of `profile` named by the first of `layers`, highest priority first, that holds it. */
+const sourcesIn = (
+  profile: RepositoryProfile,
+  layers: readonly RepositoryProfileSources[]
+): RepositoryProfileSources => {
+  const pick = (part: keyof RepositoryProfileSources, keys: readonly string[]) =>
+    Object.fromEntries(
+      keys.flatMap(key => {
+        const source = layers.find(layer => Object.hasOwn(layer[part], key))?.[part][key]
+
+        return source === undefined ? [] : [[key, source]]
+      })
+    )
+
+  return {
+    checks: pick('checks', Object.keys(profile.checks ?? {})),
+    commands: pick('commands', Object.keys(profile.commands ?? {})),
+    constraints: pick('constraints', profile.constraints ?? []),
+    network: pick('network', profile.network ?? []),
+    services: pick(
+      'services',
+      (profile.sandbox?.services ?? []).map(service => service.kind)
+    )
+  }
+}
+
+/** `mergeExtended`, naming the config each entry comes from: `label` for `own`'s. */
+export const resolveExtended = (
+  own: RepositoryConfigFile,
+  label: string,
+  extended: readonly ResolvedRepositoryConfig[]
+): ResolvedRepositoryConfig => {
+  const profile = mergeExtended(
+    own,
+    extended.map(each => each.profile)
+  )
+
+  return {
+    profile,
+    sources: sourcesIn(profile, [sourcesOf(overlay(own, {}), label), ...extended.map(each => each.sources)])
+  }
+}
+
 /**
  * A config merged over what it extends: its own entries win, an earlier extends entry wins over a later one, checks
  * and commands merge by name, and `false` removes an inherited check.

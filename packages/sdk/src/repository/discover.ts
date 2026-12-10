@@ -162,6 +162,27 @@ const classify = (
   })
 
 /**
+ * What the default export of the config at `file`, a path in the checkout at `root`, declares, read from its source
+ * without running it: a Kit's `defineKit`, a repository's `defineRepository`, or something else.
+ */
+export const configDeclaration = (root: string, file: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const invalid = (reason: string) => new RepositoryConfigInvalid({ file, reason })
+    const checkout = yield* fs.realPath(root).pipe(Effect.mapError(error => invalid(error.message)))
+
+    const real = yield* locateInCheckout(checkout, path.resolve(checkout, file)).pipe(
+      Effect.flatMap(
+        Option.match({ onNone: () => Effect.fail(`${file} does not exist`), onSome: real => Effect.succeed(real) })
+      ),
+      Effect.mapError(invalid)
+    )
+
+    return yield* classify(checkout, real, 'default', 0).pipe(Effect.mapError(invalid))
+  })
+
+/**
  * The `kitman.config.ts` that applies at `prefix` in the checkout at `root`: the nearest at or above it whose default
  * export is not a Kit's `defineKit`. Its path is relative to `root`, and its directory is where its commands run. A
  * candidate that cannot be read, or leads outside the checkout, fails rather than letting an ancestor apply.

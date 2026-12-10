@@ -9,7 +9,7 @@ import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { GitSourceLocation } from '../build/fetch'
-import { evaluateRepositoryConfig, RepositoryConfigInvalid } from './evaluate'
+import { evaluateRepositoryConfig, RepositoryConfigInvalid, resolveRepositoryConfig } from './evaluate'
 
 const sdkImport = "import { defineRepository } from '@kitman-sh/sdk/repository'\n"
 
@@ -186,6 +186,58 @@ describe('extends', () => {
         },
         constraints: ['Own.', 'From npm.', 'From git.'],
         network: ['proxy.golang.org']
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('names the config each resolved entry comes from', () =>
+    Effect.gen(function* () {
+      const { base, cache } = yield* scratch
+      const url = yield* registry(base, { 'kitman.config.ts': npmConfig })
+      const git = yield* repository(base, presets)
+
+      const root = yield* tree(base, 'checkout', {
+        'kitman.config.ts': config(
+          "{ extends: ['./shared', 'kitman-go@1.0.0', 'github:acme/presets/go#v2.1.0'], checks: { test: 'go test ./...', vet: false }, constraints: ['Own.'], sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] } }"
+        ),
+        'shared/kitman.config.ts': config("{ checks: { unit: 'make unit' }, commands: { seed: 'make seed' } }")
+      })
+
+      const resolved = yield* resolveRepositoryConfig(root, 'kitman.config.ts').pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromUnknown({ XDG_CACHE_HOME: cache, NPM_CONFIG_REGISTRY: url })
+        ),
+        Effect.provideService(GitSourceLocation, declared =>
+          declared.url === 'https://github.com/acme/presets.git' ? { ...declared, url: git.root } : declared
+        )
+      )
+
+      expect(resolved.profile.checks).toEqual({
+        test: 'go test ./...',
+        unit: 'make unit',
+        lint: 'golangci-lint run',
+        race: 'go test -race ./...'
+      })
+      expect(resolved.sources).toEqual({
+        checks: {
+          test: 'kitman.config.ts',
+          unit: 'shared/kitman.config.ts',
+          lint: 'kitman-go@1.0.0',
+          race: 'github:acme/presets/go#v2.1.0'
+        },
+        commands: {
+          seed: 'shared/kitman.config.ts',
+          setup: 'kitman-go@1.0.0',
+          start: 'kitman-go@1.0.0'
+        },
+        constraints: {
+          'Own.': 'kitman.config.ts',
+          'From npm.': 'kitman-go@1.0.0',
+          'From git.': 'github:acme/presets/go#v2.1.0'
+        },
+        network: { 'proxy.golang.org': 'github:acme/presets/go#v2.1.0' },
+        services: { postgres: 'kitman.config.ts' }
       })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )

@@ -274,6 +274,7 @@ import {
   missionTargetBranchCommand
 } from './mission-commands'
 import { missionNoun } from './mission-noun'
+import { validateCommand } from './validate'
 import { visionCommand } from './vision-commands'
 import type * as TuiModule from './tui/index'
 
@@ -494,6 +495,9 @@ export function runEffect(args: readonly string[]) {
     if (command === 'mcp') return yield* mcpCommand(args)
 
     if (command === 'kit') return yield* kitCommand(args)
+
+    if (command === 'validate')
+      return yield* validateCommand(rest, { build: yield* KitBuilder, warn: reportUndescribedInputs })
 
     if (command === 'task') return yield* taskCommand(args)
 

@@ -9,13 +9,22 @@ import type { ChildProcessSpawner } from 'effect/process'
 import { isRelativeSpecifier, locateInCheckout, readInCheckout, resolveInCheckout } from './checkout'
 import { RepositoryConfigInvalid } from './errors'
 import { importRefused, repositorySdkModule, runInSandbox, type GuestModule } from './sandbox'
-import { extendsCache, fetchExtended, locateConfig, mergeExtended, parseExtendsEntry } from './extends'
-import { RepositoryConfigFile, type RepositoryProfile } from './schema'
+import {
+  extendsCache,
+  fetchExtended,
+  locateConfig,
+  parseExtendsEntry,
+  resolveExtended,
+  type ResolvedRepositoryConfig
+} from './extends'
+import { RepositoryConfigFile } from './schema'
 import { scanImports, scriptLanguages, transpile } from './transpile'
 
-export { findRepositoryConfig, repositoryConfigFile } from './discover'
+export { configDeclaration, findRepositoryConfig, repositoryConfigFile } from './discover'
 
 export { RepositoryConfigInvalid } from './errors'
+
+export type { RepositoryProfileSources, ResolvedRepositoryConfig } from './extends'
 
 export { repositorySdkModule } from './sandbox'
 
@@ -210,7 +219,7 @@ const resolveConfig = (
   located: Located,
   chain: readonly Located[]
 ): Effect.Effect<
-  RepositoryProfile,
+  ResolvedRepositoryConfig,
   string,
   FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 > =>
@@ -221,7 +230,7 @@ const resolveConfig = (
       Effect.mapError(reason => (chain.length === 0 ? reason : `${located.label}: ${reason}`))
     )
 
-    const extended: RepositoryProfile[] = []
+    const extended: ResolvedRepositoryConfig[] = []
 
     for (const entry of own.extends ?? []) {
       const source = yield* parseExtendsEntry(entry)
@@ -267,16 +276,17 @@ const resolveConfig = (
       extended.push(yield* resolveConfig(cache, next, visited))
     }
 
-    return mergeExtended(own, extended)
+    return resolveExtended(own, located.label, extended)
   })
 
 /**
- * The Repository Profile that `file`, a path in the checkout at `root`, resolves to with what it extends. The
+ * The Repository Profile that `file`, a path in the checkout at `root`, resolves to with what it extends, and the
+ * config each of its entries comes from. The
  * checkout's files are read here, and an extended npm package or git source is fetched once into the cache; each config
  * runs in a sandbox without the network, the environment or the checkout, so it needs neither Node nor the
  * repository's dependencies.
  */
-export const evaluateRepositoryConfig = (root: string, file: string) =>
+export const resolveRepositoryConfig = (root: string, file: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -298,3 +308,7 @@ export const evaluateRepositoryConfig = (root: string, file: string) =>
       []
     ).pipe(Effect.mapError(fail))
   }).pipe(Effect.scoped)
+
+/** The Repository Profile that `file`, a path in the checkout at `root`, resolves to, as `resolveRepositoryConfig`. */
+export const evaluateRepositoryConfig = (root: string, file: string) =>
+  Effect.map(resolveRepositoryConfig(root, file), resolved => resolved.profile)

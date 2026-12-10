@@ -62,6 +62,13 @@ kitman inbox --unread
 kitman inbox my-teams
 ```
 
+Check a `kitman.config.ts` before anything runs it. `kitman validate` evaluates the nearest one at or above the path, as a Kit when its default export is `defineKit`, built as `kitman kit build` builds it but written nowhere, and otherwise as a repository config with everything it `extends`. It prints the checks and commands it resolves to, each with the config it comes from, and exits 1 naming the key path of each error. `--json` prints the resolved value:
+
+```sh
+kitman validate
+kitman validate packages/api --json
+```
+
 Approve the verifications Runs use in the current repository:
 
 ```sh

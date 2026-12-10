@@ -2,7 +2,7 @@ import { missionNoun } from './mission-noun'
 
 /** What `kitman --help` prints. */
 export const Usage = [
-  'Usage: kitman <init|pair|docs|run|inbox|loop|agent|deploy|verify|secret|claim|team|repo|constraint|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
+  'Usage: kitman <init|pair|docs|run|inbox|loop|agent|deploy|validate|verify|secret|claim|team|repo|constraint|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
   '',
   'Set up, in a repository (run it again to repair what is missing):',
   '  kitman init [--yes] [--api-url <url>]',
@@ -63,6 +63,9 @@ export const Usage = [
   '  kitman init --kit [dir]            (a new Kit with an example Loop and a GitLab pipeline)',
   '  kitman loop fork <loop> [dir]      (a new Kit that forks a software-engineering Loop, replacing one Step)',
   "  kitman loop outline <loop> [dir] [--mermaid] [--out <file>]   (the Steps, branches, repeats and ends read from a Kit's source)",
+  '',
+  "A repository's or a Kit's kitman.config.ts:",
+  '  kitman validate [path] [--json]   (evaluates the nearest kitman.config.ts at or above the path, a Kit as kitman kit build does without writing it, or a repository config with what it extends; prints what it resolves to and where each part came from, and exits 1 naming the key path of each error)',
   '',
   'Approved verifications of the current repository:',
   '  kitman verify list',
@@ -144,7 +147,7 @@ export const Usage = [
   '  kitman kit unpin <name> [--team <team>|--me]',
   '  kitman kit remove <name> [--team <team>|--me] [--yes]   (a deployed Kit prints the plan; it is removed only with --yes)',
   '',
-  'Every docs, run, loop, agent, verify, constraint, secret, claim, deploy, dev and kit command takes --json.'
+  'Every docs, run, loop, agent, validate, verify, constraint, secret, claim, deploy, dev and kit command takes --json.'
 ].join('\n')
 
 /** Usage lines `kitman --help` leaves out, under the heading `kitman <command> --help` prints them with. */
@@ -409,6 +412,7 @@ const examples: readonly string[] = [
   'kitman deploy unbind 01a1ea30-4d5e-7a6f-97a8-8c2e5b4a0f11',
   'kitman dev build "Try the new review Step" --team platform',
   'kitman kit build . --out dist/kit',
+  'kitman validate packages/api --json',
   'kitman kit list --me',
   'kitman kit show @kitman-sh/software-engineering',
   'kitman kit add @kitman-sh/software-engineering --team platform',
