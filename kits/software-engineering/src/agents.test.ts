@@ -131,6 +131,26 @@ describe("the Kit's Agents", () => {
     ])
   })
 
+  it('tell the implementer and the reviewer to run the repository checks with kitman verify run, not a stack tool', async () => {
+    for (const role of ['implementer', 'reviewer']) {
+      const instructions = await Bun.file(new URL(`../agents/${role}.md`, import.meta.url)).text()
+
+      expect(instructions).toMatch(
+        /`kitman verify run`.*before Kitman pushes|Before Kitman pushes, run `kitman verify run`/u
+      )
+    }
+  })
+
+  it('assume no stack in any instructions', async () => {
+    for (const file of [
+      ...new Bun.Glob('agents/*.md').scanSync(new URL('..', import.meta.url).pathname),
+      'INSTRUCTIONS.md'
+    ])
+      expect(await Bun.file(new URL(`../${file}`, import.meta.url)).text()).not.toMatch(
+        /\b(?:bunx?|npm|npx|pnpm|yarn|node|typescript|tsc|vitest|jest)\b/iu
+      )
+  })
+
   it('launch on Pi, at their own effort, when Claude Code is out of quota on the Runner', () => {
     const until = '2026-11-14T16:00:00.000Z'
 

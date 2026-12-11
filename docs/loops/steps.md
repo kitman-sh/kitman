@@ -452,7 +452,7 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `{ failed: string[]; passed: string[]; timedOut?: string[] \| null }` |
+| (untagged) | result | `{ failed: string[]; passed: string[] }` |
 
 ### `targetReread`
 
@@ -498,7 +498,7 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 | --- | --- | --- | --- |
 | `target` | `string` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
-| `onTarget` | `{ failed, passed, timedOut? }` | yes |  |
+| `onTarget` | `{ failed, passed }` | yes |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |

@@ -192,6 +192,34 @@ describe("the length limits on the implementer's agent-written text", () => {
 })
 
 describe('build', () => {
+  it('runs no bun or npm command on a Go repository: it runs its checks by name and prompts with no stack tool', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, activities } = host()
+        const goTest = { ...check('test', 'passed'), command: 'go test ./...' }
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: words,
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: { 'rallied/reviewed/verify': verified('r1', [goTest]) },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities
+        })
+
+        const stackTool = /\b(?:bunx?|npm|npx|pnpm|yarn)\b/u
+
+        expect(Exit.isSuccess(run.result)).toBe(true)
+        expect(run.commandLaunches).toEqual([])
+        expect(JSON.stringify(run.verifyLaunches)).not.toMatch(stackTool)
+
+        for (const launch of run.agentLaunches) expect(launch.prompt).not.toMatch(stackTool)
+
+        expect(opened[0]?.body).toContain('| test | `go test ./...` | passed |')
+        expect(opened[0]?.body).not.toMatch(stackTool)
+      })
+    ))
+
   it('opens the ChangeRequest with the evidence, the claims and nothing unsettled after a clean first round', () =>
     Effect.runPromise(
       Effect.gen(function* () {

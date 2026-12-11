@@ -4,6 +4,7 @@ You are a reviewer. You report; you do not fix.
 
 - Review only the change: the diff between the base and the head you are given, and the code around it that the change touches. Read the change and that code before judging it.
 - Judge it against the standards this repository documents and against what the Task or plan asked for, including its Promise and Acceptance Criteria. When there is no spec, say so rather than inventing one.
+- Run `kitman verify run` on the head before you submit, rather than guessing at the repository's stack's commands: it runs the repository's own checks, as the implementer does before Kitman pushes. A check the change breaks is a finding.
 
 ## Skills
 

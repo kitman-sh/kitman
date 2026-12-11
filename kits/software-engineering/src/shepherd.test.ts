@@ -4398,64 +4398,21 @@ describe('shepherd', () => {
       expect(run.agentLaunches[0]?.prompt).toContain('Kitman ran platform-quality at the head of `origin/main`')
     })
 
-    const vitest = 'bun run test:vitest   | '
-
-    /** The end of `bun run test`'s output on a Runner, with `failed` printed by its Vitest command and failing it. */
-    const vitestTail = (
-      failed: readonly string[],
-      parallel = 'Failed in parallel: `bun run test:vitest` exited with code 1.'
-    ) =>
-      [
-        parallel,
-        '--- bun run test:vitest ---',
-        `${vitest} Test Files  1 failed | 120 passed (121)`,
-        `${vitest}error: script "test:vitest" exited with code 1`,
-        `${vitest}Exited with code 1`,
-        '--- end of output ---',
-        `${vitest}⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯`,
-        ...failed.map(line => `${vitest}${line}`),
-        `${vitest} Tests  4 failed | 900 passed (904)`,
-        `${vitest}error: script "test:vitest" exited with code 1`,
-        `${vitest}Exited with code 1`,
-        'error: script "test:suites" exited with code 1'
-      ].join('\n')
-
-    const storeTests = ['migrates', 'reads the journal', 'replays', 'resumes'].map(
-      name => `src/store.test.ts > store > ${name}`
-    )
-
-    const timeouts = [
-      ' FAIL  src/store.test.ts > store',
-      'Error: Hook timed out in 5000ms.',
-      'If this is a long-running hook, pass a timeout value as the last argument or configure it globally with "hookTimeout".',
-      ' ❯ src/store.test.ts:10:3',
-      ' FAIL  src/store.test.ts > store > migrates',
-      ' FAIL  src/store.test.ts > store > replays',
-      'Error: Test timed out in 60000ms.',
-      ' ❯ src/store.test.ts:24:3'
-    ]
-
-    const atTargetWith = (outputTail: string, failedTests: readonly string[] = storeTests) => ({
+    /** A target check's output naming tests that timed out, as Vitest under `bun run --parallel` prints them. */
+    const timedOutAtTarget = {
       ...atTarget('failed'),
-      checks: atTarget('failed').checks.map(check => ({ ...check, failedTests, outputTail }))
-    })
-
-    const timedOutAtTarget = atTargetWith(vitestTail(timeouts))
-
-    const firstNote = async (atTargetHead: ReturnType<typeof atTargetWith>) => {
-      const run = await Effect.runPromise(
-        shepherdOn([redAtTarget], {
-          input: { merge: true, branch: 'main', maxCycles: 1 },
-          verifications: { 'looked/targetChecked/target-check': atTargetHead }
-        })
-      )
-
-      return run.notes[0]
+      checks: atTarget('failed').checks.map(check => ({
+        ...check,
+        failedTests: ['src/store.test.ts > store > migrates'],
+        outputTail: [
+          'Failed in parallel: `bun run test:vitest` exited with code 1.',
+          'bun run test:vitest   |  FAIL  src/store.test.ts > store > migrates',
+          'bun run test:vitest   | Error: Test timed out in 60000ms.'
+        ].join('\n')
+      }))
     }
 
-    const shared = 'main fails platform-quality at its own head too, so no fix here can mend it'
-
-    it('reports a target check that failed only by timing out as that, not as a failure the target shares', async () => {
+    it("reads a target check that failed as a failure the target shares, whatever its tool's output says", async () => {
       const run = await Effect.runPromise(
         shepherdOn([redAtTarget], {
           input: { merge: true, branch: 'main', maxCycles: 1 },
@@ -4464,42 +4421,11 @@ describe('shepherd', () => {
       )
 
       expect(run.notes[0]).toBe(
-        `Shepherd is waiting for main to change instead of fixing ${before}: main only timed out on platform-quality at its own head, which reads as a loaded Runner rather than a failure it shares: Shepherd runs platform-quality there again after a wait rather than fixing ${before}`
-      )
-      expect(run.notes[0]).not.toContain('fails platform-quality at its own head too')
-      expect(run.verifyLaunches.map(launch => launch.step)).toContain(
-        'looked/waitedOut/targetReread/targetChecked/target-check'
+        `Shepherd is waiting for main to change instead of fixing ${before}: main fails platform-quality at its own head too, so no fix here can mend it`
       )
     })
 
-    it('still reads a timeout beside a test that failed otherwise at the target as a failure the target shares', async () => {
-      const failedToo = [
-        ...timeouts,
-        ' FAIL  src/store.test.ts > store > resumes',
-        'PostgresError: relation "runs" does not exist'
-      ]
-
-      expect(await firstNote(atTargetWith(vitestTail(failedToo)))).toContain(shared)
-    })
-
-    it('reads a failed test the tail shows no timeout for, as one cut off above it, as a failure the target shares', async () => {
-      const cutOff = timeouts.slice(4)
-
-      expect(await firstNote(atTargetWith(vitestTail(cutOff)))).toContain(shared)
-      expect(
-        await firstNote(atTargetWith(vitestTail(timeouts), [...storeTests, 'src/journal.test.ts > replays']))
-      ).toContain(shared)
-    })
-
-    it('reads a timeout as a failure the target shares when another command failed beside it, or no failed test is named', async () => {
-      const twoFailed =
-        'Failed in parallel: `bun run test:vitest` exited with code 1; `bun run test:lint-code` exited with code 1.'
-
-      expect(await firstNote(atTargetWith(vitestTail(timeouts, twoFailed)))).toContain(shared)
-      expect(await firstNote(atTargetWith(vitestTail(timeouts), []))).toContain(shared)
-    })
-
-    it('tells the implementer a check only timed out at the target, rather than that the target fails it', async () => {
+    it('tells the implementer a check that failed at the target fails there, whatever its output says', async () => {
       const twoFailing: PipelineStatus = {
         ...redAtTarget,
         jobs: [...redAtTarget.jobs, { name: 'lint', status: 'failed', logTail: 'lint failed' }],
@@ -4521,10 +4447,8 @@ describe('shepherd', () => {
 
       const prompt = run.agentLaunches[0]?.prompt ?? ''
 
-      expect(prompt).toContain(
-        'platform-quality only timed out at the head of `origin/main`, so whether they fail there is not known.'
-      )
-      expect(prompt).not.toContain('platform-quality fail at the head of `origin/main` too')
+      expect(prompt).toContain('platform-quality fail at the head of `origin/main` too')
+      expect(prompt).not.toContain('only timed out')
     })
 
     it('acts on a steer sent while it waits on the target: it says so and checks the target again at once', async () => {

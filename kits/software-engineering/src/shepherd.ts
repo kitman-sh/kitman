@@ -208,93 +208,16 @@ const passedWhenRerun = (passed: Shepherding['passedOnRerun'], pipeline: Pipelin
   )
 }
 
-/**
- * The failing checks the head of the target branch fails too, and those it passes; any other is not known. `timedOut`
- * failed there only by timing out, which is not a failure the target is known to share.
- */
-const OnTarget = Schema.Struct({
-  failed: Schema.Array(Schema.String),
-  passed: Schema.Array(Schema.String),
-  timedOut: Schema.optional(Schema.Array(Schema.String))
-})
+/** The failing checks the head of the target branch fails too, and those it passes; any other is not known. */
+const OnTarget = Schema.Struct({ failed: Schema.Array(Schema.String), passed: Schema.Array(Schema.String) })
 
 type OnTarget = typeof OnTarget.Type
 
-const timedOutLine = /\b(?:Test|Hook) timed out in \d+ ?ms\b/u
-
-/** A test runner's line naming a failed test or suite, as Vitest prints it before the error. */
-const failLine = /^\s*FAIL\s+(.+?)\s*$/u
-
-/** `bun run --parallel`'s prefix on each line a command printed. */
-const parallelPrefix = /^\S(?:(?! +\| ).)* +\| ?/u
-
-const parallelHeader = /^Failed in parallel: (.*)$/u
-
-/** The tests each failure block of a tail names, and whether the block's error is a timeout. */
-const failureBlocks = (lines: readonly string[]) => {
-  const blocks: { names: string[]; timedOut: boolean | undefined }[] = []
-  let current: { names: string[]; timedOut: boolean | undefined } | undefined
-
-  for (const line of lines) {
-    const failed = failLine.exec(line)
-
-    if (failed !== null) {
-      if (current === undefined || current.timedOut !== undefined) {
-        current = { names: [], timedOut: undefined }
-        blocks.push(current)
-      }
-
-      current.names.push(failed[1] ?? '')
-    } else if (current !== undefined && current.timedOut === undefined && line.trim() !== '')
-      current.timedOut = timedOutLine.test(line)
-  }
-
-  return blocks
-}
-
-const namedBy = (test: string, name: string) =>
-  test === name || test.startsWith(`${name} > `) || name.endsWith(` > ${test}`)
-
-/**
- * Whether a failed check failed only by timing out, as a test or hook on a loaded Runner: one command failed, and its
- * tail shows each failed test it names under a failure whose error is a timeout, and no other failure.
- */
-const onlyTimedOut = (check: {
-  readonly outputTail?: string | undefined
-  readonly failedTests?: readonly string[]
-}) => {
-  const failedTests = check.failedTests ?? []
-  const lines = (check.outputTail ?? '').split('\n')
-  const header = parallelHeader.exec(lines[0] ?? '')
-
-  if (failedTests.length === 0 || (header !== null && header[1]?.includes('; ') === true)) return false
-
-  const blocks = failureBlocks(header === null ? lines : lines.map(line => line.replace(parallelPrefix, '')))
-  const timedOut = blocks.filter(block => block.timedOut === true).flatMap(block => block.names)
-
-  return (
-    blocks.every(block => block.timedOut === true) &&
-    failedTests.every(test => timedOut.some(name => namedBy(test, name)))
-  )
-}
-
 const listed = (names: readonly string[]) => names.join(', ')
 
-/** Why a target that fails or times out on every failing check is waited out rather than fixed. */
-const redTargetWhy = (target: string, head: string, failing: readonly string[], onTarget: OnTarget) => {
-  const failed = failing.filter(name => onTarget.failed.includes(name))
-  const timedOut = failing.filter(name => (onTarget.timedOut ?? []).includes(name))
-  const rerun = `Shepherd runs ${listed(timedOut)} there again after a wait rather than fixing ${head}`
-
-  if (failed.length === 0)
-    return `${target} only timed out on ${listed(timedOut)} at its own head, which reads as a loaded Runner rather than a failure it shares: ${rerun}`
-
-  const shared = `${target} fails ${listed(failed)} at its own head too, so no fix here can mend it`
-
-  return timedOut.length === 0
-    ? shared
-    : `${shared}; ${listed(timedOut)} only timed out there, which is not a failure it is known to share: ${rerun}`
-}
+/** Why a target that fails every failing check is waited out rather than fixed. */
+const redTargetWhy = (target: string, failing: readonly string[], onTarget: OnTarget) =>
+  `${target} fails ${listed(failing.filter(name => onTarget.failed.includes(name)))} at its own head too, so no fix here can mend it`
 
 const ciFixPrompt = (pipeline: PipelineStatus, target: string, onTarget: OnTarget) => {
   const unknown = failingJobs(pipeline).filter(
@@ -314,11 +237,6 @@ const ciFixPrompt = (pipeline: PipelineStatus, target: string, onTarget: OnTarge
       ? []
       : [
           `${onTarget.failed.join(', ')} fail at the head of \`origin/${target}\` too: they are the target's to fix, so leave them as they are.`
-        ]),
-    ...(onTarget.timedOut === undefined || onTarget.timedOut.length === 0
-      ? []
-      : [
-          `${onTarget.timedOut.join(', ')} only timed out at the head of \`origin/${target}\`, so whether they fail there is not known.`
         ]),
     ...(unknown.length === 0
       ? []
@@ -1095,15 +1013,10 @@ export const targetChecked = step('targetChecked', {
       }).pipe(Effect.catchTag('StepFailed', () => Effect.undefined))
 
       const ran = atTarget?.checks.filter(check => onRunner.includes(check.name)) ?? []
-      const timedOut = ran.flatMap(check => (check.status === 'failed' && onlyTimedOut(check) ? [check.name] : []))
 
       return {
-        failed: [
-          ...failed,
-          ...ran.flatMap(check => (check.status === 'failed' && !timedOut.includes(check.name) ? [check.name] : []))
-        ],
-        passed: [...passed, ...ran.flatMap(check => (check.status === 'passed' ? [check.name] : []))],
-        ...(timedOut.length === 0 ? undefined : { timedOut })
+        failed: [...failed, ...ran.flatMap(check => (check.status === 'failed' ? [check.name] : []))],
+        passed: [...passed, ...ran.flatMap(check => (check.status === 'passed' ? [check.name] : []))]
       }
     })
 })
@@ -1968,10 +1881,8 @@ const failureWeighed = (charge: Charge, at: Shepherding, pipeline: PipelineStatu
     const onTarget = yield* targetChecked({ charge, pipeline })
     const failing = failingJobs(pipeline)
 
-    const redAtTarget = [...onTarget.failed, ...(onTarget.timedOut ?? [])]
-
-    if (failing.length > 0 && failing.every(name => redAtTarget.includes(name)))
-      return yield* waitedOut({ charge, at, pipeline, why: redTargetWhy(target, head, failing, onTarget) })
+    if (failing.length > 0 && failing.every(name => onTarget.failed.includes(name)))
+      return yield* waitedOut({ charge, at, pipeline, why: redTargetWhy(target, failing, onTarget) })
 
     // The target passes now what it failed, with nothing merged that this read shows: merge it in.
     if (onTarget.passed.length > 0 && redTarget?.head === head)
