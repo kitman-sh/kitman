@@ -267,6 +267,7 @@ function toProposal(row: ProposalRow): Proposal {
     proposedByActorId: row.proposedByActorId,
     ...(row.delegatedByUserId === null ? undefined : { delegatedByUserId: row.delegatedByUserId }),
     ...(row.missionId === null ? undefined : { missionId: row.missionId }),
+    ...(row.pmVisionId === null ? undefined : { author: { kind: 'pm' as const, visionId: row.pmVisionId } }),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString()
   }

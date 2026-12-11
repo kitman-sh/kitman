@@ -44,6 +44,7 @@ function proposalRow(): typeof proposals.$inferSelect {
     proposedByActorId: 'user-1',
     delegatedByUserId: null,
     missionId: null,
+    pmVisionId: null,
     createdAt: toDate(0),
     updatedAt: toDate(0)
   }

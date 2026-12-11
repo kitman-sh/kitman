@@ -1,4 +1,11 @@
-import { safeFailureSummary, type Run, type RunActorRef } from '@kitman/core'
+import {
+  createId,
+  safeFailureSummary,
+  proposalsRequestedEvent,
+  type Event,
+  type Run,
+  type RunActorRef
+} from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { members, missions, pmRuns, runs, visions } from '@kitman/db'
 import { readableMission, readableVision, type TeamReaderValue } from '@kitman/db/team-reader'
@@ -7,6 +14,10 @@ import { PmAlreadyOn, PmMissionInVision, PmNotAllowed, PmNotOn, PmSubjectClosed 
 import { and, eq, isNull } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationNotFoundError } from './errors'
+import { storeEventIn } from './event.service'
+import { pmEventKeys } from './mission-event-names'
+import { pmEvent } from './pm-event-envelope'
+import { intakeIn } from './program-events'
 import type { Transaction } from './program-journal'
 import { admitIn } from './program-run/admission'
 import { stopIn } from './program-run/lifecycle'
@@ -33,6 +44,8 @@ export type PmStart = {
 
 export type PmStop = { readonly workspaceId: string; readonly subject: PmSubject; readonly personId: string }
 
+export type ProposalsRequest = { readonly workspaceId: string; readonly visionId: string; readonly personId: string }
+
 export interface PmStore {
   /**
    * Starts the subject's PM Run as the person, and makes it the subject's PM in the same transaction, only while it has
@@ -43,6 +56,32 @@ export interface PmStore {
   readonly stopPm: (stop: PmStop) => Effect.Effect<PmRun, Error>
   /** The subject's PM as the fiber's TeamReader may see it: its state, actions and spend. */
   readonly showPm: (request: PmShowRequest) => Effect.Effect<PmShow, Error>
+  /**
+   * Records the person's ask that the Vision's PM shape, as a `vision.shape_requested` Event its PM reads, now or after a
+   * pause or restart. For the Vision's owner or a Workspace admin who can see it; PmNotAllowed for anyone else.
+   */
+  readonly requestProposals: (request: ProposalsRequest) => Effect.Effect<{ readonly eventId: string }, Error>
+}
+
+/** The `vision.shape_requested` Event of one ask. */
+export const proposalsRequestedOf = (
+  request: ProposalsRequest & { readonly occurrence: string; readonly at: Date }
+): Event => {
+  const { scope, id } = pmEventKeys(proposalsRequestedEvent, request.visionId, request.occurrence)
+
+  return pmEvent({
+    eventType: proposalsRequestedEvent,
+    workspaceId: request.workspaceId,
+    producer: 'task_management',
+    subject: { kind: 'vision', id: request.visionId },
+    version: request.at.getTime(),
+    at: request.at,
+    id,
+    scope,
+    occurrence: request.occurrence,
+    correlation: { visionId: request.visionId },
+    data: { visionId: request.visionId, requestedBy: request.personId }
+  })
 }
 
 /** Who Kitman pauses and resumes a PM Run as when its subject is paused or resumed. */
@@ -226,6 +265,27 @@ export const pmStore = ({ db, noticed }: StoreContext): PmStore => ({
           yield* stopIn(tx, row.pmRunId, 'Abandoned: the PM was turned off', stop.personId)
 
           return { runId: row.pmRunId, status: yield* runStatus(tx, row.pmRunId) }
+        })
+      )
+      .pipe(noticed),
+  requestProposals: request =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          const subject = { kind: 'vision', id: request.visionId } as const
+
+          const row = yield* subjectRow(tx, request.workspaceId, subject, {
+            lock: false,
+            reader: { person: request.personId }
+          })
+
+          yield* refuseStranger(tx, request.workspaceId, request.personId, row.people)
+
+          const asked = proposalsRequestedOf({ ...request, occurrence: createId(), at: yield* currentDate })
+
+          yield* intakeIn(tx, yield* storeEventIn(tx, asked))
+
+          return { eventId: asked.id }
         })
       )
       .pipe(noticed),

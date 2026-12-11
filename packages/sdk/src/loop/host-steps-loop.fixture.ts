@@ -27,6 +27,11 @@ import {
   claimMissionPm,
   retryRun,
   pmRunOf,
+  proposeMission,
+  reviseMissionProposal,
+  proposalGrounds,
+  recordProposalRound,
+  withdrawMissionProposal,
   startGate,
   openQuestion,
   releaseMissionPm,
@@ -53,6 +58,16 @@ import {
   transcripts,
   writeBack
 } from './index'
+
+const missionDiff = {
+  name: 'Faster builds',
+  promise: 'Builds finish within ten minutes.',
+  scope: { in: ['Build caching'], out: [] },
+  rationale: 'Moves Build finish rate.',
+  measureIds: ['measure'],
+  rank: 1,
+  teamId: 'team'
+}
 
 /** Takes every host Step once, and outputs what each returned. */
 export const hostStepsLoop = defineLoop({
@@ -144,6 +159,11 @@ export const hostStepsLoop = defineLoop({
         unclaimed: yield* releaseMissionPm('unclaimed', 'mission', 'child'),
         retried: yield* retryRun('retried', 'build-run', 'Retried once'),
         pmRun: yield* pmRunOf('pm-run', 'build-run', 'mission'),
+        grounds: yield* proposalGrounds('shape-vision', 'vision'),
+        missionProposed: yield* proposeMission('propose-mission', 'vision', missionDiff),
+        revisedProposal: yield* reviseMissionProposal('revise-proposal', 'vision', 'proposal-1', missionDiff),
+        withdrawn: yield* withdrawMissionProposal('withdraw-proposal', 'vision', 'proposal-1', 'No longer ranked'),
+        roundRecorded: yield* recordProposalRound('record-shape', 'vision', '2026-01-01T00:00:00.000Z'),
         gate: yield* startGate('gate', 'mission'),
         asked: yield* openQuestion('asked', {
           prompt: 'Ship it?',

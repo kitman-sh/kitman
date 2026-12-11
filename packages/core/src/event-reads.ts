@@ -80,6 +80,7 @@ const readableEventTypes = {
   'vision.status_changed': ofVision,
   'vision.owner_changed': ofVision,
   'vision.measure_moved': ofVision,
+  'vision.shape_requested': ofVision,
   'vision.mission_accepted': { subjects: [{ kind: 'vision', key: 'visionId' }, mission] },
   [runFailedEvent]: { subjects: runInMission },
   [runQuestionAskedEvent]: { subjects: runInMission },

@@ -131,6 +131,7 @@ describe('Proposal spine contracts', () => {
       'proposedByActorId',
       'delegatedByUserId',
       'missionId',
+      'author',
       'createdAt',
       'updatedAt'
     ])

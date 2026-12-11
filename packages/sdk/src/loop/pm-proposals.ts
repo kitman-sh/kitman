@@ -1,0 +1,150 @@
+import { MissionProposalDiff } from '@kitman/core/proposal'
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+import { defineStep } from './host-step'
+
+export const GroundsMeasure = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  unit: Schema.String,
+  direction: Schema.Literals(['up', 'down']),
+  target: Schema.Finite,
+  baseline: Schema.optionalKey(Schema.Finite),
+  /** Its newest values, newest first. */
+  values: Schema.Array(Schema.Struct({ value: Schema.Finite, at: Schema.String }))
+})
+
+export const GroundsMission = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  status: Schema.String,
+  /** The Promise of the mission Proposal it was made from. */
+  promise: Schema.optionalKey(Schema.String)
+})
+
+/** An open mission Proposal for the Vision; `ours` when its Vision's PM filed it, so this PM may revise or withdraw it. */
+export const GroundsProposal = Schema.Struct({
+  proposalId: Schema.String,
+  revision: Schema.Int,
+  status: Schema.String,
+  ours: Schema.Boolean,
+  mission: MissionProposalDiff
+})
+
+/** What a PM shapes its Vision from: the Vision, its measures, Missions, open mission Proposals and the Teams to plan them. */
+export const ProposalGrounds = Schema.Struct({
+  vision: Schema.Struct({ id: Schema.String, name: Schema.String, status: Schema.String }),
+  measures: Schema.Array(GroundsMeasure),
+  missions: Schema.Array(GroundsMission),
+  proposals: Schema.Array(GroundsProposal),
+  /** The Teams its PM may name to plan a Mission it proposes: those the PM Run's Delivery Owner can read. */
+  teams: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  /** When the last shape its PM recorded read its grounds, any PM Run of it; none on its first shape. */
+  since: Schema.optionalKey(Schema.String),
+  /** When this read was; `recordProposalRound` takes it once the shape is done. */
+  at: Schema.String
+})
+
+export type ProposalGrounds = typeof ProposalGrounds.Type
+
+export const ProposalGroundsStep = defineStep({
+  id: 'proposalGrounds',
+  kind: 'proposal_grounds',
+  capability: undefined,
+  request: Schema.Struct({ visionId: Schema.String }),
+  result: ProposalGrounds,
+  double: ({ visionId }) =>
+    Effect.succeed({
+      vision: { id: visionId, name: visionId, status: 'planned' },
+      measures: [],
+      missions: [],
+      proposals: [],
+      teams: [],
+      at: '1970-01-01T00:00:00.000Z'
+    })
+})
+
+export const RecordProposalRoundStep = defineStep({
+  id: 'recordProposalRound',
+  kind: 'record_proposal_round',
+  capability: undefined,
+  request: Schema.Struct({ visionId: Schema.String, at: Schema.String }),
+  result: Schema.Struct({ recorded: Schema.Boolean }),
+  double: () => Effect.succeed({ recorded: true })
+})
+
+/** The mission Proposal a PM filed or revised, and its revision now. */
+export const ProposedMission = Schema.Struct({
+  proposalId: Schema.String,
+  revision: Schema.Int,
+  /** An open Proposal of its Vision's PM had the same name, so it was revised instead. */
+  revised: Schema.Boolean
+})
+
+export type ProposedMission = typeof ProposedMission.Type
+
+export const ProposeMissionStep = defineStep({
+  id: 'proposeMission',
+  kind: 'propose_mission',
+  capability: undefined,
+  request: Schema.Struct({ visionId: Schema.String, mission: MissionProposalDiff }),
+  result: ProposedMission,
+  double: ({ mission }) => Effect.succeed({ proposalId: `proposal:${mission.name}`, revision: 1, revised: false })
+})
+
+export const ReviseMissionProposalStep = defineStep({
+  id: 'reviseMissionProposal',
+  kind: 'revise_mission_proposal',
+  capability: undefined,
+  request: Schema.Struct({ visionId: Schema.String, proposalId: Schema.String, mission: MissionProposalDiff }),
+  result: ProposedMission,
+  double: ({ proposalId }) => Effect.succeed({ proposalId, revision: 2, revised: true })
+})
+
+export const WithdrawMissionProposalStep = defineStep({
+  id: 'withdrawMissionProposal',
+  kind: 'withdraw_mission_proposal',
+  capability: undefined,
+  request: Schema.Struct({
+    visionId: Schema.String,
+    proposalId: Schema.String,
+    reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000))
+  }),
+  result: Schema.Struct({ proposalId: Schema.String, withdrawn: Schema.Boolean }),
+  double: ({ proposalId }) => Effect.succeed({ proposalId, withdrawn: true })
+})
+
+/**
+ * Reads what the Vision's PM shapes from: `since` is when the last shape its PM recorded read it. Only the Vision's
+ * current PM Run may; any other fails with `not_the_pm`.
+ */
+export const proposalGrounds = (name: string, visionId: string) => ProposalGroundsStep.step(name, { visionId })
+
+/**
+ * Records a finished shape of the active Vision, whose grounds were read `at`, as the `since` of its next shape; a
+ * shape that fails records nothing, so the next one reads its window too. Only the Vision's current PM Run may.
+ */
+export const recordProposalRound = (name: string, visionId: string, at: string) =>
+  RecordProposalRoundStep.step(name, { visionId, at })
+
+/**
+ * Files a mission Proposal for the Vision as its PM, or revises the open one its PM filed with the same name. Only the
+ * Vision's current PM Run may; any other fails with `not_the_pm`.
+ */
+export const proposeMission = (name: string, visionId: string, mission: MissionProposalDiff) =>
+  ProposeMissionStep.step(name, { visionId, mission })
+
+/**
+ * Revises an open mission Proposal its Vision's PM filed, whichever PM Run filed it. One a person, or another Vision's
+ * PM, filed fails with `NotYourProposal`.
+ */
+export const reviseMissionProposal = (
+  name: string,
+  visionId: string,
+  proposalId: string,
+  mission: MissionProposalDiff
+) => ReviseMissionProposalStep.step(name, { visionId, proposalId, mission })
+
+/** Withdraws an open mission Proposal its Vision's PM filed, with `reason`; the same authority as revising it. */
+export const withdrawMissionProposal = (name: string, visionId: string, proposalId: string, reason: string) =>
+  WithdrawMissionProposalStep.step(name, { visionId, proposalId, reason })

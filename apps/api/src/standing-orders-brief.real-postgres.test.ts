@@ -117,7 +117,12 @@ const context = (fields: Partial<RunContext>): RunContext => ({
 /** A running Run with no Task whose one agent Step waits for a Runner. */
 const runWithStep = (
   label: string,
-  fields: { readonly teamId: string; readonly context?: RunContext; readonly parentRunId?: string }
+  fields: {
+    readonly teamId: string
+    readonly context?: RunContext
+    readonly parentRunId?: string
+    readonly prompt?: string
+  }
 ) =>
   write(db =>
     Effect.gen(function* () {
@@ -169,7 +174,13 @@ const runWithStep = (
         executionJson: { agent: { id: 'pm' }, metadata: {} },
         deferredName: 'agent_work/shape',
         checkout: 'none',
-        launchJson: { role: 'pm', agentId: 'pm', harness: 'claude', prompt: 'Shape', outputSchema: { type: 'object' } },
+        launchJson: {
+          role: 'pm',
+          agentId: 'pm',
+          harness: 'claude',
+          prompt: fields.prompt ?? 'Shape',
+          outputSchema: { type: 'object' }
+        },
         createdAt: at,
         updatedAt: at
       })
@@ -343,6 +354,23 @@ contract('The brief a Runner gives an agent Step of a Run with no Task, on real 
       expect(briefs.get(vision)).not.toContain('Not yet agreed.')
       expect(briefs.get(mission)).toContain(both)
       expect(briefs.get(child)).toContain(both)
+    })
+  )
+
+  it.live("carries a Vision PM's shape prompt, with the Vision's measures, beside the Vision's standing orders", () =>
+    Effect.gen(function* () {
+      const measures = '## Measures\n- Build finish rate (measure-1): target 95 %, higher is better; newest values 80'
+
+      const shaping = yield* runWithStep('shaping', {
+        teamId,
+        context: context({ vision: { id: visionId } }),
+        prompt: `Shape the Vision Calm delivery.\n\n${measures}\n\nFollow the standing orders in your brief.`
+      })
+
+      const brief = (yield* briefsOf([shaping])).get(shaping) ?? ''
+
+      expect(brief).toContain(measures)
+      expect(brief).toContain('## Standing orders for Calm delivery\n- Ship small.')
     })
   )
 

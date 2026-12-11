@@ -18,6 +18,8 @@ const mountWith = async (kind: 'vision' | 'mission') => {
       body: text === '' ? undefined : JSON.parse(text)
     })
 
+    if (request.url.endsWith('/pm/shape')) return Response.json({ eventId: 'shape-requested-1' })
+
     return Response.json({ runId: 'run-pm', status: request.method === 'POST' ? 'pending' : 'canceled' })
   }
 
@@ -76,12 +78,25 @@ describe('PmToggle', () => {
     expect(sent[2]?.body).not.toEqual(sent[0]?.body)
   })
 
-  test("turns a standalone Mission's PM on", async () => {
+  test("asks a Vision's PM to shape", async () => {
+    const { wrapper, sent } = await mountWith('vision')
+
+    await button(wrapper, 'Ask PM to shape').trigger('click')
+    await flushPromises()
+
+    expect(sent.map(item => `${item.method} ${item.path}`)).toEqual([
+      'POST /v1/workspaces/ws-1/visions/subject-1/pm/shape'
+    ])
+    expect(wrapper.text()).toContain('Asked the PM to shape')
+  })
+
+  test("turns a standalone Mission's PM on, and offers no shaping", async () => {
     const { wrapper, sent } = await mountWith('mission')
 
     await button(wrapper, 'Turn on PM').trigger('click')
     await flushPromises()
 
     expect(sent[0]?.path).toBe('/v1/workspaces/ws-1/missions/subject-1/pm')
+    expect(wrapper.findAll('button').map(item => item.text())).not.toContain('Ask PM to shape')
   })
 })

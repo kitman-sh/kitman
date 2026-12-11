@@ -1,0 +1,124 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "45a8cb88-b554-457d-a517-971813b9cfcc",
+  "prevIds": [
+    "0d3b7075-b5d1-4e3e-9685-2aef818b732a"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "proposals",
+        "pm_vision_id"
+      ],
+      "writes": [
+        "s|col|public.proposals.pm_vision_id",
+        "n|col|public.proposals.pm_vision_id",
+        "e|col|public.proposals.pm_vision_id"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "visions",
+        "pm_proposed_at"
+      ],
+      "writes": [
+        "s|col|public.visions.pm_proposed_at",
+        "n|col|public.visions.pm_proposed_at",
+        "e|col|public.visions.pm_proposed_at"
+      ],
+      "reads": [
+        "n|tbl|public.visions",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "proposals"
+      ],
+      "writes": [
+        "s|fk|public.proposals.proposals_pm_vision_id_visions_id_fkey",
+        "n|fk|public.proposals.proposals_pm_vision_id_visions_id_fkey",
+        "e|fk|public.proposals.proposals_pm_vision_id_visions_id_fkey",
+        "n|con|public.proposals.proposals_pm_vision_id_visions_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.proposals",
+        "n|sch|public",
+        "n|tbl|public.visions",
+        "n|sch|public",
+        "n|col|public.proposals.pm_vision_id",
+        "n|col|public.visions.id",
+        "e|uniqueness|public.visions.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "pm_vision_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "visions",
+        "name": "pm_proposed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "proposals",
+        "name": "proposals_pm_vision_id_visions_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "pm_vision_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "visions",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    }
+  ]
+}

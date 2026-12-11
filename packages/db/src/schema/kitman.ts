@@ -843,6 +843,8 @@ export const visions = pgTable(
     lastActivatedAt: timestamp('last_activated_at', { withTimezone: true }),
     /** The PM Loop Run that drives the Vision's Missions. */
     pmRunId: text('pm_run_id').references((): AnyPgColumn => runs.id, { onDelete: 'set null' }),
+    /** When its PM last started shaping it; the next shape reads Runs and Builds since then. */
+    pmProposedAt: timestamp('pm_proposed_at', { withTimezone: true }),
     revision: integer('revision').default(1).notNull(),
     ...timestamps
   },
@@ -1907,6 +1909,8 @@ export const proposals = pgTable(
     delegatedByUserId: text('delegated_by_user_id'),
     /** The Mission an applied mission Proposal created. */
     missionId: text('mission_id').references((): AnyPgColumn => missions.id, { onDelete: 'set null' }),
+    /** The Vision whose PM filed it: its author is that Vision's PM, whichever PM Run filed it. */
+    pmVisionId: text('pm_vision_id').references((): AnyPgColumn => visions.id, { onDelete: 'set null' }),
     ...timestamps
   },
   table => [

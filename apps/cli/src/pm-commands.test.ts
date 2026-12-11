@@ -62,6 +62,7 @@ const fakeApi = () => {
     ],
     [`POST ${base}/visions/vision-1/pm`, () => Response.json({ runId: 'run-pm-1', status: 'pending' })],
     [`DELETE ${base}/visions/vision-1/pm`, () => Response.json({ runId: 'run-pm-1', status: 'canceled' })],
+    [`POST ${base}/visions/vision-1/pm/shape`, () => Response.json({ eventId: 'vision-shape-requested:vision-1:1' })],
     [`POST ${base}/missions/mission-1/pm`, () => Response.json({ runId: 'run-pm-2', status: 'pending' })],
     [`DELETE ${base}/missions/mission-1/pm`, () => Response.json({ runId: 'run-pm-2', status: 'canceled' })]
   ])
@@ -127,6 +128,24 @@ describe('kitman pm', () => {
         expect(
           api.requests.filter(request => request.method !== 'GET').map(request => `${request.method} ${request.path}`)
         ).toEqual([`POST ${base}/missions/mission-1/pm`, `DELETE ${base}/missions/mission-1/pm`])
+      })
+    )
+  )
+
+  it.live("asks a Vision's PM to shape, and refuses to for a Mission", () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi()
+
+        yield* kitman(['pm', 'shape', 'Growth'], api.fetch)
+
+        expect(api.requests.at(-1)).toEqual({ method: 'POST', path: `${base}/visions/vision-1/pm/shape` })
+        expect(yield* logged).toContain('Asked the PM of Vision Growth to shape')
+        expect(yield* failureMessage(kitman(['pm', 'shape', 'Launch'], api.fetch))).toBe(
+          "Only a Vision's PM shapes; Launch is a Mission"
+        )
       })
     )
   )

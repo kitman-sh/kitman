@@ -20,6 +20,10 @@ import {
   RecordMeasureStep,
   RecordRevertStep,
   RetryRunStep,
+  ProposeMissionStep,
+  ReviseMissionProposalStep,
+  WithdrawMissionProposalStep,
+  RecordProposalRoundStep,
   OpenQuestionStep,
   type HostStepHandlers,
   type KitmanHostStep
@@ -363,6 +367,24 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
         journal(options.clientId, lease, store => store.retryRun(lease, retry))
       ),
     pmRunOf: (request, { lease, options }) => journal(options.clientId, lease, store => store.pmRunOf(lease, request)),
+    proposalGrounds: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.proposalGrounds(lease, request)),
+    proposeMission: (request, { lease, options }) =>
+      Effect.flatMap(checked(ProposeMissionStep.request, request), proposed =>
+        journal(options.clientId, lease, store => store.proposeMission(lease, proposed))
+      ),
+    reviseMissionProposal: (request, { lease, options }) =>
+      Effect.flatMap(checked(ReviseMissionProposalStep.request, request), revised =>
+        journal(options.clientId, lease, store => store.reviseMissionProposal(lease, revised))
+      ),
+    withdrawMissionProposal: (request, { lease, options }) =>
+      Effect.flatMap(checked(WithdrawMissionProposalStep.request, request), withdrawn =>
+        journal(options.clientId, lease, store => store.withdrawMissionProposal(lease, withdrawn))
+      ),
+    recordProposalRound: (request, { lease, options }) =>
+      Effect.flatMap(checked(RecordProposalRoundStep.request, request), round =>
+        journal(options.clientId, lease, store => store.recordProposalRound(lease, round))
+      ),
     startGate: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.startGate(lease, request)),
     openQuestion: (request, { lease, step, options }) =>

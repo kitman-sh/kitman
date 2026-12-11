@@ -195,6 +195,7 @@ const proposalRow = (overrides: Partial<typeof proposals.$inferSelect> = {}): ty
   proposedByActorId: 'user-1',
   delegatedByUserId: null,
   missionId: null,
+  pmVisionId: null,
   createdAt: toDate(0),
   updatedAt: toDate(0),
   ...overrides

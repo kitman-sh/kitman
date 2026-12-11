@@ -18,6 +18,11 @@ export {
   RecordMeasureStep,
   RecordRevertStep,
   RetryRunStep,
+  ProposeMissionStep,
+  ReviseMissionProposalStep,
+  ProposalGroundsStep,
+  RecordProposalRoundStep,
+  WithdrawMissionProposalStep,
   GateStarted,
   type KitmanHostStep
 } from '../loop/activities'

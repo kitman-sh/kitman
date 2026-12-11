@@ -39,6 +39,7 @@ import {
   agentHosts,
   approvedVerifications,
   agents,
+  auditEvents,
   changeRequests,
   changeRequestTasks,
   driftReports,
@@ -54,6 +55,8 @@ import {
   notifications,
   organizations,
   pmRuns,
+  proposalRevisions,
+  proposals,
   pushOutbox,
   pushSubscriptions,
   kitVersions,
@@ -83,6 +86,7 @@ import {
   taskTypes,
   teamDeliverySettings,
   users,
+  visionMeasures,
   visionMembers,
   visions,
   workSessionUpdates,
@@ -108,6 +112,7 @@ import * as Schema from 'effect/Schema'
 import { KitmanDb, KitmanDbLive, type KitmanDbValue } from './db'
 import { JudgeLauncher } from '@kitman/oversight'
 import { TasksLive } from '@kitman/tasks/infrastructure'
+import { PmNotAllowed } from '@kitman/tasks/domain'
 import type { Notifications, TaskProgress } from '@kitman/tasks/application'
 import { ApplicationError } from './errors'
 import {
@@ -658,19 +663,28 @@ contract('ProgramRunStore journal against Postgres', () => {
     capacitySlot: claimed.lease.capacitySlot
   })
 
+  /**
+   * How often a claim is tried again: after finding nothing, 50 ms apart, and after claiming another's Work Unit or
+   * Step, which other files' lease sweeps re-offer. Enough for a loaded machine.
+   */
+  const lockedClaimWaits = 200
+  const othersSkipped = 200
+
   const claimRun = (runId: string, replica = replicaA) =>
     Effect.gen(function* () {
       // Earlier tests leave Runs on offer; claim until this Run's Work Unit comes up.
-      for (let tries = 0; tries < 20; tries++) {
+      for (let skipped = 0, waited = 0; skipped < othersSkipped && waited < lockedClaimWaits;) {
         const claimed = yield* claim(replica)
 
         // Another test file's lease sweep may hold the Work Unit for a moment, and a claim skips locked rows.
         if (claimed === undefined) {
+          waited++
           yield* Effect.sleep('50 millis')
           continue
         }
 
         if (claimed.runId === runId) return claimed
+        skipped++
         const store = yield* ProgramRunStore
         yield* store.suspend(leaseOf(claimed))
       }
@@ -1538,11 +1552,14 @@ contract('ProgramRunStore journal against Postgres', () => {
    */
   const claimStepOf = (stepAttemptRun: string, input: Parameters<typeof claimStep>[0] = {}) =>
     Effect.gen(function* () {
-      for (let tries = 0; tries < 20; tries++) {
+      for (let skipped = 0, waited = 0; skipped < othersSkipped && waited < lockedClaimWaits;) {
         const claimed = yield* claimStep(input)
 
-        if (claimed === undefined) yield* Effect.sleep('50 millis')
-        else if (claimed.run.id === stepAttemptRun) return claimed
+        if (claimed === undefined) {
+          waited++
+          yield* Effect.sleep('50 millis')
+        } else if (claimed.run.id === stepAttemptRun) return claimed
+        else skipped++
       }
 
       return yield* Effect.die(`no agent Step for ${stepAttemptRun}`)
@@ -7363,7 +7380,8 @@ contract('ProgramRunStore journal against Postgres', () => {
   ) =>
     withStore(store =>
       Effect.gen(function* () {
-        for (let tries = 0; tries < 20; tries++) {
+        // A short wait for an empty claim: some callers expect none.
+        for (let skipped = 0, waited = 0; skipped < othersSkipped && waited < 20;) {
           const claimed = yield* store.claimOrchestration({
             workspaceId,
             teamIds: scope.teamIds ?? [],
@@ -7377,9 +7395,15 @@ contract('ProgramRunStore journal against Postgres', () => {
             leaseDurationSeconds: 60
           })
 
-          if (claimed === undefined) return undefined
+          // Another test file's lease sweep may hold the Work Unit for a moment, and a claim skips locked rows.
+          if (claimed === undefined) {
+            waited++
+            yield* Effect.sleep('50 millis')
+            continue
+          }
 
           if (claimed.runId === runId) return claimed
+          skipped++
           yield* store.suspend(leaseOf(claimed))
         }
 
@@ -14993,6 +15017,372 @@ contract('ProgramRunStore journal against Postgres', () => {
             ])
           })
       )
+
+      describe("A Vision's PM shaping it", () => {
+        const pmOfVision = (visionId: string) =>
+          Effect.gen(function* () {
+            const pm = yield* run(admit())
+            const lease = leaseOf(yield* run(claimRun(pm.id)))
+
+            yield* run(withDb(db => db.update(visions).set({ pmRunId: pm.id }).where(eq(visions.id, visionId))))
+
+            return { runId: pm.id, lease }
+          })
+
+        const memberOf = (role: 'member' | 'admin') =>
+          Effect.gen(function* () {
+            const userId = `${id}-shaper-${role}-${createId()}`
+
+            yield* run(
+              withDb(db =>
+                Effect.gen(function* () {
+                  yield* db.insert(users).values({ id: userId, name: role, email: `${userId}@example.com` })
+                  yield* db.insert(members).values({
+                    id: `${userId}-member`,
+                    organizationId: workspaceId,
+                    userId,
+                    role,
+                    createdAt: toDate(wallClockMillis())
+                  })
+                })
+              )
+            )
+
+            return userId
+          })
+
+        const askForProposals = (visionId: string, personId: string) =>
+          withStore(store => store.requestProposals({ workspaceId, visionId, personId }))
+
+        it.live(
+          'wakes a Vision PM waiting in nextEvents on the ask to shape and no other Event, and refuses a member who is neither owner nor admin',
+          () =>
+            Effect.gen(function* () {
+              const visionId = yield* run(visionOf('Ask to shape'))
+              const stranger = yield* memberOf('member')
+              const admin = yield* memberOf('admin')
+
+              yield* run(withDb(db => db.update(visions).set({ ownerId: 'user-1' }).where(eq(visions.id, visionId))))
+
+              const { runId, lease } = yield* pmOfVision(visionId)
+              const cursor = yield* run(latest(lease))
+              const until = toDate(wallClockMillis() + 600_000)
+
+              expect(
+                yield* run(
+                  readTypes(lease, cursor, ['vision.shape_requested', 'vision.status_changed'], {
+                    correlate: { visionId },
+                    wait: { deferredName: 'next_events/events', until }
+                  })
+                )
+              ).toEqual({ events: [], cursor, waiting: true })
+
+              const refused = yield* run(Effect.flip(askForProposals(visionId, stranger)))
+
+              expect(refused).toBeInstanceOf(PmNotAllowed)
+              expect((yield* run(withStore(store => store.journal(runId)))).deferreds).toEqual({})
+
+              yield* run(askForProposals(visionId, 'user-1'))
+
+              expect((yield* run(withStore(store => store.journal(runId)))).deferreds).toEqual({
+                'next_events/events': journalSuccess({ type: nextEventsWait, payload: {} })
+              })
+
+              yield* run(askForProposals(visionId, admin))
+
+              const read = yield* run(
+                readTypes(lease, cursor, ['vision.shape_requested', 'vision.status_changed'], {
+                  correlate: { visionId }
+                })
+              )
+
+              expect(read.events.map(event => [event.type, event.data])).toEqual([
+                ['vision.shape_requested', { visionId, requestedBy: 'user-1' }],
+                ['vision.shape_requested', { visionId, requestedBy: admin }]
+              ])
+            })
+        )
+
+        const mission = (name: string, measureId: string, rank = 1) => ({
+          name,
+          promise: `${name} holds.`,
+          scope: { in: [name], out: [] },
+          rationale: `Serves Build finish rate (${name}).`,
+          measureIds: [measureId],
+          rank,
+          teamId
+        })
+
+        const measureOf = (visionId: string) =>
+          Effect.gen(function* () {
+            const measureId = `${visionId}-measure`
+
+            yield* run(
+              withDb(db =>
+                db.insert(visionMeasures).values({
+                  id: measureId,
+                  visionId,
+                  name: 'Build finish rate',
+                  unit: '%',
+                  direction: 'up',
+                  target: 95,
+                  source: 'recorded'
+                })
+              )
+            )
+
+            return measureId
+          })
+
+        /** A mission Proposal a person filed for the Vision. */
+        const personsProposal = (visionId: string, measureId: string) =>
+          Effect.gen(function* () {
+            const proposalId = `${visionId}-persons-${createId()}`
+
+            yield* run(
+              withDb(db =>
+                Effect.gen(function* () {
+                  yield* db.insert(proposals).values({
+                    id: proposalId,
+                    workspaceId,
+                    teamId,
+                    targetType: 'mission',
+                    targetId: visionId,
+                    title: 'Theirs',
+                    summary: 'Theirs holds.',
+                    riskLevel: 'low',
+                    approvalPolicyJson: {
+                      mode: 'require_workspace_owner_or_admin',
+                      autonomousAgentApprovalAllowed: false,
+                      deniedViolationCodes: []
+                    },
+                    proposedByActorType: 'human',
+                    proposedByActorId: 'user-1'
+                  })
+                  yield* db.insert(proposalRevisions).values({
+                    id: `${proposalId}-1`,
+                    proposalId,
+                    revisionNumber: 1,
+                    payloadJson: { mission: mission('Theirs', measureId) },
+                    renderedDiffJson: { format: 'summary', title: 'Theirs', summary: 'Theirs', sections: [], refs: [] },
+                    riskSummaryJson: { level: 'low', summary: 'Low', reasons: [] },
+                    createdByActorType: 'human',
+                    createdByActorId: 'user-1'
+                  })
+                })
+              )
+            )
+
+            return proposalId
+          })
+
+        const proposalRow = (proposalId: string) =>
+          withDb(db =>
+            Effect.map(
+              db
+                .select({
+                  status: proposals.status,
+                  pmVisionId: proposals.pmVisionId,
+                  actor: proposals.proposedByActorId
+                })
+                .from(proposals)
+                .where(eq(proposals.id, proposalId)),
+              ([row]) => row
+            )
+          )
+
+        it.live(
+          'lets a new PM Run of the Vision revise and withdraw a Proposal its predecessor filed, and refuses one a person filed with NotYourProposal',
+          () =>
+            Effect.gen(function* () {
+              const visionId = yield* run(visionOf('Shaped'))
+              const measureId = yield* measureOf(visionId)
+              const owner = yield* memberOf('member')
+              const bystander = yield* memberOf('member')
+
+              yield* run(withDb(db => db.update(visions).set({ ownerId: owner }).where(eq(visions.id, visionId))))
+
+              const first = yield* pmOfVision(visionId)
+
+              const filed = yield* run(
+                withStore(store =>
+                  store.proposeMission(first.lease, { visionId, mission: mission('Faster builds', measureId) })
+                )
+              )
+
+              expect(filed).toEqual({ proposalId: expect.any(String), revision: 1, revised: false })
+              expect(yield* run(proposalRow(filed.proposalId))).toEqual({
+                status: 'proposed',
+                pmVisionId: visionId,
+                actor: `run:${first.runId}`
+              })
+
+              const second = yield* run(
+                withStore(store =>
+                  store.proposeMission(first.lease, { visionId, mission: mission('Faster builds', measureId, 2) })
+                )
+              )
+
+              expect(second).toEqual({ proposalId: filed.proposalId, revision: 2, revised: true })
+
+              const waiting = withDb(db =>
+                db
+                  .select({ recipient: notifications.recipientUserId, resolvedAt: notifications.resolvedAt })
+                  .from(notifications)
+                  .where(
+                    and(
+                      eq(notifications.subjectKind, 'proposal'),
+                      eq(notifications.subjectId, filed.proposalId),
+                      eq(notifications.kind, 'proposal_waiting')
+                    )
+                  )
+              )
+
+              const told = yield* run(waiting)
+
+              expect(told.map(row => row.recipient)).toContain(owner)
+              expect(told.map(row => row.recipient)).not.toContain(bystander)
+              expect(told.every(row => row.resolvedAt === null)).toBe(true)
+
+              // A new PM Run of the same Vision, with a new Run id.
+              const next = yield* pmOfVision(visionId)
+
+              expect(next.runId).not.toBe(first.runId)
+              expect(
+                yield* failure(
+                  withStore(store =>
+                    store.proposeMission(first.lease, { visionId, mission: mission('Stale', measureId) })
+                  )
+                )
+              ).toBe('not_the_pm')
+
+              expect(
+                yield* run(
+                  withStore(store =>
+                    store.reviseMissionProposal(next.lease, {
+                      visionId,
+                      proposalId: filed.proposalId,
+                      mission: mission('Faster builds', measureId, 3)
+                    })
+                  )
+                )
+              ).toEqual({ proposalId: filed.proposalId, revision: 3, revised: true })
+              expect((yield* run(proposalRow(filed.proposalId)))?.status).toBe('in_review')
+
+              const grounds = yield* run(withStore(store => store.proposalGrounds(next.lease, { visionId })))
+
+              // A read alone records no shape; only recordProposalRound, once a shape finished, moves the next one's since.
+              expect(grounds.since).toBeUndefined()
+              expect(
+                (yield* run(withStore(store => store.proposalGrounds(next.lease, { visionId })))).since
+              ).toBeUndefined()
+              expect(
+                yield* failure(
+                  withStore(store =>
+                    store.recordProposalRound(next.lease, {
+                      visionId,
+                      at: '2999-01-01T00:00:00.000Z'
+                    })
+                  )
+                )
+              ).toBe('invalid_round')
+              expect(
+                yield* run(withStore(store => store.recordProposalRound(next.lease, { visionId, at: grounds.at })))
+              ).toEqual({ recorded: true })
+              expect((yield* run(withStore(store => store.proposalGrounds(next.lease, { visionId })))).since).toBe(
+                grounds.at
+              )
+
+              const theirs = yield* personsProposal(visionId, measureId)
+
+              expect(
+                grounds.proposals.map(proposal => [proposal.proposalId, proposal.ours, proposal.mission.rank])
+              ).toEqual([[filed.proposalId, true, 3]])
+              expect(grounds.measures.map(measure => measure.name)).toEqual(['Build finish rate'])
+              expect(grounds.teams.map(team => team.id)).toContain(teamId)
+
+              expect(
+                yield* failure(
+                  withStore(store =>
+                    store.reviseMissionProposal(next.lease, {
+                      visionId,
+                      proposalId: theirs,
+                      mission: mission('Theirs', measureId)
+                    })
+                  )
+                )
+              ).toBe('NotYourProposal')
+              expect(
+                yield* failure(
+                  withStore(store =>
+                    store.withdrawMissionProposal(next.lease, { visionId, proposalId: theirs, reason: 'Not ranked' })
+                  )
+                )
+              ).toBe('NotYourProposal')
+              expect((yield* run(proposalRow(theirs)))?.status).toBe('proposed')
+
+              // Another Vision's current PM is refused this Vision's PM Proposal with NotYourProposal.
+              const elsewhere = yield* pmOfVision(yield* run(visionOf('Elsewhere')))
+
+              expect(
+                yield* failure(
+                  withStore(store =>
+                    store.reviseMissionProposal(elsewhere.lease, {
+                      visionId,
+                      proposalId: filed.proposalId,
+                      mission: mission('Faster builds', measureId)
+                    })
+                  )
+                )
+              ).toBe('NotYourProposal')
+              expect(
+                yield* failure(
+                  withStore(store =>
+                    store.withdrawMissionProposal(elsewhere.lease, {
+                      visionId,
+                      proposalId: filed.proposalId,
+                      reason: 'Not mine'
+                    })
+                  )
+                )
+              ).toBe('NotYourProposal')
+
+              expect(
+                yield* run(
+                  withStore(store =>
+                    store.withdrawMissionProposal(next.lease, {
+                      visionId,
+                      proposalId: filed.proposalId,
+                      reason: 'No longer ranked'
+                    })
+                  )
+                )
+              ).toEqual({ proposalId: filed.proposalId, withdrawn: true })
+              expect((yield* run(proposalRow(filed.proposalId)))?.status).toBe('canceled')
+              expect((yield* run(waiting)).every(row => row.resolvedAt !== null)).toBe(true)
+
+              const audit = yield* run(
+                withDb(db =>
+                  db
+                    .select({ action: auditEvents.action, metadata: auditEvents.metadataJson })
+                    .from(auditEvents)
+                    .where(and(eq(auditEvents.entityType, 'proposal'), eq(auditEvents.entityId, filed.proposalId)))
+                    .orderBy(auditEvents.createdAt, auditEvents.id)
+                )
+              )
+
+              expect(audit.map(row => row.action)).toEqual([
+                'proposal_proposed',
+                'proposal_amended',
+                'proposal_amended',
+                'proposal_withdrawn'
+              ])
+              expect(
+                audit.filter(row => row.action === 'proposal_amended').map(row => row.metadata.revisionId)
+              ).toEqual([expect.any(String), expect.any(String)])
+            })
+        )
+      })
 
       describe('Missions a PM Loop reads and drives', () => {
         const pmOf = (lease: ProgramLease) => ({

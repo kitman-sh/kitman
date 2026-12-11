@@ -19,6 +19,7 @@ import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import pmMission, { startReadyGate } from './pm-mission'
+import { proposeMissions } from './pm-proposals'
 
 const Input = Schema.Struct({
   visionId: Schema.optional(Schema.String).annotate({ description: 'The Vision whose Missions the PM drives.' }),
@@ -38,12 +39,14 @@ export class PmSubjectMissing extends Schema.TaggedError<PmSubjectMissing>()('Pm
   message: Schema.String
 }) {}
 
-/** The Events the PM reads: its Missions' and Vision's changes, and its Child Runs settling. */
+/** The Events the PM reads: its Missions' and Vision's changes, its owner's asks to shape, and its Child Runs settling. */
 export const pmEventTypes = [
   'mission.status_changed',
   'mission.vision_changed',
   'mission.completed',
   'vision.status_changed',
+  'vision.measure_moved',
+  'vision.shape_requested',
   'vision.owner_changed',
   runSettledEvent
 ] as const
@@ -72,12 +75,17 @@ export default defineLoop({
   output: Output,
   agents: { pm: 'pm' },
   checkout: 'none',
-  capabilities: ['call'],
+  capabilities: ['call', 'agent_work'],
   calls: () => [pmMission],
   run: ({ visionId, missionId }) =>
     Effect.gen(function* () {
       if ((visionId === undefined) === (missionId === undefined))
         return yield* new PmSubjectMissing({ message: 'A PM drives either a Vision or a standalone Mission' })
+
+      const proposeOn = (event: RecordedEvent, reason: string) =>
+        visionId === undefined
+          ? Effect.void
+          : proposeMissions(visionId, String(event.sequence), reason, event.occurredAt)
 
       const snapshot = yield* listMissions(
         'missions',
@@ -155,6 +163,9 @@ export default defineLoop({
       for (const mission of snapshot.missions)
         if (mission.status === 'active') yield* start(mission.id, `Mission ${mission.name} is active`, snapshot.cursor)
 
+      // Shapes after the snapshot, so Events recorded meanwhile are read.
+      if (visionId !== undefined) yield* proposeMissions(visionId, 'start', 'its PM started on the active Vision')
+
       /** Follows one Mission's status: a first activation starts its Child Run, a pause pauses it, a cancel stops it. */
       const followStatus = (id: string, to: string, event: RecordedEvent) => {
         const at = event.occurredAt
@@ -210,6 +221,25 @@ export default defineLoop({
             case 'mission.completed': {
               if (missionId !== undefined && id === missionId) ended = 'completed'
 
+              if (id !== undefined && ours.has(id)) yield* proposeOn(event, `its Mission ${id} completed`)
+
+              return
+            }
+
+            case 'vision.measure_moved': {
+              if (visionId === undefined || text(data.visionId) !== visionId) return
+
+              if (text(data.moved) === 'away' && data.onTarget === false)
+                yield* proposeOn(event, `its measure ${text(data.measureId) ?? ''} moved away while off target`)
+
+              return
+            }
+
+            case 'vision.shape_requested': {
+              if (visionId === undefined || text(data.visionId) !== visionId) return
+
+              yield* proposeOn(event, 'its owner asked')
+
               return
             }
 
@@ -217,6 +247,8 @@ export default defineLoop({
               if (visionId === undefined || text(data.visionId) !== visionId) return
 
               const to = text(data.to)
+
+              if (to === 'active') yield* proposeOn(event, 'the Vision became active')
 
               if (to === 'completed') ended = 'completed'
 

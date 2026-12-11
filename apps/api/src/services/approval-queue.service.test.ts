@@ -41,6 +41,7 @@ const proposalRow = {
   proposedByActorId: 'user-1',
   delegatedByUserId: null,
   missionId: null,
+  pmVisionId: null,
   createdAt: now,
   updatedAt: now
 } satisfies typeof proposals.$inferSelect

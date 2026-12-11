@@ -243,6 +243,16 @@ const recordedDeploy = {
   deployedAt: '2026-01-01T00:00:00.000Z'
 }
 
+const missionDiff = {
+  name: 'Faster builds',
+  promise: 'Builds finish within ten minutes.',
+  scope: { in: ['Build caching'], out: [] },
+  rationale: 'Moves Build finish rate.',
+  measureIds: ['measure-1'],
+  rank: 1,
+  teamId: 'team-1'
+}
+
 describe('Runner RPC group', () => {
   it.effect('refuses a call without the Runner credential', () =>
     Effect.gen(function* () {
@@ -904,6 +914,56 @@ describe('Runner RPC group', () => {
             reaches: ['pmRunOf', { runId: 'pm-child-1', missionId: 'mission-1' }],
             answer: { pm: true },
             result: { pm: true }
+          },
+          proposalGrounds: {
+            request: { visionId: 'vision-1' },
+            reaches: ['proposalGrounds', { visionId: 'vision-1' }],
+            answer: {
+              vision: { id: 'vision-1', name: 'Calm', status: 'active' },
+              measures: [],
+              missions: [],
+              proposals: [],
+              teams: [{ id: 'team-1', name: 'Kitman' }],
+              at: '2026-01-01T00:00:00.000Z'
+            },
+            result: {
+              vision: { id: 'vision-1', name: 'Calm', status: 'active' },
+              measures: [],
+              missions: [],
+              proposals: [],
+              teams: [{ id: 'team-1', name: 'Kitman' }],
+              at: '2026-01-01T00:00:00.000Z'
+            }
+          },
+          proposeMission: {
+            request: { visionId: 'vision-1', mission: missionDiff },
+            reaches: ['proposeMission', { visionId: 'vision-1', mission: missionDiff }],
+            answer: { proposalId: 'proposal-1', revision: 1, revised: false },
+            result: { proposalId: 'proposal-1', revision: 1, revised: false }
+          },
+          reviseMissionProposal: {
+            request: { visionId: 'vision-1', proposalId: 'proposal-1', mission: missionDiff },
+            reaches: [
+              'reviseMissionProposal',
+              { visionId: 'vision-1', proposalId: 'proposal-1', mission: missionDiff }
+            ],
+            answer: { proposalId: 'proposal-1', revision: 2, revised: true },
+            result: { proposalId: 'proposal-1', revision: 2, revised: true }
+          },
+          withdrawMissionProposal: {
+            request: { visionId: 'vision-1', proposalId: 'proposal-1', reason: 'No longer ranked' },
+            reaches: [
+              'withdrawMissionProposal',
+              { visionId: 'vision-1', proposalId: 'proposal-1', reason: 'No longer ranked' }
+            ],
+            answer: { proposalId: 'proposal-1', withdrawn: true },
+            result: { proposalId: 'proposal-1', withdrawn: true }
+          },
+          recordProposalRound: {
+            request: { visionId: 'vision-1', at: '2026-01-01T00:00:00.000Z' },
+            reaches: ['recordProposalRound', { visionId: 'vision-1', at: '2026-01-01T00:00:00.000Z' }],
+            answer: { recorded: true },
+            result: { recorded: true }
           },
           startGate: {
             request: { missionId: 'mission-1' },

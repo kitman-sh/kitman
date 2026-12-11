@@ -305,6 +305,8 @@ export const Proposal = Schema.Struct({
   delegatedByUserId: Schema.optionalKey(Id),
   /** The Mission an applied mission Proposal created. */
   missionId: Schema.optionalKey(Id),
+  /** A Vision's PM filed it, whichever of its PM Runs `proposedByActorId` names. */
+  author: Schema.optionalKey(Schema.Struct({ kind: Schema.Literal('pm'), visionId: Id })),
   createdAt: Timestamp,
   updatedAt: Timestamp
 })

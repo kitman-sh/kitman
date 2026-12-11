@@ -576,6 +576,9 @@ export type PmStart = { readonly idempotencyKey?: string }
 /** A Vision's or Mission's PM Run, as turning the PM on or off leaves it. */
 export type PmRunStarted = { readonly runId: string; readonly status: string }
 
+/** The `vision.shape_requested` Event an ask to shape recorded. */
+export type ProposalsRequested = { readonly eventId: string }
+
 /** A PM's journaled action, version 1, with the Run that took it. */
 export type PmAction = {
   readonly v: number
@@ -2156,6 +2159,20 @@ export class KitmanEffectClient {
       headers: this.headers(true),
       body: JSON.stringify(input)
     })
+  }
+
+  requestVisionPmProposals(
+    workspaceId: string,
+    visionId: string
+  ): Effect.Effect<ProposalsRequested, KitmanClientError> {
+    return this.request(
+      'requestVisionPmProposals',
+      `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/pm/shape`,
+      {
+        method: 'POST',
+        headers: this.headers()
+      }
+    )
   }
 
   stopVisionPm(workspaceId: string, visionId: string): Effect.Effect<PmRunStarted, KitmanClientError> {

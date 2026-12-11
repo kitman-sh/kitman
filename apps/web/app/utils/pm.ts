@@ -12,6 +12,10 @@ export const startPmAtom = kitmanRuntime.fn((subject: PmSubjectRef & { readonly 
   )
 )
 
+export const requestProposalsAtom = kitmanRuntime.fn((vision: { readonly workspaceId: string; readonly id: string }) =>
+  withApi(api => api.requestVisionPmProposals(vision.workspaceId, vision.id))
+)
+
 export const stopPmAtom = kitmanRuntime.fn((subject: PmSubjectRef) =>
   withApi(api =>
     subject.kind === 'vision'

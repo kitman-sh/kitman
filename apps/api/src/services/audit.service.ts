@@ -42,6 +42,7 @@ export type AuditAction =
   | 'proposal_applied'
   | 'proposal_rejected'
   | 'proposal_reverted'
+  | 'proposal_withdrawn'
   | 'mcp_approval_approved'
   | 'mcp_approval_rejected'
   | 'follow_created'

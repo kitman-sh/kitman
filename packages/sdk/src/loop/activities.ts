@@ -27,6 +27,13 @@ import { OpenConversationStep } from './converse'
 import { OpenQuestionStep, settleScriptedQuestions } from './open-question'
 
 import { ProposalStep } from './mission-proposal'
+import {
+  ProposeMissionStep,
+  ReviseMissionProposalStep,
+  ProposalGroundsStep,
+  RecordProposalRoundStep,
+  WithdrawMissionProposalStep
+} from './pm-proposals'
 
 export { childRuns, pauseChild, resumeChild, startChild, stopChild } from './child-runs'
 
@@ -35,6 +42,24 @@ export { openQuestion } from './open-question'
 export { runResult, startRun } from './started-runs'
 
 export { MissionProposalRead, proposal, ProposalStep } from './mission-proposal'
+
+export {
+  ProposedMission,
+  proposeMission,
+  ProposeMissionStep,
+  reviseMissionProposal,
+  ReviseMissionProposalStep,
+  GroundsMeasure,
+  GroundsMission,
+  GroundsProposal,
+  proposalGrounds,
+  ProposalGroundsStep,
+  ProposalGrounds,
+  recordProposalRound,
+  RecordProposalRoundStep,
+  withdrawMissionProposal,
+  WithdrawMissionProposalStep
+} from './pm-proposals'
 
 /** The Run's ChangeRequest, from its branch to its base branch. */
 export const ChangeRequestRequest = Schema.Struct({
@@ -1578,6 +1603,11 @@ export const hostSteps = [
   ReleaseMissionPmStep,
   RetryRunStep,
   PmRunOfStep,
+  ProposalGroundsStep,
+  ProposeMissionStep,
+  ReviseMissionProposalStep,
+  WithdrawMissionProposalStep,
+  RecordProposalRoundStep,
   StartGateStep,
   OpenQuestionStep,
   StartChildStep,

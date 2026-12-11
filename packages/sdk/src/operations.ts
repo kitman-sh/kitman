@@ -1259,6 +1259,15 @@ const operationSpecs: readonly OperationSpec[] = [
       "Turn on a Vision's PM: one PM Run you own drives each of its active Missions as a Child Run. For its owner or a Workspace admin, in person; a retry with the same idempotencyKey returns the same Run. Refused with PmAlreadyOn naming the PM Run it has."
   },
   {
+    name: 'requestVisionPmProposals',
+    parameters: ['workspaceId', 'visionId'],
+    namespacePath: ['visions', 'pm', 'shape'],
+    tags: ['tasks'],
+    idempotent: false,
+    summary:
+      "Ask a Vision's PM to shape: it proposes, ranked, the Missions it judges serve the Vision's measures, now or once it resumes. For its owner or a Workspace admin, in person; refused with PmNotAllowed for anyone else."
+  },
+  {
     name: 'stopVisionPm',
     parameters: ['workspaceId', 'visionId'],
     namespacePath: ['visions', 'pm', 'stop'],

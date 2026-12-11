@@ -8,7 +8,7 @@ import { CliError } from './errors'
 import { printJson } from './output'
 
 const usage =
-  'Use kitman pm show <vision|mission> [--limit <n>] [--cursor <cursor>], kitman pm on <vision|mission> or kitman pm off <vision|mission>'
+  'Use kitman pm show <vision|mission> [--limit <n>] [--cursor <cursor>], kitman pm on <vision|mission>, kitman pm off <vision|mission> or kitman pm shape <vision>'
 
 type Subject = { readonly kind: 'Vision' | 'Mission'; readonly id: string; readonly name: string }
 
@@ -79,7 +79,10 @@ const withoutCursor = (args: readonly string[]) => {
   return { args: [...args.slice(0, at), ...args.slice(at + 2)], cursor: cursor?.startsWith('--') ? undefined : cursor }
 }
 
-/** `kitman pm show|on|off <vision|mission>`: shows, or turns a Vision's or standalone Mission's PM on or off, as the person signed in. */
+/**
+ * `kitman pm show|on|off <vision|mission>`: shows, or turns a Vision's or standalone Mission's PM on or off, as the person signed in.
+ * `kitman pm shape <vision>` asks the Vision's PM to shape.
+ */
 export function pmCommand(args: readonly string[]) {
   return Effect.gen(function* () {
     const paging = withoutCursor(args)
@@ -87,7 +90,10 @@ export function pmCommand(args: readonly string[]) {
     const [named, ...extra] = command.args
 
     if (
-      (command.action !== 'on' && command.action !== 'off' && command.action !== 'show') ||
+      (command.action !== 'on' &&
+        command.action !== 'off' &&
+        command.action !== 'show' &&
+        command.action !== 'shape') ||
       named === undefined ||
       extra.length > 0 ||
       (args.includes('--cursor') && (command.action !== 'show' || paging.cursor === undefined))
@@ -98,6 +104,17 @@ export function pmCommand(args: readonly string[]) {
     const client = yield* clientFor(apiUrl, yield* requiredSessionForApi(apiUrl))
     const workspaceId = yield* activeWorkspaceId(command.flags)
     const subject = yield* subjectNamed(client, workspaceId, named)
+
+    if (command.action === 'shape') {
+      if (subject.kind !== 'Vision')
+        return yield* new CliError({ message: `Only a Vision's PM shapes; ${subject.name} is a Mission` })
+
+      const asked = yield* client.requestVisionPmProposals(workspaceId, subject.id)
+
+      if (command.flags.json) return yield* printJson(asked)
+
+      return yield* Console.log(`Asked the PM of Vision ${subject.name} to shape`)
+    }
 
     if (command.action === 'show') {
       const page = {

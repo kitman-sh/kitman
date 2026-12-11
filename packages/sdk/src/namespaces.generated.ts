@@ -183,6 +183,7 @@ export interface KitmanSdkNamespaces {
       readonly show: ClientMethod<'showVisionPm'>
       readonly start: ClientMethod<'startVisionPm'>
       readonly stop: ClientMethod<'stopVisionPm'>
+      readonly shape: ClientMethod<'requestVisionPmProposals'>
     }
     readonly addMember: ClientMethod<'addVisionMember'>
     readonly removeMember: ClientMethod<'removeVisionMember'>

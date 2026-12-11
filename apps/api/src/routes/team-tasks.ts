@@ -323,6 +323,16 @@ const startPm = (actor: ActorContext, workspaceId: string, subject: PmSubject, i
     })
   })
 
+const ProposalsRequested = Schema.Struct({ eventId: Schema.String })
+
+/** Asking a Vision's PM to shape is a person's own act. */
+const requestProposals = (actor: ActorContext, workspaceId: string, visionId: string) =>
+  Effect.gen(function* () {
+    if (actor.actorType !== 'human') return yield* new ForbiddenError("Only a person asks a Vision's PM to shape")
+
+    return yield* (yield* ProgramRunStore).requestProposals({ workspaceId, visionId, personId: actor.userId })
+  })
+
 const stopPm = (actor: ActorContext, workspaceId: string, subject: PmSubject) =>
   Effect.gen(function* () {
     const personId = yield* pmPersonOf(actor)
@@ -1476,6 +1486,19 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
       detail: {
         description:
           "Turn off the Vision's PM: cancels its PM Run and the Child Runs driving its Missions, as abandoned. For its owner or a Workspace admin, in person."
+      }
+    }
+  )
+  .post(
+    '/workspaces/:workspaceId/visions/:visionId/pm/shape',
+    ({ params, ...context }) =>
+      asMember(context, params.workspaceId, actor => requestProposals(actor, params.workspaceId, params.visionId)),
+    {
+      params: VisionParams,
+      response: { 200: standard(ProposalsRequested) },
+      detail: {
+        description:
+          "Ask the Vision's PM to shape: it proposes, ranked, the Missions it judges serve the Vision's measures. Records a vision.shape_requested Event its PM reads, now or once it resumes. For its owner or a Workspace admin, in person; refused with PmNotAllowed for anyone else."
       }
     }
   )

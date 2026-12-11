@@ -115,6 +115,7 @@ import {
   type VisionUpdate,
   type PmStart,
   type PmRunStarted,
+  type ProposalsRequested,
   type PmShow,
   type PmShowOptions,
   type Measure,
@@ -503,6 +504,7 @@ export type {
   VisionUpdate,
   PmStart,
   PmRunStarted,
+  ProposalsRequested,
   PmShow,
   PmShowOptions,
   PmAction,
@@ -1026,6 +1028,10 @@ export class KitmanClient {
 
   startVisionPm(workspaceId: string, visionId: string, input: PmStart = {}): Promise<PmRunStarted> {
     return this.run(this.effectClient.startVisionPm(workspaceId, visionId, input))
+  }
+
+  requestVisionPmProposals(workspaceId: string, visionId: string): Promise<ProposalsRequested> {
+    return this.run(this.effectClient.requestVisionPmProposals(workspaceId, visionId))
   }
 
   stopVisionPm(workspaceId: string, visionId: string): Promise<PmRunStarted> {

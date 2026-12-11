@@ -343,6 +343,7 @@ export const generatedCodeModeRoutes: {
   "POST /v1/workspaces/{}/visions/{}/measures/{}/values": {"operation":"visions.measures.record","readOnly":false},
   "POST /v1/workspaces/{}/visions/{}/members": {"operation":"visions.addMember","readOnly":false},
   "POST /v1/workspaces/{}/visions/{}/pm": {"operation":"visions.pm.start","readOnly":false},
+  "POST /v1/workspaces/{}/visions/{}/pm/shape": {"operation":"visions.pm.shape","readOnly":false},
   "PUT /v1/runners/{}/default-harness": {"operation":"runners.setDefaultHarness","readOnly":false},
   "PUT /v1/tasks/{}/target-branch": {"operation":"tasks.targetBranch.set","readOnly":false},
   "PUT /v1/teams/{}/delivery-target": {"operation":"teams.deliveryTarget.set","readOnly":false},
