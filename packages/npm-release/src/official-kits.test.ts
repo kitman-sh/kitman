@@ -11,6 +11,8 @@ type Sources = {
   /** Lines the catalog entry's text, agent instructions and doNotDo gave its instructions. */
   readonly instructions: readonly string[]
   readonly skills?: Readonly<Record<string, readonly string[]>>
+  /** The Kit's own skills, under the repository's license, so none is copied beside them. */
+  readonly ownSkills?: readonly string[]
   readonly plugins?: Readonly<Record<string, string>>
   /** The skills that fit a checkout, by the rule each declares. */
   readonly appliesTo?: Readonly<Record<string, AppliesTo>>
@@ -22,6 +24,7 @@ type AppliesTo = { readonly dependencies?: readonly string[]; readonly files?: r
 const expected = {
   'software-engineering': {
     instructions: ['# Software Engineering'],
+    ownSkills: ['onboard-repository'],
     skills: {
       LICENSE: [
         'wayfinder',
@@ -118,7 +121,7 @@ describe('each official Kit', () => {
 
   it.each(Object.entries<Sources>(expected))(
     "%s builds at the release version with its sources, their licenses, its instructions and its skills' appliesTo",
-    async (slug, { instructions: lines, skills = {}, plugins = {}, appliesTo = {} }) => {
+    async (slug, { instructions: lines, skills = {}, ownSkills = [], plugins = {}, appliesTo = {} }) => {
       const built = await Effect.runPromise(
         buildKit(`${kitsDirectory}/${slug}`, { version: '1.2.3' }).pipe(
           fromKitSourceMirror,
@@ -134,9 +137,12 @@ describe('each official Kit', () => {
         new TextDecoder().decode(own.archive)
       )
 
-      const skillPaths = Object.entries(skills).flatMap(([license, names]) =>
-        names.flatMap(name => [`skills/${name}/SKILL.md`, `skills/${name}/${license}`])
-      )
+      const skillPaths = [
+        ...Object.entries(skills).flatMap(([license, names]) =>
+          names.flatMap(name => [`skills/${name}/SKILL.md`, `skills/${name}/${license}`])
+        ),
+        ...ownSkills.map(name => `skills/${name}/SKILL.md`)
+      ]
 
       const pluginPaths = Object.entries(plugins).flatMap(([name, license]) => [
         `plugins/${name}/.claude-plugin/plugin.json`,
@@ -146,7 +152,9 @@ describe('each official Kit', () => {
       const instructions = files['instructions.md']
 
       expect(built.declarations.carried?.map(kit => [kit.name, kit.version])).toEqual([[`@kitman-sh/${slug}`, '1.2.3']])
-      expect((setup.skills ?? []).map(skill => skill.name).toSorted()).toEqual(Object.values(skills).flat().toSorted())
+      expect((setup.skills ?? []).map(skill => skill.name).toSorted()).toEqual(
+        [...Object.values(skills).flat(), ...ownSkills].toSorted()
+      )
       expect(
         Object.fromEntries(
           (setup.skills ?? []).flatMap(skill => (skill.appliesTo === undefined ? [] : [[skill.name, skill.appliesTo]]))

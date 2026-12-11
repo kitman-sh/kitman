@@ -298,9 +298,14 @@ export default defineKit({
   },
   setup: {
     instructions: 'INSTRUCTIONS.md',
-    // Matt Pocock's skills, then Addy Osmani's where Matt's have no counterpart, then the stack skills, which load by name
-    // and are named in a Step's brief when the checkout fits their appliesTo.
+    // The Kit's own skills, then Matt Pocock's, then Addy Osmani's where Matt's have no counterpart, then the stack skills,
+    // which load by name and are named in a Step's brief when the checkout fits their appliesTo.
     skills: [
+      {
+        name: 'onboard-repository',
+        policy: 'recommended',
+        source: { kind: 'local_path', path: 'skills/onboard-repository' }
+      },
       {
         name: 'wayfinder',
         policy: 'recommended',

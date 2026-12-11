@@ -165,6 +165,7 @@ import type {
   TeamDeliverySettings,
   TeamDeliverySettingsUpdate,
   RepoBindingList,
+  RepositoryReadiness,
   Memory,
   MemoryEdit,
   MemoryListQuery,
@@ -382,6 +383,7 @@ export type {
   RepoBinding,
   RepoBindingCreate,
   RepoBindingList,
+  RepositoryReadiness,
   Follow,
   FollowCreate,
   FollowDelete,
@@ -2767,6 +2769,18 @@ export class KitmanEffectClient {
       headers: this.headers(true),
       body: JSON.stringify(input)
     })
+  }
+
+  /** Whether the repository resolves checks at its default target branch; `none` is when Kitman offers to onboard it. */
+  getRepositoryReadiness(
+    workspaceId: string,
+    repoBindingId: string
+  ): Effect.Effect<RepositoryReadiness, KitmanClientError> {
+    return this.request(
+      'getRepositoryReadiness',
+      `/workspaces/${segment(workspaceId)}/repo-bindings/${segment(repoBindingId)}/readiness`,
+      { headers: this.headers() }
+    )
   }
 
   removeRepoBinding(workspaceId: string, repoBindingId: string): Effect.Effect<RepoBinding, KitmanClientError> {

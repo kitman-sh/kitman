@@ -1,0 +1,59 @@
+---
+name: onboard-repository
+description: Make a repository Kitman resolves no checks for ready for agents. Use when a Task asks to make a repository ready for agents, or when kitman verify list shows no checks.
+---
+
+# Onboard a repository
+
+Kitman gates every agent's change on the repository's checks. A repository with no `kitman.config.ts` and none of the conventional tasks has no checks, so nothing an agent does in it can be verified. Your job is to give it checks that pass, stated where the repository's own developers will run them too.
+
+## 1. Learn how the repository is built and tested
+
+Read its README, CONTRIBUTING, CI configuration (`.gitlab-ci.yml`, `.github/workflows`, …) and toolchain files (`go.mod`, `Cargo.toml`, `pyproject.toml`, `package.json`, …). Prefer the commands CI already runs over ones you invent: they are the ones the maintainers trust.
+
+Run `kitman verify list` to confirm what Kitman resolves today.
+
+## 2. Add conventional tasks to the repository's task runner
+
+Kitman reads these task names from mise, a justfile, a Makefile or `package.json` scripts, in that order:
+
+- checks: `lint`, `typecheck` (or `type-check`), `test`, `check`
+- Repository Commands: `setup` (prepares a fresh checkout), `start` (starts the software), `after-merge`, `deploy`
+
+Add the checks the repository can run to the task runner it already has. Only where it has none, add a `mise.toml` with `[tasks.<name>]` entries, for example for Go:
+
+```toml
+[tasks.lint]
+run = "go vet ./..."
+
+[tasks.test]
+run = "go test ./..."
+```
+
+Add a `setup` task only when the lockfile's install (`go mod download`, `cargo fetch --locked`, `uv sync --frozen`, a JavaScript package manager's install) is not enough to prepare a fresh checkout.
+
+Each check must be fast and deterministic and must not change the checkout: no `--fix`, no watch mode, no formatting that writes files.
+
+## 3. Write `kitman.config.ts` only for what tasks cannot say
+
+Tasks cannot give a check a working directory other than the task runner's, Secrets, a pipeline or `readsTarget` flag, a `start` command's `url`, standing constraints, network hosts or Postgres services. Write a `kitman.config.ts` only when the repository needs one of those:
+
+```ts
+import { defineRepository } from '@kitman-sh/sdk/repository'
+
+export default defineRepository({
+  commands: { start: { command: 'mise run start', url: 'http://localhost:8080' } }
+})
+```
+
+A `kitman.config.ts` replaces the conventions entirely, so once you write one, declare every check in it. Run `kitman validate` on it.
+
+## 4. Prove each check
+
+Run `kitman verify run` from the repository's root, or from the binding's directory in a monorepo. Every check it lists must pass. When one fails, fix the task, not the code it checks, unless the Task says otherwise; when a check cannot pass without a change to the code, leave it out and say why in your Output.
+
+If `mise` refuses an untrusted config, run `mise trust` locally; do not commit anything that trusts it.
+
+## 5. Report
+
+In your Output, list each check, the command it runs and the file that declares it, and say which commands came from the repository's CI. Changing the task runner's or toolchain's files changes the repository's own gate, so say so in the ChangeRequest's summary for its reviewer.

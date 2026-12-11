@@ -34,6 +34,7 @@ FROM scratch AS source
 WORKDIR /app
 COPY apps/api apps/api
 COPY apps/mcp apps/mcp
+COPY packages/agent-runtime packages/agent-runtime
 COPY packages/application packages/application
 COPY packages/context packages/context
 COPY packages/core packages/core

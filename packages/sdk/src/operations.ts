@@ -1837,6 +1837,14 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['repo-bindings']
   },
   {
+    name: 'getRepositoryReadiness',
+    parameters: ['workspaceId', 'repoBindingId'],
+    namespacePath: ['repoBindings', 'readiness'],
+    tags: ['repo-bindings'],
+    summary:
+      'Whether a repository resolves checks at its default target branch: none when it has no kitman.config.ts, conventional task or approved check, so Kitman offers to file a Task that makes it ready for agents.'
+  },
+  {
     name: 'removeRepoBinding',
     parameters: ['workspaceId', 'repoBindingId'],
     namespacePath: ['repoBindings', 'remove'],

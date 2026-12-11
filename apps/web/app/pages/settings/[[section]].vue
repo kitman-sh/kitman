@@ -940,6 +940,7 @@ async function submitAction() {
                         <span>{{ repoBindingSummary(binding).credentialSummary }}</span>
                         <span v-if="binding.webhook?.status === 'missing'" class="text-warning">Webhook missing: {{ binding.webhook.message ?? 'Kitman could not create it' }}</span>
                         <span v-else-if="binding.webhook?.status === 'unavailable'">{{ binding.webhook.message }}</span>
+                        <SettingsRepositoryOnboarding v-if="binding.status === 'active' && selectedWorkspaceId" :workspace-id="selectedWorkspaceId" :repo-binding="binding" />
                       </div>
                       <OwnerSelect
                         :workspace-id="selectedWorkspaceId"

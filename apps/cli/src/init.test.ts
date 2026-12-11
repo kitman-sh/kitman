@@ -36,7 +36,8 @@ const fakeKitman = () => {
     teams: Array<JsonObject>(),
     bindings: Array<JsonObject>(),
     runners: Array<JsonObject>(),
-    verifications: Array<JsonObject>()
+    verifications: Array<JsonObject>(),
+    tasks: Array<JsonObject>()
   }
 
   const changes: string[] = []
@@ -108,6 +109,13 @@ const fakeKitman = () => {
     if (route === 'POST /v1/runners/runner-1/credential') return Response.json(state.runners[0])
 
     if (route === 'POST /v1/runners/runner-1/heartbeat') return Response.json(state.runners[0])
+
+    if (route === 'POST /v1/workspaces/ws-1/tasks') {
+      const task = { id: 'task-9', key: 'KIT-9', ...body }
+      state.tasks.push(task)
+
+      return Response.json(task)
+    }
 
     if (route === 'GET /v1/workspaces/ws-1/kit-chain') return Response.json({ kits: [], skipped: [] })
 
@@ -495,6 +503,82 @@ describe('kitman init', () => {
           yield* kitman(['init', '--yes'])
 
           expect(yield* exists(`${repository}/kitman.config.ts`)).toBe(false)
+        }),
+      env
+    )
+  )
+
+  it.live('offers a Task that makes a repository with no checks ready for agents, and files it once accepted', () =>
+    cliTest(
+      root =>
+        Effect.gen(function* () {
+          const { api, kitman, repository } = yield* setup(root)
+          yield* writeText(`${repository}/package.json`, encodeJsonStringSync({ scripts: { build: 'go build' } }))
+          api.state.teams.push({ id: 'team-1', key: 'KIT', name: 'Kitman' })
+
+          const prompts = yield* kitman(['init'], ['Acme', 'y'])
+
+          expect(prompts).toContainEqual(expect.stringContaining('File a Task to make acme/platform ready for agents'))
+          expect(api.state.tasks).toEqual([
+            expect.objectContaining({
+              teamId: 'team-1',
+              repoBindingId: 'binding-1',
+              title: 'Make acme/platform ready for agents',
+              description: expect.stringContaining('onboard-repository')
+            })
+          ])
+          expect(yield* logged).toContain('Onboarding: set up (KIT-9 filed; a Build of it makes acme/platform ready)')
+        }),
+      env
+    )
+  )
+
+  it.live('files no onboarding Task in a Team the answer does not name', () =>
+    cliTest(
+      root =>
+        Effect.gen(function* () {
+          const { api, kitman, repository } = yield* setup(root)
+          yield* writeText(`${repository}/package.json`, encodeJsonStringSync({ scripts: { build: 'go build' } }))
+          api.state.teams.push({ id: 'team-1', key: 'KIT', name: 'Kitman' }, { id: 'team-2', key: 'OPS', name: 'Ops' })
+
+          yield* kitman(['init'], ['Acme', 'y', 'KTI'])
+
+          expect(api.state.tasks).toEqual([])
+          expect(yield* logged).toContain('Onboarding: skipped (no Team KTI; not filed)')
+        }),
+      env
+    )
+  )
+
+  it.live('files no onboarding Task when the person declines it, or with --yes', () =>
+    cliTest(
+      root =>
+        Effect.gen(function* () {
+          const { api, kitman, repository } = yield* setup(root)
+          yield* writeText(`${repository}/package.json`, encodeJsonStringSync({ scripts: { build: 'go build' } }))
+          api.state.teams.push({ id: 'team-1', key: 'KIT', name: 'Kitman' })
+
+          yield* kitman(['init'], ['Acme', 'n'])
+          yield* kitman(['init', '--yes'])
+
+          expect(api.state.tasks).toEqual([])
+          expect(api.changes).not.toContain('POST /v1/workspaces/ws-1/tasks')
+          expect(yield* logged).toContain('Onboarding: skipped (not filed; kitman init offers it again)')
+        }),
+      env
+    )
+  )
+
+  it.live('offers no onboarding Task when the repository resolves checks', () =>
+    cliTest(
+      root =>
+        Effect.gen(function* () {
+          const { kitman } = yield* setup(root)
+
+          const prompts = yield* kitman(['init'], ['Acme', 'y'])
+
+          expect(prompts).not.toContainEqual(expect.stringContaining('ready for agents'))
+          expect(yield* logged).not.toContain('Onboarding:')
         }),
       env
     )

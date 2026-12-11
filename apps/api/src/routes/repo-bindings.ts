@@ -14,6 +14,7 @@ import {
   RepoBinding,
   RepoBindingCreate,
   RepoBindingList,
+  RepositoryReadiness,
   StandingConstraint,
   StandingConstraintAdd,
   StandingConstraintList
@@ -25,6 +26,7 @@ import { BadRequestError, ForbiddenError, NotFoundError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { TeamService } from '../services/team-context.service'
 import { RepoBindingService } from '../services/repo-binding.service'
+import { RepositoryReadinessService } from '../services/repository-readiness.service'
 import {
   requireTeamContentAccessForActor,
   WorkspaceAccessService,
@@ -35,7 +37,12 @@ import {
 type RepoBindingRouteContext = {
   readonly actor: ActorContext
   readonly run: RunEffect<
-    RepoBindingService | TeamService | WorkspaceAccessService | VerificationStore | StandingConstraints
+    | RepoBindingService
+    | TeamService
+    | WorkspaceAccessService
+    | VerificationStore
+    | StandingConstraints
+    | RepositoryReadinessService
   >
 }
 
@@ -188,6 +195,22 @@ export const RepoBindingRoutes = new Elysia({ tags: ['RepoBindings'] })
       params: standard(verificationParams),
       response: { 200: standardResponse(RepoBinding) }
     }
+  )
+  .get(
+    '/workspaces/:workspaceId/repo-bindings/:repoBindingId/readiness',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRepoBindingRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const { repoBinding } = yield* requireRepository(actor, params.workspaceId, params.repoBindingId, false)
+
+          return yield* (yield* RepositoryReadinessService).of(repoBinding)
+        })
+      )
+    },
+    { params: standard(verificationParams), response: { 200: standardResponse(RepositoryReadiness) } }
   )
   .get(
     '/workspaces/:workspaceId/repo-bindings/:repoBindingId/verifications',

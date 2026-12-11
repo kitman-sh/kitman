@@ -146,6 +146,7 @@ export const generatedCodeModeRoutes: {
   "GET /v1/workspaces/{}/repo-bindings/{}/constraints": {"operation":"constraints.list","readOnly":true},
   "GET /v1/workspaces/{}/repo-bindings/{}/deploy-targets": {"operation":"deployTargets.get","readOnly":true},
   "GET /v1/workspaces/{}/repo-bindings/{}/deploy-targets/view": {"operation":"deployTargets.view","readOnly":true},
+  "GET /v1/workspaces/{}/repo-bindings/{}/readiness": {"operation":"repoBindings.readiness","readOnly":true},
   "GET /v1/workspaces/{}/repo-bindings/{}/unreleased": {"operation":"releases.unreleased","readOnly":true},
   "GET /v1/workspaces/{}/repo-bindings/{}/verifications": {"operation":"verifications.list","readOnly":true},
   "GET /v1/workspaces/{}/runners": {"operation":"runners.list","readOnly":true},

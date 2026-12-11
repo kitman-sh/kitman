@@ -228,6 +228,7 @@ import type {
   Proposal,
   RepoBinding,
   RepoBindingCreate,
+  RepositoryReadiness,
   TeamDeliverySettings,
   TeamDeliverySettingsUpdate,
   Session,
@@ -1401,6 +1402,11 @@ export class KitmanClient {
 
   createRepoBinding(workspaceId: string, input: RepoBindingCreate): Promise<RepoBinding> {
     return this.run(this.effectClient.createRepoBinding(workspaceId, input))
+  }
+
+  /** Whether the repository resolves checks at its default target branch; `none` is when Kitman offers to onboard it. */
+  getRepositoryReadiness(workspaceId: string, repoBindingId: string): Promise<RepositoryReadiness> {
+    return this.run(this.effectClient.getRepositoryReadiness(workspaceId, repoBindingId))
   }
 
   removeRepoBinding(workspaceId: string, repoBindingId: string): Promise<RepoBinding> {

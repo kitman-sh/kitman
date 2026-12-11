@@ -68,7 +68,7 @@ const upToCheckout = (checkout: string, directory: string) =>
   })
 
 /** The config files mise reads in a directory. */
-const miseConfigFiles = [
+export const miseConfigFiles = [
   'mise.local.toml',
   '.mise.local.toml',
   'mise.toml',

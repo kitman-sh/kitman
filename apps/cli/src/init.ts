@@ -4,6 +4,7 @@ import type {
   RepoBinding,
   RunnerCredentialProvisionInput
 } from '@kitman/core'
+import { onboardingTask } from '@kitman/core/repository-onboarding'
 import { repositoryKey } from '@kitman/core/run-launch'
 import { CommandFailed, runCommand } from '@kitman/agent-runtime/command'
 import { detectHarnesses } from '@kitman/agent-runtime/harness-detection'
@@ -193,7 +194,8 @@ export function initCommand(args: readonly string[]) {
       yield* step('Harness', before === undefined ? 'set_up' : before === after ? 'already' : 'repaired', 'synced')
     }
 
-    yield* verificationStep(client, workspace.id, binding, confirm, step)
+    if (!(yield* verificationStep(client, workspace.id, binding, confirm, step)))
+      yield* onboardingStep(client, workspace.id, binding, { ask, confirm }, step)
 
     const changed = steps.filter(entry => entry.outcome === 'set_up' || entry.outcome === 'repaired')
 
@@ -510,17 +512,20 @@ const verificationStep = (
     )
 
     if (Result.isFailure(config))
-      return yield* step('Verifications', 'skipped', `${config.failure.message}; fix it, then run kitman validate`)
+      return yield* Effect.as(
+        step('Verifications', 'skipped', `${config.failure.message}; fix it, then run kitman validate`),
+        true
+      )
 
-    if (Option.isSome(config.success)) return yield* step('Verifications', 'already', config.success.value)
+    if (Option.isSome(config.success))
+      return yield* Effect.as(step('Verifications', 'already', config.success.value), true)
 
     const conventional = (yield* readConventions(root, '')).checks
 
     if (conventional.length > 0)
-      return yield* step(
-        'Verifications',
-        'already',
-        conventional.map(check => `${check.name} from ${check.source}`).join(', ')
+      return yield* Effect.as(
+        step('Verifications', 'already', conventional.map(check => `${check.name} from ${check.source}`).join(', ')),
+        true
       )
 
     const approved = (yield* client.listApprovedVerifications(workspaceId, binding.id)).items
@@ -533,14 +538,17 @@ const verificationStep = (
     const approvedChecks = approved.flatMap(item => (item.kind === 'command' ? [] : [item.name]))
 
     const reportApproved = (prefix: string) =>
-      step(
-        'Verifications',
-        approvedChecks.length === 0 ? 'skipped' : 'already',
-        `${prefix}${
-          approvedChecks.length === 0
-            ? 'no lint, typecheck, test or check task found; add one to the task runner'
-            : `approved in Kitman: ${approvedChecks.join(', ')}`
-        }`
+      Effect.as(
+        step(
+          'Verifications',
+          approvedChecks.length === 0 ? 'skipped' : 'already',
+          `${prefix}${
+            approvedChecks.length === 0
+              ? 'no lint, typecheck, test or check task found; add one to the task runner'
+              : `approved in Kitman: ${approvedChecks.join(', ')}`
+          }`
+        ),
+        approvedChecks.length > 0
       )
 
     if (draft.entries.length === 0 || taken) return yield* reportApproved('')
@@ -555,11 +563,60 @@ const verificationStep = (
 
     yield* fs.writeFileString(file, draft.text)
 
-    return yield* step(
-      'Verifications',
-      'set_up',
-      `${repositoryConfigFile} with ${draft.entries.map(entry => entry.name).join(', ')}; commit it`
+    return yield* Effect.as(
+      step(
+        'Verifications',
+        'set_up',
+        `${repositoryConfigFile} with ${draft.entries.map(entry => entry.name).join(', ')}; commit it`
+      ),
+      true
     )
+  })
+
+/**
+ * Offers the Task that makes a repository with no checks ready for agents, and files it only once the person accepts.
+ */
+const onboardingStep = (
+  client: KitmanEffectClient,
+  workspaceId: string,
+  binding: RepoBinding,
+  prompts: { readonly ask: Ask; readonly confirm: Confirm },
+  step: (name: string, outcome: Outcome, detail: string) => Effect.Effect<void>
+) =>
+  Effect.gen(function* () {
+    const repository = `${binding.owner}/${binding.name}`
+
+    if (!(yield* prompts.confirm(`File a Task to make ${repository} ready for agents`, false)))
+      return yield* step('Onboarding', 'skipped', 'not filed; kitman init offers it again')
+
+    const teams = binding.teamId === undefined ? (yield* client.listTeams(workspaceId)).items : []
+
+    if (binding.teamId === undefined && teams.length === 0)
+      return yield* step('Onboarding', 'skipped', 'no Team to file it in')
+
+    const picked = binding.teamId === undefined && teams.length > 1 ? yield* pickTeam(teams, prompts.ask) : undefined
+
+    if (picked !== undefined && picked.team === undefined)
+      return yield* step('Onboarding', 'skipped', `no Team ${picked.answer}; not filed`)
+
+    const teamId = binding.teamId ?? picked?.team?.id ?? teams[0]?.id
+
+    if (teamId === undefined) return yield* step('Onboarding', 'skipped', 'no Team to file it in')
+
+    const task = yield* client.createTeamTask(workspaceId, {
+      teamId,
+      repoBindingId: binding.id,
+      ...onboardingTask(binding)
+    })
+
+    return yield* step('Onboarding', 'set_up', `${task.key} filed; a Build of it makes ${repository} ready`)
+  })
+
+const pickTeam = (teams: readonly { readonly id: string; readonly key: string; readonly name: string }[], ask: Ask) =>
+  Effect.gen(function* () {
+    const answer = yield* ask(`Team to file it in (${teams.map(team => team.key).join(', ')})`, teams[0]?.key ?? '')
+
+    return { answer, team: teams.find(team => team.key === answer || team.name === answer) }
   })
 
 /** The root of the checkout init runs in, or the working directory outside one. */

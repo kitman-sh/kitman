@@ -63,6 +63,7 @@ import { GithubAppServiceLive } from './services/github-app.service'
 import { GitlabOAuthServiceLive } from './services/gitlab-oauth.service'
 import { ForgeWritesLive, ReleaseHistoriesLive } from './services/forge-writes.service'
 import { MarketplaceCatalogLive, MarketplaceServiceLive } from './services/marketplace.service'
+import { RepositoryReadinessServiceLive } from './services/repository-readiness.service'
 import { CredentialEncryptionServiceLive } from './services/credential-encryption.service'
 import { ForgeConnectionServiceLive } from './services/forge-connection.service'
 import { DataLifecycleServiceLive } from './services/data-lifecycle.service'
@@ -350,6 +351,8 @@ const ProgramRunStoreAppLive = ProgramRunStoreLive.pipe(
 
 const VerificationStoreAppLive = VerificationStoreLive.pipe(Layer.provide(ApplicationDbLive))
 
+const RepositoryReadinessAppLive = RepositoryReadinessServiceLive.pipe(Layer.provide(VerificationStoreAppLive))
+
 const DeployBindingStoreAppLive = DeployBindingStoreLive.pipe(Layer.provide(ApplicationDbLive))
 
 const RunOperationsAppLive = RunOperationsLive.pipe(
@@ -534,7 +537,8 @@ const AppServices = Layer.mergeAll(
   DeliveryTargetsLive.pipe(Layer.provide(ApplicationDbLive)),
   ForgeContentAccessAppLive,
   CitedProposalAccessLive.pipe(Layer.provide(ApplicationDbLive)),
-  MarketplaceServiceAppLive
+  MarketplaceServiceAppLive,
+  RepositoryReadinessAppLive
 ).pipe(Layer.provide(AppConfigLive))
 
 /** The API's services, writing to forges through `forgeWrites`. */

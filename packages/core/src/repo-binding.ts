@@ -78,6 +78,19 @@ export const RepoBinding = Schema.Struct({
   updatedAt: Timestamp
 })
 
+/**
+ * Whether a repository resolves checks at its default target branch: `none` when it has no `kitman.config.ts`, no
+ * conventional task and no approved check, so Kitman offers to file a Task that makes it ready for agents; `unknown`
+ * when its forge could not be read.
+ */
+export const RepositoryReadiness = Schema.Struct({
+  checks: Schema.Literals(['resolved', 'none', 'unknown']),
+  /** Where the resolved checks come from, such as `kitman.config.ts` or `mise.toml`. */
+  sources: Schema.Array(Schema.String)
+})
+
+export type RepositoryReadiness = (typeof RepositoryReadiness)['Type']
+
 export const RepoBindingCreate = Schema.Struct({
   /** The owning Team; the Workspace owns the repository when absent. */
   teamId: Schema.optionalKey(Id),

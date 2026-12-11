@@ -33,8 +33,9 @@ kitman init
 4. Registers your personal Runner for this machine, or restores a lost Runner credential, and keeps it running as a user service.
 5. Syncs your harness: the Kitman MCP server and your Kits.
 6. Reports the repository's checks: those its `kitman.config.ts` declares, or the `typecheck`, `type-check`, `lint`, `test` and `check` tasks of its task runner (mise, just, make or `package.json` scripts). Where neither gives any, it detects checks under other names, such as a `test:unit` script, or a Go or Rust toolchain's own tests, and writes them to a `kitman.config.ts` for you to commit. It approves nothing in Kitman.
+7. Where the repository still resolves no checks, offers to file a Task that makes it ready for agents, and files it only if you accept. A Build of that Task uses the software-engineering Kit's `onboard-repository` skill: it adds conventional tasks to the repository's task runner, or a `mise.toml` where it has none, and proves each check with `kitman verify run`. Settings offers the same Task beside each repository Kitman cannot check.
 
-`kitman init --yes` accepts the defaults without asking, writing the detected `kitman.config.ts`.
+`kitman init --yes` accepts the defaults without asking, writing the detected `kitman.config.ts` and filing no onboarding Task.
 
 To see this machine's Runners, their service state, Harnesses and SandboxBackends, and what each lacks:
 

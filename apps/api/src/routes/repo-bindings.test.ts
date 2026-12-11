@@ -10,6 +10,7 @@ import { AgentBindings } from '../auth/agent-actor'
 import type { AppConfigValue } from '../infra/config'
 import { TeamService } from '../services/team-context.service'
 import { RepoBindingService } from '../services/repo-binding.service'
+import { RepositoryReadinessService } from '../services/repository-readiness.service'
 import { WorkspaceAccessService } from '../services/workspace-access.service'
 import { ForbiddenError } from '../http-error'
 
@@ -381,6 +382,61 @@ describe('RepoBinding routes', () => {
 
       expect((yield* patch()).status).toBe(200)
       expect(audited).toMatchObject([{ actorType: 'human', actorId: 'user_1' }])
+    })
+  )
+
+  it.effect('tells a Workspace member whether a repository resolves checks, and no one else', () =>
+    Effect.gen(function* () {
+      const asked: string[] = []
+      let member = true
+
+      const context = Context.empty().pipe(
+        Context.add(
+          RepoBindingService,
+          RepoBindingService.of({
+            subscribeWebhooks: Effect.succeed({ subscribed: 0, failed: 0 }),
+            list: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            create: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            getTeamSettings: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            updateTeamSettings: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            resolve: () => Effect.succeed(binding),
+            remove: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            webhook: () => Effect.fail(new TestFailure({ message: 'not used' })),
+            listActive: () => Effect.fail(new TestFailure({ message: 'not used' }))
+          })
+        ),
+        Context.add(
+          WorkspaceAccessService,
+          WorkspaceAccessService.of({
+            requireWorkspaceMember: () =>
+              member
+                ? Effect.succeed({ workspaceRole: 'member' })
+                : Effect.fail(new ForbiddenError('Workspace membership required'))
+          })
+        ),
+        Context.add(
+          RepositoryReadinessService,
+          RepositoryReadinessService.of({
+            of: repository => Effect.sync(() => (asked.push(repository.id), { checks: 'none', sources: [] }))
+          })
+        )
+      )
+
+      const app = yield* createTestApp(context)
+
+      const read = () =>
+        Effect.promise(() =>
+          app.handle(new Request('http://localhost/v1/workspaces/ws_1/repo-bindings/repo-1/readiness'))
+        )
+
+      const response = yield* read()
+
+      expect(response.status).toBe(200)
+      yield* Effect.promise(() => expect(response.json()).resolves.toEqual({ checks: 'none', sources: [] }))
+
+      member = false
+      expect((yield* read()).status).toBe(403)
+      expect(asked).toEqual(['repo-1'])
     })
   )
 

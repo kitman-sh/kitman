@@ -146,6 +146,15 @@ export const approvedVerificationsAtom = Atom.family((workspaceId: string) =>
   )
 )
 
+/** Whether a repository resolves checks, which says whether to offer the Task that makes it ready for agents. */
+export const repositoryReadinessAtom = Atom.family((workspaceId: string) =>
+  Atom.family((repoBindingId: string) =>
+    kitmanRuntime
+      .atom(withApi(api => api.getRepositoryReadiness(workspaceId, repoBindingId)))
+      .pipe(Atom.withReactivity([verificationsKey(repoBindingId)]))
+  )
+)
+
 type RepositoryScope = { readonly workspaceId: string; readonly repoBindingId: string }
 
 export const verificationChangeAtom = kitmanRuntime.fn(

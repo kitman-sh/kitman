@@ -45,6 +45,7 @@
         "@elysia/cors": "^1.4.3",
         "@elysia/openapi": "^1.4.17",
         "@kitman-sh/sdk": "workspace:*",
+        "@kitman/agent-runtime": "workspace:*",
         "@kitman/application": "workspace:*",
         "@kitman/context": "workspace:*",
         "@kitman/core": "workspace:*",
