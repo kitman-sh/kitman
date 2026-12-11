@@ -277,6 +277,7 @@ import { missionNoun } from './mission-noun'
 import { validateCommand } from './validate'
 import { visionCommand } from './vision-commands'
 import { pmCommand } from './pm-commands'
+import { attachConversation, endConversation } from './converse-attach'
 import type * as TuiModule from './tui/index'
 
 type CommandFlags = {
@@ -305,6 +306,8 @@ type CommandFlags = {
   all?: boolean
   /** Start on a new branch, replacing the Task's open ChangeRequest instead of continuing it. */
   fresh?: boolean
+  takeOver?: boolean
+  end?: boolean
   /** `run start --no-team`: launch in the Workspace, not the active Team nor the checkout's. */
   noTeam?: boolean
   overrideBlockers?: boolean
@@ -596,6 +599,8 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     else if (arg === '--verbose' || arg === '-v') flags.verbose = true
     else if (arg === '--all') flags.all = true
     else if (arg === '--fresh') flags.fresh = true
+    else if (arg === '--take-over') flags.takeOver = true
+    else if (arg === '--end') flags.end = true
     else if (arg === '--no-team') flags.noTeam = true
     else if (arg === '--override-blockers') flags.overrideBlockers = true
     else if (arg === '--local') flags.local = true
@@ -5594,6 +5599,22 @@ const followTranscripts = (
     }
   })
 
+/** What a just-started Run first waits on, read for a few seconds; `pending` when it has yet to reach a wait. */
+const firstWait = (client: KitmanEffectClient, runId: string) =>
+  Effect.gen(function* () {
+    for (let poll = 0; poll < 10; poll += 1) {
+      const { run } = yield* client.showRun(runId)
+      const waiting = run.waiting ?? []
+
+      if (waiting.some(wait => wait.kind === 'conversation')) return 'conversation' as const
+
+      if (run.status !== 'running' || waiting.length > 0) return 'other' as const
+      yield* Effect.sleep(500)
+    }
+
+    return 'pending' as const
+  })
+
 function runCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
     const command = parseCommand(args)
@@ -5638,7 +5659,7 @@ function runCommand(args: readonly string[]): CliEffect {
         ...(yield* blockerOverride(command.flags))
       })
 
-      return yield* print(started, value => [
+      yield* print(started, value => [
         `Started Run ${value.run.id} of ${loop}`,
         ...(value.task === undefined ? [] : [`Task ${value.task.taskKey}`]),
         ...(value.run.continuesRunId === undefined
@@ -5647,6 +5668,39 @@ function runCommand(args: readonly string[]): CliEffect {
         ...(value.inferred.branch === undefined ? [] : [`Branch ${value.inferred.branch}`]),
         ...(value.inferred.outcome === undefined ? [] : [`Outcome ${value.inferred.outcome}`])
       ])
+
+      if (command.flags.json === true || !(yield* isInteractiveTty)) return
+
+      const wait = yield* firstWait(client, started.run.id)
+
+      if (wait === 'conversation')
+        return yield* attachConversation({ client, apiUrl, workspaceId, runId: started.run.id, takeOver: false })
+
+      if (wait === 'pending')
+        yield* Console.log(
+          `Run ${started.run.id} has yet to reach its first wait; if it waits on a conversation, attach with kitman run attach ${started.run.id}`
+        )
+
+      return
+    }
+
+    if (command.action === 'attach') {
+      const runId = requiredArg(command, 'a Run')
+
+      if (command.flags.end === true) {
+        if (command.flags.takeOver === true)
+          return yield* new CliError({ message: 'run attach takes --end or --take-over, not both' })
+
+        return yield* endConversation({ client, runId })
+      }
+
+      return yield* attachConversation({
+        client,
+        apiUrl,
+        workspaceId: yield* activeWorkspaceId(command.flags),
+        runId,
+        takeOver: command.flags.takeOver === true
+      })
     }
 
     if (command.action === 'list') {

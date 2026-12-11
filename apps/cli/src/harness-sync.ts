@@ -58,6 +58,21 @@ const setupArchive = (client: KitmanEffectClient, workspaceId: string, digest: s
     return archive
   })
 
+/** The person's Kit chain with each Kit's setup archive, as `kitman sync` renders it; a skipped Kit is warned about. */
+export const kitSetupEntries = (client: KitmanEffectClient, workspaceId: string) =>
+  Effect.gen(function* () {
+    const chain = yield* client.getKitChain(workspaceId)
+
+    for (const { name, problem } of chain.skipped) yield* Console.log(`Warning: skipped Kit ${name}: ${problem}`)
+
+    return yield* Effect.forEach(chain.kits, kit =>
+      Effect.map(
+        Effect.flatMap(setupArchive(client, workspaceId, kit.setupDigest), decodeArchive),
+        (archive): KitSetupEntry => ({ name: kit.name, version: kit.version, archive })
+      )
+    )
+  })
+
 /** Which Harnesses to sync: the one `--harness` names, else every one this machine has and is logged in to. */
 const syncTargets = (harness: string | undefined) =>
   Effect.gen(function* () {
@@ -97,16 +112,7 @@ export const syncKits = (input: {
     const fs = yield* FileSystem.FileSystem
     const { syncKitSetup } = yield* Effect.promise(() => import('@kitman/agent-runtime/kit-setup-sync'))
     const harnesses: readonly KitHarness[] = yield* syncTargets(input.harness)
-    const chain = yield* input.client.getKitChain(input.workspaceId)
-
-    for (const { name, problem } of chain.skipped) yield* Console.log(`Warning: skipped Kit ${name}: ${problem}`)
-
-    const kits = yield* Effect.forEach(chain.kits, kit =>
-      Effect.map(
-        Effect.flatMap(setupArchive(input.client, input.workspaceId, kit.setupDigest), decodeArchive),
-        (archive): KitSetupEntry => ({ name: kit.name, version: kit.version, archive })
-      )
-    )
+    const kits = yield* kitSetupEntries(input.client, input.workspaceId)
 
     const manifest = yield* userHarnessSyncPath
 
