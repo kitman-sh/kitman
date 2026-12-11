@@ -1503,6 +1503,26 @@ export const PmRunOfStep = defineStep({
   double: () => Effect.succeed({ pm: false })
 })
 
+export const StartGateRequest = Schema.Struct({ missionId: Schema.String })
+
+/** `Started`: the gate moved to its Team's pickup state; `Left`: it was past Backlog and Triage already. */
+export const GateStarted = Schema.TaggedStruct('Started', { taskId: Schema.String, stateId: Schema.String })
+
+export const GateLeft = Schema.TaggedStruct('Left', { taskId: Schema.String, stateCategory: Schema.String })
+
+export const GateStart = Schema.Union([GateStarted, GateLeft])
+
+export type GateStart = typeof GateStart.Type
+
+export const StartGateStep = defineStep({
+  id: 'startGate',
+  kind: 'start_gate',
+  capability: undefined,
+  request: StartGateRequest,
+  result: GateStart,
+  double: request => Effect.succeed(GateStarted.make({ taskId: `gate:${request.missionId}`, stateId: 'pickup' }))
+})
+
 export const TaskCriteriaStep = defineStep({
   id: 'taskCriteria',
   kind: 'task_criteria',
@@ -1558,6 +1578,7 @@ export const hostSteps = [
   ReleaseMissionPmStep,
   RetryRunStep,
   PmRunOfStep,
+  StartGateStep,
   OpenQuestionStep,
   StartChildStep,
   StopChildStep,
@@ -1824,6 +1845,14 @@ export const retryRun = (name: string, runId: string, reason: string) => RetryRu
  * Whether `runId` is a PM Run of the Mission or of its Vision, any that ever drove it, or a Child Run of one: `{ pm }`.
  */
 export const pmRunOf = (name: string, runId: string, missionId: string) => PmRunOfStep.step(name, { runId, missionId })
+
+/**
+ * Moves the Mission's ready gate Task from Backlog or Triage to its Team's pickup state as an agent of the Run, so the
+ * gate's own check decides: it fails with `gate_not_ready` or `gate_start_not_allowed` unless the gate is ready and the
+ * Run's Delivery Owner is the Mission's lead, its Vision's owner or a Workspace admin. A gate past Backlog and Triage is
+ * left as it is: `{ _tag: 'Left' }`.
+ */
+export const startGate = (name: string, missionId: string) => StartGateStep.step(name, { missionId })
 
 /** Stops `childRunId` driving the Mission, when it does; the same authority as `claimMissionPm`. */
 export const releaseMissionPm = (name: string, missionId: string, childRunId: string) =>

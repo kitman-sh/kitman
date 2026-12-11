@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'bun:test'
-import { actionsOfJournal, scriptedFailure, testLoop, type RecordedEvent } from '@kitman-sh/sdk/loop'
+import {
+  actionsOfJournal,
+  GateLeft,
+  GateStarted,
+  type PmMission,
+  scriptedFailure,
+  testLoop,
+  type RecordedEvent
+} from '@kitman-sh/sdk/loop'
+import { GateNotReady, GateStartNotAllowed } from '@kitman/tasks/domain'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import pmMission, { DiagnosisNeeded, diagnosisNeededOf } from './pm-mission'
@@ -35,6 +44,34 @@ const buildFailed = (fields: RecordedEvent['data'] = {}) =>
   })
 
 const completed = () => event('mission.completed', { missionId })
+
+const gateReady = () => event('mission.gate_ready', { missionId, gateTaskId: 'gate-1' })
+
+const started = GateStarted.make({ taskId: 'gate-1', stateId: 'ready-for-agents' })
+
+/** The gate's own refusals, as the startGate Step answers them; runner-rpc.real-postgres.test.ts checks the real one. */
+const notAllowed = scriptedFailure(
+  new GateStartNotAllowed({ taskId: 'gate-1', missionId }).message,
+  'gate_start_not_allowed'
+)
+
+const notReady = scriptedFailure(
+  new GateNotReady({ taskId: 'gate-1', missionId, notReleased: 1 }).message,
+  'gate_not_ready'
+)
+
+const mission = (fields: Partial<PmMission> = {}) => ({
+  id: missionId,
+  name: 'Launch',
+  status: 'active',
+  gateTaskId: 'gate-1',
+  gateReady: false,
+  may: { updateTargetDate: false, moveGateToPickup: false },
+  ...fields
+})
+
+const gateStarts = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }) =>
+  ran.steps.filter(step => step.kind === 'start_gate').map(step => step.name)
 
 const run = (script: Omit<Parameters<typeof testLoop>[1], 'input'>) =>
   Effect.runPromise(testLoop(pmMission, { input: { missionId }, ...script }))
@@ -157,5 +194,118 @@ describe('pm-mission and a failed Build', () => {
     expect(diagnosisNeededOf({ taskId: 'task-1', runId: 'build-1' })).toEqual(
       new DiagnosisNeeded({ taskId: 'task-1', runIds: ['build-1'] })
     )
+  })
+})
+
+describe('pm-mission and its gate Task', () => {
+  it.each([
+    ['under a Vision', { visionId: 'vision-1' }],
+    ['standalone', {}]
+  ])('moves the gate Task of a Mission %s to pickup on mission.gate_ready', async (_, fields) => {
+    const ready = gateReady()
+
+    const ran = await run({
+      recordedEvents: [ready, completed()],
+      hostSteps: { mission: mission(fields), [`gate:${ready.sequence}`]: started }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(gateStarts(ran)).toEqual([`gate:${ready.sequence}`])
+    expect(actions(ran.journal.activities)).toEqual([
+      { kind: 'gate_started', subject: { type: 'task', id: 'gate-1' }, reason: 'Moved its ready gate Task to pickup' }
+    ])
+  })
+
+  it('journals gate_not_started with the refusal, and moves nothing', async () => {
+    const ready = gateReady()
+
+    const ran = await run({
+      recordedEvents: [ready, completed()],
+      hostSteps: { [`gate:${ready.sequence}`]: notAllowed }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'gate_not_started',
+        subject: { type: 'mission', id: missionId },
+        reason: `Not started: ${notAllowed.reason}`
+      }
+    ])
+  })
+
+  it('moves a gate already ready when it starts, with no mission.gate_ready read', async () => {
+    const ran = await run({
+      recordedEvents: [completed()],
+      hostSteps: { mission: mission({ gateReady: true }), 'gate:start': started }
+    })
+
+    expect(gateStarts(ran)).toEqual(['gate:start'])
+    expect(ran.steps.some(step => step.kind === 'next_events' && step.name === 'gate_ready')).toBe(false)
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['gate_started'])
+  })
+
+  it('moves a gate it was refused once mission.lead_changed makes its Delivery Owner the lead', async () => {
+    const ready = gateReady()
+    const led = event('mission.lead_changed', { missionId, to: 'pm-owner' })
+
+    const ran = await run({
+      recordedEvents: [ready, led, completed()],
+      hostSteps: { [`gate:${ready.sequence}`]: notAllowed, [`gate:${led.sequence}`]: started }
+    })
+
+    expect(gateStarts(ran)).toEqual([`gate:${ready.sequence}`, `gate:${led.sequence}`])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['gate_not_started', 'gate_started'])
+  })
+
+  it('checks no gate on a change of lead once the gate was refused as not ready', async () => {
+    const ready = gateReady()
+    const led = event('mission.lead_changed', { missionId, to: 'pm-owner' })
+
+    const ran = await run({
+      recordedEvents: [ready, led, completed()],
+      hostSteps: { [`gate:${ready.sequence}`]: notReady }
+    })
+
+    expect(gateStarts(ran)).toEqual([`gate:${ready.sequence}`])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['gate_not_started'])
+  })
+
+  it('checks no gate on a change of lead before the gate was refused', async () => {
+    const ran = await run({ recordedEvents: [event('mission.lead_changed', { missionId }), completed()] })
+
+    expect(gateStarts(ran)).toEqual([])
+  })
+
+  it('starts a gate again when it becomes ready again after it was moved back', async () => {
+    const first = gateReady()
+    const again = gateReady()
+
+    const ran = await run({
+      recordedEvents: [first, again, completed()],
+      hostSteps: { [`gate:${first.sequence}`]: started, [`gate:${again.sequence}`]: started }
+    })
+
+    expect(gateStarts(ran)).toEqual([`gate:${first.sequence}`, `gate:${again.sequence}`])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['gate_started', 'gate_started'])
+  })
+
+  it('moves nothing on a replayed mission.gate_ready for a gate already in pickup', async () => {
+    const first = gateReady()
+    const replayed = gateReady()
+    const left = GateLeft.make({ taskId: 'gate-1', stateCategory: 'unstarted' })
+
+    const ran = await run({
+      recordedEvents: [first, replayed, completed()],
+      hostSteps: { [`gate:${first.sequence}`]: left, [`gate:${replayed.sequence}`]: left }
+    })
+
+    expect(gateStarts(ran)).toEqual([`gate:${first.sequence}`, `gate:${replayed.sequence}`])
+    expect(actions(ran.journal.activities)).toEqual([])
+
+    const again = await run({ recordedEvents: [first, replayed, completed()], journal: ran.journal })
+
+    expect(gateStarts(again)).toEqual(gateStarts(ran))
+    expect(again.activities).toEqual([])
   })
 })

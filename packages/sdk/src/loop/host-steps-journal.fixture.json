@@ -323,6 +323,14 @@
           "pm": false
         }
       },
+      "start_gate/gate/1": {
+        "_tag": "Success",
+        "value": {
+          "_tag": "Started",
+          "taskId": "gate:mission",
+          "stateId": "pickup"
+        }
+      },
       "open_question/asked/1": {
         "_tag": "Success",
         "value": {
@@ -593,6 +601,11 @@
     },
     "pmRun": {
       "pm": false
+    },
+    "gate": {
+      "_tag": "Started",
+      "taskId": "gate:mission",
+      "stateId": "pickup"
     },
     "asked": {
       "questionId": "test-question/asked",
@@ -1050,6 +1063,16 @@
       "status": "succeeded",
       "result": {
         "pm": false
+      }
+    },
+    {
+      "name": "gate",
+      "kind": "start_gate",
+      "status": "succeeded",
+      "result": {
+        "_tag": "Started",
+        "taskId": "gate:mission",
+        "stateId": "pickup"
       }
     },
     {

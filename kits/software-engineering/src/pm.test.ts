@@ -208,6 +208,27 @@ describe('pm on a Vision', () => {
     expect(startedSteps(ran)).toEqual(['mission:m-3'])
   })
 
+  it("starts a ready gate it may start once the Vision's owner changes, and checks no Mission's gate it does not drive", async () => {
+    const owner = event('vision.owner_changed', { visionId, from: 'someone', to: 'pm-owner' })
+
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        ...listed(mission('m-1', 'active', { visionId }), mission('m-2', 'planned', { visionId })),
+        [`owner:m-1:${owner.sequence}`]: {
+          ...mission('m-1', 'active', { visionId, gateReady: true }),
+          may: { updateTargetDate: false, moveGateToPickup: true }
+        }
+      },
+      recordedEvents: [owner, visionStatus('active', 'canceled')]
+    })
+
+    expect(ran.steps.filter(step => step.kind === 'start_gate').map(step => step.name)).toEqual([
+      `gate:m-1:${owner.sequence}`
+    ])
+    expect(actionKinds(ran.journal.activities)).toContain('gate_started gate:m-1')
+  })
+
   it('completes once its Vision completed and its Child Runs settled', async () => {
     const ran = await run({
       input: { visionId },
@@ -340,7 +361,7 @@ describe('pm-mission classifying a finished Release', () => {
       .map(({ entry }) => [entry.kind, entry.subject.id, entry.reason])
 
   const agentSteps = (ran: Awaited<ReturnType<typeof classify>>) =>
-    ran.steps.filter(step => !['next_events', 'action'].includes(step.kind))
+    ran.steps.filter(step => !['next_events', 'action', 'get_mission'].includes(step.kind))
 
   it('hands on a failed Release with no tag, and a completed one whose Output is gate_failed, as ReleaseFailed', async () => {
     const ran = await classify(

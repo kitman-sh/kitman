@@ -43,6 +43,7 @@ import {
   runnerTeamGrants,
   liveEvents as liveEventRows,
   members,
+  missions,
   networkHosts,
   questions,
   repoBindings,
@@ -65,6 +66,7 @@ import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import { BunServices } from '@effect/platform-bun'
 import { Notifications } from '@kitman/tasks/application'
+import { GateStartNotAllowed } from '@kitman/tasks/domain'
 import {
   Canceled,
   LeaseRevoked,
@@ -97,7 +99,7 @@ import * as Schedule from 'effect/Schedule'
 import * as Stream from 'effect/Stream'
 import * as TestClock from 'effect/testing/TestClock'
 import { RpcClient, RpcTest } from 'effect/rpc'
-import { refusedStep } from '@kitman-sh/sdk/program'
+import { GateStarted, refusedStep, requested } from '@kitman-sh/sdk/program'
 import { deployedLoop } from '@kitman/application/deployed-loop'
 import { type AgentBindings, AgentBindingsLive } from '../auth/agent-actor'
 import { BetterAuthService } from '../auth/auth'
@@ -3364,6 +3366,164 @@ contract('Runner RPC group against Postgres', () => {
           }
         ).toEqual({ code: 'follow_up_step_name_invalid', status: 400, refused: true })
         expect(yield* inRuntime(filedTasks)).toHaveLength(1)
+      }),
+    30_000
+  )
+  it.live(
+    "lets a PM Run its Mission's lead owns start the ready gate through RunHostStep, and refuses one owned by anyone else as a failed Step",
+    () =>
+      Effect.gen(function* () {
+        const runner = yield* inRuntime(ownRunner('start-gate', 'workspace'))
+        const team = `${runner.workspaceId}-team`
+        const lead = runner.ownerId
+        const other = `${runner.workspaceId}-other`
+        const pickup = `${team}:Ready for agents`
+
+        const pmRuns = yield* inRuntime(
+          Effect.gen(function* () {
+            const db = yield* Db
+            const now = toDate(wallClockMillis())
+
+            yield* db.insert(users).values({ id: other, name: 'Other', email: `${other}@example.com` })
+            yield* db.insert(members).values({
+              id: `${other}-member`,
+              organizationId: runner.workspaceId,
+              userId: other,
+              role: 'member',
+              createdAt: now
+            })
+            yield* seedTeam(db, { workspaceId: runner.workspaceId, teamId: team, key: 'GTE' })
+            yield* Effect.provide(
+              deployedLoop({
+                workspaceId: runner.workspaceId,
+                digest: digestSha256(`${runner.workspaceId}:loop`, 'hex'),
+                loopSlug: 'pm-mission',
+                manifest: { id: 'pm-mission', capabilities: [], checkout: 'none' },
+                bundle: 'fixture'
+              }),
+              kitmanDb
+            )
+
+            const pmOf = (name: string, owner: string, number: number) =>
+              Effect.gen(function* () {
+                const missionId = `${runner.workspaceId}-mission-${name}`
+                const gateTaskId = `${runner.workspaceId}-gate-${name}`
+
+                yield* seedTask(db, {
+                  id: gateTaskId,
+                  workspaceId: runner.workspaceId,
+                  teamId: team,
+                  key: 'GTE',
+                  number
+                })
+                yield* db
+                  .insert(missions)
+                  .values({ id: missionId, workspaceId: runner.workspaceId, name, status: 'active', leadId: lead })
+                yield* db.update(tasks).set({ missionId }).where(eq(tasks.id, gateTaskId))
+
+                const admitted = yield* (yield* ProgramRunStore).admit({
+                  workspaceId: runner.workspaceId,
+                  teamId: team,
+                  loop: 'pm-mission',
+                  input: { missionId },
+                  actor: { actorType: 'human', actorId: owner },
+                  requestedByUserId: owner
+                })
+
+                yield* db
+                  .update(missions)
+                  .set({ gateTaskId, gateReadyTaskId: gateTaskId, pmRunId: admitted.id })
+                  .where(eq(missions.id, missionId))
+
+                return { runId: admitted.id, missionId, gateTaskId }
+              })
+
+            return { led: yield* pmOf('led', lead, 1), unled: yield* pmOf('unled', other, 2) }
+          })
+        )
+
+        const rpc = yield* rpcClient
+        const works = new Map<string, NonNullable<Effect.Success<ReturnType<typeof rpc.Claim>>['workUnit']>>()
+
+        for (let tries = 0; tries < 4 && works.size < 2; tries++) {
+          const { workUnit } = yield* RpcClient.withHeaders(
+            rpc.Claim({
+              runnerReplicaId: runner.replicaId,
+              capacitySlot: `slot-${tries}`,
+              idempotencyKey: `${id}-gate-${tries}`
+            }),
+            { authorization: `Bearer agent:${runner.agentId}`, 'x-kitman-runner-id': runner.runnerId, ...protocol }
+          )
+
+          if (workUnit?.kind === 'orchestration') works.set(workUnit.runId, workUnit)
+        }
+
+        const startGate = (pm: { readonly runId: string; readonly missionId: string }) =>
+          Effect.gen(function* () {
+            const work = works.get(pm.runId)
+
+            if (work?.kind !== 'orchestration' || work.program === undefined)
+              return yield* new TestFailure({ message: `expected the orchestration Work Unit of ${pm.runId}` })
+
+            return yield* RpcClient.withHeaders(
+              rpc.RunHostStep({
+                lease: {
+                  workUnitId: work.id,
+                  leaseOwnerId: work.lease.leaseOwnerId,
+                  runnerReplicaId: work.lease.runnerReplicaId,
+                  leaseId: work.lease.leaseId,
+                  attempt: work.lease.attempt,
+                  fencingToken: work.lease.fencingToken,
+                  capacitySlot: work.lease.capacitySlot
+                },
+                step: 'gate:start',
+                hostStep: 'startGate',
+                request: { missionId: pm.missionId }
+              }),
+              { authorization: `Bearer ${work.program.credential}`, 'x-kitman-runner-id': runner.runnerId, ...protocol }
+            )
+          })
+
+        const stateOf = (taskId: string) =>
+          inRuntime(
+            Effect.flatMap(Db, db =>
+              db.select({ stateId: tasks.stateId }).from(tasks).where(eq(tasks.id, taskId))
+            ).pipe(Effect.map(([task]) => task?.stateId))
+          )
+
+        expect(yield* startGate(pmRuns.led)).toEqual(
+          GateStarted.make({ taskId: pmRuns.led.gateTaskId, stateId: pickup })
+        )
+        expect(yield* stateOf(pmRuns.led.gateTaskId)).toBe(pickup)
+
+        const unledState = yield* stateOf(pmRuns.unled.gateTaskId)
+        const refused = yield* Effect.flip(startGate(pmRuns.unled))
+
+        expect(
+          isRunnerRpcError(refused) && {
+            code: refused.code,
+            status: refused.status,
+            message: refused.message,
+            refused: refusedStep(refused)
+          }
+        ).toEqual({
+          code: 'gate_start_not_allowed',
+          status: 400,
+          message:
+            "Only the Mission's lead, its Vision's owner, a Workspace admin or an agent of a Run one of them owns can start its gate Task",
+          refused: true
+        })
+        expect(yield* stateOf(pmRuns.unled.gateTaskId)).toBe(unledState)
+
+        // The refusal as the Runner hands it to pm-mission's startReadyGate, which journals it as gate_not_started.
+        const failed = yield* Effect.flip(requested('gate:start', startGate(pmRuns.unled)))
+
+        expect({ code: failed.code, reason: failed.reason }).toEqual({
+          code: 'gate_start_not_allowed',
+          reason: new GateStartNotAllowed({ taskId: pmRuns.unled.gateTaskId, missionId: pmRuns.unled.missionId })
+            .message
+        })
+        expect(yield* stateOf(pmRuns.unled.gateTaskId)).toBe(unledState)
       }),
     30_000
   )

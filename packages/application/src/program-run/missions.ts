@@ -127,7 +127,12 @@ export const readerOf = (
     }
   })
 
-const visibleMissions = (tx: Transaction, workspaceId: string, person: string | undefined, where: SQL | undefined) =>
+export const visibleMissions = (
+  tx: Transaction,
+  workspaceId: string,
+  person: string | undefined,
+  where: SQL | undefined
+) =>
   tx
     .select(missionColumns)
     .from(missions)

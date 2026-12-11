@@ -1,4 +1,13 @@
-import { action, defineLoop, nextEvents, pmRunOf, type RecordedEvent, retryRun } from '@kitman-sh/sdk/loop'
+import {
+  action,
+  defineLoop,
+  getMission,
+  nextEvents,
+  pmRunOf,
+  type RecordedEvent,
+  retryRun,
+  startGate
+} from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
@@ -103,6 +112,38 @@ const followFailedBuild = (missionId: string, event: RecordedEvent) =>
 
     if (retried) yield* action(`retried:${runId}:${attempt}`, { v: 1, at, kind: 'retried', subject: run, reason })
   })
+
+/** `refused`: the gate was ready, but not started; a change of lead may let it be. */
+type GateState = 'unchecked' | 'refused' | 'moved'
+
+/**
+ * Moves the Mission's ready gate Task to pickup as the Run's Delivery Owner, journaling gate_started, or
+ * gate_not_started with the gate's refusal. Succeeds with the gate's state after it: `unchecked` when it was not ready.
+ */
+export const startReadyGate = (name: string, missionId: string, at?: string) =>
+  startGate(name, missionId).pipe(
+    Effect.tap(started =>
+      started._tag === 'Started'
+        ? action(`gate_started:${name}`, {
+            v: 1,
+            ...(at === undefined ? undefined : { at }),
+            kind: 'gate_started',
+            subject: { type: 'task', id: started.taskId },
+            reason: 'Moved its ready gate Task to pickup'
+          })
+        : Effect.void
+    ),
+    Effect.as<GateState>('moved'),
+    Effect.catchTag('StepFailed', refused =>
+      action(`gate_not_started:${name}`, {
+        v: 1,
+        ...(at === undefined ? undefined : { at }),
+        kind: 'gate_not_started',
+        subject: { type: 'mission', id: missionId },
+        reason: `Not started: ${refused.reason}`
+      }).pipe(Effect.as<GateState>(refused.code === 'gate_not_ready' ? 'unchecked' : 'refused'))
+    )
+  )
 
 const Input = Schema.Struct({
   missionId: Schema.String.annotate({ description: 'The Mission this Child Run drives.' }),
@@ -256,6 +297,9 @@ export default defineLoop({
       const missionId = input.missionId
       let after = input.after ?? 0
       const waiting = new Map<string, ReleaseState>()
+      let gate: GateState = 'unchecked'
+
+      if ((yield* getMission('mission', missionId)).gateReady) gate = yield* startReadyGate('gate:start', missionId)
 
       const classifyEvent = (event: RecordedEvent) => {
         const name = `classified:${event.sequence}`
@@ -321,6 +365,9 @@ export default defineLoop({
           yield* classifyEvent(event)
 
           if (event.type === 'run.failed') yield* followFailedBuild(missionId, event)
+
+          if (event.type === 'mission.gate_ready' || (event.type === 'mission.lead_changed' && gate === 'refused'))
+            gate = yield* startReadyGate(`gate:${event.sequence}`, missionId, event.occurredAt)
 
           if (event.type === 'mission.completed')
             return { missionId, status: 'completed' as const, reason: 'Its Mission completed' }

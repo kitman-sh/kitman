@@ -137,7 +137,7 @@ const askedOrScripted = (scripted: ScriptedRound | undefined, launch: Pick<Agent
       })
     : scripted
 
-/** Scripts a failed agent Step or Child Run, or a verify Kitman refused with its `code`. */
+/** Scripts a failed agent Step or Child Run, or a verify or host Step Kitman refused with its `code`. */
 export const scriptedFailure = (reason: string, code?: string) =>
   new ScriptedFailure(code === undefined ? { reason } : { reason, code })
 
@@ -1149,7 +1149,14 @@ export const testLoopTaking =
 
         if (result === undefined) return fallback(request, name)
 
-        if (result instanceof ScriptedFailure) return Effect.fail(new StepFailed({ step: name, reason: result.reason }))
+        if (result instanceof ScriptedFailure)
+          return Effect.fail(
+            new StepFailed({
+              step: name,
+              reason: result.reason,
+              ...(result.code === undefined ? undefined : { code: result.code })
+            })
+          )
 
         return Schema.decodeEffect(Schema.toCodecJson(step.result))(result).pipe(
           Effect.mapError(error => new StepFailed({ step: name, reason: error.message }))

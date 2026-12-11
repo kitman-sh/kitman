@@ -3771,6 +3771,64 @@
       "definitions": {}
     }
   },
+  "startGate": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          }
+        },
+        "required": ["missionId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "_tag": {
+                "type": "string",
+                "enum": ["Started"]
+              },
+              "taskId": {
+                "type": "string"
+              },
+              "stateId": {
+                "type": "string"
+              }
+            },
+            "required": ["_tag", "taskId", "stateId"],
+            "additionalProperties": true
+          },
+          {
+            "type": "object",
+            "properties": {
+              "_tag": {
+                "type": "string",
+                "enum": ["Left"]
+              },
+              "taskId": {
+                "type": "string"
+              },
+              "stateCategory": {
+                "type": "string"
+              }
+            },
+            "required": ["_tag", "taskId", "stateCategory"],
+            "additionalProperties": true
+          }
+        ]
+      },
+      "definitions": {}
+    }
+  },
   "openQuestion": {
     "request": {
       "dialect": "draft-2020-12",

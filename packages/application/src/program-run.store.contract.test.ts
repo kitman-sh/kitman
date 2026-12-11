@@ -1,5 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from '@effect/vitest'
+import { GateLeft, GateStarted } from '@kitman-sh/sdk/loop'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import {
@@ -15135,6 +15136,67 @@ contract('ProgramRunStore journal against Postgres', () => {
               moveGateToPickup: true
             })
           })
+        )
+
+        it.live(
+          "starts a ready gate through the gate's own check for the Missions its PM Run's Delivery Owner leads, and refuses the others",
+          () =>
+            Effect.gen(function* () {
+              const pm = yield* run(admit())
+              const lease = leaseOf(yield* run(claimRun(pm.id)))
+              const visionId = yield* run(visionOf('Gated'))
+              const startGate = (missionId: string) => withStore(store => store.startGate(lease, { missionId }))
+
+              yield* run(withDb(db => db.update(visions).set({ pmRunId: pm.id }).where(eq(visions.id, visionId))))
+
+              const readyGate = (name: string, more: { readonly leadId?: string; readonly visibility?: 'private' }) =>
+                Effect.gen(function* () {
+                  const missionId = yield* missionOf(name, {
+                    visionId,
+                    ...(more.visibility === undefined ? undefined : { visibility: more.visibility })
+                  })
+
+                  const gateTaskId = yield* taskOf(missionId)
+
+                  yield* withDb(db =>
+                    db
+                      .update(missions)
+                      .set({
+                        gateTaskId,
+                        gateReadyTaskId: gateTaskId,
+                        ...(more.leadId === undefined ? undefined : { leadId: more.leadId })
+                      })
+                      .where(eq(missions.id, missionId))
+                  )
+
+                  return { missionId, gateTaskId }
+                })
+
+              const stateOf = (taskId: string) =>
+                withDb(db => db.select({ stateId: tasks.stateId }).from(tasks).where(eq(tasks.id, taskId))).pipe(
+                  Effect.map(([task]) => task?.stateId)
+                )
+
+              const led = yield* run(readyGate('GateLed', { leadId: 'user-1' }))
+              const unled = yield* run(readyGate('GateUnled', {}))
+              const hidden = yield* run(readyGate('GateHidden', { leadId: 'user-1', visibility: 'private' }))
+              const unledState = yield* run(stateOf(unled.gateTaskId))
+              const hiddenState = yield* run(stateOf(hidden.gateTaskId))
+
+              expect(yield* run(startGate(led.missionId))).toEqual(
+                GateStarted.make({ taskId: led.gateTaskId, stateId: `${id}-team:Ready for agents` })
+              )
+              expect(yield* run(stateOf(led.gateTaskId))).toBe(`${id}-team:Ready for agents`)
+              expect(yield* run(startGate(led.missionId))).toEqual(
+                GateLeft.make({ taskId: led.gateTaskId, stateCategory: 'unstarted' })
+              )
+
+              expect(yield* failure(startGate(unled.missionId))).toBe('gate_start_not_allowed')
+              expect(yield* run(stateOf(unled.gateTaskId))).toBe(unledState)
+
+              expect(yield* failure(startGate(hidden.missionId))).toBe('not_found')
+              expect(yield* run(stateOf(hidden.gateTaskId))).toBe(hiddenState)
+            })
         )
       })
     })

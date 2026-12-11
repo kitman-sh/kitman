@@ -25,7 +25,7 @@ import { priorityValue, MilestoneId, MissionId, TaskId, TeamId, UserId, Workflow
 import { allRead, readersOf } from '../release-trigger'
 import { splitKind, splitOffsOf } from '../split-offs'
 import { postRunNote } from './artifacts'
-import { type ProgramLease, type StoreContext, requireGranted, unsettledStatuses } from './shared'
+import { type ProgramLease, type StoreContext, preferredPickup, requireGranted, unsettledStatuses } from './shared'
 
 export interface PlanTasksStore {
   /**
@@ -434,8 +434,7 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
         .where(and(eq(workflowStates.teamId, teamId), inArray(workflowStates.category, ['backlog', 'unstarted'])))
         .orderBy(asc(workflowStates.position))
 
-      const pickupState =
-        states.find(state => state.pickup && state.id === team?.defaultStateId) ?? states.find(state => state.pickup)
+      const pickupState = preferredPickup(states, team?.defaultStateId)
 
       if (pickupState !== undefined) return { id: pickupState.id, pickup: true }
 

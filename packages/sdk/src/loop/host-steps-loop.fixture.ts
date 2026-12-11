@@ -27,6 +27,7 @@ import {
   claimMissionPm,
   retryRun,
   pmRunOf,
+  startGate,
   openQuestion,
   releaseMissionPm,
   runResult,
@@ -143,6 +144,7 @@ export const hostStepsLoop = defineLoop({
         unclaimed: yield* releaseMissionPm('unclaimed', 'mission', 'child'),
         retried: yield* retryRun('retried', 'build-run', 'Retried once'),
         pmRun: yield* pmRunOf('pm-run', 'build-run', 'mission'),
+        gate: yield* startGate('gate', 'mission'),
         asked: yield* openQuestion('asked', {
           prompt: 'Ship it?',
           options: ['Yes', 'No'],

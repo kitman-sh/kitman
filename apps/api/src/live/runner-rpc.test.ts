@@ -39,7 +39,7 @@ import * as Schema from 'effect/Schema'
 import { ConnectionError, SqlError, UnknownError } from 'effect/sql/SqlError'
 import * as Stream from 'effect/Stream'
 import { RpcClient, RpcTest } from 'effect/rpc'
-import { hostSteps, MissionPmHeldBy, refusedStep, type KitmanHostStep } from '@kitman-sh/sdk/program'
+import { GateStarted, hostSteps, MissionPmHeldBy, refusedStep, type KitmanHostStep } from '@kitman-sh/sdk/program'
 import { AgentBindings } from '../auth/agent-actor'
 import { HeldWorkProtocols } from '../auth/client-protocol'
 import { BetterAuthService } from '../auth/auth'
@@ -905,6 +905,12 @@ describe('Runner RPC group', () => {
             answer: { pm: true },
             result: { pm: true }
           },
+          startGate: {
+            request: { missionId: 'mission-1' },
+            reaches: ['startGate', { missionId: 'mission-1' }],
+            answer: GateStarted.make({ taskId: 'gate-1', stateId: 'pickup' }),
+            result: GateStarted.make({ taskId: 'gate-1', stateId: 'pickup' })
+          },
           openQuestion: {
             request: {
               prompt: 'Ship it?',
@@ -1053,20 +1059,25 @@ describe('Runner RPC group', () => {
   it.effect.each([
     { hostStep: 'claimMissionPm', code: 'not_the_pm', status: 403 },
     { hostStep: 'releaseMissionPm', code: 'not_the_pm', status: 403 },
-    { hostStep: 'claimMissionPm', code: 'child_run_settled', status: 409 }
+    { hostStep: 'claimMissionPm', code: 'child_run_settled', status: 409 },
+    { hostStep: 'startGate', code: 'gate_start_not_allowed', status: 400 },
+    { hostStep: 'startGate', code: 'gate_not_ready', status: 400 },
+    { hostStep: 'startGate', code: 'no_pickup_state', status: 400 },
+    { hostStep: 'startGate', code: 'not_found', status: 404 }
   ] as const)(
     'answers $hostStep refused with $code and $status, which fails the Step rather than replaying it',
     ({ hostStep, code, status }) =>
       Effect.gen(function* () {
         const refusal = new ApplicationError(code, 'refused')
 
-        const store: Pick<ProgramRunStoreValue, 'claimMissionPm' | 'releaseMissionPm'> = {
+        const store: Pick<ProgramRunStoreValue, 'claimMissionPm' | 'releaseMissionPm' | 'startGate'> = {
           claimMissionPm: () => Effect.fail(refusal),
-          releaseMissionPm: () => Effect.fail(refusal)
+          releaseMissionPm: () => Effect.fail(refusal),
+          startGate: () => Effect.fail(refusal)
         }
 
         const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
-          // SAFETY: a store double; this call reaches only the Mission PM methods.
+          // SAFETY: a store double; this call reaches only the Mission PM methods and startGate.
           authorizeProgramLease: () => Effect.succeed(store as ProgramRunStoreValue)
         })
 

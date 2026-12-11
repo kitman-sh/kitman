@@ -490,4 +490,10 @@ export const rootRunOf = (tx: KitmanDb['Service'] | Transaction, run: typeof run
     return current.id
   })
 
+/** The Team's default state when it is a pickup state, else the first pickup state in the order given. */
+export const preferredPickup = <State extends { readonly id: string; readonly pickup: boolean }>(
+  states: readonly State[],
+  defaultStateId: string | null | undefined
+) => states.find(state => state.pickup && state.id === defaultStateId) ?? states.find(state => state.pickup)
+
 export const unsettledStatuses: readonly Run['status'][] = ['pending', 'running', 'blocked']

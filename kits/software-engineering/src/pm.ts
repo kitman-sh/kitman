@@ -18,7 +18,7 @@ import * as Effect from 'effect/Effect'
 import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
-import pmMission from './pm-mission'
+import pmMission, { startReadyGate } from './pm-mission'
 
 const Input = Schema.Struct({
   visionId: Schema.optional(Schema.String).annotate({ description: 'The Vision whose Missions the PM drives.' }),
@@ -44,6 +44,7 @@ export const pmEventTypes = [
   'mission.vision_changed',
   'mission.completed',
   'vision.status_changed',
+  'vision.owner_changed',
   runSettledEvent
 ] as const
 
@@ -224,6 +225,19 @@ export default defineLoop({
 
                 for (const id of Array.from(driving.keys()))
                   yield* stop(id, 'Its Vision was canceled', event.occurredAt)
+              }
+
+              return
+            }
+
+            // pm-mission reads its Mission's Events only, so the PM checks its gates on a change of Vision owner.
+            case 'vision.owner_changed': {
+              if (visionId === undefined || text(data.visionId) !== visionId) return
+
+              for (const id of driving.keys()) {
+                const mission = yield* getMission(`owner:${id}:${event.sequence}`, id)
+
+                if (mission.gateReady) yield* startReadyGate(`gate:${id}:${event.sequence}`, id, event.occurredAt)
               }
 
               return
