@@ -162,6 +162,7 @@ export const kitmanErrorClasses = [
   'PmMissionInVision',
   'PmNotAllowed',
   'PmNotOn',
+  'PmQuestionRefused',
   'PmSubjectClosed',
   'PmSubjectMissing',
   'ProgramRefused',

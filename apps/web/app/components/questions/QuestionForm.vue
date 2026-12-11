@@ -81,6 +81,9 @@ const hint = computed(() => {
   <div ref="root" class="kitman-question" @keydown="onKey">
     <QuestionsPromptMarkdown :text="view.prompt" class="kitman-question-prompt" />
     <QuestionsSplitProposal v-if="view.split" :split="view.split" />
+    <p v-if="view.pm" data-question-pm class="text-sm text-muted">
+      {{ view.pm.kind }}, asked by <NuxtLink :to="`/runs/${view.pm.askedByRunId}`" class="underline">its PM</NuxtLink>.
+    </p>
     <p v-if="view.humanOnly" data-question-human-only class="text-sm text-muted">
       Only a person may answer this<template v-if="view.refusedOperation">: Kitman refused the agent {{ view.refusedOperation }}</template>.
     </p>

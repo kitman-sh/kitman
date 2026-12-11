@@ -1,7 +1,7 @@
 import type { Run } from '@kitman/core'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { missions, runs, visions } from '@kitman/db'
-import { readableMission, readableTeam, readableVision } from '@kitman/db/team-reader'
+import { readableMission, readableRun, readableVision } from '@kitman/db/team-reader'
 import { and, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
@@ -168,11 +168,7 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
           .select()
           .from(runs)
           .where(
-            and(
-              eq(runs.id, runId),
-              eq(runs.workspaceId, caller.workspaceId),
-              readableTeam(runs.teamId, { person: reader.person })
-            )
+            and(eq(runs.id, runId), eq(runs.workspaceId, caller.workspaceId), readableRun({ person: reader.person }))
           )
           .limit(1)
 

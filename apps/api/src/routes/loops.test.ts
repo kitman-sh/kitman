@@ -765,6 +765,70 @@ describe('Run Question routes', () => {
       expect(answered).toMatchObject({ questionId: question.id, answeredByUserId: 'user-1' })
     })
   )
+
+  it.effect("refuses the Run's requester an answer to a Question addressed to someone else", () =>
+    Effect.gen(function* () {
+      const run: Run = {
+        id: 'run-1',
+        workspaceId: 'workspace-1',
+        loopId: 'pm',
+        resourceVersion: 1,
+        status: 'running',
+        trigger: {
+          event: 'manual.requested',
+          eventId: 'event-1',
+          occurredAt: ingress.event.occurredAt,
+          metadata: { requestedByUserId: 'user-1' }
+        },
+        state: { stepStates: [], resultMetadata: {} },
+        createdAt: '2026-08-23T00:00:00.000Z',
+        updatedAt: '2026-08-23T00:00:00.000Z'
+      }
+
+      const question: Question = {
+        id: 'question-1',
+        workspaceId: run.workspaceId,
+        runId: run.id,
+        stepKey: 'scope',
+        waitId: 'wait-1',
+        prompt: 'Narrow the Mission?',
+        responderPolicy: { eligibleMemberIds: ['user-lead'], allowWorkspaceAdmins: true },
+        status: 'open',
+        createdAt: run.createdAt,
+        updatedAt: run.updatedAt
+      }
+
+      let answered = false
+
+      const context = baseContext().pipe(
+        Context.add(
+          RunService,
+          // SAFETY: test double; only the members this test exercises are provided.
+          RunService.of({ get: () => Effect.succeed(run), getQuestion: () => Effect.succeed(question) } as never)
+        ),
+        Context.add(
+          ProgramRunStore,
+          // SAFETY: test double; only the members this test exercises are provided.
+          ProgramRunStore.of({ answerQuestion: () => Effect.sync(() => ((answered = true), question)) } as never)
+        )
+      )
+
+      const app = yield* routeApp(context)
+
+      const response = yield* Effect.promise(() =>
+        app.handle(
+          new Request(`http://localhost/v1/runs/${run.id}/questions/${question.id}/answer`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: encodeJsonStringSync({ value: 'Narrow', idempotencyKey: 'answer-1' })
+          })
+        )
+      )
+
+      expect(response.status).toBe(403)
+      expect(answered).toBe(false)
+    })
+  )
 })
 
 describe('Answering a split Question', () => {

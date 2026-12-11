@@ -1,5 +1,5 @@
 import { runs, runVerifications, stepAttempts } from './schema'
-import { readableTeam, type TeamReaderValue } from './team-reader'
+import { readableRunAs, type TeamReaderValue } from './team-reader'
 import { inArray, or, sql, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 
@@ -18,8 +18,8 @@ export type ReadableTeam = (teamId: SQL, run: string) => SQL
 
 const readableBy =
   (reader: TeamReaderValue | undefined): ReadableTeam =>
-  teamId =>
-    readableTeam(teamId, reader) ?? sql`true`
+  (_, run) =>
+    readableRunAs(run, reader) ?? sql`true`
 
 const readableAs = (alias: string, readable: ReadableTeam) => readable(sql.raw(`${alias}.team_id`), alias)
 

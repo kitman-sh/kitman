@@ -1,0 +1,287 @@
+import { tokenTotal, type TokenTotal } from '@kitman/core'
+import { decodeJsonStringSync } from '@kitman/core/json'
+import { missions, pmRuns, runJournalActivities, runs, stepAttempts, taskReleases, tasks, visions } from '@kitman/db'
+import { readableMission, readableTeam, readableVision, TeamReader } from '@kitman/db/team-reader'
+import { ActionEntry } from '@kitman-sh/sdk/loop'
+import { and, desc, eq, inArray, isNotNull, isNull, like, or, sql } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+import { ApplicationError, ApplicationNotFoundError } from './errors'
+import type { Transaction } from './program-journal'
+import type { PmSubject } from './pm'
+
+/** The Loop each PM Child Run runs. */
+const pmMissionLoop = 'pm-mission'
+
+export type PmState = 'off' | 'running' | 'paused'
+
+export type PmAction = ActionEntry & { readonly runId: string }
+
+export type PmSpend = {
+  /** Tokens of the subject's PM Runs and of the Child Runs driving Missions the reader can see. */
+  readonly tokens: TokenTotal
+  /** Agent Step attempts of those Runs that ended with no token report; any makes the spend incomplete. */
+  readonly unreportedAttempts: number
+  /** Tasks released into those Missions while a PM Run of the subject was on. */
+  readonly releasedTasks: number
+  readonly perTask: (TokenTotal & { readonly incomplete: boolean }) | 'none yet'
+}
+
+export type PmShow = {
+  readonly state: PmState
+  readonly runId: string | null
+  readonly actions: { readonly items: readonly PmAction[]; readonly nextCursor?: string }
+  readonly spend: PmSpend
+}
+
+export type PmShowRequest = {
+  readonly workspaceId: string
+  readonly subject: PmSubject
+  readonly cursor?: string | undefined
+  readonly limit?: number | undefined
+}
+
+const defaultLimit = 50
+
+const zero: TokenTotal = { input: '0', output: '0', cached: '0' }
+
+const invalidCursor = () => new ApplicationError('invalid_cursor', 'The cursor is invalid')
+
+const ActionCursor = Schema.Tuple([Schema.String, Schema.String, Schema.String, Schema.Finite])
+
+type JournalPosition = { readonly at: string; readonly runId: string; readonly name: string; readonly attempt: number }
+
+const encodeCursor = (position: JournalPosition) =>
+  Buffer.from(JSON.stringify([position.at, position.runId, position.name, position.attempt]), 'utf8').toString(
+    'base64url'
+  )
+
+const decodeCursor = (cursor: string) =>
+  Effect.try({
+    try: () => decodeJsonStringSync(Buffer.from(cursor, 'base64url').toString('utf8')),
+    catch: invalidCursor
+  }).pipe(
+    Effect.flatMap(payload => Schema.decodeUnknownEffect(ActionCursor)(payload)),
+    Effect.mapError(invalidCursor)
+  )
+
+const isJournaledAction = Schema.is(Schema.TaggedStruct('Success', { value: ActionEntry }))
+
+/** The subject as the reader may see it, with the PM Run that drives it now and where its PM Runs are recorded. */
+const subjectOf = (tx: Transaction, workspaceId: string, subject: PmSubject) =>
+  Effect.gen(function* () {
+    const reader = yield* TeamReader
+
+    if (subject.kind === 'vision') {
+      const [vision] = yield* tx
+        .select({ pmRunId: visions.pmRunId })
+        .from(visions)
+        .where(
+          and(eq(visions.id, subject.id), eq(visions.workspaceId, workspaceId), readableVision(visions.id, reader))
+        )
+        .limit(1)
+
+      if (vision === undefined) return yield* new ApplicationNotFoundError('Vision not found')
+
+      return { pmRunId: vision.pmRunId, own: eq(pmRuns.visionId, subject.id), drivers: eq(pmRuns.visionId, subject.id) }
+    }
+
+    const [mission] = yield* tx
+      .select({ pmRunId: missions.pmRunId, visionId: missions.visionId, visionPmRunId: visions.pmRunId })
+      .from(missions)
+      .leftJoin(visions, and(eq(visions.id, missions.visionId), readableVision(visions.id, reader)))
+      .where(
+        and(eq(missions.id, subject.id), eq(missions.workspaceId, workspaceId), readableMission(missions.id, reader))
+      )
+      .limit(1)
+
+    if (mission === undefined) return yield* new ApplicationNotFoundError('Mission not found')
+
+    // A Mission in a Vision has no PM of its own: its Vision's PM Runs drive it, and their Child Runs for it are its.
+    return {
+      pmRunId: mission.visionId === null ? mission.pmRunId : mission.visionPmRunId,
+      own: eq(pmRuns.missionId, subject.id),
+      drivers:
+        mission.visionId === null
+          ? eq(pmRuns.missionId, subject.id)
+          : or(eq(pmRuns.missionId, subject.id), eq(pmRuns.visionId, mission.visionId))
+    }
+  })
+
+/**
+ * A Vision's or Mission's PM as the reader may see it: whether one is on, its actions newest first, and its token spend
+ * total and per Task released while one was on. Spend, released Tasks and actions all count over the same Missions:
+ * the Vision's the reader can see, or the Mission itself.
+ */
+export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
+  Effect.gen(function* () {
+    const reader = yield* TeamReader
+    const { workspaceId, subject } = request
+    const found = yield* subjectOf(tx, workspaceId, subject)
+    const after = request.cursor === undefined ? undefined : yield* decodeCursor(request.cursor)
+    const limit = request.limit ?? defaultLimit
+
+    const readable = yield* tx
+      .select({ id: missions.id })
+      .from(missions)
+      .where(
+        and(
+          eq(missions.workspaceId, workspaceId),
+          subject.kind === 'vision' ? eq(missions.visionId, subject.id) : eq(missions.id, subject.id),
+          readableMission(missions.id, reader)
+        )
+      )
+
+    const missionIds = readable.map(row => row.id)
+
+    const recorded = yield* tx
+      .select({ runId: pmRuns.runId, own: sql<boolean>`${found.own}` })
+      .from(pmRuns)
+      .where(and(eq(pmRuns.workspaceId, workspaceId), found.drivers))
+
+    const driverIds = recorded.map(row => row.runId)
+
+    const children =
+      driverIds.length === 0 || missionIds.length === 0
+        ? []
+        : yield* tx
+            .select({ id: runs.id })
+            .from(runs)
+            .where(
+              and(
+                inArray(runs.parentRunId, driverIds),
+                eq(runs.loopId, pmMissionLoop),
+                inArray(sql<string>`${runs.inputJson}->>'missionId'`, missionIds)
+              )
+            )
+
+    const counted = [...recorded.filter(row => row.own).map(row => row.runId), ...children.map(row => row.id)]
+
+    const [spent] =
+      counted.length === 0
+        ? []
+        : yield* tx
+            .select({
+              // As text: a sum can pass what a JS number holds exactly.
+              input: sql<string>`coalesce(sum(${stepAttempts.inputTokens}) FILTER (WHERE ${stepAttempts.tokensReported}), 0)::text`,
+              output: sql<string>`coalesce(sum(${stepAttempts.outputTokens}) FILTER (WHERE ${stepAttempts.tokensReported}), 0)::text`,
+              cached: sql<string>`coalesce(sum(${stepAttempts.cachedTokens}) FILTER (WHERE ${stepAttempts.tokensReported}), 0)::text`,
+              unreported: sql<number>`(count(*) FILTER (WHERE ${stepAttempts.tokensReported} IS NOT TRUE AND (${stepAttempts.status} IN ('completed', 'failed') OR (${stepAttempts.status} = 'canceled' AND ${stepAttempts.startedAt} IS NOT NULL))))::int`
+            })
+            .from(stepAttempts)
+            .where(and(inArray(stepAttempts.runId, counted), isNotNull(stepAttempts.deferredName)))
+
+    const tokens = tokenTotal([spent]) ?? zero
+    const unreportedAttempts = spent?.unreported ?? 0
+
+    const windowIds = recorded.filter(row => row.own || subject.kind === 'mission').map(row => row.runId)
+
+    // released_at is UTC without a zone; a PM Run's window counts paused time too.
+    const onWhile =
+      windowIds.length === 0
+        ? undefined
+        : sql`EXISTS (SELECT 1 FROM ${pmRuns} AS pm_window WHERE pm_window.run_id IN (${sql.join(
+            windowIds.map(runId => sql`${runId}`),
+            sql`, `
+          )}) AND (${taskReleases.releasedAt} AT TIME ZONE 'UTC') >= pm_window.started_at AND (pm_window.ended_at IS NULL OR (${taskReleases.releasedAt} AT TIME ZONE 'UTC') <= pm_window.ended_at))`
+
+    const [released] =
+      onWhile === undefined || missionIds.length === 0
+        ? [{ count: 0 }]
+        : yield* tx
+            .select({ count: sql<number>`count(DISTINCT ${taskReleases.taskId})::int` })
+            .from(taskReleases)
+            .innerJoin(tasks, eq(tasks.id, taskReleases.taskId))
+            .where(
+              and(
+                eq(taskReleases.workspaceId, workspaceId),
+                inArray(taskReleases.missionId, missionIds),
+                isNull(taskReleases.revertedAt),
+                readableTeam(tasks.teamId, reader),
+                onWhile
+              )
+            )
+
+    const releasedTasks = released?.count ?? 0
+
+    const entry = sql`${runJournalActivities.exitJson}->'value'`
+    const entryAt = sql<string>`${entry}->>'at'`
+    const position = sql`(${entryAt}, ${runJournalActivities.runId}, ${runJournalActivities.name}, ${runJournalActivities.attempt})`
+
+    // A PM Run journals actions about every Mission it drives; only those about readable Missions show.
+    const aboutReadableMission =
+      missionIds.length === 0
+        ? sql`${entry}->'subject'->>'type' IS DISTINCT FROM 'mission'`
+        : sql`(${entry}->'subject'->>'type' IS DISTINCT FROM 'mission' OR ${entry}->'subject'->>'id' IN (${sql.join(
+            missionIds.map(missionId => sql`${missionId}`),
+            sql`, `
+          )}))`
+
+    const journaled =
+      counted.length === 0
+        ? []
+        : yield* tx
+            .select({
+              runId: runJournalActivities.runId,
+              name: runJournalActivities.name,
+              attempt: runJournalActivities.attempt,
+              at: entryAt,
+              exit: runJournalActivities.exitJson
+            })
+            .from(runJournalActivities)
+            .where(
+              and(
+                inArray(runJournalActivities.runId, counted),
+                like(runJournalActivities.name, 'action/%'),
+                // Entries of a version this reader does not know are skipped.
+                sql`${runJournalActivities.exitJson}->>'_tag' = 'Success'`,
+                sql`${entry}->>'v' = '1'`,
+                aboutReadableMission,
+                after === undefined
+                  ? undefined
+                  : sql`${position} < (${after[0]}, ${after[1]}, ${after[2]}, ${after[3]})`
+              )
+            )
+            .orderBy(
+              desc(entryAt),
+              desc(runJournalActivities.runId),
+              desc(runJournalActivities.name),
+              desc(runJournalActivities.attempt)
+            )
+            .limit(limit + 1)
+
+    const page = journaled.slice(0, limit)
+    const last = journaled.length > limit ? page.at(-1) : undefined
+
+    const actions = page.flatMap(row => (isJournaledAction(row.exit) ? [{ ...row.exit.value, runId: row.runId }] : []))
+
+    const [current] =
+      found.pmRunId === null
+        ? []
+        : yield* tx.select({ pausedAt: runs.pausedAt }).from(runs).where(eq(runs.id, found.pmRunId)).limit(1)
+
+    const state: PmState = found.pmRunId === null ? 'off' : current?.pausedAt != null ? 'paused' : 'running'
+
+    return {
+      state,
+      runId: found.pmRunId,
+      actions: {
+        items: actions,
+        ...(last === undefined ? undefined : { nextCursor: encodeCursor(last) })
+      },
+      spend: {
+        tokens,
+        unreportedAttempts,
+        releasedTasks,
+        perTask:
+          releasedTasks === 0
+            ? 'none yet'
+            : {
+                input: (BigInt(tokens.input) / BigInt(releasedTasks)).toString(),
+                output: (BigInt(tokens.output) / BigInt(releasedTasks)).toString(),
+                cached: (BigInt(tokens.cached) / BigInt(releasedTasks)).toString(),
+                incomplete: unreportedAttempts > 0
+              }
+      }
+    } satisfies PmShow
+  })

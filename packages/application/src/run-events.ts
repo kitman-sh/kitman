@@ -1,5 +1,6 @@
 import {
   canonicalSha256,
+  questionSettledEvent,
   runFailedEvent,
   runQuestionAskedEvent,
   runSettledEvent,
@@ -205,6 +206,30 @@ export const runQuestionAskedIn = (
       })
     )
   )
+
+/** How a Question `openQuestion` opened ended: a person or full auto answered it, its default was taken, or its Run ended. */
+export type QuestionSettlement =
+  | { readonly status: 'answered' | 'defaulted'; readonly answer: string; readonly by: 'person' | 'default' | 'auto' }
+  | { readonly status: 'canceled' }
+
+/** Records `question.settled` for a Question `openQuestion` opened, correlated by its Run. */
+export const questionSettledIn = (
+  tx: Transaction,
+  run: RunRow,
+  question: { readonly id: string; readonly name: string; readonly at: Date },
+  settlement: QuestionSettlement
+) =>
+  Effect.gen(function* () {
+    const event = runEvent(run, {
+      eventType: questionSettledEvent,
+      at: question.at,
+      occurrence: question.id,
+      subjects: {},
+      data: { questionId: question.id, runId: run.id, name: question.name, ...settlement }
+    })
+
+    yield* intakeIn(tx, yield* storeEventIn(tx, { ...event, correlation: { runId: run.id } }))
+  })
 
 const terminalStatuses: readonly string[] = ['completed', 'failed', 'canceled', 'expired']
 

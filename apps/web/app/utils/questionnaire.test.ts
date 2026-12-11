@@ -36,6 +36,17 @@ describe('questionView', () => {
     expect(questionView(question())).not.toHaveProperty('humanOnly')
   })
 
+  test("carries a PM's decision kind and the PM Run that asked to the form", () => {
+    const view = questionView(
+      question({
+        pm: { kind: 'mission_scope', recommendation: 'Narrow', reason: 'Two weeks saved.', askedByRunId: 'pm-run-1' }
+      })
+    )
+
+    expect(view.pm).toEqual({ kind: "A Mission's scope", askedByRunId: 'pm-run-1' })
+    expect(questionView(question())).not.toHaveProperty('pm')
+  })
+
   test('carries the split a Question records to the form', () => {
     const split = {
       taskId: 'task-1',

@@ -905,6 +905,28 @@ describe('Runner RPC group', () => {
             answer: { pm: true },
             result: { pm: true }
           },
+          openQuestion: {
+            request: {
+              prompt: 'Ship it?',
+              options: ['Yes', 'No'],
+              recommended: 'Yes',
+              recommendationReason: 'Ready',
+              to: 'user-2'
+            },
+            reaches: [
+              'openQuestion',
+              's',
+              {
+                prompt: 'Ship it?',
+                options: ['Yes', 'No'],
+                recommended: 'Yes',
+                recommendationReason: 'Ready',
+                to: 'user-2'
+              }
+            ],
+            answer: { questionId: 'question-1', runId: 'run-1' },
+            result: { questionId: 'question-1', runId: 'run-1' }
+          },
           startChild: {
             request: { loop: 'build', input: { taskId: 'task-1' }, constraints: ['No new dependencies'] },
             reaches: [

@@ -362,7 +362,9 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       timeoutMillis: Schema.optional(Schema.Finite),
       deferredName: Schema.String,
       /** The Run may ask nobody: Kitman refuses the Question with NeedsDecision before storing it. */
-      questions: Schema.optionalKey(Schema.Literal('refuse'))
+      questions: Schema.optionalKey(Schema.Literal('refuse')),
+      /** The one person it is addressed to, who must be able to see the Run. */
+      to: Schema.optionalKey(Schema.String)
     },
     success: Schema.Struct({ questionId: Schema.String }),
     error: RunnerRpcError

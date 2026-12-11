@@ -2,7 +2,7 @@ import { runMiniGraph, runStepStates, type RunDisplayState, type RunList } from 
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
 import { cursorInstantOf } from '@kitman/db/cursor-instant'
-import { readableTeam, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
+import { readableRun, readableRunAs, readableTeam, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
 import { kitVersions, teams, questions, runs, tasks, workUnits } from '@kitman/db'
 import {
   and,
@@ -75,7 +75,7 @@ const displayFacts = (online: readonly OnlineRunner[], reader: TeamReaderValue |
 
   const asked = sql`exists (select 1 from ${questions} where ${questions.runId} = ${runs.id} and ${questions.status} = 'open')`
 
-  const readableBelow = (child: string) => readableTeam(sql.raw(`${child}.team_id`), reader) ?? sql`true`
+  const readableBelow = (child: string) => readableRunAs(child, reader) ?? sql`true`
 
   // An unsettled Run below the reader may read, reached through such Runs, has an open Question, as `questionsBelow` reads.
   const askedBelow = sql`exists (with recursive below as (select child_runs.id from ${runs} as child_runs where child_runs.parent_run_id = ${runs.id} and child_runs.status in ('pending', 'running', 'blocked') and ${readableBelow('child_runs')} union all select deeper_runs.id from ${runs} as deeper_runs join below on deeper_runs.parent_run_id = below.id where deeper_runs.status in ('pending', 'running', 'blocked') and ${readableBelow('deeper_runs')}) select 1 from below join ${questions} on ${questions.runId} = below.id where ${questions.status} = 'open')`
@@ -179,7 +179,7 @@ export const listRuns = (
       .where(
         and(
           eq(runs.workspaceId, input.workspaceId),
-          readableTeam(runs.teamId, reader),
+          readableRun(reader),
           isNull(runs.parentRunId),
           input.loop === undefined ? undefined : eq(runs.loopId, input.loop),
           input.teamId === undefined ? undefined : eq(runs.teamId, input.teamId),

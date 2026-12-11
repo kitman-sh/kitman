@@ -576,6 +576,44 @@ export type PmStart = { readonly idempotencyKey?: string }
 /** A Vision's or Mission's PM Run, as turning the PM on or off leaves it. */
 export type PmRunStarted = { readonly runId: string; readonly status: string }
 
+/** A PM's journaled action, version 1, with the Run that took it. */
+export type PmAction = {
+  readonly v: number
+  readonly at: string
+  readonly kind: string
+  readonly subject: { readonly type: string; readonly id: string }
+  readonly reason: string
+  readonly runId: string
+}
+
+export type PmTokens = { readonly input: string; readonly output: string; readonly cached: string }
+
+/** A Vision's or Mission's PM as you may see it: its state, its actions newest first, and its token spend. */
+export type PmShow = {
+  readonly state: 'off' | 'running' | 'paused'
+  readonly runId: string | null
+  readonly actions: { readonly items: readonly PmAction[]; readonly nextCursor?: string }
+  readonly spend: {
+    readonly tokens: PmTokens
+    /** Agent Step attempts that ended with no token report; the spend is incomplete while any are. */
+    readonly unreportedAttempts: number
+    readonly releasedTasks: number
+    readonly perTask: (PmTokens & { readonly incomplete: boolean }) | 'none yet'
+  }
+}
+
+export type PmShowOptions = { readonly cursor?: string; readonly limit?: number }
+
+const pmPageQuery = (options: PmShowOptions) => {
+  const search = new URLSearchParams()
+
+  if (options.limit !== undefined) search.set('limit', String(options.limit))
+
+  if (options.cursor !== undefined) search.set('cursor', options.cursor)
+
+  return search.size === 0 ? '' : `?${search.toString()}`
+}
+
 export type Measure = (typeof MeasureViewSchema)['Encoded']
 
 export type MeasureList = (typeof MeasureListSchema)['Encoded']
@@ -2081,6 +2119,30 @@ export class KitmanEffectClient {
       'unlinkVisionMission',
       `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/missions/${segment(missionId)}`,
       { method: 'DELETE', headers: this.headers() }
+    )
+  }
+
+  showVisionPm(
+    workspaceId: string,
+    visionId: string,
+    options: PmShowOptions = {}
+  ): Effect.Effect<PmShow, KitmanClientError> {
+    return this.request(
+      'showVisionPm',
+      `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/pm${pmPageQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  showMissionPm(
+    workspaceId: string,
+    missionId: string,
+    options: PmShowOptions = {}
+  ): Effect.Effect<PmShow, KitmanClientError> {
+    return this.request(
+      'showMissionPm',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/pm${pmPageQuery(options)}`,
+      { headers: this.headers() }
     )
   }
 

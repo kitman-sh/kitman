@@ -1,3 +1,5 @@
+import { Atom } from '@effect/atom-vue'
+import type { PmShow, PmTokens } from '@kitman-sh/sdk/effect'
 import { kitmanRuntime, withApi } from './kitman-atoms'
 
 export type PmSubjectRef = { readonly workspaceId: string; readonly kind: 'vision' | 'mission'; readonly id: string }
@@ -17,3 +19,43 @@ export const stopPmAtom = kitmanRuntime.fn((subject: PmSubjectRef) =>
       : api.stopMissionPm(subject.workspaceId, subject.id)
   )
 )
+
+const showPm = (subject: PmSubjectRef, cursor?: string) =>
+  withApi(api =>
+    subject.kind === 'vision'
+      ? api.showVisionPm(subject.workspaceId, subject.id, cursor === undefined ? {} : { cursor })
+      : api.showMissionPm(subject.workspaceId, subject.id, cursor === undefined ? {} : { cursor })
+  )
+
+/** A Vision's or Mission's PM, keyed `<workspaceId>:<kind>:<id>`: its state, first page of actions and spend. */
+export const pmShowAtom = Atom.family((key: string) => {
+  const [workspaceId = '', kind, id = ''] = key.split(':')
+
+  return kitmanRuntime.atom(showPm({ workspaceId, kind: kind === 'vision' ? 'vision' : 'mission', id }))
+})
+
+export const pmShowKey = (subject: PmSubjectRef) => `${subject.workspaceId}:${subject.kind}:${subject.id}`
+
+/** A later page of the PM's actions. */
+export const pmActionsPageAtom = kitmanRuntime.fn((page: PmSubjectRef & { readonly cursor: string }) =>
+  showPm(page, page.cursor)
+)
+
+const tokenWords = (tokens: PmTokens) =>
+  [tokens.input, tokens.output, tokens.cached]
+    .map((count, index) => `${BigInt(count).toLocaleString('en-US')} ${['input', 'output', 'cached'][index]}`)
+    .join(', ')
+
+/** The PM's spend as the panel words it. */
+export const pmSpendLines = (spend: PmShow['spend']) => ({
+  total: `${tokenWords(spend.tokens)}${
+    spend.unreportedAttempts > 0
+      ? `; incomplete: ${spend.unreportedAttempts === 1 ? '1 Step attempt' : `${spend.unreportedAttempts} Step attempts`} reported no tokens`
+      : ''
+  }`,
+  released: String(spend.releasedTasks),
+  perTask:
+    spend.perTask === 'none yet'
+      ? 'none yet'
+      : `${tokenWords(spend.perTask)}${spend.perTask.incomplete ? ' (incomplete)' : ''}`
+})

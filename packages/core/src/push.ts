@@ -15,12 +15,18 @@ const pushEventKinds = {
   run_done: ['run_finished', 'review_ready']
 } as const satisfies Record<PushEvent, readonly NotificationKind[]>
 
-export const pushEventOf = (kind: NotificationKind): PushEvent | undefined =>
-  PushEvents.find(event => {
-    const kinds: readonly NotificationKind[] = pushEventKinds[event]
+/** What a PM's Runs, and the Runs they start, never push: their Questions alone reach a device. */
+const pmQuietKinds: readonly NotificationKind[] = ['run_failed', 'run_finished', 'no_runner']
 
-    return kinds.includes(kind)
-  })
+/** The push a Notification's kind makes, if any; `fromPm` when it is about a PM's Run or a Run one started. */
+export const pushEventOf = (kind: NotificationKind, origin?: { readonly fromPm?: boolean }): PushEvent | undefined =>
+  origin?.fromPm === true && pmQuietKinds.includes(kind)
+    ? undefined
+    : PushEvents.find(event => {
+        const kinds: readonly NotificationKind[] = pushEventKinds[event]
+
+        return kinds.includes(kind)
+      })
 
 /**
  * Kitman's worker posts to the endpoint, so only the push services browsers use are taken: an address the worker

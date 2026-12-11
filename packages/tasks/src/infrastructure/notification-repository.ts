@@ -12,7 +12,7 @@ import {
   workFollows
 } from '@kitman/db'
 import { memorySubjectReviewer } from '@kitman/db/memory-reviewer'
-import { readableMission, readableTeam } from '@kitman/db/team-reader'
+import { readableMission, readableRun, readableTeam } from '@kitman/db/team-reader'
 import { and, desc, eq, inArray, isNull, not, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -82,7 +82,7 @@ const reviewsMemory = sql`(${notifications.kind} <> 'memory_proposed' OR EXISTS 
 const readableSubject = (userId: string) => {
   const reader = { person: userId }
 
-  return sql`NOT EXISTS (SELECT 1 FROM ${tasks} WHERE ${tasks.id} = ${notifications.subjectId} AND NOT ${readableTeam(tasks.teamId, reader)}) AND NOT EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.id} = ${notifications.subjectId} AND NOT ${readableTeam(runs.teamId, reader)}) AND NOT EXISTS (SELECT 1 FROM ${missionUpdates} WHERE ${missionUpdates.id} = ${notifications.subjectId} AND NOT ${readableMission(missionUpdates.missionId, reader)}) AND (${notifications.subjectKind} <> 'mission' OR ${readableMission(notifications.subjectId, reader)})`
+  return sql`NOT EXISTS (SELECT 1 FROM ${tasks} WHERE ${tasks.id} = ${notifications.subjectId} AND NOT ${readableTeam(tasks.teamId, reader)}) AND NOT EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.id} = ${notifications.subjectId} AND NOT ${readableRun(reader)}) AND NOT EXISTS (SELECT 1 FROM ${missionUpdates} WHERE ${missionUpdates.id} = ${notifications.subjectId} AND NOT ${readableMission(missionUpdates.missionId, reader)}) AND (${notifications.subjectKind} <> 'mission' OR ${readableMission(notifications.subjectId, reader)})`
 }
 
 const shownTo = (recipient: { readonly workspaceId: string; readonly userId: string; readonly hidden?: Hidden }) => {
@@ -109,7 +109,7 @@ export const NotificationRepositoryLive = Layer.effect(
       inserted: readonly { readonly id: string; readonly recipientUserId: string }[]
     ) =>
       Effect.gen(function* () {
-        const event = pushEventOf(draft.kind)
+        const event = pushEventOf(draft.kind, { fromPm: draft.fromPm === true })
 
         if (event === undefined || inserted.length === 0) return
 

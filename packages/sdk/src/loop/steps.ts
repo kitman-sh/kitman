@@ -250,6 +250,8 @@ export type QuestionLaunch = Launch &
     readonly humanOnly?: true
     /** The Run may ask nobody: Kitman refuses the Question with NeedsDecision before storing it. */
     readonly questions?: QuestionsPolicy
+    /** The one person, who can see the Run, it is addressed to, who alone is told and may answer, besides admins. */
+    readonly to?: string
   }
 
 export type VerificationLaunch = Launch & {
@@ -760,6 +762,12 @@ type Fallback<Value> = {
    * `default`, `auto` and `unattendedAuto` are never taken.
    */
   readonly humanOnly?: boolean
+  /**
+   * The user id of one person who can see the Run to address it to: they alone are told and may answer it, besides
+   * Workspace admins, and the Run's requester may not unless it is them. Kitman refuses anyone who cannot see the Run,
+   * naming why. The Run's Delivery Owner when left out.
+   */
+  readonly to?: string
 }
 
 /** The answer the Loop would pick and why, in one or two sentences. */
@@ -881,6 +889,7 @@ const putQuestion = <Success extends Schema.Constraint>(
           ? undefined
           : { timeoutMillis: Duration.toMillis(Duration.fromInputUnsafe(question.timeout)) }),
         ...(questions === undefined ? undefined : { questions }),
+        ...(question.to === undefined ? undefined : { to: question.to }),
         token
       })
     )
@@ -945,7 +954,8 @@ const askStructured = <A>(name: string, question: StructuredQuestion<A>) =>
           : { unattendedAuto: yield* declared('full-auto answer', question.unattendedAuto, true) }),
         ...(question.evidence === undefined ? undefined : { evidence: question.evidence }),
         ...(question.humanOnly === undefined ? undefined : { humanOnly: question.humanOnly }),
-        ...(question.timeout === undefined ? undefined : { timeout: question.timeout })
+        ...(question.timeout === undefined ? undefined : { timeout: question.timeout }),
+        ...(question.to === undefined ? undefined : { to: question.to })
       },
       structuredAnswerDeferred(name)
     )

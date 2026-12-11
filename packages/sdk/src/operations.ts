@@ -1232,6 +1232,24 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: 'Take a Mission out of a Vision; it then serves none.'
   },
   {
+    name: 'showVisionPm',
+    parameters: ['workspaceId', 'visionId', 'options'],
+    namespacePath: ['visions', 'pm', 'show'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary:
+      "Show a Vision's PM: off, running or paused and its Run; its actions with reasons, newest first, paged with a cursor; and its token spend, total and per Task released while a PM was on, over the Missions you can see."
+  },
+  {
+    name: 'showMissionPm',
+    parameters: ['workspaceId', 'missionId', 'options'],
+    namespacePath: ['missions', 'pm', 'show'],
+    tags: ['tasks'],
+    readOnly: true,
+    summary:
+      "Show a Mission's PM: off, running or paused and its Run; its actions with reasons, newest first, from the Child Runs that drove it; and its token spend, total and per Task released into it while a PM was on."
+  },
+  {
     name: 'startVisionPm',
     parameters: ['workspaceId', 'visionId', 'input'],
     namespacePath: ['visions', 'pm', 'start'],

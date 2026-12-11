@@ -15,7 +15,7 @@ import {
   type RunnerLack
 } from '@kitman/core/run-queue'
 import { runnerReplicas, runnerTeamGrants, runners, runs, runVerifications, tasks, teams, workUnits } from '@kitman/db'
-import { readableTeam, TeamReader } from '@kitman/db/team-reader'
+import { readableRun, TeamReader } from '@kitman/db/team-reader'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
 import { and, asc, eq, gt, gte, inArray, isNotNull, ne, or, sql } from 'drizzle-orm'
@@ -506,7 +506,7 @@ export const runsHeldBy = (
             workspaceId: runs.workspaceId,
             teamId: runs.teamId,
             privateTeam: sql<boolean>`coalesce(${teams.visibility} = 'private', false)`,
-            readable: sql<boolean>`${readableTeam(runs.teamId, reader) ?? sql`true`}`
+            readable: sql<boolean>`${readableRun(reader) ?? sql`true`}`
           })
           .from(workUnits)
           .innerJoin(runnerReplicas, eq(runnerReplicas.id, workUnits.leaseRunnerReplicaId))

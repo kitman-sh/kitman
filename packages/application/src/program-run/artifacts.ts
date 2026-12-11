@@ -10,7 +10,7 @@ import {
   taskThreadEntries,
   tasks
 } from '@kitman/db'
-import { readableTeam, teamReadByEveryReaderOfRun, type TeamReaderValue } from '@kitman/db/team-reader'
+import { readableRun, teamReadByEveryReaderOfRun, type TeamReaderValue } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
@@ -265,7 +265,7 @@ export const artifactsStore = ({ db, redactorFor }: StoreContext): ArtifactsStor
           : yield* db
               .select({ id: runs.id })
               .from(runs)
-              .where(and(eq(runs.id, root), readableTeam(runs.teamId, reader)))
+              .where(and(eq(runs.id, root), readableRun(reader)))
               .limit(1)
 
       const top = readableRoot?.id ?? runId
@@ -278,10 +278,10 @@ export const artifactsStore = ({ db, redactorFor }: StoreContext): ArtifactsStor
           and(
             eq(runArtifacts.rootRunId, root),
             ne(runArtifacts.kind, transcriptsArtifactKind),
-            readableTeam(runs.teamId, reader),
+            readableRun(reader),
             ...(reader === undefined
               ? [or(eq(runs.id, runId), teamReadByEveryReaderOfRun(runs.teamId, runId))]
-              : [or(inArray(runs.id, [top, runId]), inRunsBelow([top, runId], readableTeam(runs.teamId, reader)))])
+              : [or(inArray(runs.id, [top, runId]), inRunsBelow([top, runId], readableRun(reader)))])
           )
         )
         .orderBy(asc(runArtifacts.createdAt), asc(runArtifacts.id))

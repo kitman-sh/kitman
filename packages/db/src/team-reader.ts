@@ -25,6 +25,34 @@ export const readableMission = privateTo(missions, missionMembers, 'mission_id')
 
 export const readableVision = privateTo(visions, visionMembers, 'vision_id')
 
+type RunColumns = { readonly [Column in 'teamId' | 'taskId' | 'contextJson' | 'triggerJson']: AnyPgColumn | SQL }
+
+const readableRunWith = (run: RunColumns, reader: TeamReaderValue | undefined): SQL | undefined => {
+  if (reader === undefined) return undefined
+
+  const context = (field: 'mission' | 'vision') => sql`(${run.contextJson} -> ${sql.raw(`'${field}'`)} ->> 'id')`
+
+  return sql`(${readableTeam(run.teamId, reader)} AND (${run.taskId} IS NOT NULL OR ${run.triggerJson} -> 'metadata' ->> 'requestedByUserId' = ${reader.person ?? ''} OR (${readableMission(context('mission'), reader)} AND ${readableVision(context('vision'), reader)})))`
+}
+
+/**
+ * Holds when the reader may read the `runs` row: its Team's, and for a Run with no Task, its Run Context's Mission's
+ * and Vision's. Its Delivery Owner always reads a Run with no Task.
+ */
+export const readableRun = (reader: TeamReaderValue | undefined) => readableRunWith(runs, reader)
+
+/** `readableRun` for the `runs` row a raw SQL alias names. */
+export const readableRunAs = (alias: string, reader: TeamReaderValue | undefined) =>
+  readableRunWith(
+    {
+      teamId: sql.raw(`${alias}.team_id`),
+      taskId: sql.raw(`${alias}.task_id`),
+      contextJson: sql.raw(`${alias}.context_json`),
+      triggerJson: sql.raw(`${alias}.trigger_json`)
+    },
+    reader
+  )
+
 /**
  * Holds when everyone who may read the Run, or a Run above it, passes `admits`, given the reader's user id.
  * Only a private Team's members read its Runs; anyone in the Workspace, autonomous agents too, reads any other Run.

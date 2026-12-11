@@ -330,6 +330,41 @@ const stopPm = (actor: ActorContext, workspaceId: string, subject: PmSubject) =>
     return yield* (yield* ProgramRunStore).stopPm({ workspaceId, subject, personId })
   })
 
+const PmTokens = Schema.Struct({ input: Schema.String, output: Schema.String, cached: Schema.String })
+
+const PmShowView = Schema.Struct({
+  state: Schema.Literals(['off', 'running', 'paused']),
+  runId: Schema.NullOr(Schema.String),
+  actions: Schema.Struct({
+    items: Schema.Array(
+      Schema.Struct({
+        v: Schema.Int,
+        at: Schema.String,
+        kind: Schema.String,
+        subject: Schema.Struct({ type: Schema.String, id: Schema.String }),
+        reason: Schema.String,
+        runId: Schema.String
+      })
+    ),
+    nextCursor: Schema.optionalKey(Schema.String)
+  }),
+  spend: Schema.Struct({
+    tokens: PmTokens,
+    unreportedAttempts: Schema.Int,
+    releasedTasks: Schema.Int,
+    perTask: Schema.Union([
+      Schema.Struct({ ...PmTokens.fields, incomplete: Schema.Boolean }),
+      Schema.Literal('none yet')
+    ])
+  })
+})
+
+const showPm = (
+  workspaceId: string,
+  subject: PmSubject,
+  page: { readonly cursor?: string | undefined; readonly limit?: number | undefined }
+) => Effect.flatMap(ProgramRunStore, store => store.showPm({ workspaceId, subject, ...page }))
+
 const viewerOf = (actor: ActorContext) => personOf(actor, 'Saved Views belong to a person')
 
 /** A Team view's query: its own, else its tab's, run for the person behind the actor. */
@@ -1378,6 +1413,38 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
       detail: {
         description:
           'Record a value of a measure as at a time no later than now, now when left out. A newest value that differs from the one before it records vision.measure_moved.'
+      }
+    }
+  )
+  .get(
+    '/workspaces/:workspaceId/visions/:visionId/pm',
+    ({ params, query, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        seenByPerson(actor, showPm(params.workspaceId, { kind: 'vision', id: params.visionId }, query))
+      ),
+    {
+      params: VisionParams,
+      query: PageQuery,
+      response: { 200: standard(PmShowView) },
+      detail: {
+        description:
+          "The Vision's PM: off, running or paused and its Run; its actions with their reasons, newest first, from every PM Run it has had and their Child Runs; and its token spend, total and per Task released while a PM was on, both over the Missions you can see."
+      }
+    }
+  )
+  .get(
+    '/workspaces/:workspaceId/missions/:missionId/pm',
+    ({ params, query, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        seenByPerson(actor, showPm(params.workspaceId, { kind: 'mission', id: params.projectId }, query))
+      ),
+    {
+      params: ProjectParams,
+      query: PageQuery,
+      response: { 200: standard(PmShowView) },
+      detail: {
+        description:
+          "The Mission's PM: off, running or paused and its Run, its own or its Vision's; its actions with their reasons, newest first, from its PM Runs and the Child Runs that drove it; and its token spend, total and per Task released into it while a PM was on."
       }
     }
   )

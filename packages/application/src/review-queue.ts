@@ -18,7 +18,7 @@ import {
   stepAttempts,
   tasks
 } from '@kitman/db'
-import { readableTeam } from '@kitman/db/team-reader'
+import { readableRun, readableTeam } from '@kitman/db/team-reader'
 import { and, asc, eq, exists, inArray, isNotNull, isNull, not, or, sql } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
@@ -76,7 +76,7 @@ export const readReviewQueue = (
               eq(runs.workspaceId, input.workspaceId),
               eq(questions.status, 'open'),
               or(isNotNull(questions.deferredName), isNotNull(questions.stepAttemptId)),
-              readableTeam(runs.teamId, reader),
+              readableRun(reader),
               or(
                 sql`${questions.responderPolicyJson}->'eligibleMemberIds' @> jsonb_build_array(${input.userId}::text)`,
                 input.workspaceAdmin
@@ -147,7 +147,7 @@ export const readReviewQueue = (
                     eq(runEventWaits.eventType, 'change_request.approval'),
                     isNull(runEventWaits.settledAt),
                     eq(runs.workspaceId, input.workspaceId),
-                    readableTeam(runs.teamId, reader),
+                    readableRun(reader),
                     inArray(runs.status, [...unsettled]),
                     inArray(sql`${runEventWaits.filterJson}->>'changeRequestId'`, changeRequestIds)
                   )
@@ -247,13 +247,7 @@ export const readReviewQueue = (
             : db
                 .select()
                 .from(runs)
-                .where(
-                  and(
-                    inArray(runs.id, runIds),
-                    eq(runs.workspaceId, input.workspaceId),
-                    readableTeam(runs.teamId, reader)
-                  )
-                ),
+                .where(and(inArray(runs.id, runIds), eq(runs.workspaceId, input.workspaceId), readableRun(reader))),
         planned:
           askingRunIds.length === 0
             ? Effect.succeed([])

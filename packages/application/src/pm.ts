@@ -11,6 +11,7 @@ import type { Transaction } from './program-journal'
 import { admitIn } from './program-run/admission'
 import { stopIn } from './program-run/lifecycle'
 import { type StoreContext, unsettledStatuses } from './program-run/shared'
+import { showPmIn, type PmShow, type PmShowRequest } from './pm-show'
 import { pauseIn, unpauseIn } from './run-pause'
 
 /** The PM Loop every PM Run runs. */
@@ -40,6 +41,8 @@ export interface PmStore {
   readonly startPm: (start: PmStart) => Effect.Effect<PmRun, Error>
   /** Cancels the subject's PM Run and, with it, its Child Runs; ending it clears the subject's PM. */
   readonly stopPm: (stop: PmStop) => Effect.Effect<PmRun, Error>
+  /** The subject's PM as the fiber's TeamReader may see it: its state, actions and spend. */
+  readonly showPm: (request: PmShowRequest) => Effect.Effect<PmShow, Error>
 }
 
 /** Who Kitman pauses and resumes a PM Run as when its subject is paused or resumed. */
@@ -225,7 +228,8 @@ export const pmStore = ({ db, noticed }: StoreContext): PmStore => ({
           return { runId: row.pmRunId, status: yield* runStatus(tx, row.pmRunId) }
         })
       )
-      .pipe(noticed)
+      .pipe(noticed),
+  showPm: request => showPmIn(db, request)
 })
 
 /**

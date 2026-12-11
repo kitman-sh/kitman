@@ -89,6 +89,8 @@ export type NotificationDraft = {
   readonly payload: NotificationPayload
   readonly recipients: readonly UserId[]
   readonly at: Date
+  /** About a PM's Run or a Run one started, which pushes only its Questions. */
+  readonly fromPm?: true
 }
 
 type Recipient = { readonly workspaceId: string; readonly userId: UserId }
@@ -155,6 +157,8 @@ export type NotificationRequest = NotificationCause & {
   readonly subject: NotificationSubject
   readonly cause: string
   readonly payload: NotificationPayload
+  /** About a PM's Run or a Run one started, which pushes only its Questions. */
+  readonly fromPm?: true
 }
 
 /** The port orchestration calls, inside the transaction of the change that causes or resolves Notifications. */
@@ -216,7 +220,8 @@ export const NotificationsLive = Layer.effect(
           ...(actorId === undefined ? undefined : { actorId }),
           payload: request.payload,
           recipients,
-          at: yield* now
+          at: yield* now,
+          ...(request.fromPm === true ? { fromPm: true } : undefined)
         })
       })
 

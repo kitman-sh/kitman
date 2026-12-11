@@ -6,6 +6,7 @@ import {
   canonicalSha256,
   deliveryEvents,
   measureMovedEvent,
+  questionSettledEvent,
   runFailedEvent,
   runQuestionAskedEvent,
   runIdleEvent,
@@ -199,7 +200,13 @@ function validateAndAuthorize(input: { ingress: TriggerIngress; authorization: A
       throw new ApplicationError('trigger_unauthorized', `Only Kitman records ${eventType}`)
     }
 
-  const runEventType = [runFailedEvent, runQuestionAskedEvent, runIdleEvent, runSettledEvent].find(
+  const runEventType = [
+    runFailedEvent,
+    runQuestionAskedEvent,
+    runIdleEvent,
+    runSettledEvent,
+    questionSettledEvent
+  ].find(
     type =>
       occurrence.eventType === type ||
       occurrence.deduplication.scope.startsWith(`${type}:`) ||

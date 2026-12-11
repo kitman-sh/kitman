@@ -16,6 +16,7 @@ import {
   type TestRunEvents
 } from './child-runs'
 import { startedRunsOfJournal } from './started-runs'
+import type { OpenedInTest } from './open-question'
 import { deployTargetOrder } from './deploy-target-order'
 import type {
   ApproveChangeRequestStep,
@@ -382,6 +383,8 @@ export type TestLoopResult<Out, E> = {
   readonly stopped: readonly StoppedLaunch[]
   /** Every Child Run `startChild` started in this test Run, with how it stands at its end. */
   readonly childRuns: readonly ChildRun[]
+  /** Every Question `openQuestion` opened, with what it asked and whether its `question.settled` was recorded. */
+  readonly openedQuestions: readonly OpenedInTest[]
 }
 
 type AnswerRecord = {
@@ -429,6 +432,8 @@ type QuestionRecord = {
   readonly unattendedAuto?: string
   /** Only a person may answer it: neither full auto nor its default does. */
   readonly humanOnly?: true
+  /** The one person it is addressed to. */
+  readonly to?: string
 }
 
 type ConversationRecord = Pick<ConversationLaunch, 'step' | 'agent' | 'prompt' | 'output' | 'grants'>
@@ -661,7 +666,8 @@ const scriptedHost = (
             ...(launch.answerSchema === undefined ? undefined : { answerSchema: launch.answerSchema }),
             ...(launch.default === undefined ? undefined : { default: launch.default }),
             ...(launch.unattendedAuto === undefined ? undefined : { unattendedAuto: launch.unattendedAuto }),
-            ...(humanOnly ? { humanOnly: true } : undefined)
+            ...(humanOnly ? { humanOnly: true } : undefined),
+            ...(launch.to === undefined ? undefined : { to: launch.to })
           })
         ),
         answer === undefined
@@ -1156,7 +1162,10 @@ export const testLoopTaking =
       recorded: [...(script.recordedEvents ?? [])],
       children: childRunsOfJournal(journal.activities),
       started: startedRunsOfJournal(journal.activities),
-      settlements: script.childSettlements ?? {}
+      settlements: script.childSettlements ?? {},
+      questions: new Map(),
+      answers: script.answers ?? {},
+      attended: script.attended === true
     }
 
     const sharedState = new Map<object, unknown>([
@@ -1251,7 +1260,13 @@ export const testLoopTaking =
         answers,
         conversations,
         stopped,
-        childRuns: [...runEvents.children.values()]
+        childRuns: [...runEvents.children.values()],
+        openedQuestions: [...runEvents.questions.values()].map(({ questionId, step, request, settled }) => ({
+          questionId,
+          step,
+          request,
+          settled
+        }))
       }
     }).pipe(Effect.provide(workflow.toLayer(execute).pipe(Layer.provideMerge(WorkflowEngine.layerMemory))))
   }

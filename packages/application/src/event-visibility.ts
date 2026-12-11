@@ -2,7 +2,13 @@ import { readableEventType, type EventSubject, type EventSubjectKind } from '@ki
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import { members, missions, organizations, runs, tasks, visions } from '@kitman/db'
-import { readableMission, readableTeam, readableVision, type TeamReaderValue } from '@kitman/db/team-reader'
+import {
+  readableMission,
+  readableRun,
+  readableTeam,
+  readableVision,
+  type TeamReaderValue
+} from '@kitman/db/team-reader'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
@@ -66,7 +72,7 @@ const subjectTables = {
     table: runs,
     id: runs.id,
     workspaceId: runs.workspaceId,
-    readable: (reader: TeamReaderValue) => readableTeam(runs.teamId, reader)
+    readable: (reader: TeamReaderValue) => readableRun(reader)
   }
 } as const
 

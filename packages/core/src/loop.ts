@@ -1341,6 +1341,22 @@ export const QuestionSplit = Schema.Struct({
   entries: Schema.Array(QuestionSplitEntry).check(Schema.isMinLength(1))
 })
 
+/** The decisions a PM asks a person: a Mission's scope, an irreversible step, a person's approval, a deadline. */
+export const PmQuestionKinds = ['mission_scope', 'irreversible', 'person_approval', 'deadline'] as const
+
+export type PmQuestionKind = (typeof PmQuestionKinds)[number]
+
+/** What a PM's Question declares beside the Question itself. */
+export const PmQuestion = Schema.Struct({
+  kind: Schema.Literals(PmQuestionKinds),
+  recommendation: QuestionText,
+  reason: QuestionText,
+  /** The PM's own Run that asked it. */
+  askedByRunId: Id
+})
+
+export type PmQuestion = (typeof PmQuestion)['Type']
+
 export const Question = Schema.Struct({
   id: Id,
   workspaceId: Id,
@@ -1375,6 +1391,8 @@ export const Question = Schema.Struct({
   default: Schema.optionalKey(LoopSafeText),
   defaultAt: Schema.optionalKey(Timestamp),
   responderPolicy: QuestionResponderPolicy,
+  /** A PM asked it, of this kind, recommending this for this reason. */
+  pm: Schema.optionalKey(PmQuestion),
   status: QuestionStatus,
   answer: Schema.optionalKey(QuestionAnswer),
   resolutionOutcome: Schema.optionalKey(LoopSafeText),

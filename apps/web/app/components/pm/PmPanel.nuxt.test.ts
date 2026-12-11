@@ -1,0 +1,148 @@
+import { AtomRegistry, registryKey } from '@effect/atom-vue'
+import { mountSuspended } from '@nuxt/test-utils/runtime'
+import { flushPromises } from '@vue/test-utils'
+import type { PmShow } from '@kitman-sh/sdk/effect'
+import { describe, expect, test } from 'vitest'
+import { defineComponent, h } from 'vue'
+import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitman-atoms'
+import PmPanel from './PmPanel.vue'
+import PmToggle from './PmToggle.vue'
+
+const action = (minute: number, kind: string) => ({
+  v: 1,
+  at: `2026-12-10T10:0${minute}:00.000Z`,
+  kind,
+  subject: { type: 'mission', id: 'mission-1' },
+  reason: `Because ${kind}`,
+  runId: 'run-child-1'
+})
+
+const mountWith = async (spend: PmShow['spend']) => {
+  const sent = new Array<string>()
+
+  const respond = (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(new Request(input, init).url)
+    const cursor = url.searchParams.get('cursor')
+
+    sent.push(`${url.pathname}${url.search}`)
+
+    return Promise.resolve(
+      Response.json({
+        state: 'paused',
+        runId: 'run-pm',
+        actions:
+          cursor === null
+            ? { items: [action(5, 'handed_on')], nextCursor: 'page-2' }
+            : { items: [action(1, 'child_started')] },
+        spend
+      })
+    )
+  }
+
+  const registry = AtomRegistry.make({
+    initialValues: [[kitmanRuntime.layer, kitmanRuntimeLayer(kitmanApiLayer('http://api.test', respond))]]
+  })
+
+  const wrapper = await mountSuspended(PmPanel, {
+    props: { workspaceId: 'ws-1', kind: 'mission', id: 'mission-1' },
+    global: { provide: { [registryKey]: registry } }
+  })
+
+  await flushPromises()
+
+  return { wrapper, sent }
+}
+
+describe('PmPanel', () => {
+  test('marks the spend and its per-Task figure incomplete, and shows older actions after the newest', async () => {
+    const { wrapper, sent } = await mountWith({
+      tokens: { input: '1200', output: '30', cached: '0' },
+      unreportedAttempts: 2,
+      releasedTasks: 3,
+      perTask: { input: '400', output: '10', cached: '0', incomplete: true }
+    })
+
+    expect(wrapper.text()).toContain('paused')
+    expect(wrapper.text()).toContain('1,200 input, 30 output, 0 cached; incomplete: 2 Step attempts reported no tokens')
+    expect(wrapper.text()).toContain('400 input, 10 output, 0 cached (incomplete)')
+
+    const button = wrapper.findAll('button').find(item => item.text() === 'Show older actions')
+
+    await button?.trigger('click')
+    await flushPromises()
+
+    expect(sent).toEqual([
+      '/v1/workspaces/ws-1/missions/mission-1/pm',
+      '/v1/workspaces/ws-1/missions/mission-1/pm?cursor=page-2'
+    ])
+    expect(wrapper.findAll('ol li').map(item => item.text())).toEqual([
+      expect.stringContaining('Because handed_on'),
+      expect.stringContaining('Because child_started')
+    ])
+    expect(wrapper.findAll('button').some(item => item.text() === 'Show older actions')).toBe(false)
+  })
+
+  test('shows the new state after the PM is turned off on the same page', async () => {
+    let on = true
+
+    const respond = (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init)
+
+      if (request.method === 'DELETE') {
+        on = false
+
+        return Promise.resolve(Response.json({ runId: 'run-pm', status: 'canceled' }))
+      }
+
+      return Promise.resolve(
+        Response.json({
+          state: on ? 'running' : 'off',
+          runId: on ? 'run-pm' : null,
+          actions: { items: [] },
+          spend: {
+            tokens: { input: '0', output: '0', cached: '0' },
+            unreportedAttempts: 0,
+            releasedTasks: 0,
+            perTask: 'none yet'
+          }
+        })
+      )
+    }
+
+    const registry = AtomRegistry.make({
+      initialValues: [[kitmanRuntime.layer, kitmanRuntimeLayer(kitmanApiLayer('http://api.test', respond))]]
+    })
+
+    const subject = { workspaceId: 'ws-1', kind: 'vision', id: 'vision-1' } as const
+
+    const page = defineComponent(() => () => [h(PmToggle, subject), h(PmPanel, subject)])
+
+    const wrapper = await mountSuspended(page, { global: { provide: { [registryKey]: registry } } })
+
+    await flushPromises()
+
+    expect(wrapper.get('section[aria-labelledby="pm-panel"]').text()).toContain('Run run-pm')
+
+    await wrapper
+      .findAll('button')
+      .find(item => item.text() === 'Turn off PM')
+      ?.trigger('click')
+    await flushPromises()
+
+    const panel = wrapper.get('section[aria-labelledby="pm-panel"]').text()
+
+    expect(panel).toContain('off')
+    expect(panel).not.toContain('Run run-pm')
+  })
+
+  test('says none yet per released Task when none was released', async () => {
+    const { wrapper } = await mountWith({
+      tokens: { input: '10', output: '1', cached: '0' },
+      unreportedAttempts: 0,
+      releasedTasks: 0,
+      perTask: 'none yet'
+    })
+
+    expect(wrapper.text()).toContain('none yet')
+  })
+})

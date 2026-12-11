@@ -21,6 +21,8 @@ export {
   type KitmanHostStep
 } from '../loop/activities'
 
+export { OpenQuestionStep } from '../loop/open-question'
+
 export { conversationDeferred } from '../loop/converse'
 
 export { lentSteps } from '../build/outline/lent'

@@ -71,6 +71,17 @@ export {
 } from './child-runs'
 
 export {
+  OpenedQuestion,
+  openQuestion,
+  type OpenQuestion,
+  OpenQuestionRequest,
+  OpenQuestionStep,
+  type QuestionOption,
+  QuestionSettled,
+  questionSettledEvent
+} from './open-question'
+
+export {
   RunResult,
   RunResultStep,
   runResult,

@@ -18,6 +18,48 @@ const fakeApi = () => {
   const routes = new Map([
     [`GET ${base}/visions`, () => Response.json({ items: [{ id: 'vision-1', name: 'Growth' }] })],
     [`GET ${base}/missions`, () => Response.json({ items: [{ id: 'mission-1', name: 'Launch' }] })],
+    [
+      `GET ${base}/visions/vision-1/pm`,
+      () =>
+        Response.json({
+          state: 'running',
+          runId: 'run-pm-1',
+          actions: {
+            items: [
+              {
+                v: 1,
+                at: '2026-12-10T10:05:00.000Z',
+                kind: 'retried',
+                subject: { type: 'run', id: 'build-1' },
+                reason: 'Retried once after AgentBackendRefusal in implement',
+                runId: 'run-child-1'
+              }
+            ],
+            nextCursor: 'next-page'
+          },
+          spend: {
+            tokens: { input: '1234567', output: '2000', cached: '0' },
+            unreportedAttempts: 1,
+            releasedTasks: 2,
+            perTask: { input: '617283', output: '1000', cached: '0', incomplete: true }
+          }
+        })
+    ],
+    [
+      `GET ${base}/missions/mission-1/pm`,
+      () =>
+        Response.json({
+          state: 'off',
+          runId: null,
+          actions: { items: [] },
+          spend: {
+            tokens: { input: '0', output: '0', cached: '0' },
+            unreportedAttempts: 0,
+            releasedTasks: 0,
+            perTask: 'none yet'
+          }
+        })
+    ],
     [`POST ${base}/visions/vision-1/pm`, () => Response.json({ runId: 'run-pm-1', status: 'pending' })],
     [`DELETE ${base}/visions/vision-1/pm`, () => Response.json({ runId: 'run-pm-1', status: 'canceled' })],
     [`POST ${base}/missions/mission-1/pm`, () => Response.json({ runId: 'run-pm-2', status: 'pending' })],
@@ -85,6 +127,48 @@ describe('kitman pm', () => {
         expect(
           api.requests.filter(request => request.method !== 'GET').map(request => `${request.method} ${request.path}`)
         ).toEqual([`POST ${base}/missions/mission-1/pm`, `DELETE ${base}/missions/mission-1/pm`])
+      })
+    )
+  )
+
+  it.live("shows a Vision's PM: its state, spend per released Task marked incomplete, and its actions", () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi()
+
+        yield* kitman(['pm', 'show', 'Growth', '--limit', '1', '--cursor', 'page-2'], api.fetch)
+
+        expect(api.requests.at(-1)?.path).toBe(`${base}/visions/vision-1/pm`)
+
+        const printed = yield* logged
+
+        for (const line of [
+          'PM of Vision Growth: running (Run run-pm-1)',
+          'Spend: 1,234,567 input, 2,000 output, 0 cached; incomplete: 1 Step attempt reported no tokens',
+          'Tasks released while a PM was on: 2',
+          'Per released Task: 617,283 input, 1,000 output, 0 cached (incomplete)',
+          '  2026-12-10T10:05:00.000Z  retried  run build-1: Retried once after AgentBackendRefusal in implement',
+          'More: repeat this command with --cursor next-page'
+        ])
+          expect(printed).toContain(line)
+      })
+    )
+  )
+
+  it.live("shows a Mission's PM that is off, with spend per released Task none yet", () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        yield* kitman(['pm', 'show', 'Launch'], fakeApi().fetch)
+
+        const printed = yield* logged
+
+        expect(printed).toContain('PM of Mission Launch: off')
+        expect(printed).toContain('Per released Task: none yet')
+        expect(printed).toContain('Actions: none')
       })
     )
   )

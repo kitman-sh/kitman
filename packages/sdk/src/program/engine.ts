@@ -117,6 +117,7 @@ export type ProgramCapabilities = {
       readonly timeoutMillis?: number
       readonly deferredName: string
       readonly questions?: 'refuse'
+      readonly to?: string
     }
   ) => Effect.Effect<{ readonly questionId: string }, Error>
   readonly startVerification: (verification: {
@@ -540,7 +541,8 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.unattendedAuto === undefined ? undefined : { unattendedAuto: launch.unattendedAuto }),
         ...(launch.evidence === undefined ? undefined : { evidence: launch.evidence }),
         ...(launch.timeoutMillis === undefined ? undefined : { timeoutMillis: launch.timeoutMillis }),
-        ...(launch.questions === undefined ? undefined : { questions: launch.questions })
+        ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
+        ...(launch.to === undefined ? undefined : { to: launch.to })
       })
     ).pipe(Effect.asVoid),
   startVerification: ({ command: commandLaunch, ...launch }) => {
@@ -911,7 +913,8 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
         ...(question.unattendedAuto === undefined ? undefined : { unattendedAuto: question.unattendedAuto }),
         ...(question.evidence === undefined ? undefined : { evidence: question.evidence }),
         ...(question.timeoutMillis === undefined ? undefined : { timeoutMillis: question.timeoutMillis }),
-        ...(question.questions === undefined ? undefined : { questions: question.questions })
+        ...(question.questions === undefined ? undefined : { questions: question.questions }),
+        ...(question.to === undefined ? undefined : { to: question.to })
       }),
     startVerification: verification =>
       rpc.startVerification({

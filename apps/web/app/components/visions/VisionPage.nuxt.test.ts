@@ -11,6 +11,30 @@ import VisionPage from './VisionPage.vue'
 
 mockNuxtImport('useSelectedWorkspaceId', () => () => ref('ws-1'))
 
+/** The PM panel's read: a running PM with one action and spend per released Task. */
+const pmShown = {
+  state: 'running',
+  runId: 'run-pm-1',
+  actions: {
+    items: [
+      {
+        v: 1,
+        at: '2026-12-10T10:05:00.000Z',
+        kind: 'retried',
+        subject: { type: 'run', id: 'build-1' },
+        reason: 'Retried once after AgentBackendRefusal in implement',
+        runId: 'run-child-1'
+      }
+    ]
+  },
+  spend: {
+    tokens: { input: '1000', output: '100', cached: '10' },
+    unreportedAttempts: 0,
+    releasedTasks: 2,
+    perTask: { input: '500', output: '50', cached: '5', incomplete: false }
+  }
+}
+
 const growth: Vision = {
   id: 'growth',
   name: 'Growth',
@@ -193,6 +217,8 @@ const registryFor = (vision: Vision) => {
         ]
       })
 
+    if (path.endsWith('/pm')) return Response.json(pmShown)
+
     return Response.json({ items: [] })
   }
 
@@ -239,6 +265,20 @@ afterEach(() => {
 enableAutoUnmount(afterEach)
 
 describe('a Vision page', () => {
+  test("shows its PM panel: the PM's state, spend per released Task and actions", async () => {
+    const wrapper = await mountVision()
+
+    const panel = wrapper.get('section[aria-labelledby="pm-panel"]')
+
+    expect(panel.text()).toContain('running')
+    expect(panel.text()).toContain('Run run-pm-1')
+    expect(panel.text()).toContain('1,000 input, 100 output, 10 cached')
+    expect(panel.text()).toContain('500 input, 50 output, 5 cached')
+    expect(panel.get('ol[aria-label="PM actions, newest first"]').text()).toContain(
+      'Retried once after AgentBackendRefusal in implement'
+    )
+  })
+
   test('saves a new name, sending only the name', async () => {
     const wrapper = await mountVision()
     const name = wrapper.get('input#vision-name')

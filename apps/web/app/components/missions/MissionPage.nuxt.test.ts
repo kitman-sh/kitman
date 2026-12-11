@@ -7,6 +7,30 @@ import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from '~/utils/kitma
 import { missionAtom } from '~/utils/missions'
 import MissionPage from './MissionPage.vue'
 
+/** The PM panel's read: a running PM with one action and spend per released Task. */
+const pmShown = {
+  state: 'running',
+  runId: 'run-pm-1',
+  actions: {
+    items: [
+      {
+        v: 1,
+        at: '2026-12-10T10:05:00.000Z',
+        kind: 'retried',
+        subject: { type: 'run', id: 'build-1' },
+        reason: 'Retried once after AgentBackendRefusal in implement',
+        runId: 'run-child-1'
+      }
+    ]
+  },
+  spend: {
+    tokens: { input: '1000', output: '100', cached: '10' },
+    unreportedAttempts: 0,
+    releasedTasks: 2,
+    perTask: { input: '500', output: '50', cached: '5', incomplete: false }
+  }
+}
+
 const team = { id: 'team-1', key: 'KIT', name: 'Kitman' }
 
 const task = (id: string, milestoneId: string, category: 'completed' | 'unstarted') => ({
@@ -253,6 +277,8 @@ const respond = async (input: RequestInfo | URL, init?: RequestInit) => {
 
   if (path.endsWith('/teams/team-1')) return Response.json(teamDetail)
 
+  if (path.endsWith('/pm')) return Response.json(pmShown)
+
   return Response.json({ items: [] })
 }
 
@@ -311,6 +337,20 @@ afterEach(() => {
 enableAutoUnmount(afterEach)
 
 describe('the head of a Mission page', () => {
+  test("shows its PM panel: the PM's state, spend per released Task and the actions of its Child Runs", async () => {
+    const wrapper = await mountProject()
+
+    const panel = wrapper.get('section[aria-labelledby="pm-panel"]')
+
+    expect(panel.text()).toContain('running')
+    expect(panel.text()).toContain('Run run-pm-1')
+    expect(panel.text()).toContain('1,000 input, 100 output, 10 cached')
+    expect(panel.text()).toContain('500 input, 50 output, 5 cached')
+    expect(panel.get('ol[aria-label="PM actions, newest first"]').text()).toContain(
+      'Retried once after AgentBackendRefusal in implement'
+    )
+  })
+
   test('shows its Promise under its name and links its gate Task', async () => {
     projectExtra = { promise: 'Plans ship themselves', gateTaskId: '2' }
 
@@ -688,6 +728,8 @@ describe('MissionPage markdown description', () => {
 
       if (path.endsWith('/missions/launch/progress')) return Response.json(markdownProgress)
 
+      if (path.endsWith('/pm')) return Response.json(pmShown)
+
       return Response.json({ items: [] })
     })
 
@@ -727,6 +769,8 @@ describe('MissionPage markdown description editing', () => {
       if (path.endsWith(`/missions/${projectId}`)) return Response.json(current)
 
       if (path.endsWith(`/missions/${projectId}/progress`)) return Response.json(markdownProgress)
+
+      if (path.endsWith('/pm')) return Response.json(pmShown)
 
       return Response.json({ items: [] })
     })

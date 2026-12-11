@@ -27,6 +27,7 @@ import TaskPriorityIcon from '../tasks/TaskPriorityIcon.vue'
 import TaskStateIcon from '../tasks/TaskStateIcon.vue'
 import MissionVisions from './MissionVisions.vue'
 import PmToggle from '../pm/PmToggle.vue'
+import PmPanel from '../pm/PmPanel.vue'
 import MissionAutoPostToggle from './MissionAutoPostToggle.vue'
 import MissionLatestUpdate from './MissionLatestUpdate.vue'
 import MissionProgressBar from './MissionProgressBar.vue'
@@ -502,6 +503,7 @@ const groups = computed(() =>
         </div>
       </div>
       <PmToggle v-if="!view.value.visionId" :workspace-id="workspaceId" kind="mission" :id="projectId" />
+      <PmPanel :id="projectId" :workspace-id="workspaceId" kind="mission" />
       <MissionAutoPostToggle :workspace-id="workspaceId" :project-id="projectId" :lead-id="view.value.leadId" />
       <div v-if="view.value.visibility === 'private'" class="kitman-plan-meta">
         <ul class="kitman-plan-teams" :aria-label="`Members, who alone see the ${missionCopy.noun}`">

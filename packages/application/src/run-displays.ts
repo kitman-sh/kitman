@@ -23,7 +23,7 @@ import {
   type ProgramStepLaunch
 } from '@kitman/db'
 import type * as RuntimeType from '@kitman/core/runtime-type'
-import { readableTeam, TeamReader } from '@kitman/db/team-reader'
+import { readableRun, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, count, eq, gt, inArray, isNotNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
@@ -250,7 +250,7 @@ export const runsBelow = (db: KitmanDb['Service'], runId: string) =>
           eq(stepAttempts.tokensReported, true)
         )
       )
-      .where(inRunsBelow([runId], readableTeam(runs.teamId, reader)))
+      .where(inRunsBelow([runId], readableRun(reader)))
       .groupBy(runs.id)
       .orderBy(asc(runs.createdAt), asc(runs.id))
 
@@ -310,7 +310,7 @@ export const questionsBelow = (db: KitmanDb['Service'] | Transaction, runIds: re
       })
       .from(runs)
       .leftJoin(questions, and(eq(questions.runId, runs.id), eq(questions.status, 'open')))
-      .where(inRunsBelow(runIds, and(inArray(runs.status, working), readableTeam(runs.teamId, reader))))
+      .where(inRunsBelow(runIds, and(inArray(runs.status, working), readableRun(reader))))
       .orderBy(asc(questions.createdAt), asc(questions.id))
 
     const runOf = new Map(reached.map(run => [run.id, run]))
@@ -339,9 +339,7 @@ export const readableQuestions = (db: KitmanDb['Service'], runIds: readonly stri
       .select({ question: questions })
       .from(questions)
       .innerJoin(runs, eq(runs.id, questions.runId))
-      .where(
-        and(inArray(questions.runId, [...runIds]), eq(questions.status, 'open'), readableTeam(runs.teamId, reader))
-      )
+      .where(and(inArray(questions.runId, [...runIds]), eq(questions.status, 'open'), readableRun(reader)))
       .orderBy(asc(questions.createdAt))
 
     return open.map(({ question }) => questionFromRow(question))
@@ -376,7 +374,7 @@ export const runDisplays = (
             createdAt: runs.createdAt
           })
           .from(runs)
-          .where(and(inArray(runs.parentRunId, runIds), readableTeam(runs.teamId, reader)))
+          .where(and(inArray(runs.parentRunId, runIds), readableRun(reader)))
           .orderBy(asc(runs.createdAt)),
         unsettled: unsettledBelow(db, runIds),
         failedChecks: db

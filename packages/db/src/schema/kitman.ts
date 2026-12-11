@@ -2489,6 +2489,13 @@ export const questions = pgTable(
     defaultValue: text('default_value'),
     defaultAt: timestamp('default_at'),
     responderPolicyJson: jsonb('responder_policy_json').$type<Question['responderPolicy']>().notNull(),
+    /** `openQuestion`'s: settling it records `question.settled` rather than resuming the Run. */
+    settlesAsEvent: boolean('settles_as_event').default(false).notNull(),
+    /** A PM's Question: its kind, recommendation and reason, and the PM Run that asked it. */
+    pmKind: text('pm_kind').$type<NonNullable<Question['pm']>['kind']>(),
+    pmRecommendation: text('pm_recommendation'),
+    pmReason: text('pm_reason'),
+    askedByRunId: text('asked_by_run_id'),
     status: text('status').$type<Question['status']>().default('open').notNull(),
     answerJson: jsonb('answer_json').$type<NonNullable<Question['answer']>>(),
     resolutionOutcome: text('resolution_outcome'),

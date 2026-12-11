@@ -30,7 +30,7 @@ import {
   workUnits,
   type WorkUnitKind
 } from '@kitman/db'
-import { readableTeam, TeamReader } from '@kitman/db/team-reader'
+import { readableRun, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
@@ -73,6 +73,7 @@ import {
   unsettledStatuses
 } from './shared'
 import { readJournal } from './journal'
+import { cancelOpenQuestionsIn } from './questions'
 import { queuedWork } from './queue'
 import { lockExpiredAgentSteps, retryIfAbandoned } from './agent-steps'
 import { expireVerificationLease, lockExpiredVerifications } from './verifications'
@@ -319,9 +320,7 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
           children: db
             .select({ parentRunId: runs.parentRunId, id: runs.id, deferredName: runs.parentDeferredName })
             .from(runs)
-            .where(
-              and(inArray(runs.parentRunId, runIds), eq(runs.status, 'running'), readableTeam(runs.teamId, reader))
-            )
+            .where(and(inArray(runs.parentRunId, runIds), eq(runs.status, 'running'), readableRun(reader)))
             .orderBy(asc(runs.createdAt))
         },
         { concurrency: 'unbounded' }
@@ -676,10 +675,9 @@ export const stopIn = (
       .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })
       .where(and(eq(stepAttempts.runId, runId), inArray(stepAttempts.status, ['pending', 'waiting'])))
     yield* failRunSteers(tx, runId)
-    yield* tx
-      .update(questions)
-      .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
-      .where(and(eq(questions.runId, runId), eq(questions.status, 'open')))
+
+    if (stopped !== undefined) yield* cancelOpenQuestionsIn(tx, stopped, now)
+
     yield* tx
       .update(runVerifications)
       .set({ status: 'canceled', failureSummary: reason, completedAt: now, updatedAt: now })

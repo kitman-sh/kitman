@@ -24,10 +24,13 @@ import {
 } from './child-runs'
 import { RunResultStep, StartRunStep } from './started-runs'
 import { OpenConversationStep } from './converse'
+import { OpenQuestionStep, settleScriptedQuestions } from './open-question'
 
 import { ProposalStep } from './mission-proposal'
 
 export { childRuns, pauseChild, resumeChild, startChild, stopChild } from './child-runs'
+
+export { openQuestion } from './open-question'
 
 export { runResult, startRun } from './started-runs'
 
@@ -1353,6 +1356,7 @@ export const ReadEventsStep = defineStep({
       const test = shared(testRunEvents)
 
       settleScriptedChildren(test)
+      settleScriptedQuestions(test)
 
       const matching = test.recorded
         .filter(
@@ -1554,6 +1558,7 @@ export const hostSteps = [
   ReleaseMissionPmStep,
   RetryRunStep,
   PmRunOfStep,
+  OpenQuestionStep,
   StartChildStep,
   StopChildStep,
   PauseChildStep,

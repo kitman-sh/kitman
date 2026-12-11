@@ -3770,5 +3770,93 @@
       },
       "definitions": {}
     }
+  },
+  "openQuestion": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "optionDescriptions": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "recommended": {
+            "type": "string"
+          },
+          "recommendationReason": {
+            "type": "string"
+          },
+          "informationOnly": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "default": {
+            "type": "string"
+          },
+          "timeoutMillis": {
+            "type": "number"
+          },
+          "humanOnly": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "to": {
+            "type": "string"
+          },
+          "pm": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["mission_scope", "irreversible", "person_approval", "deadline"]
+              },
+              "recommendation": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "missionId": {
+                "type": "string"
+              }
+            },
+            "required": ["kind", "recommendation", "reason"],
+            "additionalProperties": true
+          }
+        },
+        "required": ["prompt", "recommendationReason"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "questionId": {
+            "type": "string"
+          },
+          "runId": {
+            "type": "string"
+          }
+        },
+        "required": ["questionId", "runId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
   }
 }

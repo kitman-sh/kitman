@@ -12,6 +12,7 @@ import {
   JournalStepFailed,
   journalSuccess,
   JournalWaitTimedOut,
+  questionSettledEvent,
   runFailedEvent,
   runQuestionAskedEvent,
   runSettledEvent,
@@ -81,13 +82,14 @@ import {
   taskTypes,
   teamDeliverySettings,
   users,
+  visionMembers,
   visions,
   workSessionUpdates,
   workUnits
 } from '@kitman/db'
 import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
-import { TeamReader } from '@kitman/db/team-reader'
+import { readableRun, TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seededStateId, seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { TestFailure } from '@kitman/core/test-failure'
@@ -119,6 +121,7 @@ import {
 import { programAgents, programLoopDetail, programLoops, runManifest, runManifests } from './loop-catalog'
 import { judgeLauncherOn, runSettledIn, seedIntentIn } from './oversight'
 import { notify, observedChangeRequest } from './notifications'
+import { questionFromRow } from './run.service'
 import { dispatchPushes, pushDevices, PushSender } from './push'
 import { deployedLoop } from './deployed-loop.test-support'
 import { RunOperations, RunOperationsLive, type RunOperationsValue } from './run-operations'
@@ -15365,6 +15368,357 @@ contract('ProgramRunStore journal against Postgres', () => {
           expect(refused.message).toContain('not found')
         })
       )
+
+      describe('Questions a PM, or any Loop, addresses to one person', () => {
+        const lead = `${id}-lead`
+        const visionOwner = `${id}-vision-owner`
+        const outsider = `${id}-outsider`
+
+        const seedPeople = withDb(db =>
+          Effect.gen(function* () {
+            const now = toDate(wallClockMillis())
+
+            for (const person of [lead, visionOwner, outsider])
+              yield* db
+                .insert(users)
+                .values({ id: person, name: person, email: `${person}@example.com` })
+                .onConflictDoNothing()
+
+            for (const person of [lead, visionOwner])
+              yield* db
+                .insert(members)
+                .values({ id: `${person}-member`, organizationId: workspaceId, userId: person, createdAt: now })
+                .onConflictDoNothing()
+          })
+        )
+
+        /** A PM of its own Vision and Mission, the Vision owned by `visionOwner` and the Mission led by `lead`. */
+        const pmOfOwn = (visibility: 'workspace' | 'private' = 'workspace') =>
+          Effect.gen(function* () {
+            const ownVision = `${id}-pm-vision-${createId()}`
+            const ownMission = `${id}-pm-mission-${createId()}`
+
+            yield* withDb(db =>
+              Effect.gen(function* () {
+                yield* db.insert(visions).values({
+                  id: ownVision,
+                  workspaceId,
+                  name: 'Asked',
+                  status: 'active',
+                  ownerId: visionOwner,
+                  visibility
+                })
+                yield* db.insert(missions).values({
+                  id: ownMission,
+                  workspaceId,
+                  name: 'Asked about',
+                  status: 'active',
+                  visionId: ownVision,
+                  leadId: lead
+                })
+              })
+            )
+
+            const pm = yield* admitWith({ visionId: ownVision })
+
+            yield* withDb(db =>
+              db
+                .insert(pmRuns)
+                .values({ runId: pm.id, workspaceId, visionId: ownVision, startedBy: 'user-1', idempotencyKey: pm.id })
+            )
+
+            return { pm, visionId: ownVision, missionId: ownMission }
+          })
+
+        const scope = (missionId: string) => ({
+          step: 'scope',
+          prompt: 'Narrow the Mission to checkout alone?',
+          options: ['Narrow', 'Keep'],
+          recommended: 'Narrow',
+          recommendationReason: 'Saved carts add two weeks.',
+          pm: {
+            kind: 'mission_scope' as const,
+            recommendation: 'Narrow',
+            reason: 'Saved carts add two weeks.',
+            missionId
+          }
+        })
+
+        const openPm = (lease: ProgramLease, missionId: string) =>
+          withStore(store => store.openQuestion(lease, 'scope', scope(missionId)))
+
+        const questionRow = (questionId: string) =>
+          withDb(db => Effect.map(db.select().from(questions).where(eq(questions.id, questionId)), ([row]) => row))
+
+        it.live(
+          'addresses a Question to the named person, who alone is told and may answer, and refuses one who cannot see the Run',
+          () =>
+            Effect.gen(function* () {
+              yield* run(seedSubjects)
+              yield* run(seedPeople)
+              const asking = yield* run(admitWith({ missionId }))
+              const lease = leaseOf(yield* run(claimRun(asking.id)))
+
+              const question = yield* run(
+                withStore(store =>
+                  store.putQuestion(lease, {
+                    step: 'deploy',
+                    prompt: 'Deploy now?',
+                    options: ['Yes', 'No'],
+                    recommended: 'Yes',
+                    recommendationReason: 'Checks passed.',
+                    deferredName: 'ask/deploy',
+                    to: lead
+                  })
+                )
+              )
+
+              // The requester, user-1, is not among who may answer it; the route refuses them, as it does anyone else.
+              expect(question.responderPolicy).toEqual({ eligibleMemberIds: [lead], allowWorkspaceAdmins: true })
+              expect(yield* noticesOf(asking.id)).toEqual([[lead, 'question_waiting', false]])
+
+              expect(
+                yield* run(
+                  withStore(store =>
+                    store.answerQuestion({
+                      questionId: question.id,
+                      value: 'Yes',
+                      answeredByUserId: lead,
+                      idempotencyKey: createId()
+                    })
+                  )
+                )
+              ).toMatchObject({ status: 'answered', answer: { value: 'Yes', answeredByUserId: lead } })
+
+              const refused = yield* run(
+                Effect.flip(
+                  withStore(store =>
+                    store.putQuestion(lease, {
+                      step: 'outsider',
+                      prompt: 'Deploy now?',
+                      recommendationReason: 'Checks passed.',
+                      recommended: 'Yes',
+                      deferredName: 'ask/outsider',
+                      to: outsider
+                    })
+                  )
+                )
+              )
+
+              expect(refused).toMatchObject({ code: 'question_addressee_refused' })
+              expect(refused.message).toContain('not a member of its Workspace')
+              expect(
+                yield* run(
+                  withDb(db =>
+                    db
+                      .select({ id: questions.id })
+                      .from(questions)
+                      .where(and(eq(questions.runId, asking.id), eq(questions.stepKey, 'outsider')))
+                  )
+                )
+              ).toEqual([])
+            })
+        )
+
+        it.live(
+          "addresses a PM's Question to the Mission's lead, stores its kind, recommendation, reason and asking Run, and settles it as question.settled",
+          () =>
+            Effect.gen(function* () {
+              yield* run(seedPeople)
+              const own = yield* run(pmOfOwn())
+              const lease = leaseOf(yield* run(claimRun(own.pm.id)))
+              const opened = yield* run(openPm(lease, own.missionId))
+
+              expect(opened.runId).toBe(own.pm.id)
+
+              const row = yield* run(questionRow(opened.questionId))
+              const question = row === undefined ? undefined : questionFromRow(row)
+
+              expect(question).toMatchObject({
+                id: opened.questionId,
+                responderPolicy: { eligibleMemberIds: [lead] },
+                pm: {
+                  kind: 'mission_scope',
+                  recommendation: 'Narrow',
+                  reason: 'Saved carts add two weeks.',
+                  askedByRunId: own.pm.id
+                }
+              })
+
+              yield* run(
+                withStore(store =>
+                  store.answerQuestion({
+                    questionId: opened.questionId,
+                    value: 'Narrow',
+                    answeredByUserId: lead,
+                    idempotencyKey: createId()
+                  })
+                )
+              )
+
+              const settled = yield* run(
+                readAfter(lease, 0, { types: [questionSettledEvent], correlate: { runId: own.pm.id } })
+              )
+
+              expect(settled.events.map(event => event.data)).toEqual([
+                {
+                  questionId: opened.questionId,
+                  runId: own.pm.id,
+                  name: 'scope',
+                  status: 'answered',
+                  answer: 'Narrow',
+                  by: 'person'
+                }
+              ])
+              // Its answer resolves no deferred: the PM reads it as an Event and goes on.
+              expect((yield* run(withStore(store => store.journal(own.pm.id)))).deferreds).toEqual({})
+            })
+        )
+
+        it.live("skips a lead who cannot see the private PM Run for the Vision's owner, then the Delivery Owner", () =>
+          Effect.gen(function* () {
+            yield* run(seedPeople)
+            const own = yield* run(pmOfOwn('private'))
+
+            yield* run(withDb(db => db.insert(visionMembers).values({ visionId: own.visionId, userId: visionOwner })))
+
+            const reads = (person: string) =>
+              withDb(db =>
+                Effect.map(
+                  db
+                    .select({ seen: sql<boolean>`${readableRun({ person })}` })
+                    .from(runs)
+                    .where(eq(runs.id, own.pm.id)),
+                  ([row]) => row?.seen
+                )
+              )
+
+            // Run reads agree with whom the Question may go to: the private Vision's members and its Delivery Owner.
+            expect(yield* run(reads(lead))).toBe(false)
+            expect(yield* run(reads(visionOwner))).toBe(true)
+            expect(yield* run(reads('user-1'))).toBe(true)
+
+            const lease = leaseOf(yield* run(claimRun(own.pm.id)))
+            const toOwner = yield* run(openPm(lease, own.missionId))
+
+            expect((yield* run(questionRow(toOwner.questionId)))?.responderPolicyJson.eligibleMemberIds).toEqual([
+              visionOwner
+            ])
+
+            yield* run(withDb(db => db.update(visions).set({ ownerId: null }).where(eq(visions.id, own.visionId))))
+
+            const toDeliveryOwner = yield* run(
+              withStore(store => store.openQuestion(lease, 'scope-again', scope(own.missionId)))
+            )
+
+            expect(
+              (yield* run(questionRow(toDeliveryOwner.questionId)))?.responderPolicyJson.eligibleMemberIds
+            ).toEqual(['user-1'])
+          })
+        )
+
+        it.live(
+          "refuses a PM's Question from a work Run, and records question.settled canceled when the PM Run ends",
+          () =>
+            Effect.gen(function* () {
+              yield* run(seedSubjects)
+              yield* run(seedPeople)
+              const work = yield* run(admitWith({ missionId }))
+              const workLease = leaseOf(yield* run(claimRun(work.id)))
+
+              expect(yield* failure(openPm(workLease, missionId))).toBe('pm_question_not_from_pm_run')
+
+              const own = yield* run(pmOfOwn())
+              const lease = leaseOf(yield* run(claimRun(own.pm.id)))
+              const opened = yield* run(openPm(lease, own.missionId))
+
+              expect(
+                yield* failure(
+                  withStore(store => store.openQuestion(lease, 'scope-to', { ...scope(own.missionId), to: lead }))
+                )
+              ).toBe('pm_question_addressed')
+
+              yield* run(withStore(store => store.stop(own.pm.id, 'Its Vision was canceled', 'user-1')))
+
+              const settled = yield* run(
+                readAfter(workLease, 0, { types: [questionSettledEvent], correlate: { runId: own.pm.id } })
+              )
+
+              expect(settled.events.map(event => event.data)).toEqual([
+                { questionId: opened.questionId, runId: own.pm.id, name: 'scope', status: 'canceled' }
+              ])
+            })
+        )
+
+        it.live(
+          "pushes the PM's Question and no settlement or no-Runner push for its Runs or a Build it started, while another Build's settlement push goes",
+          () =>
+            Effect.gen(function* () {
+              yield* run(seedSubjects)
+              yield* forgetDevices
+              yield* run(
+                pushDevices.register('user-1', {
+                  endpoint: `https://push.example.com/${id}/pm-quiet`,
+                  keys: { p256dh: 'p256dh', auth: 'auth' },
+                  label: 'pm-quiet',
+                  events: ['question_asked', 'run_failed', 'run_done']
+                })
+              )
+
+              const { pm, child } = yield* run(earlierPm)
+              const childLease = leaseOf(yield* run(claimRun(child.id)))
+
+              // Its Mission has no lead and its Vision no owner, so the PM's Delivery Owner, user-1, is asked.
+              const asked = yield* run(withStore(store => store.openQuestion(childLease, 'scope', scope(missionId))))
+
+              yield* run(withStore(store => store.suspend(childLease)))
+
+              const started = yield* run(admitWith({}))
+              const other = yield* run(admitWith({}))
+
+              yield* run(withDb(db => db.update(runs).set({ startedByRunId: child.id }).where(eq(runs.id, started.id))))
+
+              for (const build of [started, other]) yield* run(failAtImplement(build.id))
+
+              yield* run(
+                Effect.flatMap(KitmanDb, db =>
+                  db.transaction(tx =>
+                    Effect.gen(function* () {
+                      const [pmRow] = yield* tx.select().from(runs).where(eq(runs.id, pm.id))
+
+                      if (pmRow !== undefined)
+                        yield* notify(tx, { run: pmRow, kind: 'no_runner', cause: 'claimable:pm', shown: 'no Runner' })
+                    })
+                  )
+                )
+              )
+
+              const queued = (runId: string) =>
+                run(
+                  withDb(db =>
+                    db
+                      .select({ kind: pushOutbox.kind })
+                      .from(pushOutbox)
+                      .where(and(eq(pushOutbox.subjectId, runId), eq(pushOutbox.recipientUserId, 'user-1')))
+                  )
+                )
+
+              expect((yield* run(questionRow(asked.questionId)))?.responderPolicyJson.eligibleMemberIds).toEqual([
+                'user-1'
+              ])
+              expect(yield* queued(child.id)).toEqual([{ kind: 'question_waiting' }])
+              expect(yield* queued(started.id)).toEqual([])
+              expect(yield* queued(pm.id)).toEqual([])
+              expect(yield* queued(other.id)).toEqual([{ kind: 'run_failed' }])
+
+              // The Inbox still has them; only the push is withheld.
+              expect((yield* noticesOf(started.id)).map(([, kind]) => kind)).toContain('run_failed')
+              expect((yield* noticesOf(pm.id)).map(([, kind]) => kind)).toContain('no_runner')
+
+              yield* forgetDevices
+            })
+        )
+      })
 
       it.live('records run.question_asked as a Question opens in a Run started for a Mission', () =>
         Effect.gen(function* () {

@@ -5,7 +5,8 @@ import {
   forgeReviewOutcome,
   NotificationFilesLength,
   NotificationProjectSubject,
-  notificationPreferenceOf
+  notificationPreferenceOf,
+  pushEventOf
 } from '@kitman/core'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -30,6 +31,7 @@ import * as ChangeRequestTasks from './change-request-tasks'
 import { epicsTargeted, landedBy } from './delivery-target'
 import { approvalCause, awaitsPersonApproval, waitedChangeRequest } from './event-waits'
 import { runManifest } from './loop-catalog'
+import { fromPmIn } from './pm-questions'
 import { revertLandedIn } from './program-run/reverts'
 import { eligibleRunnerOnline } from './run-displays'
 import { missingParts } from './runs-below'
@@ -67,6 +69,8 @@ export const notify = (
     readonly byUserId?: string
     /** The ChangeRequest it is about; for `review_ready`, the newest one the Run opened when left out. */
     readonly changeRequestId?: string
+    /** The one person a Question is addressed to, told in place of the Delivery Owner and the Task's assignee. */
+    readonly addressee?: string
   }
 ) =>
   Effect.gen(function* () {
@@ -123,13 +127,19 @@ export const notify = (
     const notifications = yield* Notifications
 
     if (input.kind === 'question_waiting')
-      return yield* notifications.notify({
-        ...about,
-        kind: input.kind,
-        ...(task?.assigneeId == null ? undefined : { assignee: UserId.make(task.assigneeId) })
-      })
+      return yield* notifications.notify(
+        input.addressee === undefined
+          ? {
+              ...about,
+              kind: input.kind,
+              ...(task?.assigneeId == null ? undefined : { assignee: UserId.make(task.assigneeId) })
+            }
+          : { ...about, kind: input.kind, deliveryOwner: UserId.make(input.addressee) }
+      )
 
-    yield* notifications.notify({ ...about, kind: input.kind })
+    const fromPm = pushEventOf(input.kind) !== undefined && (yield* fromPmIn(tx, run))
+
+    yield* notifications.notify({ ...about, kind: input.kind, ...(fromPm ? { fromPm: true } : undefined) })
   })
 
 /** Resolves the Run's Notifications of these kinds, or only those with `cause`; they leave the Inbox. */

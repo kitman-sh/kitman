@@ -69,7 +69,14 @@ import {
   workUnits
 } from '@kitman/db'
 import { openBlockers } from '@kitman/db/task-blockers'
-import { readableMission, readableTeam, readableVision, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
+import {
+  readableMission,
+  readableRun,
+  readableTeam,
+  readableVision,
+  TeamReader,
+  type TeamReaderValue
+} from '@kitman/db/team-reader'
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, notInArray, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -1416,7 +1423,7 @@ export const RunOperationsLive = Layer.effect(
         const [run] = yield* db
           .select()
           .from(runs)
-          .where(and(eq(runs.id, runId), readableTeam(runs.teamId, reader)))
+          .where(and(eq(runs.id, runId), readableRun(reader)))
           .limit(1)
 
         if (run === undefined) return yield* new ApplicationNotFoundError('Run not found')
@@ -1884,7 +1891,7 @@ export const RunOperationsLive = Layer.effect(
           const rows = yield* db
             .select()
             .from(runs)
-            .where(and(eq(runs.taskId, task.id), isNull(runs.parentRunId), readableTeam(runs.teamId, reader)))
+            .where(and(eq(runs.taskId, task.id), isNull(runs.parentRunId), readableRun(reader)))
             .orderBy(desc(runs.createdAt), desc(runs.id))
             .limit(20)
 
@@ -1990,7 +1997,7 @@ export const RunOperationsLive = Layer.effect(
                 eq(runs.workspaceId, input.workspaceId),
                 inArray(runs.taskId, input.taskIds),
                 isNull(runs.parentRunId),
-                readableTeam(runs.teamId, reader),
+                readableRun(reader),
                 ofReadableTask
               )
             )
@@ -2005,7 +2012,7 @@ export const RunOperationsLive = Layer.effect(
                 inArray(runs.taskId, input.taskIds),
                 isNull(runs.parentRunId),
                 inArray(runs.status, unsettled),
-                readableTeam(runs.teamId, reader),
+                readableRun(reader),
                 ofReadableTask
               )
             )
@@ -2063,7 +2070,7 @@ export const RunOperationsLive = Layer.effect(
                 eq(runs.workspaceId, input.workspaceId),
                 inArray(runs.loopId, input.loops),
                 isNull(runs.parentRunId),
-                readableTeam(runs.teamId, yield* TeamReader),
+                readableRun(yield* TeamReader),
                 input.teamId === undefined ? undefined : eq(runs.teamId, input.teamId)
               )
             )
@@ -2186,7 +2193,7 @@ export const RunOperationsLive = Layer.effect(
                   createdAt: runs.createdAt
                 })
                 .from(runs)
-                .where(and(eq(runs.parentRunId, runId), readableTeam(runs.teamId, reader)))
+                .where(and(eq(runs.parentRunId, runId), readableRun(reader)))
                 .orderBy(asc(runs.createdAt)),
               unsettled: unsettledBelow(db, [runId]),
               below: questionsBelow(db, [runId]),

@@ -51,6 +51,7 @@ import {
 } from '@kitman/db'
 import { cursorInstantOf } from '@kitman/db/cursor-instant'
 import { beforeCommit } from '@kitman/db/pg'
+import { readableRun, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, getTableColumns, inArray, isNull, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -318,6 +319,16 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
     ...(row.humanOnly ? { humanOnly: true } : undefined),
     ...(row.refusedOperation === null ? undefined : { refusedOperation: row.refusedOperation }),
     responderPolicy: row.responderPolicyJson,
+    ...(row.pmKind === null || row.pmRecommendation === null || row.pmReason === null || row.askedByRunId === null
+      ? undefined
+      : {
+          pm: {
+            kind: row.pmKind,
+            recommendation: redactCredentials(row.pmRecommendation),
+            reason: redactCredentials(row.pmReason),
+            askedByRunId: row.askedByRunId
+          }
+        }),
     status: row.status,
     ...(row.defaultValue === null ? undefined : { default: row.defaultValue }),
     ...(row.defaultAt === null ? undefined : { defaultAt: row.defaultAt.toISOString() }),
@@ -353,7 +364,11 @@ export const RunServiceLive = Layer.effect(
 
     const get = (runId: string) =>
       Effect.gen(function* () {
-        const [row] = yield* db.select().from(runs).where(eq(runs.id, runId)).limit(1)
+        const [row] = yield* db
+          .select()
+          .from(runs)
+          .where(and(eq(runs.id, runId), readableRun(yield* TeamReader)))
+          .limit(1)
 
         if (row === undefined) return yield* new ApplicationNotFoundError('Run not found')
 

@@ -500,6 +500,9 @@
           "questions": {
             "type": "string",
             "enum": ["refuse"]
+          },
+          "to": {
+            "type": "string"
           }
         },
         "required": ["lease", "step", "prompt", "deferredName"],

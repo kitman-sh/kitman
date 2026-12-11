@@ -34,6 +34,19 @@ describe('a Mission page', () => {
 
       if (path.endsWith('/missions/launch/progress')) return Response.json(progress)
 
+      if (path.endsWith('/missions/launch/pm'))
+        return Response.json({
+          state: 'off',
+          runId: null,
+          actions: { items: [] },
+          spend: {
+            tokens: { input: '0', output: '0', cached: '0' },
+            unreportedAttempts: 0,
+            releasedTasks: 0,
+            perTask: 'none yet'
+          }
+        })
+
       return Response.json({ items: [] })
     })
 

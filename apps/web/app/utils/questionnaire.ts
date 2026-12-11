@@ -40,7 +40,16 @@ export type QuestionView = {
   readonly humanOnly?: true
   /** What Kitman refused the asking agent, which made it human-only. */
   readonly refusedOperation?: string
+  /** A PM asked it: the kind of decision, and the PM Run that asked. */
+  readonly pm?: { readonly kind: string; readonly askedByRunId: string }
   readonly source?: QuestionSource
+}
+
+const pmKindLabels: Record<NonNullable<Question['pm']>['kind'], string> = {
+  mission_scope: "A Mission's scope",
+  irreversible: 'An irreversible step',
+  person_approval: "A person's approval",
+  deadline: 'A deadline'
 }
 
 export const questionView = (question: Question, source?: QuestionSource): QuestionView => {
@@ -74,6 +83,9 @@ export const questionView = (question: Question, source?: QuestionSource): Quest
     ...(question.split === undefined ? undefined : { split: question.split }),
     ...(question.humanOnly === true ? { humanOnly: true } : undefined),
     ...(question.refusedOperation === undefined ? undefined : { refusedOperation: question.refusedOperation }),
+    ...(question.pm === undefined
+      ? undefined
+      : { pm: { kind: pmKindLabels[question.pm.kind], askedByRunId: question.pm.askedByRunId } }),
     ...(source === undefined ? undefined : { source })
   }
 }

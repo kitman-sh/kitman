@@ -67,7 +67,7 @@ import {
 } from '@kitman/db'
 import { versionContains } from '@kitman/core/release'
 import { isUtcCursorInstant, utcCursorInstantOf } from '@kitman/db/cursor-instant'
-import { readableTeam } from '@kitman/db/team-reader'
+import { readableRun, readableTeam } from '@kitman/db/team-reader'
 import { Notifications, TaskCommands, TaskProgress } from '@kitman/tasks/application'
 import { TaskId, TeamId, UserId } from '@kitman/tasks/domain'
 import { and, desc, eq, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm'
@@ -734,7 +734,7 @@ export const KitmanFeedbackServiceLive = Layer.effect(
     const draftReadableBy = (person: string, workspaceId: string) =>
       and(
         eq(feedbackDrafts.workspaceId, workspaceId),
-        sql`EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.id} = ${feedbackDrafts.runId} AND ${runs.workspaceId} = ${workspaceId} AND ${readableTeam(runs.teamId, { person })})`
+        sql`EXISTS (SELECT 1 FROM ${runs} WHERE ${runs.id} = ${feedbackDrafts.runId} AND ${runs.workspaceId} = ${workspaceId} AND ${readableRun({ person })})`
       )
 
     const readableDraft = (person: string, workspaceId: string, draftId: string, sent: boolean) =>

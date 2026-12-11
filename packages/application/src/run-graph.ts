@@ -25,7 +25,7 @@ import {
   tasks,
   workUnits
 } from '@kitman/db'
-import { readableTeam, TeamReader } from '@kitman/db/team-reader'
+import { readableRun, readableTeam, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -246,7 +246,7 @@ export const runGraphsOf = (
         children: db
           .select()
           .from(runs)
-          .where(and(inArray(runs.parentRunId, runIds), readableTeam(runs.teamId, reader)))
+          .where(and(inArray(runs.parentRunId, runIds), readableRun(reader)))
           .orderBy(asc(runs.createdAt))
       },
       { concurrency: 'unbounded' }

@@ -1,12 +1,14 @@
 import { createId } from '@kitman/core/id'
-import type { KitmanEffectClient, PmRunStarted } from '@kitman-sh/sdk/effect'
+import { tokenCountWords } from '@kitman/core/tokens'
+import type { KitmanEffectClient, PmRunStarted, PmShow, PmTokens } from '@kitman-sh/sdk/effect'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
 import { activeWorkspaceId, clientFor, parseCommand, requiredSessionForApi, resolveApiUrl } from './commands'
 import { CliError } from './errors'
 import { printJson } from './output'
 
-const usage = 'Use kitman pm on <vision|mission> or kitman pm off <vision|mission>'
+const usage =
+  'Use kitman pm show <vision|mission> [--limit <n>] [--cursor <cursor>], kitman pm on <vision|mission> or kitman pm off <vision|mission>'
 
 type Subject = { readonly kind: 'Vision' | 'Mission'; readonly id: string; readonly name: string }
 
@@ -41,19 +43,77 @@ const subjectNamed = (client: KitmanEffectClient, workspaceId: string, named: st
     return subject
   })
 
-/** `kitman pm on|off <vision|mission>`: turns a Vision's or standalone Mission's PM on or off, as the person signed in. */
+const tokenWords = (tokens: PmTokens) =>
+  `${tokenCountWords(tokens.input)} input, ${tokenCountWords(tokens.output)} output, ${tokenCountWords(tokens.cached)} cached`
+
+/** What `kitman pm show` prints: the PM's state, its spend and its actions, newest first. */
+export const pmShowLines = (subject: { readonly kind: string; readonly name: string }, pm: PmShow) => {
+  const { spend } = pm
+  const unreported = spend.unreportedAttempts === 1 ? '1 Step attempt' : `${spend.unreportedAttempts} Step attempts`
+
+  return [
+    `PM of ${subject.kind} ${subject.name}: ${pm.state}${pm.runId === null ? '' : ` (Run ${pm.runId})`}`,
+    `Spend: ${tokenWords(spend.tokens)}${spend.unreportedAttempts > 0 ? `; incomplete: ${unreported} reported no tokens` : ''}`,
+    `Tasks released while a PM was on: ${spend.releasedTasks}`,
+    `Per released Task: ${
+      spend.perTask === 'none yet'
+        ? 'none yet'
+        : `${tokenWords(spend.perTask)}${spend.perTask.incomplete ? ' (incomplete)' : ''}`
+    }`,
+    pm.actions.items.length === 0 ? 'Actions: none' : 'Actions:',
+    ...pm.actions.items.map(
+      action => `  ${action.at}  ${action.kind}  ${action.subject.type} ${action.subject.id}: ${action.reason}`
+    ),
+    ...(pm.actions.nextCursor === undefined ? [] : [`More: repeat this command with --cursor ${pm.actions.nextCursor}`])
+  ]
+}
+
+/** `--cursor <cursor>` taken out of the arguments, which the shared parser does not read. */
+const withoutCursor = (args: readonly string[]) => {
+  const at = args.indexOf('--cursor')
+
+  if (at === -1) return { args, cursor: undefined }
+
+  const cursor = args[at + 1]
+
+  return { args: [...args.slice(0, at), ...args.slice(at + 2)], cursor: cursor?.startsWith('--') ? undefined : cursor }
+}
+
+/** `kitman pm show|on|off <vision|mission>`: shows, or turns a Vision's or standalone Mission's PM on or off, as the person signed in. */
 export function pmCommand(args: readonly string[]) {
   return Effect.gen(function* () {
-    const command = parseCommand(args)
+    const paging = withoutCursor(args)
+    const command = parseCommand(paging.args)
     const [named, ...extra] = command.args
 
-    if ((command.action !== 'on' && command.action !== 'off') || named === undefined || extra.length > 0)
+    if (
+      (command.action !== 'on' && command.action !== 'off' && command.action !== 'show') ||
+      named === undefined ||
+      extra.length > 0 ||
+      (args.includes('--cursor') && (command.action !== 'show' || paging.cursor === undefined))
+    )
       return yield* new CliError({ message: usage })
 
     const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
     const client = yield* clientFor(apiUrl, yield* requiredSessionForApi(apiUrl))
     const workspaceId = yield* activeWorkspaceId(command.flags)
     const subject = yield* subjectNamed(client, workspaceId, named)
+
+    if (command.action === 'show') {
+      const page = {
+        ...(paging.cursor === undefined ? undefined : { cursor: paging.cursor }),
+        ...(command.flags.limit === undefined ? undefined : { limit: command.flags.limit })
+      }
+
+      const shown =
+        subject.kind === 'Vision'
+          ? yield* client.showVisionPm(workspaceId, subject.id, page)
+          : yield* client.showMissionPm(workspaceId, subject.id, page)
+
+      if (command.flags.json) return yield* printJson(shown)
+
+      return yield* Console.log(pmShowLines(subject, shown).join('\n'))
+    }
 
     const pm: PmRunStarted =
       command.action === 'on'

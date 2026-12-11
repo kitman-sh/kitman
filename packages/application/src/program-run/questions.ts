@@ -25,7 +25,8 @@ import { ApplicationError, ApplicationNotFoundError, refuseClosed } from '../err
 import { notify, resolveRun } from '../notifications'
 import { offerResume, resolveDeferred, type Transaction } from '../program-journal'
 import { questionFromRow, questionRow } from '../run.service'
-import { runQuestionAskedIn } from '../run-events'
+import { isPmRunIn, pmQuestionRecipientIn, runHiddenFromIn } from '../pm-questions'
+import { questionSettledIn, runQuestionAskedIn } from '../run-events'
 import { teamDelivery } from '../team-delivery'
 import { approveVerificationIn, refuseSuggestedCommandIn } from '../verification.store'
 import { humanOnlyClass } from './human-only'
@@ -57,6 +58,12 @@ export interface QuestionsStore {
       readonly deferredName: string
       /** The Run may ask nobody: refused with NeedsDecision before any Question is stored, answered or shown. */
       readonly questions?: QuestionsPolicy
+      /** The one person, who must be able to see the Run, who is told of it and may answer it, besides admins. */
+      readonly to?: string
+      /** A PM's Question, asked only from a PM's own Run; without `to`, it goes to the PM's recipient. */
+      readonly pm?: PmQuestionInput
+      /** `openQuestion`'s: settling it records `question.settled` instead of resolving a deferred. */
+      readonly settlesAsEvent?: true
     }
   ) => Effect.Effect<Question, Error>
   readonly answerQuestion: (input: {
@@ -67,6 +74,18 @@ export interface QuestionsStore {
     readonly byAgent?: true
     readonly idempotencyKey: string
   }) => Effect.Effect<Question, Error>
+  /**
+   * Opens a Question as `putQuestion` does, journaled by `step`, whose settling records `question.settled` for the
+   * Run to read rather than resuming it.
+   */
+  readonly openQuestion: (
+    lease: ProgramLease,
+    step: string,
+    question: Omit<
+      Parameters<QuestionsStore['putQuestion']>[1],
+      'step' | 'deferredName' | 'settlesAsEvent' | 'verification' | 'answerSchema'
+    >
+  ) => Effect.Effect<{ readonly questionId: string; readonly runId: string }, Error>
   /** Answers each open Question whose default is due with that default; how many it answered. */
   readonly answerDueDefaults: (now?: Date) => Effect.Effect<number, Error>
   /**
@@ -75,6 +94,54 @@ export interface QuestionsStore {
    */
   readonly lineageAnswers: (runId: string) => Effect.Effect<readonly EarlierAnswer[], Error>
 }
+
+/** What a PM's Question declares: its kind, recommendation and reason, and the Mission it is about. */
+export type PmQuestionInput = {
+  readonly kind: NonNullable<Question['pm']>['kind']
+  readonly recommendation: string
+  readonly reason: string
+  readonly missionId?: string
+}
+
+/** Who a Question goes to and may answer it: its `to`, or a PM's recipient; undefined for the Run's requester. */
+const addresseeOf = (
+  tx: Transaction,
+  run: typeof runs.$inferSelect,
+  question: { readonly to?: string; readonly pm?: PmQuestionInput }
+) =>
+  Effect.gen(function* () {
+    if (question.pm !== undefined && !(yield* isPmRunIn(tx, run)))
+      return yield* new ApplicationError(
+        'pm_question_not_from_pm_run',
+        "A PM's Question is asked from the PM's own pm or pm-mission Run, never from a work Run"
+      )
+
+    if (question.pm !== undefined && question.to !== undefined)
+      return yield* new ApplicationError(
+        'pm_question_addressed',
+        "A PM's Question goes to the first of the Mission's lead, the Vision's owner and the Delivery Owner who can see its Run; leave to unset"
+      )
+
+    if (question.to !== undefined) {
+      const hidden = yield* runHiddenFromIn(tx, run, question.to)
+
+      if (hidden !== undefined)
+        return yield* new ApplicationError(
+          'question_addressee_refused',
+          `The Question cannot be addressed to ${question.to}, who cannot see Run ${run.id}: ${hidden}`
+        )
+
+      return question.to
+    }
+
+    if (question.pm === undefined) return undefined
+
+    return yield* pmQuestionRecipientIn(
+      tx,
+      run,
+      question.pm.missionId === undefined ? {} : { missionId: question.pm.missionId }
+    )
+  })
 
 /** The shortest wait before a default is taken, so a person is told before it happens. */
 export const minimumDefaultWaitMillis = 60_000
@@ -220,7 +287,7 @@ const declaredSchema = (question: Parameters<QuestionsStore['putQuestion']>[1]) 
     return problem === undefined ? read.schema : yield* declarationRefused(problem)
   })
 
-export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore => ({
+export const questionsStore = ({ db, noticed, ...context }: StoreContext): QuestionsStore => ({
   putQuestion: (lease, question) =>
     db
       .transaction(tx =>
@@ -267,6 +334,7 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
           if (question.verification !== undefined && run.repoBindingId !== null)
             yield* refuseSuggestedCommandIn(tx, run.repoBindingId, question.verification.name)
 
+          const addressee = yield* addresseeOf(tx, run, question)
           const classed = humanOnlyClass({ declared: question.humanOnly, verification: question.verification })
           // Only a person settles a human-only Question, so its default is never offered.
           const fallback = classed.humanOnly ? undefined : question.default
@@ -296,9 +364,19 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
               ...(fallback === undefined ? undefined : { defaultValue: fallback }),
               ...(defaultAt === undefined ? undefined : { defaultAt }),
               responderPolicyJson: {
-                eligibleMemberIds: RuntimeType.isString(requestedBy) ? [requestedBy] : [],
+                eligibleMemberIds:
+                  addressee !== undefined ? [addressee] : RuntimeType.isString(requestedBy) ? [requestedBy] : [],
                 allowWorkspaceAdmins: true
-              }
+              },
+              ...(question.settlesAsEvent === true ? { settlesAsEvent: true } : undefined),
+              ...(question.pm === undefined
+                ? undefined
+                : {
+                    pmKind: question.pm.kind,
+                    pmRecommendation: question.pm.recommendation,
+                    pmReason: question.pm.reason,
+                    askedByRunId: run.id
+                  })
             })
             .onConflictDoNothing()
             .returning({ id: questions.id })
@@ -334,12 +412,29 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
               humanOnly: stored.humanOnly,
               at: now
             })
-          yield* notify(tx, { run, kind: 'question_waiting', cause: stored.waitId, shown: stored.stepKey })
+          yield* notify(tx, {
+            run,
+            kind: 'question_waiting',
+            cause: stored.waitId,
+            shown: stored.stepKey,
+            ...(addressee === undefined ? undefined : { addressee })
+          })
 
           return questionFromRow(stored)
         })
       )
       .pipe(noticed),
+  openQuestion: (lease, step, { timeoutMillis, ...question }) =>
+    Effect.map(
+      questionsStore({ db, noticed, ...context }).putQuestion(lease, {
+        ...question,
+        step,
+        deferredName: `open_question/${step}`,
+        ...(timeoutMillis === undefined ? undefined : { timeoutMillis }),
+        settlesAsEvent: true
+      }),
+      opened => ({ questionId: opened.id, runId: opened.runId })
+    ),
   answerQuestion: input =>
     db
       .transaction(tx =>
@@ -443,6 +538,23 @@ export const questionsStore = ({ db, noticed }: StoreContext): QuestionsStore =>
     })
 })
 
+/**
+ * Cancels the open Questions of a Run that settled, since an answer would reach no one, recording `question.settled`
+ * for each one `openQuestion` opened.
+ */
+export const cancelOpenQuestionsIn = (tx: Transaction, run: typeof runs.$inferSelect, now: Date) =>
+  Effect.gen(function* () {
+    const canceled = yield* tx
+      .update(questions)
+      .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
+      .where(and(eq(questions.runId, run.id), eq(questions.status, 'open')))
+      .returning({ id: questions.id, stepKey: questions.stepKey, settlesAsEvent: questions.settlesAsEvent })
+
+    for (const question of canceled)
+      if (question.settlesAsEvent)
+        yield* questionSettledIn(tx, run, { id: question.id, name: question.stepKey, at: now }, { status: 'canceled' })
+  })
+
 /** The code Kitman refuses an answer to a human-only Question with, when anyone but a person gave it. */
 export const humanOnlyCode = 'HumanOnly'
 
@@ -511,7 +623,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
     if (undecoded !== undefined) return yield* new ApplicationError('answer_not_accepted', undecoded)
     const now = yield* currentDate
 
-    if (question.deferredName !== null)
+    if (question.deferredName !== null && !question.settlesAsEvent)
       yield* resolveDeferred(
         tx,
         question.runId,
@@ -551,8 +663,22 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
     )
       yield* approveSuggestion(tx, question, answer.answeredByUserId)
 
-    // An agent's Question is read back by its agent, not resumed.
-    if (question.deferredName !== null) yield* offerResume(tx, question.runId, now)
+    // An agent's Question is read back by its agent, not resumed; `openQuestion`'s Loop reads its Event.
+    if (question.settlesAsEvent) {
+      const [asker] = yield* tx.select().from(runs).where(eq(runs.id, question.runId)).limit(1)
+
+      if (asker !== undefined)
+        yield* questionSettledIn(
+          tx,
+          asker,
+          { id: question.id, name: question.stepKey, at: now },
+          {
+            status: answer.byDefault === true || answer.byAuto === true ? 'defaulted' : 'answered',
+            answer: answer.value,
+            by: takenBy(answer)
+          }
+        )
+    } else if (question.deferredName !== null) yield* offerResume(tx, question.runId, now)
 
     return questionFromRow(answered)
   })

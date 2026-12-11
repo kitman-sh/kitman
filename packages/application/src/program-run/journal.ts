@@ -11,7 +11,6 @@ import { refusedRoundOf } from '@kitman/core/agent-round'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
 import {
-  questions,
   runJournalActivities,
   runJournalClocks,
   runJournalDeferreds,
@@ -39,6 +38,7 @@ import { deployFinishedIn, releaseFinishedIn } from '../release-events'
 import { runSettledEventIn, runFailedIn } from '../run-events'
 import { expireOverdueAgentSteps, overdueAgentStepWhere } from './agent-steps'
 import { claimsSettledIn } from './claims'
+import { cancelOpenQuestionsIn } from './questions'
 import { nextReset } from './quota-wait'
 import { discardUploads } from '../run-file-uploads'
 import { readyAfterRunIn } from '../change-request-ready-after'
@@ -311,11 +311,7 @@ export const journalStore = ({ db, noticed, redactorFor, storedFailureSummary }:
                       : Effect.all(
                           [
                             settleChild(tx, settled, now),
-                            // A settled Run asks nothing more, so an answer to its open Question would reach no one.
-                            tx
-                              .update(questions)
-                              .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
-                              .where(and(eq(questions.runId, settled.id), eq(questions.status, 'open'))),
+                            cancelOpenQuestionsIn(tx, settled, now),
                             discardUploads(tx, { runId: settled.id }),
                             notifySettled(tx, settled),
                             claimsSettledIn(tx, settled, now, outcome.status !== 'completed' && outcome.died === true),

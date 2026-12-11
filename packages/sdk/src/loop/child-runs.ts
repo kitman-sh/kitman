@@ -4,6 +4,7 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import type { RecordedEvent } from './activities'
 import { defineStep } from './host-step'
+import type { OpenedInTest } from './open-question'
 import { type CallOptions, type LoopById, StepFailed, toJson, type TypedLoop } from './steps'
 
 export { runSettledEvent }
@@ -69,6 +70,11 @@ export type TestRunEvents = {
   /** The top-level Runs `startRun` started, by id, with how each settled. */
   readonly started: Map<string, StartedInTest>
   readonly settlements: { readonly [step: string]: ScriptedSettlement }
+  /** The Questions `openQuestion` opened, by id, and the answers scripted for them by Step. */
+  readonly questions: Map<string, OpenedInTest>
+  readonly answers: { readonly [step: string]: string }
+  /** A person attends the Run, so an unanswered Question's default is not taken. */
+  readonly attended: boolean
 }
 
 /** A top-level Run a test Run started, by the Step that started it. */
@@ -84,7 +90,10 @@ export const testRunEvents = (): TestRunEvents => ({
   recorded: [],
   children: new Map(),
   started: new Map(),
-  settlements: {}
+  settlements: {},
+  questions: new Map(),
+  answers: {},
+  attended: false
 })
 
 /** Records a `run.settled` in a test Run, correlated as Kitman correlates it. */

@@ -163,7 +163,11 @@ export interface KitmanSdkNamespaces {
     readonly updateMilestone: ClientMethod<'updateMilestone'>
     readonly reorderMilestones: ClientMethod<'reorderMilestones'>
     readonly deleteMilestone: ClientMethod<'deleteMilestone'>
-    readonly pm: { readonly start: ClientMethod<'startMissionPm'>; readonly stop: ClientMethod<'stopMissionPm'> }
+    readonly pm: {
+      readonly show: ClientMethod<'showMissionPm'>
+      readonly start: ClientMethod<'startMissionPm'>
+      readonly stop: ClientMethod<'stopMissionPm'>
+    }
     readonly addMember: ClientMethod<'addMissionMember'>
     readonly removeMember: ClientMethod<'removeMissionMember'>
   }
@@ -175,7 +179,11 @@ export interface KitmanSdkNamespaces {
     readonly delete: ClientMethod<'deleteVision'>
     readonly linkMission: ClientMethod<'linkVisionMission'>
     readonly unlinkMission: ClientMethod<'unlinkVisionMission'>
-    readonly pm: { readonly start: ClientMethod<'startVisionPm'>; readonly stop: ClientMethod<'stopVisionPm'> }
+    readonly pm: {
+      readonly show: ClientMethod<'showVisionPm'>
+      readonly start: ClientMethod<'startVisionPm'>
+      readonly stop: ClientMethod<'stopVisionPm'>
+    }
     readonly addMember: ClientMethod<'addVisionMember'>
     readonly removeMember: ClientMethod<'removeVisionMember'>
     readonly measures: {
