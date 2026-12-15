@@ -6,9 +6,11 @@ import * as FileSystem from 'effect/FileSystem'
 import * as PlatformError from 'effect/PlatformError'
 import * as net from 'node:net'
 import {
+  assessDiskSpace,
   diskSpaceFromDf,
   diskSpaceMeter,
   diskSpaceProblem,
+  diskSpaceThresholds,
   dockerStepContainers,
   labelDockerRequests,
   serveStepDocker
@@ -234,24 +236,57 @@ describe('diskSpaceMeter', () => {
 describe('diskSpaceProblem', () => {
   const gib = 1024 ** 3
 
-  it('reports a disk with less free than 10 GiB or a tenth of it, whichever is less, naming what it holds', () => {
-    const problem = diskSpaceProblem([
-      { paths: ['/var/lib/docker', '/home/runner/.kitman'], available: 4 * gib, size: 400 * gib },
-      { paths: ['/tmp'], available: 3 * gib, size: 20 * gib }
-    ])
+  it('reports disk_low below max(10 GiB, concurrency * 3 GiB) and disk_nearly_full below max(15 GiB, concurrency * 5 GiB)', () => {
+    const low = assessDiskSpace(
+      [
+        { paths: ['/var/lib/docker', '/home/runner/.kitman'], available: 9 * gib, size: 400 * gib },
+        { paths: ['/tmp'], available: 4 * gib, size: 20 * gib }
+      ],
+      1
+    )
 
-    expect(problem?.code).toBe('disk_nearly_full')
-    expect(problem?.message).toContain('/var/lib/docker')
-    expect(problem?.message).toContain('4.0 GiB')
-    expect(problem?.message).not.toContain('/tmp')
-    expect(problem?.fix).toContain('docker volume prune')
+    expect(low.tier).toBe('disk_low')
+    expect(low.problem?.code).toBe('disk_low')
+    expect(low.problem?.message).toContain('/var/lib/docker')
+    expect(low.problem?.message).toContain('9.0 GiB')
+    expect(low.problem?.message).toContain('paused claiming new work')
+    expect(low.problem?.message).not.toContain('/tmp')
+    expect(low.problem?.fix).toContain('docker volume prune')
+
+    const warn = assessDiskSpace([{ paths: ['/home/runner/.kitman'], available: 12 * gib, size: 400 * gib }], 1)
+
+    expect(warn.tier).toBe('disk_nearly_full')
+    expect(warn.problem?.code).toBe('disk_nearly_full')
   })
 
-  it('reports nothing while each disk has room', () => {
+  it('scales thresholds with concurrency and caps them for small disks', () => {
+    expect(diskSpaceThresholds({ size: 500 * gib }, 6)).toEqual({
+      warn: 30 * gib,
+      low: 18 * gib
+    })
+    expect(diskSpaceThresholds({ size: 40 * gib }, 6)).toEqual({
+      warn: 6 * gib,
+      low: 4 * gib
+    })
+
+    // At concurrency 6 on a 500 GiB disk: 25 GiB is below 30 GiB warn, above 18 GiB low.
+    expect(assessDiskSpace([{ paths: ['/work'], available: 25 * gib, size: 500 * gib }], 6).tier).toBe(
+      'disk_nearly_full'
+    )
+    // At concurrency 6 on a 500 GiB disk: 17 GiB is below 18 GiB low.
+    expect(assessDiskSpace([{ paths: ['/work'], available: 17 * gib, size: 500 * gib }], 6).tier).toBe('disk_low')
+    // On a 20 GiB disk: warn cap is 3 GiB, low cap is 2 GiB.
+    expect(assessDiskSpace([{ paths: ['/small'], available: 2.5 * gib, size: 20 * gib }], 4).tier).toBe(
+      'disk_nearly_full'
+    )
+    expect(assessDiskSpace([{ paths: ['/small'], available: 1.5 * gib, size: 20 * gib }], 4).tier).toBe('disk_low')
+  })
+
+  it('reports nothing while each disk has room above the warn threshold', () => {
     expect(
       diskSpaceProblem([
-        { paths: ['/'], available: 11 * gib, size: 2000 * gib },
-        { paths: ['/small'], available: 2.5 * gib, size: 20 * gib }
+        { paths: ['/'], available: 16 * gib, size: 2000 * gib },
+        { paths: ['/small'], available: 3.5 * gib, size: 20 * gib }
       ])
     ).toBeUndefined()
   })
@@ -412,4 +447,80 @@ describe.skipIf(!unixSocketsAllowed)('serveStepDocker', () => {
       expect(bodyOf(Buffer.concat(received).toString())).toEqual({ Image: 'postgres', Labels: labels })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  it('injects default HostConfig.NanoCpus and HostConfig.Memory unless the request specifies stricter limits', () => {
+    const gib = 1024 ** 3
+    const limits = { nanoCpus: 2_000_000_000, memoryBytes: 2 * gib }
+
+    type CreatePayload = {
+      readonly Image?: string
+      readonly Name?: string
+      readonly HostConfig?: {
+        readonly NanoCpus?: number
+        readonly Memory?: number
+        readonly CpuPeriod?: number
+        readonly CpuQuota?: number
+      }
+    }
+
+    const run = (path: string, payload: CreatePayload) => {
+      const labeller = labelDockerRequests(labels, () => undefined, { resourceLimits: limits })
+      const out = Buffer.concat(labeller.push(Buffer.from(request(`POST ${path} HTTP/1.1`, JSON.stringify(payload)))))
+
+      return bodyOf(out.toString())
+    }
+
+    // Absent HostConfig gets both limits injected.
+    expect(run('/containers/create', { Image: 'postgres' })).toEqual({
+      Image: 'postgres',
+      Labels: labels,
+      HostConfig: { NanoCpus: 2_000_000_000, Memory: 2 * gib }
+    })
+
+    // Zero (unlimited) limits are replaced by the budget.
+    expect(run('/v1.45/containers/create', { Image: 'postgres', HostConfig: { NanoCpus: 0, Memory: 0 } })).toEqual({
+      Image: 'postgres',
+      Labels: labels,
+      HostConfig: { NanoCpus: 2_000_000_000, Memory: 2 * gib }
+    })
+
+    // Stricter user-specified limits are preserved.
+    expect(
+      run('/containers/create', {
+        Image: 'postgres',
+        HostConfig: { NanoCpus: 1_000_000_000, Memory: 512 * 1024 * 1024 }
+      })
+    ).toEqual({
+      Image: 'postgres',
+      Labels: labels,
+      HostConfig: { NanoCpus: 1_000_000_000, Memory: 512 * 1024 * 1024 }
+    })
+
+    // Looser user-specified limits are capped to the budget.
+    expect(
+      run('/containers/create', {
+        Image: 'postgres',
+        HostConfig: { NanoCpus: 8_000_000_000, Memory: 16 * gib }
+      })
+    ).toEqual({
+      Image: 'postgres',
+      Labels: labels,
+      HostConfig: { NanoCpus: 2_000_000_000, Memory: 2 * gib }
+    })
+
+    // CpuQuota requests are capped via CpuQuota rather than adding conflicting NanoCpus.
+    expect(
+      run('/containers/create', {
+        Image: 'postgres',
+        HostConfig: { CpuPeriod: 100_000, CpuQuota: 400_000 }
+      })
+    ).toEqual({
+      Image: 'postgres',
+      Labels: labels,
+      HostConfig: { CpuPeriod: 100_000, CpuQuota: 200_000, Memory: 2 * gib }
+    })
+
+    // Non-container creates do not receive HostConfig.
+    expect(run('/networks/create', { Name: 'net-1' })).toEqual({ Name: 'net-1', Labels: labels })
+  })
 })

@@ -2500,6 +2500,10 @@ export const questions = pgTable(
     pmRecommendation: text('pm_recommendation'),
     pmReason: text('pm_reason'),
     askedByRunId: text('asked_by_run_id'),
+    /** Answering it approves, or requests changes on, this ChangeRequest as the person who answers. */
+    approvesChangeRequestId: text('approves_change_request_id'),
+    /** The head answering `Approve` approves; refused once the ChangeRequest has moved past it. */
+    approvesHeadCommitSha: text('approves_head_commit_sha'),
     status: text('status').$type<Question['status']>().default('open').notNull(),
     answerJson: jsonb('answer_json').$type<NonNullable<Question['answer']>>(),
     resolutionOutcome: text('resolution_outcome'),
@@ -2518,6 +2522,9 @@ export const questions = pgTable(
       .on(table.workspaceId, table.status)
       .where(sql`${table.teamId} IS NULL`),
     uniqueIndex('questions_wait_uidx').on(table.waitId),
+    index('questions_open_approvals_idx')
+      .on(table.approvesChangeRequestId)
+      .where(sql`${table.status} = 'open' AND ${table.approvesChangeRequestId} IS NOT NULL`),
     uniqueIndex('questions_run_deferred_uidx')
       .on(table.runId, table.deferredName)
       .where(sql`${table.deferredName} IS NOT NULL`),

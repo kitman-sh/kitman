@@ -13,6 +13,7 @@ import {
   members,
   notifications,
   organizations,
+  questions,
   repoBindings,
   runMessageObservations,
   runMessages,
@@ -2098,6 +2099,116 @@ contract('ChangeRequest observations move their Task on Postgres', () => {
       )
 
       expect(row?.mergeRevision).toBe('4444444444444444444444444444444444444444')
+    })
+  )
+
+  it.effect('settles a Run’s approval Question when a person reviews on its page, but not when an agent does', () =>
+    Effect.gen(function* () {
+      const { workspaceId, teamId, ada, bob } = yield* workspace('Approval Question')
+      const head = '0123456789abcdef0123456789abcdef01234567'
+      const changeRequestId = `${workspaceId}-cr`
+      const runId = `${workspaceId}-run`
+      const waitId = `${runId}:approval/wait_for/approved`
+      const person: ActorContext = { actorType: 'human', actorId: ada, userId: ada }
+
+      const agent: ActorContext = {
+        actorType: 'delegated_agent',
+        actorId: `${workspaceId}-tool`,
+        delegatedByUserId: bob,
+        toolName: 'codex',
+        workspaceId
+      }
+
+      yield* run(
+        Effect.flatMap(Db, db =>
+          Effect.gen(function* () {
+            yield* db.insert(changeRequests).values({
+              id: changeRequestId,
+              workspaceId,
+              teamId,
+              repoBindingId: `${workspaceId}-repo`,
+              provider: 'github',
+              host: 'github.com',
+              owner: 'acme',
+              repositoryName: 'platform',
+              providerRepositoryId: 'repository-1',
+              url: 'https://github.com/acme/platform/pull/63',
+              externalId: '63',
+              title: 'Ship it',
+              sourceBranch: 'feature/63',
+              targetBranch: 'master',
+              status: 'open',
+              providerMetadataJson: { headCommitSha: head },
+              lastObservedAt: toDate(wallClockMillis()),
+              createdByActorType: 'agent',
+              createdByActorId: `run:${runId}`
+            })
+            yield* db.insert(runs).values({
+              id: runId,
+              workspaceId,
+              teamId,
+              loopId: 'build',
+              resourceVersion: 1,
+              claimable: false,
+              status: 'running',
+              triggerJson: {
+                event: 'manual.requested',
+                eventId: runId,
+                occurredAt: toDate(wallClockMillis()).toISOString(),
+                metadata: {}
+              },
+              stateJson: { stepStates: [], resultMetadata: {} }
+            })
+            yield* db.insert(questions).values({
+              id: `${workspaceId}-question`,
+              workspaceId,
+              teamId,
+              runId,
+              stepKey: 'wait_for/approved',
+              waitId,
+              prompt: 'Approve Ship it at 01234567?',
+              deferredName: 'approval/wait_for/approved',
+              options: ['Approve', 'Request changes'],
+              humanOnly: true,
+              approvesChangeRequestId: changeRequestId,
+              approvesHeadCommitSha: head,
+              responderPolicyJson: { eligibleMemberIds: [bob], allowWorkspaceAdmins: true }
+            })
+          })
+        )
+      )
+
+      const asked = run(
+        Effect.flatMap(Db, db =>
+          db
+            .select({
+              status: questions.status,
+              resolutionOutcome: questions.resolutionOutcome,
+              answer: questions.answerJson
+            })
+            .from(questions)
+            .where(eq(questions.runId, runId))
+        )
+      )
+
+      const review = (actor: ActorContext, outcome: 'approved' | 'changes_requested') =>
+        run(
+          Effect.flatMap(ChangeRequestService, service =>
+            service.recordReview(actor, changeRequestId, { outcome, summary: 'Reviewed.', headCommitSha: head })
+          )
+        )
+
+      yield* review(agent, 'changes_requested')
+      expect(yield* asked).toEqual([{ status: 'open', resolutionOutcome: null, answer: null }])
+
+      yield* review(person, 'approved')
+      expect(yield* asked).toEqual([
+        {
+          status: 'answered',
+          resolutionOutcome: 'answered_elsewhere',
+          answer: expect.objectContaining({ value: 'Approve', answeredByUserId: ada })
+        }
+      ])
     })
   )
 

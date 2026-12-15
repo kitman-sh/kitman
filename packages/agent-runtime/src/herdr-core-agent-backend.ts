@@ -47,6 +47,8 @@ import { dockerSecretProxySocket, startDockerSecretProxy } from './docker-secret
 import {
   dockerExecArgv,
   dockerHome,
+  dockerVerificationQueueSocket,
+  dockerVerificationQueueSocketName,
   removeRunnerContainers,
   RunnerLabel,
   startDockerSandbox,
@@ -77,6 +79,14 @@ import {
   type SrtCommand
 } from './srt-sandbox'
 import { worktreeSessionDirectory } from './harness-sessions'
+import {
+  verifyQueueProxiedVariable,
+  verifyQueueSocketVariable,
+  verifyQueueTokenVariable,
+  verifyQueueUrlVariable,
+  type VerificationQueueAccess
+} from './local-verification-queue'
+import { tempDirectoryScoped } from './temp-directory'
 import { parseSecretRefusals, secretRefusalLog, type SecretRegistry } from './secret-proxy'
 import {
   carriesLogin,
@@ -623,6 +633,7 @@ type AttemptOptions = {
   readonly docker?: DockerSandbox
   readonly stepProcesses: StepProcessesValue
   readonly threadBudget: Effect.Effect<number | undefined>
+  readonly verificationQueue: Effect.Effect<VerificationQueueAccess | undefined>
 }
 
 /**
@@ -779,6 +790,38 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
     const attemptTemp = attemptTempDirectory(configDir)
 
+    const grantedQueue = Effect.gen(function* () {
+      const queue = yield* options.verificationQueue
+
+      if (queue === undefined) return undefined
+
+      const token = yield* queue.grant({
+        attemptId: attempt.id,
+        workspace,
+        sandboxed: request.sandbox.backend !== 'host'
+      })
+
+      return { queue, token }
+    })
+
+    // A container cannot reach the Runner's loopback, so it reaches the queue by a socket mounted into it.
+    const dockerVerificationQueue = Effect.gen(function* () {
+      const granted = yield* grantedQueue
+
+      if (granted === undefined) return undefined
+      const fs = yield* FileSystem.FileSystem
+      const socketDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-vq-' })
+
+      yield* fs.chmod(socketDir, 0o755)
+      yield* granted.queue.serveSocket(`${socketDir}/${dockerVerificationQueueSocketName}`)
+
+      return { token: granted.token, socketDir }
+    }).pipe(
+      Effect.catch(error =>
+        Effect.as(Effect.logWarning('verification_queue_socket_unavailable', error.message), undefined)
+      )
+    )
+
     const makeAttemptTemp = Effect.gen(function* () {
       yield* (yield* FileSystem.FileSystem).makeDirectory(attemptTemp, { recursive: true })
     }).pipe(Effect.mapError(harnessConfigUnwritable))
@@ -817,13 +860,20 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
           const registry = Object.keys(initial).length === 0 && !holdsLogin ? undefined : yield* holdSecrets(initial)
 
+          const verifyQueue = yield* grantedQueue
+
+          const withQueue =
+            verifyQueue === undefined || policy.network === 'open'
+              ? policy
+              : { ...policy, network: { hosts: [...policy.network.hosts, `127.0.0.1:${verifyQueue.queue.port}`] } }
+
           const withSessions =
             sessions === undefined
-              ? policy
+              ? withQueue
               : {
-                  ...policy,
-                  writablePaths: [...policy.writablePaths, sessions],
-                  readAllowedPaths: [...policy.readAllowedPaths, sessions]
+                  ...withQueue,
+                  writablePaths: [...withQueue.writablePaths, sessions],
+                  readAllowedPaths: [...withQueue.readAllowedPaths, sessions]
                 }
 
           const { settingsFile } = yield* writeSrtSettings(
@@ -850,9 +900,16 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
             // What srt sets as the agent's TMPDIR, so files its Step MCP saves there go with the attempt.
             CLAUDE_CODE_TMPDIR: attemptTemp,
             ...loginReferences,
-            ...policy.environment,
             ...srtCacheEnvironment(`${configDir}/cache`),
-            ...attemptEnvironment
+            ...policy.environment,
+            ...attemptEnvironment,
+            ...(verifyQueue === undefined
+              ? undefined
+              : {
+                  [verifyQueueUrlVariable]: verifyQueue.queue.url,
+                  [verifyQueueTokenVariable]: verifyQueue.token,
+                  [verifyQueueProxiedVariable]: '1'
+                })
           }
 
           return {
@@ -905,6 +962,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
                   )
                 )
 
+          const verifyQueue = yield* dockerVerificationQueue
+
           const { container } = yield* startDockerSandbox({
             docker: options.docker,
             runnerId: request.runnerId,
@@ -912,7 +971,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
             policy,
             workspace,
             configDir,
-            ...(secretProxy === undefined ? undefined : { secretProxy })
+            ...(secretProxy === undefined ? undefined : { secretProxy }),
+            ...(verifyQueue === undefined ? undefined : { verificationQueueSocketDir: verifyQueue.socketDir })
           }).pipe(
             Effect.tapError(error =>
               Predicate.isTagged(error, 'SecretProxyUnreachable')
@@ -965,15 +1025,27 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
                   )
           )
 
-          const env = { ...policy.environment, ...attemptEnvironment }
+          const env = {
+            ...policy.environment,
+            ...attemptEnvironment,
+            ...(verifyQueue === undefined
+              ? undefined
+              : {
+                  [verifyQueueUrlVariable]: 'http://localhost',
+                  [verifyQueueTokenVariable]: verifyQueue.token,
+                  [verifyQueueSocketVariable]: dockerVerificationQueueSocket
+                })
+          }
 
           return { argv: dockerExecArgv({ container, workspace, env, argv: harnessArgv }), env, registry }
         }
 
-        default:
+        default: {
           yield* requireKitCommands(kitSetup, runsOnHost)
 
           yield* makeAttemptTemp
+
+          const verifyQueue = yield* grantedQueue
 
           // herdr-core gives the terminal the environment `herdr-core serve` started with, which may lack the Runner's agent.
           const env = {
@@ -981,10 +1053,14 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
             TMPDIR: attemptTemp,
             ...policy.environment,
             ...(yield* options.stepProcesses.dockerEnvironment(request.runnerId, attempt.id)),
-            ...attemptEnvironment
+            ...attemptEnvironment,
+            ...(verifyQueue === undefined
+              ? undefined
+              : { [verifyQueueUrlVariable]: verifyQueue.queue.url, [verifyQueueTokenVariable]: verifyQueue.token })
           }
 
           return { argv: harnessArgv, env, registry: undefined }
+        }
       }
     })
 
@@ -1364,8 +1440,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
     return yield* Effect.ensuring(drive, stop)
   }).pipe(
     Effect.ensuring(Effect.asVoid(options.stepProcesses.reapAttempt(request.runnerId, request.attempt.attempt.id))),
-    Effect.ensuring(request.workspace.cleanup === undefined ? Effect.void : Effect.ignore(request.workspace.cleanup)),
-    Effect.scoped
+    Effect.scoped,
+    Effect.ensuring(request.workspace.cleanup === undefined ? Effect.void : Effect.ignore(request.workspace.cleanup))
   )
 
 /** Runs each agent StepAttempt's Harness in one herdr-core terminal, labelled for its Runner, Run and attempt. */
@@ -1396,6 +1472,8 @@ export const herdrCoreAgentBackendLayer = (options: {
   readonly docker?: DockerSandbox & { readonly runnerId: string }
   /** The threads an attempt may use, read as it starts; this host's budget at concurrency 1 by default. */
   readonly threadBudget?: Effect.Effect<number | undefined>
+  /** The Runner's local verification queue, which Step-invoked `kitman verify` submits its checks to. */
+  readonly verificationQueue?: Effect.Effect<VerificationQueueAccess | undefined>
 }): Layer.Layer<
   AgentBackend,
   never,
@@ -1432,7 +1510,8 @@ export const herdrCoreAgentBackendLayer = (options: {
         ...(options.srtBinaries === undefined ? undefined : { srtBinaries: options.srtBinaries }),
         ...(options.docker === undefined ? undefined : { docker: options.docker }),
         stepProcesses: yield* StepProcesses,
-        threadBudget: options.threadBudget ?? Effect.undefined
+        threadBudget: options.threadBudget ?? Effect.undefined,
+        verificationQueue: options.verificationQueue ?? Effect.undefined
       }
 
       return AgentBackend.of({

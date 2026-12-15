@@ -15,6 +15,8 @@ export {
   RunnerFlightDeckLiveSnapshot,
   RunnerOperationsLiveSnapshot,
   runnerUpdate,
+  autoRunnerConcurrency,
+  autoVerificationConcurrency,
   verificationCap,
   legacyRunnerSettings,
   LegacyRunnerMaxConcurrency

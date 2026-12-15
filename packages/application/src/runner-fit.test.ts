@@ -4,6 +4,7 @@ import {
   ableRunners,
   claimantsOf,
   drainingForUpdate,
+  pausedForDiskLow,
   drainWaits,
   servesRun,
   unrunnable,
@@ -196,6 +197,23 @@ describe('which online Runners hold work back while they drain for an update', (
     expect(drainingForUpdate([draining], work, codexStep)).toEqual([])
     expect(drainingForUpdate([{ ...personal('ada'), takesWork: false }], work, step)).toEqual([])
     expect(drainingForUpdate([{ ...draining, personalOwnerUserId: 'bob' }], work, step)).toEqual([])
+  })
+})
+
+describe('which online Runners paused claiming because their disk is low', () => {
+  const step = { ...codexStep, harnesses: ['pi'] }
+  const work = { ...teamless, heldIn: null }
+  const paused = { ...personal('ada'), takesWork: false, diskLow: true }
+
+  test('each that could run the work and paused for disk_low, while none that could run it takes work', () => {
+    expect(pausedForDiskLow([paused], work, step)).toEqual([paused])
+    expect(pausedForDiskLow([paused, { ...personal('ada'), id: 'ada-desktop' }], work, step)).toEqual([])
+  })
+
+  test('none that could not run the work, or that takes no work for another reason', () => {
+    expect(pausedForDiskLow([paused], work, codexStep)).toEqual([])
+    expect(pausedForDiskLow([{ ...personal('ada'), takesWork: false }], work, step)).toEqual([])
+    expect(pausedForDiskLow([{ ...paused, personalOwnerUserId: 'bob' }], work, step)).toEqual([])
   })
 })
 

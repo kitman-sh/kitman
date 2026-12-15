@@ -1,7 +1,10 @@
 import {
   action,
   defineLoop,
+  type CaughtUpFailure,
+  type CaughtUpQuestion,
   getMission,
+  missionCatchUp,
   nextEvents,
   pmRunOf,
   type RecordedEvent,
@@ -50,9 +53,8 @@ const integer = flow(Schema.decodeUnknownOption(Schema.Int), Option.getOrUndefin
  * A failed Build of the Mission: retried once, unless only a person can resolve why it failed; handed on to diagnosis
  * when a PM Run of the Mission, this one or one before a restart, retried the attempt that failed.
  */
-const followFailedBuild = (missionId: string, event: RecordedEvent) =>
+const followFailedBuild = (missionId: string, data: RecordedEvent['data'], at: string) =>
   Effect.gen(function* () {
-    const data = event.data
     const runId = text(data.runId)
     const taskId = text(data.taskId)
 
@@ -62,7 +64,6 @@ const followFailedBuild = (missionId: string, event: RecordedEvent) =>
     const errorClass = text(data.errorClass) ?? 'unknown'
     const where = text(data.step) ?? text(data.stepKind) ?? 'the Run'
     const retriedBy = text(data.retriedByRunId)
-    const at = event.occurredAt
     const run = { type: 'run' as const, id: runId }
 
     const retriedByPm =
@@ -111,6 +112,34 @@ const followFailedBuild = (missionId: string, event: RecordedEvent) =>
     )
 
     if (retried) yield* action(`retried:${runId}:${attempt}`, { v: 1, at, kind: 'retried', subject: run, reason })
+  })
+
+/** Names one attempt's failure, so the catch-up pass and `run.failed` follow it once between them. */
+const failureKey = (data: RecordedEvent['data']) => `${text(data.runId) ?? ''}:${integer(data.attempt) ?? 1}`
+
+/** A failed Run from before the Child Run started, followed as its `run.failed` would be. */
+const catchUpFailure = (missionId: string, failed: CaughtUpFailure) =>
+  Effect.gen(function* () {
+    const { occurredAt, ...data } = failed
+
+    yield* action(`caught_up:${failed.runId}:${failed.attempt}`, {
+      v: 1,
+      at: occurredAt,
+      kind: 'run.failed',
+      subject: { type: 'run', id: failed.runId },
+      reason: `Caught up on run.failed from before it started: ${failed.errorClass}`
+    })
+    yield* followFailedBuild(missionId, data, occurredAt)
+  })
+
+/** An open Question from before the Child Run started, read as its `run.question_asked` would be. */
+const catchUpQuestion = (question: CaughtUpQuestion) =>
+  action(`caught_up:question:${question.questionId}`, {
+    v: 1,
+    at: question.occurredAt,
+    kind: 'run.question_asked',
+    subject: { type: 'run', id: question.runId },
+    reason: `Caught up on run.question_asked from before it started: Question ${question.questionId} is open`
   })
 
 /** `refused`: the gate was ready, but not started; a change of lead may let it be. */
@@ -301,6 +330,13 @@ export default defineLoop({
 
       if ((yield* getMission('mission', missionId)).gateReady) gate = yield* startReadyGate('gate:start', missionId)
 
+      const caughtUp = yield* missionCatchUp('catch_up', missionId)
+      const followed = new Set(caughtUp.failedRuns.map(failureKey))
+
+      for (const failed of caughtUp.failedRuns) yield* catchUpFailure(missionId, failed)
+
+      for (const question of caughtUp.openQuestions) yield* catchUpQuestion(question)
+
       const classifyEvent = (event: RecordedEvent) => {
         const name = `classified:${event.sequence}`
 
@@ -364,7 +400,8 @@ export default defineLoop({
           yield* observed(missionId, event)
           yield* classifyEvent(event)
 
-          if (event.type === 'run.failed') yield* followFailedBuild(missionId, event)
+          if (event.type === 'run.failed' && !followed.has(failureKey(event.data)))
+            yield* followFailedBuild(missionId, event.data, event.occurredAt)
 
           if (event.type === 'mission.gate_ready' || (event.type === 'mission.lead_changed' && gate === 'refused'))
             gate = yield* startReadyGate(`gate:${event.sequence}`, missionId, event.occurredAt)

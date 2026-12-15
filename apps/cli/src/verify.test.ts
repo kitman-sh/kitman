@@ -1,8 +1,18 @@
 import { describe, expect, it } from '@effect/vitest'
+import {
+  startLocalVerificationQueueServer,
+  verifyQueueTokenVariable,
+  verifyQueueUrlVariable
+} from '@kitman/agent-runtime/local-verification-queue'
+import { stepAttemptVariable } from '@kitman/agent-runtime/step-processes'
+import { verificationPermits } from '@kitman/agent-runtime/runner-replica'
 import { GitSourceLocation } from '@kitman-sh/sdk/build'
 import { decodeJsonStringSync } from '@kitman/core/json'
+import * as ConfigProvider from 'effect/ConfigProvider'
+import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Schema from 'effect/Schema'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { runEffect } from './commands'
 import { chdirScoped, cliTest, exists, failureMessage, logged, makeDir, writeText } from './test-support'
@@ -280,6 +290,191 @@ describe('kitman verify list', () => {
         yield* kitmanIn(repo, ['verify', 'list'])
 
         expect(yield* logged).toContain('resolves no checks')
+      })
+    )
+  )
+})
+
+describe('kitman verify run --changed', () => {
+  it.live('skips unaffected checks via paths globs, uses changedCommand, and falls back to command', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, {
+          'kitman.config.ts': repositoryConfig(
+            "{ checks: { pkg: { command: 'touch pkg-full', changedCommand: 'touch pkg-changed', paths: ['packages/**'] }, web: { command: 'touch web-full', paths: ['apps/web/**'] }, lint: 'touch lint-full' } }"
+          ),
+          'packages/a.ts': 'export const a = 1\n',
+          'apps/web/index.ts': 'export const web = 1\n'
+        })
+
+        yield* writeText(`${repo}/packages/a.ts`, 'export const a = 2\n')
+
+        yield* kitmanIn(repo, ['verify', 'run', '--changed', '--json'])
+
+        const parsed = decodeJsonStringSync(yield* logged)
+        expect(parsed).toMatchObject({
+          skipped: ['web'],
+          checks: [
+            { name: 'pkg', command: 'touch pkg-changed', status: 'passed' },
+            { name: 'lint', command: 'touch lint-full', status: 'passed' }
+          ]
+        })
+
+        expect(yield* exists(`${repo}/pkg-changed`)).toBe(true)
+        expect(yield* exists(`${repo}/pkg-full`)).toBe(false)
+        expect(yield* exists(`${repo}/web-full`)).toBe(false)
+        expect(yield* exists(`${repo}/lint-full`)).toBe(true)
+      })
+    )
+  )
+
+  it.live('exits cleanly when --changed skips every check', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, {
+          'kitman.config.ts': repositoryConfig("{ checks: { web: { command: 'exit 1', paths: ['apps/web/**'] } } }"),
+          'README.md': 'hello\n'
+        })
+
+        yield* writeText(`${repo}/README.md`, 'updated\n')
+        yield* kitmanIn(repo, ['verify', 'run', '--changed'])
+
+        const output = yield* logged
+        expect(output).toContain('skipped web')
+        expect(output).toContain('No checks affected by changed files')
+      })
+    )
+  )
+})
+
+describe('kitman verify queued through Runner', () => {
+  it.live('runs no check in a Runner Step’s own shell when the Step was given no queue', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, twoChecks)
+
+        const inStep = Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord({ HOME: root, XDG_CONFIG_HOME: root, [stepAttemptVariable]: 'attempt-1' })
+        )
+
+        for (const args of [
+          ['verify', 'run', '--changed'],
+          ['verify', 'run', 'test']
+        ])
+          expect(yield* failureMessage(inStep(kitmanIn(repo, args)))).toContain('no Runner verification queue')
+
+        expect(yield* exists(`${repo}/test-ran`)).toBe(false)
+      })
+    )
+  )
+
+  it.live('routes verify run through the Runner queue and supports async handle, status, and resumable wait', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, {
+          'kitman.config.ts': repositoryConfig("{ checks: { test: 'echo ok' } }")
+        })
+
+        const scope = yield* Effect.scope
+        const release = yield* Deferred.make<void>()
+
+        const server = yield* startLocalVerificationQueueServer({
+          permits: verificationPermits(Effect.succeed(1)),
+          scope,
+          execute: ({ onOutput }) =>
+            Effect.gen(function* () {
+              yield* onOutput('running test...\n')
+              yield* Deferred.await(release)
+
+              return {
+                results: [
+                  { name: 'test', command: 'echo ok', status: 'passed', exitCode: 0, durationMs: 10, outputTail: 'ok' }
+                ],
+                skipped: []
+              }
+            })
+        })
+
+        const withQueue = Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord({
+            HOME: root,
+            XDG_CONFIG_HOME: root,
+            [stepAttemptVariable]: 'attempt-1',
+            [verifyQueueUrlVariable]: server.url,
+            [verifyQueueTokenVariable]: yield* server.grant({
+              attemptId: 'attempt-1',
+              workspace: repo,
+              sandboxed: false
+            })
+          })
+        )
+
+        const Submitted = Schema.Struct({ jobId: Schema.String, pending: Schema.Boolean })
+        const StatusSnapshot = Schema.Struct({ status: Schema.String })
+
+        // Submit non-blockingly with --async
+        yield* withQueue(kitmanIn(repo, ['verify', 'run', '--changed', '--async', '--json']))
+        const submitted = yield* Schema.decodeUnknownEffect(Submitted)(decodeJsonStringSync(yield* logged))
+        expect(submitted.pending).toBe(true)
+        expect(submitted.jobId).toMatch(/^vq-/u)
+
+        // Bounded wait times out without killing the job and prints resume handle
+        yield* withQueue(kitmanIn(repo, ['verify', 'wait', submitted.jobId, '--timeout', '0.02']))
+        expect(yield* logged).toContain(`Resume with: kitman verify wait ${submitted.jobId}`)
+
+        // Status shows job is still alive
+        const beforeStatus = (yield* logged).length
+        yield* withQueue(kitmanIn(repo, ['verify', 'status', submitted.jobId, '--json']))
+
+        const statusSnapshot = yield* Schema.decodeUnknownEffect(StatusSnapshot)(
+          decodeJsonStringSync((yield* logged).slice(beforeStatus).trim())
+        )
+
+        expect(['queued', 'running']).toContain(statusSnapshot.status)
+
+        // Finish the job and resume with verify wait
+        yield* Deferred.succeed(release, undefined)
+        yield* withQueue(kitmanIn(repo, ['verify', 'wait', submitted.jobId, '--timeout', '5']))
+        expect(yield* logged).toContain('passed test')
+      })
+    )
+  )
+
+  it.live('surfaces host pressure pause reason in queue position text when paused', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const repo = yield* checkout(`${root}/repo`, {
+          'kitman.config.ts': repositoryConfig("{ checks: { test: 'echo ok' } }")
+        })
+
+        const scope = yield* Effect.scope
+
+        const server = yield* startLocalVerificationQueueServer({
+          permits: verificationPermits(Effect.succeed(1), { paused: Effect.succeed(true) }),
+          scope,
+          pausedReason: () => 'host_overloaded (load 14.00/12.00 on 8 cores)',
+          execute: () => Effect.succeed({ results: [], skipped: [] })
+        })
+
+        const withQueue = Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord({
+            HOME: root,
+            XDG_CONFIG_HOME: root,
+            [stepAttemptVariable]: 'attempt-1',
+            [verifyQueueUrlVariable]: server.url,
+            [verifyQueueTokenVariable]: yield* server.grant({
+              attemptId: 'attempt-1',
+              workspace: repo,
+              sandboxed: false
+            })
+          })
+        )
+
+        yield* withQueue(kitmanIn(repo, ['verify', 'run', '--async']))
+        expect(yield* logged).toContain('queue position 1; paused: host_overloaded (load 14.00/12.00 on 8 cores)')
       })
     )
   )

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import {
   actionsOfJournal,
+  type CaughtUpFailure,
   GateLeft,
   GateStarted,
   type PmMission,
@@ -307,5 +308,135 @@ describe('pm-mission and its gate Task', () => {
 
     expect(gateStarts(again)).toEqual(gateStarts(ran))
     expect(again.activities).toEqual([])
+  })
+})
+
+describe('pm-mission turned on mid-Mission', () => {
+  it('retries once, at its start, a Build of its Mission that failed before it started, and journals the action', async () => {
+    const done = completed()
+
+    const ran = await Effect.runPromise(
+      testLoop(pmMission, {
+        input: { missionId, after: done.sequence - 1 },
+        recordedEvents: [done],
+        hostSteps: {
+          catch_up: {
+            failedRuns: [
+              {
+                runId: 'build-1',
+                loop: 'build',
+                taskId: 'task-1',
+                attempt: 1,
+                step: 'implement',
+                stepKind: 'agent',
+                errorClass: 'AgentBackendRefusal',
+                occurredAt: '2026-12-13T00:01:00.000Z'
+              }
+            ],
+            openQuestions: []
+          }
+        }
+      })
+    )
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(retries(ran)).toEqual(['retry:build-1:1'])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'retried',
+        subject: { type: 'run', id: 'build-1' },
+        reason: 'Retried once after AgentBackendRefusal in implement'
+      }
+    ])
+  })
+
+  const caughtUpFailure = (fields: Partial<CaughtUpFailure> = {}): CaughtUpFailure => ({
+    runId: 'build-1',
+    loop: 'build',
+    taskId: 'task-1',
+    attempt: 1,
+    step: 'implement',
+    stepKind: 'agent',
+    errorClass: 'AgentBackendRefusal',
+    occurredAt: '2026-12-13T00:01:00.000Z',
+    ...fields
+  })
+
+  const turnedOn = (
+    script: Omit<Parameters<typeof testLoop>[1], 'input' | 'recordedEvents'>,
+    events: RecordedEvent[] = []
+  ) => {
+    const done = completed()
+
+    return Effect.runPromise(
+      testLoop(pmMission, {
+        input: { missionId, after: Math.min(done.sequence, ...events.map(read => read.sequence)) - 1 },
+        recordedEvents: [...events, done],
+        ...script
+      })
+    )
+  }
+
+  it('hands on, rather than retrying again, a failed Build a PM Run already retried once', async () => {
+    const ran = await turnedOn({
+      hostSteps: {
+        catch_up: {
+          failedRuns: [caughtUpFailure({ attempt: 2, retriedByRunId: 'earlier-pm-child', errorClass: 'Unknown' })],
+          openQuestions: []
+        },
+        'pm_run:build-1:2': { pm: true }
+      }
+    })
+
+    expect(retries(ran)).toEqual([])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'handed_on',
+        subject: { type: 'task', id: 'task-1' },
+        reason: 'Build build-1 failed again after its retry, so its Task needs diagnosis'
+      }
+    ])
+  })
+
+  it('journals each Run it caught up on, a failed one and one with an open Question', async () => {
+    const ran = await turnedOn({
+      hostSteps: {
+        catch_up: {
+          failedRuns: [caughtUpFailure({ runId: 'land-1', loop: 'land', errorClass: 'Unknown' })],
+          openQuestions: [
+            { runId: 'build-2', questionId: 'question-1', humanOnly: true, occurredAt: '2026-12-12T09:00:00.000Z' }
+          ]
+        }
+      }
+    })
+
+    expect(retries(ran)).toEqual([])
+    expect(
+      actionsOfJournal(ran.journal.activities)
+        .filter(({ entry }) => entry.kind !== 'mission.completed')
+        .map(({ entry }) => [entry.kind, entry.subject])
+    ).toEqual([
+      ['run.failed', { type: 'run', id: 'land-1' }],
+      ['run.question_asked', { type: 'run', id: 'build-2' }]
+    ])
+  })
+
+  it('follows a failure it caught up on once, though its run.failed is read after', async () => {
+    const ran = await turnedOn({ hostSteps: { catch_up: { failedRuns: [caughtUpFailure()], openQuestions: [] } } }, [
+      buildFailed()
+    ])
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(retries(ran)).toEqual(['retry:build-1:1'])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['retried'])
+  })
+
+  it('catches up once, so a replay retries nothing again', async () => {
+    const script = { hostSteps: { catch_up: { failedRuns: [caughtUpFailure()], openQuestions: [] } } }
+    const ran = await turnedOn(script)
+    const replayed = await turnedOn({ ...script, journal: ran.journal })
+
+    expect(replayed.activities).toEqual([])
+    expect(retries(replayed)).toEqual(['retry:build-1:1'])
   })
 })

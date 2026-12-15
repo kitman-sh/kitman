@@ -17,16 +17,92 @@ Deleting a Milestone or a Mission takes its Tasks out of it; the Tasks stay.
 
 A Mission's name never states a version. A Mission planned for a release keeps its planned version apart from its name, a full semver version such as `0.11.0` that its lead or a Workspace admin sets with `kitman mission update <mission> --planned-version 0.11.0`; Release reads it, as [when a Mission releases](#when-a-mission-releases) describes.
 
-A Vision is an outcome your work should make hold for the people it serves, such as a goal for a quarter. Find them under **Workspace → Visions**. It groups the Missions that achieve it, and each Mission serves at most one Vision. Measures that show whether a Vision holds are planned, and not yet available.
+A Vision is an outcome your work should make hold for the people it serves, such as a goal for a quarter. Find them under **Workspace → Visions**. It groups the Missions that achieve it, and each Mission serves at most one Vision. Its measures show whether it holds: `kitman vision measure list|add|record` reads, adds and records them, and Code Mode's `visions.measures.*` does the same. A [PM](#a-visions-or-a-missions-pm) can drive a Vision's Missions, or a Mission that serves no Vision, for you.
 
 ### Coming from Linear
 
 Kitman's words for Linear's:
 
 - **Projects became Missions.** A Linear Project is a Kitman Mission: a deliverable with a lead, a status, a target date and Milestones, whose Tasks may come from any Team. A Project Update is a Mission Update.
-- **Initiatives became Visions.** A Linear Initiative is a Kitman Vision, which groups the Missions that achieve it. Measures that say whether it holds are planned.
+- **Initiatives became Visions.** A Linear Initiative is a Kitman Vision, which groups the Missions that achieve it. Its measures say whether it holds.
 - **A Mission serves at most one Vision.** Where a Linear Project could sit in several Initiatives, a Mission sits in one or none.
 - **A Mission's version is its planned version, not its name.** Do not name a Mission `0.11.0`: set its planned version, and name it for what it delivers.
+
+### A Vision's or a Mission's PM
+
+A PM is the Agent that drives a Vision, or a Mission that serves no Vision, to done for the person who turned it on. Turn it on with `kitman pm on <vision|mission>`, and off with `kitman pm off <vision|mission>`:
+
+```sh
+kitman pm on Growth      # starts one PM Run, owned by you
+kitman pm show Growth    # its state, spend and actions
+kitman pm shape Growth   # asks an active Vision's PM to propose Missions
+kitman pm off Growth     # ends its PM Run and the Child Runs driving its Missions, as abandoned
+```
+
+Only a person turns a PM on or off, signed in as themselves: a Vision's owner, a Mission's lead, or a Workspace admin, and only on a Vision or Mission they can see. A private one is hidden even from a Workspace admin who is not its member, so they cannot act on it. An agent is refused, even one acting for that person. The person who turns it on owns its PM Run and is its Delivery Owner, and the PM acts with their authority and none that only a person holds. A Vision or Mission has one PM at a time, so turning on a second is refused with the PM Run it already has, and a completed or canceled one cannot have a PM.
+
+`kitman pm shape <vision>` asks a Vision's PM to propose, ranked, the Missions it judges serve the Vision's measures. Its owner or a Workspace admin who can see the Vision asks, in person, and a paused PM reads the ask once it resumes. The PM also tries to shape when it starts, when the Vision becomes active, when one of its Missions completes, and when a measure moves away from its target and ends off target, including a move that crosses the target. It proposes only while the Vision is active: `shape` on a planned Vision is accepted, but its PM proposes nothing until the Vision is active. Each proposal waits for a person to accept it before its Mission is planned.
+
+`kitman pm show <vision|mission>` is for anyone who can see the Vision or Mission; [reading what a PM did](#reading-what-a-pm-did) says what it shows. Add `--json` to any of them for the data.
+
+The matching Code Mode operations are `visions.pm.start`, `visions.pm.stop`, `visions.pm.show` and `visions.pm.shape` for a Vision, and `missions.pm.start`, `missions.pm.stop` and `missions.pm.show` for a Mission. `start` takes an optional `idempotencyKey`, so a retry returns the PM Run the first one started. Only `show` works from an agent session: `kitman mcp` signs in as an agent, so `start`, `stop` and `shape` are refused there. Turn a PM on or off, or ask it to shape, with the signed-in CLI.
+
+#### What a PM drives
+
+The PM sees and acts as its Delivery Owner, the person who turned it on. It drives only the Missions they can see: a private Mission they are not a member of is left out, and stays out when it becomes active later.
+
+A Vision's PM is one PM Run for the Vision. It starts one Child Run for each of the Vision's active Missions it can see, and one for each Mission that later becomes active, or joins the Vision already active. A Mission in a Vision has no PM of its own: `kitman pm on` refuses it and names its Vision, whose PM drives it, and `kitman pm show` on it shows its Vision's PM.
+
+A Mission's PM is for a Mission that serves no Vision: one PM Run that drives the Mission as one Child Run, and ends once the Mission completes or is canceled.
+
+Each Child Run follows its Mission's status: pausing the Mission pauses it, resuming the Mission resumes it, and canceling the Mission, or moving it out of the Vision, stops it. Pausing the Vision or Mission the PM was turned on for pauses the PM itself, and completing or canceling it ends the PM.
+
+A Child Run keeps its Mission's work moving, as far as its Delivery Owner may: it retries a failed Build once, unless only a person can resolve why it failed, and records `handed_on` with the reason that a Task whose Build fails again needs diagnosis, without starting one; it tries to move the Mission's gate Task to pickup once it is ready, and records the reason as `gate_not_started` when Kitman refuses; and it checks the Releases and Deploys of the Mission's work its Delivery Owner can see. A Release of a Task in a private Team they are not in stays hidden from it.
+
+#### Standing orders
+
+Steer a PM with standing orders: Memory about its Vision or Mission, such as work it must never touch.
+
+```sh
+kitman memory add "Grow through referrals before paid ads" --vision Growth
+kitman memory add "Ship behind a flag" --mission Launch
+kitman memory list --vision Growth
+```
+
+A person who reviews that Vision's or Mission's Memory, and can see it, has theirs accepted at once:
+
+- for a Vision, its owner or a Workspace admin;
+- for a Mission, its lead, its Vision's owner, or a Workspace admin when the Mission has a lead;
+- for a Mission with no lead, a Workspace admin only when its Vision's owner cannot review it, because the Mission serves no Vision, or its Vision's owner has left the Workspace or cannot see the Mission. Otherwise the Vision's owner reviews it, and an admin's standing order is proposed.
+
+Anyone else's, and every agent's, the PM's own included, is proposed, and waits for one of those people to accept it with `kitman memory approve <memory>`. Code Mode's `memories.create` does the same.
+
+A Run in a Mission or Vision gets its accepted standing orders in its brief, under **Standing orders for** the Mission's name and then the Vision's, newest first. A proposed one is left out. So is one about a private Vision or Mission, unless everyone who may read the Run, and each Run above it, can see that Vision or Mission: a Run for a Task in a Team the whole Workspace sees gets none of a private Mission's standing orders, even when the person who started it is a member.
+
+#### Mission Updates and the PM
+
+Turning on a PM does not draft Mission Updates: the PM and its Child Runs write none. The Mission Update Loop (`mission-update`) does. Start it for a Mission with `kitman run start mission-update --input missionId=<mission-id>`, or schedule it, say weekly, in a Team's own Kit. It reads the Mission's Runs and Task changes since its latest Update and drafts the next one, or drafts nothing when nothing happened. The draft reaches the Inbox of whoever comes first, among those who can see the Mission, of its lead, its Vision's owner and the person who started the Run. They post it as it is, edit its health or note first, or discard it; the posted Update shows who drafted it and who approved it. A newer draft from the same Run replaces one still waiting, and leaves drafts from other Runs as they are. `kitman mission updates <mission>` lists the posted Updates, and Code Mode's `missions.drafts`, `missions.postDraft` and `missions.discardDraft` name the draft operations. Posting or discarding a draft is a person's, so do it from the Inbox, not an agent session.
+
+Separately, `kitman mission updates <mission> auto` lets drafts from the Mission's PM post without approval, and `approve` makes them wait again. It grants permission only: it starts no drafting, and covers only drafts from the Mission's current PM Run or the Child Run now driving it. Drafts from any other Run, the Mission Update Loop's included, still wait for a person. Only the Mission's lead, or a Workspace admin who can see it, sets it, in person. An Update posted under it shows the PM as its author, no approver, and the person who allowed it. The permission lapses when the Mission's lead changes, and turning it off leaves posted Updates as they are. The matching Code Mode operations are `missions.updates.autopost`, with `on: true` or `on: false`, and `missions.updates.autopostStatus`, which reads it; set it with the signed-in CLI, since an agent session is refused.
+
+#### Reading what a PM did
+
+`kitman pm show` prints the PM's state, its spend and its actions:
+
+```text
+PM of Vision Growth: running (Run run-pm-1)
+Spend: 1,234,567 input, 2,000 output, 0 cached; incomplete: 1 Step attempt reported no tokens
+Tasks released while a PM was on: 2
+Per released Task: 617,283 input, 1,000 output, 0 cached (incomplete)
+Actions:
+  2026-12-10T10:05:00.000Z  retried  run build-1: Retried once after AgentBackendRefusal in implement
+More: repeat this command with --cursor next-page
+```
+
+- **State** is `off`, `running` or `paused`, with the PM Run when there is one.
+- **Spend** is the tokens of its PM Runs and of the Child Runs driving the Missions you can see. It is incomplete when an agent Step attempt of those Runs ended without reporting its tokens, and says how many.
+- **Per released Task** divides that spend by the Tasks released into those Missions while a PM was on, or says `none yet`.
+- **Actions** are what it did, newest first, from every PM Run it has had and their Child Runs: when, what kind, such as `child_started`, `retried`, `handed_on` or `gate_started`, what it acted on, and the reason, in a sentence. An action about a Mission you cannot see is left out. `--limit` sets how many, 50 by default, and `--cursor` reads the next page.
 
 ### When a Mission releases
 

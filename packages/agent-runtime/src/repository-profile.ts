@@ -1,4 +1,5 @@
 import { AfterMergeCommand, CheckName, ProfileChecks, RepositoryCheck, type AgentStepWorkUnit } from '@kitman/core'
+import { checkRules, checkServicesFile, type CheckRule } from '@kitman/core/check-scripts'
 import type { RepositoryProfile } from '@kitman-sh/sdk/repository'
 import {
   evaluateRepositoryConfig,
@@ -8,6 +9,7 @@ import {
 } from '@kitman-sh/sdk/repository/evaluate'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import * as Predicate from 'effect/Predicate'
@@ -99,7 +101,12 @@ const carried = <A>(read: ReadProfile, at: string, decoded: Effect.Effect<A, Sch
 export const profileChecks = (read: ReadRepository) =>
   Effect.gen(function* () {
     if (isConventions(read))
-      return read.conventions.checks.map(({ name, command }) => ({ name, command, ...inDirectory(read.directory) }))
+      return read.conventions.checks.map(({ name, command, changedCommand }) => ({
+        name,
+        command,
+        ...(changedCommand === undefined ? undefined : { changedCommand }),
+        ...inDirectory(read.directory)
+      }))
 
     const declared = Object.entries(read.profile.checks ?? {})
 
@@ -122,6 +129,8 @@ export const profileChecks = (read: ReadRepository) =>
           decodeCheck({
             name,
             command: check.command,
+            ...(check.changedCommand === undefined ? undefined : { changedCommand: check.changedCommand }),
+            ...(check.paths === undefined || check.paths.length === 0 ? undefined : { paths: [...check.paths] }),
             ...(workingDirectory === undefined ? undefined : { workingDirectory }),
             ...(check.pipeline === true ? { pipeline: true } : undefined),
             ...(check.readsTarget === true ? { readsTarget: true } : undefined),
@@ -183,6 +192,39 @@ export const profileAtBase = (source: ProfileSource, checkouts: RunCheckouts) =>
 /** A check with the file it comes from. */
 export type LocalCheck = RepositoryCheck & { readonly source: string }
 
+const emptyRules: Readonly<Record<string, CheckRule>> = {}
+
+/** Reads per-check changed-mode rules from `.kitman/checks.json`, if present. */
+const readCheckRules = (checkout: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const file = path.join(checkout, checkServicesFile)
+
+    if (!(yield* fs.exists(file).pipe(Effect.orElseSucceed(() => false)))) return emptyRules
+
+    const text = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => undefined))
+
+    return checkRules(text)
+  })
+
+/** Applies `.kitman/checks.json` rules to a resolved check without overriding explicit `kitman.config.ts` fields. */
+const withCheckRule = (check: LocalCheck, rule: CheckRule | undefined, fromConfig: boolean): LocalCheck => {
+  if (rule === undefined) return check
+
+  const changedCommand = fromConfig
+    ? (check.changedCommand ?? rule.changedCommand)
+    : (rule.changedCommand ?? check.changedCommand)
+
+  const paths = fromConfig ? (check.paths ?? rule.paths) : (rule.paths ?? check.paths)
+
+  return {
+    ...check,
+    ...(changedCommand === undefined ? undefined : { changedCommand }),
+    ...(paths === undefined || paths.length === 0 ? undefined : { paths: [...paths] })
+  }
+}
+
 /**
  * The checks the working tree at `checkout` resolves at `pathPrefix`, as a verification runs them, each with where it
  * comes from: its `kitman.config.ts`, a config that extends, or the task runner file of a conventional task, at the
@@ -193,6 +235,7 @@ export const readLocalChecks = (checkout: string, pathPrefix: string) =>
   Effect.gen(function* () {
     const path = yield* Path.Path
     const found = yield* findRepositoryConfig(checkout, pathPrefix)
+    const rules = yield* readCheckRules(checkout)
 
     if (Option.isNone(found)) {
       const directory = path.normalize(pathPrefix === '' ? '.' : pathPrefix)
@@ -208,12 +251,19 @@ export const readLocalChecks = (checkout: string, pathPrefix: string) =>
           : { directory: '', conventions: yield* readConventions(checkout, '.') }
 
       return {
-        checks: read.conventions.checks.map(({ name, command, source }): LocalCheck => ({
-          name,
-          command,
-          ...inDirectory(read.directory),
-          source
-        })),
+        checks: read.conventions.checks.map(({ name, command, changedCommand, source }): LocalCheck =>
+          withCheckRule(
+            {
+              name,
+              command,
+              ...(changedCommand === undefined ? undefined : { changedCommand }),
+              ...inDirectory(read.directory),
+              source
+            },
+            rules[name],
+            false
+          )
+        ),
         setup: yield* profileCommand(read, 'setup'),
         network: [],
         postgresChecks: undefined
@@ -232,10 +282,16 @@ export const readLocalChecks = (checkout: string, pathPrefix: string) =>
     const checks = yield* profileChecks(read)
 
     return {
-      checks: checks.map((check): LocalCheck => ({
-        ...check,
-        source: resolved.sources.checks[check.name] ?? read.file
-      })),
+      checks: checks.map((check): LocalCheck =>
+        withCheckRule(
+          {
+            ...check,
+            source: resolved.sources.checks[check.name] ?? read.file
+          },
+          rules[check.name],
+          true
+        )
+      ),
       setup: yield* profileCommand(read, 'setup'),
       network: profileNetwork(read.profile),
       postgresChecks: postgresChecks(read.profile)

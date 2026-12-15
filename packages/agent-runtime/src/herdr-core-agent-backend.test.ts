@@ -34,6 +34,14 @@ import type { ContainerLabel, ContainerRun, ContainerRunner } from './docker-san
 import { harnessAdapter } from './harness-adapters'
 import { herdrCoreAgentBackendLayer, promptAsked, withMiseTrust } from './herdr-core-agent-backend'
 import { StepProcesses, stepProcessesLayer } from './step-processes'
+import {
+  verifyQueueProxiedVariable,
+  verifyQueueSocketVariable,
+  verifyQueueTokenVariable,
+  verifyQueueUrlVariable,
+  type VerificationQueueAccess,
+  type VerificationQueueGrant
+} from './local-verification-queue'
 import { secretFilter } from './srt-step'
 import { proxiedStatus } from './proxied-request.test-support'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
@@ -131,6 +139,29 @@ const withLaunch = (launch: Partial<AgentBackendRequest['launch']>, overrides: P
 }
 
 const srtPolicy = (network: AgentSandboxNetwork) => ({ ...runnerAgentSandboxPolicy(), network })
+
+const fakeVerificationQueue = () => {
+  const grants: VerificationQueueGrant[] = []
+  const sockets: string[] = []
+  const revoked: string[] = []
+
+  const access: VerificationQueueAccess = {
+    url: 'http://127.0.0.1:43123',
+    port: 43123,
+    grant: grant =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          grants.push(grant)
+
+          return `attempt-token-${grants.length}`
+        }),
+        token => Effect.sync(() => void revoked.push(token))
+      ),
+    serveSocket: path => Effect.sync(() => void sockets.push(path))
+  }
+
+  return { access, grants, sockets, revoked: () => [...revoked] }
+}
 
 const image = `registry.example.com/agents@sha256:${'b'.repeat(64)}`
 
@@ -266,6 +297,14 @@ const setRunnerEnv = (name: string, value: string | undefined) => {
 
 // oxlint-disable-next-line effecttsgo/process-env -- as above
 const runnerEnv = (name: string) => process.env[name]
+
+/** This process's whole environment, as the Runner reads it. */
+const runnerEnvironment = (): Record<string, string> =>
+  // oxlint-disable-next-line effecttsgo/process-env -- as above
+  Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined))
+
+/** The variables a host can be signed in to Claude by, as Claude Code's login secrets name them. */
+const claudeLoginNames = harnessAdapter('claude')?.loginSecrets ?? []
 
 const sentTexts = (core: FakeCore) => callsTo(core, 'terminal.send').map(params => params.text)
 
@@ -2236,6 +2275,120 @@ describe('herdr-core Agent Backend in docker', () => {
     })
   )
 
+  it.live('hands a host agent a token of its own for the Runner’s verification queue, revoked as it ends', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+      const queue = fakeVerificationQueue()
+
+      yield* AgentBackend.use(agents => agents.execute({ ...request(), settled: core.turnEnded })).pipe(
+        Effect.provide(
+          backendLayer(core, undefined, undefined, undefined, { verificationQueue: Effect.succeed(queue.access) })
+        )
+      )
+
+      expect(terminalEnv(core)).toMatchObject({
+        [verifyQueueUrlVariable]: 'http://127.0.0.1:43123',
+        [verifyQueueTokenVariable]: 'attempt-token-1'
+      })
+      expect(queue.grants).toEqual([{ attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: false }])
+      expect(queue.revoked()).toEqual(['attempt-token-1'])
+    })
+  )
+
+  it.live(
+    'lets an agent in srt reach the Runner’s verification queue through srt’s proxy, and no other loopback port',
+    () =>
+      Effect.gen(function* () {
+        const core = fakeCore({ holdsTurn: true })
+        const fs = yield* FileSystem.FileSystem
+        const queue = fakeVerificationQueue()
+
+        const attempt = yield* Effect.forkChild(
+          AgentBackend.use(agents =>
+            agents.execute(
+              request({ sharedRunner: true, sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } })
+            )
+          ).pipe(
+            Effect.provide(
+              backendLayer(core, undefined, undefined, undefined, { verificationQueue: Effect.succeed(queue.access) })
+            )
+          )
+        )
+
+        yield* core.answered('terminal.send')
+
+        const env = terminalEnv(core)
+
+        expect(env).toBeDefined()
+        expect(env).toMatchObject({
+          [verifyQueueUrlVariable]: 'http://127.0.0.1:43123',
+          [verifyQueueTokenVariable]: 'attempt-token-1',
+          [verifyQueueProxiedVariable]: '1'
+        })
+        expect(keptNames(core)).toEqual(
+          expect.arrayContaining([verifyQueueUrlVariable, verifyQueueTokenVariable, verifyQueueProxiedVariable])
+        )
+
+        const argv = argvOf(core)
+        const settings = decodeJsonStringSync(yield* fs.readFileString(argv[argv.indexOf('--settings') + 1] ?? ''))
+
+        expect(settings).toMatchObject({ network: { allowedDomains: expect.arrayContaining(['127.0.0.1:43123']) } })
+        expect(queue.grants).toEqual([
+          { attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: true }
+        ])
+
+        yield* core.report('t1', 'done')
+        yield* Fiber.join(attempt)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('lets an agent in docker reach the Runner’s verification queue by a socket mounted into its container', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+      const docker = fakeContainers()
+      const queue = fakeVerificationQueue()
+
+      const input = withLaunch(
+        {},
+        { sharedRunner: true, sandbox: { backend: 'docker', policy: srtPolicy({ hosts: [] }) } }
+      )
+
+      yield* AgentBackend.use(agents => agents.execute({ ...input, settled: core.turnEnded })).pipe(
+        Effect.provide(
+          backendLayer(core, docker.containers, undefined, undefined, {
+            verificationQueue: Effect.succeed(queue.access)
+          })
+        )
+      )
+
+      const env = terminalEnv(core)
+
+      expect(env).toBeDefined()
+      expect(env).toMatchObject({
+        [verifyQueueTokenVariable]: 'attempt-token-1',
+        [verifyQueueSocketVariable]: '/kitman/verify/queue.sock'
+      })
+
+      const argv = argvOf(core)
+
+      for (const name of [verifyQueueUrlVariable, verifyQueueTokenVariable, verifyQueueSocketVariable])
+        expect(
+          argv.some((arg, at) => arg === name && argv[at - 1] === '-e'),
+          `-e ${name}`
+        ).toBe(true)
+
+      const [socket] = queue.sockets
+
+      expect(socket).toMatch(/\/queue\.sock$/u)
+      expect(runs(docker.calls).find(run => run.name.startsWith('kitman-agent-'))?.mounts).toContainEqual({
+        source: socket?.slice(0, -'/queue.sock'.length),
+        target: '/kitman/verify'
+      })
+      expect(queue.grants).toEqual([{ attemptId: 'attempt-1', workspace: '/runner/worktree/task-1', sandboxed: true }])
+      expect(queue.revoked()).toEqual(['attempt-token-1'])
+    })
+  )
+
   it.live('hands a host agent the Runner’s ssh-agent, which `herdr-core serve` may have started without', () =>
     Effect.gen(function* () {
       const core = fakeCore()
@@ -2713,6 +2866,15 @@ describe("a Step's Secrets", () => {
           )
         ),
         Effect.scoped,
+        // A Runner host signed in to Claude by environment (`claude setup-token`) would hand on that login as well.
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({
+            env: Object.fromEntries(
+              Object.entries(runnerEnvironment()).filter(([name]) => !claudeLoginNames.includes(name))
+            )
+          })
+        ),
         Effect.provide(BunServices.layer)
       )
   )

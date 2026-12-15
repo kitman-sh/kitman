@@ -36,6 +36,8 @@ const row: typeof questions.$inferSelect = {
   pmRecommendation: null,
   pmReason: null,
   askedByRunId: null,
+  approvesChangeRequestId: null,
+  approvesHeadCommitSha: null,
   status: 'open',
   answerJson: null,
   resolutionOutcome: null,

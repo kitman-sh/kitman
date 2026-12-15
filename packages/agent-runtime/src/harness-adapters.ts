@@ -510,6 +510,7 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
       values: {
         agentMode: 'accept-edits',
         toolPermission: 'always-proceed',
+        allowNonWorkspaceAccess: true,
         enableTerminalSandbox: false,
         artifactReviewPolicy: 'always-proceed',
         showTips: false,

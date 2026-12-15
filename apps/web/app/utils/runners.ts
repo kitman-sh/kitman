@@ -21,7 +21,7 @@ export function runnerHealthWords(runner: Runner, now = new Date()) {
 
   if (runner.state.kind === 'online') return { label: runnerStateLabel(runner), tone }
 
-  if (runner.state.kind === 'needs_attention') return { label: 'Needs attention', tone }
+  if (runner.state.kind === 'needs_attention') return { label: runnerStateLabel(runner), tone }
 
   if (runner.lastHeartbeatAt === undefined) return { label: 'Not seen yet', tone }
 

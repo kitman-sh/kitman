@@ -1,7 +1,19 @@
+import { changedFilesWithGit, selectChangedChecks } from '@kitman/agent-runtime/changed-checks'
 import { dockerCheckPostgres } from '@kitman/agent-runtime/check-postgres'
 import type { RunnerStatePaths } from '@kitman/agent-runtime/herdr-executor'
+import {
+  defaultVerifyWaitTimeoutMs,
+  localVerificationQueueClient,
+  verifyQueueProxiedVariable,
+  verifyQueueSocketVariable,
+  verifyQueueTokenVariable,
+  verifyQueueUrlVariable,
+  type LocalVerificationJobSnapshot
+} from '@kitman/agent-runtime/local-verification-queue'
 import { readLocalChecks, type LocalCheck } from '@kitman/agent-runtime/repository-profile'
+import { stepAttemptVariable } from '@kitman/agent-runtime/step-processes'
 import { runLocalChecks } from '@kitman/agent-runtime/verification-executor'
+import * as Clock from 'effect/Clock'
 import * as Config from 'effect/Config'
 import * as Console from 'effect/Console'
 import * as Context from 'effect/Context'
@@ -18,6 +30,8 @@ import { Git } from './repo-binding-setup'
 export const CheckOutput = Context.Reference<(text: string) => Effect.Effect<void>>('kitman/cli/CheckOutput', {
   defaultValue: () => text => Effect.sync(() => void process.stdout.write(text))
 })
+
+const waitPollChunkMs = 2_000
 
 /** The git checkout the working directory is in, and the working directory's path in it. */
 const workingCheckout = Effect.gen(function* () {
@@ -39,11 +53,13 @@ const resolvedChecks = Effect.gen(function* () {
   const { checkout, prefix } = yield* workingCheckout
   const resolved = yield* readLocalChecks(checkout, prefix)
 
-  return { checkout, ...resolved }
+  return { checkout, prefix, ...resolved }
 }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.fail(new CliError({ message: error.message }))))
 
 const checkLine = (check: LocalCheck) => {
   const details = [
+    ...(check.changedCommand === undefined ? [] : [`changed: ${check.changedCommand}`]),
+    ...(check.paths === undefined || check.paths.length === 0 ? [] : [`paths: ${check.paths.join(', ')}`]),
     ...(check.workingDirectory === undefined ? [] : [`in ${check.workingDirectory}`]),
     ...(check.pipeline === true ? ['the pipeline'] : []),
     ...(check.readsTarget === true ? ['reads its target'] : []),
@@ -58,11 +74,24 @@ const checkLine = (check: LocalCheck) => {
   ].join('  ')
 }
 
+const parsePositiveSeconds = (raw: string | undefined, flag: string) =>
+  Effect.gen(function* () {
+    if (raw === undefined) return yield* new CliError({ message: `${flag} requires a value` })
+
+    const parsed = Number(raw)
+
+    if (!Number.isFinite(parsed) || parsed < 0)
+      return yield* new CliError({ message: `${flag} must be a non-negative number of seconds` })
+
+    return Math.round(parsed * 1000)
+  })
+
 const options = (args: readonly string[], allowed: readonly string[]) =>
   Effect.gen(function* () {
     const names: string[] = []
     const flags = new Set<string>()
     let apiUrl: string | undefined
+    let waitTimeoutMs: number | undefined
 
     for (let index = 0; index < args.length; index += 1) {
       const arg = args[index] ?? ''
@@ -71,13 +100,72 @@ const options = (args: readonly string[], allowed: readonly string[]) =>
         apiUrl = args[++index]
 
         if (apiUrl === undefined) return yield* new CliError({ message: '--api-url requires a value' })
+      } else if ((arg === '--wait-timeout' || arg === '--timeout') && allowed.includes(arg)) {
+        waitTimeoutMs = yield* parsePositiveSeconds(args[++index], arg)
       } else if (allowed.includes(arg)) flags.add(arg)
       else if (arg.startsWith('-')) return yield* new CliError({ message: `Unknown option for verify: ${arg}` })
       else names.push(arg)
     }
 
-    return { names, json: flags.has('--json'), sandbox: flags.has('--sandbox'), apiUrl }
+    return {
+      names,
+      json: flags.has('--json'),
+      sandbox: flags.has('--sandbox'),
+      changed: flags.has('--changed'),
+      async: flags.has('--async') || flags.has('--detach'),
+      apiUrl,
+      waitTimeoutMs
+    }
   })
+
+const readEnv = (name: string) =>
+  Config.option(Config.String(name)).pipe(
+    Effect.map(value => (Option.isSome(value) && value.value.trim() !== '' ? value.value.trim() : undefined)),
+    Effect.orElseSucceed(() => undefined)
+  )
+
+const runnerQueueConfig = Effect.gen(function* () {
+  const url = yield* readEnv(verifyQueueUrlVariable)
+  const token = yield* readEnv(verifyQueueTokenVariable)
+  const socket = yield* readEnv(verifyQueueSocketVariable)
+  const proxied = (yield* readEnv(verifyQueueProxiedVariable)) === '1'
+  const proxy = proxied ? ((yield* readEnv('HTTP_PROXY')) ?? (yield* readEnv('http_proxy'))) : undefined
+
+  if (url === undefined || token === undefined) return undefined
+
+  if (proxied && proxy === undefined)
+    return yield* new CliError({
+      message: `${verifyQueueProxiedVariable} is set, but no HTTP_PROXY reaches the Runner's verification queue`
+    })
+
+  return {
+    url,
+    token,
+    transport: {
+      ...(socket === undefined ? undefined : { socket }),
+      ...(proxy === undefined ? undefined : { proxy })
+    }
+  }
+})
+
+/** Inside a Runner Step the checks run only through the Runner's queue, never in the agent's own shell. */
+const refuseOutsideRunnerQueue = Effect.gen(function* () {
+  if ((yield* readEnv(stepAttemptVariable)) === undefined) return
+
+  return yield* new CliError({
+    message:
+      'This Step was given no Runner verification queue, so its checks cannot run here. Rely on the Kitman verify Step, which runs them for this change.'
+  })
+})
+
+const defaultWaitTimeout = Effect.gen(function* () {
+  const envSeconds = yield* readEnv('KITMAN_VERIFY_WAIT_TIMEOUT_SECONDS')
+
+  if (envSeconds === undefined) return defaultVerifyWaitTimeoutMs
+  const parsed = Number(envSeconds)
+
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed * 1000) : defaultVerifyWaitTimeoutMs
+})
 
 /** `kitman verify list [--json]`: each check the working tree resolves, and where it comes from. */
 export const verifyListCommand = (args: readonly string[]) =>
@@ -97,10 +185,140 @@ export const verifyListCommand = (args: readonly string[]) =>
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`
 
+const isTerminalJob = (status: LocalVerificationJobSnapshot['status']) =>
+  status === 'passed' || status === 'failed' || status === 'canceled'
+
+const resumeHandleMessage = (snapshot: LocalVerificationJobSnapshot) => {
+  const queueDetails = [
+    ...(snapshot.queuePosition === undefined ? [] : [`queue position ${snapshot.queuePosition}`]),
+    ...(snapshot.pausedReason === undefined ? [] : [`paused: ${snapshot.pausedReason}`])
+  ]
+
+  const position = queueDetails.length === 0 ? '' : ` (${queueDetails.join('; ')})`
+  const current = snapshot.currentCheck === undefined ? '' : ` (running ${snapshot.currentCheck})`
+
+  return [
+    `Verification job ${snapshot.jobId} is ${snapshot.status}${position}${current} and continues running in the Runner.`,
+    `Resume with: kitman verify wait ${snapshot.jobId}`,
+    `Check status: kitman verify status ${snapshot.jobId}`
+  ].join('\n')
+}
+
+const printTerminalJob = (snapshot: LocalVerificationJobSnapshot, json: boolean, streamed: boolean) =>
+  Effect.gen(function* () {
+    if (snapshot.status === 'canceled')
+      return yield* new CliError({
+        message: `Verification job ${snapshot.jobId} was canceled`,
+        details: { jobId: snapshot.jobId, status: snapshot.status, checks: snapshot.results, skipped: snapshot.skipped }
+      })
+
+    if (json) {
+      if (snapshot.status === 'passed')
+        return yield* printJson({
+          jobId: snapshot.jobId,
+          status: snapshot.status,
+          checks: snapshot.results,
+          ...(snapshot.skipped.length === 0 ? undefined : { skipped: snapshot.skipped })
+        })
+
+      return yield* new CliError({
+        message: snapshot.error ?? `Verification job ${snapshot.jobId} failed`,
+        details: {
+          jobId: snapshot.jobId,
+          status: snapshot.status,
+          checks: snapshot.results,
+          ...(snapshot.skipped.length === 0 ? undefined : { skipped: snapshot.skipped })
+        }
+      })
+    }
+
+    yield* Effect.forEach(snapshot.skipped, name => Console.log(`skipped ${name} (no matching changed files)`), {
+      discard: true
+    })
+
+    if (snapshot.results.length === 0 && snapshot.skipped.length > 0 && snapshot.status === 'passed') {
+      yield* Console.log('No checks affected by changed files')
+
+      return
+    }
+
+    yield* Effect.forEach(
+      snapshot.results,
+      result =>
+        Effect.gen(function* () {
+          const exit = result.exitCode === undefined ? '' : `exit ${result.exitCode}, `
+
+          yield* Console.log(
+            result.status === 'passed'
+              ? `passed ${result.name} (${seconds(result.durationMs)})`
+              : `failed ${result.name} (${exit}${seconds(result.durationMs)})`
+          )
+
+          if (result.status !== 'failed') return
+
+          yield* Effect.forEach(result.failedTests ?? [], test => Console.log(`  failed test ${test}`), {
+            discard: true
+          })
+
+          if (!streamed && result.outputTail !== '') yield* Console.log(result.outputTail)
+        }),
+      { discard: true }
+    )
+
+    if (snapshot.status === 'failed')
+      return yield* new CliError({
+        message: snapshot.error ?? `Verification job ${snapshot.jobId} failed`,
+        details: { jobId: snapshot.jobId, status: snapshot.status, checks: snapshot.results }
+      })
+  })
+
+const waitForQueuedJob = (
+  client: ReturnType<typeof localVerificationQueueClient>,
+  jobId: string,
+  timeoutMs: number,
+  json: boolean,
+  initialOffset = 0
+) =>
+  Effect.gen(function* () {
+    const write = yield* CheckOutput
+    const deadline = (yield* Clock.currentTimeMillis) + timeoutMs
+    let offset = initialOffset
+    let streamed = false
+    let latest: LocalVerificationJobSnapshot
+
+    for (;;) {
+      const now = yield* Clock.currentTimeMillis
+      const remaining = Math.max(0, deadline - now)
+      const chunk = Math.min(remaining, waitPollChunkMs)
+
+      latest = yield* client.wait(jobId, { timeoutMs: chunk, offset }).pipe(Effect.mapError(cliErrorOf))
+      offset = latest.outputOffset
+
+      if (!json && latest.output !== '') {
+        streamed = true
+        yield* write(latest.output)
+      }
+
+      if (isTerminalJob(latest.status) || remaining <= 0) break
+    }
+
+    if (isTerminalJob(latest.status)) return yield* printTerminalJob(latest, json, streamed)
+
+    if (json)
+      return yield* printJson({
+        ...latest,
+        pending: true,
+        resumeCommand: `kitman verify wait ${latest.jobId}`,
+        statusCommand: `kitman verify status ${latest.jobId}`
+      })
+
+    yield* Console.log(resumeHandleMessage(latest))
+  })
+
 /**
- * `kitman verify run [names…] [--sandbox] [--json]`: runs the checks the working tree resolves, or the ones named, as a
- * verification runs them, on the host unless `--sandbox` asks for srt. It needs no login: a check's Secrets are the
- * environment variables of the same names.
+ * `kitman verify run [names…] [--changed] [--sandbox] [--async] [--wait-timeout <seconds>] [--json]`:
+ * runs the checks the working tree resolves, or the ones named. Inside a Runner Step, routes through the Runner's
+ * local verification queue (respecting `verificationConcurrency`) with non-blocking/resumable execution.
  */
 export const verifyRunCommand = <
   E1 extends { readonly message: string },
@@ -115,7 +333,8 @@ export const verifyRunCommand = <
   }
 ) =>
   Effect.gen(function* () {
-    const given = yield* options(args, ['--json', '--sandbox'])
+    const given = yield* options(args, ['--json', '--sandbox', '--changed', '--async', '--detach', '--wait-timeout'])
+
     const resolved = yield* resolvedChecks
     const unknown = given.names.filter(name => !resolved.checks.some(check => check.name === name))
 
@@ -124,12 +343,12 @@ export const verifyRunCommand = <
         message: `This repository gives no check ${unknown.join(', ')}; it gives ${resolved.checks.map(check => check.name).join(', ') || 'none'}`
       })
 
-    const checks =
+    const selected =
       given.names.length === 0 ? resolved.checks : resolved.checks.filter(check => given.names.includes(check.name))
 
-    if (checks.length === 0) return yield* new CliError({ message: 'This repository resolves no checks' })
+    if (selected.length === 0) return yield* new CliError({ message: 'This repository resolves no checks' })
 
-    const secretNames = [...new Set(checks.flatMap(check => check.secrets ?? []))]
+    const secretNames = [...new Set(selected.flatMap(check => check.secrets ?? []))]
 
     const secrets = Object.fromEntries(
       (yield* Effect.forEach(secretNames, name =>
@@ -140,7 +359,64 @@ export const verifyRunCommand = <
       )).flat()
     )
 
+    const queue = yield* runnerQueueConfig
+
+    if (queue !== undefined) {
+      const client = localVerificationQueueClient(queue.url, queue.token, queue.transport)
+      const attemptId = yield* readEnv(stepAttemptVariable)
+
+      const submitted = yield* client
+        .submit({
+          checkout: resolved.checkout,
+          ...(resolved.prefix === '' ? undefined : { pathPrefix: resolved.prefix }),
+          ...(given.names.length === 0 ? undefined : { names: given.names }),
+          ...(given.changed ? { changed: true } : undefined),
+          ...(given.sandbox ? { sandbox: true } : undefined),
+          ...(Object.keys(secrets).length === 0 ? undefined : { secrets }),
+          ...(attemptId === undefined ? undefined : { attemptId })
+        })
+        .pipe(Effect.mapError(cliErrorOf))
+
+      if (given.async) {
+        if (given.json)
+          return yield* printJson({
+            ...submitted,
+            pending: !isTerminalJob(submitted.status),
+            resumeCommand: `kitman verify wait ${submitted.jobId}`,
+            statusCommand: `kitman verify status ${submitted.jobId}`
+          })
+
+        return yield* Console.log(resumeHandleMessage(submitted))
+      }
+
+      const waitTimeoutMs = given.waitTimeoutMs ?? (yield* defaultWaitTimeout)
+
+      return yield* waitForQueuedJob(client, submitted.jobId, waitTimeoutMs, given.json, 0)
+    }
+
+    yield* refuseOutsideRunnerQueue
+
+    if (given.async)
+      return yield* new CliError({
+        message: `--async requires a Runner verification queue (${verifyQueueUrlVariable})`
+      })
+
     const git = yield* Git
+
+    const { run: checks, skipped } = given.changed
+      ? selectChangedChecks(selected, yield* changedFilesWithGit(resolved.checkout, gitArgs => git(gitArgs)))
+      : { run: selected, skipped: [] }
+
+    if (!given.json)
+      yield* Effect.forEach(skipped, check => Console.log(`skipped ${check.name} (no matching changed files)`), {
+        discard: true
+      })
+
+    if (checks.length === 0) {
+      if (given.json) return yield* printJson({ checks: [], skipped: skipped.map(check => check.name) })
+
+      return yield* Console.log('No checks affected by changed files')
+    }
 
     const origin = yield* git(['-C', resolved.checkout, 'remote', 'get-url', 'origin']).pipe(
       Effect.orElseSucceed(() => '')
@@ -199,9 +475,14 @@ export const verifyRunCommand = <
     }))
 
     const failed = results.filter(result => result.status === 'failed')
+    const skippedNames = skipped.map(check => check.name)
 
     if (given.json) {
-      if (failed.length === 0) return yield* printJson({ checks: results })
+      if (failed.length === 0)
+        return yield* printJson({
+          checks: results,
+          ...(skippedNames.length === 0 ? undefined : { skipped: skippedNames })
+        })
     } else
       yield* Effect.forEach(
         results,
@@ -229,8 +510,70 @@ export const verifyRunCommand = <
     if (failed.length > 0)
       return yield* new CliError({
         message: `${failed.length} of ${results.length} checks failed: ${failed.map(result => result.name).join(', ')}`,
-        details: { checks: results }
+        details: { checks: results, ...(skippedNames.length === 0 ? undefined : { skipped: skippedNames }) }
       })
+  })
+
+const requireRunnerQueue = Effect.gen(function* () {
+  const queue = yield* runnerQueueConfig
+
+  if (queue === undefined)
+    return yield* new CliError({
+      message: `No Runner verification queue is configured (${verifyQueueUrlVariable} is not set)`
+    })
+
+  return localVerificationQueueClient(queue.url, queue.token, queue.transport)
+})
+
+/** `kitman verify status <jobId> [--json]`: checks the state of a Runner-queued verification job. */
+export const verifyStatusCommand = (args: readonly string[]) =>
+  Effect.gen(function* () {
+    const given = yield* options(args, ['--json'])
+    const [jobId] = given.names
+
+    if (jobId === undefined || given.names.length !== 1)
+      return yield* new CliError({ message: 'verify status requires a single job id' })
+
+    const client = yield* requireRunnerQueue
+    const snapshot = yield* client.status(jobId).pipe(Effect.mapError(cliErrorOf))
+
+    if (given.json) return yield* printJson(snapshot)
+
+    if (isTerminalJob(snapshot.status)) return yield* printTerminalJob(snapshot, false, false)
+
+    yield* Console.log(resumeHandleMessage(snapshot))
+  })
+
+/** `kitman verify wait <jobId> [--timeout <seconds>] [--json]`: resumes waiting on a Runner-queued verification job. */
+export const verifyWaitCommand = (args: readonly string[]) =>
+  Effect.gen(function* () {
+    const given = yield* options(args, ['--json', '--timeout', '--wait-timeout'])
+    const [jobId] = given.names
+
+    if (jobId === undefined || given.names.length !== 1)
+      return yield* new CliError({ message: 'verify wait requires a single job id' })
+
+    const client = yield* requireRunnerQueue
+    const waitTimeoutMs = given.waitTimeoutMs ?? (yield* defaultWaitTimeout)
+
+    return yield* waitForQueuedJob(client, jobId, waitTimeoutMs, given.json, 0)
+  })
+
+/** `kitman verify cancel <jobId> [--json]`: cancels a queued or running Runner verification job. */
+export const verifyCancelCommand = (args: readonly string[]) =>
+  Effect.gen(function* () {
+    const given = yield* options(args, ['--json'])
+    const [jobId] = given.names
+
+    if (jobId === undefined || given.names.length !== 1)
+      return yield* new CliError({ message: 'verify cancel requires a single job id' })
+
+    const client = yield* requireRunnerQueue
+    const snapshot = yield* client.cancel(jobId).pipe(Effect.mapError(cliErrorOf))
+
+    if (given.json) return yield* printJson(snapshot)
+
+    yield* Console.log(`Verification job ${snapshot.jobId} is ${snapshot.status}`)
   })
 
 const cliErrorOf = (error: { readonly message: string }) =>

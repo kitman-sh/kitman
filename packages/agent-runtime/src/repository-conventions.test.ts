@@ -6,7 +6,13 @@ import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
-import { detectChecks, lockfileInstalls, readConventions, setupSteps } from './repository-conventions'
+import {
+  detectChangedCommand,
+  detectChecks,
+  lockfileInstalls,
+  readConventions,
+  setupSteps
+} from './repository-conventions'
 
 /** The PATH this process started with, which stand-in tools go before. */
 const inheritedPath = await Effect.runPromise(
@@ -196,7 +202,14 @@ describe('readConventions', () => {
       })
 
       expect(yield* readConventions(directory, 'apps/web')).toEqual({
-        checks: [{ name: 'test', command: 'bun run test', source: 'apps/web/package.json' }],
+        checks: [
+          {
+            name: 'test',
+            command: 'bun run test',
+            changedCommand: 'bun run test --changed',
+            source: 'apps/web/package.json'
+          }
+        ],
         commands: {}
       })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
@@ -282,7 +295,12 @@ describe('detectChecks', () => {
       })
 
       expect(yield* detectChecks(directory, '')).toEqual([
-        { name: 'test:unit', command: 'bun run test:unit', source: 'package.json' },
+        {
+          name: 'test:unit',
+          command: 'bun run test:unit',
+          changedCommand: 'bun run test:unit --changed',
+          source: 'package.json'
+        },
         { name: 'format:check', command: 'bun run format:check', source: 'package.json' }
       ])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
@@ -312,6 +330,52 @@ describe('detectChecks', () => {
         { name: 'test', command: 'go test ./...', source: 'go.mod' },
         { name: 'vet', command: 'go vet ./...', source: 'go.mod' }
       ])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('detectChangedCommand', () => {
+  it('auto-detects Vitest --changed and Turbo --affected for package scripts', () => {
+    expect(detectChangedCommand('bun run test', 'vitest run', 'bun run')).toBe('bun run test --changed')
+    expect(detectChangedCommand('npm run test', 'vitest run', 'npm run')).toBe('npm run test -- --changed')
+    expect(detectChangedCommand('pnpm run test', 'turbo run test', 'pnpm run')).toBe('pnpm run test --affected')
+    expect(detectChangedCommand('npm run lint', 'turbo run lint', 'npm run')).toBe('npm run lint -- --affected')
+    expect(detectChangedCommand('bun run test', 'vitest run --changed', 'bun run')).toBeUndefined()
+    expect(detectChangedCommand('bun run test', 'turbo run test --affected', 'bun run')).toBeUndefined()
+    expect(detectChangedCommand('bun run test', 'vitest run && echo done', 'bun run')).toBeUndefined()
+  })
+
+  it.effect('populates changedCommand in readConventions for Vitest and Turbo package.json scripts', () =>
+    Effect.gen(function* () {
+      const directory = yield* checkout({
+        'bun.lock': '',
+        'package.json': encodeJsonStringSync({
+          scripts: {
+            test: 'vitest run',
+            typecheck: 'turbo run typecheck',
+            lint: 'oxlint'
+          }
+        })
+      })
+
+      expect(yield* readConventions(directory, '')).toEqual({
+        checks: [
+          {
+            name: 'typecheck',
+            command: 'bun run typecheck',
+            changedCommand: 'bun run typecheck --affected',
+            source: 'package.json'
+          },
+          { name: 'lint', command: 'bun run lint', source: 'package.json' },
+          {
+            name: 'test',
+            command: 'bun run test',
+            changedCommand: 'bun run test --changed',
+            source: 'package.json'
+          }
+        ],
+        commands: {}
+      })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

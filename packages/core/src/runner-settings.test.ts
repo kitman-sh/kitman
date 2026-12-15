@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import * as Schema from 'effect/Schema'
 import {
+  autoRunnerConcurrency,
+  autoVerificationConcurrency,
   defaultRunnerSettings,
+  resolveRunnerSettings,
   RunnerSettingsUpdate,
   runnerSettingChanges,
   legacyRunnerSettings,
@@ -101,5 +104,52 @@ describe('Runner settings', () => {
     expect(runnerSettingChanges(before, { ...before, priority: 'background' })).toEqual([
       { setting: 'priority', from: 'normal', to: 'background' }
     ])
+  })
+
+  it('auto-sizes default concurrency and verificationConcurrency from host CPU cores and RAM', () => {
+    const gib = 1024 ** 3
+
+    expect(autoRunnerConcurrency(4, 8 * gib)).toBe(2)
+    expect(autoRunnerConcurrency(8, 16 * gib)).toBe(4)
+    expect(autoRunnerConcurrency(16, 32 * gib)).toBe(8)
+    expect(autoRunnerConcurrency(24, 64 * gib)).toBe(12)
+    expect(autoRunnerConcurrency(64, 128 * gib)).toBe(16)
+    // Memory-constrained high-core host is bounded by RAM.
+    expect(autoRunnerConcurrency(16, 8 * gib)).toBe(3)
+    expect(autoRunnerConcurrency(2, 4 * gib)).toBe(1)
+
+    expect(autoVerificationConcurrency(24, 64 * gib)).toBe(8)
+    expect(autoVerificationConcurrency(8, 8 * gib)).toBe(1)
+    expect(autoVerificationConcurrency(16, 16 * gib)).toBe(3)
+    expect(verificationCap({ concurrency: 16, verificationConcurrency: 'auto' }, 16, 16 * gib)).toBe(3)
+  })
+
+  it('keeps explicit user concurrency overrides authoritative while auto-sizing unset defaults', () => {
+    const gib = 1024 ** 3
+    const host = { cores: 16, totalMemoryBytes: 32 * gib }
+
+    // Unset concurrency (explicitSettings does not include 'concurrency') auto-sizes to 8.
+    const autoSized = resolveRunnerSettings({
+      personal: true,
+      settings: defaultRunnerSettings(true),
+      explicitSettings: [],
+      host
+    })
+
+    expect(autoSized.concurrency).toBe(8)
+
+    // Explicit user override (even overriding down to 1) stays authoritative.
+    const explicitOne = resolveRunnerSettings({
+      personal: true,
+      settings: { ...defaultRunnerSettings(true), concurrency: 1 },
+      explicitSettings: ['concurrency'],
+      host
+    })
+
+    expect(explicitOne.concurrency).toBe(1)
+
+    // Without explicitSettings list, any setting provided in `settings` is respected; omitted fields auto-size.
+    expect(resolveRunnerSettings({ personal: true, settings: {}, host }).concurrency).toBe(8)
+    expect(resolveRunnerSettings({ personal: true, settings: { concurrency: 3 }, host }).concurrency).toBe(3)
   })
 })

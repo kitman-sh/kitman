@@ -1548,6 +1548,49 @@ export const StartGateStep = defineStep({
   double: request => Effect.succeed(GateStarted.make({ taskId: `gate:${request.missionId}`, stateId: 'pickup' }))
 })
 
+export const MissionCatchUpRequest = Schema.Struct({ missionId: Schema.String })
+
+/** A Run of the Mission that is failed now, its Task's latest, with what its `run.failed` carried. */
+export const CaughtUpFailure = Schema.Struct({
+  runId: Schema.String,
+  loop: Schema.String,
+  taskId: Schema.optionalKey(Schema.String),
+  attempt: Schema.Int,
+  step: Schema.optionalKey(Schema.String),
+  stepKind: Schema.String,
+  errorClass: Schema.String,
+  retriedByRunId: Schema.optionalKey(Schema.String),
+  occurredAt: Schema.String
+})
+
+export type CaughtUpFailure = typeof CaughtUpFailure.Type
+
+/** An open Question in a Run of the Mission, with what its `run.question_asked` carried. */
+export const CaughtUpQuestion = Schema.Struct({
+  runId: Schema.String,
+  questionId: Schema.String,
+  humanOnly: Schema.Boolean,
+  occurredAt: Schema.String
+})
+
+export type CaughtUpQuestion = typeof CaughtUpQuestion.Type
+
+export const MissionCatchUp = Schema.Struct({
+  failedRuns: Schema.Array(CaughtUpFailure),
+  openQuestions: Schema.Array(CaughtUpQuestion)
+})
+
+export type MissionCatchUp = typeof MissionCatchUp.Type
+
+export const MissionCatchUpStep = defineStep({
+  id: 'missionCatchUp',
+  kind: 'mission_catch_up',
+  capability: undefined,
+  request: MissionCatchUpRequest,
+  result: MissionCatchUp,
+  double: () => Effect.succeed({ failedRuns: [], openQuestions: [] })
+})
+
 export const TaskCriteriaStep = defineStep({
   id: 'taskCriteria',
   kind: 'task_criteria',
@@ -1603,6 +1646,7 @@ export const hostSteps = [
   ReleaseMissionPmStep,
   RetryRunStep,
   PmRunOfStep,
+  MissionCatchUpStep,
   ProposalGroundsStep,
   ProposeMissionStep,
   ReviseMissionProposalStep,
@@ -1875,6 +1919,12 @@ export const retryRun = (name: string, runId: string, reason: string) => RetryRu
  * Whether `runId` is a PM Run of the Mission or of its Vision, any that ever drove it, or a Child Run of one: `{ pm }`.
  */
 export const pmRunOf = (name: string, runId: string, missionId: string) => PmRunOfStep.step(name, { runId, missionId })
+
+/**
+ * What of the Mission waits on its PM: each of its Tasks' latest Run that is failed, and each open Question in a Run
+ * of one of its Tasks, the Delivery Owner may see. A Mission it may not see fails with `not_found`.
+ */
+export const missionCatchUp = (name: string, missionId: string) => MissionCatchUpStep.step(name, { missionId })
 
 /**
  * Moves the Mission's ready gate Task from Backlog or Triage to its Team's pickup state as an agent of the Run, so the

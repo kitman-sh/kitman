@@ -18,7 +18,8 @@ import {
   type StepRestart,
   type WorkUnitOutcome
 } from '@kitman/core'
-import { RunSettled, UpdateAvailable } from '@kitman/live/rpc/runner'
+import { RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
+import { toIso } from '@kitman/core/time'
 import { programLease, uploadRunFile, type RunFileClient } from '@kitman-sh/sdk/program'
 import { boundChange, EvidenceLimits, looksSecret } from '@kitman/oversight/domain'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
@@ -48,6 +49,8 @@ import { runCommand } from './command'
 import { appliedMessage, authorOf, changeSpan, needsNothing, type Git } from './merged-change'
 import { harnessAdapter } from './harness-adapters'
 import { dockerHome } from './docker-sandbox'
+import { warmBases, type SeedWorktreeResult, type WarmBases } from './warm-bases'
+import { workspaceRetention, type SettledRunInfo, type WorkspaceRetention } from './workspace-retention'
 import {
   findSession,
   packStampedSession,
@@ -162,9 +165,15 @@ export const repositoryClone = (rootDir: string, repoBindingId: string) => `${ro
  * A replica's checkouts of Runs: `<root>/runs/<runId>/<attempt>`, each a worktree of one clone per repository. They
  * are a cache: everything a Run needs is in Kitman or on its branch.
  */
-export const runCheckouts = (rootDir: string, credentials?: GitCredentials) => {
+export const runCheckouts = (
+  rootDir: string,
+  credentials?: GitCredentials,
+  options?: { readonly warmBases?: WarmBases }
+) => {
   const runsDir = `${rootDir}/runs`
   const reposDir = `${rootDir}/repos`
+  const bases = options?.warmBases ?? warmBases({ basesDir: `${rootDir}/bases`, runsDir })
+  const seededByWorktree = new Map<string, SeedWorktreeResult>()
 
   /** The binding's remote, with a credential asked for each transfer: a long Step outlives an hour-long token. */
   const remote = (repoBinding: RepoBinding) =>
@@ -265,18 +274,26 @@ export const runCheckouts = (rootDir: string, credentials?: GitCredentials) => {
 
       // An attempt run again on this replica starts from a fresh worktree.
       if (yield* fs.exists(worktree)) yield* fs.remove(worktree, { recursive: true })
+      seededByWorktree.delete(worktree)
       yield* runCommand('git', ['-C', repository, 'worktree', 'prune'])
 
       if (checkpoint === undefined) {
-        yield* runCommand('git', [
-          '-C',
+        const targetRevision = work.baseRevision ?? `origin/${repoBinding.defaultTargetBranch}`
+
+        const seeded = yield* bases.seedWorktree({
           repository,
-          'worktree',
-          'add',
-          '--detach',
-          worktree,
-          work.baseRevision ?? `origin/${repoBinding.defaultTargetBranch}`
-        ])
+          repoBindingId: repoBinding.id,
+          targetRevision,
+          worktree
+        })
+
+        if (seeded.seeded) {
+          seededByWorktree.set(worktree, seeded)
+
+          return worktree
+        }
+
+        yield* runCommand('git', ['-C', repository, 'worktree', 'add', '--detach', worktree, targetRevision])
 
         return worktree
       }
@@ -286,6 +303,21 @@ export const runCheckouts = (rootDir: string, credentials?: GitCredentials) => {
         ...transfer,
         env
       })
+
+      const seededCheckpoint = yield* bases.seedWorktree({
+        repository,
+        repoBindingId: repoBinding.id,
+        targetRevision: `${checkpoint.revision}^`,
+        worktree,
+        checkpoint: { revision: checkpoint.revision }
+      })
+
+      if (seededCheckpoint.seeded) {
+        seededByWorktree.set(worktree, seededCheckpoint)
+
+        return worktree
+      }
+
       yield* runCommand('git', ['-C', repository, 'worktree', 'add', '--detach', worktree, `${checkpoint.revision}^`])
       yield* runCommand('git', ['-C', worktree, 'read-tree', '-u', '--reset', checkpoint.revision])
       yield* runCommand('git', ['-C', worktree, 'reset', '--quiet'])
@@ -319,15 +351,32 @@ export const runCheckouts = (rootDir: string, credentials?: GitCredentials) => {
     reaches,
     checkout,
     scratch,
+    warmBases: bases,
+    seededInfo: (worktree: string) => seededByWorktree.get(worktree),
     /** Runs this replica holds checkouts for. */
     held: Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
 
       return (yield* fs.exists(runsDir)) ? [...(yield* fs.readDirectory(runsDir))].sort() : []
     }),
+    /** Removes leftover scratch directories and warm-base staging dirs from before a crash; call at startup before claiming. */
+    clearScratch: Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const scratchDir = `${rootDir}/scratch`
+
+      yield* bases.clearStaging
+
+      if (!(yield* fs.exists(scratchDir))) return
+
+      for (const entry of yield* fs.readDirectory(scratchDir))
+        yield* Effect.ignore(fs.remove(`${scratchDir}/${entry}`, { recursive: true, force: true }))
+    }),
     drop: (runId: string) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
+        const prefix = `${runsDir}/${runId}/`
+
+        for (const key of seededByWorktree.keys()) if (key.startsWith(prefix)) seededByWorktree.delete(key)
         yield* fs.remove(`${runsDir}/${runId}`, { recursive: true, force: true })
 
         for (const repo of (yield* fs.exists(reposDir)) ? yield* fs.readDirectory(reposDir) : [])
@@ -339,6 +388,8 @@ export const runCheckouts = (rootDir: string, credentials?: GitCredentials) => {
 }
 
 export type RunCheckouts = ReturnType<typeof runCheckouts>
+
+export { WorkAvailable }
 
 const isRunSettled = Schema.is(RunSettled)
 
@@ -391,15 +442,24 @@ const deleteRef = (checkouts: RunCheckouts, repoBinding: RepoBinding, ref: strin
   })
 
 /**
- * Listens for the replica's signals, dropping a settled Run's checkouts and checkpoints. Each (re)connect first drops
- * those of Runs that settled meanwhile, so a missed push leaves nothing behind.
+ * Listens for the replica's signals, dropping a settled Run's checkouts and checkpoints (or retaining failed Runs'
+ * workspaces for their configured TTL). Sweeps orphaned terminal workspaces on (re)connect and periodically.
  */
 export const listenForSignals = (input: {
-  readonly rpc: RunnerRpcClient
+  readonly rpc: Pick<RunnerRpcClient, 'settledRuns' | 'settledCheckpoints' | 'forgetCheckpoints' | 'listen'> &
+    Partial<Pick<RunnerRpcClient, 'settledRunStates'>>
   readonly runnerReplicaId: string
   readonly signals: ReplicaSignals
   readonly checkouts: RunCheckouts
   readonly reconnectAfter: Duration.Input
+  /** Tracks retained failed-Run workspaces and deferred active Drops; defaults to an internal instance. */
+  readonly retention?: WorkspaceRetention
+  /** Current failed-Run workspace retention TTL in hours (0 deletes immediately). */
+  readonly failedWorkspaceRetentionHours?: () => number
+  /** Runs currently executing on this replica, whose workspaces must not be deleted mid-flight. */
+  readonly activeRunIds?: () => ReadonlySet<string>
+  /** How often to sweep held workspaces for orphaned terminal Runs or expired retained workspaces. */
+  readonly sweepEvery?: Duration.Input
   /** Called on UpdateAvailable; it must not wait for the update, which waits for the replica's work. */
   readonly update?: (version: string, options: { readonly now: boolean }) => Effect.Effect<void>
 }) =>
@@ -408,31 +468,81 @@ export const listenForSignals = (input: {
       FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
     >()
 
+    const retention =
+      input.retention ??
+      workspaceRetention({ drop: runId => input.checkouts.drop(runId).pipe(Effect.provideContext(services)) })
+
     const clearCheckpoints = clearSettledCheckpoints(input.rpc, input.checkouts).pipe(
       Effect.catch(error => Effect.logWarning('runner_checkpoints_not_cleared', error.message)),
       Effect.provideContext(services)
     )
 
+    const settledStates = input.rpc.settledRunStates
+
+    const querySettled = (runIds: readonly string[]): Effect.Effect<readonly SettledRunInfo[], Error> =>
+      runIds.length === 0
+        ? Effect.succeed([])
+        : settledStates !== undefined
+          ? settledStates(runIds).pipe(
+              Effect.catch(() =>
+                Effect.map(input.rpc.settledRuns(runIds), ids =>
+                  ids.map(runId => ({ runId, status: 'completed' as const, settledAt: toIso(0) }))
+                )
+              )
+            )
+          : Effect.map(input.rpc.settledRuns(runIds), ids =>
+              ids.map(runId => ({ runId, status: 'completed' as const, settledAt: toIso(0) }))
+            )
+
     const scope = yield* Effect.scope
 
     // Dropping a checkout removes its files and waits on its clone's lock and git, so it runs beside the listening:
     // waited on here, it would leave the replica deaf to every signal, its updates, cancels and steers among them.
-    const dropSettled = (runIds: readonly string[]) =>
-      Effect.forEach(runIds, runId => Effect.ignore(input.checkouts.drop(runId)), { discard: true }).pipe(
-        Effect.provideContext(services),
+    const reconcileSettled = (candidateRunIds?: readonly string[]) =>
+      Effect.gen(function* () {
+        const held = yield* input.checkouts.held
+        const ids = candidateRunIds === undefined ? held : candidateRunIds.filter(id => held.includes(id))
+
+        if (ids.length > 0) {
+          const retentionHours = input.failedWorkspaceRetentionHours?.() ?? 0
+          const now = yield* Clock.currentTimeMillis
+
+          const settled: readonly SettledRunInfo[] =
+            candidateRunIds !== undefined && retentionHours <= 0
+              ? ids.map(runId => ({ runId, status: 'completed' as const, settledAt: toIso(now) }))
+              : yield* querySettled(ids)
+
+          yield* retention.reconcile({
+            held,
+            settled,
+            retentionHours,
+            ...(input.activeRunIds === undefined ? undefined : { activeRunIds: input.activeRunIds() }),
+            now
+          })
+        }
+      }).pipe(
+        Effect.catch(error => Effect.logWarning('runner_workspace_sweep_failed', String(error))),
         Effect.andThen(clearCheckpoints),
+        Effect.provideContext(services),
         Effect.forkIn(scope),
         Effect.asVoid
       )
 
-    const held = yield* input.checkouts.held
-    yield* dropSettled(held.length === 0 ? [] : yield* input.rpc.settledRuns(held))
+    // Startup / reconnect sweep of orphaned terminal workspaces.
+    yield* reconcileSettled()
+
+    // Periodic orphan and TTL-expiry sweep while the connection stays healthy.
+    yield* Effect.sleep(input.sweepEvery ?? '5 minutes').pipe(
+      Effect.andThen(reconcileSettled()),
+      Effect.forever,
+      Effect.forkIn(scope)
+    )
 
     yield* input.rpc.listen(input.runnerReplicaId, signal =>
       isUpdateAvailable(signal)
         ? (input.update?.(signal.version, { now: signal.now === true }) ?? Effect.void)
         : isRunSettled(signal)
-          ? dropSettled([signal.runId])
+          ? reconcileSettled([signal.runId])
           : input.signals.push(signal)
     )
   }).pipe(

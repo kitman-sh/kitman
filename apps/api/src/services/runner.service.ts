@@ -586,6 +586,19 @@ export interface RunnerServiceValue {
     runnerId: string,
     runIds: readonly string[]
   ) => Effect.Effect<readonly string[], Error>
+  /** Which of these Runs in the Runner's Workspace have settled, with their terminal status and timestamp. */
+  readonly settledRunStates?: (
+    actor: ActorContext,
+    runnerId: string,
+    runIds: readonly string[]
+  ) => Effect.Effect<
+    readonly {
+      readonly runId: string
+      readonly status: 'completed' | 'failed' | 'canceled'
+      readonly settledAt: string
+    }[],
+    Error
+  >
   /** Checks the Runner holds a program's orchestration lease and hands back the journal it may write. */
   /** A bundle the Runner may load: stored in its Workspace or a Kit the Workspace installed, or one of its Runs pins. */
   readonly loopBundle?: (actor: ActorContext, runnerId: string, digest: string) => Effect.Effect<string, Error>
@@ -1058,6 +1071,7 @@ function toRunner(row: RunnerRow, teamGrantIds: readonly string[] = [], view: Ru
       : { updateDrain: { ...row.updateDrainJson, ...view.drainWaits } }),
     releaseChannel: view.releaseChannel,
     settings: runnerSettingsOf(row),
+    explicitSettings: RunnerSettingNames.filter(name => row.settingsJson?.[name] !== undefined),
     ...(row.appliedSettingsJson === null
       ? undefined
       : { appliedSettings: appliedSettingsOf(row.appliedSettingsJson, heartbeat, view.now) }),
@@ -4834,6 +4848,22 @@ export const RunnerServiceLive = Layer.effect(
                   .where(and(inArray(runRecords.id, [...runIds]), servedRun(runner)))
 
           return yield* programs.settledRuns(inWorkspace.map(run => run.id))
+        }),
+      settledRunStates: (actor, runnerId, runIds) =>
+        Effect.gen(function* () {
+          if (programs === undefined) return []
+          const runner = yield* findRunner(runnerId)
+          yield* requireRunnerCredential(actor, runner)
+
+          const inWorkspace =
+            runIds.length === 0
+              ? []
+              : yield* db
+                  .select({ id: runRecords.id })
+                  .from(runRecords)
+                  .where(and(inArray(runRecords.id, [...runIds]), servedRun(runner)))
+
+          return yield* programs.settledRunStates(inWorkspace.map(run => run.id))
         }),
       authorizeProgramLease,
       ...(checkpoints?.publicOrigin === undefined ? undefined : { storageOrigin: checkpoints.publicOrigin }),

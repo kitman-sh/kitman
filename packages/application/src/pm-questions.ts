@@ -100,7 +100,11 @@ export const runHiddenFromIn = (tx: Pick<Transaction, 'select' | 'execute'>, run
 export const pmQuestionRecipientIn = (
   tx: Pick<Transaction, 'select' | 'execute'>,
   run: RunRow,
-  about: { readonly missionId?: string } = {}
+  about: {
+    readonly missionId?: string
+    /** Whom else the Question may go to, besides those who can see the asking Run. */
+    readonly eligible?: (personId: string) => Effect.Effect<boolean, Error>
+  } = {}
 ) =>
   Effect.gen(function* () {
     const missionId = about.missionId ?? run.contextJson?.mission?.id
@@ -131,8 +135,12 @@ export const pmQuestionRecipientIn = (
     for (const candidate of [mission?.leadId, vision?.ownerId]) {
       if (candidate == null) continue
 
-      if ((yield* runHiddenFromIn(tx, run, candidate)) === undefined) return candidate
+      if ((yield* runHiddenFromIn(tx, run, candidate)) !== undefined) continue
+
+      if (about.eligible === undefined || (yield* about.eligible(candidate))) return candidate
     }
 
-    return owner
+    if (owner === undefined || about.eligible === undefined) return owner
+
+    return (yield* about.eligible(owner)) ? owner : undefined
   })

@@ -17,7 +17,11 @@ export const conventionalCheckNames = ['typecheck', 'type-check', 'lint', 'test'
 export const conventionalCommandNames = ['setup', 'start', 'after-merge', 'deploy'] as const
 
 /** A conventional task, the command that runs it, and the file, from the checkout's root, that declares it. */
-export type ConventionalTask = { readonly command: string; readonly source: string }
+export type ConventionalTask = {
+  readonly command: string
+  readonly source: string
+  readonly changedCommand?: string
+}
 
 /** What a repository's task runners give without a `kitman.config.ts`. */
 export type Conventions = {
@@ -26,7 +30,11 @@ export type Conventions = {
 }
 
 /** A task a runner declares: the file, from the checkout's root, that declares it, and whether it takes arguments. */
-type DeclaredTask = { readonly source: string; readonly takesArguments: boolean }
+type DeclaredTask = {
+  readonly source: string
+  readonly takesArguments: boolean
+  readonly changedCommand?: string
+}
 
 /** One task runner's tasks, by name, and how it runs one. */
 type TaskRunner = { readonly tasks: ReadonlyMap<string, DeclaredTask>; readonly run: (name: string) => string }
@@ -277,6 +285,31 @@ const scriptRunner = (checkout: string, directory: string) =>
     }
   })
 
+const compoundShellSyntax = /(?:&&|\|\||[;|]|sh\s+-c)/u
+
+/**
+ * Infers a changed-only command for common tools when the underlying script invokes one directly:
+ * Vitest (`--changed`) and Turbo (`--affected`). Returns undefined for compound shell lines or tools already scoped.
+ */
+export function detectChangedCommand(
+  command: string,
+  scriptBody: string | undefined,
+  runner?: string
+): string | undefined {
+  const inspected = (scriptBody ?? command).trim()
+
+  if (inspected === '' || compoundShellSyntax.test(inspected)) return undefined
+
+  const appendFlag = (flag: string) => (runner === 'npm run' ? `${command} -- ${flag}` : `${command} ${flag}`)
+
+  if (/\bvitest\b/u.test(inspected) && !/(?:--changed|--sinceLastRun|--watch|--ui)\b/u.test(inspected))
+    return appendFlag('--changed')
+
+  if (/\bturbo\b/u.test(inspected) && !/(?:--affected|--filter)\b/u.test(inspected)) return appendFlag('--affected')
+
+  return undefined
+}
+
 /** A package.json's scripts, run with the package manager its lockfile names. */
 const packageScripts = (checkout: string, directory: string) =>
   Effect.gen(function* () {
@@ -288,13 +321,27 @@ const packageScripts = (checkout: string, directory: string) =>
 
     const value = jsonOf(text.value)
 
-    const scripts = isJsonObject(value) && isJsonObject(value.scripts) ? Object.keys(value.scripts) : []
+    const scripts = isJsonObject(value) && isJsonObject(value.scripts) ? Object.entries(value.scripts) : []
     const source = path.relative(checkout, manifest)
     const runner = yield* scriptRunner(checkout, directory)
+    const run = (name: string) => `${runner} ${name}`
 
     return {
-      tasks: new Map(scripts.map(name => [name, { source, takesArguments: true }])),
-      run: (name: string) => `${runner} ${name}`
+      tasks: new Map(
+        scripts.map(([name, body]): [string, DeclaredTask] => {
+          const changedCommand = RuntimeType.isString(body) ? detectChangedCommand(run(name), body, runner) : undefined
+
+          return [
+            name,
+            {
+              source,
+              takesArguments: true,
+              ...(changedCommand === undefined ? undefined : { changedCommand })
+            }
+          ]
+        })
+      ),
+      run
     }
   })
 
@@ -321,7 +368,11 @@ export const readConventions = (checkout: string, pathPrefix: string) =>
 
       return runner === undefined || declared === undefined
         ? undefined
-        : { command: runner.run(name), source: declared.source }
+        : {
+            command: runner.run(name),
+            source: declared.source,
+            ...(declared.changedCommand === undefined ? undefined : { changedCommand: declared.changedCommand })
+          }
     }
 
     const checks = conventionalCheckNames.flatMap(name => {
@@ -406,7 +457,12 @@ export const detectChecks = (checkout: string, pathPrefix: string) =>
     for (const runner of runners)
       for (const [name, declared] of runner.tasks)
         if (!detected.has(name) && !conventional.has(name) && isCheckTask(name))
-          detected.set(name, { name, command: runner.run(name), source: declared.source })
+          detected.set(name, {
+            name,
+            command: runner.run(name),
+            source: declared.source,
+            ...(declared.changedCommand === undefined ? undefined : { changedCommand: declared.changedCommand })
+          })
 
     const rootFiles = yield* entriesOf(path.join(checkout, pathPrefix))
 

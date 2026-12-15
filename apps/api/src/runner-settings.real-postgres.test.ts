@@ -193,7 +193,8 @@ contract('Runner settings on real PostgreSQL', () => {
           dockerImage: null,
           checkHosts: [],
           checkDockerImage: null,
-          checkRegistryImage: null
+          checkRegistryImage: null,
+          failedWorkspaceRetentionHours: 0
         })
 
         const first = yield* asRunner(laptop).heartbeatRunner(laptop, {

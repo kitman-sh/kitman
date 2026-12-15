@@ -28,7 +28,21 @@ export * from './step-processes'
 
 export * from './step-containers'
 
+export * from './workspace-retention'
+
+export * from './runner-storage'
+
+export * from './warm-bases'
+
+export * from './package-cache'
+
+export * from './docker-image-prune'
+
 export * from './thread-budget'
+
+export * from './resource-budget'
+
+export * from './host-pressure'
 
 export * from './agent-backend'
 
@@ -71,5 +85,9 @@ export * from './loop-bundles'
 export * from './program-process'
 
 export * from './agent-step-executor'
+
+export * from './changed-checks'
+
+export * from './local-verification-queue'
 
 export * from './verification-executor'

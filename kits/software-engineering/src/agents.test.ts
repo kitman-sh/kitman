@@ -131,14 +131,14 @@ describe("the Kit's Agents", () => {
     ])
   })
 
-  it('tell the implementer and the reviewer to run the repository checks with kitman verify run, not a stack tool', async () => {
-    for (const role of ['implementer', 'reviewer']) {
-      const instructions = await Bun.file(new URL(`../agents/${role}.md`, import.meta.url)).text()
+  it('tell the implementer to run scoped checks with kitman verify run --changed and the reviewer to rely on verify Step evidence', async () => {
+    const implementerInstructions = await Bun.file(new URL('../agents/implementer.md', import.meta.url)).text()
+    const reviewerInstructions = await Bun.file(new URL('../agents/reviewer.md', import.meta.url)).text()
 
-      expect(instructions).toMatch(
-        /`kitman verify run`.*before Kitman pushes|Before Kitman pushes, run `kitman verify run`/u
-      )
-    }
+    expect(implementerInstructions).toMatch(/`kitman verify run --changed`/u)
+    expect(implementerInstructions).toMatch(/`verify` Step is the authoritative full gate/u)
+    expect(reviewerInstructions).toMatch(/Rely on Kitman's `verify` Step evidence/u)
+    expect(reviewerInstructions).toMatch(/instead of re-running the repository's test suite/u)
   })
 
   it('assume no stack in any instructions', async () => {

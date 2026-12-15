@@ -77,6 +77,7 @@ import type {
   RunnerAppliedSettings,
   RunnerExecutionBackend,
   RunnerProblemReport,
+  RunnerSettingName,
   RunnerSettings,
   RunnerSettingsUpdate,
   RunnerUpdateDrainReport,
@@ -85,10 +86,10 @@ import type {
 } from '@kitman/core'
 import {
   DefaultReleaseChannel,
-  defaultRunnerSettings,
   deliveryProviderActions,
   type ReleaseChannel,
   ReleaseChannels,
+  resolveRunnerSettings,
   changeRequestReference,
   releaseDeployState,
   releaseTasks
@@ -124,8 +125,10 @@ import type {
   applyRunnerPriority,
   DiskSpace,
   DockerProbe,
+  DockerStepContainerOptions,
   HarnessSpend,
   HerdrLoopStepExecutionResult,
+  HostPressureSample,
   HostProbe,
   KitmanMcpLaunch,
   RepositoryReached,
@@ -228,6 +231,7 @@ import {
   ServiceManager
 } from './init'
 import { machineRunnerCommand } from './machine-runners'
+import type { VerificationQueueAccess } from '@kitman/agent-runtime/local-verification-queue'
 import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import { scaffoldKit } from './scaffold'
 import { Git, repoBindingInputFromCurrentRepo } from './repo-binding-setup'
@@ -2766,32 +2770,21 @@ export const runnerHostSettings = Effect.gen(function* () {
   }
 })
 
-/** KITMAN_HERDR_ROOT_DIR, else ~/.kitman-herdr-runner. */
+/** Consolidated Runner data directory (`~/.kitman/runner/data`, respecting `KITMAN_HOME`, `KITMAN_HERDR_ROOT_DIR`, and legacy `~/.kitman-herdr-runner` fallback). */
 export const herdrRunnerRootDir = Effect.gen(function* () {
-  const path = yield* Path.Path
+  const { resolveRunnerDataDir } = yield* agentRuntime
+  const resolved = yield* resolveRunnerDataDir.pipe(Effect.mapError(error => new CliError({ message: error.message })))
 
-  const configured = Option.getOrUndefined(yield* Config.String('KITMAN_HERDR_ROOT_DIR').pipe(Config.option))?.trim()
-  const home = Option.getOrUndefined(yield* Config.String('HOME').pipe(Config.option))?.trim()
-
-  if (!configured && !home) return yield* new CliError({ message: 'herdr_runner_root_unavailable' })
-
-  const root = configured ? path.resolve(configured) : path.join(home ?? '', '.kitman-herdr-runner')
-
-  // mise reads MISE_TRUSTED_CONFIG_PATHS as a colon-separated list.
-  if (root.includes(':'))
-    return yield* new CliError({
-      message: `The Runner's root ${root} has a colon in it, so mise could not trust a Step's checkout under it. Set KITMAN_HERDR_ROOT_DIR to a directory without one.`
-    })
-
-  return root
+  return resolved.dataDir
 })
 
 /** What a sandbox hides of this machine's Runner state, and the toolchains it keeps readable. */
 const runnerStatePaths = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
-  const { homeDirectories } = yield* agentRuntime
-  const runnerRootDir = yield* herdrRunnerRootDir
+  const { homeDirectories, runnerDataLayout } = yield* agentRuntime
+  const runnerDataDir = yield* herdrRunnerRootDir
+  const layout = runnerDataLayout(runnerDataDir)
   const authStore = yield* userAuthPath
   const searchPath = yield* Config.String('PATH').pipe(Config.withDefault(''))
   const kitmanOnPath = Bun.which('kitman')
@@ -2803,7 +2796,8 @@ const runnerStatePaths = Effect.gen(function* () {
       : [path.dirname(yield* fs.realPath(kitmanOnPath).pipe(Effect.orElseSucceed(() => kitmanOnPath)))]
 
   return {
-    workRoot: path.join(runnerRootDir, '.kitman'),
+    workRoot: layout.root,
+    packageCache: layout.cache,
     bundleCache: yield* bundleCacheDir,
     kitmanConfigDir: path.dirname(authStore),
     authStore,
@@ -2821,6 +2815,14 @@ export const RunnerDiskSpaceMeter = Context.Reference<
 >('kitman/cli/RunnerDiskSpaceMeter', {
   defaultValue: () => Effect.flatMap(agentRuntime, runtime => runtime.diskSpaceMeter)
 })
+
+/** Samples host CPU and memory pressure; tests substitute a healthy host, so the machine running tests cannot pause claims. */
+export const RunnerHostPressureReader = Context.Reference<(() => HostPressureSample) | undefined>(
+  'kitman/cli/RunnerHostPressureReader',
+  {
+    defaultValue: () => undefined
+  }
+)
 
 /** The file that says which cgroup this process runs in, so whether in its service and slice; tests substitute one. */
 export const RunnerProcCgroupFile = Context.Reference<string>('kitman/cli/RunnerProcCgroupFile', {
@@ -2865,10 +2867,12 @@ export const RunnerDockerDaemon = Context.Reference<DockerProbe | 'probe'>('kitm
 /** What the Runner's Steps and checks reach Docker through, which it asks for its leftovers as it starts; tests substitute one. */
 export const RunnerStepContainers = Context.Reference<
   (
-    placement: RunnerContainers
+    placement: RunnerContainers,
+    options?: DockerStepContainerOptions
   ) => Effect.Effect<StepContainers, never, FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner>
 >('kitman/cli/RunnerStepContainers', {
-  defaultValue: () => placement => Effect.flatMap(agentRuntime, runtime => runtime.dockerStepContainers(placement))
+  defaultValue: () => (placement, options) =>
+    Effect.flatMap(agentRuntime, runtime => runtime.dockerStepContainers(placement, options))
 })
 
 /** The files whose presence marks a container; tests substitute their own. */
@@ -2991,7 +2995,13 @@ function startCanonicalHerdrRunnerCommand(input: {
       herdrRunnerCapabilitiesForRepoBinding,
       harnessesInSrt,
       checkThreadBudget,
+      effectiveCores,
+      effectiveMemoryBytes,
+      hostPressureProblems,
+      makeHostPressureMonitor,
       runnerVerificationCap,
+      stepContainerBudget,
+      verificationBudget,
       readBytes,
       runnerSlicePlacement,
       makeRunnerContainers,
@@ -3006,7 +3016,13 @@ function startCanonicalHerdrRunnerCommand(input: {
       programProcessExecutor,
       removeRunnerTerminals,
       makeStepProcesses,
-      diskSpaceProblem,
+      workspaceRetention,
+      ensureRunnerDataDir,
+      packageCacheMaxBytesFromEnv,
+      prunePackageCache,
+      pruneUnusedDockerImages,
+      assessDiskSpace,
+      WorkAvailable,
       StepProcesses,
       stepProcessesUncontained,
       systemProcessTable,
@@ -3017,6 +3033,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       runCheckouts,
       runnerStepAttemptFromAgentStep,
       superviseReplica,
+      defaultLocalVerificationExecutor,
+      startLocalVerificationQueueServer,
       verificationExecutor,
       verificationPermits,
       withVerificationEnvironment,
@@ -3075,12 +3093,17 @@ function startCanonicalHerdrRunnerCommand(input: {
     yield* rememberReleaseChannel(input.runnerId, runner.releaseChannel)
 
     const personal = runner.ownership.kind === 'personal'
+    const hostResources = () => ({ cores: effectiveCores(), totalMemoryBytes: effectiveMemoryBytes() })
 
-    // A control plane that keeps no settings leaves them to the environment; one from before a setting, its default.
-    const settings: RunnerSettings = {
-      ...defaultRunnerSettings(personal),
-      ...(runner.settings ?? hostSettings.environment.settings)
-    }
+    // A control plane that keeps no settings leaves them to the environment; unset concurrency auto-sizes from host CPU/RAM.
+    const settings: RunnerSettings = resolveRunnerSettings({
+      personal,
+      settings: runner.settings ?? hostSettings.environment.settings,
+      ...(runner.settings !== undefined && runner.explicitSettings !== undefined
+        ? { explicitSettings: runner.explicitSettings }
+        : undefined),
+      host: hostResources()
+    })
 
     if (runner.settings !== undefined)
       for (const warning of deprecationWarnings(hostSettings.environment.variables, runner.settings))
@@ -3164,7 +3187,36 @@ function startCanonicalHerdrRunnerCommand(input: {
     )
 
     const inSlice = { cgroupParent: containers.cgroupParent }
-    const stepContainers = yield* (yield* RunnerStepContainers)(containers)
+    let currentConcurrency = () => settings.concurrency
+
+    let currentVerificationCap = () => {
+      const { cores, totalMemoryBytes } = hostResources()
+
+      return runnerVerificationCap(settings, cores, totalMemoryBytes)
+    }
+
+    const currentVerificationBudget = () => {
+      const { cores, totalMemoryBytes } = hostResources()
+
+      return verificationBudget({
+        cores,
+        totalMemoryBytes,
+        verificationConcurrency: currentVerificationCap()
+      })
+    }
+
+    const stepContainers = yield* (yield* RunnerStepContainers)(containers, {
+      stepLimits: () => {
+        const { cores, totalMemoryBytes } = hostResources()
+
+        return stepContainerBudget({ cores, totalMemoryBytes, concurrency: currentConcurrency() })
+      },
+      checkLimits: () => {
+        const budget = currentVerificationBudget()
+
+        return { nanoCpus: budget.containerNanoCpus, memoryBytes: budget.containerMemoryBytes }
+      }
+    })
 
     const hostDocker = stepContainers.checkEnvironment
 
@@ -3202,8 +3254,9 @@ function startCanonicalHerdrRunnerCommand(input: {
           )).items.find(binding => binding.status === 'active' && binding.teamId === teamId)
 
     const path = yield* Path.Path
-    const runnerRootDir = yield* herdrRunnerRootDir
-    yield* fs.makeDirectory(path.join(runnerRootDir, '.kitman', 'worktrees'), { recursive: true })
+    const runnerDataDir = yield* herdrRunnerRootDir
+    const { layout } = yield* ensureRunnerDataDir(runnerDataDir)
+    const cacheMaxBytes = yield* packageCacheMaxBytesFromEnv
     // srt hides only a path that exists when a Step starts.
     const bundleCache = yield* bundleCacheDir
     yield* fs.makeDirectory(bundleCache, { recursive: true })
@@ -3214,14 +3267,15 @@ function startCanonicalHerdrRunnerCommand(input: {
     const measureDiskSpace = yield* yield* RunnerDiskSpaceMeter
 
     // What checks and Steps fill: their checkouts, temp files, and Docker's images and volumes.
-    const diskProblems = Effect.map(
-      measureDiskSpace([runnerState.workRoot, tmpdir(), ...(dockerRoot === undefined ? [] : [dockerRoot])]),
-      disks => {
-        const problem = diskSpaceProblem(disks)
+    const diskPaths = [runnerState.workRoot, tmpdir(), ...(dockerRoot === undefined ? [] : [dockerRoot])]
+    let diskLow = false
 
-        return problem === undefined ? [] : [problem]
-      }
-    )
+    const initialDiskProblems = Effect.map(measureDiskSpace(diskPaths), disks => {
+      const assessed = assessDiskSpace(disks, live.settings.concurrency)
+      diskLow = assessed.tier === 'disk_low'
+
+      return assessed.problem === undefined ? [] : [assessed.problem]
+    })
 
     const detected = yield* detectHarnesses
 
@@ -3312,6 +3366,20 @@ function startCanonicalHerdrRunnerCommand(input: {
       concurrency: Math.min(live.settings.concurrency, replicaCapacity)
     })
 
+    currentConcurrency = () => appliedRunnerSettings().concurrency
+    currentVerificationCap = () => {
+      const { cores, totalMemoryBytes } = hostResources()
+
+      return runnerVerificationCap(appliedRunnerSettings(), cores, totalMemoryBytes)
+    }
+
+    const verificationSystemdScope = { scoped: stepProcesses.scoped, runnerId: input.runnerId }
+    const pressureReader = yield* RunnerHostPressureReader
+
+    const pressureMonitor = makeHostPressureMonitor(
+      pressureReader === undefined ? undefined : { readSample: pressureReader }
+    )
+
     const uid = process.getuid?.()
     const gid = process.getgid?.()
 
@@ -3350,7 +3418,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     /** The settings it applies now; images apply when it starts. */
     const appliedSettings = (): RunnerAppliedSettings => ({
       concurrency: appliedRunnerSettings().concurrency,
-      verificationConcurrency: runnerVerificationCap(appliedRunnerSettings()),
+      verificationConcurrency: currentVerificationCap(),
       ...(priority === undefined
         ? undefined
         : {
@@ -3366,15 +3434,23 @@ function startCanonicalHerdrRunnerCommand(input: {
       checkHosts: live.settings.checkHosts,
       checkDockerImage: settings.checkDockerImage,
       checkRegistryImage: settings.checkRegistryImage,
+      failedWorkspaceRetentionHours: live.settings.failedWorkspaceRetentionHours,
       fullAccessAllowed: hostSettings.fullAccessAllowed
     })
 
     const appliedSettingsReport = () => (keepsSettings ? { appliedSettings: appliedSettings() } : undefined)
 
+    let verifyQueue: VerificationQueueAccess | undefined
+
     const root = herdrCoreAgentBackendLayer({
       sandboxBackends: host.backends,
       srtBinaries,
-      threadBudget: Effect.sync(() => checkThreadBudget(appliedRunnerSettings())),
+      threadBudget: Effect.sync(() => {
+        const { cores, totalMemoryBytes } = hostResources()
+
+        return checkThreadBudget(appliedRunnerSettings(), cores, totalMemoryBytes)
+      }),
+      verificationQueue: Effect.sync(() => verifyQueue),
       ...(docker === undefined ? undefined : { docker: { ...docker, runnerId: input.runnerId } })
     }).pipe(
       Layer.provide(Layer.succeed(HerdrCore, core)),
@@ -3416,7 +3492,7 @@ function startCanonicalHerdrRunnerCommand(input: {
         'heartbeat',
         '30 seconds',
         stopOnRefusal(
-          Effect.flatMap(diskProblems, disk =>
+          Effect.flatMap(initialDiskProblems, disk =>
             controlPlane.client.heartbeatRunner(input.runnerId, {
               ...reported,
               problems: [...problemsNow(), ...disk],
@@ -3429,7 +3505,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             Effect.andThen(
               controlPlane.client.heartbeatRunnerReplica(input.runnerId, replica.id, {
                 healthStatus: 'healthy',
-                drainState: 'accepting',
+                drainState: diskLow ? 'draining' : 'accepting',
                 capacity: { maxConcurrentRuns: live.settings.concurrency },
                 telemetry: { activeWorkUnits: 0 }
               })
@@ -3454,7 +3530,19 @@ function startCanonicalHerdrRunnerCommand(input: {
           )
 
           const signals = yield* makeReplicaSignals
-          const verifications = verificationPermits(Effect.sync(() => runnerVerificationCap(appliedRunnerSettings())))
+
+          const verifications = verificationPermits(Effect.sync(currentVerificationCap), {
+            paused: Effect.sync(() => pressureMonitor.paused())
+          })
+
+          yield* Effect.sleep('5 seconds').pipe(
+            Effect.andThen(pressureMonitor.refresh),
+            Effect.flatMap(({ resumed }) =>
+              resumed ? Effect.andThen(verifications.notify, signals.push(WorkAvailable.make({}))) : Effect.void
+            ),
+            Effect.forever,
+            Effect.forkScoped
+          )
 
           // At the cap a finished Run's Judgement keeps its slot: no Verification could take it.
           const heartbeat = (beat: Parameters<typeof rpc.heartbeat>[0]) =>
@@ -3468,7 +3556,18 @@ function startCanonicalHerdrRunnerCommand(input: {
             cacheDir: bundleCache
           })
 
-          const checkouts = runCheckouts(path.join(runnerRootDir, '.kitman'), rpc.gitCredential)
+          const checkouts = runCheckouts(layout.root, rpc.gitCredential)
+          yield* checkouts.clearScratch
+          yield* Effect.ignore(checkouts.warmBases.pruneStale())
+          yield* Effect.ignore(
+            prunePackageCache({ cacheDir: layout.cache, maxBytes: cacheMaxBytes, isIdle: () => true })
+          )
+          yield* Effect.ignore(
+            pruneUnusedDockerImages({
+              keepImages: [settings.dockerImage, settings.checkDockerImage, settings.checkRegistryImage],
+              isIdle: () => true
+            })
+          )
 
           // Kitman refuses a Run in a repository no Runner it could go to reaches; heartbeats carry what this one does.
           yield* controlPlane.client.listRepoBindings(runner.workspaceId).pipe(
@@ -3502,6 +3601,35 @@ function startCanonicalHerdrRunnerCommand(input: {
           const updated = yield* Deferred.make<never, RunnerUpdated | RunnerStopped>()
           const scope = yield* Effect.scope
 
+          yield* startLocalVerificationQueueServer({
+            permits: verifications,
+            scope,
+            pausedReason: () => pressureMonitor.current().summary,
+            execute: defaultLocalVerificationExecutor({
+              platform: effect => effect.pipe(Effect.provideContext(platform)),
+              budget: currentVerificationBudget,
+              systemdScope: verificationSystemdScope,
+              hostDocker,
+              sandbox: () => {
+                const active = checkSandbox()
+
+                return active === undefined
+                  ? undefined
+                  : { ...active, apiUrl: input.apiUrl, hosts: live.settings.checkHosts }
+              }
+            })
+          }).pipe(
+            Effect.tap(started =>
+              Effect.andThen(
+                Effect.sync(() => (verifyQueue = started)),
+                Effect.addFinalizer(() => Effect.sync(() => (verifyQueue = undefined)))
+              )
+            ),
+            Effect.catch(error =>
+              Effect.as(Effect.logWarning('runner_local_verify_queue_failed', error.message), undefined)
+            )
+          )
+
           // It must not wait for the update, which waits for the replica's work.
           const startUpdate = (
             update: Effect.Effect<
@@ -3529,12 +3657,89 @@ function startCanonicalHerdrRunnerCommand(input: {
           const onProtocolRefusal = (error: Error) =>
             refusedForClientProtocol(error) ? refusedForProtocol : Effect.void
 
+          const activeRunCounts = new Map<string, number>()
+          const activeRunIds = () => new Set(activeRunCounts.keys())
+          const runningWork = new Map<string, WorkUnit['kind']>()
+          const isRunnerIdle = () => runningWork.size === 0
+
+          const configuredDockerImages = () => [
+            live.settings.dockerImage,
+            live.settings.checkDockerImage,
+            live.settings.checkRegistryImage
+          ]
+
+          const reclaimUnderDiskPressure = Effect.gen(function* () {
+            const baseEvicted = (yield* checkouts.warmBases.evictOldest).evicted
+
+            const cachePruned = (yield* prunePackageCache({
+              cacheDir: layout.cache,
+              maxBytes: Math.floor(cacheMaxBytes * 0.5),
+              targetBytes: Math.floor(cacheMaxBytes * 0.25),
+              isIdle: isRunnerIdle
+            })).pruned
+
+            const imagesPruned = (yield* pruneUnusedDockerImages({
+              keepImages: configuredDockerImages(),
+              isIdle: isRunnerIdle,
+              forceWhenBusy: true
+            })).pruned
+
+            return baseEvicted || cachePruned || imagesPruned
+          }).pipe(
+            Effect.orElseSucceed(() => false),
+            Effect.provideContext(platform)
+          )
+
+          const retention = workspaceRetention({
+            drop: runId => checkouts.drop(runId).pipe(Effect.provideContext(platform))
+          })
+
+          const diskProblems = Effect.suspend(() =>
+            retention
+              .checkDiskSpace({
+                measure: measureDiskSpace(diskPaths),
+                concurrency: live.settings.concurrency,
+                activeRunIds: activeRunIds(),
+                reclaim: reclaimUnderDiskPressure
+              })
+              .pipe(
+                Effect.tap(assessed =>
+                  Effect.suspend(() => {
+                    const wasLow = diskLow
+                    diskLow = assessed.tier === 'disk_low'
+
+                    return wasLow && !diskLow ? signals.push(WorkAvailable.make({})) : Effect.void
+                  })
+                ),
+                Effect.map(assessed => (assessed.problem === undefined ? [] : [assessed.problem]))
+              )
+          )
+
+          // Periodic idle maintenance: prune stale warm bases, cap package caches, and prune unused Docker images.
+          yield* Effect.gen(function* () {
+            if (!isRunnerIdle()) return
+            yield* Effect.ignore(checkouts.warmBases.pruneStale())
+            yield* Effect.ignore(
+              prunePackageCache({ cacheDir: layout.cache, maxBytes: cacheMaxBytes, isIdle: isRunnerIdle })
+            )
+            yield* Effect.ignore(
+              pruneUnusedDockerImages({ keepImages: configuredDockerImages(), isIdle: isRunnerIdle })
+            )
+          }).pipe(Effect.delay('30 minutes'), Effect.forever, Effect.forkScoped)
+
+          // Evaluate disk space before claiming starts so a low-disk Runner evicts retained workspaces or pauses immediately.
+          yield* diskProblems
+
           // Pushed signals replace polling; each (re)connect starts with a recheck for missed work.
           yield* listenForSignals({
             rpc,
             runnerReplicaId: replica.id,
             signals,
             checkouts,
+            retention,
+            failedWorkspaceRetentionHours: () => live.settings.failedWorkspaceRetentionHours,
+            activeRunIds,
+            sweepEvery: '5 minutes',
             reconnectAfter: '2 seconds',
             update: (version, { now }) =>
               container ? updater.cannotUpdate(version) : startUpdate(updater.update(version, { now }))
@@ -3570,10 +3775,18 @@ function startCanonicalHerdrRunnerCommand(input: {
            * Applies the settings a heartbeat read: concurrency and Priority at once, the sandbox for the Steps it starts
            * next.
            */
-          const applySettings = (next: RunnerSettings | undefined): Effect.Effect<void> =>
+          const applySettings = (
+            next: RunnerSettings | undefined,
+            explicitSettings?: readonly RunnerSettingName[]
+          ): Effect.Effect<void> =>
             Effect.gen(function* () {
               if (next === undefined) return
-              live.settings = { ...defaultRunnerSettings(personal), ...next }
+              live.settings = resolveRunnerSettings({
+                personal,
+                settings: next,
+                ...(explicitSettings === undefined ? undefined : { explicitSettings }),
+                host: hostResources()
+              })
               yield* applyPriority.pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner))
 
               const wanted = appliedSandbox({
@@ -3662,7 +3875,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           const spending = new Map<string, HarnessSpend>()
 
           const runAgentStep = agentStepExecutor({
-            rootDir: path.join(runnerRootDir, '.kitman'),
+            rootDir: layout.root,
             spending,
             sandbox: sandboxOf,
             heartbeat: heartbeatOf,
@@ -3680,8 +3893,10 @@ function startCanonicalHerdrRunnerCommand(input: {
                 sandbox === undefined
                   ? undefined
                   : { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts },
-                checkThreadBudget(appliedRunnerSettings()),
-                hostDocker
+                checkThreadBudget(appliedRunnerSettings(), hostResources().cores, hostResources().totalMemoryBytes),
+                hostDocker,
+                currentVerificationBudget(),
+                verificationSystemdScope
               )(work, worktree, command, args, setup)
             },
             runAgent: (work, worktree, session, steered, refused, launched) =>
@@ -3783,7 +3998,8 @@ function startCanonicalHerdrRunnerCommand(input: {
             const permitted = work.isolated === true ? verifications.isolated : verifications.shared
 
             const execution = verificationExecutor({
-              rootDir: path.join(runnerRootDir, '.kitman'),
+              rootDir: layout.root,
+              packageCacheDir: layout.cache,
               known: rpcKnownEvidence(rpc),
               resolveChecks: rpcResolveChecks(rpc),
               holdConstraints: rpcHoldConstraints(rpc),
@@ -3792,7 +4008,13 @@ function startCanonicalHerdrRunnerCommand(input: {
               postgres: dockerCheckPostgres(input.runnerId, replica.id, inSlice),
               ...(checkDocker === undefined ? undefined : { docker: checkDocker }),
               runsDeployScripts: personal,
-              threadBudget: checkThreadBudget(appliedRunnerSettings()),
+              threadBudget: checkThreadBudget(
+                appliedRunnerSettings(),
+                hostResources().cores,
+                hostResources().totalMemoryBytes
+              ),
+              budget: currentVerificationBudget(),
+              systemdScope: verificationSystemdScope,
               hostDocker,
               revokedSecrets: (unit, secrets) =>
                 rpc
@@ -3804,7 +4026,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             })(work)
 
             return permitted(
-              withVerificationEnvironment(work, { machine, running: Effect.sync(() => runningWork) })(execution)
+              withVerificationEnvironment(work, { machine, running: Effect.succeed(runningWork) })(execution)
             )
           }
 
@@ -3812,7 +4034,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             return {
               claim: (idempotencyKey, options) =>
                 Effect.suspend(() => {
-                  if (!updater.claiming()) return Effect.succeed({})
+                  if (!updater.claiming() || diskLow || pressureMonitor.paused()) return Effect.succeed({})
                   claimsInFlight += 1
 
                   return rpc
@@ -3838,7 +4060,13 @@ function startCanonicalHerdrRunnerCommand(input: {
                 Effect.flatMap(Effect.all([stepProcesses.problems, diskProblems]), ([unreaped, disk]) =>
                   controlPlane.client.heartbeatRunner(input.runnerId, {
                     ...reported,
-                    problems: [...problemsNow(), ...updater.problems(), ...unreaped, ...disk],
+                    problems: [
+                      ...problemsNow(),
+                      ...updater.problems(),
+                      ...unreaped,
+                      ...disk,
+                      ...hostPressureProblems(pressureMonitor.current())
+                    ],
                     capabilities: capabilitiesNow(),
                     labels: runner.labels,
                     ...appliedSettingsReport(),
@@ -3846,14 +4074,15 @@ function startCanonicalHerdrRunnerCommand(input: {
                   })
                 ).pipe(
                   Effect.tap(followReleaseChannel),
-                  Effect.flatMap(heartbeat => applySettings(heartbeat.settings)),
+                  Effect.flatMap(heartbeat => applySettings(heartbeat.settings, heartbeat.explicitSettings)),
                   Effect.flatMap(() => {
                     const capacity = live.settings.concurrency
+                    const underPressure = pressureMonitor.paused()
 
                     return controlPlane.client
                       .heartbeatRunnerReplica(input.runnerId, replica.id, {
-                        healthStatus: 'healthy',
-                        drainState: updater.claiming() ? 'accepting' : 'draining',
+                        healthStatus: underPressure ? 'degraded' : 'healthy',
+                        drainState: updater.claiming() && !diskLow && !underPressure ? 'accepting' : 'draining',
                         capacity: { maxConcurrentRuns: capacity },
                         telemetry: { activeWorkUnits: activeSlots.size }
                       })
@@ -3874,8 +4103,6 @@ function startCanonicalHerdrRunnerCommand(input: {
                 })
             }
           }
-
-          const runningWork = new Map<string, WorkUnit['kind']>()
 
           const executeWork = (work: WorkUnit) => {
             switch (work.kind) {
@@ -3907,9 +4134,30 @@ function startCanonicalHerdrRunnerCommand(input: {
             executor: {
               execute: work =>
                 Effect.acquireUseRelease(
-                  Effect.sync(() => runningWork.set(work.id, work.kind)),
+                  Effect.sync(() => {
+                    runningWork.set(work.id, work.kind)
+                    activeRunCounts.set(work.runId, (activeRunCounts.get(work.runId) ?? 0) + 1)
+                  }),
                   () => executeWork(work),
-                  () => Effect.sync(() => runningWork.delete(work.id))
+                  () =>
+                    Effect.suspend(() => {
+                      runningWork.delete(work.id)
+                      const remaining = (activeRunCounts.get(work.runId) ?? 1) - 1
+
+                      if (remaining > 0) {
+                        activeRunCounts.set(work.runId, remaining)
+
+                        return Effect.void
+                      }
+
+                      activeRunCounts.delete(work.runId)
+
+                      return retention
+                        .finishActive(work.runId, {
+                          retentionHours: live.settings.failedWorkspaceRetentionHours
+                        })
+                        .pipe(Effect.asVoid)
+                    })
                 ),
               spent: workUnitId =>
                 Effect.sync(() => {
@@ -5986,6 +6234,12 @@ function verifyCommand(args: readonly string[]): CliEffect {
         apiUrl: resolveApiUrl,
         runner: runnerStatePaths
       })
+
+    if (args[1] === 'status') return yield* (yield* loadVerify).verifyStatusCommand(args.slice(2))
+
+    if (args[1] === 'wait') return yield* (yield* loadVerify).verifyWaitCommand(args.slice(2))
+
+    if (args[1] === 'cancel') return yield* (yield* loadVerify).verifyCancelCommand(args.slice(2))
 
     const approved = args[1] === 'list' && args.includes('--approved')
 

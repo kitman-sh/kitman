@@ -56,7 +56,10 @@ export const RunnerProblemCodes = [
   'full_access_refused',
   'cli_session_expired',
   'disk_nearly_full',
-  'service_outside_slice'
+  'disk_low',
+  'service_outside_slice',
+  'host_overloaded',
+  'memory_pressure'
 ] as const
 
 const RunnerProblemText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
@@ -440,16 +443,46 @@ export const RunnerCapabilities = Schema.Struct({
   readsAutoSettings: Schema.optionalKey(Schema.Boolean)
 })
 
-/** About 3 cores per Verification kept 24 cores busy without flooding them, faster than no cap (KIT-597). */
-export const autoVerificationConcurrency = (cores: number) => Math.max(1, Math.ceil(cores / 3))
+const gibBytes = 1024 ** 3
+
+/**
+ * Sensible default Runner concurrency derived from host CPU cores and RAM when not explicitly overridden.
+ * Leaves headroom for the OS and concurrent verifications; capped at 16 by default.
+ */
+export const autoRunnerConcurrency = (cores: number, totalMemoryBytes?: number) => {
+  const safeCores = Math.max(1, cores)
+  const byCores = Math.max(1, Math.floor(safeCores / 2))
+
+  if (totalMemoryBytes === undefined || !Number.isFinite(totalMemoryBytes) || totalMemoryBytes <= 0)
+    return Math.min(16, byCores)
+
+  const byMemory = Math.max(1, Math.floor((totalMemoryBytes * 0.8) / (2 * gibBytes)))
+
+  return Math.max(1, Math.min(16, byCores, byMemory))
+}
+
+/**
+ * About 3 cores per Verification kept 24 cores busy without flooding them, faster than no cap (KIT-597).
+ * When host RAM is known, also caps by ~4 GiB per concurrent Verification (using 80% of host RAM).
+ */
+export const autoVerificationConcurrency = (cores: number, totalMemoryBytes?: number) => {
+  const byCores = Math.max(1, Math.ceil(cores / 3))
+
+  if (totalMemoryBytes === undefined || !Number.isFinite(totalMemoryBytes) || totalMemoryBytes <= 0) return byCores
+
+  const byMemory = Math.max(1, Math.floor((totalMemoryBytes * 0.8) / (4 * gibBytes)))
+
+  return Math.max(1, Math.min(byCores, byMemory))
+}
 
 /**
  * How many Verifications a Runner process runs at once: its verification concurrency, and never more than its concurrency.
- * `auto` is one Verification per 3 of its machine's effective cores, or its concurrency when the cores are unknown.
+ * `auto` is sized by the machine's effective cores and RAM, or its concurrency when the cores are unknown.
  */
 export const verificationCap = (
   settings: Pick<RunnerSettings, 'concurrency' | 'verificationConcurrency'>,
-  cores?: number
+  cores?: number,
+  totalMemoryBytes?: number
 ) =>
   Math.min(
     settings.concurrency,
@@ -457,7 +490,7 @@ export const verificationCap = (
       ? settings.verificationConcurrency
       : cores === undefined
         ? settings.concurrency
-        : autoVerificationConcurrency(cores)
+        : autoVerificationConcurrency(cores, totalMemoryBytes)
   )
 
 /** The most of either concurrency a Runner from 0.43.x or before accepts. */
@@ -505,7 +538,11 @@ export const RunnerSettings = Schema.Struct({
   /** The `docker:*-dind-rootless` image a pipeline check's own Docker daemon runs. */
   checkDockerImage: Schema.NullOr(PinnedImage),
   /** The `registry:3` image a pipeline check's daemon pulls Docker Hub through. */
-  checkRegistryImage: Schema.NullOr(PinnedImage)
+  checkRegistryImage: Schema.NullOr(PinnedImage),
+  /** Hours to keep a failed Run's workspace for debugging before deleting it; 0 deletes it immediately. */
+  failedWorkspaceRetentionHours: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(0))
+  )
 })
 
 export type RunnerSettings = (typeof RunnerSettings)['Type']
@@ -531,7 +568,8 @@ export const RunnerSettingNames = [
   'dockerImage',
   'checkHosts',
   'checkDockerImage',
-  'checkRegistryImage'
+  'checkRegistryImage',
+  'failedWorkspaceRetentionHours'
 ] as const satisfies readonly RunnerSettingName[]
 
 /** Changes some of a Runner's settings; null clears an image. */
@@ -543,7 +581,8 @@ export const RunnerSettingsUpdate = Schema.Struct({
   dockerImage: Schema.optionalKey(RunnerSettings.fields.dockerImage),
   checkHosts: Schema.optionalKey(RunnerSettings.fields.checkHosts),
   checkDockerImage: Schema.optionalKey(RunnerSettings.fields.checkDockerImage),
-  checkRegistryImage: Schema.optionalKey(RunnerSettings.fields.checkRegistryImage)
+  checkRegistryImage: Schema.optionalKey(RunnerSettings.fields.checkRegistryImage),
+  failedWorkspaceRetentionHours: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))
 })
 
 export type RunnerSettingsUpdate = (typeof RunnerSettingsUpdate)['Type']
@@ -607,6 +646,8 @@ export const RunnerAppliedSettings = Schema.Struct({
   verificationConcurrency: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   /** The Priority in effect; a Runner from before Priority reports none. */
   priority: Schema.optionalKey(RunnerPriority),
+  /** Hours to keep a failed Run's workspace; a Runner from before this setting reports none. */
+  failedWorkspaceRetentionHours: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   /** Why its Priority setting is not in effect. */
   priorityNotApplied: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
   /** Started outside its service, so its own process and Verifications are outside its slice and Priority. */
@@ -628,16 +669,44 @@ export const RunnerAppliedSettingsReport = Schema.Struct({
 })
 
 /** The settings of a Runner nobody has set any of: srt for a personal Runner, docker for a shared one. */
-export const defaultRunnerSettings = (personal: boolean): RunnerSettings => ({
-  concurrency: 1,
+export const defaultRunnerSettings = (
+  personal: boolean,
+  host?: { readonly cores?: number; readonly totalMemoryBytes?: number }
+): RunnerSettings => ({
+  concurrency: host?.cores === undefined ? 1 : autoRunnerConcurrency(host.cores, host.totalMemoryBytes),
   verificationConcurrency: 'auto',
   priority: 'normal',
   sandbox: personal ? 'srt' : 'docker',
   dockerImage: null,
   checkHosts: [],
   checkDockerImage: null,
-  checkRegistryImage: null
+  checkRegistryImage: null,
+  failedWorkspaceRetentionHours: 0
 })
+
+/**
+ * Merges Runner settings with host-derived defaults for any setting not explicitly overridden.
+ * When `explicitSettings` is provided (from the control plane), only settings listed there override the host-derived
+ * default; when omitted, every setting present in `settings` is treated as explicit.
+ */
+export const resolveRunnerSettings = (input: {
+  readonly personal: boolean
+  readonly settings?: Partial<RunnerSettings> | undefined
+  readonly explicitSettings?: readonly RunnerSettingName[] | undefined
+  readonly host?: { readonly cores?: number; readonly totalMemoryBytes?: number } | undefined
+}): RunnerSettings => {
+  const defaults = defaultRunnerSettings(input.personal, input.host)
+  const merged: RunnerSettings = { ...defaults, ...input.settings }
+
+  if (
+    input.explicitSettings !== undefined &&
+    !input.explicitSettings.includes('concurrency') &&
+    input.host?.cores !== undefined
+  )
+    return { ...merged, concurrency: defaults.concurrency }
+
+  return merged
+}
 
 const RunnerSettingValue = Schema.Union([Schema.Finite, Schema.String, Schema.Array(Schema.String), Schema.Null])
 
@@ -716,6 +785,8 @@ export const Runner = Schema.Struct({
   releaseChannel: Schema.optionalKey(ReleaseChannel),
   /** Absent from a control plane that keeps none. */
   settings: Schema.optionalKey(RunnerSettings),
+  /** Settings explicitly overridden by a person or environment, as opposed to defaults. */
+  explicitSettings: Schema.optionalKey(Schema.Array(Schema.Literals(RunnerSettingNames))),
   /** What the Runner last reported it applies. */
   appliedSettings: Schema.optionalKey(RunnerAppliedSettings),
   lastHeartbeatAt: Schema.optionalKey(Timestamp),

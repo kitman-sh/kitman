@@ -243,6 +243,17 @@ const recordedDeploy = {
   deployedAt: '2026-01-01T00:00:00.000Z'
 }
 
+const caughtUpFailure = {
+  runId: 'build-1',
+  loop: 'build',
+  taskId: 'task-1',
+  attempt: 1,
+  step: 'implement',
+  stepKind: 'agent',
+  errorClass: 'AgentBackendRefusal',
+  occurredAt: '2026-12-13T00:01:00.000Z'
+}
+
 const missionDiff = {
   name: 'Faster builds',
   promise: 'Builds finish within ten minutes.',
@@ -914,6 +925,12 @@ describe('Runner RPC group', () => {
             reaches: ['pmRunOf', { runId: 'pm-child-1', missionId: 'mission-1' }],
             answer: { pm: true },
             result: { pm: true }
+          },
+          missionCatchUp: {
+            request: { missionId: 'mission-1' },
+            reaches: ['missionCatchUp', { missionId: 'mission-1' }],
+            answer: { failedRuns: [caughtUpFailure], openQuestions: [] },
+            result: { failedRuns: [caughtUpFailure], openQuestions: [] }
           },
           proposalGrounds: {
             request: { visionId: 'vision-1' },

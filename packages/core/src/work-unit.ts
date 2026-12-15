@@ -234,6 +234,12 @@ export type ProgramWorkUnit = (typeof ProgramWorkUnit)['Type']
 /** A check as a repository approves it and a verification runs it. */
 export const RepositoryCheck = Schema.Struct({
   ...ApprovedCheck.fields,
+  /** Command to run in changed-only mode (`kitman verify run --changed`). */
+  changedCommand: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000))),
+  /** Glob patterns; skip the check in `--changed` mode when no matching files changed. */
+  paths: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))).check(Schema.isMaxLength(100))
+  ),
   /**
    * The repository's pipeline, for a forge that runs none: Shepherd runs it on a ChangeRequest's head and reports the
    * result. A `verify` that names no checks leaves it out.

@@ -23,6 +23,7 @@ import * as Stream from 'effect/Stream'
 import * as TestConsole from 'effect/testing/TestConsole'
 import {
   RunnerDiskSpaceMeter,
+  RunnerHostPressureReader,
   RunnerDockerDaemon,
   RunnerMachine,
   type RunnerMachineValue,
@@ -55,6 +56,17 @@ export function cliTest<A, E>(
         RunnerDiskSpaceMeter,
         Effect.succeed(() => Effect.succeed([]))
       ),
+      Effect.provideService(RunnerHostPressureReader, () => ({
+        cores: 8,
+        load1m: 0.25,
+        load5m: 0.25,
+        memory: {
+          totalBytes: 32 * 1024 * 1024 * 1024,
+          availableBytes: 24 * 1024 * 1024 * 1024,
+          swapTotalBytes: 0,
+          swapFreeBytes: 0
+        }
+      })),
       Effect.provideService(
         ConfigProvider.ConfigProvider,
         ConfigProvider.fromEnvRecord({ HOME: root, XDG_CONFIG_HOME: root, ...env })

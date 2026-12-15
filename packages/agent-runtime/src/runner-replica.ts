@@ -463,13 +463,17 @@ const idleBackoff = (idleIterations: number) => Duration.millis(Math.min(1_000 *
 
 /** The permits for the Verifications one Runner process runs at once, as many as its verification concurrency. */
 export type VerificationPermits = {
-  /** Every permit is held, or an isolated Verification waits or runs: this process takes no Verifications now. */
+  /** Every permit is held, or an isolated Verification waits or runs, or the host is paused: this process takes no Verifications now. */
   readonly full: Effect.Effect<boolean>
   /** An isolated Verification waits or runs: this process claims no new work of any kind. */
   readonly isolating: Effect.Effect<boolean>
   /** Takes a permit when one is free; true when it did. */
   readonly take: Effect.Effect<boolean>
   readonly give: Effect.Effect<void>
+  /** Wakes queued waiters (for example, when host backpressure subsides). */
+  readonly notify: Effect.Effect<void>
+  /** Waits for a permit (respecting `verificationConcurrency`, isolated Verifications, and host backpressure), runs `work`, then releases it. */
+  readonly withPermit: <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   /** Runs a Verification or agent Step beside others; it waits while an isolated Verification waits or runs. */
   readonly shared: <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   /**
@@ -479,12 +483,16 @@ export type VerificationPermits = {
   readonly isolated: <A, E, R>(verification: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
 }
 
-export const verificationPermits = (cap: Effect.Effect<number>): VerificationPermits => {
+export const verificationPermits = (
+  cap: Effect.Effect<number>,
+  options?: { readonly paused?: Effect.Effect<boolean> }
+): VerificationPermits => {
   let held = 0
   let running = 0
   let isolating = 0
   let changed = Deferred.makeUnsafe<void>()
   const oneAlone = Semaphore.makeUnsafe(1)
+  const isPaused = options?.paused ?? Effect.succeed(false)
 
   const change = Effect.sync(() => {
     const signalled = changed
@@ -520,18 +528,47 @@ export const verificationPermits = (cap: Effect.Effect<number>): VerificationPer
           : Effect.void
     )
 
+  const waitForPermit: Effect.Effect<void> = Effect.flatMap(Effect.all([cap, isPaused]), ([limit, paused]) =>
+    !paused && isolating === 0 && held < limit ? Effect.void : Effect.andThen(Deferred.await(changed), waitForPermit)
+  )
+
+  const withPermit = <A, E, R>(work: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    Effect.acquireUseRelease(
+      Effect.map(Effect.all([cap, isPaused]), ([limit, paused]) => {
+        if (paused || isolating > 0 || held >= limit) return false
+        held += 1
+
+        return true
+      }),
+      entered => (entered ? work : Effect.andThen(waitForPermit, withPermit(work))),
+      entered =>
+        entered
+          ? Effect.andThen(
+              Effect.sync(() => {
+                held -= 1
+              }),
+              change
+            )
+          : Effect.void
+    )
+
   return {
-    full: Effect.map(cap, limit => isolating > 0 || held >= limit),
+    full: Effect.map(Effect.all([cap, isPaused]), ([limit, paused]) => paused || isolating > 0 || held >= limit),
     isolating: Effect.sync(() => isolating > 0),
-    take: Effect.map(cap, limit => {
-      if (isolating > 0 || held >= limit) return false
+    take: Effect.map(Effect.all([cap, isPaused]), ([limit, paused]) => {
+      if (paused || isolating > 0 || held >= limit) return false
       held += 1
 
       return true
     }),
-    give: Effect.sync(() => {
-      held -= 1
-    }),
+    give: Effect.andThen(
+      Effect.sync(() => {
+        held -= 1
+      }),
+      change
+    ),
+    notify: change,
+    withPermit,
     shared,
     isolated: verification =>
       oneAlone.withPermit(

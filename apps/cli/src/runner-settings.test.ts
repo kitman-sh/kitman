@@ -206,6 +206,9 @@ describe('settingFromFlag', () => {
       checkHosts: ['registry.npmjs.org', '*.example.com']
     })
     expect(settingFromFlag('--check-hosts', 'none')).toEqual({ checkHosts: [] })
+    expect(settingFromFlag('--failed-workspace-retention-hours', '24')).toEqual({ failedWorkspaceRetentionHours: 24 })
+    expect(settingFromFlag('--failed-workspace-retention-hours', '0')).toEqual({ failedWorkspaceRetentionHours: 0 })
+    expect(settingFromFlag('--failed-workspace-retention-hours', 'none')).toEqual({ failedWorkspaceRetentionHours: 0 })
   })
 
   it('refuses a value Kitman would, saying what the flag takes', () => {
@@ -219,6 +222,11 @@ describe('settingFromFlag', () => {
     expect(() => settingFromFlag('--priority', 'idle')).toThrow('--priority takes normal or background')
     expect(() => settingFromFlag('--sandbox', 'vm')).toThrow('srt, docker or host')
     expect(() => settingFromFlag('--check-docker-image', 'docker:28-dind-rootless')).toThrow('pinned by digest')
+
+    for (const value of ['-1', '1.5', 'abc', ''])
+      expect(() => settingFromFlag('--failed-workspace-retention-hours', value)).toThrow(
+        '--failed-workspace-retention-hours takes a whole number of hours from 0 up'
+      )
   })
 })
 

@@ -109,6 +109,7 @@ const implementPrompt = (
     implementAdaptation,
     ...(outcome === undefined ? [] : [outcomeGuidance[outcome]]),
     'Commit nothing yourself: Kitman pushes what you leave in the workspace. Give the ChangeRequest a title and a summary, and list as claims what you believe but Kitman has not checked, such as "the tests pass".',
+    "For fast feedback before submitting, run scoped checks with `kitman verify run --changed` (or named checks) instead of the whole repository suite; Kitman's `verify` Step is the authoritative full gate.",
     ...split,
     ...outOfScopeGuidance(cases),
     criteriaGuidance,

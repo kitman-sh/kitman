@@ -31,6 +31,7 @@ import * as ChangeRequestTasks from './change-request-tasks'
 import { epicsTargeted, landedBy } from './delivery-target'
 import { approvalCause, awaitsPersonApproval, waitedChangeRequest } from './event-waits'
 import { runManifest } from './loop-catalog'
+import { openApprovalQuestionIn, settleApprovalQuestionsIn } from './approval-questions'
 import { fromPmIn } from './pm-questions'
 import { revertLandedIn } from './program-run/reverts'
 import { eligibleRunnerOnline } from './run-displays'
@@ -95,7 +96,7 @@ export const notify = (
             .limit(1)
 
     const [changeRequest] =
-      input.kind === 'review_ready'
+      input.kind === 'review_ready' || input.changeRequestId !== undefined
         ? yield* tx
             .select({ url: changeRequests.url })
             .from(changeRequests)
@@ -464,22 +465,45 @@ export const notifySettled = (tx: Transaction, run: RunRow, byUserId?: string) =
     }
   })
 
-/** Asks the Run's Delivery Owner to approve the head its wait names. */
+/**
+ * Asks the Run's Delivery Owner to approve the head its wait names. A Run the PM started asks with a human-only
+ * Question instead, since the PM's work pushes only Questions.
+ */
 export const notifyAwaitingApproval = (
   tx: Transaction,
   run: RunRow,
   wait: { readonly deferredName: string; readonly filterJson: JsonValue | null }
-) => {
-  const { changeRequestId } = waitedChangeRequest(wait.filterJson)
+) =>
+  Effect.gen(function* () {
+    const { changeRequestId, head } = waitedChangeRequest(wait.filterJson)
 
-  return notify(tx, {
-    run,
-    kind: 'review_ready',
-    cause: approvalCause(wait.deferredName),
-    shown: awaitingApproval,
-    ...(changeRequestId === undefined ? undefined : { changeRequestId })
+    const asked =
+      changeRequestId !== undefined && (yield* fromPmIn(tx, run))
+        ? yield* openApprovalQuestionIn(tx, run, {
+            deferredName: wait.deferredName,
+            changeRequestId,
+            ...(head === undefined ? undefined : { head })
+          })
+        : undefined
+
+    if (asked !== undefined)
+      return yield* notify(tx, {
+        run,
+        kind: 'question_waiting',
+        cause: asked.waitId,
+        shown: asked.stepKey,
+        changeRequestId: asked.changeRequestId,
+        ...(asked.addressee === undefined ? undefined : { addressee: asked.addressee })
+      })
+
+    return yield* notify(tx, {
+      run,
+      kind: 'review_ready',
+      cause: approvalCause(wait.deferredName),
+      shown: awaitingApproval,
+      ...(changeRequestId === undefined ? undefined : { changeRequestId })
+    })
   })
-}
 
 /** Resolves the approvals a Run's waits asked its Delivery Owner for, once it no longer waits on them. */
 const resolveApprovalWaits = (tx: Transaction, runId: string) =>
@@ -628,6 +652,18 @@ export const observedChangeRequest = (input: {
 
     if (transitions.includes('merged') || transitions.includes('closed'))
       yield* resolveLeftOpen(input.tx, { workspaceId: after.workspaceId, changeRequestIds: [after.id] })
+
+    // A forge approval wakes the Run itself; a request for changes settles it only from a person Kitman knows.
+    for (const outcome of transitions.filter(
+      (transition): transition is 'approved' | 'changes_requested' =>
+        transition === 'approved' || (transition === 'changes_requested' && input.byUserId !== undefined)
+    ))
+      yield* settleApprovalQuestionsIn(input.tx, {
+        changeRequestId: after.id,
+        outcome,
+        cause: `${input.observationId}:${outcome}`,
+        ...(input.byUserId === undefined ? undefined : { byUserId: input.byUserId })
+      })
 
     const epics =
       transitions.length === 0

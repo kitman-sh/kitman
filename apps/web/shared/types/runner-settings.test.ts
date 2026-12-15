@@ -21,7 +21,8 @@ const settings = {
   dockerImage: null,
   checkHosts: ['registry.npmjs.org'],
   checkDockerImage: null,
-  checkRegistryImage: null
+  checkRegistryImage: null,
+  failedWorkspaceRetentionHours: 0
 } satisfies RunnerSettings
 
 const personal = { shared: false, problems: [], readsAutoSettings: true }
@@ -39,6 +40,18 @@ describe('Runner settings form', () => {
         { ...form, concurrency: '3', dockerImage: ' ', checkHosts: 'registry.npmjs.org, github.com' }
       )
     ).toEqual({ concurrency: 3, dockerImage: null, checkHosts: ['registry.npmjs.org', 'github.com'] })
+  })
+
+  test('validates and updates failed workspace retention hours from 0 up', () => {
+    const form = runnerSettingsForm(settings)
+
+    expect(runnerSettingsUpdate(settings, { ...form, failedWorkspaceRetentionHours: '24' })).toEqual({
+      failedWorkspaceRetentionHours: 24
+    })
+    expect(runnerSettingsFormRefusals({ ...form, failedWorkspaceRetentionHours: '0' })).toEqual({})
+    expect(runnerSettingsFormRefusals({ ...form, failedWorkspaceRetentionHours: '-1' })).toEqual({
+      failedWorkspaceRetentionHours: 'Enter a whole number from 0 up.'
+    })
   })
 
   test('changes verification concurrency as it changes concurrency', () => {

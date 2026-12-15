@@ -250,7 +250,9 @@ export const runBanner = (shown: RunShow, questionId?: string): RunBanner | unde
                 ? 'Waiting on quota'
                 : places.some(place => place.updating !== undefined)
                   ? 'Waiting for a Runner to update'
-                  : 'Waiting for a Runner slot',
+                  : places.some(place => place.diskLow !== undefined)
+                    ? 'Waiting for disk space on a Runner'
+                    : 'Waiting for a Runner slot',
             items: places.map(queueItem)
           }
     }

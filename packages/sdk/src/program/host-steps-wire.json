@@ -4444,5 +4444,93 @@
       },
       "definitions": {}
     }
+  },
+  "missionCatchUp": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          }
+        },
+        "required": ["missionId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "failedRuns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "runId": {
+                  "type": "string"
+                },
+                "loop": {
+                  "type": "string"
+                },
+                "taskId": {
+                  "type": "string"
+                },
+                "attempt": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "step": {
+                  "type": "string"
+                },
+                "stepKind": {
+                  "type": "string"
+                },
+                "errorClass": {
+                  "type": "string"
+                },
+                "retriedByRunId": {
+                  "type": "string"
+                },
+                "occurredAt": {
+                  "type": "string"
+                }
+              },
+              "required": ["runId", "loop", "attempt", "stepKind", "errorClass", "occurredAt"],
+              "additionalProperties": true
+            }
+          },
+          "openQuestions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "runId": {
+                  "type": "string"
+                },
+                "questionId": {
+                  "type": "string"
+                },
+                "humanOnly": {
+                  "type": "boolean"
+                },
+                "occurredAt": {
+                  "type": "string"
+                }
+              },
+              "required": ["runId", "questionId", "humanOnly", "occurredAt"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["failedRuns", "openQuestions"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
   }
 }

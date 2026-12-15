@@ -1153,6 +1153,7 @@ const fakeRunnerRpc = (
       completeRunFile: unexpected('completeRunFile'),
       bundle: unexpected('bundle'),
       settledRuns: () => Effect.succeed([]),
+      settledRunStates: () => Effect.succeed([]),
       reportSteer: () => Effect.void,
       appendTranscript: () => Effect.void,
       createCheckpointFile: unexpected('createCheckpointFile'),

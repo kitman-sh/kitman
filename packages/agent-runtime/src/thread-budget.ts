@@ -95,13 +95,20 @@ export const threadBudget = (cores: number, concurrency: number) => Math.max(2, 
 
 type VerificationSettings = Pick<RunnerSettings, 'concurrency' | 'verificationConcurrency'>
 
-/** How many Verifications this Runner process runs at once, the default sized by this machine's effective cores. */
-export const runnerVerificationCap = (settings: VerificationSettings, cores = effectiveCores()) =>
-  verificationCap(settings, cores)
+/** How many Verifications this Runner process runs at once, the default sized by this machine's effective cores and RAM. */
+export const runnerVerificationCap = (
+  settings: VerificationSettings,
+  cores = effectiveCores(),
+  totalMemoryBytes?: number
+) => verificationCap(settings, cores, totalMemoryBytes)
 
 /** Threads for each check: none unless Verifications are capped below the concurrency, then the cores split by that cap. */
-export const checkThreadBudget = (settings: VerificationSettings, cores = effectiveCores()) => {
-  const cap = runnerVerificationCap(settings, cores)
+export const checkThreadBudget = (
+  settings: VerificationSettings,
+  cores = effectiveCores(),
+  totalMemoryBytes?: number
+) => {
+  const cap = runnerVerificationCap(settings, cores, totalMemoryBytes)
 
   return cap < settings.concurrency ? threadBudget(cores, cap) : undefined
 }

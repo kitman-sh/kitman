@@ -20,7 +20,8 @@ const settings: Settings = {
   dockerImage: null,
   checkHosts: [],
   checkDockerImage: null,
-  checkRegistryImage: null
+  checkRegistryImage: null,
+  failedWorkspaceRetentionHours: 0
 }
 
 // SAFETY: a partial Runner fixture; the settings panel reads only these fields.

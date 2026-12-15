@@ -1610,6 +1610,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     release_mission_pm: ['releaseMissionPm'],
     retry_run: ['retryRun'],
     pm_run_of: ['pmRunOf'],
+    mission_catch_up: ['missionCatchUp'],
     proposal_grounds: ['proposalGrounds'],
     propose_mission: ['proposeMission'],
     revise_mission_proposal: ['reviseMissionProposal'],

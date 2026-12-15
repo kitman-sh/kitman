@@ -7,6 +7,7 @@ import {
 } from '@kitman/core'
 import { repositoryClone } from './agent-step-executor'
 import { harnessAdapter, harnessNetworkHosts } from './harness-adapters'
+import { runnerPackageCacheEnvironment } from './package-cache'
 
 /** Where a Runner keeps what its Steps must not read. */
 export type RunnerStatePaths = {
@@ -18,6 +19,8 @@ export type RunnerStatePaths = {
   readonly authStore: string
   /** Home directories readable as toolchains: those on the Runner's `PATH` and its `kitman` install. */
   readonly toolchain?: readonly string[]
+  /** Runner-scoped package manager cache directory shared across Steps and verifications. */
+  readonly packageCache?: string
 }
 
 export const homeDirectories = (directories: readonly string[], home: string) =>
@@ -52,22 +55,32 @@ export const agentStepSandboxPolicy = (
   work: AgentStepWorkUnit,
   apiUrl: string,
   runner: RunnerStatePaths
-): AgentSandboxPolicy => ({
-  ...runnerStateSandboxPolicy(
-    runner,
-    work.checkout === 'none' || work.repoBinding === undefined
+): AgentSandboxPolicy => {
+  const base = runnerStateSandboxPolicy(runner, [
+    ...(work.checkout === 'none' || work.repoBinding === undefined
       ? []
-      : [repositoryClone(runner.workRoot, work.repoBinding.id)]
-  ),
-  network: agentNetworkAllowlist({
-    apiUrl,
-    storageOrigin: work.storageOrigin,
-    providerHosts: harnessNetworkHosts(harnessAdapter(work.brief.harness)),
-    ...(work.repoBinding === undefined ? undefined : { repoBindingHost: work.repoBinding.host }),
-    ...(work.network === undefined ? undefined : { agent: work.network }),
-    ...(work.hosts === undefined ? undefined : { allowed: work.hosts })
-  })
-})
+      : [repositoryClone(runner.workRoot, work.repoBinding.id)]),
+    ...(runner.packageCache === undefined ? [] : [runner.packageCache])
+  ])
+
+  return {
+    ...base,
+    ...(runner.packageCache === undefined
+      ? undefined
+      : {
+          writablePaths: [...new Set([...base.writablePaths, runner.packageCache])],
+          environment: { ...base.environment, ...runnerPackageCacheEnvironment(runner.packageCache) }
+        }),
+    network: agentNetworkAllowlist({
+      apiUrl,
+      storageOrigin: work.storageOrigin,
+      providerHosts: harnessNetworkHosts(harnessAdapter(work.brief.harness)),
+      ...(work.repoBinding === undefined ? undefined : { repoBindingHost: work.repoBinding.host }),
+      ...(work.network === undefined ? undefined : { agent: work.network }),
+      ...(work.hosts === undefined ? undefined : { allowed: work.hosts })
+    })
+  }
+}
 
 /** How long the Step's own `timeout` leaves its agent; a Step that declares none takes the backend's limit. */
 export const agentStepExecutionLimit = (work: AgentStepWorkUnit, now: number) =>

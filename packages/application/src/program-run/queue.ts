@@ -4,6 +4,7 @@ import {
   queuePlaces,
   reasonWithSlotsHeld,
   slotsHeld,
+  diskLowWords,
   updateDrainWords,
   type FullRunner
 } from '@kitman/core/run-queue'
@@ -25,6 +26,7 @@ import {
   acceptingReplicasOf,
   claimantsOf,
   drainingForUpdate,
+  pausedForDiskLow,
   drainWaits,
   onlineRunnersIn,
   runsHeldBy,
@@ -294,12 +296,18 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         ...(quotaUntil === undefined ? undefined : { quotaUntil })
       }
 
-      const draining =
-        entry.unrunnable === undefined ? drainingForUpdate(onlineIn.get(row.workspaceId) ?? [], row, workNeed(row)) : []
+      const need = workNeed(row)
+      const online = onlineIn.get(row.workspaceId) ?? []
+      const diskLowRunners = entry.unrunnable === undefined ? pausedForDiskLow(online, row, need) : []
 
-      if (draining.length > 0) drainingFor.set(entry, { runners: draining, work: row })
+      const withDiskLow: QueueEntry =
+        diskLowRunners.length > 0 ? { ...entry, diskLow: diskLowWords(diskLowRunners) } : entry
 
-      byRun.set(row.runId, [...(byRun.get(row.runId) ?? []), entry])
+      const draining = entry.unrunnable === undefined ? drainingForUpdate(online, row, need) : []
+
+      if (draining.length > 0) drainingFor.set(withDiskLow, { runners: draining, work: row })
+
+      byRun.set(row.runId, [...(byRun.get(row.runId) ?? []), withDiskLow])
     }
 
     if (drainingFor.size === 0) return byRun

@@ -43,11 +43,11 @@ describe('harnessesInSrt', () => {
         const probed = yield* harnessesInSrt({
           detection: { harnesses: ['claude', 'pi', 'codex'], unavailable: [] },
           runner,
-          srtCommand: ['sh', `${dir}/srt`]
+          srtCommand: ['/bin/sh', `${dir}/srt`]
         }).pipe(
           Effect.provideService(
             ConfigProvider.ConfigProvider,
-            ConfigProvider.fromEnvRecord({ PATH: `${dir}/failing:${dir}/working:/usr/bin:/bin` })
+            ConfigProvider.fromEnvRecord({ PATH: `${dir}/failing:${dir}/working` })
           )
         )
 

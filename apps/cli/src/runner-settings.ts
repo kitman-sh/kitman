@@ -174,7 +174,8 @@ const settingFlags = {
   '--docker-image': 'dockerImage',
   '--check-hosts': 'checkHosts',
   '--check-docker-image': 'checkDockerImage',
-  '--check-registry-image': 'checkRegistryImage'
+  '--check-registry-image': 'checkRegistryImage',
+  '--failed-workspace-retention-hours': 'failedWorkspaceRetentionHours'
 } as const satisfies Record<string, RunnerSettingName>
 
 export const isRunnerSettingFlag = (flag: string): flag is keyof typeof settingFlags => flag in settingFlags
@@ -194,18 +195,22 @@ export const settingFromFlag = (flag: keyof typeof settingFlags, value: string):
       ? 'auto'
       : setting === 'concurrency' || setting === 'verificationConcurrency'
         ? wholeNumber(value)
-        : setting === 'checkHosts'
+        : setting === 'failedWorkspaceRetentionHours'
           ? cleared
-            ? []
-            : value
-                .split(',')
-                .map(host => host.trim())
-                .filter(host => host !== '')
-          : setting === 'sandbox' || setting === 'priority'
-            ? value.trim()
-            : cleared
-              ? null
-              : value.trim()
+            ? 0
+            : wholeNumber(value)
+          : setting === 'checkHosts'
+            ? cleared
+              ? []
+              : value
+                  .split(',')
+                  .map(host => host.trim())
+                  .filter(host => host !== '')
+            : setting === 'sandbox' || setting === 'priority'
+              ? value.trim()
+              : cleared
+                ? null
+                : value.trim()
 
   const update = { [setting]: parsed }
 
@@ -222,7 +227,9 @@ const settingFlagRefused: Record<RunnerSettingName, string> = {
   dockerImage: '--docker-image takes an image pinned by digest (name@sha256:...), or none',
   checkHosts: '--check-hosts takes comma-separated hosts, such as registry.npmjs.org,*.example.com, or none',
   checkDockerImage: '--check-docker-image takes an image pinned by digest (name@sha256:...), or none',
-  checkRegistryImage: '--check-registry-image takes an image pinned by digest (name@sha256:...), or none'
+  checkRegistryImage: '--check-registry-image takes an image pinned by digest (name@sha256:...), or none',
+  failedWorkspaceRetentionHours:
+    '--failed-workspace-retention-hours takes a whole number of hours from 0 up (0 deletes immediately), or none'
 }
 
 /** One row per setting: what Kitman keeps, and what the Runner last reported it applies where that differs. */

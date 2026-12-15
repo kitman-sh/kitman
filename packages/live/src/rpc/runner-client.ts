@@ -85,6 +85,7 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
         authorized(client.CompleteRunFile(input)),
       bundle: (digest: string) => authorized(client.Bundle({ digest })),
       settledRuns: (runIds: readonly string[]) => authorized(client.SettledRuns({ runIds })),
+      settledRunStates: (runIds: readonly string[]) => authorized(client.SettledRunStates({ runIds })),
       reportSteer: (input: Parameters<typeof client.ReportSteer>[0]) => authorized(client.ReportSteer(input)),
       appendTranscript: (input: Parameters<typeof client.AppendTranscript>[0]) =>
         authorized(client.AppendTranscript(input)),

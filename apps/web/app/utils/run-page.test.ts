@@ -561,6 +561,28 @@ describe('runBanner', () => {
     })
   })
 
+  test('says a queued Run waits for disk space when its Runner paused on disk_low', () => {
+    const shown = shownAs('queued', {
+      waiting: [
+        {
+          kind: 'queue',
+          name: 'program',
+          workUnitId: 'unit-1',
+          rank: 'in_progress',
+          position: 2,
+          reason: 'behind 1 Run queued earlier',
+          diskLow: 'Runner "mk-desktop" paused claiming work because its disk is low'
+        }
+      ]
+    })
+
+    expect(runBanner(shown)).toEqual({
+      kind: 'queued',
+      title: 'Waiting for disk space on a Runner',
+      items: ['program: Runner "mk-desktop" paused claiming work because its disk is low']
+    })
+  })
+
   test.each(['queued', 'running'] as const)('says a %s Run waits on quota, and until when', state => {
     const shown = shownAs(state, {
       waiting: [

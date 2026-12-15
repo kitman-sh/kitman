@@ -22,6 +22,10 @@ export const RepositoryCheck = Schema.Union([
   NonEmptyString,
   Schema.Struct({
     command: NonEmptyString,
+    /** Command to run in changed-only mode (`kitman verify run --changed`). */
+    changedCommand: Schema.optionalKey(NonEmptyString),
+    /** Glob patterns; skip the check in `--changed` mode when no matching files changed. */
+    paths: Schema.optionalKey(Schema.Array(NonEmptyString)),
     directory: Schema.optionalKey(Directory),
     /** The repository's pipeline, for a forge that runs none. */
     pipeline: Schema.optionalKey(Schema.Boolean),

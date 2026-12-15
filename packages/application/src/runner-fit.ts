@@ -57,6 +57,8 @@ export interface OnlineRunner {
   /** A claim of it is admitted: one draining its work, say, is online but takes no more. */
   readonly takesWork: boolean
   readonly updateDrain?: RunnerUpdateDrainReport
+  /** Whether the Runner paused claiming work because its disk is low. */
+  readonly diskLow?: boolean
 }
 
 /** Who a Work Unit's Run is for: its Team, its requester, and the author of a dev version, whose Runner alone takes it. */
@@ -81,6 +83,7 @@ export const onlineRunnersOf = (
         preferredHarness: runners.preferredHarness,
         takesWork: sql<boolean>`bool_or(${takesWork(input.now)})`,
         updateDrain: runners.updateDrainJson,
+        problems: runners.problemsJson,
         workspaceId: runners.workspaceId,
         scopeKind: runners.scopeKind,
         scopeTeamId: runners.scopeTeamId,
@@ -160,7 +163,8 @@ export const onlineRunnersOf = (
           capabilities: claimCapabilities(runner.capabilities, runner.preferredHarness),
           reach,
           takesWork: runner.takesWork,
-          ...(runner.updateDrain === null ? undefined : { updateDrain: runner.updateDrain })
+          ...(runner.updateDrain === null ? undefined : { updateDrain: runner.updateDrain }),
+          ...(runner.problems.some(problem => problem.code === 'disk_low') ? { diskLow: true } : undefined)
         }
       })
     )
@@ -398,6 +402,20 @@ export const drainingForUpdate = (
   const able = ableRunners(online, work, need)
 
   return able.some(runner => runner.takesWork) ? [] : able.filter(runner => runner.updateDrain !== undefined)
+}
+
+/**
+ * The `online` Runners that could run work that needs `need` and paused claiming because their disk is low, while none
+ * that could run it takes work: the work waits for free space to recover.
+ */
+export const pausedForDiskLow = (
+  online: readonly OnlineRunner[],
+  work: WorkFor & { readonly heldIn: string | null },
+  need: WorkNeed
+) => {
+  const able = ableRunners(online, work, need)
+
+  return able.some(runner => runner.takesWork) ? [] : able.filter(runner => runner.diskLow === true)
 }
 
 /**

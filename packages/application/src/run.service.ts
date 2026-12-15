@@ -329,6 +329,7 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
             askedByRunId: row.askedByRunId
           }
         }),
+    ...(row.approvesChangeRequestId === null ? undefined : { changeRequestId: row.approvesChangeRequestId }),
     status: row.status,
     ...(row.defaultValue === null ? undefined : { default: row.defaultValue }),
     ...(row.defaultAt === null ? undefined : { defaultAt: row.defaultAt.toISOString() }),

@@ -75,6 +75,24 @@ describe('What the Runners page says a Runner is doing', () => {
 
     expect(runnerStateLabel(attention)).toBe('Needs attention')
     expect(runnerStateTone(attention)).toBe('error')
+
+    const diskLow = runner({
+      state: {
+        kind: 'needs_attention',
+        online: true,
+        problems: [
+          {
+            code: 'disk_low',
+            message: 'The disk is too low, so this Runner paused claiming new work.',
+            fix: 'Free space.',
+            startedAt: now.toISOString()
+          }
+        ]
+      }
+    })
+
+    expect(runnerStateLabel(diskLow)).toBe('Paused: low disk')
+    expect(runnerStateTone(diskLow)).toBe('error')
   })
 
   test('names the credential status', () => {

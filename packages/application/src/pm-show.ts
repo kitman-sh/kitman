@@ -1,9 +1,29 @@
 import { tokenTotal, type TokenTotal } from '@kitman/core'
 import { decodeJsonStringSync } from '@kitman/core/json'
-import { missions, pmRuns, runJournalActivities, runs, stepAttempts, taskReleases, tasks, visions } from '@kitman/db'
-import { readableMission, readableTeam, readableVision, TeamReader } from '@kitman/db/team-reader'
+import {
+  deploys,
+  events,
+  missions,
+  pmRuns,
+  releases,
+  repoBindings,
+  runJournalActivities,
+  runs,
+  stepAttempts,
+  taskReleases,
+  tasks,
+  visions
+} from '@kitman/db'
+import {
+  readableMission,
+  readableRunAs,
+  readableTeam,
+  readableVision,
+  TeamReader,
+  type TeamReaderValue
+} from '@kitman/db/team-reader'
 import { ActionEntry } from '@kitman-sh/sdk/loop'
-import { and, desc, eq, inArray, isNotNull, isNull, like, or, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, isNull, like, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
@@ -64,6 +84,20 @@ const decodeCursor = (cursor: string) =>
     Effect.flatMap(payload => Schema.decodeUnknownEffect(ActionCursor)(payload)),
     Effect.mapError(invalidCursor)
   )
+
+const unreadableRepository = (alias: string, reader: TeamReaderValue) =>
+  sql`(${readableTeam(sql.raw(`${alias}.team_id`), reader)}) IS NOT TRUE`
+
+/** Holds when the Release or Deploy row `alias` names, or its repository, is of a Team the reader may not see. */
+const hiddenRecordOf = (alias: string, reader: TeamReaderValue) =>
+  sql`((${readableTeam(sql.raw(`${alias}.team_id`), reader)}) IS NOT TRUE OR EXISTS (SELECT 1 FROM ${repoBindings} AS record_repository WHERE record_repository.id = ${sql.raw(alias)}.repo_binding_id AND ${unreadableRepository('record_repository', reader)}))`
+
+/**
+ * Holds when any of `ids` is a Task, Run, Release or Deploy the reader may not see. A Release or Release Set Run covers
+ * the Runs it started, and a Run also the repositories it names and the Releases and Deploys it recorded.
+ */
+const namesHiddenWork = (ids: SQL, reader: TeamReaderValue) =>
+  sql`(EXISTS (SELECT 1 FROM ${tasks} AS hidden_task WHERE hidden_task.id = ANY(${ids}) AND (${readableTeam(sql.raw('hidden_task.team_id'), reader)}) IS NOT TRUE) OR EXISTS (SELECT 1 FROM ${releases} AS hidden_release WHERE hidden_release.id = ANY(${ids}) AND ${hiddenRecordOf('hidden_release', reader)}) OR EXISTS (SELECT 1 FROM ${deploys} AS hidden_deploy WHERE hidden_deploy.id = ANY(${ids}) AND ${hiddenRecordOf('hidden_deploy', reader)}) OR EXISTS (WITH RECURSIVE covered(id) AS (SELECT named_run.id FROM ${runs} AS named_run WHERE named_run.id = ANY(${ids}) UNION SELECT named_release.run_id FROM ${releases} AS named_release WHERE named_release.id = ANY(${ids}) AND named_release.run_id IS NOT NULL UNION SELECT named_deploy.run_id FROM ${deploys} AS named_deploy WHERE named_deploy.id = ANY(${ids}) AND named_deploy.run_id IS NOT NULL UNION SELECT started.id FROM ${runs} AS started JOIN ${runs} AS starter ON starter.id = started.parent_run_id JOIN covered ON covered.id = starter.id WHERE starter.role = 'release' OR starter.loop_id IN ('release', 'release-set')) SELECT 1 FROM covered JOIN ${runs} AS hidden_run ON hidden_run.id = covered.id WHERE (${readableRunAs('hidden_run', reader)}) IS NOT TRUE OR EXISTS (SELECT 1 FROM ${repoBindings} AS run_repository WHERE run_repository.id IN (SELECT jsonb_path_query(hidden_run.input_json, 'lax $.repoBindingId') #>> '{}' UNION SELECT jsonb_path_query(hidden_run.input_json, 'lax $.repositories[*].repoBindingId') #>> '{}' UNION SELECT jsonb_path_query(hidden_run.context_json, 'lax $.repository.repoBinding.id') #>> '{}') AND ${unreadableRepository('run_repository', reader)}) OR EXISTS (SELECT 1 FROM ${releases} AS run_release WHERE run_release.run_id = hidden_run.id AND ${hiddenRecordOf('run_release', reader)}) OR EXISTS (SELECT 1 FROM ${deploys} AS run_deploy WHERE run_deploy.run_id = hidden_run.id AND ${hiddenRecordOf('run_deploy', reader)})))`
 
 const isJournaledAction = Schema.is(Schema.TaggedStruct('Success', { value: ActionEntry }))
 
@@ -217,6 +251,18 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
             sql`, `
           )}))`
 
+    const subjectType = sql`${entry}->'subject'->>'type'`
+    const subjectId = sql`${entry}->'subject'->>'id'`
+    // A reason names a Run, Task or Release by its id, as one of its words, whatever punctuation surrounds it.
+    const subjectAndNamed = sql`array_append(regexp_split_to_array(${entry}->>'reason', '[^[:alnum:]_-]+'), ${subjectId})`
+    const observedSequence = sql`CASE WHEN ${runJournalActivities.name} ~ '^action/event:[0-9]+$' THEN substring(${runJournalActivities.name} from 14)::bigint END`
+
+    // A Child Run reads as its Delivery Owner, so it journals about work of private Teams this reader may not be in.
+    const aboutReadableWork =
+      reader === undefined
+        ? undefined
+        : sql`NOT ${namesHiddenWork(subjectAndNamed, reader)} AND NOT (${entry}->>'kind' = 'gate_not_started' AND ${subjectType} = 'mission' AND EXISTS (SELECT 1 FROM ${missions} AS gated JOIN ${tasks} AS gate_task ON gate_task.id = gated.gate_task_id WHERE gated.id = ${subjectId} AND (${readableTeam(sql.raw('gate_task.team_id'), reader)}) IS NOT TRUE)) AND NOT EXISTS (SELECT 1 FROM ${events} AS observed WHERE observed.workspace_id = ${workspaceId} AND observed.sequence = ${observedSequence} AND ((${readableTeam(sql.raw('observed.team_id'), reader)}) IS NOT TRUE OR ${namesHiddenWork(sql`ARRAY(SELECT carried #>> '{}' FROM jsonb_path_query(observed.payload_json, 'lax $.**') AS carried WHERE jsonb_typeof(carried) = 'string')`, reader)}))`
+
     const journaled =
       counted.length === 0
         ? []
@@ -237,6 +283,7 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
                 sql`${runJournalActivities.exitJson}->>'_tag' = 'Success'`,
                 sql`${entry}->>'v' = '1'`,
                 aboutReadableMission,
+                aboutReadableWork,
                 after === undefined
                   ? undefined
                   : sql`${position} < (${after[0]}, ${after[1]}, ${after[2]}, ${after[3]})`

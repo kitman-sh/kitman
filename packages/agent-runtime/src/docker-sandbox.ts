@@ -23,6 +23,13 @@ const relayedSocket = '/kitman/proxy.sock'
 
 const trustBundle = '/kitman/trust.pem'
 
+const verificationQueueDirectory = '/kitman/verify'
+
+export const dockerVerificationQueueSocketName = 'queue.sock'
+
+/** Where an agent's container finds the socket serving the Runner's verification queue. */
+export const dockerVerificationQueueSocket = `${verificationQueueDirectory}/${dockerVerificationQueueSocketName}`
+
 export class ContainerError extends Data.TaggedError('ContainerError')<{ readonly message: string }> {}
 
 /** The egress container could not connect to the Runner's secret proxy through its mounted socket. */
@@ -194,6 +201,8 @@ export const startDockerSandbox = (input: {
    * its socket, even on an open network, and the agent trusts its CA.
    */
   readonly secretProxy?: { readonly socket: string; readonly trustBundle: string }
+  /** The directory holding the socket that serves the Runner's verification queue. */
+  readonly verificationQueueSocketDir?: string
 }) =>
   Effect.gen(function* () {
     const { containers } = input.docker
@@ -274,7 +283,12 @@ export const startDockerSandbox = (input: {
       mounts: [
         ...input.policy.writablePaths.map(writable => ({ source: writable, target: writable })),
         ...(input.readOnlyPaths ?? []).map(readable => ({ source: readable, target: readable, readOnly: true })),
-        ...(secretProxy === undefined ? [] : [{ source: secretProxy.trustBundle, target: trustBundle, readOnly: true }])
+        ...(secretProxy === undefined
+          ? []
+          : [{ source: secretProxy.trustBundle, target: trustBundle, readOnly: true }]),
+        ...(input.verificationQueueSocketDir === undefined
+          ? []
+          : [{ source: input.verificationQueueSocketDir, target: verificationQueueDirectory }])
       ],
       workdir: input.workspace,
       env: {

@@ -1,0 +1,359 @@
+import { createHttpProxyServer } from '@anthropic-ai/sandbox-runtime/dist/sandbox/http-proxy.js'
+import * as BunServices from '@effect/platform-bun/BunServices'
+import { describe, expect, it } from '@effect/vitest'
+import * as Deferred from 'effect/Deferred'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Schedule from 'effect/Schedule'
+import * as FileSystem from 'effect/FileSystem'
+import * as Scope from 'effect/Scope'
+import { listening, portOf } from './half-close.test-support'
+import {
+  localVerificationQueueClient,
+  makeLocalVerificationQueue,
+  startLocalVerificationQueueServer,
+  type LocalVerificationSubmitInput
+} from './local-verification-queue'
+import { verificationPermits } from './runner-replica'
+import { unixSocketsAllowed } from './unix-sockets.test-support'
+
+const passing = {
+  results: [{ name: 'test', command: 'echo ok', status: 'passed' as const, durationMs: 1, outputTail: 'ok' }],
+  skipped: []
+}
+
+const passingServer = Effect.gen(function* () {
+  return yield* startLocalVerificationQueueServer({
+    permits: verificationPermits(Effect.succeed(1)),
+    scope: yield* Effect.scope,
+    execute: () => Effect.succeed(passing)
+  })
+})
+
+/** Sets NO_PROXY, which Bun's fetch reads, to `value`, and returns what it was. */
+const setNoProxy = (value: string | undefined) => {
+  // oxlint-disable-next-line effecttsgo/process-env -- Bun's fetch reads it from the process
+  const before = process.env.NO_PROXY
+
+  if (value === undefined) Reflect.deleteProperty(process.env, 'NO_PROXY')
+  // oxlint-disable-next-line effecttsgo/process-env -- as above
+  else process.env.NO_PROXY = value
+
+  return before
+}
+
+/** The queue's HTTP status for `request`: 200 when it succeeds. */
+const statusOf = <A>(request: Effect.Effect<A, { readonly status?: number }>) =>
+  Effect.match(request, { onFailure: error => error.status, onSuccess: () => 200 })
+
+describe('localVerificationQueue', () => {
+  it.live('respects shared VerificationPermits alongside Loop verify Steps', () =>
+    Effect.gen(function* () {
+      const scope = yield* Effect.scope
+      const permits = verificationPermits(Effect.succeed(1))
+
+      // Simulate a Loop verify Step holding the sole verification permit.
+      expect(yield* permits.take).toBe(true)
+
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+
+      const queue = makeLocalVerificationQueue({
+        permits,
+        scope,
+        execute: ({ onCheck, onOutput }) =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(started, undefined)
+            yield* onCheck('test', 'vitest run --changed')
+            yield* onOutput('ok\n')
+            yield* Deferred.await(release)
+
+            return {
+              results: [
+                {
+                  name: 'test',
+                  command: 'vitest run --changed',
+                  status: 'passed',
+                  exitCode: 0,
+                  durationMs: 12,
+                  outputTail: 'ok'
+                }
+              ],
+              skipped: ['web']
+            }
+          })
+      })
+
+      const submitted = yield* queue.submit({ checkout: '/repo', changed: true })
+      expect(submitted.status).toBe('queued')
+      expect(submitted.queuePosition).toBe(1)
+
+      // Still queued while Loop verify Step holds the permit.
+      const stillQueued = yield* queue.wait(submitted.jobId, { timeoutMs: 30 })
+      expect(stillQueued?.status).toBe('queued')
+
+      // Loop verify Step releases its permit -> queued job starts and holds the permit.
+      yield* permits.give
+      yield* Deferred.await(started)
+      expect(yield* permits.full).toBe(true)
+
+      const running = yield* queue.status(submitted.jobId)
+      expect(running?.status).toBe('running')
+      expect(running?.currentCheck).toBe('test')
+
+      // Bounded wait returns running snapshot without killing the job.
+      const timedOut = yield* queue.wait(submitted.jobId, { timeoutMs: 25 })
+      expect(timedOut?.status).toBe('running')
+
+      // Complete the job and resume waiting.
+      yield* Deferred.succeed(release, undefined)
+      const finished = yield* queue.wait(submitted.jobId, { timeoutMs: 1_000 })
+      expect(finished?.status).toBe('passed')
+      expect(finished?.skipped).toEqual(['web'])
+      expect(finished?.results).toHaveLength(1)
+      expect(yield* permits.full).toBe(false)
+    }).pipe(Effect.scoped)
+  )
+
+  it.live('supports HTTP submit, status, wait, incremental output, auth rejection, and cancel', () =>
+    Effect.gen(function* () {
+      const scope = yield* Effect.scope
+      const permits = verificationPermits(Effect.succeed(2))
+      const release = yield* Deferred.make<void>()
+      const started = yield* Deferred.make<void>()
+      let runs = 0
+
+      const server = yield* startLocalVerificationQueueServer({
+        permits,
+        scope,
+        execute: ({ onOutput }) =>
+          Effect.gen(function* () {
+            runs += 1
+            const current = runs
+
+            if (current === 1) {
+              yield* Deferred.succeed(started, undefined)
+              yield* onOutput('chunk-1\n')
+              yield* Deferred.await(release)
+              yield* onOutput('chunk-2\n')
+            } else {
+              return yield* Effect.never
+            }
+
+            return {
+              results: [
+                { name: 'lint', command: 'oxlint', status: 'passed', exitCode: 0, durationMs: 5, outputTail: '' }
+              ],
+              skipped: []
+            }
+          })
+      })
+
+      // Wrong token is rejected.
+      const badClient = localVerificationQueueClient(server.url, 'wrong-token')
+      const rejected = yield* Effect.exit(badClient.submit({ checkout: '/repo' }))
+      expect(rejected._tag).toBe('Failure')
+
+      const client = localVerificationQueueClient(server.url, server.token)
+      const submitted = yield* client.submit({ checkout: '/repo' })
+      yield* Deferred.await(started)
+
+      const firstWait = yield* client.wait(submitted.jobId, { timeoutMs: 20, offset: 0 })
+      expect(firstWait.status).toBe('running')
+      expect(firstWait.output).toContain('chunk-1')
+
+      yield* Deferred.succeed(release, undefined)
+      const resumed = yield* client.wait(submitted.jobId, { timeoutMs: 1_000, offset: firstWait.outputOffset })
+      expect(resumed.status).toBe('passed')
+      expect(resumed.output).toContain('chunk-2')
+      expect(resumed.output).not.toContain('chunk-1')
+
+      // Test cancellation of a running job.
+      const second = yield* client.submit({ checkout: '/repo' })
+      const canceled = yield* client.cancel(second.jobId)
+      expect(canceled.status).toBe('canceled')
+    }).pipe(Effect.scoped)
+  )
+
+  it.live('pauses starting queued verifications under host pressure without killing in-flight work, then resumes', () =>
+    Effect.gen(function* () {
+      const scope = yield* Effect.scope
+      let paused = false
+      const permits = verificationPermits(Effect.succeed(2), { paused: Effect.sync(() => paused) })
+      const firstStarted = yield* Deferred.make<void>()
+      const releaseFirst = yield* Deferred.make<void>()
+      const secondStarted = yield* Deferred.make<void>()
+      let count = 0
+
+      const queue = makeLocalVerificationQueue({
+        permits,
+        scope,
+        pausedReason: () => (paused ? 'memory_pressure (8% RAM free)' : undefined),
+        execute: () =>
+          Effect.gen(function* () {
+            count += 1
+            const which = count
+
+            if (which === 1) {
+              yield* Deferred.succeed(firstStarted, undefined)
+              yield* Deferred.await(releaseFirst)
+            } else {
+              yield* Deferred.succeed(secondStarted, undefined)
+            }
+
+            return {
+              results: [
+                { name: 'test', command: 'bun test', status: 'passed', exitCode: 0, durationMs: 5, outputTail: '' }
+              ],
+              skipped: []
+            }
+          })
+      })
+
+      // Start first job while host is healthy.
+      const first = yield* queue.submit({ checkout: '/repo' })
+      yield* Deferred.await(firstStarted)
+
+      // Host enters memory pressure: second job stays queued with pausedReason, first job stays running!
+      paused = true
+      const second = yield* queue.submit({ checkout: '/repo' })
+      const waitedWhilePaused = yield* queue.wait(second.jobId, { timeoutMs: 25 })
+
+      expect(waitedWhilePaused?.status).toBe('queued')
+      expect(waitedWhilePaused?.queuePosition).toBe(1)
+      expect(waitedWhilePaused?.pausedReason).toBe('memory_pressure (8% RAM free)')
+
+      // First (in-flight) job finishes cleanly without being killed.
+      yield* Deferred.succeed(releaseFirst, undefined)
+      const firstDone = yield* queue.wait(first.jobId, { timeoutMs: 1_000 })
+      expect(firstDone?.status).toBe('passed')
+
+      // Pressure subsides: notify wakes the queued second job and it finishes automatically.
+      paused = false
+      yield* permits.notify
+      yield* Deferred.await(secondStarted)
+      const secondDone = yield* queue.wait(second.jobId, { timeoutMs: 1_000 })
+      expect(secondDone?.status).toBe('passed')
+      expect(secondDone?.pausedReason).toBeUndefined()
+    }).pipe(Effect.scoped)
+  )
+})
+
+describe('a StepAttempt’s access to the local verification queue', () => {
+  it.live('lets an attempt verify only its own workspace, see only its own jobs, and loses both as it ends', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const ownWorkspace = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-vq-own-' }))
+      const otherWorkspace = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-vq-other-' }))
+      const submitted: LocalVerificationSubmitInput[] = []
+
+      const server = yield* startLocalVerificationQueueServer({
+        permits: verificationPermits(Effect.succeed(1)),
+        scope: yield* Effect.scope,
+        execute: ({ input }) =>
+          Effect.andThen(
+            Effect.sync(() => void submitted.push(input)),
+            Effect.never
+          )
+      })
+
+      const attemptScope = yield* Scope.make()
+
+      const own = localVerificationQueueClient(
+        server.url,
+        yield* server
+          .grant({ attemptId: 'attempt-own', workspace: ownWorkspace, sandboxed: true })
+          .pipe(Scope.provide(attemptScope))
+      )
+
+      const other = localVerificationQueueClient(
+        server.url,
+        yield* server.grant({ attemptId: 'attempt-other', workspace: otherWorkspace, sandboxed: false })
+      )
+
+      const runner = localVerificationQueueClient(server.url, server.token)
+
+      const job = yield* own.submit({ checkout: ownWorkspace, attemptId: 'attempt-other' })
+
+      yield* Effect.suspend(() => (submitted.length === 0 ? Effect.fail('not started') : Effect.void)).pipe(
+        Effect.retry({ times: 100, schedule: Schedule.spaced('10 millis') }),
+        Effect.orDie
+      )
+
+      // The attempt's own id and the check sandbox, whatever the agent sent.
+      expect(submitted).toEqual([{ checkout: ownWorkspace, attemptId: 'attempt-own', sandbox: true }])
+      expect(yield* statusOf(own.submit({ checkout: otherWorkspace }))).toBe(403)
+      expect(yield* statusOf(own.submit({ checkout: `${ownWorkspace}/..` }))).toBe(403)
+      yield* fs.symlink(otherWorkspace, `${ownWorkspace}/escape`)
+      expect(yield* statusOf(own.submit({ checkout: ownWorkspace, pathPrefix: 'escape' }))).toBe(403)
+      expect(yield* statusOf(own.submit({ checkout: ownWorkspace, pathPrefix: '../' }))).toBe(403)
+      expect(yield* statusOf(other.status(job.jobId))).toBe(404)
+      expect(yield* statusOf(other.cancel(job.jobId))).toBe(404)
+      expect((yield* own.status(job.jobId)).status).toBe('running')
+
+      yield* Scope.close(attemptScope, Exit.void)
+
+      expect((yield* runner.status(job.jobId)).status).toBe('canceled')
+      expect(yield* statusOf(own.status(job.jobId))).toBe(401)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('reaches the queue through an HTTP proxy, as an agent in srt does', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const workspace = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-vq-proxy-' }))
+      const server = yield* passingServer
+      const proxied: string[] = []
+
+      const proxy = yield* listening(
+        createHttpProxyServer({
+          filter: (port: number, host: string) => {
+            proxied.push(`${host}:${port}`)
+
+            return true
+          }
+        })
+      )
+
+      // srt lists the loopback in NO_PROXY, which Bun's own fetch honours even with a proxy given.
+      yield* Effect.acquireRelease(
+        Effect.sync(() => setNoProxy('localhost,127.0.0.1')),
+        before => Effect.sync(() => setNoProxy(before))
+      )
+
+      const client = localVerificationQueueClient(
+        server.url,
+        yield* server.grant({ attemptId: 'attempt-srt', workspace, sandboxed: true }),
+        { proxy: `http://127.0.0.1:${yield* portOf(proxy)}` }
+      )
+
+      const job = yield* client.submit({ checkout: workspace })
+
+      expect((yield* client.wait(job.jobId, { timeoutMs: 5_000 })).status).toBe('passed')
+      expect(proxied).toContain(`127.0.0.1:${server.port}`)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe.skipIf(!unixSocketsAllowed)('the local verification queue on a Unix socket', () => {
+  it.live('serves an attempt over a Unix socket, as an agent in docker reaches it', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const workspace = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-vq-docker-' }))
+      const socketDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-vq-' })
+      const server = yield* passingServer
+
+      yield* server.serveSocket(`${socketDir}/queue.sock`)
+
+      const client = localVerificationQueueClient(
+        'http://localhost',
+        yield* server.grant({ attemptId: 'attempt-docker', workspace, sandboxed: true }),
+        { socket: `${socketDir}/queue.sock` }
+      )
+
+      const job = yield* client.submit({ checkout: workspace })
+
+      expect((yield* client.wait(job.jobId, { timeoutMs: 5_000 })).status).toBe('passed')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})

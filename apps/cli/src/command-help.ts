@@ -12,6 +12,7 @@ export const Usage = [
   '  kitman runner settings <runner> [--concurrency <n>] [--verification-concurrency auto|<n>] [--priority normal|background]',
   '    [--sandbox srt|docker|host] [--docker-image <image@sha256:…>|none]',
   '    [--check-hosts <host,…>|none] [--check-docker-image <image@sha256:…>|none] [--check-registry-image <image@sha256:…>|none]',
+  '    [--failed-workspace-retention-hours <hours>|none]',
   '  kitman runner settings history <runner>   (each change: who, when, old and new value)',
   '',
   "Kitman's docs, as this version ships them and offline: Kits, Agents and their layers, Loops, Runners and the CLI:",

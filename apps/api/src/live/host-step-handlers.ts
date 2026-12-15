@@ -367,6 +367,8 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
         journal(options.clientId, lease, store => store.retryRun(lease, retry))
       ),
     pmRunOf: (request, { lease, options }) => journal(options.clientId, lease, store => store.pmRunOf(lease, request)),
+    missionCatchUp: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.missionCatchUp(lease, request)),
     proposalGrounds: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.proposalGrounds(lease, request)),
     proposeMission: (request, { lease, options }) =>

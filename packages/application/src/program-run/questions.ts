@@ -29,6 +29,7 @@ import { isPmRunIn, pmQuestionRecipientIn, runHiddenFromIn } from '../pm-questio
 import { questionSettledIn, runQuestionAskedIn } from '../run-events'
 import { teamDelivery } from '../team-delivery'
 import { approveVerificationIn, refuseSuggestedCommandIn } from '../verification.store'
+import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { humanOnlyClass } from './human-only'
 import { type ProgramLease, type StoreContext, requireGranted, rootRunOf } from './shared'
 
@@ -436,16 +437,23 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
       opened => ({ questionId: opened.id, runId: opened.runId })
     ),
   answerQuestion: input =>
-    db
-      .transaction(tx =>
-        answerIn(tx, input.questionId, {
-          value: input.value,
-          answeredByUserId: input.answeredByUserId,
-          ...(input.byAgent === true ? { byAgent: true } : undefined),
-          idempotencyKey: input.idempotencyKey
-        })
-      )
-      .pipe(noticed),
+    Effect.gen(function* () {
+      const answered = yield* db
+        .transaction(tx =>
+          answerIn(tx, input.questionId, {
+            value: input.value,
+            answeredByUserId: input.answeredByUserId,
+            ...(input.byAgent === true ? { byAgent: true } : undefined),
+            idempotencyKey: input.idempotencyKey
+          })
+        )
+        .pipe(noticed)
+
+      // Its own transaction, after the answer's, in the order an Event's delivery takes its locks.
+      yield* db.transaction(tx => announceQuestionApprovalIn(tx, answered)).pipe(noticed)
+
+      return answered
+    }),
   answerDueDefaults: candidateNow =>
     Effect.gen(function* () {
       const now = candidateNow ?? (yield* currentDate)
@@ -621,9 +629,16 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
       question.answerSchemaJson === null ? undefined : answerProblem(question.answerSchemaJson, answer.value)
 
     if (undecoded !== undefined) return yield* new ApplicationError('answer_not_accepted', undecoded)
+
+    const approves = question.approvesChangeRequestId
+    // An approval Question resumes nothing itself: its Run waits on the approval Event.
+    const resumes = question.deferredName !== null && !question.settlesAsEvent && approves === null
+
+    if (approves !== null)
+      yield* reviewThroughQuestionIn(tx, { ...question, approvesChangeRequestId: approves }, answer)
     const now = yield* currentDate
 
-    if (question.deferredName !== null && !question.settlesAsEvent)
+    if (question.deferredName !== null && resumes)
       yield* resolveDeferred(
         tx,
         question.runId,
@@ -678,7 +693,7 @@ const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
             by: takenBy(answer)
           }
         )
-    } else if (question.deferredName !== null) yield* offerResume(tx, question.runId, now)
+    } else if (resumes) yield* offerResume(tx, question.runId, now)
 
     return questionFromRow(answered)
   })

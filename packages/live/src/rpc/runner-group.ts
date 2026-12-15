@@ -270,6 +270,18 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     success: Schema.Array(Schema.String),
     error: RunnerRpcError
   }),
+  /** Which of these Runs have settled, with their terminal status and settlement time. */
+  Rpc.make('SettledRunStates', {
+    payload: { runIds: Schema.Array(Schema.String) },
+    success: Schema.Array(
+      Schema.Struct({
+        runId: Schema.String,
+        status: Schema.Literals(['completed', 'failed', 'canceled']),
+        settledAt: Schema.String
+      })
+    ),
+    error: RunnerRpcError
+  }),
   /** Evidence Kitman already holds for these trees of a verification's repository; it need not run again. */
   Rpc.make('KnownEvidence', {
     payload: { lease: ProgramLease, trees: Schema.Array(Schema.String) },

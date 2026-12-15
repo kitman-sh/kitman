@@ -158,6 +158,15 @@ export interface LifecycleStore {
   ) => Effect.Effect<Run, Error>
   /** Which of these Runs have settled, so a Runner can drop their checkouts. */
   readonly settledRuns: (runIds: readonly string[]) => Effect.Effect<readonly string[], Error>
+  /** Which of these Runs have settled, with their terminal status and settlement timestamp. */
+  readonly settledRunStates: (runIds: readonly string[]) => Effect.Effect<
+    readonly {
+      readonly runId: string
+      readonly status: 'completed' | 'failed' | 'canceled'
+      readonly settledAt: string
+    }[],
+    Error
+  >
   readonly waiting: (runId: string) => Effect.Effect<readonly RunWaiting[], Error>
   /**
    * What each of these Runs waits on, read in one pass however many Runs; a Run waiting on nothing has no entry. Names
@@ -605,7 +614,29 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
             .select({ id: runs.id })
             .from(runs)
             .where(and(inArray(runs.id, [...runIds]), inArray(runs.status, ['completed', 'failed', 'canceled'])))
-            .pipe(Effect.map(rows => rows.map(row => row.id)))
+            .pipe(Effect.map(rows => rows.map(row => row.id))),
+    settledRunStates: runIds =>
+      runIds.length === 0
+        ? Effect.succeed([])
+        : db
+            .select({ id: runs.id, status: runs.status, completedAt: runs.completedAt, updatedAt: runs.updatedAt })
+            .from(runs)
+            .where(and(inArray(runs.id, [...runIds]), inArray(runs.status, ['completed', 'failed', 'canceled'])))
+            .pipe(
+              Effect.map(rows =>
+                rows.flatMap(row =>
+                  row.status === 'completed' || row.status === 'failed' || row.status === 'canceled'
+                    ? [
+                        {
+                          runId: row.id,
+                          status: row.status,
+                          settledAt: (row.completedAt ?? row.updatedAt).toISOString()
+                        }
+                      ]
+                    : []
+                )
+              )
+            )
   }
 }
 

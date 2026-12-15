@@ -37,6 +37,12 @@ describe('docs search', () => {
     expect(first?.path.split('#')[0]).toBe('scope-tasks')
   })
 
+  test('finds the PM section when asked how to turn on the PM', () => {
+    const [first] = searchDocs({ query: 'turn on the PM' }).items
+
+    expect(first?.path).toBe('missions-and-views#a-visions-or-a-missions-pm')
+  })
+
   test('returns at most the limit, and how many sections matched', () => {
     const result = searchDocs({ query: 'runner', limit: 2 })
 

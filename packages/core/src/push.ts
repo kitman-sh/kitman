@@ -16,7 +16,7 @@ const pushEventKinds = {
 } as const satisfies Record<PushEvent, readonly NotificationKind[]>
 
 /** What a PM's Runs, and the Runs they start, never push: their Questions alone reach a device. */
-const pmQuietKinds: readonly NotificationKind[] = ['run_failed', 'run_finished', 'no_runner']
+const pmQuietKinds: readonly NotificationKind[] = ['run_failed', 'run_finished', 'review_ready', 'no_runner']
 
 /** The push a Notification's kind makes, if any; `fromPm` when it is about a PM's Run or a Run one started. */
 export const pushEventOf = (kind: NotificationKind, origin?: { readonly fromPm?: boolean }): PushEvent | undefined =>

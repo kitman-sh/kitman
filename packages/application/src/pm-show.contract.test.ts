@@ -9,21 +9,28 @@ import {
   missions,
   organizations,
   pmRuns,
+  events,
+  releases,
+  deploys,
+  repoBindings,
   runJournalActivities,
   runs,
   stepAttempts,
   taskReleases,
   tasks as taskRows,
+  teamMembers,
+  teams,
   users
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
+import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { TaskCommands, TeamCommands, VisionCommands } from '@kitman/tasks/application'
 import { MissionId, TeamId, UserId, type Actor } from '@kitman/tasks/domain'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
 import { testLoop, type RecordedEvent } from '@kitman-sh/sdk/loop'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
@@ -285,6 +292,89 @@ const journalAction = (runId: string, name: string, entry: JsonValue) =>
       .values({ runId, name: `action/${name}`, attempt: 1, exitJson: journalSuccess(entry) })
   )
 
+/** A private Team whose members are the owner and the insider, with one Task. */
+const privateTeam = (key: string) =>
+  db(kitman =>
+    Effect.gen(function* () {
+      const hiddenTeam = `${id}-${key}`
+      const taskId = `${hiddenTeam}-task`
+      const now = toDate(wallClockMillis())
+
+      yield* seedTeam(kitman, { workspaceId, teamId: hiddenTeam, key })
+      yield* kitman.update(teams).set({ visibility: 'private' }).where(eq(teams.id, hiddenTeam))
+
+      for (const person of [owner, insider])
+        yield* kitman.insert(teamMembers).values({ id: createId(), teamId: hiddenTeam, userId: person, createdAt: now })
+
+      yield* seedTask(kitman, { id: taskId, workspaceId, teamId: hiddenTeam, key, number: 1 })
+
+      return { teamId: hiddenTeam, taskId }
+    })
+  )
+
+/** Moves the Run into `teamId`, on `taskId` when given. */
+const moveRun = (runId: string, teamId: string, taskId: string | null = null) =>
+  db(kitman => kitman.update(runs).set({ teamId, taskId }).where(eq(runs.id, runId)))
+
+/** A repository of `teamId`, with a Release `runId` cut there; that Release's id. */
+const releasedIn = (name: string, teamId: string, runId: string) =>
+  db(kitman =>
+    Effect.gen(function* () {
+      const repoBindingId = `${id}-${name}`
+      const releaseId = `${repoBindingId}-release`
+      const now = toDate(wallClockMillis())
+
+      yield* kitman.insert(repoBindings).values({
+        id: repoBindingId,
+        workspaceId,
+        teamId,
+        provider: 'gitlab',
+        host: 'gitlab.com',
+        owner: 'acme',
+        name: repoBindingId,
+        defaultTargetBranch: 'main',
+        createdAt: now,
+        updatedAt: now
+      })
+      yield* kitman.insert(releases).values({
+        id: releaseId,
+        workspaceId,
+        teamId: null,
+        repoBindingId,
+        tag: '1.0.0',
+        version: '1.0.0',
+        prerelease: false,
+        branch: 'main',
+        source: 'run',
+        state: 'read',
+        runId,
+        publishedAt: now
+      })
+
+      return { repoBindingId, releaseId }
+    })
+  )
+
+/** Records an Event at `sequence` in the Workspace, of `teamId` when given. */
+const recordEvent = (sequence: number, eventType: string, teamId: string | null, payload: Record<string, JsonValue>) =>
+  db(kitman => {
+    const eventId = `${id}-event-${sequence}`
+    const digest = '0'.repeat(64)
+    const now = toDate(wallClockMillis())
+
+    return kitman.execute(
+      sql`INSERT INTO ${events} (id, workspace_id, team_id, source_kind, event_type, source_json, auth_json, correlation_json, occurred_at, received_at, ordering_json, payload_schema_json, payload_json, payload_digest, dedupe_scope, dedupe_key_digest, dedupe_basis, created_at, sequence) VALUES (${eventId}, ${workspaceId}, ${teamId}, 'domain', ${eventType}, '{}', '{}', '{}', ${now}, ${now}, '{}', '{}', ${JSON.stringify(payload)}::jsonb, ${digest}, ${eventId}, ${digest}, 'payload', ${now}, ${sequence})`
+    )
+  })
+
+const actionAt = (minutes: number, kind: string, type: string, subjectId: string, reason = `Because ${kind}`) => ({
+  v: 1,
+  at: at(minutes).toISOString(),
+  kind,
+  subject: { type, id: subjectId },
+  reason
+})
+
 const show = (subject: PmSubject, reader?: string, page: { readonly cursor?: string; readonly limit?: number } = {}) =>
   run(
     Effect.flatMap(ProgramRunStore, store => store.showPm({ workspaceId, subject, ...page })).pipe(
@@ -442,6 +532,283 @@ contract("a PM's state, actions and spend, against Postgres", () => {
         ])
       })
   )
+
+  describe('actions about private work', () => {
+    it.live(
+      "gives a reader outside a private Team none of the PM's actions whose subject is that Team's Task, Run or Release, and a member all of them",
+      () =>
+        Effect.gen(function* () {
+          yield* seedOnce
+          const missionId = yield* missionOf('Across Teams')
+          const subject = { kind: 'mission', id: missionId } as const
+          const pm = yield* pmRunOf(subject, 700)
+          const child = yield* runLike(pm, 'pm-mission', { parentRunId: pm, missionId })
+          const hidden = yield* privateTeam('HIDA')
+          const build = yield* runLike(pm, 'build')
+          const release = yield* runLike(pm, 'release')
+
+          yield* moveRun(build, hidden.teamId, hidden.taskId)
+          yield* moveRun(release, hidden.teamId)
+
+          yield* journalAction(child, 'retried', actionAt(711, 'retried', 'run', build))
+          yield* journalAction(child, 'handed_on', actionAt(712, 'handed_on', 'task', hidden.taskId))
+          yield* journalAction(child, 'release', actionAt(713, 'release_checked', 'release', release))
+          yield* journalAction(child, 'mission', actionAt(714, 'mission.status_changed', 'mission', missionId))
+
+          const shown = (reader: string) =>
+            Effect.map(show(subject, reader), view => view.actions.items.map(item => [item.kind, item.subject.id]))
+
+          expect(yield* shown(outsider)).toEqual([['mission.status_changed', missionId]])
+          expect(yield* shown(insider)).toEqual([
+            ['mission.status_changed', missionId],
+            ['release_checked', release],
+            ['handed_on', hidden.taskId],
+            ['retried', build]
+          ])
+        })
+    )
+
+    it.live(
+      "gives a reader outside the private Team that now owns a Release's repository none of the PM's actions about that Release, though its Run is readable",
+      () =>
+        Effect.gen(function* () {
+          yield* seedOnce
+          const missionId = yield* missionOf('Moved repository')
+          const subject = { kind: 'mission', id: missionId } as const
+          const pm = yield* pmRunOf(subject, 800)
+          const child = yield* runLike(pm, 'pm-mission', { parentRunId: pm, missionId })
+          const hidden = yield* privateTeam('HIDB')
+          const release = yield* runLike(pm, 'release')
+          yield* releasedIn('moved-repository', hidden.teamId, release)
+
+          yield* journalAction(
+            child,
+            'release',
+            actionAt(811, 'release_checked', 'release', release, 'Released 1.0.0; no deploys')
+          )
+          yield* journalAction(child, 'mission', actionAt(812, 'mission.status_changed', 'mission', missionId))
+
+          const shown = (reader: string) =>
+            Effect.map(show(subject, reader), view => view.actions.items.map(item => [item.kind, item.subject.id]))
+
+          expect(yield* shown(outsider)).toEqual([['mission.status_changed', missionId]])
+          expect(yield* shown(insider)).toEqual([
+            ['mission.status_changed', missionId],
+            ['release_checked', release]
+          ])
+        })
+    )
+
+    it.live(
+      "gives a reader outside a private Team no reason that names that Team's Run, nor one that tells of the Mission's gate Task in it",
+      () =>
+        Effect.gen(function* () {
+          yield* seedOnce
+          const missionId = yield* missionOf('Named in reasons')
+          const subject = { kind: 'mission', id: missionId } as const
+          const pm = yield* pmRunOf(subject, 900)
+          const child = yield* runLike(pm, 'pm-mission', { parentRunId: pm, missionId })
+          const hidden = yield* privateTeam('HIDC')
+          const build = yield* runLike(pm, 'build')
+          const task = yield* releasedTask(missionId, 901)
+
+          yield* moveRun(build, hidden.teamId, hidden.taskId)
+          yield* db(kitman =>
+            kitman.update(missions).set({ gateTaskId: hidden.taskId }).where(eq(missions.id, missionId))
+          )
+
+          const handedOn = `Build ${build} failed again after its retry, so its Task needs diagnosis`
+          const gateRefused = "Not started: The gate Task's Team has no pickup state"
+
+          yield* journalAction(child, 'handed_on', actionAt(911, 'handed_on', 'task', task, handedOn))
+          yield* journalAction(child, 'gate', actionAt(912, 'gate_not_started', 'mission', missionId, gateRefused))
+
+          const reasons = (reader: string) =>
+            Effect.map(show(subject, reader), view => view.actions.items.map(item => item.reason))
+
+          const outside = yield* reasons(outsider)
+
+          expect(outside.filter(reason => reason.includes(build))).toEqual([])
+          expect(outside).not.toContain(gateRefused)
+          expect(yield* reasons(insider)).toEqual([gateRefused, handedOn])
+        })
+    )
+
+    it.live(
+      "gives a reader outside a private Team none of the Events about that Team's work a PM's Child Run read and journaled",
+      () =>
+        Effect.gen(function* () {
+          yield* seedOnce
+          const missionId = yield* missionOf('Read Events')
+          const subject = { kind: 'mission', id: missionId } as const
+          const pm = yield* pmRunOf(subject, 1000)
+          const child = yield* runLike(pm, 'pm-mission', { parentRunId: pm, missionId })
+          const hidden = yield* privateTeam('HIDD')
+          const build = yield* runLike(pm, 'build')
+
+          yield* moveRun(build, hidden.teamId, hidden.taskId)
+          yield* recordEvent(10_001, 'run.failed', null, { runId: build, loop: 'build' })
+          yield* recordEvent(10_002, 'task.state_changed', hidden.teamId, {})
+          yield* recordEvent(10_003, 'mission.status_changed', null, { missionId })
+
+          for (const [minutes, sequence, kind] of [
+            [1011, 10_001, 'run.failed'],
+            [1012, 10_002, 'task.state_changed'],
+            [1013, 10_003, 'mission.status_changed']
+          ] as const)
+            yield* journalAction(
+              child,
+              `event:${sequence}`,
+              actionAt(minutes, kind, 'mission', missionId, `Read ${kind}`)
+            )
+
+          const kinds = (reader: string) =>
+            Effect.map(show(subject, reader), view => view.actions.items.map(item => item.kind))
+
+          expect(yield* kinds(outsider)).toEqual(['mission.status_changed'])
+          expect(yield* kinds(insider)).toEqual(['mission.status_changed', 'task.state_changed', 'run.failed'])
+        })
+    )
+
+    it.live(
+      "gives a reader outside a private Team none of the PM's actions about a Release Set, Release or failed Release Run that covers that Team's repository",
+      () =>
+        Effect.gen(function* () {
+          yield* seedOnce
+          const missionId = yield* missionOf('Release Sets')
+          const subject = { kind: 'mission', id: missionId } as const
+          const pm = yield* pmRunOf(subject, 1100)
+          const child = yield* runLike(pm, 'pm-mission', { parentRunId: pm, missionId })
+          const hidden = yield* privateTeam('HIDE')
+          const set = yield* runLike(pm, 'release-set')
+          const inSet = yield* runLike(pm, 'release', { parentRunId: set })
+          const cut = yield* runLike(pm, 'release')
+          const failed = yield* runLike(pm, 'release')
+          const { repoBindingId } = yield* releasedIn('set-repository', hidden.teamId, inSet)
+          const { releaseId } = yield* releasedIn('cut-repository', hidden.teamId, cut)
+
+          yield* db(kitman => kitman.update(runs).set({ inputJson: { repoBindingId } }).where(eq(runs.id, failed)))
+
+          yield* journalAction(child, 'set', actionAt(1111, 'release_checked', 'release', set, 'Released 1 of 1'))
+          yield* journalAction(child, 'cut', actionAt(1112, 'release_checked', 'release', releaseId))
+          yield* journalAction(
+            child,
+            'failed',
+            actionAt(1113, 'handed_on', 'release', failed, 'ReleaseFailed: it published no tag')
+          )
+          yield* journalAction(child, 'mission', actionAt(1114, 'mission.status_changed', 'mission', missionId))
+
+          const shown = (reader: string) =>
+            Effect.map(show(subject, reader), view => view.actions.items.map(item => item.subject.id))
+
+          expect(yield* shown(outsider)).toEqual([missionId])
+          expect(yield* shown(insider)).toEqual([missionId, failed, releaseId, set])
+        })
+    )
+
+    it.live(
+      "gives a reader outside a private Team no Event a Child Run read that carries that Team's Task, Run or Deploy under any field",
+      () =>
+        Effect.gen(function* () {
+          yield* seedOnce
+          const missionId = yield* missionOf('Carried ids')
+          const subject = { kind: 'mission', id: missionId } as const
+          const pm = yield* pmRunOf(subject, 1200)
+          const child = yield* runLike(pm, 'pm-mission', { parentRunId: pm, missionId })
+          const hidden = yield* privateTeam('HIDF')
+          const release = yield* runLike(pm, 'release')
+          const deploy = yield* runLike(pm, 'deploy')
+          const { repoBindingId } = yield* releasedIn('deployed-repository', hidden.teamId, release)
+          const deployId = `${id}-hidden-deploy`
+
+          yield* db(kitman =>
+            kitman.update(repoBindings).set({ teamId: null }).where(eq(repoBindings.id, repoBindingId))
+          )
+          yield* moveRun(deploy, hidden.teamId)
+          yield* db(kitman =>
+            kitman.insert(deploys).values({
+              id: deployId,
+              workspaceId,
+              teamId: hidden.teamId,
+              repoBindingId,
+              target: 'production',
+              tag: '1.0.0',
+              status: 'failed',
+              source: 'event',
+              sourceKey: `event:${deployId}`,
+              deployedAt: toDate(wallClockMillis())
+            })
+          )
+          yield* recordEvent(12_001, 'feedback.fixed', null, { missionId, blockerTaskId: hidden.taskId })
+          yield* recordEvent(12_002, 'mission.deploy_finished', null, {
+            missionId,
+            runId: release,
+            deployRunId: deploy
+          })
+          yield* recordEvent(12_003, 'release.finished', null, { missionId, runId: release, taskIds: [hidden.taskId] })
+          yield* recordEvent(12_004, 'release.finished', null, {
+            missionId,
+            runId: release,
+            taskIds: [],
+            deploys: [{ runId: release, deployIds: [deployId] }]
+          })
+          yield* recordEvent(12_005, 'release.finished', null, { missionId, runId: release, taskIds: [] })
+
+          for (const [minutes, sequence] of [
+            [1211, 12_001],
+            [1212, 12_002],
+            [1213, 12_003],
+            [1214, 12_004],
+            [1215, 12_005]
+          ] as const)
+            yield* journalAction(
+              child,
+              `event:${sequence}`,
+              actionAt(minutes, `read ${sequence}`, 'mission', missionId)
+            )
+
+          const kinds = (reader: string) =>
+            Effect.map(show(subject, reader), view => view.actions.items.map(item => item.kind))
+
+          expect(yield* kinds(outsider)).toEqual(['read 12005'])
+          expect(yield* kinds(insider)).toEqual(['read 12005', 'read 12004', 'read 12003', 'read 12002', 'read 12001'])
+        })
+    )
+
+    it.live("gives a reader outside a private Team no reason that names that Team's Run inside punctuation", () =>
+      Effect.gen(function* () {
+        yield* seedOnce
+        const missionId = yield* missionOf('Punctuated reasons')
+        const subject = { kind: 'mission', id: missionId } as const
+        const pm = yield* pmRunOf(subject, 1300)
+        const child = yield* runLike(pm, 'pm-mission', { parentRunId: pm, missionId })
+        const hidden = yield* privateTeam('HIDG')
+        const build = yield* runLike(pm, 'build')
+        const release = yield* runLike(pm, 'release')
+
+        yield* moveRun(build, hidden.teamId, hidden.taskId)
+
+        const reasons = [
+          `Not retried: Kitman refused its retry: Run ${build}.`,
+          `Not retried: Kitman refused its retry: "${build}" is paused`,
+          `Not retried: Kitman refused its retry: \`${build}\` is paused`,
+          `Not retried: Kitman refused its retry: [${build}] is paused`,
+          `Not retried: Kitman refused its retry: '${build}' is paused`
+        ]
+
+        for (const [index, reason] of reasons.entries())
+          yield* journalAction(child, `refused:${index}`, actionAt(1311 + index, 'not_retried', 'run', release, reason))
+
+        yield* journalAction(child, 'mission', actionAt(1320, 'mission.status_changed', 'mission', missionId))
+
+        const shown = (reader: string) =>
+          Effect.map(show(subject, reader), view => view.actions.items.map(item => item.reason))
+
+        expect(yield* shown(outsider)).toEqual(['Because mission.status_changed'])
+        expect(yield* shown(insider)).toEqual(['Because mission.status_changed', ...[...reasons].reverse()])
+      })
+    )
+  })
 
   it.live('reads actions with reasons, newest first, from the journals a pm and a pm-mission testLoop run wrote', () =>
     Effect.gen(function* () {

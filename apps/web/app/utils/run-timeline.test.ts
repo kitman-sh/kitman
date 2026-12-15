@@ -239,6 +239,23 @@ describe('runWaitingReasons', () => {
       'waiting: Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or until 2026-11-28 15:43 UTC'
     )
   })
+
+  test('says queued work waits for disk space on its Runner when paused on disk_low', () => {
+    const waiting = {
+      kind: 'queue',
+      name: 'program',
+      workUnitId: 'unit-1',
+      rank: 'in_progress',
+      position: 2,
+      reason: 'behind 1 Run queued earlier',
+      diskLow: 'Runner "mk-desktop" paused claiming work because its disk is low'
+    } as const
+
+    expect(runWaitingReasons({ ...shown, waiting: [waiting] })).toEqual([
+      'Free disk space on a Runner for program: Runner "mk-desktop" paused claiming work because its disk is low'
+    ])
+    expect(runWaitingLine(waiting)).toBe('waiting: Runner "mk-desktop" paused claiming work because its disk is low')
+  })
 })
 
 describe('evidenceByStep', () => {

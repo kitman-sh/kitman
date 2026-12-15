@@ -50,6 +50,8 @@ export * from './reported-pipeline'
 
 export * from './kitman-approval'
 
+export { settleApprovalQuestionsIn } from './approval-questions'
+
 export * from './steering'
 
 export * from './review-recipient'

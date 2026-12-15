@@ -1,3 +1,4 @@
+import { toIso } from '@kitman/core/time'
 import { type RunnerSignal, RunSettled, UpdateAvailable } from '@kitman/live/rpc/runner'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as BunServices from '@effect/platform-bun/BunServices'
@@ -6,6 +7,7 @@ import { digestSha256 } from '@kitman/core/crypto'
 import { describe, expect, it } from '@effect/vitest'
 import { TestFailure } from '@kitman/core/test-failure'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
+import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
 import * as Deferred from 'effect/Deferred'
 import type * as Duration from 'effect/Duration'
@@ -2726,6 +2728,61 @@ describe('agentStepExecutor', () => {
       )
 
       expect(yield* Deferred.await(offered).pipe(Effect.timeout('5 seconds'))).toBe('2.0.0')
+      yield* Fiber.interrupt(listening)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('sweeps orphaned terminal workspaces periodically and retains failed workspaces within TTL', () =>
+    Effect.gen(function* () {
+      const dropped: string[] = []
+      const done = yield* Deferred.make<void>()
+      let sweeps = 0
+
+      // SAFETY: test double; listening reads only held/drop.
+      const checkouts = {
+        held: Effect.sync(() => ['run-failed', 'run-orphan'].filter(id => !dropped.includes(id))),
+        drop: (runId: string) =>
+          Effect.sync(() => {
+            dropped.push(runId)
+          }).pipe(
+            Effect.andThen(runId === 'run-orphan' ? Deferred.succeed(done, undefined).pipe(Effect.asVoid) : Effect.void)
+          )
+      } as never
+
+      // SAFETY: test double; listening reads only these.
+      const rpc = {
+        settledRuns: () => Effect.succeed([]),
+        settledRunStates: () =>
+          Effect.gen(function* () {
+            sweeps += 1
+            const fresh = toIso(yield* Clock.currentTimeMillis)
+
+            return sweeps === 1
+              ? [{ runId: 'run-failed', status: 'failed' as const, settledAt: fresh }]
+              : [
+                  { runId: 'run-failed', status: 'failed' as const, settledAt: fresh },
+                  { runId: 'run-orphan', status: 'completed' as const, settledAt: fresh }
+                ]
+          }),
+        settledCheckpoints: Effect.succeed([]),
+        forgetCheckpoints: () => Effect.void,
+        listen: () => Effect.never
+      } as never
+
+      const listening = yield* Effect.forkChild(
+        listenForSignals({
+          rpc,
+          runnerReplicaId: 'replica-1',
+          signals: yield* makeReplicaSignals,
+          checkouts,
+          reconnectAfter: '1 second',
+          failedWorkspaceRetentionHours: () => 24,
+          sweepEvery: '20 millis'
+        })
+      )
+
+      yield* Deferred.await(done).pipe(Effect.timeout('5 seconds'))
+      expect(dropped).toEqual(['run-orphan'])
       yield* Fiber.interrupt(listening)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )

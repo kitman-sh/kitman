@@ -637,6 +637,8 @@ type DraftEntry = { readonly name: string; readonly command: string; readonly so
 const entryValue = (
   command: string,
   options: {
+    readonly changedCommand?: string | undefined
+    readonly paths?: readonly string[] | undefined
     readonly directory?: string | undefined
     readonly pipeline?: boolean | undefined
     readonly readsTarget?: boolean | undefined
@@ -644,6 +646,10 @@ const entryValue = (
 ) => {
   const fields = [
     `command: ${quoted(command)}`,
+    ...(options.changedCommand === undefined ? [] : [`changedCommand: ${quoted(options.changedCommand)}`]),
+    ...(options.paths === undefined || options.paths.length === 0
+      ? []
+      : [`paths: [${options.paths.map(quoted).join(', ')}]`]),
     ...(options.directory === undefined ? [] : [`directory: ${quoted(options.directory)}`]),
     ...(options.pipeline === undefined ? [] : [`pipeline: ${options.pipeline}`]),
     ...(options.readsTarget === undefined ? [] : [`readsTarget: ${options.readsTarget}`])
@@ -668,7 +674,12 @@ const block = (key: string, entries: readonly DraftEntry[]) =>
  * approved `start` command is left out, as the config needs its URL.
  */
 const repositoryConfigDraft = (
-  detected: readonly { readonly name: string; readonly command: string; readonly source: string }[],
+  detected: readonly {
+    readonly name: string
+    readonly command: string
+    readonly changedCommand?: string
+    readonly source: string
+  }[],
   approved: readonly ApprovedVerification[]
 ) => {
   const checks: DraftEntry[] = []
@@ -700,7 +711,11 @@ const repositoryConfigDraft = (
 
   for (const check of detected)
     if (!approvedNames.has(check.name))
-      checks.push({ ...check, source: `from ${check.source}`, value: quoted(check.command) })
+      checks.push({
+        ...check,
+        source: `from ${check.source}`,
+        value: entryValue(check.command, { changedCommand: check.changedCommand })
+      })
 
   const text = [
     "import { defineRepository } from '@kitman-sh/sdk/repository'",

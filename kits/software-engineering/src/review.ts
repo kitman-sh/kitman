@@ -1268,6 +1268,7 @@ const promptFor = (
     `Review ${fixRound(input) ? fixTargetOf(input, range) : targetOf(input, range)}`,
     'Give `summary`: one sentence on whether it can merge and what matters most.',
     'Report each problem as a finding: its severity; the file path from the repository root; the line; and the detail. When it is one instance of a class of bug, name every other instance in the diff in its detail. Report nothing you have not checked in the code.',
+    "Rely on Kitman's `verify` Step evidence (and `check_output`) instead of re-running the repository's test suite; only run a targeted check when reproducing a specific finding not covered by the gate.",
     severityPrompt,
     exhaustivePrompt(fixRound(input) ? 'the fix' : 'the change'),
     "What an answer under your brief's Answers so far put out of scope is reported, not missing: do not report it as a finding.",

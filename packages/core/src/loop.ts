@@ -890,7 +890,9 @@ export const RunWaiting = Schema.Union([
     /** When the Step's quota wait ends: none of its Agent's choices can be launched until then, on any Runner or on those online. */
     quotaUntil: Schema.optionalKey(Timestamp),
     /** Why every Runner that could run it takes no work while it drains for an update, and the Runs it waits for. */
-    updating: Schema.optionalKey(Schema.String)
+    updating: Schema.optionalKey(Schema.String),
+    /** Why every Runner that could run it paused claiming because its disk is low. */
+    diskLow: Schema.optionalKey(Schema.String)
   })
 ])
 
@@ -1393,6 +1395,8 @@ export const Question = Schema.Struct({
   responderPolicy: QuestionResponderPolicy,
   /** A PM asked it, of this kind, recommending this for this reason. */
   pm: Schema.optionalKey(PmQuestion),
+  /** The ChangeRequest answering `Approve` approves, or `Request changes` requests changes on, as the person who answers. */
+  changeRequestId: Schema.optionalKey(Id),
   status: QuestionStatus,
   answer: Schema.optionalKey(QuestionAnswer),
   resolutionOutcome: Schema.optionalKey(LoopSafeText),

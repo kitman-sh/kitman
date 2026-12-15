@@ -28,6 +28,7 @@ export type RunnerSettingsForm = {
   checkHosts: string
   checkDockerImage: string
   checkRegistryImage: string
+  failedWorkspaceRetentionHours: string
 }
 
 export const runnerSettingLabels: Record<RunnerSettingName, string> = {
@@ -38,7 +39,8 @@ export const runnerSettingLabels: Record<RunnerSettingName, string> = {
   dockerImage: 'Docker image',
   checkHosts: 'Check hosts',
   checkDockerImage: "Checks' Docker image",
-  checkRegistryImage: "Checks' registry image"
+  checkRegistryImage: "Checks' registry image",
+  failedWorkspaceRetentionHours: 'Failed workspace retention (hours)'
 }
 
 export function runnerSettingsForm(settings: RunnerSettings): RunnerSettingsForm {
@@ -50,7 +52,8 @@ export function runnerSettingsForm(settings: RunnerSettings): RunnerSettingsForm
     dockerImage: settings.dockerImage ?? '',
     checkHosts: settings.checkHosts.join(', '),
     checkDockerImage: settings.checkDockerImage ?? '',
-    checkRegistryImage: settings.checkRegistryImage ?? ''
+    checkRegistryImage: settings.checkRegistryImage ?? '',
+    failedWorkspaceRetentionHours: String(settings.failedWorkspaceRetentionHours)
   }
 }
 
@@ -69,6 +72,13 @@ export const wholeNumberFromText = (text: string) => {
   return Number.isSafeInteger(number) && number >= 1 ? number : undefined
 }
 
+/** A whole number from 0 as typed, or undefined for anything else. */
+export const nonNegativeWholeNumberFromText = (text: string) => {
+  const number = /^\s*\d+\s*$/u.test(text) ? Number(text) : Number.NaN
+
+  return Number.isSafeInteger(number) && number >= 0 ? number : undefined
+}
+
 const verificationConcurrencyFromText = (text: string) => (text.trim() === 'auto' ? 'auto' : wholeNumberFromText(text))
 
 /** Why the form's numbers cannot be saved, by setting; empty when they can. */
@@ -79,6 +89,9 @@ export function runnerSettingsFormRefusals(form: RunnerSettingsForm) {
       : undefined),
     ...(verificationConcurrencyFromText(form.verificationConcurrency) === undefined
       ? { verificationConcurrency: 'Enter a whole number from 1 up.' }
+      : undefined),
+    ...(nonNegativeWholeNumberFromText(form.failedWorkspaceRetentionHours) === undefined
+      ? { failedWorkspaceRetentionHours: 'Enter a whole number from 0 up.' }
       : undefined)
   }
 }
@@ -102,7 +115,9 @@ export function runnerSettingsUpdate(settings: RunnerSettings, form: RunnerSetti
     dockerImage: image(form.dockerImage),
     checkHosts: hosts(form.checkHosts),
     checkDockerImage: image(form.checkDockerImage),
-    checkRegistryImage: image(form.checkRegistryImage)
+    checkRegistryImage: image(form.checkRegistryImage),
+    failedWorkspaceRetentionHours:
+      nonNegativeWholeNumberFromText(form.failedWorkspaceRetentionHours) ?? settings.failedWorkspaceRetentionHours
   }
 
   const update: RunnerSettingsDraft = {}

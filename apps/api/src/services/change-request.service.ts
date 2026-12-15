@@ -59,6 +59,7 @@ import {
   latestReportedPipeline,
   mergedAfter,
   observedChangeRequest,
+  settleApprovalQuestionsIn,
   teamDelivery,
   unannounced
 } from '@kitman/application'
@@ -1622,6 +1623,18 @@ export const ChangeRequestServiceLive = Layer.effect(
                       updatedAt: now
                     }))
                   )
+
+                // Only a person's review settles a human-only Question.
+                if (
+                  actor.actorType === 'human' &&
+                  (review.outcome === 'approved' || review.outcome === 'changes_requested')
+                )
+                  yield* settleApprovalQuestionsIn(tx, {
+                    changeRequestId: changeRequest.id,
+                    outcome: review.outcome,
+                    cause: review.id,
+                    byUserId: actor.actorId
+                  }).pipe(Effect.provideService(Notifications, notifications))
 
                 const details = {
                   changeRequestId: changeRequest.id,

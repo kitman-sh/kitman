@@ -93,6 +93,9 @@ export const proposalPrompt = (grounds: ProposalGrounds, reason: string) =>
     ].join('\n')
   ].join('\n\n')
 
+/** Why a PM does not shape a Vision without measures: it ranks Missions by them. */
+const unmeasuredReason = 'Its Vision has no measures to rank Missions by: add measures, then ask it to shape'
+
 const missionOf = (entry: typeof NewMission.Type | typeof ReviseMission.Type) => ({
   name: entry.name,
   promise: entry.promise,
@@ -104,10 +107,11 @@ const missionOf = (entry: typeof NewMission.Type | typeof ReviseMission.Type) =>
 })
 
 /**
- * One shape of the Vision, journaled under `key`: it reads what to shape from and, while the Vision is active, asks the
- * PM, files each New entry, revising an open Proposal of ours with the same name instead, revises each Revise entry and
- * withdraws each Withdraw, then records the shape. A shape that fails, and an entry Kitman refuses, are journaled and
- * leave the PM driving; a failed shape records nothing, so the next one reads since the last that finished.
+ * One shape of the Vision, journaled under `key`: it reads what to shape from and, while the Vision is active and has
+ * measures, asks the PM, files each New entry, revising an open Proposal of ours with the same name instead, revises each
+ * Revise entry and withdraws each Withdraw, then records the shape. A Vision without measures is journaled as
+ * shape_skipped and a shape with no entries as proposed_nothing. A shape that fails, and an entry Kitman refuses, are
+ * journaled and leave the PM driving; a failed shape records nothing, so the next one reads since the last that finished.
  */
 export const proposeMissions = (visionId: string, key: string, reason: string, at?: string) =>
   Effect.gen(function* () {
@@ -119,6 +123,13 @@ export const proposeMissions = (visionId: string, key: string, reason: string, a
       action(name, { v: 1, kind, subject, reason: why, ...(at === undefined ? undefined : { at }) })
 
     const vision = { type: 'vision', id: visionId } as const
+
+    if (read.measures.length === 0) {
+      yield* journal(`shape_skipped:${key}`, 'shape_skipped', vision, unmeasuredReason)
+
+      return read
+    }
+
     const proposal = (id: string) => ({ type: 'proposal', id }) as const
 
     const ranked = yield* pm(`shape:${key}`, { prompt: proposalPrompt(read, reason), output: RankedMissions }).pipe(
@@ -132,6 +143,14 @@ export const proposeMissions = (visionId: string, key: string, reason: string, a
     )
 
     if (Option.isNone(ranked)) return read
+
+    if (ranked.value.entries.length === 0)
+      yield* journal(
+        `proposed_nothing:${key}`,
+        'proposed_nothing',
+        vision,
+        'It judged that no Mission would serve its measures'
+      )
 
     const ours = new Map(read.proposals.filter(open => open.ours).map(open => [open.mission.name, open.proposalId]))
 

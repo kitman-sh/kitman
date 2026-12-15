@@ -323,6 +323,13 @@
           "pm": false
         }
       },
+      "mission_catch_up/caught-up/1": {
+        "_tag": "Success",
+        "value": {
+          "failedRuns": [],
+          "openQuestions": []
+        }
+      },
       "start_gate/gate/1": {
         "_tag": "Success",
         "value": {
@@ -645,6 +652,10 @@
     },
     "pmRun": {
       "pm": false
+    },
+    "caughtUp": {
+      "failedRuns": [],
+      "openQuestions": []
     },
     "gate": {
       "_tag": "Started",
@@ -1136,6 +1147,15 @@
       "status": "succeeded",
       "result": {
         "pm": false
+      }
+    },
+    {
+      "name": "caught-up",
+      "kind": "mission_catch_up",
+      "status": "succeeded",
+      "result": {
+        "failedRuns": [],
+        "openQuestions": []
       }
     },
     {

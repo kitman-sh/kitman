@@ -177,6 +177,18 @@ async function save() {
       <UFormField label="Checks' registry image" description="The registry:3 image a pipeline check pulls through.">
         <UInput v-model="form.checkRegistryImage" aria-label="Checks' registry image" class="w-full" placeholder="None" />
       </UFormField>
+      <UFormField
+        label="Failed workspace retention (hours)"
+        description="Hours to keep a failed Run's workspace for debugging before deleting it; 0 deletes it immediately."
+        :error="refusals.failedWorkspaceRetentionHours"
+      >
+        <UInput
+          v-model="form.failedWorkspaceRetentionHours"
+          inputmode="numeric"
+          aria-label="Failed workspace retention (hours)"
+          class="w-full"
+        />
+      </UFormField>
       <div class="sm:col-span-2">
         <UButton
           type="submit"
@@ -225,6 +237,10 @@ async function save() {
       <div>
         <dt>Checks' registry image</dt>
         <dd>{{ shownRunnerSetting(settings.checkRegistryImage) }}</dd>
+      </div>
+      <div>
+        <dt>Failed workspace retention (hours)</dt>
+        <dd>{{ settings.failedWorkspaceRetentionHours }}</dd>
       </div>
     </dl>
 

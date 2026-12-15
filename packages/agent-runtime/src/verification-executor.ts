@@ -86,16 +86,23 @@ import {
 import { startHalfCloseDecoder } from './half-close-relay'
 import { helperScriptPath } from './helper-scripts'
 import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
-import { runCommand, runShell, withoutPreloads, type OutputSink, type ProcessResult } from './command'
+import { runCommand, runProcess, withoutPreloads, type OutputSink, type ProcessResult } from './command'
 import type { DockerSandbox } from './docker-sandbox'
 import { runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } from './sandbox-command'
 import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { isJsonObject, type JsonValue } from '@kitman/core/runtime-type'
 import { inheritedEnvironment, srtCacheEnvironment, srtInheritedEnv, type SrtCommand } from './srt-sandbox'
+import { runnerPackageCacheEnvironment } from './package-cache'
 import { programLease, rpcRunFiles, uploadRunFile } from '@kitman-sh/sdk/program'
 import { tempDirectoryScoped } from './temp-directory'
 import type * as Scope from 'effect/Scope'
+import {
+  verificationBudgetEnvironment,
+  wrapArgvWithSystemdBudget,
+  type VerificationBudget,
+  type VerificationSystemdOptions
+} from './resource-budget'
 import { threadBudgetCollision, threadBudgetEnvironment } from './thread-budget'
 import { jsonFromJsonc } from './jsonc'
 import { setupSteps, type SetupStep } from './repository-conventions'
@@ -323,23 +330,34 @@ const checkSandboxPolicy = (
   cache: string,
   checkDirectories: readonly string[],
   postgresHosts: readonly string[],
-  docker?: CheckDaemon
+  docker?: CheckDaemon,
+  packageCacheDir?: string
 ): AgentSandboxPolicy => ({
   ...runnerStateSandboxPolicy(sandbox.runner, [
     repositoryClone(sandbox.runner.workRoot, work.repoBinding.id),
     checkout,
+    ...(packageCacheDir === undefined ? [] : [packageCacheDir]),
     ...(sandbox.readable ?? []),
     ...(docker === undefined ? [] : [docker.clientDir]),
     ...(docker?.route.kind === 'relay' ? docker.route.encoder : [])
   ]),
-  writablePaths: [checkout, cache, ...checkDirectories, ...(docker === undefined ? [] : [docker.clientDir])],
+  writablePaths: [
+    checkout,
+    cache,
+    ...(packageCacheDir === undefined ? [] : [packageCacheDir]),
+    ...checkDirectories,
+    ...(docker === undefined ? [] : [docker.clientDir])
+  ],
   network: verificationNetworkAllowlist({
     apiUrl: sandbox.apiUrl,
     storageOrigin: work.storageOrigin,
     repoBindingHost: work.repoBinding.host,
     hosts: [...(sandbox.hosts ?? []), ...(work.hosts ?? []), ...postgresHosts]
   }),
-  environment: srtCacheEnvironment(cache)
+  environment: {
+    ...srtCacheEnvironment(cache),
+    ...(packageCacheDir === undefined ? undefined : runnerPackageCacheEnvironment(packageCacheDir))
+  }
 })
 
 /**
@@ -358,7 +376,10 @@ const checkRunner =
     cache: string,
     inherited: Readonly<Record<string, string>>,
     threadBudget: number | undefined,
-    hostDocker: HostDocker | undefined
+    hostDocker: HostDocker | undefined,
+    budget?: VerificationBudget,
+    systemdScope?: VerificationSystemdOptions,
+    packageCacheDir?: string
   ) =>
   (checkout: string) =>
   ({
@@ -382,24 +403,36 @@ const checkRunner =
 
         const ownTmp = declaredTmp === undefined ? checkTmp : undefined
         const gitEnvironment = runnerGitConfig === true ? { GIT_TERMINAL_PROMPT: '0' } : checkGitEnvironment
+        const onHost = sandbox === undefined || sandbox.backend === undefined
+        const hostEnv = onHost ? hostCheckEnvironment(docker) : undefined
+
+        const existingNodeOptions =
+          declared['NODE_OPTIONS'] ?? (onHost ? hostEnv?.['NODE_OPTIONS'] : inherited['NODE_OPTIONS'])
+
+        const budgetEnv =
+          budget !== undefined
+            ? verificationBudgetEnvironment(budget, existingNodeOptions)
+            : threadBudgetEnvironment(threadBudget)
 
         const env = {
           ...declared,
-          ...threadBudgetEnvironment(threadBudget),
+          ...budgetEnv,
           ...gitEnvironment,
           KITMAN_RUN_FILES_DIR: filesDir
         }
 
         const output = onOutput === undefined ? undefined : { onOutput }
 
-        if (sandbox === undefined || sandbox.backend === undefined) {
+        if (onHost) {
           const placedDocker = docker === undefined && hostDocker !== undefined ? yield* hostDocker(work.id) : {}
+          const argv = wrapArgvWithSystemdBudget(['sh', '-c', command], budget, systemdScope)
 
-          return yield* runShell(command, {
+          return yield* runProcess(argv, {
             cwd,
             extendEnv: false,
             env: {
-              ...hostCheckEnvironment(docker),
+              ...hostEnv,
+              ...(packageCacheDir === undefined ? undefined : runnerPackageCacheEnvironment(packageCacheDir)),
               ...placedDocker,
               ...env,
               TMPDIR: checkTmp,
@@ -427,7 +460,8 @@ const checkRunner =
           cache,
           ownTmp === undefined ? [filesDir] : [filesDir, ownTmp],
           [...route.hosts, ...daemon.hosts],
-          docker
+          docker,
+          packageCacheDir
         )
 
         const [tunnel, ...innerTunnels] = [route.tunnel, daemon.tunnel].filter(script => script !== undefined)
@@ -1150,7 +1184,8 @@ const runChecks = <E, R>(
   run: (call: CheckCall) => Effect.Effect<ProcessResult, E, R>,
   keeper: { readonly keep: CheckFileKeeper; readonly prefix: string } | undefined,
   services: CheckServices,
-  setup: SetupStep | undefined
+  setup: SetupStep | undefined,
+  warmBase?: { readonly repoBindingId: string; readonly checkouts: RunCheckouts }
 ) =>
   Effect.gen(function* () {
     const due = checks.filter(
@@ -1158,7 +1193,29 @@ const runChecks = <E, R>(
     )
 
     if (due.length === 0) return []
-    yield* installIn(worktree, run, setup)
+
+    const setupKey = setup === undefined ? 'default' : `${setup.workingDirectory ?? '.'}:${setup.command}`
+    const seeded = warmBase?.checkouts.seededInfo(worktree)
+    const exactSeeded = seeded?.seeded === true && seeded.exact && seeded.setupKey === setupKey
+
+    if (!exactSeeded) {
+      yield* installIn(worktree, run, setup)
+
+      if (warmBase !== undefined) {
+        yield* Effect.gen(function* () {
+          const revision = (yield* runCommand('git', ['-C', worktree, 'rev-parse', 'HEAD'])).trim()
+
+          if (revision !== '')
+            yield* warmBase.checkouts.warmBases.saveBase({
+              repoBindingId: warmBase.repoBindingId,
+              worktree,
+              revision,
+              setupKey
+            })
+        }).pipe(Effect.ignore)
+      }
+    }
+
     const postgres = yield* startedCheckPostgres(worktree, services, run, due)
 
     return yield* Effect.forEach(due, check => runCheck(worktree, check, run, keeper, services, postgres))
@@ -1210,6 +1267,10 @@ export const runLocalChecks = (input: {
   readonly repositoryHost: string | undefined
   readonly sandbox?: VerificationSandbox
   readonly postgres?: StartCheckPostgres
+  readonly threadBudget?: number | undefined
+  readonly budget?: VerificationBudget | undefined
+  readonly systemdScope?: VerificationSystemdOptions | undefined
+  readonly hostDocker?: HostDocker | undefined
   readonly onCheck?: (check: RepositoryCheck) => Effect.Effect<void>
   /** Each command's output as it prints it, with the `secrets` values replaced. */
   readonly onOutput?: (text: string) => Effect.Effect<void>
@@ -1220,7 +1281,18 @@ export const runLocalChecks = (input: {
     const cache = yield* tempDirectoryScoped(fs, { prefix: 'kitman-verify-cache-' })
     const inherited = yield* inheritedEnvironment(srtInheritedEnv)
     const work = { id, repoBinding: { id: 'local', host: input.repositoryHost }, hosts: input.network }
-    const run = checkRunner(work, input.sandbox, cache, inherited, undefined, undefined)(input.checkout)
+
+    const run = checkRunner(
+      work,
+      input.sandbox,
+      cache,
+      inherited,
+      input.threadBudget,
+      input.hostDocker,
+      input.budget,
+      input.systemdScope
+    )(input.checkout)
+
     const { onOutput } = input
     const exposed = Object.values(input.secrets)
 
@@ -1897,7 +1969,13 @@ const removeUntracked = (worktree: string, files: readonly string[]) =>
  * checks.
  */
 export const afterMergeRunner =
-  (sandbox: VerificationSandbox | undefined, threadBudget?: number, hostDocker?: HostDocker): AfterMergeRun =>
+  (
+    sandbox: VerificationSandbox | undefined,
+    threadBudget?: number,
+    hostDocker?: HostDocker,
+    budget?: VerificationBudget,
+    systemdScope?: VerificationSystemdOptions
+  ): AfterMergeRun =>
   (work, worktree, command, args, setup) =>
     Effect.gen(function* () {
       const { repoBinding } = work
@@ -1924,7 +2002,9 @@ export const afterMergeRunner =
         cache,
         inherited,
         threadBudget,
-        hostDocker
+        hostDocker,
+        budget,
+        systemdScope
       )(worktree)
 
       yield* installIn(worktree, run, setup)
@@ -2333,8 +2413,14 @@ export const verificationExecutor =
     readonly revocationEvery?: Duration.Input
     /** The threads each check may use; this host's budget at concurrency 1 by default. */
     readonly threadBudget?: number | undefined
+    /** Per-verification CPU, RAM, and worker budget enforced via env vars and (on Linux) systemd scopes. */
+    readonly budget?: VerificationBudget | undefined
+    /** Linux systemd user scope options for enforcing `CPUQuota`/`MemoryHigh`/`MemoryMax` on verification checks. */
+    readonly systemdScope?: VerificationSystemdOptions | undefined
     /** Where a check or deploy script on the host, other than a pipeline check, sends its Docker clients; the host's Docker by default. */
     readonly hostDocker?: HostDocker
+    /** Runner-scoped package manager cache directory shared across checks on the same filesystem. */
+    readonly packageCacheDir?: string
   }) =>
   (work: VerificationWorkUnit) =>
     Effect.gen(function* () {
@@ -2352,7 +2438,17 @@ export const verificationExecutor =
 
       // A check or command may also reach the hosts the base branch's Repository Profile names.
       const hostedRunner = (network: readonly string[]) =>
-        checkRunner(withHosts(work, network), input.sandbox, cache, inherited, threadBudget, input.hostDocker)
+        checkRunner(
+          withHosts(work, network),
+          input.sandbox,
+          cache,
+          inherited,
+          threadBudget,
+          input.hostDocker,
+          input.budget,
+          input.systemdScope,
+          input.packageCacheDir
+        )
 
       const checkouts = runCheckouts(input.rootDir, input.gitCredentials)
 
@@ -2609,6 +2705,8 @@ export const verificationExecutor =
         entry => !(comparable && entry.tree === headTree && entry.unjudgedFailure === true && usesServices(entry))
       )
 
+      const warmBaseContext = { repoBindingId: work.repoBinding.id, checkouts }
+
       const firstHead = yield* runChecks(
         head,
         checks,
@@ -2617,7 +2715,8 @@ export const verificationExecutor =
         runChecksIn(head),
         keeper(''),
         services(work.id),
-        atBase.setup
+        atBase.setup,
+        warmBaseContext
       ).pipe(Effect.scoped)
 
       const failedOnPostgres = firstHead.filter(
@@ -2640,7 +2739,8 @@ export const verificationExecutor =
             runChecksIn(baseline),
             keeper('baseline-'),
             services(`${work.id}-baseline`),
-            atBase.setup
+            atBase.setup,
+            warmBaseContext
           ).pipe(Effect.scoped)
         : []
 

@@ -103,10 +103,103 @@ const CreateObject = Schema.NullishOr(JsonObject)
 
 const CgroupParentField = Schema.NullishOr(Schema.String)
 
+const NumberField = Schema.NullishOr(Schema.Finite)
+
+const HostConfigLimits = Schema.Struct({
+  CpuQuota: Schema.optionalKey(NumberField),
+  CpuPeriod: Schema.optionalKey(NumberField),
+  NanoCpus: Schema.optionalKey(NumberField),
+  Memory: Schema.optionalKey(NumberField)
+})
+
+const decodeHostConfigLimits = Schema.decodeUnknownOption(HostConfigLimits)
+
+type JsonRecord = (typeof JsonObject)['Type']
+
+const defaultCpuPeriod = 100_000
+
+const nanoCpusPerCore = 1_000_000_000
+
+/** Default Docker container CPU (`HostConfig.NanoCpus`) and memory (`HostConfig.Memory`) caps injected by the proxy. */
+export type ContainerResourceLimits = {
+  /** CPU limit in nanocpus (1 CPU = 1e9). */
+  readonly nanoCpus?: number | undefined
+  /** Memory limit in bytes. */
+  readonly memoryBytes?: number | undefined
+}
+
+const hasResourceLimits = (limits: ContainerResourceLimits | undefined) =>
+  limits !== undefined &&
+  ((limits.nanoCpus !== undefined && limits.nanoCpus > 0) ||
+    (limits.memoryBytes !== undefined && limits.memoryBytes > 0))
+
+type HostConfigPatch = {
+  CgroupParent?: string
+  CpuQuota?: number
+  NanoCpus?: number
+  Memory?: number
+}
+
+const boundedHostConfig = (
+  currentHostConfig: JsonRecord,
+  cgroupParent: string | undefined,
+  resourceLimits: ContainerResourceLimits | undefined
+): JsonRecord | undefined => {
+  const limits = decodeHostConfigLimits(currentHostConfig)
+
+  if (Option.isNone(limits)) return undefined
+
+  const patches: HostConfigPatch = {}
+
+  if (cgroupParent !== undefined) patches.CgroupParent = cgroupParent
+
+  if (resourceLimits?.nanoCpus !== undefined && resourceLimits.nanoCpus > 0) {
+    const budgetNanoCpus = Math.floor(resourceLimits.nanoCpus)
+    const existingQuota = limits.value.CpuQuota
+    const existingPeriod = limits.value.CpuPeriod
+    const existingNano = limits.value.NanoCpus
+
+    if (existingQuota !== undefined && existingQuota !== null && existingQuota > 0) {
+      const period =
+        existingPeriod !== undefined && existingPeriod !== null && existingPeriod > 0
+          ? existingPeriod
+          : defaultCpuPeriod
+
+      const budgetQuota = Math.max(1_000, Math.floor((budgetNanoCpus / nanoCpusPerCore) * period))
+
+      if (existingQuota > budgetQuota) patches.CpuQuota = budgetQuota
+    } else if (
+      existingNano === undefined ||
+      existingNano === null ||
+      existingNano <= 0 ||
+      existingNano > budgetNanoCpus
+    ) {
+      patches.NanoCpus = budgetNanoCpus
+    }
+  }
+
+  if (resourceLimits?.memoryBytes !== undefined && resourceLimits.memoryBytes > 0) {
+    const budgetMemory = Math.floor(resourceLimits.memoryBytes)
+    const existingMemory = limits.value.Memory
+
+    if (
+      existingMemory === undefined ||
+      existingMemory === null ||
+      existingMemory <= 0 ||
+      existingMemory > budgetMemory
+    ) {
+      patches.Memory = budgetMemory
+    }
+  }
+
+  return Object.keys(patches).length === 0 ? undefined : { ...currentHostConfig, ...patches }
+}
+
 const labelledAndPlaced = (
   body: Buffer,
   labels: Readonly<Record<string, string>>,
-  cgroupParent: string | undefined
+  cgroupParent: string | undefined,
+  resourceLimits?: ContainerResourceLimits
 ) => {
   const parsed = Schema.decodeOption(CreateBody)(body.toString())
 
@@ -116,11 +209,19 @@ const labelledAndPlaced = (
 
   const hostConfig = Schema.decodeUnknownOption(CreateObject)(parsed.value['HostConfig'])
 
+  const needsHostConfig = cgroupParent !== undefined || hasResourceLimits(resourceLimits)
+
   // Docker refuses these; rewriting them would let the create through.
   const refused =
     Option.isNone(current) ||
-    (cgroupParent !== undefined &&
-      (Option.isNone(hostConfig) || !Schema.is(CgroupParentField)(hostConfig.value?.['CgroupParent'])))
+    (needsHostConfig &&
+      (Option.isNone(hostConfig) ||
+        (cgroupParent !== undefined && !Schema.is(CgroupParentField)(hostConfig.value?.['CgroupParent'])) ||
+        (hasResourceLimits(resourceLimits) &&
+          (!Schema.is(NumberField)(hostConfig.value?.['NanoCpus']) ||
+            !Schema.is(NumberField)(hostConfig.value?.['Memory']) ||
+            !Schema.is(NumberField)(hostConfig.value?.['CpuQuota']) ||
+            !Schema.is(NumberField)(hostConfig.value?.['CpuPeriod'])))))
 
   if (refused) return body
 
@@ -128,15 +229,17 @@ const labelledAndPlaced = (
 
   const labelling = Object.keys(labels).length > 0 && !(handedOnDockerLabel in given)
 
-  if (!labelling && cgroupParent === undefined) return body
+  const updatedHostConfig = needsHostConfig
+    ? boundedHostConfig(Option.getOrUndefined(hostConfig) ?? {}, cgroupParent, resourceLimits)
+    : undefined
+
+  if (!labelling && updatedHostConfig === undefined) return body
 
   return Buffer.from(
     JSON.stringify({
       ...parsed.value,
       ...(labelling ? { Labels: { ...given, ...labels } } : undefined),
-      ...(cgroupParent === undefined
-        ? undefined
-        : { HostConfig: { ...Option.getOrUndefined(hostConfig), CgroupParent: cgroupParent } })
+      ...(updatedHostConfig === undefined ? undefined : { HostConfig: updatedHostConfig })
     })
   )
 }
@@ -186,7 +289,7 @@ type State =
 export const labelDockerRequests = (
   labels: Readonly<Record<string, string>>,
   answer: (reply: Buffer) => void = () => undefined,
-  options: { readonly cgroupParent?: string } = {}
+  options: { readonly cgroupParent?: string; readonly resourceLimits?: ContainerResourceLimits } = {}
 ) => {
   let pending: Buffer = Buffer.alloc(0)
   let state: State = { kind: 'head' }
@@ -313,7 +416,12 @@ export const labelDockerRequests = (
         const body =
           kind === 'exec'
             ? decoded.body
-            : labelledAndPlaced(decoded.body, labels, kind === 'container-create' ? options.cgroupParent : undefined)
+            : labelledAndPlaced(
+                decoded.body,
+                labels,
+                kind === 'container-create' ? options.cgroupParent : undefined,
+                kind === 'container-create' ? options.resourceLimits : undefined
+              )
 
         const lines = head.lines.filter(
           (line, index) => index === 0 || !/^(content-length|transfer-encoding)\s*:/i.test(line)
@@ -348,6 +456,7 @@ export const serveStepDocker = (input: {
   readonly socket: string
   readonly labels: Readonly<Record<string, string>>
   readonly cgroupParent?: string
+  readonly resourceLimits?: ContainerResourceLimits
 }) =>
   Effect.acquireRelease(
     Effect.callback<{ server: net.Server; open: Set<net.Socket> }, Error>(resume => {
@@ -357,7 +466,8 @@ export const serveStepDocker = (input: {
         const upstream = net.connect({ path: input.upstream, allowHalfOpen: true })
 
         const labeller = labelDockerRequests(input.labels, reply => client.write(reply), {
-          ...(input.cgroupParent === undefined ? undefined : { cgroupParent: input.cgroupParent })
+          ...(input.cgroupParent === undefined ? undefined : { cgroupParent: input.cgroupParent }),
+          ...(input.resourceLimits === undefined ? undefined : { resourceLimits: input.resourceLimits })
         })
 
         for (const connection of [client, upstream]) {
@@ -405,8 +515,16 @@ export type StepContainers = {
  * found, where it says, and notes there when one cannot have its proxy. Without a Docker on a Unix socket they reach
  * Docker directly.
  */
+export type DockerStepContainerOptions = {
+  /** Default container CPU/RAM limits for containers created by agent Steps. */
+  readonly stepLimits?: () => ContainerResourceLimits | undefined
+  /** Default container CPU/RAM limits for containers created by host checks. */
+  readonly checkLimits?: () => ContainerResourceLimits | undefined
+}
+
 export const dockerStepContainers = (
-  placement?: RunnerContainers
+  placement?: RunnerContainers,
+  options?: DockerStepContainerOptions
 ): Effect.Effect<StepContainers, never, FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -470,11 +588,15 @@ export const dockerStepContainers = (
       )
 
     // The daemon is asked for at each launch, so a Docker context switched as the Runner runs takes the next one there.
-    const proxied = (labels: Readonly<Record<string, string>>, of: string) =>
+    const proxied = (labels: Readonly<Record<string, string>>, of: string, resourceLimits?: ContainerResourceLimits) =>
       Effect.gen(function* () {
         const { socket: upstream, cgroupParent } = yield* target
 
-        if (upstream === undefined || (Object.keys(labels).length === 0 && cgroupParent === undefined)) return {}
+        if (
+          upstream === undefined ||
+          (Object.keys(labels).length === 0 && cgroupParent === undefined && !hasResourceLimits(resourceLimits))
+        )
+          return {}
 
         return yield* Effect.gen(function* () {
           const dir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-docker-' })
@@ -483,7 +605,8 @@ export const dockerStepContainers = (
             upstream,
             socket: `${dir}/docker.sock`,
             labels,
-            ...(cgroupParent === undefined ? undefined : { cgroupParent })
+            ...(cgroupParent === undefined ? undefined : { cgroupParent }),
+            ...(resourceLimits === undefined ? undefined : { resourceLimits })
           })
 
           return { DOCKER_HOST: `unix://${socket}` }
@@ -492,9 +615,13 @@ export const dockerStepContainers = (
 
     return {
       environment: (runnerId, attemptId) =>
-        proxied({ [stepAttemptDockerLabel(attemptId)]: '', [stepRunnerDockerLabel(runnerId)]: '' }, attemptId),
+        proxied(
+          { [stepAttemptDockerLabel(attemptId)]: '', [stepRunnerDockerLabel(runnerId)]: '' },
+          attemptId,
+          options?.stepLimits?.()
+        ),
       // Unlabelled: a check's and a deploy's containers are not a Step's to reap.
-      checkEnvironment: checkId => proxied({}, checkId),
+      checkEnvironment: checkId => proxied({}, checkId, options?.checkLimits?.()),
       // Networks and volumes after the containers that use them.
       remove: label =>
         Effect.flatMap(endpoint, found =>
@@ -525,25 +652,76 @@ const gib = 1024 ** 3
 
 const shown = (bytes: number) => `${(bytes / gib).toFixed(1)} GiB`
 
-/** The Runner Problem for a filesystem with less free than 10 GiB or a tenth of it, whichever is less. */
-export const diskSpaceProblem = (disks: readonly DiskSpace[]): RunnerProblemReport | undefined => {
-  const full = disks.filter(disk => disk.available < Math.min(10 * gib, disk.size / 10))
+export type DiskSpaceTier = 'ok' | 'disk_nearly_full' | 'disk_low'
 
-  if (full.length === 0) return undefined
+export type DiskSpaceAssessment = {
+  readonly tier: DiskSpaceTier
+  readonly problem: RunnerProblemReport | undefined
+}
 
-  const message = `The disk is nearly full, so checks and Steps may fail on it: ${full
+/**
+ * Concurrency-scaled two-tier disk thresholds for a disk, capped for small disks:
+ * - warn (`disk_nearly_full`): min(max(15 GiB, concurrency * 5 GiB), disk.size * 0.15)
+ * - pause (`disk_low`):        min(max(10 GiB, concurrency * 3 GiB), disk.size * 0.10)
+ */
+export const diskSpaceThresholds = (disk: Pick<DiskSpace, 'size'>, concurrency = 1) => {
+  const slots = Math.max(1, Math.trunc(concurrency))
+
+  return {
+    warn: Math.min(Math.max(15 * gib, slots * 5 * gib), disk.size * 0.15),
+    low: Math.min(Math.max(10 * gib, slots * 3 * gib), disk.size * 0.1)
+  }
+}
+
+const describeDisks = (disks: readonly DiskSpace[]) =>
+  disks
     .map(
       disk =>
         `${shown(disk.available)} free of ${shown(disk.size)} where ${disk.paths.join(', ')} ${disk.paths.length === 1 ? 'is' : 'are'}`
     )
-    .join('; ')}.`
+    .join('; ')
 
-  return {
-    code: 'disk_nearly_full',
-    message: message.length <= 500 ? message : `${message.slice(0, 499)}…`,
-    fix: "Free space on the Runner's host, such as with `docker container prune`, `docker volume prune` and `docker image prune` for what nothing uses, or give it a larger disk."
-  }
+const clampDiskMessage = (message: string) => (message.length <= 500 ? message : `${message.slice(0, 499)}…`)
+
+const diskSpaceFix =
+  "Free space on the Runner's host, such as with `docker container prune`, `docker volume prune` and `docker image prune` for what nothing uses, or give it a larger disk."
+
+/** Two-tier concurrency-scaled disk guard: pauses claiming on `disk_low`, warns on `disk_nearly_full`. */
+export const assessDiskSpace = (disks: readonly DiskSpace[], concurrency = 1): DiskSpaceAssessment => {
+  const low = disks.filter(disk => disk.available < diskSpaceThresholds(disk, concurrency).low)
+
+  if (low.length > 0)
+    return {
+      tier: 'disk_low',
+      problem: {
+        code: 'disk_low',
+        message: clampDiskMessage(
+          `The disk is too low, so this Runner paused claiming new work until free space recovers: ${describeDisks(low)}.`
+        ),
+        fix: diskSpaceFix
+      }
+    }
+
+  const nearlyFull = disks.filter(disk => disk.available < diskSpaceThresholds(disk, concurrency).warn)
+
+  if (nearlyFull.length > 0)
+    return {
+      tier: 'disk_nearly_full',
+      problem: {
+        code: 'disk_nearly_full',
+        message: clampDiskMessage(
+          `The disk is nearly full, so checks and Steps may fail on it: ${describeDisks(nearlyFull)}.`
+        ),
+        fix: diskSpaceFix
+      }
+    }
+
+  return { tier: 'ok', problem: undefined }
 }
+
+/** The Runner Problem for a filesystem below its concurrency-scaled warn or pause threshold. */
+export const diskSpaceProblem = (disks: readonly DiskSpace[], concurrency = 1): RunnerProblemReport | undefined =>
+  assessDiskSpace(disks, concurrency).problem
 
 /** The disks `paths` are on, from `df`'s POSIX lines in KiB, one per filesystem; a missing path is left out. */
 export const diskSpaceFromDf = (listing: string, paths: readonly string[]): DiskSpace[] => {

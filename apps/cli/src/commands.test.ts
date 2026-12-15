@@ -3920,15 +3920,16 @@ describe('herdrRunnerRootDir', () => {
     })
   )
 
-  it.effect('reads KITMAN_HERDR_ROOT_DIR, else the home directory', () =>
+  it.effect('reads KITMAN_HERDR_ROOT_DIR, KITMAN_HOME, else ~/.kitman/runner/data', () =>
     Effect.gen(function* () {
       const root = (env: Record<string, string>) =>
         herdrRunnerRootDir.pipe(
           Effect.provide(Layer.merge(ConfigProvider.layer(ConfigProvider.fromEnv({ env })), BunServices.layer))
         )
 
-      expect(yield* root({ KITMAN_HERDR_ROOT_DIR: '/srv/runner' })).toBe('/srv/runner')
-      expect(yield* root({ HOME: '/home/me' })).toBe('/home/me/.kitman-herdr-runner')
+      expect(yield* root({ KITMAN_HERDR_ROOT_DIR: '/srv/runner' })).toBe('/srv/runner/.kitman')
+      expect(yield* root({ KITMAN_HOME: '/srv/kitman', HOME: '/home/me' })).toBe('/srv/kitman/runner/data')
+      expect(yield* root({ HOME: '/home/me' })).toBe('/home/me/.kitman/runner/data')
     })
   )
 })

@@ -27,7 +27,7 @@ export function runnerStateLabel(runner: Runner, options: KitmanDateOptions = {}
         ? 'Offline'
         : `Went offline ${kitmanTimestamp(runner.state.since, options).label}`
     case 'needs_attention':
-      return 'Needs attention'
+      return runner.state.problems.some(problem => problem.code === 'disk_low') ? 'Paused: low disk' : 'Needs attention'
   }
 }
 

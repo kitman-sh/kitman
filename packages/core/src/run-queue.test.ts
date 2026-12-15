@@ -7,6 +7,7 @@ import {
   reasonWithSlotsHeld,
   slotsHeld,
   unrunnableWords,
+  diskLowWords,
   updateDrainWords,
   type QueuedWork
 } from './run-queue'
@@ -312,6 +313,24 @@ describe('work waiting while its Runners drain for an update', () => {
       ])
     ).toBe(
       'Runner "laptop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build and 2 other Runs finish, or until 2026-11-28 15:43 UTC; Runner "ci" is draining to update to kitman 0.14.2: it takes no work until 1 other Run finishes, or until 2026-11-28 15:43 UTC'
+    )
+  })
+})
+
+describe('work waiting while its Runners paused claiming because disk is low', () => {
+  test('says the Runner paused claiming because its disk is low instead of its queue position', () => {
+    expect(
+      queueWords({
+        position: 2,
+        reason: 'behind 1 Run queued earlier',
+        diskLow: diskLowWords([{ name: 'mk-desktop' }])
+      })
+    ).toBe('Runner "mk-desktop" paused claiming work because its disk is low')
+  })
+
+  test('names multiple Runners paused because their disks are low', () => {
+    expect(diskLowWords([{ name: 'laptop' }, { name: 'ci' }])).toBe(
+      'Runners "laptop" and "ci" paused claiming work because their disks are low'
     )
   })
 })

@@ -15792,6 +15792,107 @@ contract('ProgramRunStore journal against Postgres', () => {
         })
       )
 
+      it.live(
+        "missionCatchUp reads, for a PM turned on over its Mission, each Task's latest Run that failed and each open Question",
+        () =>
+          Effect.gen(function* () {
+            yield* run(seedSubjects)
+            const failedTask = yield* run(seededTask(`${id}-team`, 'GRT', 86660))
+            const passedTask = yield* run(seededTask(`${id}-team`, 'GRT', 86661))
+            const elsewhereTask = yield* run(seededTask(`${id}-team`, 'GRT', 86662))
+
+            yield* run(
+              withDb(db =>
+                Effect.gen(function* () {
+                  yield* db
+                    .update(tasks)
+                    .set({ missionId })
+                    .where(inArray(tasks.id, [failedTask, passedTask]))
+                  yield* db.update(tasks).set({ missionId: otherMissionId }).where(eq(tasks.id, elsewhereTask))
+                })
+              )
+            )
+
+            const build = yield* run(admitWith({ taskId: failedTask, purpose: 'pm:build' }))
+            const superseded = yield* run(admitWith({ taskId: passedTask }))
+            const later = yield* run(admitWith({ taskId: passedTask }))
+            const elsewhere = yield* run(admitWith({ taskId: elsewhereTask }))
+
+            yield* run(failAtImplement(build.id))
+            yield* run(failAtImplement(superseded.id))
+            yield* run(failAtImplement(elsewhere.id))
+
+            const questionId = `${id}-catch-up-question`
+
+            yield* run(
+              withDb(db =>
+                db.insert(questions).values({
+                  id: questionId,
+                  workspaceId,
+                  teamId,
+                  taskId: passedTask,
+                  runId: later.id,
+                  stepKey: 'implement',
+                  waitId: `${later.id}-wait`,
+                  prompt: 'Which branch?',
+                  humanOnly: true,
+                  responderPolicyJson: { eligibleMemberIds: [], allowWorkspaceAdmins: true },
+                  status: 'open'
+                })
+              )
+            )
+
+            const { child } = yield* run(earlierPm)
+            const lease = leaseOf(yield* run(claimRun(child.id)))
+            const ours = new Set([failedTask, passedTask, elsewhereTask])
+
+            const catchUp = () =>
+              Effect.map(
+                withStore(store => store.missionCatchUp(lease, { missionId })),
+                caught => ({
+                  failedRuns: caught.failedRuns.filter(failed => ours.has(failed.taskId ?? '')),
+                  openQuestions: caught.openQuestions
+                })
+              )
+
+            const first = yield* run(catchUp())
+
+            expect(first.failedRuns).toEqual([
+              {
+                runId: build.id,
+                loop: build.loopId,
+                taskId: failedTask,
+                attempt: 1,
+                step: 'implement',
+                stepKind: 'agent',
+                errorClass: 'UnsupportedEventType',
+                occurredAt: expect.any(String)
+              }
+            ])
+            expect(first.openQuestions).toEqual([
+              { runId: later.id, questionId, humanOnly: true, occurredAt: expect.any(String) }
+            ])
+
+            yield* run(
+              withStore(store =>
+                store.retryRun(lease, {
+                  runId: build.id,
+                  reason: 'Retried once after UnsupportedEventType in implement'
+                })
+              )
+            )
+            yield* run(
+              Effect.flatMap(claimRun(build.id), claimed =>
+                withStore(store => store.finish(leaseOf(claimed), { status: 'failed', failureSummary: 'Again' }))
+              )
+            )
+
+            expect(
+              (yield* run(catchUp())).failedRuns.map(failed => [failed.runId, failed.attempt, failed.retriedByRunId])
+            ).toEqual([[build.id, 2, child.id]])
+          })
+      )
+
       it.live('retryRun refuses a Run in a private Team its Delivery Owner cannot see', () =>
         Effect.gen(function* () {
           const retryHidden = `${id}-retry-hidden-${createId()}`

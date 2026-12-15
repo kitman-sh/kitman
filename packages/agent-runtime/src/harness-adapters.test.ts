@@ -368,6 +368,15 @@ describe('harness adapters', () => {
         content: expect.stringContaining('"trustedWorkspaces":["/work/tree"]')
       }
     ])
+    const settingsFile = launch.files.find(file => file.path === '/run/kitman/.gemini/antigravity-cli/settings.json')
+    expect(JSON.parse(String(settingsFile?.content))).toMatchObject({
+      agentMode: 'accept-edits',
+      toolPermission: 'always-proceed',
+      allowNonWorkspaceAccess: true,
+      enableTerminalSandbox: false,
+      artifactReviewPolicy: 'always-proceed',
+      trustedWorkspaces: ['/work/tree']
+    })
   })
 
   test('set no tool timeout for a harness without such a setting', () => {

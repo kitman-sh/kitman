@@ -342,3 +342,47 @@ describe('pm shaping its Vision', () => {
     ])
   })
 })
+
+describe('pm shaping a Vision it cannot or need not change', () => {
+  const visionActions = (ran: { readonly journal: { readonly activities: Parameters<typeof actionsOfJournal>[0] } }) =>
+    actionsOfJournal(ran.journal.activities)
+      .map(({ entry }) => entry)
+      .filter(entry => entry.subject.type === 'vision' && entry.subject.id === visionId)
+
+  it('runs no shape agent for a Vision with no measures and journals a shape_skipped that names them', async () => {
+    const asked = event('vision.shape_requested', { visionId, requestedBy: 'owner' })
+    const recordedEvents = [asked, ended()]
+    const script = scripted(recordedEvents, 'active')
+    const unmeasured = (grounds: ProposalGrounds): ProposalGrounds => ({ ...grounds, measures: [] })
+
+    const ran = await run({
+      input: { visionId },
+      recordedEvents,
+      ...script,
+      hostSteps: {
+        ...script.hostSteps,
+        'shape_context:start': unmeasured(groundsOf([], 'active')),
+        [`shape_context:${asked.sequence}`]: unmeasured(groundsOf())
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(proposalRounds(ran)).toEqual([])
+
+    const skipped = visionActions(ran).filter(entry => entry.kind === 'shape_skipped')
+
+    expect(skipped.length).toBeGreaterThan(0)
+
+    for (const entry of skipped) expect(entry.reason).toMatch(/no measures/i)
+  })
+
+  it('journals that a shape of a measured Vision proposed nothing', async () => {
+    const recordedEvents = [ended()]
+
+    const ran = await run({ input: { visionId }, recordedEvents, ...scripted(recordedEvents, 'active') })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(proposalRounds(ran)).toEqual(['shape:start'])
+    expect(visionActions(ran).length).toBeGreaterThan(0)
+  })
+})
