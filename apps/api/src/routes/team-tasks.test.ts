@@ -1375,6 +1375,42 @@ describe('Moving and batch routes', () => {
     })
   )
 
+  it.effect('moves a batch of Tasks into a Mission, and out of one with setMission naming none', () =>
+    Effect.gen(function* () {
+      const { call, received } = testApp({
+        batch: input =>
+          Effect.sync(() => {
+            received.push(input)
+
+            // SAFETY: test double; the route reads only the id.
+            return [{ id: task.id }] as never
+          })
+      })
+
+      const person = { actor: { type: 'human', id: 'user_1' }, cause: { kind: 'person', userId: 'user_1' } }
+
+      expect(
+        yield* call('POST', '/tasks/batch', {
+          taskIds: ['task-1'],
+          command: { kind: 'setMission', missionId: 'mission-1' }
+        })
+      ).toEqual({ status: 200, json: { items: [task] } })
+      expect(yield* call('POST', '/tasks/batch', { taskIds: ['task-1'], command: { kind: 'setMission' } })).toEqual({
+        status: 200,
+        json: { items: [task] }
+      })
+      expect(received).toEqual([
+        {
+          workspaceId: 'ws_1',
+          taskIds: ['task-1'],
+          command: { kind: 'setMission', missionId: 'mission-1' },
+          ...person
+        },
+        { workspaceId: 'ws_1', taskIds: ['task-1'], command: { kind: 'setMission' }, ...person }
+      ])
+    })
+  )
+
   it.effect('answers a refused batch with the status of the refusal, naming the Task', () =>
     Effect.gen(function* () {
       const { call } = testApp({

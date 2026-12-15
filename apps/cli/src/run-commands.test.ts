@@ -2379,6 +2379,88 @@ const runFile = (fields: { readonly id: string; readonly name: string; readonly 
 // The SHA-256 of "hello".
 const helloDigest = '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824'
 
+describe('kitman task mission', () => {
+  const task = {
+    id: 'task-1',
+    key: 'KIT-7',
+    workspaceId: 'workspace-1',
+    team: { id: 'team-1', key: 'KIT', name: 'Kitman' },
+    number: 7,
+    title: 'Login fails',
+    acceptanceCriteria: [],
+    state: { id: 'todo', name: 'Todo', category: 'unstarted', position: 1, color: '#94a3b8', agentPickup: false },
+    priority: 'none',
+    creator: { type: 'human', id: 'bob' },
+    origin: { kind: 'manual' },
+    teamId: 'team-1',
+    labels: [],
+    type: { id: 'type-bug', name: 'Bug', color: '#eb5757', outcome: 'bug', defaultLoop: 'build' },
+    sortKey: '0000000007',
+    createdAt: '2026-10-09T00:00:00.000Z',
+    updatedAt: '2026-10-09T00:00:00.000Z',
+    revision: 1
+  }
+
+  const routes = {
+    'GET /v1/workspaces/workspace-1/tasks/KIT-7': () => Response.json(task),
+    'GET /v1/workspaces/workspace-1/missions': () =>
+      Response.json({ items: [{ id: 'mission-1', name: '0.11.0 - Loop stability' }] }),
+    'POST /v1/workspaces/workspace-1/tasks/batch': () => Response.json({ items: [task] })
+  }
+
+  it.live('moves the Task into the Mission named, by name or id', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const api = fakeApi(routes)
+
+        yield* kitman(['task', 'mission', 'KIT-7', '0.11.0 - loop stability'], api.fetch)
+        yield* kitman(['task', 'mission', 'KIT-7', 'mission-1'], api.fetch)
+
+        const batches = api.requests.filter(request => request.method === 'POST')
+
+        expect(batches.map(request => request.body)).toEqual([
+          { taskIds: ['task-1'], command: { kind: 'setMission', missionId: 'mission-1' } },
+          { taskIds: ['task-1'], command: { kind: 'setMission', missionId: 'mission-1' } }
+        ])
+        expect(yield* logged).toContain('Moved KIT-7 into Mission 0.11.0 - Loop stability')
+      })
+    )
+  )
+
+  it.live('takes the Task out of its Mission with none', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const api = fakeApi(routes)
+
+        yield* kitman(['task', 'mission', 'KIT-7', 'none'], api.fetch)
+
+        expect(api.requests.at(-1)).toEqual({
+          method: 'POST',
+          url: `${apiUrl}/v1/workspaces/workspace-1/tasks/batch`,
+          body: { taskIds: ['task-1'], command: { kind: 'setMission' } }
+        })
+        expect(yield* logged).toContain('Took KIT-7 out of its Mission')
+      })
+    )
+  )
+
+  it.live('refuses a Mission the Workspace does not have, and moves nothing', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const api = fakeApi(routes)
+
+        expect(yield* failureMessage(kitman(['task', 'mission', 'KIT-7', 'Nowhere'], api.fetch))).toContain(
+          'No Mission named Nowhere'
+        )
+        expect(api.requests.some(request => request.method === 'POST')).toBe(false)
+      })
+    )
+  )
+})
+
 describe('kitman run files', () => {
   it.live(
     'prints each file with its maker, kind, size and status, and a refused one with why, in the shared words',

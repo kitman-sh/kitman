@@ -4489,6 +4489,35 @@ function assignTask(client: KitmanEffectClient, command: ParsedCommand) {
   })
 }
 
+/** `task mission <task> <mission>|none` puts the Task in a Mission, by name or id, or takes it out of its own. */
+function setTaskMission(client: KitmanEffectClient, command: ParsedCommand) {
+  return Effect.gen(function* () {
+    const named = command.args[1]
+
+    if (named === undefined)
+      return yield* new CliError({
+        message: `task ${missionNoun.command} <task> takes <${missionNoun.command}> or none`
+      })
+
+    const workspaceId = yield* activeWorkspaceId(command.flags)
+    const task = yield* client.getTeamTask(workspaceId, requiredArg(command, 'task'))
+    const mission = named === 'none' ? undefined : yield* missionNamed(client, workspaceId, named)
+
+    const { items } = yield* client.batchTeamTasks(workspaceId, {
+      taskIds: [task.id],
+      command: mission === undefined ? { kind: 'setMission' } : { kind: 'setMission', missionId: mission.id }
+    })
+
+    if (command.flags.json) return yield* printJson(items[0])
+
+    return yield* Console.log(
+      mission === undefined
+        ? `Took ${task.key} out of its ${missionNoun.noun}`
+        : `Moved ${task.key} into ${missionNoun.noun} ${mission.name}`
+    )
+  })
+}
+
 function taskCommand(args: readonly string[]) {
   return Effect.gen(function* () {
     const command = parseCommand(args)
@@ -4517,6 +4546,8 @@ function taskCommand(args: readonly string[]) {
     }
 
     if (command.action === 'assign') return yield* assignTask(client, command)
+
+    if (command.action === missionNoun.command) return yield* setTaskMission(client, command)
 
     if (command.action === 'show') {
       const taskRef = requiredArg(command, 'task')

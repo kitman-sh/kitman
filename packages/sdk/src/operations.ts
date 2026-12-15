@@ -1544,7 +1544,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['teamTasks', 'batch'],
     tags: ['tasks'],
     summary:
-      'Apply one `command` to every Task in `taskIds`, all or none: changeState, setPriority, setType, assign (no `assigneeId` unassigns), addLabels, removeLabels, setTeam (no `teamId` clears it) or moveToTeam. A refusal names the Task and its error.'
+      'Apply one `command` to every Task in `taskIds`, all or none: changeState, setPriority, setType, assign (no `assigneeId` unassigns), addLabels, removeLabels, setTeam (no `teamId` clears it), moveToTeam or setMission (no `missionId` takes it out of its Mission, and one it is in keeps its Milestone). A refusal names the Task and its error.'
   },
   {
     name: 'markTeamTaskDuplicate',

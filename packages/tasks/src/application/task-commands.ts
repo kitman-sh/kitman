@@ -187,7 +187,10 @@ export const TaskParentChange = Schema.Struct({ parentId: Schema.optionalKey(Tas
 
 export const TaskTeamMove = Schema.Struct({ teamId: TeamId })
 
-/** One command for every Task of a batch; `assign` without an assignee unassigns, `setRepository` without one clears it. */
+/**
+ * One command for every Task of a batch; `assign` without an assignee unassigns, `setRepository` without one clears it,
+ * and `setMission` without one takes the Task out of its Mission.
+ */
 export const TaskBatchCommand = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('changeState'), stateId: WorkflowStateId }),
   Schema.Struct({ kind: Schema.Literal('setPriority'), priority: Priority }),
@@ -196,7 +199,8 @@ export const TaskBatchCommand = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('addLabels'), labelIds: Schema.Array(LabelId) }),
   Schema.Struct({ kind: Schema.Literal('removeLabels'), labelIds: Schema.Array(LabelId) }),
   Schema.Struct({ kind: Schema.Literal('setRepository'), repoBindingId: Schema.optionalKey(Schema.String) }),
-  Schema.Struct({ kind: Schema.Literal('moveToTeam'), teamId: TeamId })
+  Schema.Struct({ kind: Schema.Literal('moveToTeam'), teamId: TeamId }),
+  Schema.Struct({ kind: Schema.Literal('setMission'), missionId: Schema.optionalKey(MissionId) })
 ])
 
 export type TaskBatchCommand = typeof TaskBatchCommand.Type
@@ -645,6 +649,22 @@ export const TaskCommandsLive = Layer.effect(
       )
     }
 
+    /** Puts the Task in the Mission, or none; it keeps its Milestone when it is in that Mission already. */
+    const setMission = (input: Change & { readonly missionId: MissionId | undefined }) =>
+      Effect.flatMap(taskIn(input.workspaceId, input.taskId), task => {
+        const { missionId, ...change } = input
+
+        if (missionId === undefined) return planTask(change)
+
+        return planTask({
+          ...change,
+          projectId: missionId,
+          ...(task.projectId === missionId && task.milestoneId !== undefined
+            ? { milestoneId: task.milestoneId }
+            : undefined)
+        })
+      })
+
     const changeOf = (input: Change, at: Date) => ({
       taskId: input.taskId,
       workspaceId: input.workspaceId,
@@ -1045,6 +1065,8 @@ export const TaskCommandsLive = Layer.effect(
               })
             case 'moveToTeam':
               return moveToTeam({ ...each, teamId: command.teamId })
+            case 'setMission':
+              return setMission({ ...each, missionId: command.missionId })
           }
         }
 
