@@ -93,6 +93,7 @@ import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } fr
 import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { isJsonObject, type JsonValue } from '@kitman/core/runtime-type'
 import { inheritedEnvironment, srtCacheEnvironment, srtInheritedEnv, type SrtCommand } from './srt-sandbox'
+import { workUnitProcessEnvironment } from './step-processes'
 import { runnerPackageCacheEnvironment } from './package-cache'
 import { programLease, rpcRunFiles, uploadRunFile } from '@kitman-sh/sdk/program'
 import { tempDirectoryScoped } from './temp-directory'
@@ -418,6 +419,7 @@ const checkRunner =
           ...declared,
           ...budgetEnv,
           ...gitEnvironment,
+          ...workUnitProcessEnvironment(work.id),
           KITMAN_RUN_FILES_DIR: filesDir
         }
 

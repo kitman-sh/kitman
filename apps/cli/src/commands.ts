@@ -4165,7 +4165,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                   spending.delete(workUnitId)
 
                   return spend
-                })
+                }),
+              reap: work => Effect.asVoid(stepProcesses.reapAttempt(input.runnerId, work.id))
             },
             signals
           })

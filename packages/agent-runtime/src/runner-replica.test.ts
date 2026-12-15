@@ -18,6 +18,7 @@ import {
   superviseReplica,
   type ClaimOptions,
   type HarnessSpend,
+  type ReplicaSignals,
   type RunnerReplicaControl
 } from './runner-replica'
 
@@ -75,6 +76,27 @@ describe('runReplica', () => {
 
       expect(result).toEqual({ status: 'completed', workUnitId: 'work-1' })
       expect(calls).toEqual(['claim', 'execute', 'complete', 'finished'])
+    })
+  )
+
+  it.effect('reaps the processes of work that completed before it reports the outcome', () =>
+    Effect.gen(function* () {
+      const calls: string[] = []
+
+      const control: RunnerReplicaControl = {
+        heartbeatReplica: () => Effect.void,
+        claim: () => Effect.succeed({ workUnit: work }),
+        heartbeatWork: () => Effect.void,
+        complete: () => Effect.sync(() => void calls.push('complete')),
+        release: () => Effect.sync(() => void calls.push('release'))
+      }
+
+      yield* runReplica(control, {
+        execute: () => Effect.sync(() => (calls.push('execute'), { status: 'completed' as const })),
+        reap: unit => Effect.sync(() => void calls.push(`reap ${unit.id}`))
+      })
+
+      expect(calls).toEqual(['execute', 'reap work-1', 'complete'])
     })
   )
 
@@ -1460,6 +1482,171 @@ describe('superviseReplica', () => {
           expect(queued).toEqual([])
         })
       ).pipe(Effect.provide(TestClock.layer()))
+    })
+  )
+
+  /** One slot over `queued`, whose claims go to `claimed` and whose work-a's lease renewal is refused when `refused`. */
+  const leaseLosingReplica = (input: {
+    readonly claimed: string[]
+    readonly refused: boolean
+    readonly execute: (unit: WorkUnit) => Effect.Effect<never>
+    readonly reap: (unit: WorkUnit) => Effect.Effect<void>
+    readonly signals?: ReplicaSignals
+  }) => {
+    const queued: WorkUnit[] = [
+      { ...work, id: 'work-a' },
+      { ...work, id: 'work-b' }
+    ]
+
+    return superviseReplica({
+      concurrency: Effect.succeed(1),
+      control: slot => ({
+        ...idleControl([])(slot),
+        claim: () =>
+          Effect.sync(() => {
+            const workUnit = queued.shift()
+
+            if (workUnit !== undefined) input.claimed.push(workUnit.id)
+
+            return workUnit === undefined ? {} : { workUnit }
+          }),
+        heartbeatWork: workUnitId =>
+          input.refused && workUnitId === 'work-a' ? Effect.fail(staleLease()) : Effect.void
+      }),
+      executor: { execute: input.execute, reap: input.reap },
+      ...(input.signals === undefined ? undefined : { signals: input.signals })
+    })
+  }
+
+  it.effect('ends the work of a refused lease by reaping its processes, frees the slot and claims the queue head', () =>
+    Effect.gen(function* () {
+      const claimed: string[] = []
+      const reaped: string[] = []
+      const ended: string[] = []
+      // The work's processes ignore its interruption until they are reaped.
+      const processesEnded = yield* Deferred.make<void>()
+
+      const claimedInTime = yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            leaseLosingReplica({
+              claimed,
+              refused: true,
+              execute: unit =>
+                Effect.never.pipe(
+                  Effect.onInterrupt(() => (unit.id === 'work-a' ? Deferred.await(processesEnded) : Effect.void)),
+                  Effect.ensuring(Effect.sync(() => ended.push(unit.id)))
+                ),
+              reap: unit =>
+                Effect.andThen(
+                  Effect.sync(() => reaped.push(unit.id)),
+                  unit.id === 'work-a' ? Deferred.succeed(processesEnded, undefined) : Effect.void
+                )
+            })
+          )
+          yield* Effect.yieldNow
+          // The lease of work-a is refused at its first renewal, half its 60-second lease in.
+          yield* TestClock.testClockWith(clock => clock.adjust(30_000))
+          // One claim interval: an idle slot claims within a minute even without a signal.
+          yield* TestClock.testClockWith(clock => clock.adjust(60_000))
+
+          return [...claimed]
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+
+      expect(claimedInTime).toEqual(['work-a', 'work-b'])
+      expect(reaped[0]).toBe('work-a')
+      expect(ended[0]).toBe('work-a')
+    })
+  )
+
+  it.effect('frees the slot of work whose lease was refused even when reaping its processes does not end it', () =>
+    Effect.gen(function* () {
+      const claimed: string[] = []
+      const reaped: string[] = []
+
+      const claimedInTime = yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            leaseLosingReplica({
+              claimed,
+              refused: true,
+              execute: unit =>
+                unit.id === 'work-a' ? Effect.never.pipe(Effect.onInterrupt(() => Effect.never)) : Effect.never,
+              reap: unit => Effect.sync(() => void reaped.push(unit.id))
+            })
+          )
+          yield* Effect.yieldNow
+          yield* TestClock.testClockWith(clock => clock.adjust(30_000))
+          // Two graces of 30 seconds, then one claim interval.
+          yield* TestClock.testClockWith(clock => clock.adjust(120_000))
+
+          return [...claimed]
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+
+      expect(claimedInTime).toEqual(['work-a', 'work-b'])
+      expect(reaped[0]).toBe('work-a')
+    })
+  )
+
+  it.effect('ends work whose lease was revoked by a push and reaps its processes', () =>
+    Effect.gen(function* () {
+      const claimed: string[] = []
+      const reaped: string[] = []
+      const ended: string[] = []
+      const signals = yield* makeReplicaSignals
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            leaseLosingReplica({
+              claimed,
+              refused: false,
+              execute: unit => Effect.never.pipe(Effect.ensuring(Effect.sync(() => ended.push(unit.id)))),
+              reap: unit => Effect.sync(() => void reaped.push(unit.id)),
+              signals
+            })
+          )
+          yield* Effect.yieldNow
+          yield* signals.push(LeaseRevoked.make({ workUnitId: 'work-a' }))
+          yield* TestClock.testClockWith(clock => clock.adjust(60_000))
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+
+      expect(claimed).toEqual(['work-a', 'work-b'])
+      expect(ended[0]).toBe('work-a')
+      expect(reaped[0]).toBe('work-a')
+    })
+  )
+
+  it.effect('waits without bound for its work to stop when the Runner stops, then reaps it', () =>
+    Effect.gen(function* () {
+      const reaped: string[] = []
+      const stopping = yield* Deferred.make<void>()
+
+      yield* Effect.gen(function* () {
+        const replica = yield* Effect.forkChild(
+          leaseLosingReplica({
+            claimed: [],
+            refused: false,
+            execute: () => Effect.never.pipe(Effect.onInterrupt(() => Deferred.await(stopping))),
+            reap: unit => Effect.sync(() => void reaped.push(unit.id))
+          })
+        )
+
+        yield* Effect.yieldNow
+        const stopped = yield* Effect.forkChild(Fiber.interrupt(replica))
+        yield* TestClock.testClockWith(clock => clock.adjust(600_000))
+
+        expect(stopped.pollUnsafe()).toBeUndefined()
+        expect(reaped).toEqual([])
+
+        yield* Deferred.succeed(stopping, undefined)
+        yield* Fiber.join(stopped)
+
+        expect(reaped).toEqual(['work-a'])
+      }).pipe(Effect.provide(TestClock.layer()))
     })
   )
 

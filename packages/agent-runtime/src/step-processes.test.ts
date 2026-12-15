@@ -19,6 +19,7 @@ import {
   stepProcessesUncontained,
   systemdScopes,
   systemProcessTable,
+  workUnitProcessEnvironment,
   type ProcessTable,
   type StepProcess
 } from './step-processes'
@@ -88,6 +89,26 @@ const herdrCoreRuns =
   ))
 
 describe('Step processes', () => {
+  it.live('stops what the checks of a Work Unit started when it is reaped', () =>
+    Effect.gen(function* () {
+      const { table, signals } = fakeTable(
+        [
+          { pid: 21, command: 'bun run test', env: workUnitProcessEnvironment('work-1', {}) },
+          {
+            pid: 22,
+            command: 'bun fixtures/npm-registry.ts',
+            env: workUnitProcessEnvironment('work-1', { KITMAN_WORK_UNIT: 'outer' })
+          },
+          { pid: 23, command: 'bun run test', env: workUnitProcessEnvironment('work-2', {}) }
+        ],
+        []
+      )
+
+      expect(yield* makeStepProcesses(table, options).reapAttempt('runner-1', 'work-1')).toEqual([])
+      expect(signals).toEqual(['21 SIGTERM', '22 SIGTERM'])
+    })
+  )
+
   it.live(
     'removes what an attempt created through Docker when it ends, and what a crashed Runner’s attempts left',
     () =>

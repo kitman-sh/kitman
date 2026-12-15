@@ -18,6 +18,7 @@ import * as Deferred from 'effect/Deferred'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
 import * as FiberSet from 'effect/FiberSet'
 import * as Match from 'effect/Match'
 import * as Option from 'effect/Option'
@@ -80,6 +81,8 @@ export type WorkExecutor = {
   >
   /** Takes what the Work Unit's last run spent, for a run cut off before it returned. */
   readonly spent?: (workUnitId: string) => Effect.Effect<HarnessSpend | undefined>
+  /** Stops every process the Work Unit started; runs once its slot is done with it, however it ended. */
+  readonly reap?: (work: WorkUnit) => Effect.Effect<void>
 }
 
 /**
@@ -287,6 +290,12 @@ function heartbeatInterval(work: WorkUnit) {
 
 const releaseTimeout = '5 seconds'
 
+/**
+ * How long a slot waits for work whose lease ended to stop, then again once its processes are reaped, before it frees
+ * itself anyway: work that never stops must not hold the slot.
+ */
+const leaseEndedStopGrace = Duration.seconds(30)
+
 const retryTransient = <Value, E extends RunnerReplicaError | RunnerReplicaCancellation>(
   effect: Effect.Effect<Value, E>
 ) =>
@@ -354,14 +363,39 @@ export function runReplica(
 
       const takeSpent = executor.spent?.(work.id) ?? Effect.undefined
 
-      return yield* Effect.gen(function* () {
-        const execution = executor
-          .execute(work)
-          .pipe(Effect.mapError(cause => new RunnerReplicaError({ operation: 'execute', kind: 'rejected', cause })))
+      const reap = executor.reap?.(work) ?? Effect.void
 
-        // Lease renewal supervises execution: a renewal that fails for good
-        // interrupts the executor before it acts under a stale lease.
-        const raced = yield* Effect.raceFirst(execution, Effect.raceFirst(workHeartbeat, pushedStop)).pipe(
+      // Work whose lease ended is interrupted, then has its processes reaped, so it ends where it hangs on one.
+      const endWork = (execution: Fiber.Fiber<unknown, unknown>) =>
+        Effect.gen(function* () {
+          const stopped = yield* Fiber.interrupt(execution).pipe(Effect.timeoutOption(leaseEndedStopGrace))
+
+          if (Option.isNone(stopped)) yield* Effect.logWarning('runner_work_unstopped', { workUnitId: work.id })
+          yield* reap
+
+          if (Option.isSome(stopped)) return
+          const ended = yield* Fiber.await(execution).pipe(Effect.timeoutOption(leaseEndedStopGrace))
+
+          if (Option.isNone(ended)) yield* Effect.logError('runner_work_abandoned', { workUnitId: work.id })
+        })
+
+      return yield* Effect.gen(function* () {
+        // Lease renewal supervises execution: a renewal that fails for good, or a pushed stop, ends the executor's
+        // work before it acts under a stale lease.
+        const raced = yield* Effect.uninterruptibleMask(restore =>
+          Effect.flatMap(
+            restore(executor.execute(work)).pipe(
+              Effect.mapError(cause => new RunnerReplicaError({ operation: 'execute', kind: 'rejected', cause })),
+              Effect.forkDetach({ startImmediately: true })
+            ),
+            execution =>
+              restore(Effect.raceFirst(Fiber.join(execution), Effect.raceFirst(workHeartbeat, pushedStop))).pipe(
+                // A stopping Runner waits for its work to stop.
+                Effect.onInterrupt(() => Fiber.interrupt(execution)),
+                Effect.ensuring(endWork(execution))
+              )
+          )
+        ).pipe(
           Effect.catchIf(
             error => error instanceof RunnerReplicaCancellation,
             () => Effect.succeed({ status: 'canceled' as const, failureSummary: 'Cancellation requested' })

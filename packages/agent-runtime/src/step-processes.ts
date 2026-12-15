@@ -28,6 +28,12 @@ export const stepAttemptVariable = 'KITMAN_STEP_ATTEMPT'
 /** Lists the Runners whose StepAttempts started a process, as `KITMAN_STEP_ATTEMPT` does, for what a crashed Runner left. */
 export const stepRunnerVariable = 'KITMAN_STEP_RUNNER'
 
+/**
+ * Lists, as `KITMAN_STEP_ATTEMPT` does, the Work Units whose checks started a process, so a Work Unit's end finds
+ * them. Not `KITMAN_STEP_ATTEMPT`, which tells `kitman verify` it runs inside an agent Step.
+ */
+export const workUnitVariable = 'KITMAN_WORK_UNIT'
+
 const listSeparator = ':'
 
 const listing = (outer: string | undefined, id: string) => {
@@ -45,6 +51,12 @@ export const stepProcessEnvironment = (
   [stepRunnerVariable]: listing(outer[stepRunnerVariable], runnerId),
   [stepAttemptVariable]: listing(outer[stepAttemptVariable], attemptId)
 })
+
+/** What a Work Unit's check is given so its processes can be found once the Work Unit ends. */
+export const workUnitProcessEnvironment = (
+  workUnitId: string,
+  outer: Readonly<Record<string, string | undefined>> = process.env
+) => ({ [workUnitVariable]: listing(outer[workUnitVariable], workUnitId) })
 
 const lists = (value: string, id: string) => value.split(listSeparator).includes(id)
 
@@ -302,7 +314,10 @@ export type StepProcessesValue = {
     runnerId: string,
     attemptId: string
   ) => Effect.Effect<Readonly<Record<string, string>>, never, Scope.Scope>
-  /** Stops every process the attempt started and removes what it created through Docker; the processes left. */
+  /**
+   * Stops every process the attempt, or the Work Unit of that id, started and removes what it created through Docker;
+   * the processes left.
+   */
   readonly reapAttempt: (runnerId: string, attemptId: string) => Effect.Effect<readonly StepProcess[]>
   /** Stops every process any attempt of `runnerId` started, and removes what they created through Docker, as after a crash. */
   readonly reapRunner: (runnerId: string) => Effect.Effect<readonly StepProcess[]>
@@ -333,9 +348,9 @@ export const makeStepProcesses = (
   const unreaped = new Map<string, { readonly find: Effect.Effect<readonly StepProcess[]>; left: StepProcess[] }>()
   const pollMs = options.pollMs ?? 50
 
-  const finding = (marker: Marker, scoped: Effect.Effect<readonly StepProcess[]>) =>
-    Effect.map(Effect.all([table.marked(marker), scoped]), ([marked, inScopes]) => {
-      const found = new Map([...marked, ...inScopes].map(candidate => [candidate.pid, candidate]))
+  const finding = (markers: readonly Marker[], scoped: Effect.Effect<readonly StepProcess[]>) =>
+    Effect.map(Effect.all([Effect.forEach(markers, marker => table.marked(marker)), scoped]), ([marked, inScopes]) => {
+      const found = new Map([...marked.flat(), ...inScopes].map(candidate => [candidate.pid, candidate]))
 
       found.delete(process.pid)
 
@@ -474,7 +489,10 @@ export const makeStepProcesses = (
       reap(
         `attempt ${attemptId}`,
         finding(
-          { name: stepAttemptVariable, value: attemptId },
+          [
+            { name: stepAttemptVariable, value: attemptId },
+            { name: workUnitVariable, value: attemptId }
+          ],
           scopes === undefined ? none : scopes.processes(runnerId, attemptId)
         )
       ).pipe(
@@ -485,7 +503,10 @@ export const makeStepProcesses = (
     reapRunner: runnerId =>
       reap(
         `runner ${runnerId}`,
-        finding({ name: stepRunnerVariable, value: runnerId }, scopes === undefined ? none : scopes.processes(runnerId))
+        finding(
+          [{ name: stepRunnerVariable, value: runnerId }],
+          scopes === undefined ? none : scopes.processes(runnerId)
+        )
       ).pipe(Effect.tap(() => removeLabelled(stepRunnerDockerLabel(runnerId)))),
     problems
   }
