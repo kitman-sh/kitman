@@ -1619,7 +1619,7 @@ export const RunOperationsLive = Layer.effect(
     }
 
     const pause: RunOperationsValue['pause'] = (runId, actor) =>
-      db.transaction(tx => pauseIn(tx, runId, actor)).pipe(Effect.map(runFromRow))
+      db.transaction(tx => pauseIn(tx, runId, actor)).pipe(noticed, Effect.map(runFromRow))
 
     const resume: RunOperationsValue['resume'] = (runId, steer, actor) =>
       db

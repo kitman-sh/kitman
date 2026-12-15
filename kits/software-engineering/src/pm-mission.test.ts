@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'bun:test'
 import {
   actionsOfJournal,
+  defineLoop,
   type CaughtUpFailure,
   GateLeft,
   GateStarted,
+  nextEvents,
   type PmMission,
   scriptedFailure,
   testLoop,
@@ -12,7 +14,9 @@ import {
 import { GateNotReady, GateStartNotAllowed } from '@kitman/tasks/domain'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
-import pmMission, { DiagnosisNeeded, diagnosisNeededOf } from './pm-mission'
+import * as Schema from 'effect/Schema'
+import { pmAsk } from './pm-ask'
+import pmMission, { DiagnosisNeeded, diagnosisNeededOf, passWorkQuestion } from './pm-mission'
 
 const missionId = 'mission-1'
 
@@ -308,6 +312,117 @@ describe('pm-mission and its gate Task', () => {
 
     expect(gateStarts(again)).toEqual(gateStarts(ran))
     expect(again.activities).toEqual([])
+  })
+})
+
+const questionAsked = (fields: RecordedEvent['data'] = {}) =>
+  event('run.question_asked', {
+    runId: 'build-1',
+    questionId: 'question-1',
+    name: 'scope',
+    humanOnly: false,
+    missionId,
+    ...fields
+  })
+
+const passes = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }) =>
+  ran.steps.filter(step => step.kind === 'pass_turn').map(step => step.name)
+
+describe("pm-mission and a work Run's Question", () => {
+  it('passes the turn on each non-human-only Question it reads, and leaves a human-only one alone', async () => {
+    const script = {
+      recordedEvents: [
+        questionAsked(),
+        questionAsked({ questionId: 'question-2', runId: 'build-2' }),
+        questionAsked({ questionId: 'approval-1', humanOnly: true }),
+        completed()
+      ]
+    }
+
+    const ran = await run(script)
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(passes(ran)).toEqual(['pass:question-1', 'pass:question-2'])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'passed',
+        subject: { type: 'question', id: 'question-1' },
+        reason: "Passed: the PM decides no work Run's Question yet"
+      },
+      {
+        kind: 'passed',
+        subject: { type: 'question', id: 'question-2' },
+        reason: "Passed: the PM decides no work Run's Question yet"
+      }
+    ])
+
+    const replayed = await run({ ...script, journal: ran.journal })
+
+    expect(passes(replayed)).toEqual(passes(ran))
+    expect(replayed.activities).toEqual([])
+  })
+
+  it('goes on to the next Question when Kitman refuses a pass, journaling no pass for it', async () => {
+    const ran = await run({
+      recordedEvents: [questionAsked(), questionAsked({ questionId: 'question-2', runId: 'build-2' }), completed()],
+      hostSteps: {
+        'pass:question-1': scriptedFailure(
+          "pm_turn_not_open: The PM's turn on this Question has ended, so it is a person's to answer",
+          'pm_turn_not_open'
+        )
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(passes(ran)).toEqual(['pass:question-1', 'pass:question-2'])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'passed',
+        subject: { type: 'question', id: 'question-2' },
+        reason: "Passed: the PM decides no work Run's Question yet"
+      }
+    ])
+  })
+
+  it("passes a work Question's turn while its own pmAsk Question is still open, with no clock", async () => {
+    const askingThenReading = defineLoop({
+      id: 'pm-asking-then-reading',
+      title: 'PM asking, then reading',
+      agents: {},
+      checkout: 'none',
+      capabilities: ['ask'],
+      input: Schema.Struct({}),
+      output: Schema.Unknown,
+      run: () =>
+        Effect.gen(function* () {
+          const own = yield* pmAsk('scope', {
+            kind: 'mission_scope',
+            prompt: 'Narrow the Mission?',
+            options: ['Narrow', 'Keep'],
+            recommendation: 'Narrow',
+            reason: 'Saved carts add two weeks.',
+            subject: { type: 'mission', id: missionId }
+          })
+
+          const read = yield* nextEvents('events:1', {
+            types: ['run.question_asked'],
+            correlate: { missionId },
+            after: 0
+          })
+
+          for (const asked of read.events) yield* passWorkQuestion(asked)
+
+          return own
+        })
+    })
+
+    const ran = await Effect.runPromise(
+      testLoop(askingThenReading, { input: {}, attended: true, recordedEvents: [questionAsked()] })
+    )
+
+    expect(ran.result).toEqual(Exit.succeed({ questionId: 'test-question/scope', runId: 'test-run' }))
+    expect(ran.openedQuestions.map(question => [question.step, question.settled])).toEqual([['scope', false]])
+    expect(passes(ran)).toEqual(['pass:question-1'])
   })
 })
 

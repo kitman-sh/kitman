@@ -562,6 +562,20 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
       expect(Exit.isSuccess(yield* heartbeat(held))).toBe(true)
       expect((yield* claim('slot-1', key))?.id).toBe(held.id)
 
+      // A replica under host pressure reports itself degraded and draining: it takes no new work, but keeps what it holds.
+      const pressured = (healthStatus: 'healthy' | 'degraded', drainState: 'accepting' | 'draining') =>
+        write(db =>
+          db
+            .update(runnerReplicas)
+            .set({ healthStatus, drainState, lastHeartbeatAt: now() })
+            .where(eq(runnerReplicas.id, replica))
+        )
+
+      yield* pressured('degraded', 'draining')
+      expect(Exit.isSuccess(yield* heartbeat(held))).toBe(true)
+      expect(Exit.isFailure(yield* Effect.exit(claim('slot-2')))).toBe(true)
+      yield* pressured('healthy', 'accepting')
+
       expect(yield* refusal(as(bob).detachRunnerWorkspace(laptop, dookz))).toMatchObject({ status: 403 })
       expect(yield* as(ada).detachRunnerWorkspace(laptop, dookz)).toEqual({ removed: true })
 

@@ -319,16 +319,24 @@ export function questionFromRow(row: typeof questions.$inferSelect): Question {
     ...(row.humanOnly ? { humanOnly: true } : undefined),
     ...(row.refusedOperation === null ? undefined : { refusedOperation: row.refusedOperation }),
     responderPolicy: row.responderPolicyJson,
-    ...(row.pmKind === null || row.pmRecommendation === null || row.pmReason === null || row.askedByRunId === null
+    ...(row.pmKind === null ||
+    row.pmRecommendation === null ||
+    row.pmReason === null ||
+    (row.askedByRunId === null && row.handedOnByRunId === null)
       ? undefined
       : {
           pm: {
             kind: row.pmKind,
             recommendation: redactCredentials(row.pmRecommendation),
             reason: redactCredentials(row.pmReason),
-            askedByRunId: row.askedByRunId
+            ...(row.askedByRunId === null ? undefined : { askedByRunId: row.askedByRunId }),
+            ...(row.handedOnByRunId === null ? undefined : { handedOnByRunId: row.handedOnByRunId })
           }
         }),
+    ...(row.pmTurn === null ? undefined : { pmTurn: row.pmTurn }),
+    ...(row.answeredByRunId === null || row.pmReason === null
+      ? undefined
+      : { pmAnswer: { answeredByRunId: row.answeredByRunId, reason: redactCredentials(row.pmReason) } }),
     ...(row.approvesChangeRequestId === null ? undefined : { changeRequestId: row.approvesChangeRequestId }),
     status: row.status,
     ...(row.defaultValue === null ? undefined : { default: row.defaultValue }),

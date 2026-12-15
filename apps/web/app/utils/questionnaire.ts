@@ -83,7 +83,7 @@ export const questionView = (question: Question, source?: QuestionSource): Quest
     ...(question.split === undefined ? undefined : { split: question.split }),
     ...(question.humanOnly === true ? { humanOnly: true } : undefined),
     ...(question.refusedOperation === undefined ? undefined : { refusedOperation: question.refusedOperation }),
-    ...(question.pm === undefined
+    ...(question.pm?.askedByRunId === undefined
       ? undefined
       : { pm: { kind: pmKindLabels[question.pm.kind], askedByRunId: question.pm.askedByRunId } }),
     ...(source === undefined ? undefined : { source })

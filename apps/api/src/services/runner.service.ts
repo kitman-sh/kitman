@@ -1997,10 +1997,11 @@ export const RunnerServiceLive = Layer.effect(
         const replica = toRunnerReplica(row)
         const heartbeat = replica.lastHeartbeatAt === undefined ? undefined : Date.parse(replica.lastHeartbeatAt)
 
+        // A degraded replica, one under host pressure, drains: it claims nothing new but keeps the work it holds.
         if (
           runner.status !== 'active' ||
           replica.status === 'disabled' ||
-          replica.healthStatus !== 'healthy' ||
+          (replica.healthStatus !== 'healthy' && replica.healthStatus !== 'degraded') ||
           heartbeat === undefined ||
           !Number.isFinite(heartbeat) ||
           (yield* Clock.currentTimeMillis) - heartbeat > 120_000

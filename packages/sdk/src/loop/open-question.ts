@@ -53,7 +53,7 @@ export const QuestionSettled = Schema.Union([
     name: Schema.String,
     status: Schema.Literals(['answered', 'defaulted']),
     answer: Schema.String,
-    by: Schema.Literals(['person', 'default', 'auto'])
+    by: Schema.Literals(['person', 'default', 'auto', 'pm'])
   }),
   Schema.Struct({
     questionId: Schema.String,

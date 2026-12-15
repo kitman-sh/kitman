@@ -6,6 +6,7 @@ import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError, refuseClosed } from './errors'
 import type { Transaction } from './program-journal'
 import { programDigest } from './program-run/admission'
+import { endPmTurnsHeldByIn } from './program-run/pm-turn'
 import { unsettledStatuses as unsettled } from './program-run/shared'
 
 export const recordControlEvent = (
@@ -74,6 +75,7 @@ export const pauseIn = (tx: Transaction, runId: string, actor: RunActorRef, reas
       .returning()
 
     yield* recordControlEvent(tx, run, 'run.paused', actor, now, reason)
+    yield* endPmTurnsHeldByIn(tx, run.id)
 
     return paused ?? run
   })

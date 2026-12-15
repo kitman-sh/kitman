@@ -44,8 +44,9 @@ export const cgroupMemoryLimit = (procCgroup: string | undefined, read: (file: s
 /** The memory in bytes this Runner process may use: host total RAM lowered to its cgroup v2 `memory.max` if set. */
 export const effectiveMemoryBytes = (
   hostMemoryBytes = totalmem(),
-  cgroupLimit = cgroupMemoryLimit(readBytes('/proc/self/cgroup'), readAtBytePath)
-) => (cgroupLimit === undefined ? hostMemoryBytes : Math.min(hostMemoryBytes, cgroupLimit))
+  // `null` is no limit; leaving it out reads this process's cgroup, so a caller saying "none" never gets the host's.
+  cgroupLimit: number | null = cgroupMemoryLimit(readBytes('/proc/self/cgroup'), readAtBytePath) ?? null
+) => (cgroupLimit === null ? hostMemoryBytes : Math.min(hostMemoryBytes, cgroupLimit))
 
 /** Per-verification CPU, memory, worker, and container resource budgets. */
 export type VerificationBudget = {

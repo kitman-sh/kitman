@@ -926,6 +926,32 @@ describe('Runner RPC group', () => {
             answer: { pm: true },
             result: { pm: true }
           },
+          pmAnswer: {
+            request: { questionId: 'question-1', answer: 'Yes', reason: 'Checks passed' },
+            reaches: ['pmAnswer', { questionId: 'question-1', value: 'Yes', reason: 'Checks passed' }],
+            answer: { id: 'question-1' },
+            result: { questionId: 'question-1' }
+          },
+          handOn: {
+            request: {
+              questionId: 'question-1',
+              kind: 'irreversible',
+              recommendation: 'No',
+              reason: 'It deletes data'
+            },
+            reaches: [
+              'handOn',
+              { questionId: 'question-1', kind: 'irreversible', recommendation: 'No', reason: 'It deletes data' }
+            ],
+            answer: { id: 'question-1' },
+            result: { questionId: 'question-1' }
+          },
+          passTurn: {
+            request: { questionId: 'question-1', reason: 'Not mine to decide yet' },
+            reaches: ['passTurn', { questionId: 'question-1', reason: 'Not mine to decide yet' }],
+            answer: { id: 'question-1' },
+            result: { questionId: 'question-1' }
+          },
           missionCatchUp: {
             request: { missionId: 'mission-1' },
             reaches: ['missionCatchUp', { missionId: 'mission-1' }],
@@ -1140,21 +1166,35 @@ describe('Runner RPC group', () => {
     { hostStep: 'startGate', code: 'gate_start_not_allowed', status: 400 },
     { hostStep: 'startGate', code: 'gate_not_ready', status: 400 },
     { hostStep: 'startGate', code: 'no_pickup_state', status: 400 },
-    { hostStep: 'startGate', code: 'not_found', status: 404 }
+    { hostStep: 'startGate', code: 'not_found', status: 404 },
+    { hostStep: 'pmAnswer', code: 'pm_turn_not_open', status: 400 },
+    { hostStep: 'pmAnswer', code: 'question_not_open', status: 409 },
+    { hostStep: 'pmAnswer', code: 'HumanOnly', status: 403 },
+    { hostStep: 'handOn', code: 'pm_recommendation_required', status: 400 },
+    { hostStep: 'handOn', code: 'pm_turn_not_open', status: 400 },
+    { hostStep: 'passTurn', code: 'pm_reason_required', status: 400 },
+    { hostStep: 'passTurn', code: 'pm_turn_not_open', status: 400 },
+    { hostStep: 'passTurn', code: 'question_not_open', status: 409 }
   ] as const)(
     'answers $hostStep refused with $code and $status, which fails the Step rather than replaying it',
     ({ hostStep, code, status }) =>
       Effect.gen(function* () {
         const refusal = new ApplicationError(code, 'refused')
 
-        const store: Pick<ProgramRunStoreValue, 'claimMissionPm' | 'releaseMissionPm' | 'startGate'> = {
+        const store: Pick<
+          ProgramRunStoreValue,
+          'claimMissionPm' | 'releaseMissionPm' | 'startGate' | 'pmAnswer' | 'handOn' | 'passTurn'
+        > = {
           claimMissionPm: () => Effect.fail(refusal),
           releaseMissionPm: () => Effect.fail(refusal),
-          startGate: () => Effect.fail(refusal)
+          startGate: () => Effect.fail(refusal),
+          pmAnswer: () => Effect.fail(refusal),
+          handOn: () => Effect.fail(refusal),
+          passTurn: () => Effect.fail(refusal)
         }
 
         const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
-          // SAFETY: a store double; this call reaches only the Mission PM methods and startGate.
+          // SAFETY: a store double; this call reaches only the Mission PM methods, the PM's turn and startGate.
           authorizeProgramLease: () => Effect.succeed(store as ProgramRunStoreValue)
         })
 
@@ -1166,7 +1206,15 @@ describe('Runner RPC group', () => {
               lease: { workUnitId: 'work-1', ...lease },
               step: 's',
               hostStep,
-              request: { missionId: 'mission-1', childRunId: 'run-2' }
+              request: {
+                missionId: 'mission-1',
+                childRunId: 'run-2',
+                questionId: 'question-1',
+                answer: 'Yes',
+                kind: 'irreversible',
+                recommendation: 'No',
+                reason: 'It deletes data'
+              }
             })
           ),
           programHeaders

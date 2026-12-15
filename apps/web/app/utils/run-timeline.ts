@@ -7,6 +7,16 @@ import type { JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { shownAnswer } from './plan-review'
 
+/** How the Run page says what the Mission's PM did with a work Run's Question. */
+const pmDecisionOf = (question: RunShow['questions'][number]) => {
+  if (question.pmAnswer !== undefined) return { pm: `Answered by the PM: ${question.pmAnswer.reason}` }
+
+  if (question.pm?.handedOnByRunId !== undefined)
+    return { pm: `Handed on by the PM, recommending ${question.pm.recommendation}: ${question.pm.reason}` }
+
+  return undefined
+}
+
 /** An Output field shown as what the agent asserts, apart from evidence. */
 export type OutputClaim = { readonly field: string; readonly value: string }
 
@@ -29,6 +39,8 @@ export type RunTimelineEntry = { readonly key: string; readonly at: string } & (
       readonly options: readonly string[] | undefined
       readonly open: boolean
       readonly answer: string | undefined
+      /** What the Mission's PM did with it: answered it, or handed it on with its recommendation. */
+      readonly pm?: string
     }
   | { readonly kind: 'child'; readonly runId: string; readonly name: string; readonly status: string }
   | { readonly kind: 'artifact'; readonly title: string; readonly artifactKind: string; readonly text: string }
@@ -95,7 +107,8 @@ export const runTimeline = (shown: RunShow): readonly RunTimelineEntry[] => {
       prompt: question.prompt,
       options: question.options,
       open: question.status === 'open',
-      answer: question.answer === undefined ? undefined : shownAnswer(question, question.answer.value)
+      answer: question.answer === undefined ? undefined : shownAnswer(question, question.answer.value),
+      ...pmDecisionOf(question)
     })),
     ...shown.artifacts.map(artifact => ({
       kind: 'artifact' as const,

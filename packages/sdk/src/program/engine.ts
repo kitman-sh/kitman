@@ -403,7 +403,9 @@ const refusedCodes = new Set<unknown>([
   'step_refused',
   needsDecisionCode,
   'not_the_pm',
-  'child_run_settled'
+  'child_run_settled',
+  'question_not_open',
+  'HumanOnly'
 ])
 
 /** A refusal of the request itself, as opposed to a lost lease or a failure of Kitman's. */

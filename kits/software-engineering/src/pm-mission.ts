@@ -6,6 +6,7 @@ import {
   getMission,
   missionCatchUp,
   nextEvents,
+  passTurn,
   pmRunOf,
   type RecordedEvent,
   retryRun,
@@ -28,7 +29,8 @@ export const missionEventTypes = [
   'release.finished',
   'task.state_changed',
   'feedback.fixed',
-  'run.failed'
+  'run.failed',
+  'run.question_asked'
 ] as const
 
 /** A Task whose Build failed again after the PM retried it, for pm-nonconvergence to diagnose. */
@@ -112,6 +114,35 @@ const followFailedBuild = (missionId: string, data: RecordedEvent['data'], at: s
     )
 
     if (retried) yield* action(`retried:${runId}:${attempt}`, { v: 1, at, kind: 'retried', subject: run, reason })
+  })
+
+/** Why the PM passes every work Run's Question it reads, until it can decide them. */
+const passedReason = "Passed: the PM decides no work Run's Question yet"
+
+/**
+ * Passes the PM's turn on a work Run's Question that `run.question_asked` announced, journaling `passed`, so no Question
+ * waits on a PM that cannot decide it. A human-only Question has no turn; one Kitman gave no turn, such as the PM's own,
+ * refuses the pass, and is left as it is.
+ */
+export const passWorkQuestion = (event: RecordedEvent) =>
+  Effect.gen(function* () {
+    const questionId = text(event.data.questionId)
+
+    if (event.data.humanOnly === true || questionId === undefined) return
+
+    const passed = yield* passTurn(`pass:${questionId}`, questionId, passedReason).pipe(
+      Effect.as(true),
+      Effect.catchTag('StepFailed', () => Effect.succeed(false))
+    )
+
+    if (passed)
+      yield* action(`passed:${questionId}`, {
+        v: 1,
+        at: event.occurredAt,
+        kind: 'passed',
+        subject: { type: 'question', id: questionId },
+        reason: passedReason
+      })
   })
 
 /** Names one attempt's failure, so the catch-up pass and `run.failed` follow it once between them. */
@@ -402,6 +433,8 @@ export default defineLoop({
 
           if (event.type === 'run.failed' && !followed.has(failureKey(event.data)))
             yield* followFailedBuild(missionId, event.data, event.occurredAt)
+
+          if (event.type === 'run.question_asked') yield* passWorkQuestion(event)
 
           if (event.type === 'mission.gate_ready' || (event.type === 'mission.lead_changed' && gate === 'refused'))
             gate = yield* startReadyGate(`gate:${event.sequence}`, missionId, event.occurredAt)

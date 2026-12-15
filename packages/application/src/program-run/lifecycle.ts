@@ -836,7 +836,12 @@ const stopLaunchesIn = (
 
     const withdrawn = yield* tx
       .update(questions)
-      .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
+      .set({
+        status: 'cancelled',
+        pmTurn: sql`case when ${questions.pmTurn} = 'open' then 'ended' else ${questions.pmTurn} end`,
+        resolvedAt: now,
+        updatedAt: now
+      })
       .where(
         and(
           eq(questions.runId, run.id),

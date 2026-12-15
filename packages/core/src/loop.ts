@@ -1325,6 +1325,8 @@ export const QuestionAnswer = Schema.Struct({
   byDefault: Schema.optionalKey(Schema.Boolean),
   /** Full auto took the Loop's `auto` answer at once, asking nobody. */
   byAuto: Schema.optionalKey(Schema.Boolean),
+  /** The agent that gave it, such as `pm` for the Mission's PM. */
+  answeredByAgent: Schema.optionalKey(Schema.String),
   /** What full auto relied on when it took the answer. */
   evidence: Schema.optionalKey(QuestionEvidence),
   answeredAt: Timestamp,
@@ -1354,8 +1356,13 @@ export const PmQuestion = Schema.Struct({
   recommendation: QuestionText,
   reason: QuestionText,
   /** The PM's own Run that asked it. */
-  askedByRunId: Id
+  askedByRunId: Schema.optionalKey(Id),
+  /** The PM Run that handed a work Run's Question on to a person with this recommendation. */
+  handedOnByRunId: Schema.optionalKey(Id)
 })
+
+/** The PM Run that answered a work Run's Question, and why. */
+export const PmAnswer = Schema.Struct({ answeredByRunId: Id, reason: QuestionText })
 
 export type PmQuestion = (typeof PmQuestion)['Type']
 
@@ -1395,6 +1402,9 @@ export const Question = Schema.Struct({
   responderPolicy: QuestionResponderPolicy,
   /** A PM asked it, of this kind, recommending this for this reason. */
   pm: Schema.optionalKey(PmQuestion),
+  /** `open` while its Mission's PM has the first turn on it, and nobody has been told; `ended` once that turn ended. */
+  pmTurn: Schema.optionalKey(Schema.Literals(['open', 'ended'])),
+  pmAnswer: Schema.optionalKey(PmAnswer),
   /** The ChangeRequest answering `Approve` approves, or `Request changes` requests changes on, as the person who answers. */
   changeRequestId: Schema.optionalKey(Id),
   status: QuestionStatus,

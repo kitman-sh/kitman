@@ -207,9 +207,13 @@ export const runQuestionAskedIn = (
     )
   )
 
-/** How a Question `openQuestion` opened ended: a person or full auto answered it, its default was taken, or its Run ended. */
+/** How a Question `openQuestion` opened ended: a person, the PM or full auto answered it, its default was taken, or its Run ended. */
 export type QuestionSettlement =
-  | { readonly status: 'answered' | 'defaulted'; readonly answer: string; readonly by: 'person' | 'default' | 'auto' }
+  | {
+      readonly status: 'answered' | 'defaulted'
+      readonly answer: string
+      readonly by: 'person' | 'default' | 'auto' | 'pm'
+    }
   | { readonly status: 'canceled' }
 
 /** Records `question.settled` for a Question `openQuestion` opened, correlated by its Run. */

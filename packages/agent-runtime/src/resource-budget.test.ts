@@ -38,7 +38,7 @@ describe('resource-budget', () => {
 
     expect(effectiveMemoryBytes(64 * gib, 16 * gib)).toBe(16 * gib)
     expect(effectiveMemoryBytes(8 * gib, 16 * gib)).toBe(8 * gib)
-    expect(effectiveMemoryBytes(16 * gib, undefined)).toBe(16 * gib)
+    expect(effectiveMemoryBytes(16 * gib, null)).toBe(16 * gib)
   })
 
   it('derives bounded per-verification CPU, RAM, worker, and container budgets', () => {

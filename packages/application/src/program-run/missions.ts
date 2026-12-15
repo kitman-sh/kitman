@@ -5,6 +5,7 @@ import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { deliveryOwnerOf } from '../notifications'
 import type { Transaction } from '../program-journal'
+import { endPmTurnsHeldByIn } from './pm-turn'
 import { type ProgramLease, type StoreContext, requireRunLease, unsettledStatuses } from './shared'
 
 /** A Mission as a PM Loop reads it. */
@@ -168,7 +169,7 @@ const requirePm = (tx: Transaction, lease: ProgramLease, missionId: string) =>
     return run
   })
 
-export const missionReadsStore = ({ db }: StoreContext): MissionReadsStore => ({
+export const missionReadsStore = ({ db, noticed }: StoreContext): MissionReadsStore => ({
   listMissions: (lease, scope) =>
     db.transaction(tx =>
       Effect.gen(function* () {
@@ -272,17 +273,21 @@ export const missionReadsStore = ({ db }: StoreContext): MissionReadsStore => ({
       })
     ),
   releaseMissionPm: (lease, { missionId, childRunId }) =>
-    db.transaction(tx =>
-      Effect.gen(function* () {
-        yield* requirePm(tx, lease, missionId)
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          yield* requirePm(tx, lease, missionId)
 
-        const released = yield* tx
-          .update(missions)
-          .set({ pmChildRunId: null })
-          .where(and(eq(missions.id, missionId), eq(missions.pmChildRunId, childRunId)))
-          .returning({ id: missions.id })
+          const released = yield* tx
+            .update(missions)
+            .set({ pmChildRunId: null })
+            .where(and(eq(missions.id, missionId), eq(missions.pmChildRunId, childRunId)))
+            .returning({ id: missions.id })
 
-        return { released: released.length > 0 }
-      })
-    )
+          if (released.length > 0) yield* endPmTurnsHeldByIn(tx, childRunId)
+
+          return { released: released.length > 0 }
+        })
+      )
+      .pipe(noticed)
 })

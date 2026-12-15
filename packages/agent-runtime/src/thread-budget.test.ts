@@ -174,6 +174,6 @@ describe('effectiveCores', () => {
     expect(effectiveCores(64, 4)).toBe(4)
     expect(effectiveCores(24, 3.5)).toBe(3.5)
     expect(effectiveCores(8, 16)).toBe(8)
-    expect(effectiveCores(24, undefined)).toBe(24)
+    expect(effectiveCores(24, null)).toBe(24)
   })
 })

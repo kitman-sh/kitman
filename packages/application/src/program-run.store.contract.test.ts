@@ -1,5 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from '@effect/vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@effect/vitest'
 import { GateLeft, GateStarted } from '@kitman-sh/sdk/loop'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
@@ -137,6 +137,7 @@ import { occupiedIn } from './run-idle'
 import { storeEventIn } from './event.service'
 import { intakeIn } from './program-events'
 import { expireEventWaits } from './event-waits'
+import type { Transaction } from './program-journal'
 import { taskEvent } from './task-event-envelope'
 import { deployFinishedIn, releaseFinishedIn } from './release-events'
 import { eventSeenIn } from './event-audience'
@@ -611,6 +612,18 @@ contract('ProgramRunStore journal against Postgres', () => {
     run(Effect.flip(effect)).pipe(Effect.map(error => (error instanceof ApplicationError ? error.code : error.message)))
 
   beforeAll(() => runtime.runPromise(seed))
+
+  // The file runs past the replicas' stale window under load: without this, later Runs find no Runner online.
+  beforeEach(() =>
+    runtime.runPromise(
+      withDb(db =>
+        db
+          .update(runnerReplicas)
+          .set({ lastHeartbeatAt: toDate(wallClockMillis()) })
+          .where(inArray(runnerReplicas.id, [replicaA, replicaB]))
+      )
+    )
+  )
 
   afterAll(() => runtime.dispose())
 
@@ -5453,7 +5466,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         withDb(db =>
           db
             .update(workUnits)
-            .set({ fencingToken: `${held.fencingToken}-next` })
+            .set({ fencingToken: String(Number(held.fencingToken) + 1) })
             .where(eq(workUnits.id, first.attempt.id))
         )
       )
@@ -7813,7 +7826,7 @@ contract('ProgramRunStore journal against Postgres', () => {
       yield* run(launchStep(lease, 'summarise'))
       yield* run(withStore(store => store.suspend(lease)))
 
-      const step = yield* run(
+      const claimWholeWorkspace = run(
         withStore(store =>
           store.claimAgentStep({
             workspaceId,
@@ -7830,6 +7843,12 @@ contract('ProgramRunStore journal against Postgres', () => {
           })
         )
       )
+
+      // An earlier test's Step whose lease ran out is claimable too, and older.
+      let step = yield* claimWholeWorkspace
+
+      for (let skipped = 0; step !== undefined && step.run.id !== started.run.id && skipped < othersSkipped; skipped++)
+        step = yield* claimWholeWorkspace
 
       expect(step).toMatchObject({ run: { id: started.run.id, teamId: null }, attempt: { checkout: 'none' } })
       expect(step?.repoBinding).toBeUndefined()
@@ -14352,7 +14371,9 @@ contract('ProgramRunStore journal against Postgres', () => {
           const child = yield* run(startChild(lease, 'held-by-person'))
 
           yield* run(
-            withDb(db => db.transaction(tx => pauseIn(tx, child.runId, { actorType: 'human', actorId: 'user-1' })))
+            Effect.flatMap(KitmanDb, db =>
+              db.transaction(tx => pauseIn(tx, child.runId, { actorType: 'human', actorId: 'user-1' }))
+            )
           )
 
           expect(
@@ -16271,6 +16292,695 @@ contract('ProgramRunStore journal against Postgres', () => {
               yield* forgetDevices
             })
         )
+
+        describe("the PM's first turn on a work Run's Question", () => {
+          /** A Mission of a Vision whose PM Run drives it through a running pm-mission Child Run. */
+          const drivenMission = (deliveryOwner?: string, { leasePm = false } = {}) =>
+            Effect.gen(function* () {
+              const own = yield* pmOfOwn()
+              const pmRunLease = leasePm ? leaseOf(yield* claimRun(own.pm.id)) : undefined
+
+              yield* withDb(db => db.update(visions).set({ pmRunId: own.pm.id }).where(eq(visions.id, own.visionId)))
+
+              const child = yield* admitWith({ missionId: own.missionId })
+
+              yield* withDb(db =>
+                Effect.gen(function* () {
+                  yield* db.update(runs).set({ parentRunId: own.pm.id }).where(eq(runs.id, child.id))
+                  yield* db.update(missions).set({ pmChildRunId: child.id }).where(eq(missions.id, own.missionId))
+
+                  if (deliveryOwner !== undefined)
+                    yield* db
+                      .update(runs)
+                      .set({
+                        triggerJson: sql`jsonb_set(${runs.triggerJson}, '{metadata,requestedByUserId}', to_jsonb(${deliveryOwner}::text))`
+                      })
+                      .where(inArray(runs.id, [own.pm.id, child.id]))
+                })
+              )
+
+              // Claimed at once: a later claim of another Run would set it aside unclaimed.
+              const childLease = leaseOf(yield* claimRun(child.id))
+
+              return { ...own, child, childLease, pmRunLease }
+            })
+
+          const workQuestion = (
+            missionOf: string,
+            more: { readonly humanOnly?: boolean; readonly teamId?: string } = {}
+          ) =>
+            Effect.gen(function* () {
+              const work = yield* admitWith({ missionId: missionOf })
+
+              if (more.teamId !== undefined)
+                yield* withDb(db => db.update(runs).set({ teamId: more.teamId }).where(eq(runs.id, work.id)))
+
+              const lease = leaseOf(yield* claimRun(work.id))
+
+              const question = yield* withStore(store =>
+                store.putQuestion(lease, {
+                  step: 'scope',
+                  prompt: 'Which scope?',
+                  options: ['Narrow', 'Keep'],
+                  recommended: 'Narrow',
+                  recommendationReason: 'Saved carts add two weeks.',
+                  deferredName: 'ask/scope',
+                  ...(more.humanOnly === true ? { humanOnly: true } : undefined)
+                })
+              )
+
+              return { work, question }
+            })
+
+          const waiting = (runId: string) =>
+            noticesOf(runId).pipe(Effect.map(rows => rows.filter(([, kind]) => kind === 'question_waiting')))
+
+          const pmLease = (runId: string) => run(claimRun(runId)).pipe(Effect.map(leaseOf))
+
+          it.live(
+            "lets the Mission's pm-mission Child Run answer with a reason, and refuses another Mission's PM, a work Run and a human-only Question",
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const other = yield* run(drivenMission())
+                const { work, question } = yield* run(workQuestion(driven.missionId))
+
+                expect(question.pmTurn).toBe('open')
+                expect((yield* run(questionRow(question.id)))?.pmTurnRunId).toBe(driven.child.id)
+                expect(yield* waiting(work.id)).toEqual([])
+
+                const answer = (lease: ProgramLease, questionId = question.id) =>
+                  withStore(store => store.pmAnswer(lease, { questionId, value: 'Narrow', reason: 'Two weeks saved.' }))
+
+                const otherLease = other.childLease
+                const stranger = yield* run(admitWith({ missionId: driven.missionId }))
+                const strangerLease = yield* pmLease(stranger.id)
+
+                expect(yield* failure(answer(otherLease))).toBe('not_the_pm')
+                expect(yield* failure(answer(strangerLease))).toBe('not_the_pm')
+
+                const human = yield* run(workQuestion(driven.missionId, { humanOnly: true }))
+                const lease = driven.childLease
+
+                expect(human.question.pmTurn).toBeUndefined()
+                expect(yield* waiting(human.work.id)).toEqual([['user-1', 'question_waiting', false]])
+                expect(yield* failure(answer(lease, human.question.id))).toBe('HumanOnly')
+                expect(
+                  yield* failure(
+                    withStore(store =>
+                      store.answerQuestion({
+                        questionId: question.id,
+                        value: 'Narrow',
+                        answeredByUserId: 'user-1',
+                        byAgent: true,
+                        idempotencyKey: 'delegated'
+                      })
+                    )
+                  )
+                ).toBe('pm_turn_open')
+
+                const answered = yield* run(answer(lease))
+
+                expect(answered).toMatchObject({
+                  status: 'answered',
+                  pmTurn: 'ended',
+                  pmAnswer: { answeredByRunId: driven.child.id, reason: 'Two weeks saved.' },
+                  answer: { value: 'Narrow', answeredByAgent: 'pm' }
+                })
+                expect(yield* waiting(work.id)).toEqual([])
+              })
+          )
+
+          it.live(
+            'ends the turn and tells the addressee once as the pm-mission Child Run pauses or fails, or the PM is turned off',
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+
+                const paused = yield* run(drivenMission())
+                const onPause = yield* run(workQuestion(paused.missionId))
+
+                yield* run(
+                  withOperations(operations =>
+                    operations.pause(paused.child.id, { actorType: 'human', actorId: 'user-1' })
+                  )
+                )
+
+                expect((yield* run(questionRow(onPause.question.id)))?.pmTurn).toBe('ended')
+                expect(yield* waiting(onPause.work.id)).toEqual([['user-1', 'question_waiting', false]])
+
+                const failed = yield* run(drivenMission())
+                const onFail = yield* run(workQuestion(failed.missionId))
+                const childLease = failed.childLease
+
+                yield* run(
+                  withStore(store => store.finish(childLease, { status: 'failed', failureSummary: 'It broke' }))
+                )
+
+                expect((yield* run(questionRow(onFail.question.id)))?.pmTurn).toBe('ended')
+                expect(yield* waiting(onFail.work.id)).toEqual([['user-1', 'question_waiting', false]])
+
+                const turnedOff = yield* run(drivenMission())
+                const onOff = yield* run(workQuestion(turnedOff.missionId))
+
+                yield* run(
+                  withStore(store => store.stop(turnedOff.pm.id, 'Abandoned: the PM was turned off', 'user-1'))
+                )
+
+                expect((yield* run(questionRow(onOff.question.id)))?.pmTurn).toBe('ended')
+                expect(yield* waiting(onOff.work.id)).toEqual([['user-1', 'question_waiting', false]])
+              })
+          )
+
+          it.live(
+            'opens no turn for a Question asked while its pm-mission Child Run is being paused, and tells its addressee',
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const pauserPid = yield* Deferred.make<number>()
+                const askWaits = yield* Deferred.make<void>()
+                const ofChild = eq(runs.id, driven.child.id)
+
+                // A pause holding the Child Run: the Question opens only after it commits, and sees it paused.
+                const pausing = yield* Effect.forkChild(
+                  run(
+                    withDb(db =>
+                      db.transaction(tx =>
+                        Effect.gen(function* () {
+                          const [backend] = yield* tx
+                            .select({ pid: sql<number>`pg_backend_pid()` })
+                            .from(runs)
+                            .where(ofChild)
+                            .for('no key update')
+
+                          yield* tx
+                            .update(runs)
+                            .set({ pausedAt: sql`now()` })
+                            .where(ofChild)
+                          yield* Deferred.succeed(pauserPid, backend?.pid ?? 0)
+                          yield* Deferred.await(askWaits)
+                        })
+                      )
+                    )
+                  )
+                )
+
+                const pid = yield* Deferred.await(pauserPid)
+                const asking = yield* Effect.forkChild(run(workQuestion(driven.missionId)))
+
+                yield* run(
+                  withDb(db =>
+                    db
+                      .select({
+                        blocked: sql<boolean>`exists (select 1 from pg_stat_activity where ${pid}::int = any(pg_blocking_pids(pid)))`
+                      })
+                      .from(runs)
+                      .where(ofChild)
+                  )
+                ).pipe(
+                  Effect.repeat({ until: ([row]) => row?.blocked === true, schedule: Schedule.spaced('20 millis') })
+                )
+                yield* Deferred.succeed(askWaits, undefined)
+                yield* Fiber.join(pausing)
+
+                const { work, question } = yield* Fiber.join(asking)
+
+                expect(question.pmTurn).toBeUndefined()
+                expect(yield* waiting(work.id)).toEqual([['user-1', 'question_waiting', false]])
+              })
+          )
+
+          /** Holds `first` in a transaction until `act` waits on it, then takes `next` under a short lock_timeout. */
+          const heldWhile = <A, E>(
+            first: (tx: Transaction) => Effect.Effect<unknown, Error>,
+            next: (tx: Transaction) => Effect.Effect<unknown, Error>,
+            act: Effect.Effect<A, E>
+          ) =>
+            Effect.gen(function* () {
+              const holderPid = yield* Deferred.make<number>()
+              const actWaits = yield* Deferred.make<void>()
+
+              const holding = yield* Effect.forkChild(
+                run(
+                  withDb(db =>
+                    db.transaction(tx =>
+                      Effect.gen(function* () {
+                        const [backend] = yield* tx
+                          .select({ pid: sql<number>`pg_backend_pid()` })
+                          .from(runs)
+                          .limit(1)
+
+                        yield* first(tx)
+                        yield* Deferred.succeed(holderPid, backend?.pid ?? 0)
+                        yield* Deferred.await(actWaits)
+                        yield* tx.execute(sql`set local lock_timeout = '500ms'`)
+                        yield* next(tx)
+                      })
+                    )
+                  )
+                )
+              )
+
+              const pid = yield* Deferred.await(holderPid)
+              const acting = yield* Effect.forkChild(act)
+
+              yield* run(
+                withDb(db =>
+                  db
+                    .select({
+                      blocked: sql<boolean>`exists (select 1 from pg_stat_activity where ${pid}::int = any(pg_blocking_pids(pid)))`
+                    })
+                    .from(runs)
+                    .limit(1)
+                )
+              ).pipe(Effect.repeat({ until: ([row]) => row?.blocked === true, schedule: Schedule.spaced('20 millis') }))
+              yield* Deferred.succeed(actWaits, undefined)
+              yield* Fiber.join(holding)
+
+              return yield* Fiber.join(acting)
+            })
+
+          it.live(
+            "passes a Question while another opens in its Run, each taking the asking Run and then the PM's",
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const { work, question } = yield* run(workQuestion(driven.missionId))
+                const lease = driven.childLease
+
+                // What opening a second Question does: lock the asking Run, then share the PM's Child Run.
+                yield* heldWhile(
+                  tx => tx.select({ id: runs.id }).from(runs).where(eq(runs.id, work.id)).for('no key update'),
+                  tx => tx.select({ id: runs.id }).from(runs).where(eq(runs.id, driven.child.id)).for('share'),
+                  run(withStore(store => store.passTurn(lease, { questionId: question.id, reason: 'Not mine yet.' })))
+                )
+
+                expect((yield* run(questionRow(question.id)))?.pmTurn).toBe('ended')
+              })
+          )
+
+          it.live(
+            "opens a Question while its PM's Child Run reads Events, each taking the Event waits lock and then the Child Run",
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const work = yield* run(admitWith({ missionId: driven.missionId }))
+                const lease = leaseOf(yield* run(claimRun(work.id)))
+
+                // What registering a nextEvents read does: the Workspace's Event waits lock, then the reading Run.
+                const asked = yield* heldWhile(
+                  tx =>
+                    tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`event_waits:${workspaceId}`}, 0))`),
+                  tx => tx.select({ id: runs.id }).from(runs).where(eq(runs.id, driven.child.id)).for('no key update'),
+                  run(
+                    withStore(store =>
+                      store.putQuestion(lease, {
+                        step: 'scope',
+                        prompt: 'Which scope?',
+                        options: ['Narrow', 'Keep'],
+                        recommended: 'Narrow',
+                        recommendationReason: 'Saved carts add two weeks.',
+                        deferredName: 'ask/scope'
+                      })
+                    )
+                  )
+                )
+
+                expect(asked.pmTurn).toBe('open')
+              })
+          )
+
+          const eventWaitsLock = (tx: Transaction) =>
+            tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`event_waits:${workspaceId}`}, 0))`)
+
+          const runLock = (runId: string) => (tx: Transaction) =>
+            tx.select({ id: runs.id }).from(runs).where(eq(runs.id, runId)).for('no key update')
+
+          const scopeQuestion = {
+            step: 'scope',
+            prompt: 'Which scope?',
+            options: ['Narrow', 'Keep'],
+            recommended: 'Narrow',
+            recommendationReason: 'Saved carts add two weeks.'
+          }
+
+          it.live(
+            "opens a Question while an Event wakes its PM Run, taking the Event waits lock before the PM's Runs",
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const work = yield* run(admitWith({ missionId: driven.missionId }))
+                const lease = leaseOf(yield* run(claimRun(work.id)))
+
+                // What an Event's delivery to the waiting PM Run does: the Event waits lock, then the PM Run.
+                const asked = yield* heldWhile(
+                  eventWaitsLock,
+                  runLock(driven.pm.id),
+                  run(withStore(store => store.putQuestion(lease, { ...scopeQuestion, deferredName: 'ask/scope' })))
+                )
+
+                expect(asked.pmTurn).toBe('open')
+              })
+          )
+
+          it.live(
+            'opens a Question that wakes the waiting pm-mission Child Run while that Child settles, locking the PM Run before the Child',
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const work = yield* run(admitWith({ missionId: driven.missionId }))
+                const lease = leaseOf(yield* run(claimRun(work.id)))
+
+                const readAsked = (after: number, wait?: true) =>
+                  withStore(store =>
+                    store.readEvents(driven.childLease, {
+                      step: 'events',
+                      types: [runQuestionAskedEvent],
+                      after,
+                      ...(wait === undefined
+                        ? undefined
+                        : {
+                            wait: {
+                              deferredName: 'next_events/events',
+                              until: toDate(wallClockMillis() + 600_000)
+                            }
+                          })
+                    })
+                  )
+
+                let batch = yield* run(readAsked(0))
+
+                while (batch.more === true) batch = yield* run(readAsked(batch.cursor))
+
+                expect(yield* run(readAsked(batch.cursor, true))).toMatchObject({ waiting: true })
+
+                // What the Child settling does: its parent PM Run, then the Child.
+                const asked = yield* heldWhile(
+                  runLock(driven.pm.id),
+                  runLock(driven.child.id),
+                  run(withStore(store => store.putQuestion(lease, { ...scopeQuestion, deferredName: 'ask/scope' })))
+                )
+
+                expect(asked.pmTurn).toBe('open')
+                const { deferreds } = yield* run(withStore(store => store.journal(driven.child.id)))
+
+                // Woken by the Question's run.question_asked.
+                expect(deferreds['next_events/events']).toBeDefined()
+              })
+          )
+
+          it.live(
+            "answers an openQuestion's Question as the PM while an Event is delivered, taking the Event waits lock before the PM's Run",
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const work = yield* run(admitWith({ missionId: driven.missionId }))
+                const lease = leaseOf(yield* run(claimRun(work.id)))
+                const opened = yield* run(withStore(store => store.openQuestion(lease, 'scope', scopeQuestion)))
+
+                expect((yield* run(questionRow(opened.questionId)))?.pmTurn).toBe('open')
+
+                // What an Event's delivery to the waiting pm-mission Child Run does: the Event waits lock, then the Child.
+                const answered = yield* heldWhile(
+                  eventWaitsLock,
+                  runLock(driven.child.id),
+                  run(
+                    withStore(store =>
+                      store.pmAnswer(driven.childLease, {
+                        questionId: opened.questionId,
+                        value: 'Narrow',
+                        reason: 'Two weeks saved.'
+                      })
+                    )
+                  )
+                )
+
+                expect(answered).toMatchObject({ status: 'answered', answer: { value: 'Narrow' } })
+
+                const settled = yield* run(
+                  readAfter(lease, 0, { types: [questionSettledEvent], correlate: { runId: work.id } })
+                )
+
+                expect(settled.events.map(event => event.data)).toEqual([
+                  expect.objectContaining({ questionId: opened.questionId, status: 'answered', by: 'pm' })
+                ])
+              })
+          )
+
+          it.live("tells the addressee at once of the PM's own Question, and of one in a Mission no PM drives", () =>
+            Effect.gen(function* () {
+              yield* run(seedSubjects)
+              yield* run(seedPeople)
+              const driven = yield* run(drivenMission())
+              const lease = driven.childLease
+              const own = yield* run(openPm(lease, driven.missionId))
+
+              expect((yield* run(questionRow(own.questionId)))?.pmTurn).toBeNull()
+              expect(yield* waiting(driven.child.id)).toEqual([[lead, 'question_waiting', false]])
+
+              const undriven = yield* run(workQuestion(missionId))
+
+              expect(undriven.question.pmTurn).toBeUndefined()
+              expect(yield* waiting(undriven.work.id)).toEqual([['user-1', 'question_waiting', false]])
+            })
+          )
+
+          it.live(
+            "settles on a person's answer while the turn is open, tells nobody, and refuses the PM's later answer",
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const { work, question } = yield* run(workQuestion(driven.missionId))
+
+                const answered = yield* run(
+                  withStore(store =>
+                    store.answerQuestion({
+                      questionId: question.id,
+                      value: 'Keep',
+                      answeredByUserId: 'user-1',
+                      idempotencyKey: `person:${question.id}`
+                    })
+                  )
+                )
+
+                expect(answered).toMatchObject({ status: 'answered', pmTurn: 'ended', answer: { value: 'Keep' } })
+                expect(yield* waiting(work.id)).toEqual([])
+
+                const lease = driven.childLease
+
+                expect(
+                  yield* failure(
+                    withStore(store =>
+                      store.pmAnswer(lease, { questionId: question.id, value: 'Narrow', reason: 'Late.' })
+                    )
+                  )
+                ).toBe('question_not_open')
+                expect(
+                  yield* failure(
+                    withStore(store => store.passTurn(lease, { questionId: question.id, reason: 'Late.' }))
+                  )
+                ).toBe('question_not_open')
+                expect(yield* waiting(work.id)).toEqual([])
+              })
+          )
+
+          it.live(
+            "opens no turn on a Question in a private Team the PM's Delivery Owner cannot read, telling its addressee at once",
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const hiddenTeam = `${id}-pm-turn-private-${createId()}`
+
+                yield* run(
+                  withDb(db =>
+                    Effect.gen(function* () {
+                      yield* seedTeam(db, { workspaceId, teamId: hiddenTeam, key: 'PTP' })
+                      yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, hiddenTeam))
+                    })
+                  )
+                )
+
+                const driven = yield* run(drivenMission(lead))
+                const hidden = yield* run(workQuestion(driven.missionId, { teamId: hiddenTeam }))
+
+                expect(hidden.question.pmTurn).toBeUndefined()
+                expect(yield* waiting(hidden.work.id)).toEqual([['user-1', 'question_waiting', false]])
+
+                const shown = yield* run(workQuestion(driven.missionId))
+
+                expect(shown.question.pmTurn).toBe('open')
+              })
+          )
+
+          it.live(
+            'passes the turn to whom it would have gone, and hands one on, keeping handed_on_by_run_id after the PM restarts',
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const lease = driven.childLease
+                const passed = yield* run(workQuestion(driven.missionId))
+
+                yield* run(
+                  withStore(store => store.passTurn(lease, { questionId: passed.question.id, reason: 'Not mine yet.' }))
+                )
+
+                expect(yield* run(questionRow(passed.question.id))).toMatchObject({ pmTurn: 'ended', pmKind: null })
+                expect(yield* waiting(passed.work.id)).toEqual([['user-1', 'question_waiting', false]])
+                expect(
+                  yield* failure(
+                    withStore(store => store.passTurn(lease, { questionId: passed.question.id, reason: 'Again.' }))
+                  )
+                ).toBe('pm_turn_not_open')
+                expect(
+                  yield* failure(
+                    withStore(store =>
+                      store.answerQuestion({
+                        questionId: passed.question.id,
+                        value: 'Narrow',
+                        answeredByUserId: 'user-1',
+                        byAgent: true,
+                        idempotencyKey: 'delegated'
+                      })
+                    )
+                  )
+                ).toBe('pm_turn_open')
+
+                const handed = yield* run(workQuestion(driven.missionId))
+
+                const handedOn = yield* run(
+                  withStore(store =>
+                    store.handOn(lease, {
+                      questionId: handed.question.id,
+                      kind: 'mission_scope',
+                      recommendation: 'Narrow',
+                      reason: 'Two weeks saved.'
+                    })
+                  )
+                )
+
+                expect(handedOn).toMatchObject({
+                  status: 'open',
+                  pmTurn: 'ended',
+                  pm: {
+                    kind: 'mission_scope',
+                    recommendation: 'Narrow',
+                    reason: 'Two weeks saved.',
+                    handedOnByRunId: driven.child.id
+                  },
+                  responderPolicy: { eligibleMemberIds: [lead, 'user-1'] }
+                })
+                expect(yield* waiting(handed.work.id)).toEqual([[lead, 'question_waiting', false]])
+
+                yield* run(withStore(store => store.stop(driven.pm.id, 'Abandoned: the PM was turned off', 'user-1')))
+
+                const again = yield* run(admitWith({ visionId: driven.visionId }))
+
+                yield* run(
+                  withDb(db =>
+                    Effect.gen(function* () {
+                      yield* db.insert(pmRuns).values({
+                        runId: again.id,
+                        workspaceId,
+                        visionId: driven.visionId,
+                        startedBy: 'user-1',
+                        idempotencyKey: again.id
+                      })
+                      yield* db.update(visions).set({ pmRunId: again.id }).where(eq(visions.id, driven.visionId))
+                    })
+                  )
+                )
+
+                expect(yield* run(questionRow(handed.question.id))).toMatchObject({
+                  handedOnByRunId: driven.child.id,
+                  pmKind: 'mission_scope'
+                })
+                expect(yield* waiting(handed.work.id)).toEqual([[lead, 'question_waiting', false]])
+              })
+          )
+
+          it.live(
+            "hands on a Child Run's Question to its Mission's lead though the Child Run names no Mission of its own",
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const work = yield* run(admitWith({ missionId: driven.missionId }))
+                const nested = yield* run(admitWith({}))
+
+                yield* run(withDb(db => db.update(runs).set({ parentRunId: work.id }).where(eq(runs.id, nested.id))))
+
+                const nestedLease = yield* pmLease(nested.id)
+
+                const asked = yield* run(
+                  withStore(store => store.putQuestion(nestedLease, { ...scopeQuestion, deferredName: 'ask/scope' }))
+                )
+
+                expect(asked.pmTurn).toBe('open')
+
+                const handedOn = yield* run(
+                  withStore(store =>
+                    store.handOn(driven.childLease, {
+                      questionId: asked.id,
+                      kind: 'mission_scope',
+                      recommendation: 'Narrow',
+                      reason: 'Two weeks saved.'
+                    })
+                  )
+                )
+
+                expect(handedOn.responderPolicy.eligibleMemberIds[0]).toBe(lead)
+                expect(yield* waiting(nested.id)).toEqual([[lead, 'question_waiting', false]])
+              })
+          )
+
+          it.live(
+            'ends the turns a pm-mission Child Run holds as the PM releases its Mission, telling each addressee',
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission(undefined, { leasePm: true }))
+                const { work, question } = yield* run(workQuestion(driven.missionId))
+                const lease = driven.pmRunLease
+
+                expect(yield* waiting(work.id)).toEqual([])
+                expect(lease).toBeDefined()
+
+                if (lease === undefined) return
+
+                expect(
+                  yield* run(
+                    withStore(store =>
+                      store.releaseMissionPm(lease, { missionId: driven.missionId, childRunId: driven.child.id })
+                    )
+                  )
+                ).toEqual({ released: true })
+                expect((yield* run(questionRow(question.id)))?.pmTurn).toBe('ended')
+                expect(yield* waiting(work.id)).toEqual([['user-1', 'question_waiting', false]])
+              })
+          )
+        })
       })
 
       it.live('records run.question_asked as a Question opens in a Run started for a Mission', () =>

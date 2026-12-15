@@ -27,6 +27,9 @@ import {
   claimMissionPm,
   retryRun,
   pmRunOf,
+  pmAnswer,
+  handOn,
+  passTurn,
   missionCatchUp,
   proposeMission,
   reviseMissionProposal,
@@ -160,6 +163,13 @@ export const hostStepsLoop = defineLoop({
         unclaimed: yield* releaseMissionPm('unclaimed', 'mission', 'child'),
         retried: yield* retryRun('retried', 'build-run', 'Retried once'),
         pmRun: yield* pmRunOf('pm-run', 'build-run', 'mission'),
+        pmAnswered: yield* pmAnswer('pm-answered', 'question', 'Yes', 'Checks passed'),
+        handedOn: yield* handOn('handed-on', 'question', {
+          kind: 'irreversible',
+          recommendation: 'No',
+          reason: 'It deletes data'
+        }),
+        passed: yield* passTurn('passed', 'question', 'Not mine to decide yet'),
         caughtUp: yield* missionCatchUp('caught-up', 'mission'),
         grounds: yield* proposalGrounds('shape-vision', 'vision'),
         missionProposed: yield* proposeMission('propose-mission', 'vision', missionDiff),

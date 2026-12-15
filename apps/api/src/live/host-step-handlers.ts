@@ -20,6 +20,9 @@ import {
   RecordMeasureStep,
   RecordRevertStep,
   RetryRunStep,
+  PmAnswerStep,
+  HandOnStep,
+  PassTurnStep,
   ProposeMissionStep,
   ReviseMissionProposalStep,
   WithdrawMissionProposalStep,
@@ -367,6 +370,24 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
         journal(options.clientId, lease, store => store.retryRun(lease, retry))
       ),
     pmRunOf: (request, { lease, options }) => journal(options.clientId, lease, store => store.pmRunOf(lease, request)),
+    pmAnswer: (request, { lease, options }) =>
+      Effect.flatMap(checked(PmAnswerStep.request, request), ({ questionId, answer, reason }) =>
+        journal(options.clientId, lease, store =>
+          Effect.map(store.pmAnswer(lease, { questionId, value: answer, reason }), () => ({ questionId }))
+        )
+      ),
+    handOn: (request, { lease, options }) =>
+      Effect.flatMap(checked(HandOnStep.request, request), handOff =>
+        journal(options.clientId, lease, store =>
+          Effect.map(store.handOn(lease, handOff), () => ({ questionId: handOff.questionId }))
+        )
+      ),
+    passTurn: (request, { lease, options }) =>
+      Effect.flatMap(checked(PassTurnStep.request, request), pass =>
+        journal(options.clientId, lease, store =>
+          Effect.map(store.passTurn(lease, pass), () => ({ questionId: pass.questionId }))
+        )
+      ),
     missionCatchUp: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.missionCatchUp(lease, request)),
     proposalGrounds: (request, { lease, options }) =>

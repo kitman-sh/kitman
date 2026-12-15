@@ -2500,6 +2500,14 @@ export const questions = pgTable(
     pmRecommendation: text('pm_recommendation'),
     pmReason: text('pm_reason'),
     askedByRunId: text('asked_by_run_id'),
+    /** `open` while the Mission's PM has the first turn on it, held by `pmTurnRunId`; `ended` once that turn ended. */
+    pmTurn: text('pm_turn').$type<NonNullable<Question['pmTurn']>>(),
+    /** The pm-mission Child Run whose turn it is or was. */
+    pmTurnRunId: text('pm_turn_run_id'),
+    /** The PM Run that answered it. */
+    answeredByRunId: text('answered_by_run_id'),
+    /** The PM Run that handed it on to a person. */
+    handedOnByRunId: text('handed_on_by_run_id'),
     /** Answering it approves, or requests changes on, this ChangeRequest as the person who answers. */
     approvesChangeRequestId: text('approves_change_request_id'),
     /** The head answering `Approve` approves; refused once the ChangeRequest has moved past it. */
@@ -2521,6 +2529,9 @@ export const questions = pgTable(
     index('questions_teamless_status_idx')
       .on(table.workspaceId, table.status)
       .where(sql`${table.teamId} IS NULL`),
+    index('questions_open_pm_turn_idx')
+      .on(table.pmTurnRunId)
+      .where(sql`${table.pmTurn} = 'open'`),
     uniqueIndex('questions_wait_uidx').on(table.waitId),
     index('questions_open_approvals_idx')
       .on(table.approvesChangeRequestId)

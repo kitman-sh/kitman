@@ -87,8 +87,9 @@ export const cgroupCpuQuota = (procCgroup: string | undefined, read: (file: stri
 /** The cores this process may use: those its affinity allows, lowered to its cgroup's CPU quota, which may be fractional. */
 export const effectiveCores = (
   affinity = affinityCores(),
-  quota = cgroupCpuQuota(readBytes('/proc/self/cgroup'), readAtBytePath)
-) => (quota === undefined ? affinity : Math.min(affinity, quota))
+  // `null` is no quota; leaving it out reads this process's cgroup, so a caller saying "none" never gets the host's.
+  quota: number | null = cgroupCpuQuota(readBytes('/proc/self/cgroup'), readAtBytePath) ?? null
+) => (quota === null ? affinity : Math.min(affinity, quota))
 
 /** Splits the cores between the Runner's concurrent attempts, so each does not size its thread pools to all of them. */
 export const threadBudget = (cores: number, concurrency: number) => Math.max(2, Math.floor(cores / concurrency))

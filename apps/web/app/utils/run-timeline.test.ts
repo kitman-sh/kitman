@@ -110,6 +110,36 @@ describe('runTimeline', () => {
     ])
   })
 
+  test('says the PM answered a Question with its reason, or handed it on with its recommendation and reason', () => {
+    const answered = {
+      ...question,
+      pmAnswer: { answeredByRunId: 'pm-child-1', reason: 'Saved carts add two weeks.' }
+    }
+
+    const handedOn = {
+      ...question,
+      id: 'question-2',
+      status: 'open' as const,
+      answer: undefined,
+      pm: {
+        kind: 'irreversible' as const,
+        recommendation: 'Keep',
+        reason: 'It deletes data.',
+        handedOnByRunId: 'pm-child-1'
+      }
+    }
+
+    const entries = runTimeline({ ...shown, questions: [answered, handedOn] })
+
+    expect(entries.find(entry => entry.key === 'question-1')).toMatchObject({
+      pm: 'Answered by the PM: Saved carts add two weeks.'
+    })
+    expect(entries.find(entry => entry.key === 'question-2')).toMatchObject({
+      pm: 'Handed on by the PM, recommending Keep: It deletes data.'
+    })
+    expect(runTimeline(shown).find(entry => entry.key === 'question-1')).not.toHaveProperty('pm')
+  })
+
   test('shows a Child Run’s open Question under the Child Run’s name', () => {
     const below = { ...question, id: 'question-2', runId: 'run-2', status: 'open' as const, answer: undefined }
     const asking = { ...shown, questionsBelow: [{ name: 'review', question: below }] }

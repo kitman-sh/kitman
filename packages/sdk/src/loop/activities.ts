@@ -1528,6 +1528,56 @@ export const PmRunOfStep = defineStep({
   double: () => Effect.succeed({ pm: false })
 })
 
+/** Why the PM decided as it did on a work Run's Question, as the Run page shows it. */
+const PmDecisionReason = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
+
+export const PmAnswerRequest = Schema.Struct({
+  questionId: Schema.String,
+  answer: Schema.String.check(Schema.isMinLength(1)),
+  reason: PmDecisionReason
+})
+
+export const HandOnRequest = Schema.Struct({
+  questionId: Schema.String,
+  kind: Schema.Literals(['mission_scope', 'irreversible', 'person_approval', 'deadline']),
+  recommendation: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+  reason: PmDecisionReason
+})
+
+export const PassTurnRequest = Schema.Struct({ questionId: Schema.String, reason: PmDecisionReason })
+
+/** The Question the PM decided on its turn. */
+export const PmTurnDecided = Schema.Struct({ questionId: Schema.String })
+
+export type PmTurnDecided = typeof PmTurnDecided.Type
+
+export const PmAnswerStep = defineStep({
+  id: 'pmAnswer',
+  kind: 'pm_answer',
+  capability: undefined,
+  request: PmAnswerRequest,
+  result: PmTurnDecided,
+  double: request => Effect.succeed({ questionId: request.questionId })
+})
+
+export const HandOnStep = defineStep({
+  id: 'handOn',
+  kind: 'hand_on',
+  capability: undefined,
+  request: HandOnRequest,
+  result: PmTurnDecided,
+  double: request => Effect.succeed({ questionId: request.questionId })
+})
+
+export const PassTurnStep = defineStep({
+  id: 'passTurn',
+  kind: 'pass_turn',
+  capability: undefined,
+  request: PassTurnRequest,
+  result: PmTurnDecided,
+  double: request => Effect.succeed({ questionId: request.questionId })
+})
+
 export const StartGateRequest = Schema.Struct({ missionId: Schema.String })
 
 /** `Started`: the gate moved to its Team's pickup state; `Left`: it was past Backlog and Triage already. */
@@ -1646,6 +1696,9 @@ export const hostSteps = [
   ReleaseMissionPmStep,
   RetryRunStep,
   PmRunOfStep,
+  PmAnswerStep,
+  HandOnStep,
+  PassTurnStep,
   MissionCatchUpStep,
   ProposalGroundsStep,
   ProposeMissionStep,
@@ -1919,6 +1972,32 @@ export const retryRun = (name: string, runId: string, reason: string) => RetryRu
  * Whether `runId` is a PM Run of the Mission or of its Vision, any that ever drove it, or a Child Run of one: `{ pm }`.
  */
 export const pmRunOf = (name: string, runId: string, missionId: string) => PmRunOfStep.step(name, { runId, missionId })
+
+/**
+ * The Mission's PM answers a work Run's Question on its turn, with its reason; only the Mission's current PM Run or
+ * pm-mission Child Run may. Fails with `not_the_pm` from any other Run, `HumanOnly` for a human-only Question,
+ * `pm_turn_not_open` once its turn ended, and `question_not_open` once the Question settled.
+ */
+export const pmAnswer = (name: string, questionId: string, answer: string, reason: string) =>
+  PmAnswerStep.step(name, { questionId, answer, reason })
+
+/**
+ * The Mission's PM hands a work Run's Question on to a person, the first who can see its Run of the Mission's lead and
+ * the Vision's owner, else that Run's Delivery Owner, with its kind, recommendation and reason, ending its turn and
+ * telling them. The same authority and refusals as `pmAnswer`.
+ */
+export const handOn = (
+  name: string,
+  questionId: string,
+  handOff: { readonly kind: typeof HandOnRequest.Type.kind; readonly recommendation: string; readonly reason: string }
+) => HandOnStep.step(name, { questionId, ...handOff })
+
+/**
+ * The Mission's PM ends its turn on a work Run's Question with no decision: whoever it would have gone to with no PM is
+ * told. The same authority and refusals as `pmAnswer`.
+ */
+export const passTurn = (name: string, questionId: string, reason: string) =>
+  PassTurnStep.step(name, { questionId, reason })
 
 /**
  * What of the Mission waits on its PM: each of its Tasks' latest Run that is failed, and each open Question in a Run
