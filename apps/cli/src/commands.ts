@@ -111,6 +111,7 @@ import { ContextPackModes, DefaultContextPackMode } from '@kitman/core/context-p
 import { DecisionStatuses } from '@kitman/core/decision'
 import { FixFlowRecoveryActions } from '@kitman/core/fix-flow'
 import { createId } from '@kitman/core/id'
+import { TaskKey } from '@kitman/core/task-key'
 import { RunDisplayStates } from '@kitman/core/loop'
 import { MaxMemoryListLimit, MemoryScopes, MemoryStatuses } from '@kitman/core/memory'
 import { ProposalStatuses, ProposalTargetTypes } from '@kitman/core/proposal'
@@ -245,6 +246,7 @@ import * as Console from 'effect/Console'
 import { ChildProcessSpawner } from 'effect/process'
 import * as Config from 'effect/Config'
 import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
 import * as Deferred from 'effect/Deferred'
 import * as Cause from 'effect/Cause'
 import * as Clock from 'effect/Clock'
@@ -4586,8 +4588,9 @@ function taskCommand(args: readonly string[]) {
 
     if (command.action === 'show') {
       const taskRef = requiredArg(command, 'task')
-      const task = yield* client.getTask(taskRef)
-      const { waitingOn } = yield* client.getTeamTask(task.workspaceId, task.id)
+      const teamTask = yield* teamTaskIn(client, command.flags, taskRef)
+      const task = yield* client.getTask(teamTask?.id ?? taskRef)
+      const { waitingOn } = teamTask ?? (yield* client.getTeamTask(task.workspaceId, task.id))
 
       return yield* printRows(
         [{ ...taskRow(task), ...(waitingOn === undefined ? undefined : { waitingOn: waitingOnWords(waitingOn) }) }],
@@ -4596,7 +4599,7 @@ function taskCommand(args: readonly string[]) {
     }
 
     if (command.action === 'thread') {
-      const taskRef = requiredArg(command, 'task')
+      const taskRef = yield* taskIdIn(client, command.flags, requiredArg(command, 'task'))
 
       const response = yield* client.listTaskThreadEntries(
         taskRef,
@@ -4609,7 +4612,7 @@ function taskCommand(args: readonly string[]) {
     }
 
     if (command.action === 'note' || command.action === 'decision') {
-      const taskRef = requiredArg(command, 'task')
+      const taskRef = yield* taskIdIn(client, command.flags, requiredArg(command, 'task'))
       const content = yield* taskThreadContent(command)
 
       const entry = yield* client.createTaskThreadEntry(taskRef, {
@@ -4624,7 +4627,7 @@ function taskCommand(args: readonly string[]) {
     }
 
     if (command.action === 'sessions') {
-      const taskRef = requiredArg(command, 'task')
+      const taskRef = yield* taskIdIn(client, command.flags, requiredArg(command, 'task'))
       const response = yield* client.listSessions(taskRef)
 
       if (command.flags.json) return yield* printJson(response)
@@ -4642,7 +4645,7 @@ function taskCommand(args: readonly string[]) {
     }
 
     if (command.action === 'dependencies') {
-      const taskRef = requiredArg(command, 'task')
+      const taskRef = yield* taskIdIn(client, command.flags, requiredArg(command, 'task'))
       const response = yield* client.listTaskDependencies(taskRef)
 
       if (command.flags.json) return yield* printJson(response)
@@ -4651,7 +4654,7 @@ function taskCommand(args: readonly string[]) {
     }
 
     if (command.action === 'assets') {
-      const taskRef = requiredArg(command, 'task')
+      const taskRef = yield* taskIdIn(client, command.flags, requiredArg(command, 'task'))
 
       const response = yield* client.listTaskAssets(
         taskRef,
@@ -4664,7 +4667,7 @@ function taskCommand(args: readonly string[]) {
     }
 
     if (command.action === 'upload-asset') {
-      const taskRef = requiredArg(command, 'task')
+      const taskRef = yield* taskIdIn(client, command.flags, requiredArg(command, 'task'))
       const sourcePath = command.args[1]
 
       if (!sourcePath) return yield* new CliError({ message: `${command.group} upload-asset requires file path` })
@@ -7549,6 +7552,28 @@ function firstConfigSource(
   fallback: ConfigSource
 ) {
   return candidates.find(([, value]) => value !== undefined)?.[0] ?? fallback
+}
+
+const isTaskKey = Schema.is(TaskKey)
+
+/** The Task a key names in the configured Workspace, since /tasks resolves keys only in the session's own. */
+function teamTaskIn(client: KitmanEffectClient, flags: CommandFlags, taskRef: string) {
+  return Effect.gen(function* () {
+    const key = taskRef.trim().toUpperCase()
+
+    if (!isTaskKey(key)) return undefined
+
+    const { config } = yield* resolveCommandConfig(flags)
+
+    if (!config.activeWorkspaceId) return undefined
+
+    return yield* client.getTeamTask(config.activeWorkspaceId, key)
+  })
+}
+
+/** A Task's id; a key is looked up in the configured Workspace. */
+function taskIdIn(client: KitmanEffectClient, flags: CommandFlags, taskRef: string) {
+  return Effect.map(teamTaskIn(client, flags, taskRef), task => task?.id ?? taskRef)
 }
 
 export function activeWorkspaceId(flags: CommandFlags) {

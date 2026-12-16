@@ -3360,21 +3360,23 @@ describe('CLI commands', () => {
           if (url.endsWith('/v1/workspaces/ws-2/kit-installs') && method === 'GET') return Response.json({ items: [] })
 
           if (url.includes('/v1/teams/team-1/tasks') && method === 'GET')
-            return Response.json({ items: [task('task-1', 'Fix auth callback', 'Backlog')] })
+            return Response.json({
+              items: [task('01a00000-0000-7000-8000-000000000001', 'Fix auth callback', 'Backlog')]
+            })
 
-          if (url.endsWith('/v1/tasks/task-1') && method === 'GET')
-            return Response.json(task('task-1', 'Fix auth callback', 'Backlog'))
+          if (url.endsWith('/v1/tasks/01a00000-0000-7000-8000-000000000001') && method === 'GET')
+            return Response.json(task('01a00000-0000-7000-8000-000000000001', 'Fix auth callback', 'Backlog'))
 
-          if (url.endsWith('/v1/workspaces/ws-2/tasks/task-1') && method === 'GET')
+          if (url.endsWith('/v1/workspaces/ws-2/tasks/01a00000-0000-7000-8000-000000000001') && method === 'GET')
             return Response.json({ waitingOn: { keys: ['KIT-158'], hidden: 0 } })
 
-          if (pathname === '/v1/tasks/task-1/thread-entries' && method === 'GET')
+          if (pathname === '/v1/tasks/01a00000-0000-7000-8000-000000000001/thread-entries' && method === 'GET')
             return Response.json({ items: [taskThreadEntry('thread-1')] })
 
-          if (url.endsWith('/v1/tasks/task-1/thread-entries') && method === 'POST')
+          if (url.endsWith('/v1/tasks/01a00000-0000-7000-8000-000000000001/thread-entries') && method === 'POST')
             return Response.json(taskThreadEntry('thread-2', jsonBody(init) ?? {}))
 
-          if (url.endsWith('/v1/tasks/task-1/sessions') && method === 'GET')
+          if (url.endsWith('/v1/tasks/01a00000-0000-7000-8000-000000000001/sessions') && method === 'GET')
             return Response.json({ items: [session('session-1')] })
 
           if (url.endsWith('/v1/sessions/session-1/updates') && method === 'GET')
@@ -3392,13 +3394,27 @@ describe('CLI commands', () => {
 
         yield* run(['kit', 'list', '--api-url', 'https://api.kitman.test'], fetch)
         yield* run(['task', 'list', '--api-url', 'https://api.kitman.test'], fetch)
-        yield* run(['task', 'show', 'task-1', '--api-url', 'https://api.kitman.test'], fetch)
-        yield* run(['task', 'thread', 'task-1', '--limit', '10', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(
+          ['task', 'show', '01a00000-0000-7000-8000-000000000001', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
+        yield* run(
+          [
+            'task',
+            'thread',
+            '01a00000-0000-7000-8000-000000000001',
+            '--limit',
+            '10',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
         yield* run(
           [
             'task',
             'note',
-            'task-1',
+            '01a00000-0000-7000-8000-000000000001',
             'Started',
             'investigation',
             '--session',
@@ -3409,22 +3425,33 @@ describe('CLI commands', () => {
           fetch
         )
         yield* run(
-          ['task', 'decision', 'task-1', '--content', 'Use the existing route', '--api-url', 'https://api.kitman.test'],
+          [
+            'task',
+            'decision',
+            '01a00000-0000-7000-8000-000000000001',
+            '--content',
+            'Use the existing route',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
           fetch
         )
-        yield* run(['task', 'sessions', 'task-1', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(
+          ['task', 'sessions', '01a00000-0000-7000-8000-000000000001', '--api-url', 'https://api.kitman.test'],
+          fetch
+        )
         yield* run(['task', 'session-updates', 'session-1', '--api-url', 'https://api.kitman.test'], fetch)
 
         expect(requests.map(request => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
           'GET /v1/workspaces/ws-2/kits',
           'GET /v1/workspaces/ws-2/kit-installs',
           'GET /v1/teams/team-1/tasks',
-          'GET /v1/tasks/task-1',
-          'GET /v1/workspaces/ws-2/tasks/task-1',
-          'GET /v1/tasks/task-1/thread-entries',
-          'POST /v1/tasks/task-1/thread-entries',
-          'POST /v1/tasks/task-1/thread-entries',
-          'GET /v1/tasks/task-1/sessions',
+          'GET /v1/tasks/01a00000-0000-7000-8000-000000000001',
+          'GET /v1/workspaces/ws-2/tasks/01a00000-0000-7000-8000-000000000001',
+          'GET /v1/tasks/01a00000-0000-7000-8000-000000000001/thread-entries',
+          'POST /v1/tasks/01a00000-0000-7000-8000-000000000001/thread-entries',
+          'POST /v1/tasks/01a00000-0000-7000-8000-000000000001/thread-entries',
+          'GET /v1/tasks/01a00000-0000-7000-8000-000000000001/sessions',
           'GET /v1/sessions/session-1/updates'
         ])
         expect(new URL(requests[5]?.url ?? '').searchParams.toString()).toBe('limit=10')
@@ -3562,9 +3589,10 @@ describe('CLI commands', () => {
           })
           const pathname = new URL(url).pathname
 
-          if (url.endsWith('/v1/tasks/task-1/assets?limit=25')) return Response.json({ items: [taskAsset()] })
+          if (url.endsWith('/v1/tasks/01a00000-0000-7000-8000-000000000001/assets?limit=25'))
+            return Response.json({ items: [taskAsset()] })
 
-          if (pathname === '/v1/tasks/task-1/assets' && method === 'POST')
+          if (pathname === '/v1/tasks/01a00000-0000-7000-8000-000000000001/assets' && method === 'POST')
             return Response.json({
               asset: taskAsset({ status: 'pending' }),
               upload: {
@@ -3601,12 +3629,23 @@ describe('CLI commands', () => {
           activeTeamId: 'team-1'
         })
 
-        yield* run(['task', 'assets', 'task-1', '--limit', '25', '--api-url', 'https://api.kitman.test'], fetch)
+        yield* run(
+          [
+            'task',
+            'assets',
+            '01a00000-0000-7000-8000-000000000001',
+            '--limit',
+            '25',
+            '--api-url',
+            'https://api.kitman.test'
+          ],
+          fetch
+        )
         yield* run(
           [
             'task',
             'upload-asset',
-            'task-1',
+            '01a00000-0000-7000-8000-000000000001',
             sourcePath,
             '--content-type',
             'text/plain',
@@ -3624,8 +3663,8 @@ describe('CLI commands', () => {
         yield* run(['task', 'delete-asset', 'asset-1', '--api-url', 'https://api.kitman.test'], fetch)
 
         expect(requests.map(request => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
-          'GET /v1/tasks/task-1/assets',
-          'POST /v1/tasks/task-1/assets',
+          'GET /v1/tasks/01a00000-0000-7000-8000-000000000001/assets',
+          'POST /v1/tasks/01a00000-0000-7000-8000-000000000001/assets',
           'POST /v1/task-assets/asset-1/complete',
           'POST /v1/task-assets/asset-1/download-url',
           'DELETE /v1/task-assets/asset-1'
