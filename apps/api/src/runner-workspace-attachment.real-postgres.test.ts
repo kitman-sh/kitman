@@ -8,6 +8,7 @@ import { toDate, wallClockMillis } from '@kitman/core/time'
 import {
   agentHosts,
   agents,
+  auditEvents,
   controlCommands,
   kitBundles,
   kits,
@@ -1243,6 +1244,116 @@ contract('Attaching a personal Runner to another Workspace on real PostgreSQL', 
 
       yield* sweep
     })
+  )
+
+  it.live(
+    'shows the Harnesses held on it, why and until when, and its owner clears one once it is logged in again',
+    () =>
+      Effect.gen(function* () {
+        const at = now().getTime()
+        const resets = toDate(at + 7_200_000)
+        const backoff = toDate(at + 900_000)
+
+        yield* write(db =>
+          db.insert(runnerHarnessHolds).values([
+            {
+              runnerId: laptop,
+              workspaceId: acme,
+              harness: 'antigravity',
+              model: '',
+              reason: 'login_refused',
+              until: backoff
+            },
+            {
+              runnerId: laptop,
+              workspaceId: acme,
+              harness: 'antigravity',
+              model: 'gemini-pro',
+              reason: 'out_of_quota',
+              until: resets,
+              quotaResetsAt: resets
+            },
+            {
+              runnerId: laptop,
+              workspaceId: acme,
+              harness: 'pi',
+              model: '',
+              reason: 'out_of_quota',
+              until: toDate(at - 1_000)
+            }
+          ])
+        )
+
+        const held = (yield* as(ada).listRunnerHarnessHolds(laptop)).items.filter(hold => hold.harness !== 'claude')
+
+        expect(held).toEqual([
+          {
+            harness: 'antigravity',
+            model: '',
+            reason: 'login_refused',
+            until: backoff.toISOString(),
+            since: expect.any(String)
+          },
+          {
+            harness: 'antigravity',
+            model: 'gemini-pro',
+            reason: 'out_of_quota',
+            until: resets.toISOString(),
+            quotaResetsAt: resets.toISOString(),
+            since: expect.any(String)
+          }
+        ])
+        expect(yield* refusal(as(eve).clearRunnerHarnessHold(laptop, 'antigravity'))).toMatchObject({ status: 403 })
+
+        const heard: { readonly workspaceId: string; readonly runId?: string }[] = []
+
+        const subscription = yield* inApp(
+          Effect.flatMap(RunnerService, service =>
+            service.subscribeWorkSignals === undefined
+              ? Effect.die('Work signals are unavailable')
+              : service.subscribeWorkSignals(runnerActor, laptop, notification =>
+                  Effect.sync(() => void heard.push(notification))
+                )
+          )
+        )
+
+        const heardAcme = (runId: string | undefined, send: Effect.Effect<unknown>) =>
+          Effect.andThen(
+            send,
+            Effect.sync(() => heard.some(signal => signal.workspaceId === acme && signal.runId === runId))
+          ).pipe(
+            Effect.repeat({ until: done => done, schedule: Schedule.spaced('50 millis') }),
+            Effect.timeoutOrElse({ duration: '5 seconds', orElse: () => Effect.succeed(false) })
+          )
+
+        // Listening before the clear, as an idle slot is; the probe names a Run, so it is not taken for the wake.
+        expect(
+          yield* heardAcme(
+            'probe',
+            write(db =>
+              db.execute(
+                sql`SELECT pg_notify('kitman_work_signal_fanout', ${encodeJsonStringSync({ workspaceId: acme, runId: 'probe' })})`
+              )
+            )
+          )
+        ).toBe(true)
+
+        expect(yield* as(ada).clearRunnerHarnessHold(laptop, 'antigravity')).toEqual({ cleared: 2 })
+        expect(yield* heardAcme(undefined, Effect.void)).toBe(true)
+        yield* inApp(subscription.dispose())
+
+        expect(
+          (yield* as(ada).listRunnerHarnessHolds(laptop)).items.filter(hold => hold.harness === 'antigravity')
+        ).toEqual([])
+        expect(
+          yield* write(db =>
+            db
+              .select({ actorId: auditEvents.actorId, metadata: auditEvents.metadataJson })
+              .from(auditEvents)
+              .where(and(eq(auditEvents.entityId, laptop), eq(auditEvents.action, 'runner_harness_hold_cleared')))
+          )
+        ).toEqual([{ actorId: ada, metadata: { harness: 'antigravity', models: ['', 'gemini-pro'] } }])
+      })
   )
 
   it.effect('removing the Runner removes its attachments', () =>

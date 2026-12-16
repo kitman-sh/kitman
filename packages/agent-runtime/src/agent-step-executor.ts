@@ -63,7 +63,7 @@ import {
   worktreeSessionDirectory,
   type TranscriptSource
 } from './harness-sessions'
-import { sessionLines, transcriptRelay, type ProviderRefusal } from './transcript-relay'
+import { loggedProviderRefusal, sessionLines, transcriptRelay, type ProviderRefusal } from './transcript-relay'
 import { harnessErrorDiagnosis, harnessLogErrors } from './harness-error-diagnosis'
 import type { SecretRefusal } from './secret-proxy'
 import { RepoMaterializationError, repositoryUrl } from './repo-materializer'
@@ -1790,6 +1790,7 @@ const stepAttempt =
       let launched = false
       /** What the Harness said of the error state it stopped in, which the Transcript records. */
       let harnessErrorSaid: string | undefined
+      let loggedRefusal: ProviderRefusal | undefined
       const attemptScope = yield* Effect.scope
 
       const relayed =
@@ -1994,6 +1995,8 @@ const stepAttempt =
                 const sessionError = yield* relay.harnessError
                 const logged = yield* harnessLogErrors(adapter?.id ?? '', sessions.home)
 
+                loggedRefusal = loggedProviderRefusal(logged, yield* Clock.currentTimeMillis)
+
                 harnessErrorSaid = harnessErrorDiagnosis({
                   ...(sessionError === undefined ? undefined : { sessionError }),
                   loggedErrors: logged
@@ -2047,7 +2050,9 @@ const stepAttempt =
 
       // A failed attempt whose session last said its provider refused it, such as a quota line, ends on that provider.
       const refused =
-        ran.status === 'failed' && !('harnessHold' in ran) && relay !== undefined ? yield* relay.refusal : undefined
+        ran.status === 'failed' && !('harnessHold' in ran)
+          ? ((relay === undefined ? undefined : yield* relay.refusal) ?? loggedRefusal)
+          : undefined
 
       const deliversOutput = refused !== undefined && (yield* outputSubmitted)
 

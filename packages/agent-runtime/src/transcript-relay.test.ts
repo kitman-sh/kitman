@@ -26,6 +26,7 @@ import {
   opencodeProviderRefusal,
   antigravityError,
   antigravityProviderRefusal,
+  loggedProviderRefusal,
   piProviderRefusal,
   sessionLines,
   transcriptRelay
@@ -3445,4 +3446,26 @@ describe('tokens a session reports', () => {
       expect(yield* relay.tokens(undefined)).toEqual({ input: 4_000, output: 1, cached: 0 })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+})
+
+describe("a refusal in a Harness's own log", () => {
+  const quota =
+    'generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Resets in 1h59m17s.'
+
+  it('holds on the error that stopped the Harness, not one it retried past', () => {
+    expect(loggedProviderRefusal([quota, 'RPC error in StreamGenerate: UNAVAILABLE: 503'], 0)).toBeUndefined()
+    expect(loggedProviderRefusal(['RPC error in StreamGenerate: UNAVAILABLE: 503', quota], 0)).toMatchObject({
+      kind: 'out_of_quota',
+      until: '1970-01-01T01:59:17.000Z'
+    })
+  })
+
+  it('reads a missing login, and not a token source it could not reach', () => {
+    expect(
+      loggedProviderRefusal(['error getting token source: You are not logged into Antigravity.'], 0)
+    ).toMatchObject({ kind: 'login_refused' })
+    expect(
+      loggedProviderRefusal(['error getting token source: dial tcp: lookup oauth2.googleapis.com: no such host'], 0)
+    ).toBeUndefined()
+  })
 })

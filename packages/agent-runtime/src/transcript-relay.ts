@@ -440,6 +440,32 @@ export const antigravityProviderRefusal = (line: JsonValue | undefined): Provide
   return rateLimitError.test(said) ? { summary, kind: 'rate_limited', retried: true } : undefined
 }
 
+/** Antigravity's own log once it has no login, such as `error getting token source: You are not logged into Antigravity.` */
+const antigravityLoggedOut = /\bnot logged in(?:to)?\b/i
+
+/**
+ * The refusal in the last error a Harness's own log ended with, since one it retried past did not stop it; a reset it
+ * names counts from `now`, since the log's timestamps carry no year or zone.
+ */
+export const loggedProviderRefusal = (errors: readonly string[], now: number): ProviderRefusal | undefined => {
+  const said = errors.at(-1)
+
+  if (said === undefined) return undefined
+  const summary = bounded(said)
+
+  if (quotaError.test(said) && !passingLimit.test(said)) {
+    const wait = antigravityWait(said)
+
+    return {
+      summary,
+      kind: 'out_of_quota',
+      ...(wait === undefined || wait <= 0 ? undefined : { until: toIso(now + wait) })
+    }
+  }
+
+  return antigravityLoggedOut.test(said) || loginError.test(said) ? { summary, kind: 'login_refused' } : undefined
+}
+
 /** Whether `line` is a reply of Pi's, after which an earlier provider error no longer stands. */
 const piReplied = (line: JsonValue | undefined) =>
   RuntimeType.isJsonObject(line) &&

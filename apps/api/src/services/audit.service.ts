@@ -58,6 +58,7 @@ export type AuditAction =
   | 'runner_removed'
   | 'runner_team_grant_added'
   | 'runner_team_grant_removed'
+  | 'runner_harness_hold_cleared'
   | 'runner_workspace_attached'
   | 'runner_workspace_detached'
   | 'runner_setting_changed'

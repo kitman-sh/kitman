@@ -5022,6 +5022,91 @@ describe('agent Step Transcript', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  const antigravityStoppedOnItsLog = (logLines: readonly string[]) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-home-' })
+      const sent: TranscriptAppendEntry[] = []
+
+      const outcome = yield* agentStepExecutor({
+        rootDir,
+        home,
+        sandbox: 'host',
+        heartbeat: () => Effect.succeed({ settled: false }),
+        transcripts: (_work, entries) => Effect.sync(() => void sent.push(...entries)),
+        runAgent: (_work, _worktree, session) =>
+          Effect.gen(function* () {
+            const logs = `${session.configDir}/.gemini/antigravity-cli/log`
+
+            yield* fs.makeDirectory(logs, { recursive: true })
+            yield* fs.writeFileString(`${logs}/cli-20261215_190000.log`, [...logLines, ''].join('\n'))
+
+            return {
+              status: 'failed',
+              summary: 'The Harness stopped in its error state before it submitted its Output.',
+              restart: { reason: 'harness_error' }
+            } as const
+          })
+      })(
+        work('unused', {
+          checkout: 'none',
+          brief: {
+            stepAttemptId: 'attempt-1',
+            harness: 'antigravity',
+            prompt: 'Review it',
+            outputSchema: { type: 'object' }
+          }
+        })
+      )
+
+      return { outcome, said: sent.flatMap(entry => (entry.event.kind === 'harness_error' ? [entry.event] : [])) }
+    })
+
+  it.live('holds an Antigravity whose log says it is not logged in', () =>
+    Effect.gen(function* () {
+      const { outcome, said } = yield* antigravityStoppedOnItsLog([
+        'I1215 19:00:00.100000     100 server.go:2812] Starting language server',
+        'W1215 19:00:01.612425      84 cache.go:272] Cache(userInfo): Singleflight refresh failed: error getting token source: You are not logged into Antigravity.',
+        'E1215 19:00:02.320940     130 errorreport.go:282] error getting token source: You are not logged into Antigravity.'
+      ])
+
+      expect(said).not.toEqual([])
+      expect(outcome).toMatchObject({ status: 'failed', harnessHold: { reason: 'login_refused' } })
+      expect('harnessHold' in outcome ? outcome.harnessHold : undefined).not.toHaveProperty('scope')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('holds an Antigravity whose log says its quota is spent, until the reset it names', () =>
+    Effect.gen(function* () {
+      const quotaReached =
+        'transport error (ResourceExhausted, HTTP 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h59m17s.: RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h59m17s.'
+
+      const startedAt = yield* Clock.currentTimeMillis
+
+      const { outcome, said } = yield* antigravityStoppedOnItsLog([
+        'I1215 19:00:00.100000     244 quota_manager.go:74] doRefreshQuota: starting reload (force=false)',
+        'I1215 19:00:01.570255  120901 quota_pause.go:49] native swarm: coordinator ran out of quota; it sits out until the swarm moves past #8',
+        `E1215 19:00:01.579522  120901 errorreport.go:282] agent executor error: generating and executing: ${quotaReached}`,
+        `E1215 19:00:01.581704  120901 errorreport.go:282] generating and executing: ${quotaReached}`
+      ])
+
+      expect(said).not.toEqual([])
+      expect(outcome).toMatchObject({
+        status: 'failed',
+        harnessHold: { reason: 'out_of_quota', until: expect.any(String) }
+      })
+      expect('harnessHold' in outcome ? outcome.harnessHold : undefined).not.toHaveProperty('scope')
+
+      const until = Date.parse(('harnessHold' in outcome ? outcome.harnessHold?.until : undefined) ?? '')
+      const named = 1 * 3_600_000 + 59 * 60_000 + 17_000
+      const endedAt = yield* Clock.currentTimeMillis
+
+      expect(until).toBeGreaterThanOrEqual(startedAt + named - 60_000)
+      expect(until).toBeLessThanOrEqual(endedAt + named + 60_000)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('in docker, passes over for the Step alone a Claude Code whose login its provider refused', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem

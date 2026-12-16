@@ -349,6 +349,8 @@ export interface KitmanSdkNamespaces {
     readonly addTeamGrant: ClientMethod<'addRunnerTeamGrant'>
     readonly listTeamGrants: ClientMethod<'listRunnerTeamGrants'>
     readonly removeTeamGrant: ClientMethod<'removeRunnerTeamGrant'>
+    readonly listHarnessHolds: ClientMethod<'listRunnerHarnessHolds'>
+    readonly clearHarnessHold: ClientMethod<'clearRunnerHarnessHold'>
     readonly attachWorkspace: ClientMethod<'attachRunnerWorkspace'>
     readonly listWorkspaceAttachments: ClientMethod<'listRunnerWorkspaceAttachments'>
     readonly detachWorkspace: ClientMethod<'detachRunnerWorkspace'>

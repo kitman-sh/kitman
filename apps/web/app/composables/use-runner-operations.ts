@@ -3,6 +3,8 @@ import type {
   Runner,
   RunnerCreate,
   RunnerActivityList,
+  RunnerHarnessHoldClearResult,
+  RunnerHarnessHoldList,
   RunnerList,
   RunnerTeamGrant,
   RunnerTeamGrantDeleteResult,
@@ -81,6 +83,28 @@ export function useRunnerSettingsHistoryQuery(runnerId: Ref<string>) {
       ),
     retry: false
   })
+}
+
+export function useRunnerHarnessHoldsQuery(runnerId: Ref<string>) {
+  const config = useRuntimeConfig()
+
+  return useQuery<RunnerHarnessHoldList>({
+    queryKey: computed(() => runnerHarnessHoldsQueryKey(runnerId.value)),
+    enabled: useHydratedQueryEnabled(() => runnerId.value.length > 0),
+    queryFn: ({ signal }) =>
+      kitmanRequest(
+        'listRunnerHarnessHolds',
+        createKitmanClient(config.public.kitmanApiBaseUrl).listRunnerHarnessHolds(runnerId.value),
+        signal
+      ),
+    retry: false,
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false
+  })
+}
+
+export function runnerHarnessHoldsQueryKey(runnerId: string) {
+  return ['kitman', 'runners', 'harness-holds', runnerId] as const
 }
 
 export function runnerSettingsHistoryQueryKey(runnerId: string) {
@@ -175,6 +199,19 @@ export function useRunnerOperationsMutations(input: { readonly workspaceId: Ref<
           createKitmanClient(config.public.kitmanApiBaseUrl).addRunnerTeamGrant(runnerId, { teamId })
         ),
       onSuccess: invalidate
+    }),
+    clearHarnessHold: useMutation<
+      RunnerHarnessHoldClearResult,
+      Error,
+      { readonly runnerId: string; readonly harness: string }
+    >({
+      mutationFn: ({ runnerId, harness }) =>
+        kitmanRequest(
+          'clearRunnerHarnessHold',
+          createKitmanClient(config.public.kitmanApiBaseUrl).clearRunnerHarnessHold(runnerId, harness)
+        ),
+      onSuccess: (_cleared, { runnerId }) =>
+        queryClient.invalidateQueries({ queryKey: runnerHarnessHoldsQueryKey(runnerId) })
     }),
     removeTeamGrant: useMutation<
       RunnerTeamGrantDeleteResult,

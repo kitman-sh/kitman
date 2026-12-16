@@ -450,6 +450,7 @@ async function remove() {
           :description="`${warning.reason} ${warning.fix}`"
         />
         <RunnerDefaultHarness :runner="runner" :can-choose="canManage" />
+        <RunnerHarnessHolds :runner="runner" :can-clear="canManage" />
         <template v-if="!runner.container">
           <USwitch
             :model-value="runner.automaticUpdates"

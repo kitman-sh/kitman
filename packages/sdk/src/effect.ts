@@ -122,6 +122,8 @@ import type {
   RunnerTeamGrantCreate,
   RunnerTeamGrantDeleteResult,
   RunnerTeamGrantList,
+  RunnerHarnessHoldClearResult,
+  RunnerHarnessHoldList,
   RunnerWorkspaceAttachment,
   RunnerWorkspaceAttachmentCreate,
   RunnerWorkspaceAttachmentDeleteResult,
@@ -4057,6 +4059,22 @@ export class KitmanEffectClient {
     teamId: string
   ): Effect.Effect<RunnerTeamGrantDeleteResult, KitmanClientError> {
     return this.request('removeRunnerTeamGrant', `/runners/${segment(runnerId)}/team-grants/${segment(teamId)}`, {
+      method: 'DELETE',
+      headers: this.headers()
+    })
+  }
+
+  listRunnerHarnessHolds(runnerId: string): Effect.Effect<RunnerHarnessHoldList, KitmanClientError> {
+    return this.request('listRunnerHarnessHolds', `/runners/${segment(runnerId)}/harness-holds`, {
+      headers: this.headers()
+    })
+  }
+
+  clearRunnerHarnessHold(
+    runnerId: string,
+    harness: string
+  ): Effect.Effect<RunnerHarnessHoldClearResult, KitmanClientError> {
+    return this.request('clearRunnerHarnessHold', `/runners/${segment(runnerId)}/harness-holds/${segment(harness)}`, {
       method: 'DELETE',
       headers: this.headers()
     })

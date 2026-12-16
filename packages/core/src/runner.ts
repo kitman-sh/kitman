@@ -13,6 +13,7 @@ import { NetworkHost } from './network-host'
 import { TaskKey } from './task-key'
 import { RunnerRepoBindingCapability } from './repo-binding'
 import {
+  HarnessHoldReasons,
   LoopStep,
   StepAttempt,
   LoopStepImplementationKind,
@@ -840,6 +841,26 @@ export const RunnerTeamGrantList = Schema.Struct({
 
 export const RunnerTeamGrantDeleteResult = Schema.Struct({
   removed: Schema.Boolean
+})
+
+/** A Harness and model the Runner launches no Step on until `until`, because its provider refused it there. */
+export const RunnerHarnessHoldEntry = Schema.Struct({
+  harness: Schema.String,
+  /** Empty for the Harness's own default model. */
+  model: Schema.String,
+  reason: Schema.Literals(HarnessHoldReasons),
+  until: Timestamp,
+  /** The reset the provider named; absent when `until` is Kitman's backoff. */
+  quotaResetsAt: Schema.optionalKey(Timestamp),
+  since: Timestamp
+})
+
+export const RunnerHarnessHoldList = Schema.Struct({
+  items: Schema.Array(RunnerHarnessHoldEntry)
+})
+
+export const RunnerHarnessHoldClearResult = Schema.Struct({
+  cleared: Schema.Int
 })
 
 /** Another Workspace a personal Runner serves, for the Teams its owner can read there, while the owner is a member. */
@@ -1870,6 +1891,12 @@ export type RunnerDefaultHarnessInput = (typeof RunnerDefaultHarnessInput)['Type
 export type RunnerTeamGrantList = (typeof RunnerTeamGrantList)['Type']
 
 export type RunnerTeamGrantDeleteResult = (typeof RunnerTeamGrantDeleteResult)['Type']
+
+export type RunnerHarnessHoldEntry = (typeof RunnerHarnessHoldEntry)['Type']
+
+export type RunnerHarnessHoldList = (typeof RunnerHarnessHoldList)['Type']
+
+export type RunnerHarnessHoldClearResult = (typeof RunnerHarnessHoldClearResult)['Type']
 
 export type RunnerWorkspaceAttachment = (typeof RunnerWorkspaceAttachment)['Type']
 

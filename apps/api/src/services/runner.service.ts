@@ -75,6 +75,8 @@ import {
   type RunnerTeamGrantCreate,
   type RunnerTeamGrantDeleteResult,
   type RunnerTeamGrantList,
+  type RunnerHarnessHoldClearResult,
+  type RunnerHarnessHoldList,
   RunnerWorkspaceAttachmentCreate as RunnerWorkspaceAttachmentCreateSchema,
   type RunnerWorkspaceAttachment,
   type RunnerWorkspaceAttachmentCreate,
@@ -135,6 +137,7 @@ import {
 } from '@kitman/core'
 import {
   auditEvents,
+  runnerHarnessHolds,
   runnerTeamGrants,
   runnerWorkspaceAttachments,
   repoBindings,
@@ -431,6 +434,14 @@ export interface RunnerServiceValue {
     runnerId: string,
     teamId: string
   ) => Effect.Effect<RunnerTeamGrantDeleteResult, Error>
+  /** The Harnesses the Runner launches no Step on until their hold ends. */
+  readonly listHarnessHolds?: (actor: ActorContext, runnerId: string) => Effect.Effect<RunnerHarnessHoldList, Error>
+  /** Ends a Harness's holds on the Runner, for every model, such as once it is logged in again. */
+  readonly clearHarnessHold?: (
+    actor: ActorContext,
+    runnerId: string,
+    harness: string
+  ) => Effect.Effect<RunnerHarnessHoldClearResult, Error>
   /** Attaches a personal Runner to another Workspace its owner is a member of: its owner only. */
   readonly attachWorkspace?: (
     actor: ActorContext,
@@ -1428,7 +1439,7 @@ export const RunnerServiceLive = Layer.effect(
     const requireRunnerManager = (
       actor: ActorContext,
       runner: RunnerRow,
-      change: 'it' | 'its Team access' | 'its settings'
+      change: 'it' | 'its Team access' | 'its settings' | 'its Harness holds'
     ) =>
       Effect.gen(function* () {
         const { userId, snapshot } = yield* requireWorkspaceOperatorAccess(actor, runner.workspaceId)
@@ -3454,6 +3465,85 @@ export const RunnerServiceLive = Layer.effect(
           )
 
           return toRunnerTeamGrant(inserted)
+        }),
+      listHarnessHolds: (actor, runnerId) =>
+        Effect.gen(function* () {
+          const runner = yield* findRunner(runnerId)
+          yield* requireOperatorOrRunner(actor, runner)
+          const now = yield* currentDate
+
+          const rows = yield* db
+            .select()
+            .from(runnerHarnessHolds)
+            .where(
+              and(
+                eq(runnerHarnessHolds.runnerId, runnerId),
+                eq(runnerHarnessHolds.workspaceId, runner.workspaceId),
+                gt(runnerHarnessHolds.until, now)
+              )
+            )
+            .orderBy(asc(runnerHarnessHolds.harness), asc(runnerHarnessHolds.model))
+
+          return {
+            items: rows.map(row => ({
+              harness: row.harness,
+              model: row.model,
+              reason: row.reason,
+              until: row.until.toISOString(),
+              ...(row.quotaResetsAt === null ? undefined : { quotaResetsAt: row.quotaResetsAt.toISOString() }),
+              since: row.createdAt.toISOString()
+            }))
+          } satisfies RunnerHarnessHoldList
+        }),
+      clearHarnessHold: (actor, runnerId, harness) =>
+        Effect.gen(function* () {
+          const runner = yield* findRunner(runnerId)
+          yield* requireRunnerManager(actor, runner, 'its Harness holds')
+          const ownership = runnerOwnershipFromStorage(runner)
+          const now = yield* currentDate
+
+          return yield* liveEvents.withTransaction(({ db: transactionDb, append }) =>
+            Effect.gen(function* () {
+              const cleared = yield* transactionDb
+                .delete(runnerHarnessHolds)
+                .where(
+                  and(
+                    eq(runnerHarnessHolds.runnerId, runnerId),
+                    eq(runnerHarnessHolds.workspaceId, runner.workspaceId),
+                    eq(runnerHarnessHolds.harness, harness)
+                  )
+                )
+                .returning({ model: runnerHarnessHolds.model })
+
+              if (cleared.length > 0) {
+                yield* recordAuditEvent(transactionDb, {
+                  actor: auditActor(actor),
+                  workspaceId: runner.workspaceId,
+                  action: 'runner_harness_hold_cleared',
+                  entityType: 'runner',
+                  entityId: runnerId,
+                  metadata: { harness, models: cleared.map(hold => hold.model) }
+                })
+                yield* append(
+                  runnerLiveEvent({
+                    time: yield* currentDate,
+                    actor,
+                    type: LiveEventTypes.RunnerUpdated,
+                    workspaceId: runner.workspaceId,
+                    runnerId,
+                    ownership,
+                    entityVersion: now.toISOString()
+                  })
+                )
+                // A hold ending changes no Work Unit, so only this wakes idle slots to claim the Steps it held back.
+                yield* transactionDb.execute(
+                  sql`SELECT pg_notify('kitman_work_signal_fanout', ${encodeJsonStringSync({ workspaceId: runner.workspaceId })})`
+                )
+              }
+
+              return { cleared: cleared.length } satisfies RunnerHarnessHoldClearResult
+            })
+          )
         }),
       listTeamGrants: (actor, runnerId) =>
         Effect.gen(function* () {

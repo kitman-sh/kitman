@@ -4,6 +4,7 @@ export const generatedCodeModeRoutes: {
   readonly [route: string]: { readonly operation: string; readonly readOnly: boolean }
 } = {
   "DELETE /v1/runners/{}": {"operation":"runners.remove","readOnly":false},
+  "DELETE /v1/runners/{}/harness-holds/{}": {"operation":"runners.clearHarnessHold","readOnly":false},
   "DELETE /v1/runners/{}/team-grants/{}": {"operation":"runners.removeTeamGrant","readOnly":false},
   "DELETE /v1/runners/{}/workspace-attachments/{}": {"operation":"runners.detachWorkspace","readOnly":false},
   "DELETE /v1/runs/{}/files/{}": {"operation":"runs.removeFile","readOnly":false},
@@ -50,6 +51,7 @@ export const generatedCodeModeRoutes: {
   "GET /v1/me": {"operation":"auth.whoami","readOnly":true},
   "GET /v1/memories/{}": {"operation":"memories.get","readOnly":true},
   "GET /v1/proposals/{}": {"operation":"proposals.get","readOnly":true},
+  "GET /v1/runners/{}/harness-holds": {"operation":"runners.listHarnessHolds","readOnly":true},
   "GET /v1/runners/{}/replicas": {"operation":"runnerReplicas.list","readOnly":true},
   "GET /v1/runners/{}/settings/history": {"operation":"runners.settingsHistory","readOnly":true},
   "GET /v1/runners/{}/state": {"operation":"runners.get","readOnly":true},

@@ -28,6 +28,8 @@ import {
   RunnerTeamGrantCreate,
   RunnerTeamGrantDeleteResult,
   RunnerTeamGrantList,
+  RunnerHarnessHoldClearResult,
+  RunnerHarnessHoldList,
   RunnerWorkspaceAttachment,
   RunnerWorkspaceAttachmentCreate,
   RunnerWorkspaceAttachmentDeleteResult,
@@ -559,6 +561,50 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
     {
       params: standard(Schema.Struct({ runnerId: Schema.String, teamId: Schema.String })),
       response: { 200: standardResponse(RunnerTeamGrantDeleteResult) }
+    }
+  )
+  .get(
+    '/runners/:runnerId/harness-holds',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* RunnerService
+
+          if (service.listHarnessHolds === undefined)
+            return yield* new InternalError({ message: 'Runner Harness holds are unavailable' })
+
+          return yield* service.listHarnessHolds(actor, params.runnerId)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runnerId: Schema.String })),
+      response: { 200: standardResponse(RunnerHarnessHoldList) }
+    }
+  )
+  .delete(
+    '/runners/:runnerId/harness-holds/:harness',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* RunnerService
+
+          if (service.clearHarnessHold === undefined)
+            return yield* new InternalError({ message: 'Runner Harness holds are unavailable' })
+
+          return yield* service.clearHarnessHold(actor, params.runnerId, params.harness)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runnerId: Schema.String, harness: Schema.String })),
+      response: { 200: standardResponse(RunnerHarnessHoldClearResult) }
     }
   )
   .post(

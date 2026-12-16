@@ -199,6 +199,8 @@ const moreUsage: readonly (readonly [heading: string, lines: readonly string[]])
       '  kitman runner grant list <runner>   (the Teams a Runner serving selected Teams serves)',
       '  kitman runner grant add|remove <runner> --team <team>',
       '  kitman runner replica list <runner>',
+      '  kitman runner holds <runner>   (the Harnesses it launches no Step on, why, and until when)',
+      '  kitman runner holds clear <runner> --harness <harness>   (once the Harness is logged in again, or its quota reset)',
       '  kitman runner attach|detach <workspace> --runner <runner>   (your personal Runner, in another Workspace you are a member of)',
       '  kitman runner attachments <runner>',
       '  kitman runner bootstrap|install --local [--profile <profile>]   (prepares this machine; creates nothing in Kitman)'
@@ -297,6 +299,8 @@ const examples: readonly string[] = [
   'kitman runner grant list my-runner',
   'kitman runner grant add my-runner --team platform',
   'kitman runner replica list my-runner',
+  'kitman runner holds my-runner',
+  'kitman runner holds clear my-runner --harness antigravity',
   'kitman runner attach 01a1ea66-7081-7da2-8adb-bf5e8e7d3c44 --runner my-runner',
   'kitman runner attachments my-runner',
   'kitman runner bootstrap --local --profile local-fast',

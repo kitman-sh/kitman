@@ -185,6 +185,8 @@ import type {
   RunnerTeamGrantCreate,
   RunnerTeamGrantDeleteResult,
   RunnerTeamGrantList,
+  RunnerHarnessHoldClearResult,
+  RunnerHarnessHoldList,
   RunnerWorkspaceAttachment,
   RunnerWorkspaceAttachmentCreate,
   RunnerWorkspaceAttachmentDeleteResult,
@@ -1743,6 +1745,14 @@ export class KitmanClient {
 
   removeRunnerTeamGrant(runnerId: string, teamId: string): Promise<RunnerTeamGrantDeleteResult> {
     return this.run(this.effectClient.removeRunnerTeamGrant(runnerId, teamId))
+  }
+
+  listRunnerHarnessHolds(runnerId: string): Promise<RunnerHarnessHoldList> {
+    return this.run(this.effectClient.listRunnerHarnessHolds(runnerId))
+  }
+
+  clearRunnerHarnessHold(runnerId: string, harness: string): Promise<RunnerHarnessHoldClearResult> {
+    return this.run(this.effectClient.clearRunnerHarnessHold(runnerId, harness))
   }
 
   attachRunnerWorkspace(runnerId: string, input: RunnerWorkspaceAttachmentCreate): Promise<RunnerWorkspaceAttachment> {

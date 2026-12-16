@@ -34,6 +34,7 @@ import type {
   RunnerOwnership,
   RunnerRescope,
   RunnerReplica,
+  RunnerHarnessHoldEntry,
   RunnerCapabilities,
   ContextPackMode,
   FixFlowRecoveryAction,
@@ -2539,6 +2540,34 @@ function runnerCommand(args: readonly string[]) {
       }
 
       return yield* new CliError({ message: `Unknown runner grant action: ${grantAction}` })
+    }
+
+    if (command.action === 'holds') {
+      const clear = command.args[0] === 'clear'
+      const runnerRef = command.flags.runnerId ?? command.args[clear ? 1 : 0]
+
+      if (runnerRef === undefined)
+        return yield* new CliError({ message: 'runner holds requires a Runner: kitman runner holds <runner>' })
+      const runner = yield* resolveRunnerForCommand(client, workspaceId, runnerRef)
+
+      if (clear) {
+        const harness = command.flags.harness ?? command.args[2]
+
+        if (harness === undefined)
+          return yield* new CliError({ message: 'runner holds clear requires --harness <harness>' })
+        const response = yield* client.clearRunnerHarnessHold(runner.id, harness)
+
+        if (command.flags.json) return yield* printJson(response)
+
+        return yield* printRows(
+          [{ runnerId: runner.id, harness, status: response.cleared > 0 ? 'cleared' : 'not_held' }],
+          false
+        )
+      }
+
+      const response = yield* client.listRunnerHarnessHolds(runner.id)
+
+      return yield* printRows(response.items.map(harnessHoldRow), command.flags.json)
     }
 
     if (command.action === 'attachments') {
@@ -7673,6 +7702,17 @@ function runnerRow(runner: Runner) {
     latestVersion: runner.latestVersion,
     releaseChannel: runner.releaseChannel,
     lastHeartbeatAt: runner.lastHeartbeatAt
+  }
+}
+
+function harnessHoldRow(hold: RunnerHarnessHoldEntry) {
+  return {
+    harness: hold.harness,
+    model: hold.model === '' ? 'default' : hold.model,
+    reason: hold.reason,
+    until: hold.until,
+    resets: hold.quotaResetsAt === undefined ? 'backoff' : 'as its provider said',
+    since: hold.since
   }
 }
 

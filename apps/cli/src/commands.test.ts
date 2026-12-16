@@ -2688,6 +2688,85 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('runner holds shows each held Harness with its reason and reset, and clears one', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          const method = init?.method ?? 'GET'
+          const pathname = new URL(input.toString()).pathname
+          requests.push(`${method} ${pathname}`)
+
+          if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          if (pathname === '/v1/runners/runner-1/harness-holds')
+            return Response.json({
+              items: [
+                {
+                  harness: 'antigravity',
+                  model: '',
+                  reason: 'out_of_quota',
+                  until: '2026-12-15T21:59:17.000Z',
+                  quotaResetsAt: '2026-12-15T21:59:17.000Z',
+                  since: '2026-12-15T20:00:00.000Z'
+                },
+                {
+                  harness: 'codex',
+                  model: 'gpt-5',
+                  reason: 'login_refused',
+                  until: '2026-12-15T20:30:00.000Z',
+                  since: '2026-12-15T20:00:00.000Z'
+                }
+              ]
+            })
+
+          if (pathname === '/v1/runners/runner-1/harness-holds/antigravity' && method === 'DELETE')
+            return Response.json({ cleared: 1 })
+
+          return new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const api = ['--json', '--api-url', 'https://api.kitman.test']
+
+        yield* run(['runner', 'holds', 'runner-1', ...api], fetch)
+        yield* run(['runner', 'holds', 'clear', 'runner-1', '--harness', 'antigravity', ...api], fetch)
+
+        const [held, cleared] = (yield* loggedLines).map(line => decodeJsonStringSync(line))
+
+        expect(held).toEqual({
+          items: [
+            {
+              harness: 'antigravity',
+              model: 'default',
+              reason: 'out_of_quota',
+              until: '2026-12-15T21:59:17.000Z',
+              resets: 'as its provider said',
+              since: '2026-12-15T20:00:00.000Z'
+            },
+            {
+              harness: 'codex',
+              model: 'gpt-5',
+              reason: 'login_refused',
+              until: '2026-12-15T20:30:00.000Z',
+              resets: 'backoff',
+              since: '2026-12-15T20:00:00.000Z'
+            }
+          ]
+        })
+        expect(cleared).toEqual({ cleared: 1 })
+        expect(requests).toContain('DELETE /v1/runners/runner-1/harness-holds/antigravity')
+
+        expect(yield* failureMessage(run(['runner', 'holds', 'clear', 'runner-1', ...api], fetch))).toContain(
+          'runner holds clear requires --harness <harness>'
+        )
+      })
+    )
+  )
+
   it.live('runner commands call the SDK without printing credential material', () =>
     cliTest(() =>
       Effect.gen(function* () {

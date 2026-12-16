@@ -2714,6 +2714,18 @@ const operationSpecs: readonly OperationSpec[] = [
     }
   },
   {
+    name: 'listRunnerHarnessHolds',
+    parameters: ['runnerId'],
+    namespacePath: ['runners', 'listHarnessHolds'],
+    tags: ['runners']
+  },
+  {
+    name: 'clearRunnerHarnessHold',
+    parameters: ['runnerId', 'harness'],
+    namespacePath: ['runners', 'clearHarnessHold'],
+    tags: ['runners']
+  },
+  {
     name: 'attachRunnerWorkspace',
     parameters: ['runnerId', 'input'],
     namespacePath: ['runners', 'attachWorkspace'],
