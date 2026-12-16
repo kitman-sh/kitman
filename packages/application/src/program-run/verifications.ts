@@ -65,7 +65,8 @@ import {
   lapsedLease,
   type TeamReach
 } from './shared'
-import { baselineBranchIn, failedRunner, maxAgentStepAttempts, runBaseRevisionIn } from './agent-steps'
+import { baselineBranchIn, runBaseRevisionIn } from './agent-steps'
+import { recordLoss } from './lost-runners'
 import { comparisonOf, mergedAsIn } from './comparison'
 import { manifestOf } from './admission'
 import { declaredSecrets, runManifest } from '../loop-catalog'
@@ -738,6 +739,7 @@ export const verificationsStore = ({
 
               const { verification, unit } = candidate
               const lost = held === undefined && unit.leaseId !== null
+              const stopsItsRunners = lost ? yield* recordLostRunner(tx, candidate, now) : undefined
 
               // A command may have changed something before its Runner stopped, so it is never run again by itself.
               if (lost && verification.commandJson !== null) {
@@ -746,8 +748,8 @@ export const verificationsStore = ({
                 return undefined
               }
 
-              if (lost && verification.attempt >= maxAgentStepAttempts) {
-                yield* failOutOfAttempts(tx, verification, now)
+              if (stopsItsRunners !== undefined) {
+                yield* failLostTooOften(tx, verification, stopsItsRunners, now)
 
                 return undefined
               }
@@ -796,7 +798,7 @@ export const verificationsStore = ({
               }
             })
           )
-        }),
+        }).pipe(noticed),
   heartbeatVerification: (lease, leaseDurationSeconds) =>
     heartbeatLease(db, lease, 'verification', leaseDurationSeconds),
   releaseVerification: lease =>
@@ -1191,25 +1193,6 @@ const countAttempt = (tx: Transaction, verification: Verification, now: Date) =>
     .where(eq(runVerifications.id, verification.id))
     .returning()
 
-/** One whose Runners kept stopping fails at the agent Step's limit rather than being offered forever. */
-const failOutOfAttempts = (tx: Transaction, verification: Verification, now: Date) =>
-  Effect.gen(function* () {
-    const reason = `${failedRunner}, and the verification ran out of attempts`
-
-    yield* tx
-      .update(runVerifications)
-      .set({ status: 'failed', failureSummary: reason, completedAt: now, updatedAt: now })
-      .where(eq(runVerifications.id, verification.id))
-    yield* settleWorkUnit(tx, verification.id, 'failed', now)
-    yield* settleDeferred(
-      tx,
-      verification.runId,
-      verification.deferredName,
-      journalFailure(JournalStepFailed.make({ step: verification.step, reason })),
-      now
-    )
-  })
-
 /** Locks the verifications whose leases lapsed, each followed by its Work Unit. */
 export const lockExpiredVerifications = (tx: Transaction, now: Date) =>
   tx
@@ -1268,21 +1251,56 @@ const settleCommand = (
   })
 
 /**
- * Offers an expired verification again as its next attempt, or fails it once it has used its last. An expired command
- * ends interrupted instead.
+ * Offers an expired verification again as its next attempt: a lost Runner never uses up its attempts, but one that keeps
+ * losing its Runners fails. An expired command ends interrupted instead.
  */
-export const expireVerificationLease = (tx: Transaction, { verification }: LeasedVerification, now: Date) =>
-  verification.commandJson !== null
-    ? settleCommand(tx, verification, interrupted, now)
-    : verification.attempt >= maxAgentStepAttempts
-      ? failOutOfAttempts(tx, verification, now)
-      : Effect.andThen(
-          tx
-            .update(workUnits)
-            .set({ ...noLease, updatedAt: now })
-            .where(eq(workUnits.id, verification.id)),
-          countAttempt(tx, verification, now)
-        )
+export const expireVerificationLease = (tx: Transaction, leased: LeasedVerification, now: Date) =>
+  Effect.gen(function* () {
+    const { verification } = leased
+    const stopsItsRunners = yield* recordLostRunner(tx, leased, now)
+
+    if (verification.commandJson !== null) return yield* settleCommand(tx, verification, interrupted, now)
+
+    if (stopsItsRunners !== undefined) return yield* failLostTooOften(tx, verification, stopsItsRunners, now)
+
+    yield* tx
+      .update(workUnits)
+      .set({ ...noLease, updatedAt: now })
+      .where(eq(workUnits.id, verification.id))
+    yield* countAttempt(tx, verification, now)
+  })
+
+const recordLostRunner = (tx: Transaction, { verification, unit }: LeasedVerification, now: Date) =>
+  unit.leaseOwnerId === null
+    ? Effect.undefined
+    : recordLoss(
+        tx,
+        {
+          runnerId: unit.leaseOwnerId,
+          workspaceId: unit.workspaceId,
+          runId: verification.runId,
+          deferredName: verification.deferredName,
+          workUnitId: verification.id
+        },
+        now
+      )
+
+/** One whose Runners kept stopping fails, so it stops taking them down. */
+const failLostTooOften = (tx: Transaction, verification: Verification, reason: string, now: Date) =>
+  Effect.gen(function* () {
+    yield* tx
+      .update(runVerifications)
+      .set({ status: 'failed', failureSummary: reason, completedAt: now, updatedAt: now })
+      .where(eq(runVerifications.id, verification.id))
+    yield* settleWorkUnit(tx, verification.id, 'failed', now)
+    yield* settleDeferred(
+      tx,
+      verification.runId,
+      verification.deferredName,
+      journalFailure(JournalStepFailed.make({ step: verification.step, reason })),
+      now
+    )
+  })
 
 /** Fails unless every file the evidence lists was kept by this verification. */
 const requireCheckFiles = (tx: Transaction, verification: Verification, evidence: VerificationEvidence) =>

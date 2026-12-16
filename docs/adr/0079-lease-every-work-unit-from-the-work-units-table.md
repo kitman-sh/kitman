@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-10-25
 - Amends: [ADR-0047](0047-use-work-units-for-runner-execution.md) (one lease protocol, now also one store)
-- Amended by: [ADR-0085](0085-finish-the-oldest-run-first.md) (the claim order)
+- Amended by: [ADR-0085](0085-finish-the-oldest-run-first.md) (the claim order), [ADR-0113](0113-retry-a-step-its-runner-lost-outside-its-attempts.md) (an expired agent Step or verification lease uses no attempt)
 
 ## Context
 

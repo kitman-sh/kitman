@@ -42,7 +42,6 @@ import {
 import {
   and,
   asc,
-  count,
   desc,
   eq,
   exists,
@@ -73,6 +72,7 @@ import {
   type CheckpointSession,
   type StepCheckpoint
 } from '../step-checkpoints'
+import { failedRunner, recordLoss } from './lost-runners'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
 import { claimableRun, unpausedRun } from '../runner-eligibility'
 import { failPendingSteers, pendingSteers, recordSteerDelivery, takeQueuedSteers } from '../steering'
@@ -1379,10 +1379,6 @@ export const nothingSpent = {
   tokensLease: null
 }
 
-export const maxAgentStepAttempts = 3
-
-export const failedRunner = 'The Runner running this attempt stopped responding'
-
 /** Locks a program's StepAttempt and then its Work Unit, failing unless the attempt waits and `lease` still holds it. */
 export const requireStepLease = (tx: Transaction, lease: ProgramLease) =>
   Effect.gen(function* () {
@@ -1438,30 +1434,29 @@ export const lockExpiredAgentSteps = (tx: Transaction, now: Date) =>
 
 /**
  * An attempt whose lease ran out lost its Runner: it fails, and a new attempt of the Step starts from the same base
- * revision, up to a limit of lost Runners, after which the Step fails.
+ * revision. A lost Runner uses none of the Step's attempts, but a Step that keeps losing its Runners fails.
  */
 export const retryIfAbandoned = (tx: Transaction, { attempt, unit }: LeasedAgentStep, now: Date) =>
   Effect.gen(function* () {
     if (unit.leaseId === null) return { attempt, unit }
 
-    const [lost] = yield* tx
-      .select({ count: count() })
-      .from(stepAttempts)
-      .where(
-        and(
-          eq(stepAttempts.runId, attempt.runId),
-          eq(stepAttempts.stepKey, attempt.stepKey),
-          eq(stepAttempts.failureSummary, failedRunner)
-        )
-      )
+    const stopsItsRunners =
+      unit.leaseOwnerId === null
+        ? undefined
+        : yield* recordLoss(
+            tx,
+            {
+              runnerId: unit.leaseOwnerId,
+              workspaceId: unit.workspaceId,
+              runId: attempt.runId,
+              deferredName: attempt.deferredName ?? attempt.stepKey,
+              workUnitId: unit.id
+            },
+            now
+          )
 
-    if ((lost?.count ?? 0) + 1 >= maxAgentStepAttempts) {
-      yield* settleAgentStep(
-        tx,
-        attempt,
-        { status: 'failed', reason: `${failedRunner}, and the Step ran out of attempts` },
-        now
-      )
+    if (stopsItsRunners !== undefined) {
+      yield* settleAgentStep(tx, attempt, { status: 'failed', reason: stopsItsRunners }, now)
 
       return undefined
     }

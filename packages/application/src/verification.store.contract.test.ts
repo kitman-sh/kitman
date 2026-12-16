@@ -33,6 +33,7 @@ import {
   users,
   runFiles,
   runJournalDeferreds,
+  runnerLosses,
   runnerReplicas,
   runners,
   runBoundaries,
@@ -606,12 +607,12 @@ contract('Evidence against Postgres', () => {
     })
   )
 
-  it.live('fails a verification whose Runners keep stopping on its third attempt, rather than offering it again', () =>
+  it.live('offers a verification again however often its Runners stop, outside its attempts', () =>
     Effect.gen(function* () {
       yield* run(approve('test', 'bun run test'))
       const { run: admitted, lease } = yield* run(orchestrate())
 
-      yield* run(
+      const { verificationId } = yield* run(
         Effect.flatMap(ProgramRunStore, store =>
           store.startVerification(lease, {
             step: 'verify',
@@ -643,25 +644,56 @@ contract('Evidence against Postgres', () => {
       for (const minutesAgo of [30, 20, 10]) attempts.push((yield* run(claimLost(minutesAgo)))?.verification.attempt)
 
       expect(attempts).toEqual([1, 2, 3])
-      expect(yield* run(claimVerification)).toBeUndefined()
+      expect((yield* run(claimVerification))?.verification.attempt).toBe(4)
+      expect(yield* run(lossesOf(verificationId))).toEqual([runnerId, runnerId, runnerId])
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(admitted.id)))
+    })
+  )
 
-      // Another file's sweep may be the one failing it, and commits after this read would otherwise run.
-      const [resolved] = yield* run(
-        Effect.flatMap(KitmanDb, db =>
-          db
-            .select()
-            .from(runJournalDeferreds)
-            .where(and(eq(runJournalDeferreds.runId, admitted.id), eq(runJournalDeferreds.name, 'verify/verify')))
-        ).pipe(Effect.repeat({ until: ([row]) => row?.exitJson != null, schedule: Schedule.spaced('20 millis') }))
+  it.live('fails a verification that three different Runners stopped responding in, as it may be what stops them', () =>
+    Effect.gen(function* () {
+      yield* run(approve('test', 'bun run test'))
+      const { run: admitted, lease } = yield* run(orchestrate())
+
+      const { verificationId } = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.startVerification(lease, {
+            step: 'verify',
+            deferredName: 'verify/verify',
+            revision: 'abc123',
+            checks: ['test']
+          })
+        )
       )
 
-      const exit = yield* Effect.orDie(decodeJournalExit(resolved?.exitJson ?? null))
+      const claimOn = (runner: string, minutesAgo: number) =>
+        Effect.flatMap(ProgramRunStore, store =>
+          store.claimVerification({
+            workspaceId,
+            teamIds: [teamId],
+            runnerId: runner,
+            runnerReplicaId: replica,
+            capacitySlot: 'slot-1',
+            idempotencyKey: createId(),
+            leaseDurationSeconds: 60,
+            readsProfiles: true,
+            now: toDate(wallClockMillis() - minutesAgo * 60_000)
+          })
+        )
 
-      expect(Exit.isFailure(exit) && Cause.findErrorOption(exit.cause)).toMatchObject({
-        value: {
-          reason: 'The Runner running this attempt stopped responding, and the verification ran out of attempts'
-        }
+      // Each claim's 60 s lease ran out before the next; the last finds the third Runner lost too.
+      expect((yield* run(claimOn(runnerId, 30)))?.verification.attempt).toBe(1)
+      expect((yield* run(claimOn(`${runnerId}-second`, 20)))?.verification.attempt).toBe(2)
+      expect((yield* run(claimOn(`${runnerId}-third`, 10)))?.verification.attempt).toBe(3)
+      expect(yield* run(claimOn(runnerId, 0))).toBeUndefined()
+
+      expect(yield* run(verificationOf(verificationId))).toMatchObject({
+        status: 'failed',
+        failureSummary:
+          'The Runner running this attempt stopped responding, on 3 different Runners, so the Step may be what stops them'
       })
+      expect((yield* run(workUnitOf(verificationId)))?.status).toBe('failed')
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(admitted.id)))
     })
   )
 
@@ -3099,6 +3131,16 @@ contract('Evidence against Postgres', () => {
         .pipe(Effect.map(([verification]) => verification))
     )
 
+  /** The Runners recorded as lost in a verification, one for each loss. */
+  const lossesOf = (verificationId: string) =>
+    Effect.flatMap(KitmanDb, db =>
+      db
+        .select({ runnerId: runnerLosses.runnerId })
+        .from(runnerLosses)
+        .where(eq(runnerLosses.workUnitId, verificationId))
+        .pipe(Effect.map(losses => losses.map(loss => loss.runnerId)))
+    )
+
   it.live('stopping a Run cancels its orchestration and leased verification Work Units at the stop time', () =>
     Effect.gen(function* () {
       yield* run(approve('test', 'bun run test'))
@@ -3130,7 +3172,7 @@ contract('Evidence against Postgres', () => {
     })
   )
 
-  it.live("the worker's lease expiry offers an expired verification again, and fails it on its third expiry", () =>
+  it.live("the worker's lease expiry offers an expired verification again, however often it expires", () =>
     Effect.gen(function* () {
       yield* run(approve('test', 'bun run test'))
       const { run: admitted, lease } = yield* run(orchestrate())
@@ -3182,26 +3224,10 @@ contract('Evidence against Postgres', () => {
       expect((yield* run(claimLost))?.verification.attempt).toBe(3)
       yield* run(expire)
 
-      expect(yield* run(verificationOf(verificationId))).toMatchObject({ status: 'failed', attempt: 3 })
-      expect((yield* run(workUnitOf(verificationId)))?.status).toBe('failed')
-
-      // Another file's sweep may be the one failing it, and commits after this read would otherwise run.
-      const [resolved] = yield* run(
-        Effect.flatMap(KitmanDb, db =>
-          db
-            .select()
-            .from(runJournalDeferreds)
-            .where(and(eq(runJournalDeferreds.runId, admitted.id), eq(runJournalDeferreds.name, 'verify/verify')))
-        ).pipe(Effect.repeat({ until: ([row]) => row?.exitJson != null, schedule: Schedule.spaced('20 millis') }))
-      )
-
-      const exit = yield* Effect.orDie(decodeJournalExit(resolved?.exitJson ?? null))
-
-      expect(Exit.isFailure(exit) && Cause.findErrorOption(exit.cause)).toMatchObject({
-        value: {
-          reason: 'The Runner running this attempt stopped responding, and the verification ran out of attempts'
-        }
-      })
+      expect(yield* run(verificationOf(verificationId))).toMatchObject({ status: 'waiting', attempt: 4 })
+      expect((yield* run(workUnitOf(verificationId)))?.status).toBe('active')
+      expect(yield* run(lossesOf(verificationId))).toEqual([runnerId, runnerId, runnerId])
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(admitted.id)))
     })
   )
 

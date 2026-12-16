@@ -219,6 +219,7 @@ import {
   RunFileStore,
   stepAttemptFromRow,
   drainWaits,
+  notifyRunnerPeople as notifyRunnerPeopleOf,
   runsHeldBy,
   stepAttemptSummaryColumns,
   workspaceReleaseChannel
@@ -1665,37 +1666,11 @@ export const RunnerServiceLive = Layer.effect(
       problem: Pick<RunnerProblem, 'code' | 'message' | 'fix' | 'startedAt'>
     ) => notifyRunnerPeople(database, runner, { ...problem, cause: `${problem.code}:${problem.startedAt}` })
 
-    /** Tells a personal Runner's owner, or a shared Runner's Workspace admins, once per `cause`. */
     const notifyRunnerPeople = (
       database: Pick<LiveEventTransactionDb, 'select'>,
       runner: RunnerRow,
       problem: { readonly cause: string; readonly message: string; readonly fix: string }
-    ) =>
-      Effect.gen(function* () {
-        const ownership = runnerOwnershipFromStorage(runner)
-
-        const recipients =
-          ownership.kind === 'personal'
-            ? [ownership.ownerUserId]
-            : (yield* database
-                .select({ userId: betterAuthMembers.userId })
-                .from(betterAuthMembers)
-                .where(
-                  and(
-                    eq(betterAuthMembers.organizationId, runner.workspaceId),
-                    inArray(betterAuthMembers.role, ['owner', 'admin'])
-                  )
-                )).map(member => member.userId)
-
-        yield* notifications.notify({
-          kind: 'runner_problem',
-          recipients: recipients.map(userId => UserId.make(userId)),
-          workspaceId: runner.workspaceId,
-          subject: { kind: 'runner', id: runner.id },
-          cause: problem.cause,
-          payload: { runnerName: runner.name, problem: problem.message, fix: problem.fix }
-        })
-      })
+    ) => notifyRunnerPeopleOf(database, runner, problem).pipe(Effect.provideService(Notifications, notifications))
 
     /** Tells the people who can fix a Runner that work waits on its version, once per Work Unit. */
     const notifyWorkWaiting = (runner: RunnerRow, work: WorkWaitingOnRunner) =>

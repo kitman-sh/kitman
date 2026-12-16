@@ -1601,6 +1601,29 @@ export const runnerHarnessHolds = pgTable(
   ]
 )
 
+/** Each lease a Runner lost: a Step's attempt or a verification it stopped responding in. */
+export const runnerLosses = pgTable(
+  'runner_losses',
+  {
+    id: text('id').primaryKey(),
+    runnerId: text('runner_id').notNull(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    /** The Step's deferred, the same for each of its attempts. */
+    deferredName: text('deferred_name').notNull(),
+    workUnitId: text('work_unit_id').notNull(),
+    lostAt: timestamp('lost_at').notNull()
+  },
+  table => [
+    index('runner_losses_runner_idx').on(table.runnerId, table.lostAt),
+    index('runner_losses_step_idx').on(table.runId, table.deferredName)
+  ]
+)
+
 export const agentLaunchSnapshots = pgTable(
   'agent_launch_snapshots',
   {

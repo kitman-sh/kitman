@@ -146,6 +146,7 @@ import { updateInputDefault } from './input-defaults'
 import { launchedColumns } from './run-displays'
 import { offerResume } from './program-journal'
 import { pauseIn } from './run-pause'
+import { failedRunner, lossesLimit, recordLoss } from './program-run/lost-runners'
 import { RunService, RunServiceLive } from './run.service'
 import { makeLocalObjectStorage, ObjectStorage } from './object-storage'
 import { RunFileStore, runFileStoreLayer } from './run-file.store'
@@ -5012,7 +5013,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         })
       )
 
-      it.live('counts only lost Runners toward the attempt limit', () =>
+      it.live('retries lost Runners after its harnesses failed, outside the attempt limit', () =>
         Effect.gen(function* () {
           const model = ownModel()
 
@@ -5048,9 +5049,10 @@ contract('ProgramRunStore journal against Postgres', () => {
             [3, 'failed'],
             [4, 'failed'],
             [5, 'failed'],
-            [6, 'failed']
+            [6, 'failed'],
+            [7, 'waiting']
           ])
-          expect(attempts[5]?.failureSummary).toContain('ran out of attempts')
+          expect(attempts[5]?.failureSummary).toBe(failedRunner)
         })
       )
 
@@ -5257,41 +5259,243 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
-  it.live('fails a Step whose Runner stops responding on its third attempt, rather than offering it again', () =>
+  /** Sweeps until no lease is left lapsed, as each sweep takes the oldest 100 and earlier files leave more. */
+  const reofferEveryExpiredLease = run(withStore(store => store.reofferExpiredLeases())).pipe(
+    Effect.repeat({ until: reoffered => reoffered === 0 })
+  )
+
+  it.live(
+    'retries a Step from its checkpoint however often its Runner stops responding, outside its retry budget',
+    () =>
+      Effect.gen(function* () {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        yield* run(launchStep(lease, 'build'))
+        yield* run(withStore(store => store.suspend(lease)))
+
+        // More lost Runners than a Step once had attempts, each leaving a lease that has already run out.
+        const losses = 3
+
+        for (let attempt = 1; attempt <= losses; attempt++) {
+          const claimed = yield* run(claimStepOf(admitted.id, { now: toDate(wallClockMillis() - 10 * 60_000) }))
+
+          expect(claimed.attempt.attempt).toBe(attempt)
+          yield* reofferEveryExpiredLease
+        }
+
+        const healthy = yield* run(claimStepOf(admitted.id, { replica: replicaB }))
+
+        expect(healthy.attempt).toMatchObject({ attempt: losses + 1, status: 'waiting' })
+
+        const failures = yield* run(
+          withDb(db =>
+            db
+              .select({ failure: stepAttempts.failureSummary })
+              .from(stepAttempts)
+              .where(and(eq(stepAttempts.runId, admitted.id), eq(stepAttempts.stepKey, 'build')))
+          )
+        )
+
+        expect(failures.filter(({ failure }) => failure?.includes('ran out of attempts'))).toEqual([])
+      })
+  )
+
+  /** Claims the Step's next attempt on `runner` with a lease that has already run out, and lets the worker lose it. */
+  const loseStepOn = (runId: string, runner: string) =>
+    Effect.gen(function* () {
+      yield* run(claimStepOf(runId, { runner, now: toDate(wallClockMillis() - 10 * 60_000) }))
+      yield* reofferEveryExpiredLease
+    })
+
+  const buildAttemptsOf = (runId: string) =>
+    run(
+      withDb(db =>
+        db
+          .select({ status: stepAttempts.status, failure: stepAttempts.failureSummary })
+          .from(stepAttempts)
+          .where(and(eq(stepAttempts.runId, runId), eq(stepAttempts.stepKey, 'build')))
+          .orderBy(stepAttempts.attempt)
+      )
+    )
+
+  it.live('fails a Step that three different Runners stopped responding in, as it may be what stops them', () =>
     Effect.gen(function* () {
       const admitted = yield* run(admit())
       const lease = leaseOf(yield* run(claimRun(admitted.id)))
       yield* run(launchStep(lease, 'build'))
       yield* run(withStore(store => store.suspend(lease)))
 
-      // Each attempt is claimed with a lease that has already run out, as a Runner that died at once leaves it.
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        const claimed = yield* run(claimStepOf(admitted.id, { now: toDate(wallClockMillis() - 10 * 60_000) }))
+      for (const runner of [runnerId, `${runnerId}-personal`, `${runnerId}-third`])
+        yield* loseStepOn(admitted.id, runner)
 
-        expect(claimed.attempt.attempt).toBe(attempt)
-        yield* run(withStore(store => store.reofferExpiredLeases()))
+      expect(yield* buildAttemptsOf(admitted.id)).toEqual([
+        { status: 'failed', failure: failedRunner },
+        { status: 'failed', failure: failedRunner },
+        { status: 'failed', failure: `${failedRunner}, on 3 different Runners, so the Step may be what stops them` }
+      ])
+    })
+  )
+
+  it.live('fails a Step its lone Runner keeps stopping in, once it has lost it the most times a Step may', () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      const lease = leaseOf(yield* run(claimRun(admitted.id)))
+      yield* run(launchStep(lease, 'build'))
+      yield* run(withStore(store => store.suspend(lease)))
+
+      for (let lost = 0; lost < lossesLimit; lost++) yield* loseStepOn(admitted.id, runnerId)
+
+      const attempts = yield* buildAttemptsOf(admitted.id)
+
+      expect(attempts).toHaveLength(lossesLimit)
+      expect(attempts.at(-2)).toEqual({ status: 'failed', failure: failedRunner })
+      expect(attempts.at(-1)).toEqual({
+        status: 'failed',
+        failure: `${failedRunner}, ${lossesLimit} times, so the Step may be what stops it`
+      })
+    })
+  )
+
+  it.live('tells the Runner’s people once that it keeps losing Steps, not once per Run', () =>
+    Effect.gen(function* () {
+      const personal = `${runnerId}-personal`
+
+      for (let lost = 0; lost < 3; lost++) {
+        const admitted = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+        yield* run(launchStep(lease, 'build'))
+        yield* run(withStore(store => store.suspend(lease)))
+        yield* run(claimStepOf(admitted.id, { runner: personal, now: toDate(wallClockMillis() - 10 * 60_000) }))
+        yield* reofferEveryExpiredLease
       }
 
-      const attempts = yield* run(
+      const told = yield* run(
         withDb(db =>
           db
-            .select({
-              attempt: stepAttempts.attempt,
-              status: stepAttempts.status,
-              failure: stepAttempts.failureSummary
-            })
-            .from(stepAttempts)
-            .where(and(eq(stepAttempts.runId, admitted.id), eq(stepAttempts.stepKey, 'build')))
-            .orderBy(stepAttempts.attempt)
+            .select({ recipient: notifications.recipientUserId, payload: notifications.payloadJson })
+            .from(notifications)
+            .where(
+              and(
+                eq(notifications.kind, 'runner_problem'),
+                eq(notifications.subjectKind, 'runner'),
+                eq(notifications.subjectId, personal)
+              )
+            )
         )
       )
 
-      expect(attempts).toEqual([
-        { attempt: 1, status: 'failed', failure: 'The Runner running this attempt stopped responding' },
-        { attempt: 2, status: 'failed', failure: 'The Runner running this attempt stopped responding' },
-        { attempt: 3, status: 'failed', failure: expect.stringContaining('ran out of attempts') }
+      expect(told).toEqual([
+        { recipient: 'user-1', payload: expect.objectContaining({ runnerName: 'Personal runner' }) }
       ])
     })
+  )
+
+  it.live(
+    'tells a shared Runner’s owners and admins once a UTC day that it keeps losing Steps, not after one loss',
+    () =>
+      Effect.gen(function* () {
+        const shared = `${runnerId}-${createId()}`
+        const admin = `${shared}-admin`
+        const member = `${shared}-member`
+        const now = toDate(wallClockMillis())
+
+        yield* run(
+          withDb(db =>
+            Effect.gen(function* () {
+              yield* db.insert(agents).values({
+                id: `${shared}-identity`,
+                name: shared,
+                hostId: `${id}-host`,
+                mode: 'autonomous',
+                publicKey: '{}',
+                metadata: encodeJsonStringSync({ workspaceId, runnerId: shared }),
+                createdAt: now,
+                updatedAt: now
+              })
+              yield* db.insert(runners).values({
+                id: shared,
+                workspaceId,
+                agentIdentityId: `${shared}-identity`,
+                scopeKind: 'workspace',
+                teamAccessMode: 'all',
+                name: 'Shared runner',
+                status: 'active',
+                capabilitiesJson: {
+                  harnesses: [],
+                  configWriters: [],
+                  sandboxBackends: [],
+                  deliveryTools: [],
+                  bun: { available: true },
+                  secretProviderTypes: [],
+                  resourceLimits: {}
+                },
+                createdAt: now,
+                updatedAt: now
+              })
+
+              for (const [userId, role] of [
+                [admin, 'admin'],
+                [member, 'member']
+              ] as const) {
+                yield* db.insert(users).values({ id: userId, name: userId, email: `${userId}@example.com` })
+                yield* db
+                  .insert(members)
+                  .values({ id: `${userId}-member`, organizationId: workspaceId, userId, role, createdAt: now })
+              }
+            })
+          )
+        )
+
+        const admitted = yield* run(admit())
+
+        const lose = (at: string) =>
+          run(
+            Effect.gen(function* () {
+              const db = yield* KitmanDb
+
+              return yield* recordLoss(
+                db,
+                {
+                  runnerId: shared,
+                  workspaceId,
+                  runId: admitted.id,
+                  deferredName: 'agent_work/build',
+                  workUnitId: createId()
+                },
+                toDate(at)
+              )
+            })
+          )
+
+        const told = withDb(db =>
+          db
+            .select({ recipient: notifications.recipientUserId, cause: notifications.cause })
+            .from(notifications)
+            .where(
+              and(
+                eq(notifications.kind, 'runner_problem'),
+                eq(notifications.subjectKind, 'runner'),
+                eq(notifications.subjectId, shared),
+                inArray(notifications.recipientUserId, [admin, member])
+              )
+            )
+            .orderBy(notifications.cause)
+        )
+
+        yield* lose('2030-01-01T10:00:00.000Z')
+        expect(yield* run(told)).toEqual([])
+
+        yield* lose('2030-01-01T11:00:00.000Z')
+        yield* lose('2030-01-01T12:00:00.000Z')
+        yield* lose('2030-01-02T10:00:00.000Z')
+        expect(yield* run(told)).toEqual([{ recipient: admin, cause: 'lost_steps:2030-01-01' }])
+
+        yield* lose('2030-01-02T11:00:00.000Z')
+        expect(yield* run(told)).toEqual([
+          { recipient: admin, cause: 'lost_steps:2030-01-01' },
+          { recipient: admin, cause: 'lost_steps:2030-01-02' }
+        ])
+      })
   )
 
   it.live('re-offers only held leases: an unleased Step with a past expiry is not read every tick', () =>

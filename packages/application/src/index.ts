@@ -97,6 +97,8 @@ export { agentWorkClaimable, attachedToWorkspace, attachedWork } from './runner-
 
 export { drainWaits, runsHeldBy } from './runner-fit'
 
+export { notifyRunnerPeople } from './runner-people'
+
 export * from './verification.store'
 
 export {
