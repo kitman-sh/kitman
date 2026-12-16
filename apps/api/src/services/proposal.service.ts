@@ -168,6 +168,13 @@ export interface ProposalServiceValue {
     visionId: string,
     diff: MissionProposalDiff
   ) => Effect.Effect<Proposal, Error>
+  /** Records `diff` as the next revision of an open mission Proposal for the Vision; NotFound for one of another Vision. */
+  readonly reviseMission: (
+    actor: ActorContext,
+    visionId: string,
+    proposalId: string,
+    diff: MissionProposalDiff
+  ) => Effect.Effect<ProposalRevision, Error>
   /** `within` runs in the transaction that inserts the Proposal. */
   readonly propose: (
     actor: ActorContext,
@@ -189,11 +196,14 @@ export interface ProposalServiceValue {
     proposalId: string,
     input: ProposalCheckInput
   ) => Effect.Effect<ProposalCheck, Error>
-  /** Approving a Task Proposal files its Task in `teamId`. */
+  /**
+   * Approving a Task Proposal files its Task in `teamId`. `revisionId` names the revision the person reviewed, refused
+   * once a newer one exists; a mission Proposal requires it.
+   */
   readonly approve: (
     actor: ActorContext,
     proposalId: string,
-    decision?: { readonly teamId?: string }
+    decision?: { readonly teamId?: string; readonly revisionId?: string }
   ) => Effect.Effect<Proposal, Error>
   readonly reject: (
     actor: ActorContext,
@@ -817,6 +827,22 @@ export const ProposalServiceLive = Layer.effect(
         return application
       })
 
+    const missionProposalRevision = (visionId: string, diff: MissionProposalDiff): ProposalAmendInput => ({
+      payload: { mission: diff },
+      renderedDiff: {
+        format: 'summary',
+        title: diff.name,
+        summary: diff.promise,
+        sections: [{ title: 'New Mission', afterSummary: diff.name, risk: 'medium' }],
+        refs: [{ kind: 'vision', id: visionId }]
+      },
+      riskSummary: {
+        level: 'medium',
+        summary: 'Creates one planned Mission under the Vision.',
+        reasons: ["Only the Vision's owner or a Workspace admin accepts it."]
+      }
+    })
+
     /**
      * A mission Proposal as the Vision's reader proposes it: filed under the Team it plans in, and decided only as
      * `missionAuthority` allows, whatever approval policy it asked for.
@@ -970,6 +996,14 @@ export const ProposalServiceLive = Layer.effect(
           )
       })
 
+    const requireCurrentRevision = (proposalId: string, revisionId: string) =>
+      Effect.gen(function* () {
+        const revision = yield* findRevision(proposalId, revisionId)
+
+        if (revision.revisionNumber !== (yield* latestRevisionNumber(db, proposalId)))
+          return yield* new ConflictError('A newer revision of this Proposal was recorded; review it before deciding')
+      })
+
     const applyApplicationAction = (
       actor: ActorContext,
       proposalId: string,
@@ -980,7 +1014,9 @@ export const ProposalServiceLive = Layer.effect(
         const proposal = yield* findProposal(proposalId)
         const authorityAction = authorityActionForApplication(action)
         yield* assertActorMayAct(actor, proposal, authorityAction)
-        yield* findRevision(proposalId, input.revisionId)
+
+        if (action === 'rejected') yield* requireCurrentRevision(proposalId, input.revisionId)
+        else yield* findRevision(proposalId, input.revisionId)
 
         if (action === 'reverted' && input.revertOfApplicationId === undefined)
           return yield* new BadRequestError('Proposal revert requires revertOfApplicationId')
@@ -1115,7 +1151,10 @@ export const ProposalServiceLive = Layer.effect(
                 .set({
                   status: 'in_review',
                   updatedAt: now,
-                  ...(missionTeamId === undefined ? undefined : { teamId: missionTeamId })
+                  ...(missionTeamId === undefined ? undefined : { teamId: missionTeamId }),
+                  ...(input.payload.mission === undefined
+                    ? undefined
+                    : { title: input.payload.mission.name, summary: input.payload.mission.promise })
                 })
                 .where(
                   and(
@@ -1242,6 +1281,11 @@ export const ProposalServiceLive = Layer.effect(
 
           if (proposal.targetType === 'task' && decision.teamId !== undefined)
             yield* requireTeamInWorkspace(actor, proposal.workspaceId, decision.teamId)
+
+          if (proposal.targetType === 'mission' && decision.revisionId === undefined)
+            return yield* new BadRequestError('Name the revision of the mission Proposal you reviewed')
+
+          if (decision.revisionId !== undefined) yield* requireCurrentRevision(proposal.id, decision.revisionId)
           const now = yield* currentDate
 
           const approved = yield* db.transaction(tx =>
@@ -1366,20 +1410,18 @@ export const ProposalServiceLive = Layer.effect(
             summary: diff.promise,
             riskLevel: 'medium',
             approvalPolicy: missionApprovalPolicy,
-            payload: { mission: diff },
-            renderedDiff: {
-              format: 'summary',
-              title: diff.name,
-              summary: diff.promise,
-              sections: [{ title: 'New Mission', afterSummary: diff.name, risk: 'medium' }],
-              refs: [{ kind: 'vision', id: vision.id }]
-            },
-            riskSummary: {
-              level: 'medium',
-              summary: 'Creates one planned Mission under the Vision.',
-              reasons: ["Only the Vision's owner or a Workspace admin accepts it."]
-            }
+            ...missionProposalRevision(vision.id, diff)
           })
+        }),
+      reviseMission: (actor, visionId, proposalId, diff) =>
+        Effect.gen(function* () {
+          const { vision } = yield* visibleVision(actor, visionId)
+          const proposal = yield* findProposal(proposalId)
+
+          if (proposal.targetType !== 'mission' || proposal.targetId !== vision.id)
+            return yield* new NotFoundError('Proposal not found')
+
+          return yield* service.amend(actor, proposal.id, missionProposalRevision(vision.id, diff))
         }),
       revert: (actor, proposalId, input) => applyApplicationAction(actor, proposalId, 'reverted', input)
     })

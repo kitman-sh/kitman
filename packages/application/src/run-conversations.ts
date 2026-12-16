@@ -1,5 +1,6 @@
 import {
   type ConversationGrant,
+  type ConversationGrantSubject,
   converseCredentialMatches,
   converseCredentialStep,
   createId,
@@ -11,7 +12,7 @@ import {
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
-import { runConversations, runFiles, runs } from '@kitman/db'
+import { memories, runConversations, runFiles, runs } from '@kitman/db'
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
@@ -202,6 +203,11 @@ export type ConversationOperations = {
   readonly renew: (lease: string) => Effect.Effect<ConversationLease, Error>
   /** The session a converse credential acts as, while the lease and epoch it was minted for are live. */
   readonly session: (credential: string, secret: string) => Effect.Effect<ConverseSession, Error>
+  /** What a Memory in the Workspace is about, when that is a Vision or a Mission, for a session's grant check. */
+  readonly memorySubject: (
+    workspaceId: string,
+    memoryId: string
+  ) => Effect.Effect<ConversationGrantSubject | undefined, Error>
   readonly complete: (lease: string, end: ConversationEnd) => Effect.Effect<SettledConversation, Error>
   readonly end: (input: {
     readonly runId: string
@@ -270,6 +276,19 @@ export const conversationOperations = (
         return { lease, epoch: row.epoch, expiresAt } satisfies ConversationLease
       })
     ),
+
+  memorySubject: (workspaceId, memoryId) =>
+    Effect.gen(function* () {
+      const [memory] = yield* db
+        .select({ scopeType: memories.scopeType, scopeId: memories.scopeId })
+        .from(memories)
+        .where(and(eq(memories.id, memoryId), eq(memories.workspaceId, workspaceId)))
+        .limit(1)
+
+      if (memory?.scopeType === 'vision') return { vision: memory.scopeId }
+
+      return memory?.scopeType === 'mission' ? { mission: memory.scopeId } : undefined
+    }),
 
   session: (credential, secret) =>
     Effect.gen(function* () {

@@ -6,16 +6,18 @@ import * as Effect from 'effect/Effect'
 import {
   activeWorkspaceId,
   clientFor,
+  firstWait,
   parseCommand,
   requiredSessionForApi,
   resolveApiUrl,
   terminalText
 } from './commands'
+import { attachConversation } from './converse-attach'
 import { CliError } from './errors'
 import { printJson } from './output'
 
 const usage =
-  'Use kitman pm show <vision|mission> [--limit <n>] [--cursor <cursor>], kitman pm on <vision|mission>, kitman pm off <vision|mission> or kitman pm shape <vision>'
+  'Use kitman pm <vision|mission> to talk to its PM, kitman pm show <vision|mission> [--limit <n>] [--cursor <cursor>], kitman pm on <vision|mission>, kitman pm off <vision|mission> or kitman pm shape <vision>'
 
 type Subject = { readonly kind: 'Vision' | 'Mission'; readonly id: string; readonly name: string }
 
@@ -98,7 +100,32 @@ const withoutCursor = (args: readonly string[]) => {
   return { args: [...args.slice(0, at), ...args.slice(at + 2)], cursor: cursor?.startsWith('--') ? undefined : cursor }
 }
 
+/** `kitman pm <vision|mission>`: starts a talk-to-pm Run about the subject and attaches this terminal to its conversation. */
+const talkToPm = (apiUrl: string, client: KitmanEffectClient, workspaceId: string, subject: Subject) =>
+  Effect.gen(function* () {
+    const started = yield* client.startRun({
+      workspaceId,
+      loop: 'talk-to-pm',
+      input: subject.kind === 'Vision' ? { visionId: subject.id } : { missionId: subject.id }
+    })
+
+    const runId = started.run.id
+
+    yield* Console.log(`Started Run ${runId} to talk to the PM of ${subject.kind} ${subject.name}`)
+
+    const wait = yield* firstWait(client, runId)
+
+    if (wait === 'conversation')
+      return yield* attachConversation({ client, apiUrl, workspaceId, runId, takeOver: false })
+
+    if (wait === 'pending')
+      return yield* Console.log(`Run ${runId} has yet to open its conversation; attach with kitman run attach ${runId}`)
+
+    return yield* new CliError({ message: `Run ${runId} did not open a conversation; see kitman run show ${runId}` })
+  })
+
 /**
+ * `kitman pm <vision|mission>` talks to its PM, also when the subject is named on, off, show or shape.
  * `kitman pm show|on|off <vision|mission>`: shows, or turns a Vision's or standalone Mission's PM on or off, as the person signed in.
  * `kitman pm shape <vision>` asks the Vision's PM to shape.
  */
@@ -108,14 +135,30 @@ export function pmCommand(args: readonly string[]) {
     const command = parseCommand(paging.args)
     const [named, ...extra] = command.args
 
+    const subcommands = ['on', 'off', 'show', 'shape']
+
+    if (args.includes('--cursor') && (command.action !== 'show' || paging.cursor === undefined))
+      return yield* new CliError({ message: usage })
+
+    const talks = command.action !== undefined && (!subcommands.includes(command.action) || named === undefined)
+
+    if (talks) {
+      if (named !== undefined) return yield* new CliError({ message: usage })
+
+      const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+      const client = yield* clientFor(apiUrl, yield* requiredSessionForApi(apiUrl))
+      const workspaceId = yield* activeWorkspaceId(command.flags)
+
+      return yield* talkToPm(apiUrl, client, workspaceId, yield* subjectNamed(client, workspaceId, command.action))
+    }
+
     if (
       (command.action !== 'on' &&
         command.action !== 'off' &&
         command.action !== 'show' &&
         command.action !== 'shape') ||
       named === undefined ||
-      extra.length > 0 ||
-      (args.includes('--cursor') && (command.action !== 'show' || paging.cursor === undefined))
+      extra.length > 0
     )
       return yield* new CliError({ message: usage })
 

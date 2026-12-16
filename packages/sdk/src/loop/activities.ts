@@ -34,6 +34,7 @@ import {
   RecordProposalRoundStep,
   WithdrawMissionProposalStep
 } from './pm-proposals'
+import { PmConversationGroundsStep } from './pm-conversation'
 
 export { childRuns, pauseChild, resumeChild, startChild, stopChild } from './child-runs'
 
@@ -60,6 +61,17 @@ export {
   withdrawMissionProposal,
   WithdrawMissionProposalStep
 } from './pm-proposals'
+
+export {
+  ConversationMemory,
+  ConversationPm,
+  MissionConversation,
+  PmConversationGrounds,
+  pmConversationGrounds,
+  PmConversationGroundsStep,
+  PmConversationSubject,
+  VisionConversation
+} from './pm-conversation'
 
 /** The Run's ChangeRequest, from its branch to its base branch. */
 export const ChangeRequestRequest = Schema.Struct({
@@ -1707,6 +1719,7 @@ export const hostSteps = [
   ReviseMissionProposalStep,
   WithdrawMissionProposalStep,
   RecordProposalRoundStep,
+  PmConversationGroundsStep,
   StartGateStep,
   OpenQuestionStep,
   StartChildStep,

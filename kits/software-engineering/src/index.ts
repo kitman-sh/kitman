@@ -88,6 +88,7 @@ import plan, {
 import missionUpdate, { posted, written } from './mission-update'
 import pm, { PmSubjectMissing } from './pm'
 import pmMission from './pm-mission'
+import talkToPm from './talk-to-pm'
 import {
   BaseUnpinned,
   DisputeStands,
@@ -241,6 +242,7 @@ export const loops = {
   'mission-update': missionUpdate,
   pm,
   'pm-mission': pmMission,
+  'talk-to-pm': talkToPm,
   release,
   'release-set': releaseSet,
   research,
@@ -551,6 +553,7 @@ export {
   pm,
   pmMission,
   PmSubjectMissing,
+  talkToPm,
   release,
   releaseSet,
   research,

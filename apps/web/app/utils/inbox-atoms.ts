@@ -210,7 +210,10 @@ export const decideProposalAtom = kitmanRuntime.fn(
     withApi(api =>
       input.decision === 'approve'
         ? Effect.asVoid(
-            api.approveProposal(input.proposalId, input.teamId === undefined ? {} : { teamId: input.teamId })
+            api.approveProposal(input.proposalId, {
+              revisionId: input.revisionId,
+              ...(input.teamId === undefined ? undefined : { teamId: input.teamId })
+            })
           )
         : Effect.asVoid(api.rejectProposal(input.proposalId, { revisionId: input.revisionId }))
     ).pipe(actedOn({ userId: input.userId, keys: [`proposal:${input.proposalId}`] }))

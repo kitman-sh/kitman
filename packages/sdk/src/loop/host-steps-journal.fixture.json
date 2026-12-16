@@ -453,6 +453,24 @@
           "at": "1970-01-01T00:00:00.000Z"
         }
       },
+      "pm_conversation_grounds/converse-grounds/1": {
+        "_tag": "Success",
+        "value": {
+          "_tag": "Vision",
+          "vision": {
+            "id": "vision",
+            "name": "vision",
+            "status": "active"
+          },
+          "measures": [],
+          "memories": [],
+          "pm": {
+            "state": "off",
+            "actions": []
+          },
+          "proposals": []
+        }
+      },
       "propose_mission/propose-mission/1": {
         "_tag": "Success",
         "value": {
@@ -755,6 +773,21 @@
       "proposals": [],
       "teams": [],
       "at": "1970-01-01T00:00:00.000Z"
+    },
+    "conversation": {
+      "_tag": "Vision",
+      "vision": {
+        "id": "vision",
+        "name": "vision",
+        "status": "active"
+      },
+      "measures": [],
+      "memories": [],
+      "pm": {
+        "state": "off",
+        "actions": []
+      },
+      "proposals": []
     },
     "missionProposed": {
       "proposalId": "proposal:Faster builds",
@@ -1223,6 +1256,26 @@
         "missions": [],
         "proposals": [],
         "at": "1970-01-01T00:00:00.000Z"
+      }
+    },
+    {
+      "name": "converse-grounds",
+      "kind": "pm_conversation_grounds",
+      "status": "succeeded",
+      "result": {
+        "_tag": "Vision",
+        "vision": {
+          "id": "vision",
+          "name": "vision",
+          "status": "active"
+        },
+        "measures": [],
+        "memories": [],
+        "pm": {
+          "state": "off",
+          "actions": []
+        },
+        "proposals": []
       }
     },
     {

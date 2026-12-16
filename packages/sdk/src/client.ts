@@ -231,6 +231,7 @@ import type {
   OwnerChange,
   OwnerMoved,
   Proposal,
+  ProposalRevision,
   RepoBinding,
   RepoBindingCreate,
   RepositoryReadiness,
@@ -1577,6 +1578,10 @@ export class KitmanClient {
 
   proposeMission(visionId: string, input: MissionProposalDiff): Promise<Proposal> {
     return this.run(this.effectClient.proposeMission(visionId, input))
+  }
+
+  reviseMissionProposal(visionId: string, proposalId: string, input: MissionProposalDiff): Promise<ProposalRevision> {
+    return this.run(this.effectClient.reviseMissionProposal(visionId, proposalId, input))
   }
 
   approveProposal(proposalId: string, input: ProposalApproval = {}): Promise<Proposal> {

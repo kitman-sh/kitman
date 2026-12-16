@@ -2119,7 +2119,20 @@ const operationSpecs: readonly OperationSpec[] = [
     summary:
       "Propose a Mission for a Vision: its name, Promise, scope in and out, rationale naming the Vision's measures it serves, rank, Team and optional target date. Only the Vision's owner or a Workspace admin accepts it."
   },
-  { name: 'approveProposal', parameters: ['proposalId'], namespacePath: ['proposals', 'approve'], tags: ['proposals'] },
+  {
+    name: 'reviseMissionProposal',
+    parameters: ['visionId', 'proposalId', 'input'],
+    namespacePath: ['proposals', 'reviseMission'],
+    tags: ['proposals'],
+    summary:
+      "Revise an open mission Proposal for a Vision: the whole Mission as it should now read, in proposeMission's shape, recorded as its next revision for review."
+  },
+  {
+    name: 'approveProposal',
+    parameters: ['proposalId', ['input', false]],
+    namespacePath: ['proposals', 'approve'],
+    tags: ['proposals']
+  },
   {
     name: 'rejectProposal',
     parameters: ['proposalId', 'input'],

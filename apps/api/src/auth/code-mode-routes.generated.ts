@@ -269,6 +269,7 @@ export const generatedCodeModeRoutes: {
   "POST /v1/tasks/{}/thread-entries": {"operation":"taskThread.createEntry","readOnly":false},
   "POST /v1/teams/{}/change-requests": {"operation":"changeRequests.create","readOnly":false},
   "POST /v1/visions/{}/mission-proposals": {"operation":"proposals.proposeMission","readOnly":false},
+  "POST /v1/visions/{}/mission-proposals/{}/revisions": {"operation":"proposals.reviseMission","readOnly":false},
   "POST /v1/workspaces": {"operation":"workspaces.create","readOnly":false},
   "POST /v1/workspaces/{}/claims/{}/hold": {"operation":"claims.hold","readOnly":false},
   "POST /v1/workspaces/{}/claims/{}/release": {"operation":"claims.release","readOnly":false},

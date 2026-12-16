@@ -27,6 +27,7 @@ export {
   RecordProposalRoundStep,
   WithdrawMissionProposalStep,
   GateStarted,
+  MissionConversation,
   type KitmanHostStep
 } from '../loop/activities'
 

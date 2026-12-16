@@ -370,6 +370,8 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
         journal(options.clientId, lease, store => store.retryRun(lease, retry))
       ),
     pmRunOf: (request, { lease, options }) => journal(options.clientId, lease, store => store.pmRunOf(lease, request)),
+    pmConversationGrounds: (request, { lease, options }) =>
+      journal(options.clientId, lease, store => store.pmConversationGrounds(lease, request)),
     pmAnswer: (request, { lease, options }) =>
       Effect.flatMap(checked(PmAnswerStep.request, request), ({ questionId, answer, reason }) =>
         journal(options.clientId, lease, store =>

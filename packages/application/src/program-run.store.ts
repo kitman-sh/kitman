@@ -25,6 +25,7 @@ import { childRunsStore, type ChildRunsStore } from './program-run/child-runs'
 import { retriesStore, type RetriesStore } from './program-run/retries'
 import { catchUpStore, type CatchUpStore } from './program-run/catch-up'
 import { pmProposalsStore, type PmProposalsStore } from './program-run/pm-proposals'
+import { pmConversationStore, type PmConversationStore } from './program-run/pm-conversation'
 import { gateStartStore, type GateStartStore } from './program-run/gate-start'
 import { pmStore, type PmStore } from './pm'
 import { startedRunsStore, type StartedRunsStore } from './program-run/started-runs'
@@ -112,6 +113,7 @@ export type ProgramRunStoreValue = AdmissionStore &
   RetriesStore &
   CatchUpStore &
   PmProposalsStore &
+  PmConversationStore &
   GateStartStore &
   PmStore &
   StartedRunsStore &
@@ -147,6 +149,7 @@ export const ProgramRunStoreLive = Layer.effect(
       ...retriesStore(context),
       ...catchUpStore(context),
       ...pmProposalsStore(context),
+      ...pmConversationStore(context),
       ...gateStartStore(context),
       ...pmStore(context),
       ...startedRunsStore(context),

@@ -4877,7 +4877,8 @@ function proposalCommand(args: readonly string[]) {
 
     if (command.action === 'approve') {
       const proposalId = requiredArg(command, 'proposal')
-      const proposal = yield* client.approveProposal(proposalId)
+      const revisionId = command.args[1]
+      const proposal = yield* client.approveProposal(proposalId, revisionId === undefined ? {} : { revisionId })
 
       return yield* printRows([proposalRow(proposal)], command.flags.json)
     }
@@ -5920,7 +5921,7 @@ const followTranscripts = (
   })
 
 /** What a just-started Run first waits on, read for a few seconds; `pending` when it has yet to reach a wait. */
-const firstWait = (client: KitmanEffectClient, runId: string) =>
+export const firstWait = (client: KitmanEffectClient, runId: string) =>
   Effect.gen(function* () {
     for (let poll = 0; poll < 10; poll += 1) {
       const { run } = yield* client.showRun(runId)

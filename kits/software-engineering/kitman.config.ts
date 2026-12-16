@@ -21,6 +21,7 @@ import {
   revert,
   shepherd,
   sweep,
+  talkToPm,
   tidy
 } from './src/index'
 
@@ -223,6 +224,7 @@ export default defineKit({
     missionUpdate,
     pm,
     pmMission,
+    talkToPm,
     release,
     releaseSet,
     research,
@@ -294,7 +296,12 @@ export default defineKit({
       instructions: { file: 'agents/researcher.md' }
     },
     writer: { effort: 'medium', fallbacks, instructions: { file: 'agents/writer.md' } },
-    pm: { effort: 'high', fallbacks, instructions: { file: 'agents/pm.md' } }
+    pm: {
+      effort: 'high',
+      fallbacks,
+      skills: ['pm', 'grilling'],
+      instructions: { file: 'agents/pm.md' }
+    }
   },
   setup: {
     instructions: 'INSTRUCTIONS.md',
@@ -306,6 +313,7 @@ export default defineKit({
         policy: 'recommended',
         source: { kind: 'local_path', path: 'skills/onboard-repository' }
       },
+      { name: 'pm', policy: 'recommended', source: { kind: 'local_path', path: 'skills/pm' } },
       {
         name: 'wayfinder',
         policy: 'recommended',

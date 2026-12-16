@@ -2,7 +2,7 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import { describe, expect, test } from '@effect/vitest'
 import { KitmanClient } from './client'
 import { generatedPublicOperationDescriptors } from './operation-descriptors.generated'
-import { generatedOpenApiOperationContracts } from './openapi-operation-contracts.generated'
+import { generatedOpenApiOperationContracts, generatedOpenApiSchemas } from './openapi-operation-contracts.generated'
 import { missingGeneratedContracts, publicOperationDescriptors } from './operations'
 
 describe('public SDK operation descriptors', () => {
@@ -18,6 +18,15 @@ describe('public SDK operation descriptors', () => {
     const descriptorMethods = publicOperationDescriptors.map(operation => operation.sdk.method).sort()
 
     expect(descriptorMethods).toEqual(clientMethods)
+  })
+
+  test('lets proposals.approve name the revision the person reviewed', () => {
+    const approve = generatedOpenApiOperationContracts.approveProposal
+
+    expect(approve && generatedOpenApiSchemas[approve.inputSchemaId]).toMatchObject({
+      required: ['proposalId'],
+      properties: { input: { properties: { revisionId: { type: 'string' } } } }
+    })
   })
 
   test('provide unique operation names and namespace paths', () => {

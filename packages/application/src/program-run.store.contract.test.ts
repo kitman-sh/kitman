@@ -47,6 +47,7 @@ import {
   events,
   missions,
   liveEvents,
+  memories,
   runBoundaries,
   runIntents,
   runJournalActivities,
@@ -15653,6 +15654,134 @@ contract('ProgramRunStore journal against Postgres', () => {
               expect(
                 audit.filter(row => row.action === 'proposal_amended').map(row => row.metadata.revisionId)
               ).toEqual([expect.any(String), expect.any(String)])
+            })
+        )
+      })
+
+      describe('What a conversation with a PM starts from', () => {
+        const grounds = (
+          lease: ProgramLease,
+          subject: { readonly visionId: string } | { readonly missionId: string }
+        ) => withStore(store => store.pmConversationGrounds(lease, subject))
+
+        const remember = (scopeType: 'vision' | 'mission', scopeId: string, content: string, status: string) =>
+          withDb(db =>
+            db.insert(memories).values({
+              id: `${id}-memory-${createId()}`,
+              workspaceId,
+              scopeType,
+              scopeId,
+              content,
+              status,
+              createdByActorType: 'human',
+              createdByActorId: 'user-1'
+            })
+          )
+
+        it.live(
+          "reads a Vision's measures, accepted Memory, PM and open Proposals, and a Mission's Promise, Tasks, Memory and Vision, hiding a Vision its starter cannot see",
+          () =>
+            Effect.gen(function* () {
+              const visionId = yield* run(visionOf('Conversation'))
+              const measureId = `${id}-measure-${createId()}`
+              const pm = yield* run(admit())
+              const lease = leaseOf(yield* run(claimRun(pm.id)))
+              const missionId = `${id}-talk-mission-${createId()}`
+              const standaloneId = `${id}-talk-standalone-${createId()}`
+              const taskId = `${id}-talk-task-${createId()}`
+
+              yield* run(
+                withDb(db =>
+                  Effect.gen(function* () {
+                    yield* db.update(visions).set({ pmRunId: pm.id }).where(eq(visions.id, visionId))
+                    yield* db.insert(visionMeasures).values({
+                      id: measureId,
+                      visionId,
+                      name: 'Build finish rate',
+                      unit: '%',
+                      direction: 'up',
+                      target: 95,
+                      source: 'recorded'
+                    })
+                    yield* db.insert(missions).values([
+                      {
+                        id: missionId,
+                        workspaceId,
+                        name: 'Stable API',
+                        status: 'active',
+                        visionId,
+                        promise: 'The API stays stable.'
+                      },
+                      { id: standaloneId, workspaceId, name: 'Alone', status: 'active' }
+                    ])
+                    yield* seedTask(db, {
+                      id: taskId,
+                      workspaceId,
+                      teamId: `${id}-team`,
+                      key: 'TLK',
+                      number: 7101,
+                      title: 'Pin the schema'
+                    })
+                    yield* db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId))
+                  })
+                )
+              )
+              yield* run(remember('vision', visionId, 'Ship the PM first.', 'accepted'))
+              yield* run(remember('vision', visionId, 'Not yet reviewed.', 'proposed'))
+              yield* run(remember('mission', missionId, 'Keep the schema.', 'accepted'))
+
+              const vision = yield* run(grounds(lease, { visionId }))
+
+              expect(vision._tag).toBe('Vision')
+              expect(vision).toMatchObject({
+                vision: { id: visionId, name: 'Conversation', status: 'active' },
+                measures: [{ id: measureId, name: 'Build finish rate', target: 95, values: [] }],
+                memories: [{ content: 'Ship the PM first.' }],
+                pm: { state: 'running', runId: pm.id, actions: [] },
+                proposals: []
+              })
+
+              const underVision = yield* run(grounds(lease, { missionId }))
+
+              expect(underVision._tag).toBe('Mission')
+              expect(underVision).toMatchObject({
+                mission: { id: missionId, name: 'Stable API', promise: 'The API stays stable.' },
+                vision: { id: visionId, name: 'Conversation' },
+                tasks: [{ key: 'TLK-7101', title: 'Pin the schema', state: 'backlog' }],
+                memories: [{ content: 'Keep the schema.' }],
+                pm: { state: 'running', runId: pm.id }
+              })
+
+              const standalone = yield* run(grounds(lease, { missionId: standaloneId }))
+
+              expect(standalone._tag).toBe('Mission')
+              expect(standalone).toMatchObject({
+                tasks: [],
+                memories: [],
+                pm: { state: 'off', actions: [] }
+              })
+              expect('vision' in standalone).toBe(false)
+
+              const hiddenVisionId = yield* run(visionOf('Hidden', 'private'))
+              const underHiddenId = `${id}-talk-hidden-${createId()}`
+
+              yield* run(
+                withDb(db =>
+                  db.insert(missions).values({
+                    id: underHiddenId,
+                    workspaceId,
+                    name: 'Under hidden',
+                    status: 'active',
+                    visionId: hiddenVisionId
+                  })
+                )
+              )
+
+              const underHidden = yield* run(grounds(lease, { missionId: underHiddenId }))
+
+              expect(underHidden._tag).toBe('Mission')
+              expect(underHidden).toMatchObject({ vision: { hidden: true } })
+              expect(yield* failure(grounds(lease, { missionId: `${id}-no-such-mission` }))).toBe('not_found')
             })
         )
       })

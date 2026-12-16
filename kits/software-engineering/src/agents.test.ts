@@ -127,7 +127,7 @@ describe("the Kit's Agents", () => {
         opens: expect.stringMatching(/^You are a researcher\./)
       }),
       own({ id: 'writer', effort: 'medium', opens: expect.stringMatching(/^You are a writer\./) }),
-      own({ id: 'pm', effort: 'high', opens: expect.stringMatching(/^You are a PM\./) })
+      own({ id: 'pm', effort: 'high', skills: ['pm', 'grilling'], opens: expect.stringMatching(/^You are a PM\./) })
     ])
   })
 

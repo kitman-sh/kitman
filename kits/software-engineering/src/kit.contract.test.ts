@@ -333,6 +333,10 @@ const declaredIntents = {
     goal: 'Drive each active Mission of its Vision, or its standalone Mission, as exactly one Child Run.',
     doneWhen: ["The Output's `status` is one of `completed` and `canceled`, and its `reason` says why the PM ended."]
   },
+  'talk-to-pm': {
+    goal: "Talk with a person about a Vision or Mission as its PM, writing only what that subject's grants allow.",
+    doneWhen: ["The Output's `status` is `talked` with a `summary` of what was decided, or `ended`."]
+  },
   'pm-mission': {
     goal: "Follow one Mission's Events for its PM until it completes.",
     doneWhen: ["The Output's `status` is `completed`, and its `reason` says it handled its Mission's completion."]
@@ -680,6 +684,10 @@ const endings = {
       completed: { status: 'completed', reason: 'Its Vision was completed and its Child Runs settled' },
       canceled: { status: 'canceled', reason: 'Its Vision was canceled and its Child Runs settled' }
     }
+  }),
+  'talk-to-pm': endingsOf({
+    conditions: [['`status` `talked` has `summary`', output => output.status !== 'talked' || filled(output.summary)]],
+    outputs: { talked: { status: 'talked', summary: 'Wrote a standing order' }, ended: { status: 'ended' } }
   }),
   'pm-mission': endingsOf({
     conditions: [endedWith('reason')],

@@ -1615,6 +1615,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     pass_turn: ['passTurn'],
     mission_catch_up: ['missionCatchUp'],
     proposal_grounds: ['proposalGrounds'],
+    pm_conversation_grounds: ['pmConversationGrounds'],
     propose_mission: ['proposeMission'],
     revise_mission_proposal: ['reviseMissionProposal'],
     withdraw_mission_proposal: ['withdrawMissionProposal'],

@@ -39,7 +39,14 @@ import * as Schema from 'effect/Schema'
 import { ConnectionError, SqlError, UnknownError } from 'effect/sql/SqlError'
 import * as Stream from 'effect/Stream'
 import { RpcClient, RpcTest } from 'effect/rpc'
-import { GateStarted, hostSteps, MissionPmHeldBy, refusedStep, type KitmanHostStep } from '@kitman-sh/sdk/program'
+import {
+  GateStarted,
+  hostSteps,
+  MissionConversation,
+  MissionPmHeldBy,
+  refusedStep,
+  type KitmanHostStep
+} from '@kitman-sh/sdk/program'
 import { AgentBindings } from '../auth/agent-actor'
 import { HeldWorkProtocols } from '../auth/client-protocol'
 import { BetterAuthService } from '../auth/auth'
@@ -925,6 +932,22 @@ describe('Runner RPC group', () => {
             reaches: ['pmRunOf', { runId: 'pm-child-1', missionId: 'mission-1' }],
             answer: { pm: true },
             result: { pm: true }
+          },
+          pmConversationGrounds: {
+            request: { missionId: 'mission-1' },
+            reaches: ['pmConversationGrounds', { missionId: 'mission-1' }],
+            answer: MissionConversation.make({
+              mission: { id: 'mission-1', name: 'Ship', status: 'active' },
+              tasks: [],
+              memories: [],
+              pm: { state: 'off', actions: [] }
+            }),
+            result: MissionConversation.make({
+              mission: { id: 'mission-1', name: 'Ship', status: 'active' },
+              tasks: [],
+              memories: [],
+              pm: { state: 'off', actions: [] }
+            })
           },
           pmAnswer: {
             request: { questionId: 'question-1', answer: 'Yes', reason: 'Checks passed' },

@@ -11,7 +11,7 @@ import { agentSessionActor, type AgentBindings } from '../auth/agent-actor'
 import { finishesHeldWork, outdatedClientProtocol, speaksClientProtocol } from '../auth/client-protocol'
 import { HttpError, toApiError } from '../http-error'
 import { ApplicationError, RunOperations } from '@kitman/application'
-import { converseRefusal } from '../auth/converse-grants'
+import { converseRefusal, memoryOfWrite } from '../auth/converse-grants'
 import { RunnerService, stepCredentialSecret } from '../services/runner.service'
 import type { RunEffect } from './effect'
 
@@ -125,16 +125,30 @@ const jsonBodyOf = (request: Request) => {
     : Effect.undefined
 }
 
+/** What the Memory a converse session writes to is about, when it is about a Vision or a Mission; none refuses it. */
+const memorySubjectOf = (workspaceId: string, method: string, pathname: string) =>
+  Effect.gen(function* () {
+    const memoryId = memoryOfWrite(method, pathname)
+    const operations = Option.getOrUndefined(yield* Effect.serviceOption(RunOperations))
+
+    if (memoryId === undefined || operations === undefined) return undefined
+
+    return yield* operations.converse.memorySubject(workspaceId, memoryId).pipe(Effect.orElseSucceed(() => undefined))
+  })
+
 /** The converse session's actor, for a request it may make: a read, its own lease, or a write its Step grants. */
 const grantedConverseActor = (credential: string, request: Request, route: string) =>
   Effect.gen(function* () {
     const actor = yield* converseActor(credential)
 
+    const pathname = new URL(request.url).pathname
+
     const refused = converseRefusal(actor.converse, {
       method: request.method,
-      pathname: new URL(request.url).pathname,
+      pathname,
       route,
-      body: yield* jsonBodyOf(request)
+      body: yield* jsonBodyOf(request),
+      memorySubject: yield* memorySubjectOf(actor.workspaceId, request.method, pathname)
     })
 
     if (refused !== undefined)

@@ -813,7 +813,8 @@ export type ProposalDetail = {
   readonly checks: readonly ProposalCheck[]
 }
 
-export type ProposalApproval = { readonly teamId?: string }
+/** `revisionId` is the revision reviewed, refused once a newer one exists; a mission Proposal requires it. */
+export type ProposalApproval = { readonly teamId?: string; readonly revisionId?: string }
 
 /** With `revision`, the Proposal with only that revision. */
 export type ProposalGetOptions = { readonly revision?: number }
@@ -3183,6 +3184,19 @@ export class KitmanEffectClient {
       headers: this.headers(true),
       body: JSON.stringify(input)
     })
+  }
+
+  /** The whole Mission as an open mission Proposal for the Vision should now read, as its next revision. */
+  reviseMissionProposal(
+    visionId: string,
+    proposalId: string,
+    input: MissionProposalDiff
+  ): Effect.Effect<ProposalRevision, KitmanClientError> {
+    return this.request(
+      'reviseMissionProposal',
+      `/visions/${segment(visionId)}/mission-proposals/${segment(proposalId)}/revisions`,
+      { method: 'POST', headers: this.headers(true), body: JSON.stringify(input) }
+    )
   }
 
   /** A Task Proposal needs the Team its Task goes to. */

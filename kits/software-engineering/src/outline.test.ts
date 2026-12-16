@@ -80,6 +80,7 @@ describe('the shipped Loops read for their outlines', () => {
       revert: 10,
       shepherd: 112,
       sweep: 26,
+      'talk-to-pm': 2,
       tidy: 18
     })
   })
