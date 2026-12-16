@@ -69,6 +69,38 @@ export const beforeCommit = (effect: Effect.Effect<void>) =>
     Option.isSome(queued) ? Effect.sync(() => void queued.value.push(effect)) : effect
   )
 
+/** What the outermost transaction runs once it has committed. */
+class AfterCommit extends Context.Service<AfterCommit, Array<Effect.Effect<void>>>()('@kitman/db/AfterCommit') {}
+
+/**
+ * Runs `effect` once the outermost transaction has committed, outside it, or now outside one. It takes no lock the
+ * transaction held, so it can lock rows in an order the transaction could not. A savepoint or transaction that rolls
+ * back drops what it queued.
+ */
+export const afterCommit = (effect: Effect.Effect<void>) =>
+  Effect.flatMap(Effect.serviceOption(AfterCommit), queued =>
+    Option.isSome(queued) ? Effect.sync(() => void queued.value.push(effect)) : effect
+  )
+
+/** Runs `self` with its own after-commit queue, then hands what it queued to `then` once it succeeds. */
+const queueingAfterCommit = <A, E, R>(
+  self: Effect.Effect<A, E, R>,
+  then: (queued: ReadonlyArray<Effect.Effect<void>>) => Effect.Effect<void>
+) =>
+  Effect.suspend(() => {
+    const queued: Array<Effect.Effect<void>> = []
+
+    return Effect.provideService(self, AfterCommit, queued).pipe(Effect.tap(() => then(queued)))
+  })
+
+/** A savepoint that succeeds passes what it queued for after commit to its transaction; the outermost runs it. */
+const afterParentCommits = (queued: ReadonlyArray<Effect.Effect<void>>) =>
+  Effect.flatMap(Effect.serviceOption(AfterCommit), parent =>
+    Option.isSome(parent)
+      ? Effect.sync(() => void parent.value.push(...queued))
+      : Effect.forEach(queued, effect => effect, { discard: true })
+  )
+
 /** What a transaction gathers from each of its savepoints, handed to `run` once before it commits. */
 export type Gathering<A> = { readonly run: (items: ReadonlyArray<A>) => Effect.Effect<void> }
 
@@ -152,17 +184,25 @@ const toParent = (queued: ReadonlyArray<Effect.Effect<void>>) =>
 /**
  * Reruns an outermost transaction Postgres aborted as a deadlock or serialization victim. It rolled back, so a rerun
  * starts clean; a nested one fails up to the transaction that holds its locks. Each transaction runs what it queued
- * with `beforeCommit` last.
+ * with `beforeCommit` last, and the outermost runs what it queued with `afterCommit` once it has committed.
  */
 const rerunVictims = (client: PgClient.PgClient): PgClient.PgClient => {
   const { withTransaction, transactionService } = client
 
-  const rerunning = <A, E, R>(
-    self: Effect.Effect<A, E, R>,
-    reruns: number
-  ): ReturnType<typeof withTransaction<R, E, A>> =>
+  // Each run queues for after commit afresh, so a run Postgres aborted leaves nothing to run.
+  const committing = <A, E, R>(self: Effect.Effect<A, E, R>) =>
+    Effect.suspend(() => {
+      const after: Array<Effect.Effect<void>> = []
+
+      return Effect.map(withTransaction(Effect.provideService(queueing(self, runAll), AfterCommit, after)), value => ({
+        value,
+        after
+      }))
+    })
+
+  const rerunning = <A, E, R>(self: Effect.Effect<A, E, R>, reruns: number): ReturnType<typeof committing<A, E, R>> =>
     Effect.catchCauseIf(
-      withTransaction(self),
+      committing(self),
       cause => reruns > 0 && isVictim(cause),
       () => rerunning(self, reruns - 1)
     )
@@ -171,8 +211,10 @@ const rerunVictims = (client: PgClient.PgClient): PgClient.PgClient => {
     withTransaction: <R, E, A>(self: Effect.Effect<A, E, R>) =>
       Effect.flatMap(Effect.serviceOption(transactionService), open =>
         Option.isSome(open)
-          ? withTransaction(queueing(self, toParent))
-          : rerunning(queueing(self, runAll), VictimReruns)
+          ? queueingAfterCommit(withTransaction(queueing(self, toParent)), afterParentCommits)
+          : Effect.flatMap(rerunning(self, VictimReruns), ({ value, after }) =>
+              Effect.as(afterParentCommits(after), value)
+            )
       )
   })
 }

@@ -7,7 +7,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Random from 'effect/Random'
 import * as Redacted from 'effect/Redacted'
-import { beforeCommit, gatherBeforeCommit, kitmanPgClientLayer, type Gathering } from './pg'
+import { afterCommit, beforeCommit, gatherBeforeCommit, kitmanPgClientLayer, type Gathering } from './pg'
 import { testPostgresUrl } from './test-postgres'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
@@ -51,6 +51,53 @@ contract('kitmanPgClientLayer', () => {
 
         yield* db.execute(sql`DROP TABLE ${table}`)
         expect(rows).toEqual([{ label: 'outside' }, { label: 'work' }, { label: 'queued' }])
+      })
+    )
+
+    it.effect("runs what a transaction queues for after commit once it commits, without a rolled-back one's", () =>
+      Effect.gen(function* () {
+        const db = yield* PgDrizzle.makeWithDefaults()
+        const key = yield* Random.nextIntBetween(1, 1_000_000)
+        const name = `after_commit_${key}`
+        const table = sql.identifier(name)
+        const write = (label: string) => Effect.orDie(db.execute(sql`INSERT INTO ${table} (label) VALUES (${label})`))
+
+        // Whether the transaction's advisory lock is still held where `label` is written.
+        const locked = (label: string) =>
+          Effect.orDie(
+            db.execute(
+              sql`INSERT INTO ${table} (label) SELECT ${label} || ' sees the lock: ' || EXISTS (
+                SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND classid = 0 AND objid = ${key} AND granted
+              )`
+            )
+          )
+
+        yield* db.execute(sql`CREATE TABLE ${table} (position serial PRIMARY KEY, label text NOT NULL)`)
+        yield* afterCommit(write('outside'))
+
+        yield* db.transaction(tx =>
+          Effect.gen(function* () {
+            yield* tx.execute(sql`SELECT pg_advisory_xact_lock(${key}::bigint)`)
+            yield* tx.transaction(() => afterCommit(locked('after')))
+            yield* Effect.ignore(
+              tx.transaction(() => Effect.andThen(afterCommit(write('rolled back')), Effect.fail('undo')))
+            )
+            yield* beforeCommit(write('before'))
+            yield* locked('work')
+          })
+        )
+
+        yield* Effect.ignore(db.transaction(() => Effect.andThen(afterCommit(write('aborted')), Effect.fail('abort'))))
+
+        const rows = yield* (yield* PgClient.PgClient).unsafe(`SELECT label FROM ${name} ORDER BY position`)
+
+        yield* db.execute(sql`DROP TABLE ${table}`)
+        expect(rows).toEqual([
+          { label: 'outside' },
+          { label: 'work sees the lock: true' },
+          { label: 'before' },
+          { label: 'after sees the lock: false' }
+        ])
       })
     )
 

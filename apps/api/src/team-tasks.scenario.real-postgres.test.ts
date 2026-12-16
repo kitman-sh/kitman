@@ -25,6 +25,7 @@ import {
   repoBindings,
   runnerReplicas,
   runners,
+  runs,
   users
 } from '@kitman/db'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
@@ -35,6 +36,7 @@ import {
   type TeamTask,
   type TeamTaskEdit
 } from '@kitman-sh/sdk/effect'
+import { eq } from 'drizzle-orm'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -406,7 +408,12 @@ scenario('Teams, Triage, the Inbox and agents, end to end through the SDK on Pos
 
         yield* inApp(Effect.flatMap(ProgramRunStore, store => store.recordWriteBack(working, 'started')))
 
-        const branch = `kitman/${created.key}/${buildId}`
+        // The Build's own branch, so its merge is the Build landing.
+        const [own] = yield* inApp(
+          Effect.flatMap(KitmanDb, db => db.select({ branch: runs.branch }).from(runs).where(eq(runs.id, buildId)))
+        )
+
+        const branch = own?.branch ?? ''
 
         expect(yield* deliver(pullRequest({ number: 7, branch, merged: false }))).toBe(200)
         expect(yield* deliver(pullRequest({ number: 7, branch, merged: true }))).toBe(200)

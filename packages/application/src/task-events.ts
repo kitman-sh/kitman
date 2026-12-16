@@ -1,9 +1,10 @@
 import type { Event } from '@kitman/core'
 import { labels, missions } from '@kitman/db'
-import { gatherBeforeCommit, type Gathering } from '@kitman/db/pg'
+import { afterCommit, gatherBeforeCommit, type Gathering } from '@kitman/db/pg'
 import { Notifications, TaskEventAdmission, type RecordedTaskEvent } from '@kitman/tasks/application'
 import type { Task } from '@kitman/tasks/domain'
 import { inArray } from 'drizzle-orm'
+import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Match from 'effect/Match'
@@ -18,6 +19,7 @@ import { milestoneClosedIn, type MilestoneClosing } from './milestone-events'
 import type { Transaction } from './program-journal'
 import { Intents } from '@kitman/oversight'
 import { intentsOn } from './oversight'
+import { stopClosedTaskBuildsIn, type TaskClosing } from './task-closes-builds'
 
 type Occurrence = {
   readonly id: string
@@ -170,6 +172,19 @@ export const TaskEventAdmissionLive = Layer.effect(
         }).pipe(Effect.provideService(Notifications, notifications), Effect.orDie)
     }
 
+    // After commit, in a transaction of its own: stopping locks Run rows, which come before the Task row this one holds.
+    const stopBuildsOnceClosed = (closing: TaskClosing) =>
+      afterCommit(
+        db
+          .transaction(tx => stopClosedTaskBuildsIn(tx, closing))
+          .pipe(
+            Effect.provideService(Notifications, notifications),
+            Effect.catchCause(cause =>
+              Effect.logWarning('closed_task_builds_not_stopped', { taskId: closing.taskId }, Cause.pretty(cause))
+            )
+          )
+      )
+
     // A Run that takes its Intent from the Task follows its criteria, in the transaction that edits them.
     const followCriteria = (recorded: readonly RecordedTaskEvent[]) =>
       Effect.forEach(
@@ -207,6 +222,20 @@ export const TaskEventAdmissionLive = Layer.effect(
                 )
 
               if (Predicate.isTagged(entry.event, 'TaskStateChanged')) {
+                const { task, fromCategory, cause, actor } = entry.event
+
+                if (
+                  (task.stateCategory === 'completed' || task.stateCategory === 'canceled') &&
+                  fromCategory !== 'completed' &&
+                  fromCategory !== 'canceled'
+                )
+                  yield* stopBuildsOnceClosed({
+                    taskId: task.id,
+                    category: task.stateCategory,
+                    cause,
+                    byUserId: actor.type === 'human' ? actor.id : undefined
+                  })
+
                 const byRelease = entry.event.cause.kind === 'release'
 
                 if (byRelease && entry.event.fromCategory === 'completed') continue
