@@ -509,6 +509,22 @@ describe('kitman runner status, logs, restart and remove', () => {
     )
   )
 
+  it.live('restart restarts the service of the Runner it names by its name, as status shows it', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        yield* machine(home, ['runner-1', 'runner-2'])
+        yield* writeText(unitPath(home, 'runner-1'), unit(managedCommand(home, 'runner-1')))
+        yield* writeText(unitPath(home, 'runner-2'), unit(managedCommand(home, 'runner-2')))
+        const { services, kitman } = setup([runner('runner-1', 'mk-desktop'), runner('runner-2', 'build box')])
+
+        yield* kitman(['runner', 'restart', 'mk-desktop'])
+
+        expect(services.calls).toContain('systemctl --user restart kitman-runner-runner-1.service')
+        expect(services.calls).not.toContain('systemctl --user restart kitman-runner-runner-2.service')
+      })
+    )
+  )
+
   it.live('restart without --runner names the Runners to choose from when this machine has several', () =>
     cliTest(home =>
       Effect.gen(function* () {

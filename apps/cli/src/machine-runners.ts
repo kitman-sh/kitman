@@ -197,9 +197,31 @@ const chosenService = (services: readonly MachineRunnerService[], runnerId: stri
   return Effect.succeed(only)
 }
 
-const serviceFor = (runnerId: string | undefined) =>
+/** The service of the Runner whose name, as `kitman runner status` shows it, is `name`. */
+const serviceNamed = (services: readonly MachineRunnerService[], apiUrl: string, name: string) =>
   Effect.gen(function* () {
-    const service = yield* chosenService(yield* machineRunnerServices, runnerId)
+    const listed = new Map<string, Map<string, Runner> | undefined>()
+
+    for (const service of services) {
+      const url = serviceApiUrl(service, apiUrl)
+
+      if (!listed.has(url)) listed.set(url, yield* ownersRunners(url))
+
+      const shown = listed.get(url)?.get(service.runnerId) ?? (yield* runnerAsItself(url, service.runnerId))
+
+      if (shown !== undefined && shown !== 'gone' && shown.name === name) return service
+    }
+
+    return undefined
+  })
+
+const serviceFor = (runnerId: string | undefined, apiUrl: string) =>
+  Effect.gen(function* () {
+    const services = yield* machineRunnerServices
+
+    const service =
+      (yield* chosenService(services, runnerId)) ??
+      (runnerId === undefined ? undefined : yield* serviceNamed(services, apiUrl, runnerId))
 
     if (service === undefined)
       return yield* new CliError({ message: `No service for Runner ${runnerId} runs on this machine` })
@@ -211,9 +233,9 @@ const serviceFor = (runnerId: string | undefined) =>
  * Moves the service of this machine's Runner `runnerId` into the Runner's slice, keeping everything else in it, and
  * restarts it unless it already runs there.
  */
-const reinstallRunnerService = (runnerId: string | undefined) =>
+const reinstallRunnerService = (runnerId: string | undefined, apiUrl: string) =>
   Effect.gen(function* () {
-    const service = yield* serviceFor(runnerId)
+    const service = yield* serviceFor(runnerId, apiUrl)
     const slice = runnerSliceTitle(service.runnerId)
 
     if ((yield* ServiceManager).platform !== 'linux')
@@ -248,14 +270,14 @@ export const machineRunnerCommand = (
   Effect.gen(function* () {
     if (action === 'logs')
       return yield* showRunnerServiceLog(
-        runnerServiceName((yield* serviceFor(options.runnerId)).runnerId),
+        runnerServiceName((yield* serviceFor(options.runnerId, apiUrl)).runnerId),
         options.follow
       )
 
-    if (action === 'install') return yield* reinstallRunnerService(options.runnerId)
+    if (action === 'install') return yield* reinstallRunnerService(options.runnerId, apiUrl)
 
     if (action === 'restart') {
-      const { runnerId } = yield* serviceFor(options.runnerId)
+      const { runnerId } = yield* serviceFor(options.runnerId, apiUrl)
       yield* restartRunnerService(runnerServiceName(runnerId))
 
       return yield* Console.log(`Restarted Runner ${runnerId}`)
