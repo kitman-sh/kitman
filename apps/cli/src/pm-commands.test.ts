@@ -4,6 +4,7 @@ import * as Effect from 'effect/Effect'
 import { writeAuthStore } from './auth'
 import { runEffect } from './commands'
 import { writeUserConfig } from './config'
+import { pmShowLines } from './pm-commands'
 import { cliTest, failureMessage, fakeFetch, jsonBody, logged, withFetch } from './test-support'
 
 const apiUrl = 'https://api.kitman.test'
@@ -32,6 +33,15 @@ const fakeApi = () => {
                 kind: 'retried',
                 subject: { type: 'run', id: 'build-1' },
                 reason: 'Retried once after AgentBackendRefusal in implement',
+                runId: 'run-child-1'
+              },
+              {
+                v: 1,
+                at: '2026-12-10T10:04:00.000Z',
+                kind: 'retried',
+                subject: { type: 'run', id: 'build-2' },
+                reason: 'Retried once after ChildFailed in rallied/reviewed/review',
+                failure: { runId: 'review-child-1', summary: 'The review agent submitted no Output.' },
                 runId: 'run-child-1'
               }
             ],
@@ -169,12 +179,45 @@ describe('kitman pm', () => {
           'Tasks released while a PM was on: 2',
           'Per released Task: 617,283 input, 1,000 output, 0 cached (incomplete)',
           '  2026-12-10T10:05:00.000Z  retried  run build-1: Retried once after AgentBackendRefusal in implement',
+          '  2026-12-10T10:04:00.000Z  retried  run build-2: Retried once after ChildFailed in rallied/reviewed/review',
+          '    Original failure: Child Run review-child-1: The review agent submitted no Output.',
           'More: repeat this command with --cursor next-page'
         ])
           expect(printed).toContain(line)
       })
     )
   )
+
+  it('escapes control characters in an original failure, and prints no line for an empty one', () => {
+    const retried = (failure: { readonly runId?: string; readonly summary?: string }) => ({
+      v: 1 as const,
+      at: '2026-12-10T10:04:00.000Z',
+      kind: 'retried',
+      subject: { type: 'run' as const, id: 'build-2' },
+      reason: 'Retried once after ChildFailed in review',
+      failure,
+      runId: 'run-child-1'
+    })
+
+    const lines = pmShowLines(
+      { kind: 'Mission', name: 'Launch' },
+      {
+        state: 'running',
+        runId: 'run-pm-1',
+        actions: { items: [retried({ summary: 'Red \u001b[31malert\u001b[0m.' }), retried({})] },
+        spend: {
+          tokens: { input: '0', output: '0', cached: '0' },
+          unreportedAttempts: 0,
+          releasedTasks: 0,
+          perTask: 'none yet'
+        }
+      }
+    )
+
+    expect(lines.filter(line => line.includes('Original failure'))).toEqual([
+      '    Original failure: Red \\u001b[31malert\\u001b[0m.'
+    ])
+  })
 
   it.live("shows a Mission's PM that is off, with spend per released Task none yet", () =>
     cliTest(() =>

@@ -1610,6 +1610,8 @@ export const CaughtUpFailure = Schema.Struct({
   stepKind: Schema.String,
   errorClass: Schema.String,
   retriedByRunId: Schema.optionalKey(Schema.String),
+  failedChildRunId: Schema.optionalKey(Schema.String),
+  failureSummary: Schema.optionalKey(Schema.String),
   occurredAt: Schema.String
 })
 

@@ -57,6 +57,48 @@ const text = flow(Schema.decodeUnknownOption(Schema.String), Option.getOrUndefin
 
 const integer = flow(Schema.decodeUnknownOption(Schema.Int), Option.getOrUndefined)
 
+const sentenceLimit = 240
+
+/** RetryRunRequest's longest reason. */
+const retryReasonLimit = 500
+
+const clamped = (reason: string, limit: number) =>
+  reason.length <= limit ? reason : `${reason.slice(0, limit - 1).trimEnd()}…`
+
+/** A failure summary's first sentence, on one line and cut short. */
+const firstSentence = (summary: string) => {
+  const line = summary.replace(/\s+/gu, ' ').trim()
+  const sentence = /^.+?[.!?](?=\s|$)/u.exec(line)?.[0] ?? line
+
+  return clamped(sentence, sentenceLimit)
+}
+
+/** The failure a retry acts on, as its action and the retried Run's reason carry it; none when the Event names none. */
+const failureOf = (data: RecordedEvent['data']) => {
+  const runId = text(data.failedChildRunId)
+  const summary = text(data.failureSummary)
+  const sentence = summary === undefined || summary.trim() === '' ? undefined : firstSentence(summary)
+
+  if (runId === undefined && sentence === undefined) return undefined
+
+  return {
+    ...(runId === undefined ? undefined : { runId }),
+    ...(sentence === undefined ? undefined : { summary: sentence })
+  }
+}
+
+const failureWords = (failure: NonNullable<ReturnType<typeof failureOf>>) =>
+  [failure.runId === undefined ? 'It failed' : `Child Run ${failure.runId} failed`, failure.summary]
+    .filter(part => part !== undefined)
+    .join(': ')
+
+/** The reason a retry gives the retried Run: why it was retried, and the failure it acts on, as a retry takes it. */
+export const retryRunReason = (reason: string, data: RecordedEvent['data']) => {
+  const failure = failureOf(data)
+
+  return clamped(failure === undefined ? reason : `${reason}. ${failureWords(failure)}`, retryReasonLimit)
+}
+
 const shepherdLoop = { id: shepherd.id }
 
 const pmShepherdPurpose = 'pm:shepherd'
@@ -170,8 +212,10 @@ const followFailedBuild = (missionId: string, data: RecordedEvent['data'], at: s
     }
 
     const reason = `Retried once after ${errorClass} in ${where}`
+    const failure = failureOf(data)
+    const retryReason = retryRunReason(reason, data)
 
-    const retried = yield* retryRun(`retry:${runId}:${attempt}`, runId, reason).pipe(
+    const retried = yield* retryRun(`retry:${runId}:${attempt}`, runId, retryReason).pipe(
       Effect.as(true),
       Effect.catchTag('StepFailed', refused =>
         action(`not_retried:${runId}:${attempt}`, {
@@ -184,7 +228,15 @@ const followFailedBuild = (missionId: string, data: RecordedEvent['data'], at: s
       )
     )
 
-    if (retried) yield* action(`retried:${runId}:${attempt}`, { v: 1, at, kind: 'retried', subject: run, reason })
+    if (retried)
+      yield* action(`retried:${runId}:${attempt}`, {
+        v: 1,
+        at,
+        kind: 'retried',
+        subject: run,
+        reason,
+        ...(failure === undefined ? undefined : { failure })
+      })
   })
 
 /** Why the PM passes every work Run's Question it reads, until it can decide them. */

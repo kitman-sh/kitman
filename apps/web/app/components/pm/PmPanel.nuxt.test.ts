@@ -17,7 +17,7 @@ const action = (minute: number, kind: string) => ({
   runId: 'run-child-1'
 })
 
-const mountWith = async (spend: PmShow['spend']) => {
+const mountWith = async (spend: PmShow['spend'], newest: readonly object[] = [action(5, 'handed_on')]) => {
   const sent = new Array<string>()
 
   const respond = (input: RequestInfo | URL, init?: RequestInit) => {
@@ -30,10 +30,7 @@ const mountWith = async (spend: PmShow['spend']) => {
       Response.json({
         state: 'paused',
         runId: 'run-pm',
-        actions:
-          cursor === null
-            ? { items: [action(5, 'handed_on')], nextCursor: 'page-2' }
-            : { items: [action(1, 'child_started')] },
+        actions: cursor === null ? { items: newest, nextCursor: 'page-2' } : { items: [action(1, 'child_started')] },
         spend
       })
     )
@@ -80,6 +77,31 @@ describe('PmPanel', () => {
       expect.stringContaining('Because child_started')
     ])
     expect(wrapper.findAll('button').some(item => item.text() === 'Show older actions')).toBe(false)
+  })
+
+  test("shows a retried action's original failure, linking its failed Child Run", async () => {
+    const { wrapper } = await mountWith(
+      {
+        tokens: { input: '0', output: '0', cached: '0' },
+        unreportedAttempts: 0,
+        releasedTasks: 0,
+        perTask: 'none yet'
+      },
+      [
+        {
+          ...action(5, 'retried'),
+          subject: { type: 'run', id: 'build-1' },
+          failure: { runId: 'review-child-1', summary: 'The review agent submitted no Output.' }
+        }
+      ]
+    )
+
+    const [retried] = wrapper.findAll('ol li')
+
+    expect(retried?.text()).toContain(
+      'Original failure: Child Run review-child-1: The review agent submitted no Output.'
+    )
+    expect(retried?.find('a').attributes('href')).toBe('/runs/review-child-1')
   })
 
   test('shows the new state after the PM is turned off on the same page', async () => {

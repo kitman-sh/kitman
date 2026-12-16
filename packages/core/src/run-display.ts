@@ -124,7 +124,7 @@ export const runDisplay = (shown: RunDisplayInput): RunDisplay => {
 
   const display = (state: RunDisplayState, summary?: string): RunDisplay => ({
     state,
-    retried: input.steps.some(step => step.attempts.length > 1),
+    retried: run.retriedBy !== undefined || input.steps.some(step => step.attempts.length > 1),
     ...(summary === undefined ? undefined : { summary })
   })
 

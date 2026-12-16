@@ -3,7 +3,14 @@ import { tokenCountWords } from '@kitman/core/tokens'
 import type { KitmanEffectClient, PmRunStarted, PmShow, PmTokens } from '@kitman-sh/sdk/effect'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
-import { activeWorkspaceId, clientFor, parseCommand, requiredSessionForApi, resolveApiUrl } from './commands'
+import {
+  activeWorkspaceId,
+  clientFor,
+  parseCommand,
+  requiredSessionForApi,
+  resolveApiUrl,
+  terminalText
+} from './commands'
 import { CliError } from './errors'
 import { printJson } from './output'
 
@@ -46,6 +53,17 @@ const subjectNamed = (client: KitmanEffectClient, workspaceId: string, named: st
 const tokenWords = (tokens: PmTokens) =>
   `${tokenCountWords(tokens.input)} input, ${tokenCountWords(tokens.output)} output, ${tokenCountWords(tokens.cached)} cached`
 
+const failureWords = ({ runId, summary }: NonNullable<PmShow['actions']['items'][number]['failure']>) =>
+  terminalText(
+    [runId === undefined ? undefined : `Child Run ${runId}`, summary].filter(part => part !== undefined).join(': ')
+  )
+
+const failureLines = (failure: PmShow['actions']['items'][number]['failure']) => {
+  const words = failure === undefined ? '' : failureWords(failure)
+
+  return words === '' ? [] : [`    Original failure: ${words}`]
+}
+
 /** What `kitman pm show` prints: the PM's state, its spend and its actions, newest first. */
 export const pmShowLines = (subject: { readonly kind: string; readonly name: string }, pm: PmShow) => {
   const { spend } = pm
@@ -61,9 +79,10 @@ export const pmShowLines = (subject: { readonly kind: string; readonly name: str
         : `${tokenWords(spend.perTask)}${spend.perTask.incomplete ? ' (incomplete)' : ''}`
     }`,
     pm.actions.items.length === 0 ? 'Actions: none' : 'Actions:',
-    ...pm.actions.items.map(
-      action => `  ${action.at}  ${action.kind}  ${action.subject.type} ${action.subject.id}: ${action.reason}`
-    ),
+    ...pm.actions.items.flatMap(action => [
+      `  ${action.at}  ${action.kind}  ${action.subject.type} ${action.subject.id}: ${action.reason}`,
+      ...failureLines(action.failure)
+    ]),
     ...(pm.actions.nextCursor === undefined ? [] : [`More: repeat this command with --cursor ${pm.actions.nextCursor}`])
   ]
 }

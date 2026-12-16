@@ -1428,6 +1428,44 @@ describe('kitman run show display', () => {
     )
   )
 
+  it.live('says which Run retried a Run into its current attempt, and why', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const reason =
+          'Retried once after ChildFailed in review. Child Run review-1 failed: The review agent submitted no Output.'
+
+        const api = fakeApi({
+          'GET /v1/runs/run-1/intent': noIntent,
+          'GET /v1/runs/run-1/drift': noDrift,
+          'GET /v1/runs/run-1/overview': () =>
+            Response.json({
+              run: { ...run, status: 'running', attempt: 2, retriedBy: { runId: 'pm-1', reason } },
+              display: { state: 'running', retried: true },
+              header: { loopTitle: 'Build' },
+              graph: { columns: [], needs: [] },
+              steps: [],
+              questions: [],
+              children: [],
+              activities: [],
+              artifacts: [],
+              findings: [],
+              events: [],
+              evidence: [],
+              steers: [],
+              waiting: [],
+              closures: []
+            })
+        })
+
+        yield* kitman(['run', 'show', 'run-1'], api.fetch)
+
+        expect(yield* logged).toContain(`Retried by Run pm-1: ${reason}`)
+      })
+    )
+  )
+
   it.live('prints the Run graph as numbered columns, with parallel review seats on one line', () =>
     cliTest(() =>
       Effect.gen(function* () {

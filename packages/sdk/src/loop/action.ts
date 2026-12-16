@@ -27,7 +27,11 @@ export const ActionEntry = Schema.Struct({
   kind: Schema.String,
   subject: Schema.Struct({ type: ActionSubjectType, id: Schema.String }),
   /** Why, in a sentence a person reads. */
-  reason: Schema.String
+  reason: Schema.String,
+  /** The failure it acted on: the Child Run that failed it, and its failure summary cut to a sentence. */
+  failure: Schema.optionalKey(
+    Schema.Struct({ runId: Schema.optionalKey(Schema.String), summary: Schema.optionalKey(Schema.String) })
+  )
 })
 
 export type ActionEntry = typeof ActionEntry.Type
@@ -48,7 +52,14 @@ export const action = (name: string, entry: ActionRequest) =>
         error: StepFailed,
         execute: Effect.map(
           entry.at === undefined ? Effect.map(DateTime.now, DateTime.formatIso) : Effect.succeed(entry.at),
-          (at): ActionEntry => ({ v: 1, at, kind: entry.kind, subject: entry.subject, reason: entry.reason })
+          (at): ActionEntry => ({
+            v: 1,
+            at,
+            kind: entry.kind,
+            subject: entry.subject,
+            reason: entry.reason,
+            ...(entry.failure === undefined ? undefined : { failure: entry.failure })
+          })
         )
       })
     )

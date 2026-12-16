@@ -1,6 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@effect/vitest'
-import { GateLeft, GateStarted } from '@kitman-sh/sdk/loop'
+import { ChildFailed, GateLeft, GateStarted } from '@kitman-sh/sdk/loop'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import {
@@ -15960,6 +15960,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                 step: 'implement',
                 stepKind: 'agent',
                 errorClass: 'UnsupportedEventType',
+                failureSummary: 'The agent gave up',
                 missionId,
                 visionId
               }
@@ -16142,6 +16143,101 @@ contract('ProgramRunStore journal against Postgres', () => {
           })
       )
 
+      it.live(
+        'run.failed names the failed Child Run and its failure summary, and the retried Run keeps that Child Run below it',
+        () =>
+          Effect.gen(function* () {
+            yield* run(seedSubjects)
+            const reader = yield* run(readerAt)
+            const build = yield* run(admitWith({ missionId, purpose: 'pm:build' }))
+            const buildLease = leaseOf(yield* run(claimRun(build.id)))
+
+            const review = yield* run(
+              withStore(store =>
+                store.admitChild(buildLease, { step: 'review', loop: loopSlug, input: {}, deferredName: 'call/review' })
+              )
+            )
+
+            const summary = 'The review agent submitted no Output. Its Harness exited 0 after 41 turns.'
+            const reviewLease = leaseOf(yield* run(claimRun(review.runId)))
+
+            yield* run(withStore(store => store.finish(reviewLease, { status: 'failed', failureSummary: summary })))
+
+            const childFailed = new ChildFailed({ step: 'review', loop: loopSlug, reason: summary })
+
+            yield* run(
+              withStore(store => store.finish(buildLease, { status: 'failed', failureSummary: childFailed.message }))
+            )
+
+            const failures = yield* run(
+              readAfter(reader.lease, reader.cursor, { types: [runFailedEvent], correlate: { missionId } })
+            )
+
+            expect(failures.events.find(event => event.data.runId === build.id)?.data).toMatchObject({
+              stepKind: 'call',
+              errorClass: 'ChildFailed',
+              failedChildRunId: review.runId,
+              failureSummary: summary
+            })
+
+            const { child: pm } = yield* run(earlierPm)
+            const reason = `Retried once after ChildFailed in review. Child Run ${review.runId} failed: The review agent submitted no Output.`
+
+            const pmLease = leaseOf(yield* run(claimRun(pm.id)))
+
+            yield* run(withStore(store => store.retryRun(pmLease, { runId: build.id, reason })))
+
+            const shown = yield* run(withOperations(operations => operations.show(build.id)))
+
+            expect(shown.run.retriedBy).toEqual({ runId: pm.id, reason })
+            expect(shown.runsBelow?.map(below => below.runId)).toContain(review.runId)
+          })
+      )
+
+      it.live(
+        'run.failed names the canceled Child Run of the call Step that failed it, not another failed Child Run',
+        () =>
+          Effect.gen(function* () {
+            yield* run(seedSubjects)
+            const reader = yield* run(readerAt)
+            const build = yield* run(admitWith({ missionId, purpose: 'pm:build' }))
+            const buildLease = leaseOf(yield* run(claimRun(build.id)))
+
+            const childAt = (step: string, deferredName: string) =>
+              run(withStore(store => store.admitChild(buildLease, { step, loop: loopSlug, input: {}, deferredName })))
+
+            const endChild = (runId: string, status: 'failed' | 'canceled', failureSummary: string) =>
+              Effect.gen(function* () {
+                const lease = leaseOf(yield* run(claimRun(runId)))
+
+                yield* run(withStore(store => store.finish(lease, { status, failureSummary })))
+              })
+
+            const lint = yield* childAt('lint', 'call/lint')
+            const review = yield* childAt('review', 'call/review')
+            const fixer = yield* childAt('fixer', 'start_child/fixer')
+
+            yield* endChild(lint.runId, 'failed', 'Lint failed, and the Run caught it.')
+            yield* endChild(review.runId, 'canceled', 'The review was canceled.')
+            yield* endChild(fixer.runId, 'failed', 'The started fixer failed last.')
+
+            yield* run(
+              withStore(store => store.finish(buildLease, { status: 'failed', failureSummary: 'Child failed' }))
+            )
+
+            const failures = yield* run(
+              readAfter(reader.lease, reader.cursor, { types: [runFailedEvent], correlate: { missionId } })
+            )
+
+            expect(failures.events.find(event => event.data.runId === build.id)?.data).toMatchObject({
+              stepKind: 'call',
+              step: 'review',
+              failedChildRunId: review.runId,
+              failureSummary: 'The review was canceled.'
+            })
+          })
+      )
+
       it.live("pmRunOf knows an earlier PM Run of the Mission's Vision and its Child Runs, and no other Run", () =>
         Effect.gen(function* () {
           yield* run(seedSubjects)
@@ -16233,6 +16329,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                 step: 'implement',
                 stepKind: 'agent',
                 errorClass: 'UnsupportedEventType',
+                failureSummary: 'The agent gave up',
                 occurredAt: expect.any(String)
               }
             ])
@@ -16258,6 +16355,46 @@ contract('ProgramRunStore journal against Postgres', () => {
               (yield* run(catchUp())).failedRuns.map(failed => [failed.runId, failed.attempt, failed.retriedByRunId])
             ).toEqual([[build.id, 2, child.id]])
           })
+      )
+
+      it.live("missionCatchUp names a caught-up Build's failed Child Run and its failure summary", () =>
+        Effect.gen(function* () {
+          yield* run(seedSubjects)
+          const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86663))
+
+          yield* run(withDb(db => db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId))))
+
+          const build = yield* run(admitWith({ taskId, purpose: 'pm:build' }))
+          const buildLease = leaseOf(yield* run(claimRun(build.id)))
+
+          const review = yield* run(
+            withStore(store =>
+              store.admitChild(buildLease, { step: 'review', loop: loopSlug, input: {}, deferredName: 'call/review' })
+            )
+          )
+
+          const summary = 'The review agent submitted no Output. Its Harness exited 0 after 41 turns.'
+          const reviewLease = leaseOf(yield* run(claimRun(review.runId)))
+
+          yield* run(withStore(store => store.finish(reviewLease, { status: 'failed', failureSummary: summary })))
+
+          const childFailed = new ChildFailed({ step: 'review', loop: loopSlug, reason: summary })
+
+          yield* run(
+            withStore(store => store.finish(buildLease, { status: 'failed', failureSummary: childFailed.message }))
+          )
+
+          const { child } = yield* run(earlierPm)
+          const lease = leaseOf(yield* run(claimRun(child.id)))
+          const caught = yield* run(withStore(store => store.missionCatchUp(lease, { missionId })))
+
+          expect(caught.failedRuns.find(failed => failed.runId === build.id)).toMatchObject({
+            stepKind: 'call',
+            errorClass: 'ChildFailed',
+            failedChildRunId: review.runId,
+            failureSummary: summary
+          })
+        })
       )
 
       it.live('retryRun refuses a Run in a private Team its Delivery Owner cannot see', () =>

@@ -4614,6 +4614,12 @@
                 "retriedByRunId": {
                   "type": "string"
                 },
+                "failedChildRunId": {
+                  "type": "string"
+                },
+                "failureSummary": {
+                  "type": "string"
+                },
                 "occurredAt": {
                   "type": "string"
                 }

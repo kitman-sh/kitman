@@ -8,6 +8,7 @@ import {
   GateStarted,
   nextEvents,
   type PmMission,
+  RetryRunRequest,
   scriptedFailure,
   testLoop,
   type RecordedEvent
@@ -18,7 +19,13 @@ import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
 import { unsupportedEventType } from '@kitman/core'
 import { pmAsk } from './pm-ask'
-import pmMission, { DiagnosisNeeded, diagnosisNeededOf, missionEventTypes, passWorkQuestion } from './pm-mission'
+import pmMission, {
+  DiagnosisNeeded,
+  diagnosisNeededOf,
+  missionEventTypes,
+  passWorkQuestion,
+  retryRunReason
+} from './pm-mission'
 import shepherd from './shepherd'
 
 const missionId = 'mission-1'
@@ -124,6 +131,40 @@ describe('pm-mission and a failed Build', () => {
 
     expect(retries(replayed)).toEqual(retries(ran))
     expect(replayed.activities).toEqual([])
+  })
+
+  it("carries the failed Child Run's id and its failure summary, cut to a sentence, on the retried action", async () => {
+    const ran = await run({
+      recordedEvents: [
+        buildFailed({
+          step: 'rallied/reviewed/review',
+          stepKind: 'call',
+          errorClass: 'ChildFailed',
+          failedChildRunId: 'review-child-1',
+          failureSummary: 'The review agent submitted no Output. Its Harness exited 0 after 41 turns.'
+        }),
+        completed()
+      ]
+    })
+
+    const [retried] = actionsOfJournal(ran.journal.activities).filter(({ entry }) => entry.kind === 'retried')
+    const carried = JSON.stringify(retried?.entry)
+
+    expect(carried).toContain('review-child-1')
+    expect(carried).toContain('The review agent submitted no Output.')
+    expect(carried).not.toContain('41 turns')
+  })
+
+  it("cuts a retry's reason to what a retry takes, however deep the Step that failed", () => {
+    const where = Array.from({ length: 30 }, (_, at) => `nested-step-${at}`).join('/')
+
+    const reason = retryRunReason(`Retried once after ChildFailed in ${where}`, {
+      failedChildRunId: 'review-child-1',
+      failureSummary: `The review agent ${'never '.repeat(60)}submitted an Output.`
+    })
+
+    expect(Schema.decodeSync(RetryRunRequest)({ runId: 'build-1', reason }).reason).toBe(reason)
+    expect(reason.startsWith('Retried once after ChildFailed in nested-step-0/')).toBe(true)
   })
 
   it("reads, after a PM restart, a failure retried by an earlier PM Run's Child Run as DiagnosisNeeded", async () => {
@@ -685,6 +726,32 @@ describe('pm-mission turned on mid-Mission', () => {
       })
     )
   }
+
+  it("carries a caught-up failure's Child Run and failure summary on its retried action", async () => {
+    const ran = await turnedOn({
+      hostSteps: {
+        catch_up: {
+          failedRuns: [
+            caughtUpFailure({
+              step: 'rallied/reviewed/review',
+              stepKind: 'call',
+              errorClass: 'ChildFailed',
+              failedChildRunId: 'review-child-1',
+              failureSummary: 'The review agent submitted no Output. Its Harness exited 0 after 41 turns.'
+            })
+          ],
+          openQuestions: []
+        }
+      }
+    })
+
+    const [retried] = actionsOfJournal(ran.journal.activities).filter(({ entry }) => entry.kind === 'retried')
+
+    expect(retried?.entry).toMatchObject({
+      reason: 'Retried once after ChildFailed in rallied/reviewed/review',
+      failure: { runId: 'review-child-1', summary: 'The review agent submitted no Output.' }
+    })
+  })
 
   it('hands on, rather than retrying again, a failed Build a PM Run already retried once', async () => {
     const ran = await turnedOn({

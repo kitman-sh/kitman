@@ -553,6 +553,12 @@ describe('runDisplay', () => {
       runDisplay(input(run('failed', { failureSummary: 'boom' }), { steps: [step('fix', 'failed', 'failed')] }))
     ).toEqual({ state: 'failed', retried: true, summary: 'boom' })
   })
+
+  test('a Run another Run retried into its current attempt is marked retried', () => {
+    expect(
+      runDisplay(input(run('running', { attempt: 2, retriedBy: { runId: 'pm-1', reason: 'Retried once' } })))
+    ).toEqual({ state: 'running', retried: true })
+  })
 })
 
 describe('unsettledItems', () => {

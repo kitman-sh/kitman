@@ -4,6 +4,7 @@ import { readableRun } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationNotFoundError } from '../errors'
+import { runFailureCauseIn } from '../run-events'
 import { readRunFailure } from '../run-failure'
 import { readerOf, visibleMissions } from './missions'
 import { type ProgramLease, type StoreContext, requireRunLease } from './shared'
@@ -17,6 +18,8 @@ export type CaughtUpFailure = {
   readonly stepKind: string
   readonly errorClass: string
   readonly retriedByRunId?: string
+  readonly failedChildRunId?: string
+  readonly failureSummary?: string
   readonly occurredAt: string
 }
 
@@ -87,6 +90,7 @@ export const catchUpStore = ({ db }: StoreContext): CatchUpStore => ({
             attempt: failed.attempt,
             ...step,
             ...(failed.retriedByRunId === null ? undefined : { retriedByRunId: failed.retriedByRunId }),
+            ...(yield* runFailureCauseIn(tx, failed, step)),
             occurredAt: (failed.completedAt ?? failed.updatedAt).toISOString()
           })
         }

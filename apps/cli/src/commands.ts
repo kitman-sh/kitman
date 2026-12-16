@@ -5555,7 +5555,7 @@ const stepTokenLines = (step: RunShow['steps'][number]) =>
       : []
 
 /** Shows a control character in stored text as its escape, so it cannot move the cursor or hide other lines. */
-const terminalText = (text: string) =>
+export const terminalText = (text: string) =>
   // oxlint-disable-next-line no-control-regex -- matching control characters is the point.
   text.replace(/[\u0000-\u001f\u007f-\u009f]/gu, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
 
@@ -5594,6 +5594,9 @@ const runShowLines = (shown: RunShow) => [
         `Input: ${shown.header.inputSources.map(source => `${source.field} from ${inputSourceWords(source)}`).join('; ')}`
       ]),
   ...(shown.run.failureSummary === undefined ? [] : [`Failure: ${shown.run.failureSummary}`]),
+  ...(shown.run.retriedBy === undefined
+    ? []
+    : [`Retried by Run ${shown.run.retriedBy.runId}: ${terminalText(shown.run.retriedBy.reason)}`]),
   ...runTokenLines(shown),
   ...shown.steps.flatMap(step => [
     `Step ${step.name}: ${step.status} (attempt ${step.attempts.length})`,

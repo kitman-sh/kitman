@@ -6,6 +6,7 @@ import {
   runPartialEvent,
   runQuestionAskedEvent,
   runSettledEvent,
+  safeFailureSummary,
   type Event,
   type RunContext
 } from '@kitman/core'
@@ -13,7 +14,7 @@ import { encodeJsonStringSync } from '@kitman/core/json'
 import { runFailureStep } from '@kitman/core/bug-evidence'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import { missions, runs, runVerifications, stepAttempts, tasks } from '@kitman/db'
-import { and, asc, eq, isNotNull, ne, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import { storeEventIn } from './event.service'
@@ -158,6 +159,43 @@ const recordFor = (tx: Transaction, run: RunRow, event: (subjects: Subjects) => 
     yield* intakeIn(tx, yield* storeEventIn(tx, yield* event(subjects)))
   })
 
+/** How a Child Run that fails its parent's call Step ends. */
+const unsettledChild = ['failed', 'canceled', 'expired'] as const
+
+/**
+ * What a failed Run's Event says failed it: the Child Run of the call Step that failed it, when a call did, and that
+ * Child Run's failure summary, or else the Run's own.
+ */
+export const runFailureCauseIn = (
+  tx: Transaction,
+  run: RunRow,
+  failed: { readonly stepKind: string; readonly step?: string }
+) =>
+  Effect.gen(function* () {
+    const [child] =
+      failed.stepKind === 'call' && failed.step !== undefined
+        ? yield* tx
+            .select({ id: runs.id, failureSummary: runs.failureSummary })
+            .from(runs)
+            .where(
+              and(
+                eq(runs.parentRunId, run.id),
+                eq(runs.parentDeferredName, `call/${failed.step}`),
+                inArray(runs.status, unsettledChild)
+              )
+            )
+            .orderBy(desc(runs.completedAt), desc(runs.id))
+            .limit(1)
+        : []
+
+    const summary = child?.failureSummary ?? run.failureSummary
+
+    return {
+      ...(child === undefined ? undefined : { failedChildRunId: child.id }),
+      ...(summary === null ? undefined : { failureSummary: safeFailureSummary(summary) })
+    }
+  })
+
 /** Records `run.failed` for a Run, or Child Run, that just ended failed. */
 export const runFailedIn = (tx: Transaction, run: RunRow) =>
   run.status !== 'failed'
@@ -182,6 +220,7 @@ export const runFailedIn = (tx: Transaction, run: RunRow) =>
               attempt: run.attempt,
               ...(run.retriedByRunId === null ? undefined : { retriedByRunId: run.retriedByRunId }),
               ...failed,
+              ...(yield* runFailureCauseIn(tx, run, failed)),
               ...subjects
             }
           })

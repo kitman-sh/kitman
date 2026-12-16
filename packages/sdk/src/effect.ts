@@ -588,6 +588,8 @@ export type PmAction = {
   readonly kind: string
   readonly subject: { readonly type: string; readonly id: string }
   readonly reason: string
+  /** The failure it acted on: the Child Run that failed it, and its failure summary in a sentence. */
+  readonly failure?: { readonly runId?: string; readonly summary?: string }
   readonly runId: string
 }
 

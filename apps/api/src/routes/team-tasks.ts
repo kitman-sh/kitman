@@ -353,6 +353,9 @@ const PmShowView = Schema.Struct({
         kind: Schema.String,
         subject: Schema.Struct({ type: Schema.String, id: Schema.String }),
         reason: Schema.String,
+        failure: Schema.optionalKey(
+          Schema.Struct({ runId: Schema.optionalKey(Schema.String), summary: Schema.optionalKey(Schema.String) })
+        ),
         runId: Schema.String
       })
     ),
