@@ -1,7 +1,9 @@
 import {
   canonicalSha256,
   questionSettledEvent,
+  reportedUnsettled,
   runFailedEvent,
+  runPartialEvent,
   runQuestionAskedEvent,
   runSettledEvent,
   type Event,
@@ -9,14 +11,17 @@ import {
 } from '@kitman/core'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { runFailureStep } from '@kitman/core/bug-evidence'
-import type { JsonObject } from '@kitman/core/runtime-type'
-import { missions, runs, tasks } from '@kitman/db'
-import { and, eq } from 'drizzle-orm'
+import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
+import { missions, runs, runVerifications, stepAttempts, tasks } from '@kitman/db'
+import { and, asc, eq, isNotNull, ne, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import { storeEventIn } from './event.service'
 import { intakeIn } from './program-events'
 import type { Transaction } from './program-journal'
+import { openChangeRequestOf, readsPartial } from './notifications'
 import { readRunFailure } from './run-failure'
+import { currentRunsBelow, reportsUnsettled } from './runs-below'
 import { pmRunEndedIn } from './pm'
 
 type RunRow = typeof runs.$inferSelect
@@ -182,6 +187,132 @@ export const runFailedIn = (tx: Transaction, run: RunRow) =>
           })
         })
       )
+
+/** The longest `reason` a `run.partial` carries. */
+const partialReasonMaxLength = 500
+
+const laterAttempts = alias(stepAttempts, 'later_attempts')
+
+const earlierAttempts = alias(stepAttempts, 'earlier_attempts')
+
+/** The Steps of the Run whose latest attempt failed, as `missingParts` reads them. */
+const failedStepsOf = (tx: Transaction, run: RunRow) => {
+  const settledAt = run.completedAt ?? run.updatedAt
+
+  return tx
+    .select({ step: stepAttempts.deferredName, failure: stepAttempts.failureSummary })
+    .from(stepAttempts)
+    .where(
+      and(
+        eq(stepAttempts.runId, run.id),
+        isNotNull(stepAttempts.deferredName),
+        eq(stepAttempts.status, 'failed'),
+        sql`not exists (select 1 from ${stepAttempts} as ${sql.identifier('later_attempts')} where ${laterAttempts.runId} = ${stepAttempts.runId} and ${laterAttempts.stepKey} = ${stepAttempts.stepKey} and ${laterAttempts.deferredName} is not null and (${laterAttempts.createdAt}, ${laterAttempts.attempt}) > (${stepAttempts.createdAt}, ${stepAttempts.attempt}))`,
+        sql`exists (select 1 from ${stepAttempts} as ${sql.identifier('earlier_attempts')} where ${earlierAttempts.runId} = ${stepAttempts.runId} and ${earlierAttempts.stepKey} = ${stepAttempts.stepKey} and ${earlierAttempts.deferredName} is not null and ${earlierAttempts.createdAt} < ${settledAt})`
+      )
+    )
+    .orderBy(asc(stepAttempts.createdAt))
+}
+
+/** What the current Runs below the Run report left unsettled, nearest first, as its Run page reads them. */
+const unsettledBelowOf = (tx: Transaction, run: RunRow) =>
+  Effect.map(
+    tx.execute<{ readonly output: JsonValue }>(
+      sql`${currentRunsBelow(parent => sql`${parent} = ${run.id}`, undefined)} select below.output_json as output from below join ${runs} on ${runs.id} = below.id where below.output_json @? ${reportsUnsettled} order by below.depth, ${runs.createdAt}, ${runs.id}`
+    ),
+    reported => reported.rows.flatMap(({ output }) => reportedUnsettled(output) ?? [])
+  )
+
+/**
+ * Why a completed Run reads partial: what it and the Runs below it left unsettled, its Child Runs that did not
+ * complete, its Steps that failed, its failed checks.
+ */
+const partialReasonOf = (tx: Transaction, run: RunRow) =>
+  Effect.gen(function* () {
+    const unsettled = reportedUnsettled(run.outputJson) ?? []
+    const below = yield* unsettledBelowOf(tx, run)
+    const failedSteps = yield* failedStepsOf(tx, run)
+
+    const children = yield* tx
+      .select({ name: runs.parentDeferredName, loop: runs.loopId, status: runs.status, failure: runs.failureSummary })
+      .from(runs)
+      .where(and(eq(runs.parentRunId, run.id), ne(runs.status, 'completed')))
+      .orderBy(asc(runs.createdAt))
+
+    const checks = yield* tx
+      .select({ step: runVerifications.step })
+      .from(runVerifications)
+      .where(and(eq(runVerifications.runId, run.id), eq(runVerifications.status, 'failed')))
+      .orderBy(asc(runVerifications.createdAt))
+
+    const parts = [
+      ...unsettled,
+      ...below,
+      ...children.map(
+        child =>
+          `${(child.name ?? child.loop).replace(/^call\//, '')} ${child.status}${child.failure === null ? '' : `: ${child.failure}`}`
+      ),
+      ...failedSteps.map(step => `${step.step} failed${step.failure === null ? '' : `: ${step.failure}`}`),
+      ...checks.map(check => `${check.step} failed`)
+    ]
+
+    const reason = (parts.length === 0 ? 'It left work unfinished' : parts.join('; ')).replace(/\s+/g, ' ').trim()
+
+    return reason.length <= partialReasonMaxLength
+      ? reason
+      : `${reason.slice(0, partialReasonMaxLength - 1).trimEnd()}…`
+  })
+
+/** The purposes of the Task's other Runs, such as a Shepherd a PM started for it. */
+const taskRunPurposesOf = (tx: Transaction, run: RunRow) =>
+  run.taskId === null
+    ? Effect.succeed([])
+    : Effect.map(
+        tx
+          .selectDistinct({ purpose: runs.purpose })
+          .from(runs)
+          .where(and(eq(runs.taskId, run.taskId), ne(runs.id, run.id), isNotNull(runs.purpose))),
+        rows => rows.flatMap(row => (row.purpose === null ? [] : [row.purpose])).sort()
+      )
+
+/**
+ * Records `run.partial` for a Run, or Child Run, that just completed partial, with why, the ChangeRequest it left open
+ * and the purposes of its Task's other Runs.
+ */
+export const runPartialIn = (tx: Transaction, run: RunRow) =>
+  run.status !== 'completed'
+    ? Effect.void
+    : Effect.gen(function* () {
+        if (!(yield* readsPartial(tx, run))) return
+
+        yield* recordFor(tx, run, subjects =>
+          Effect.gen(function* () {
+            const reason = yield* partialReasonOf(tx, run)
+            const changeRequestId = yield* openChangeRequestOf(tx, run)
+            const taskRunPurposes = yield* taskRunPurposesOf(tx, run)
+            const at = run.completedAt ?? run.updatedAt
+
+            return runEvent(run, {
+              eventType: runPartialEvent,
+              at,
+              occurrence: String(at.getTime()),
+              subjects,
+              data: {
+                runId: run.id,
+                loop: run.loopId,
+                ...(run.taskId === null ? undefined : { taskId: run.taskId }),
+                ...(run.purpose === null ? undefined : { purpose: run.purpose }),
+                attempt: run.attempt,
+                ...(run.retriedByRunId === null ? undefined : { retriedByRunId: run.retriedByRunId }),
+                ...(changeRequestId === undefined ? undefined : { changeRequestId }),
+                ...(taskRunPurposes.length === 0 ? undefined : { taskRunPurposes }),
+                reason,
+                ...subjects
+              }
+            })
+          })
+        )
+      })
 
 /** Records `run.question_asked` for a Question that opened in a Run. */
 export const runQuestionAskedIn = (

@@ -30,6 +30,8 @@ export type PmAsk = {
   readonly reason: string
   /** What it is about; a Mission's lead is asked first about that Mission. */
   readonly subject: { readonly type: ActionSubjectType; readonly id: string }
+  /** The Mission a Question about its Task or Run is in, so its lead is asked first. */
+  readonly missionId?: string
 }
 
 /**
@@ -46,11 +48,13 @@ export const pmAsk = (name: string, question: PmAsk) =>
         message: "A PM's Question recommends an answer and says why: set its recommendation and reason"
       })
 
+    const missionId = question.subject.type === 'mission' ? question.subject.id : question.missionId
+
     const pm = {
       kind: question.kind,
       recommendation: question.recommendation,
       reason: question.reason,
-      ...(question.subject.type === 'mission' ? { missionId: question.subject.id } : undefined)
+      ...(missionId === undefined ? undefined : { missionId })
     }
 
     const advice = { recommended: question.recommendation, recommendationReason: question.reason, pm }

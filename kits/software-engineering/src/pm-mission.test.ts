@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import {
   actionsOfJournal,
+  capabilitiesOf,
   defineLoop,
   type CaughtUpFailure,
   GateLeft,
@@ -15,8 +16,10 @@ import { GateNotReady, GateStartNotAllowed } from '@kitman/tasks/domain'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
+import { unsupportedEventType } from '@kitman/core'
 import { pmAsk } from './pm-ask'
-import pmMission, { DiagnosisNeeded, diagnosisNeededOf, passWorkQuestion } from './pm-mission'
+import pmMission, { DiagnosisNeeded, diagnosisNeededOf, missionEventTypes, passWorkQuestion } from './pm-mission'
+import shepherd from './shepherd'
 
 const missionId = 'mission-1'
 
@@ -315,6 +318,20 @@ describe('pm-mission and its gate Task', () => {
   })
 })
 
+const partialReason = 'Shepherd went past its 45-minute ci-fix budget after platform:quality failed twice'
+
+const buildPartial = (fields: RecordedEvent['data'] = {}) =>
+  event('run.partial', {
+    runId: 'build-1',
+    loop: 'build',
+    taskId: 'task-1',
+    attempt: 1,
+    changeRequestId: 'cr-1',
+    reason: partialReason,
+    missionId,
+    ...fields
+  })
+
 const questionAsked = (fields: RecordedEvent['data'] = {}) =>
   event('run.question_asked', {
     runId: 'build-1',
@@ -324,6 +341,150 @@ const questionAsked = (fields: RecordedEvent['data'] = {}) =>
     missionId,
     ...fields
   })
+
+const pmActionKinds: ReadonlySet<string> = new Set(['retry_run', 'start_run', 'open_question'])
+
+const pmActions = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }) =>
+  ran.steps.filter(step => pmActionKinds.has(step.kind)).map(step => step.kind)
+
+describe('pm-mission and a partial Build', () => {
+  it('takes one action on a Build that ended partial on its open CR, recording the partial reason', async () => {
+    const partial = buildPartial()
+    const ran = await run({ recordedEvents: [partial, completed()] })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(unsupportedEventType(missionEventTypes)).toBeUndefined()
+    expect(missionEventTypes.some(type => type === partial.type)).toBe(true)
+    expect(pmActions(ran)).toHaveLength(1)
+
+    const acted = actions(ran.journal.activities)
+
+    expect(acted).toHaveLength(1)
+    expect(acted[0]?.reason).toContain(partialReason)
+  })
+
+  it('asks a person, and retries no more, when the same Task ends partial again after its action', async () => {
+    const ran = await run({
+      recordedEvents: [
+        buildPartial(),
+        buildPartial({ attempt: 2, retriedByRunId: 'pm-child-1', reason: 'CI stalled again on platform:quality' }),
+        completed()
+      ],
+      hostSteps: { 'pm_run_partial:build-1:2': { pm: true } }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(retries(ran)).toEqual([])
+    expect(pmActions(ran)).toHaveLength(2)
+    expect(pmActions(ran).at(-1)).toBe('open_question')
+    expect(actions(ran.journal.activities).at(-1)?.reason).toContain('CI stalled again on platform:quality')
+  })
+
+  it('goes on following its Mission when a retried Build attempt fails, is resumed and then ends partial', async () => {
+    const ran = await run({
+      recordedEvents: [
+        buildFailed({ attempt: 2, retriedByRunId: 'pm-child-1', errorClass: 'Unknown' }),
+        buildPartial({ attempt: 2, retriedByRunId: 'pm-child-1' }),
+        completed()
+      ],
+      hostSteps: { 'pm_run:build-1:2': { pm: true }, 'pm_run_partial:build-1:2': { pm: true } }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(pmActions(ran).at(-1)).toBe('open_question')
+  })
+
+  it("asks a person when the PM's own Shepherd for the Task ends partial", async () => {
+    const ran = await run({
+      recordedEvents: [
+        buildPartial({ runId: 'shepherd-1', loop: 'shepherd', purpose: 'pm:shepherd', reason: 'ci-fix budget spent' }),
+        completed()
+      ]
+    })
+
+    expect(pmActions(ran)).toEqual(['open_question'])
+    expect(actions(ran.journal.activities).at(-1)?.reason).toContain('ci-fix budget spent')
+  })
+
+  it("leaves a partial Shepherd the PM did not start, such as a Build's land Shepherd, to its Build", async () => {
+    const ran = await run({
+      recordedEvents: [buildPartial({ runId: 'land-1', loop: 'shepherd', purpose: 'land' }), completed()]
+    })
+
+    expect(pmActions(ran)).toEqual([])
+  })
+
+  it('asks a person when the partial Build left no open ChangeRequest', async () => {
+    const { changeRequestId: _, ...noChangeRequest } = buildPartial().data
+    const ran = await run({ recordedEvents: [event('run.partial', noChangeRequest), completed()] })
+
+    expect(pmActions(ran)).toEqual(['open_question'])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['asked'])
+  })
+
+  it("addresses its Question to the Mission's lead first", async () => {
+    const { changeRequestId: _, ...noChangeRequest } = buildPartial().data
+    const ran = await run({ recordedEvents: [event('run.partial', noChangeRequest), completed()] })
+
+    expect(ran.openedQuestions[0]?.request.pm?.missionId).toBe(missionId)
+  })
+
+  it("asks a person when the PM's own Shepherd for the Task fails", async () => {
+    const ran = await run({
+      recordedEvents: [
+        buildFailed({ runId: 'shepherd-1', loop: 'shepherd', purpose: 'pm:shepherd', errorClass: 'CiFixBudgetSpent' }),
+        completed()
+      ]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(pmActions(ran)).toEqual(['open_question'])
+    expect(actions(ran.journal.activities).at(-1)?.reason).toContain('CiFixBudgetSpent')
+  })
+
+  it("asks once, and goes on following its Mission, when the PM's Shepherd is resumed and fails again", async () => {
+    const shepherdFailed = () =>
+      buildFailed({ runId: 'shepherd-1', loop: 'shepherd', purpose: 'pm:shepherd', errorClass: 'CiFixBudgetSpent' })
+
+    const ran = await run({
+      recordedEvents: [
+        shepherdFailed(),
+        shepherdFailed(),
+        buildPartial({ runId: 'build-2', taskId: 'task-2' }),
+        completed()
+      ]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(pmActions(ran)).toEqual(['open_question', 'start_run'])
+  })
+
+  it('is granted all a Shepherd it starts needs, so Kitman admits it', () => {
+    const granted = capabilitiesOf(pmMission)
+
+    expect(capabilitiesOf(shepherd).filter(capability => !granted.includes(capability))).toEqual([])
+  })
+
+  it('asks a person, after a restart, when a Shepherd a PM started for the Task came before the partial Build', async () => {
+    const ran = await run({
+      recordedEvents: [buildPartial({ runId: 'build-2', taskRunPurposes: ['land', 'pm:shepherd'] }), completed()]
+    })
+
+    expect(pmActions(ran)).toEqual(['open_question'])
+    expect(actions(ran.journal.activities).at(-1)?.reason).toContain(partialReason)
+  })
+
+  it('asks a person when Kitman refuses its Shepherd', async () => {
+    const ran = await run({
+      recordedEvents: [buildPartial(), completed()],
+      hostSteps: { 'shepherd:build-1:1': scriptedFailure('not_found: no such Loop') }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(pmActions(ran)).toEqual(['start_run', 'open_question'])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['asked'])
+  })
+})
 
 const passes = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }) =>
   ran.steps.filter(step => step.kind === 'pass_turn').map(step => step.name)

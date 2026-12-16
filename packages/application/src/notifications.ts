@@ -364,7 +364,7 @@ const notifyDeliveryConflict = (tx: Transaction, run: RunRow) =>
   })
 
 /** Whether the completed Run reads partial, as its Run page shows it. */
-const readsPartial = (tx: Transaction, run: RunRow) =>
+export const readsPartial = (tx: Transaction, run: RunRow) =>
   Effect.map(
     tx
       .select({ id: runs.id })
@@ -377,7 +377,7 @@ const readsPartial = (tx: Transaction, run: RunRow) =>
 const leftOpenCause = (changeRequestId: string) => `${workLeftOpen}:${changeRequestId}`
 
 /** The newest open ChangeRequest the Run opened, works on through its Input, or delivers its Task. */
-const openChangeRequestOf = (tx: Transaction, run: RunRow) =>
+export const openChangeRequestOf = (tx: Transaction, run: RunRow) =>
   Effect.gen(function* () {
     const named = RuntimeType.isJsonObject(run.inputJson) ? run.inputJson.changeRequestId : undefined
 

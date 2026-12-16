@@ -15,6 +15,7 @@ import {
   JournalWaitTimedOut,
   questionSettledEvent,
   runFailedEvent,
+  runPartialEvent,
   runQuestionAskedEvent,
   runSettledEvent,
   UnsupportedEventType,
@@ -15974,6 +15975,100 @@ contract('ProgramRunStore journal against Postgres', () => {
           ).toEqual([])
           expect((yield* run(Effect.flatMap(RunService, runs => runs.get(build.id)))).purpose).toBe('pm:retry')
         })
+      )
+
+      it.live(
+        'records run.partial with why it is partial for a Run in a Mission that completed with work unsettled',
+        () =>
+          Effect.gen(function* () {
+            yield* run(seedSubjects)
+            const reader = yield* run(readerAt)
+            const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86652))
+
+            yield* run(withDb(db => db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId))))
+
+            const partial = yield* run(admitWith({ taskId }))
+            const whole = yield* run(admitWith({ taskId }))
+            const stalled = 'land: Shepherd went past its ci-fix budget'
+
+            for (const [admitted, output] of [
+              [partial, { greeting: 'hi', unsettled: [stalled] }],
+              [whole, { greeting: 'hi' }]
+            ] as const) {
+              const lease = leaseOf(yield* run(claimRun(admitted.id)))
+
+              yield* run(withStore(store => store.finish(lease, { status: 'completed', output })))
+            }
+
+            const batch = yield* run(
+              readAfter(reader.lease, reader.cursor, { types: [runPartialEvent], correlate: { missionId } })
+            )
+
+            expect(
+              batch.events.map(event => ({ type: event.type, correlation: event.correlation, data: event.data }))
+            ).toEqual([
+              {
+                type: 'run.partial',
+                correlation: { missionId, visionId },
+                data: {
+                  runId: partial.id,
+                  loop: partial.loopId,
+                  taskId,
+                  attempt: 1,
+                  reason: stalled,
+                  missionId,
+                  visionId
+                }
+              }
+            ])
+          })
+      )
+
+      it.live(
+        "records run.partial with what a completed Child Run below left unsettled, and the purposes of its Task's other Runs",
+        () =>
+          Effect.gen(function* () {
+            yield* run(seedSubjects)
+            const reader = yield* run(readerAt)
+            const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86653))
+
+            yield* run(withDb(db => db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId))))
+
+            yield* run(admitWith({ taskId, purpose: 'pm:shepherd' }))
+            const build = yield* run(admitWith({ taskId }))
+            const land = yield* run(admitWith({ missionId }))
+            const stalled = 'Shepherd went past its 45-minute ci-fix budget'
+
+            yield* run(
+              withDb(db =>
+                db
+                  .update(runs)
+                  .set({ parentRunId: build.id, status: 'completed', outputJson: { unsettled: [stalled] } })
+                  .where(eq(runs.id, land.id))
+              )
+            )
+
+            const lease = leaseOf(yield* run(claimRun(build.id)))
+
+            yield* run(withStore(store => store.finish(lease, { status: 'completed', output: { greeting: 'hi' } })))
+
+            const batch = yield* run(
+              readAfter(reader.lease, reader.cursor, { types: [runPartialEvent], correlate: { missionId } })
+            )
+
+            expect(batch.events.filter(event => event.data.runId === build.id).map(event => event.data)).toEqual([
+              {
+                runId: build.id,
+                loop: build.loopId,
+                taskId,
+                attempt: 1,
+                taskRunPurposes: ['pm:shepherd'],
+                reason: stalled,
+                missionId,
+                visionId
+              }
+            ])
+          })
       )
 
       /** A Run of an earlier PM of the Vision, as `pm_runs` keeps it after the PM restarted, and a Child Run of it. */
