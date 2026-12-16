@@ -5,6 +5,7 @@ import {
   reasonWithSlotsHeld,
   slotsHeld,
   diskLowWords,
+  hostPressureWords,
   updateDrainWords,
   type FullRunner
 } from '@kitman/core/run-queue'
@@ -26,10 +27,12 @@ import {
   acceptingReplicasOf,
   claimantsOf,
   drainingForUpdate,
+  heldBackByHostPressure,
   pausedForDiskLow,
   drainWaits,
   onlineRunnersIn,
   runsHeldBy,
+  takesNeed,
   unrunnable,
   verificationNeed,
   verificationNeedColumns,
@@ -258,7 +261,10 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
 
     const fullRunnersOf = (row: Queued): readonly FullRunner[] => {
       const need = workNeed(row)
-      const taking = ableRunners(onlineIn.get(row.workspaceId) ?? [], row, need).filter(runner => runner.takesWork)
+
+      const taking = ableRunners(onlineIn.get(row.workspaceId) ?? [], row, need).filter(runner =>
+        takesNeed(runner, need)
+      )
 
       const full = taking.flatMap(runner => {
         const held = slotsHeld(acceptingReplicas.get(runner.id) ?? [], need.kind === 'verification')
@@ -300,8 +306,20 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       const online = onlineIn.get(row.workspaceId) ?? []
       const diskLowRunners = entry.unrunnable === undefined ? pausedForDiskLow(online, row, need) : []
 
-      const withDiskLow: QueueEntry =
-        diskLowRunners.length > 0 ? { ...entry, diskLow: diskLowWords(diskLowRunners) } : entry
+      const pressuredRunners = entry.unrunnable === undefined ? heldBackByHostPressure(online, row, need) : []
+
+      const withDiskLow: QueueEntry = {
+        ...entry,
+        ...(diskLowRunners.length > 0 ? { diskLow: diskLowWords(diskLowRunners) } : undefined),
+        ...(pressuredRunners.length > 0
+          ? {
+              hostPressure: hostPressureWords(
+                pressuredRunners.map(runner => ({ name: runner.name, pressure: runner.hostPressure })),
+                need.kind === 'verification' && pressuredRunners.every(runner => runner.takesWork)
+              )
+            }
+          : undefined)
+      }
 
       const draining = entry.unrunnable === undefined ? drainingForUpdate(online, row, need) : []
 

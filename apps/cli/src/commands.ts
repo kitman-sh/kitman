@@ -4034,7 +4034,9 @@ function startCanonicalHerdrRunnerCommand(input: {
             return {
               claim: (idempotencyKey, options) =>
                 Effect.suspend(() => {
-                  if (!updater.claiming() || diskLow || pressureMonitor.paused()) return Effect.succeed({})
+                  // Under CPU pressure the verification permits keep checks back; agent Steps still claim.
+                  if (!updater.claiming() || diskLow || pressureMonitor.current().memorySaturated)
+                    return Effect.succeed({})
                   claimsInFlight += 1
 
                   return rpc
@@ -4082,7 +4084,10 @@ function startCanonicalHerdrRunnerCommand(input: {
                     return controlPlane.client
                       .heartbeatRunnerReplica(input.runnerId, replica.id, {
                         healthStatus: underPressure ? 'degraded' : 'healthy',
-                        drainState: updater.claiming() && !diskLow && !underPressure ? 'accepting' : 'draining',
+                        drainState:
+                          updater.claiming() && !diskLow && !pressureMonitor.current().memorySaturated
+                            ? 'accepting'
+                            : 'draining',
                         capacity: { maxConcurrentRuns: capacity },
                         telemetry: { activeWorkUnits: activeSlots.size }
                       })

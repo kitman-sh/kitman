@@ -4359,7 +4359,9 @@ export const RunnerServiceLive = Layer.effect(
           const input = parseWorkUnitClaimInput(candidate)
           const runnerRow = yield* findRunner(runnerId)
           yield* requireRunnerCredential(actor, runnerRow)
-          yield* requireClaimableReplica(runnerRow, input.runnerReplicaId)
+          const replicaRow = yield* requireClaimableReplica(runnerRow, input.runnerReplicaId)
+          // A degraded replica is under host pressure: it takes light work, never a Verification.
+          const asked = replicaRow.healthStatus === 'degraded' ? { ...input, takesVerifications: false } : input
 
           const {
             runner,
@@ -4453,7 +4455,7 @@ export const RunnerServiceLive = Layer.effect(
             })
 
             // A kind whose head another slot took a moment ago falls through to the next.
-            for (const kind of claimedKinds(order, input)) {
+            for (const kind of claimedKinds(order, asked)) {
               if (kind !== 'orchestration' && kind !== 'verification' && !runnerTakesAgentSteps(runner.capabilities))
                 continue
               const workUnit = yield* claims[kind]

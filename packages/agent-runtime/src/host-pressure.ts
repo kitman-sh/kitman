@@ -270,7 +270,7 @@ export const hostPressureProblems = (snapshot: HostPressureSnapshot): readonly R
   if (snapshot.cpuSaturated) {
     problems.push({
       code: 'host_overloaded',
-      message: `The host CPU is saturated (load ${snapshot.sample.load1m.toFixed(2)} / ${snapshot.sample.load5m.toFixed(2)} on ${snapshot.sample.cores} cores); the Runner paused claiming new work until load subsides.`,
+      message: `The host CPU is saturated (load ${snapshot.sample.load1m.toFixed(2)} / ${snapshot.sample.load5m.toFixed(2)} on ${snapshot.sample.cores} cores); the Runner holds back checks until load subsides, and keeps taking agent Steps.`,
       fix: 'Wait for in-flight work to finish, lower the Runner concurrency or verification concurrency, or stop competing workloads on the host.'
     })
   }

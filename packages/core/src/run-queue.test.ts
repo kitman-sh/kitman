@@ -8,6 +8,7 @@ import {
   slotsHeld,
   unrunnableWords,
   diskLowWords,
+  hostPressureWords,
   updateDrainWords,
   type QueuedWork
 } from './run-queue'
@@ -371,6 +372,24 @@ describe('work waiting while its Runners drain for an update', () => {
       ])
     ).toBe(
       'Runner "laptop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build and 2 other Runs finish, or until 2026-11-28 15:43 UTC; Runner "ci" is draining to update to kitman 0.14.2: it takes no work until 1 other Run finishes, or until 2026-11-28 15:43 UTC'
+    )
+  })
+})
+
+describe('work waiting while its Runners hold it back under host pressure', () => {
+  test('names the Runner and its pressure instead of its queue position', () => {
+    expect(
+      queueWords({
+        position: 1,
+        reason: 'next to claim',
+        hostPressure: hostPressureWords([{ name: 'mk-desktop', pressure: ['host_overloaded'] }], false)
+      })
+    ).toBe('Runner "mk-desktop" is online but holds back new work because its host CPU is overloaded')
+  })
+
+  test('says only checks are held back when the Runner still takes other work', () => {
+    expect(hostPressureWords([{ name: 'mk-desktop', pressure: ['host_overloaded', 'memory_pressure'] }], true)).toBe(
+      'Runner "mk-desktop" is online but holds back checks because its host CPU is overloaded and its host is under memory pressure'
     )
   })
 })

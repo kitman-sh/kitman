@@ -2189,7 +2189,9 @@ export function matchRunnerReplicaForWork(input: {
 
   if (input.replica.status !== 'active') reasons.push('replica_not_active')
 
-  if (input.replica.healthStatus !== 'healthy') reasons.push('replica_unhealthy')
+  // A degraded replica is under host pressure: it still takes the work its drain state lets it.
+  if (input.replica.healthStatus !== 'healthy' && input.replica.healthStatus !== 'degraded')
+    reasons.push('replica_unhealthy')
 
   if (input.replica.drainState !== 'accepting') reasons.push('replica_not_accepting')
 

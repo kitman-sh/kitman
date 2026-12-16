@@ -892,7 +892,9 @@ export const RunWaiting = Schema.Union([
     /** Why every Runner that could run it takes no work while it drains for an update, and the Runs it waits for. */
     updating: Schema.optionalKey(Schema.String),
     /** Why every Runner that could run it paused claiming because its disk is low. */
-    diskLow: Schema.optionalKey(Schema.String)
+    diskLow: Schema.optionalKey(Schema.String),
+    /** Why every Runner that could run it holds it back under host pressure, naming the pressure. */
+    hostPressure: Schema.optionalKey(Schema.String)
   })
 ])
 

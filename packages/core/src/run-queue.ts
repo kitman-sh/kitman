@@ -85,6 +85,8 @@ export interface QueuePlace {
   readonly updating?: string
   /** Why every Runner that could run it paused claiming because its disk is low, which its place would hide. */
   readonly diskLow?: string
+  /** Why every Runner that could run it holds it back under host pressure, which its place would hide. */
+  readonly hostPressure?: string
 }
 
 /** A Run a Runner draining for an update waits for, as its Task key and Loop name it. */
@@ -325,6 +327,26 @@ export const diskLowWords = (paused: readonly { readonly name: string }[]) =>
     ? `Runner "${paused[0]?.name}" paused claiming work because its disk is low`
     : `Runners ${listed(paused.map(runner => `"${runner.name}"`))} paused claiming work because their disks are low`
 
+/** The host pressure a Runner reports as a Runner Problem. */
+export type HostPressure = 'host_overloaded' | 'memory_pressure'
+
+const pressureWords: Record<HostPressure, string> = {
+  host_overloaded: 'its host CPU is overloaded',
+  memory_pressure: 'its host is under memory pressure'
+}
+
+/** Why work waits on Runners that hold it back under host pressure; `verification` when only checks are held back. */
+export const hostPressureWords = (
+  held: readonly { readonly name: string; readonly pressure: readonly HostPressure[] }[],
+  verification: boolean
+) =>
+  held
+    .map(
+      runner =>
+        `Runner "${runner.name}" is online but holds back ${verification ? 'checks' : 'new work'} because ${listed(runner.pressure.map(pressure => pressureWords[pressure]))}`
+    )
+    .join('; ')
+
 /** A replica of a Runner that takes work, and the Runs whose Work Units hold a live lease on it. */
 export interface ReplicaHolding {
   /** Undefined when it sets no limit. */
@@ -397,13 +419,14 @@ export const reasonWithSlotsHeld = (reason: string, full: readonly FullRunner[])
   full.length === 0 ? reason : `${reason}; ${slotsHeldWords(full)}`
 
 export const queueWords = (
-  place: Pick<QueuePlace, 'position' | 'reason' | 'unrunnable' | 'quotaUntil' | 'updating' | 'diskLow'>
+  place: Pick<QueuePlace, 'position' | 'reason' | 'unrunnable' | 'quotaUntil' | 'updating' | 'diskLow' | 'hostPressure'>
 ) => {
   const held = [
     ...(place.quotaUntil === undefined ? [] : [`waiting on quota until ${utcTime(place.quotaUntil)}`]),
     ...(place.unrunnable === undefined ? [] : [`no online Runner can run it: ${place.unrunnable}`]),
     ...(place.updating === undefined ? [] : [place.updating]),
-    ...(place.diskLow === undefined ? [] : [place.diskLow])
+    ...(place.diskLow === undefined ? [] : [place.diskLow]),
+    ...(place.hostPressure === undefined ? [] : [place.hostPressure])
   ]
 
   return held.length === 0 ? `#${place.position} in the queue, ${place.reason}` : held.join('; ')

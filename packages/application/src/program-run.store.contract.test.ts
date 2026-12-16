@@ -12330,6 +12330,53 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
+  it.live(
+    'shows a Run queued, not blocked, while its only Runner drains under host pressure but still heartbeats',
+    () =>
+      Effect.gen(function* () {
+        const pressure = {
+          code: 'host_overloaded' as const,
+          message:
+            'The host CPU is saturated (load 30.00 / 28.00 on 24 cores); the Runner paused claiming new work until load subsides.',
+          fix: 'Wait for in-flight work to finish, lower the Runner concurrency or verification concurrency, or stop competing workloads on the host.',
+          startedAt: toIso(toDate(wallClockMillis()))
+        }
+
+        const strain = (under: boolean) =>
+          run(
+            withDb(db =>
+              Effect.all([
+                db
+                  .update(runnerReplicas)
+                  .set({
+                    healthStatus: under ? 'degraded' : 'healthy',
+                    drainState: under ? 'draining' : 'accepting',
+                    lastHeartbeatAt: toDate(wallClockMillis())
+                  })
+                  .where(inArray(runnerReplicas.id, [replicaA, replicaB])),
+                db
+                  .update(runners)
+                  .set({ problemsJson: under ? [pressure] : [] })
+                  .where(eq(runners.id, runnerId))
+              ])
+            )
+          )
+
+        const admitted = yield* run(admit())
+
+        const shown = yield* strain(true).pipe(
+          Effect.andThen(run(withOperations(operations => operations.show(admitted.id)))),
+          Effect.ensuring(strain(false))
+        )
+
+        expect(shown.display).toEqual({
+          state: 'queued',
+          retried: false,
+          summary: expect.stringMatching(/Program runner.*(pressure|overloaded|CPU)/i)
+        })
+      })
+  )
+
   it.live('shows an admitted Run as queued until a Runner claims it, then running', () =>
     Effect.gen(function* () {
       const admitted = yield* run(admit())

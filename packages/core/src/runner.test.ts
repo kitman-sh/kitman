@@ -304,6 +304,34 @@ describe('Runner core contracts', () => {
     expect(result).toEqual({ replicaId: 'replica-1', match: true, reasons: [], evaluatedAt: now.toISOString() })
   })
 
+  test('admits a degraded replica, one under host pressure, while it accepts work, and not once it drains', () => {
+    const now = new Date('2026-06-01T12:01:00.000Z')
+
+    const admitted = (drainState: 'accepting' | 'draining') =>
+      matchRunnerReplicaForWork({
+        runner: runner(),
+        replica: {
+          id: 'replica-1',
+          workspaceId: 'ws-1',
+          runnerId: 'runner-1',
+          name: 'replica',
+          status: 'active',
+          healthStatus: 'degraded',
+          drainState,
+          capacity: { maxConcurrentRuns: 1 },
+          cacheHints: [],
+          telemetry: { activeWorkUnits: 1 },
+          lastHeartbeatAt: now.toISOString(),
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString()
+        },
+        now
+      }).reasons
+
+    expect(admitted('accepting')).toEqual([])
+    expect(admitted('draining')).toEqual(['replica_not_accepting'])
+  })
+
   test('accepts only safe cache hints and warm-start timing metadata', () => {
     const digest = 'a'.repeat(64)
     const key = `runner-cache:dependency:${digest}`

@@ -252,7 +252,9 @@ export const runBanner = (shown: RunShow, questionId?: string): RunBanner | unde
                   ? 'Waiting for a Runner to update'
                   : places.some(place => place.diskLow !== undefined)
                     ? 'Waiting for disk space on a Runner'
-                    : 'Waiting for a Runner slot',
+                    : places.some(place => place.hostPressure !== undefined)
+                      ? 'Waiting for host pressure on a Runner to subside'
+                      : 'Waiting for a Runner slot',
             items: places.map(queueItem)
           }
     }

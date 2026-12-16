@@ -6,6 +6,7 @@ import {
   drainingForUpdate,
   pausedForDiskLow,
   drainWaits,
+  heldBackByHostPressure,
   servesRun,
   unrunnable,
   verificationNeed,
@@ -33,7 +34,8 @@ const personal = (owner: string, more: Partial<RunnerCapabilities> = {}): Online
   personalOwnerUserId: owner,
   capabilities: capabilities(more),
   reach: personalReach,
-  takesWork: true
+  takesWork: true,
+  takesVerifications: true
 })
 
 const teamless = { teamId: null, requestedByUserId: 'ada', heldFor: null }
@@ -149,7 +151,8 @@ describe('why no online Runner can run a Work Unit', () => {
       name: 'ci',
       capabilities: capabilities(),
       reach: { teams: 'every', teamless: 'any', ownRunsOnly: false },
-      takesWork: true
+      takesWork: true,
+      takesVerifications: true
     }
 
     const open = { kind: 'orchestration', openNetwork: true } as const
@@ -173,7 +176,8 @@ describe('why no online Runner can run a Work Unit', () => {
         }
       }),
       reach: { teams: 'every', teamless: 'any', ownRunsOnly: false },
-      takesWork: true
+      takesWork: true,
+      takesVerifications: true
     }
 
     expect(unrunnable([shared], { ...teamless, teamId: 'team-1' }, { ...codexStep, harnesses: ['pi'] })?.why).toBe(
@@ -214,6 +218,30 @@ describe('which online Runners paused claiming because their disk is low', () =>
     expect(pausedForDiskLow([paused], work, codexStep)).toEqual([])
     expect(pausedForDiskLow([{ ...personal('ada'), takesWork: false }], work, step)).toEqual([])
     expect(pausedForDiskLow([{ ...paused, personalOwnerUserId: 'bob' }], work, step)).toEqual([])
+  })
+})
+
+describe('which online Runners hold work back under host pressure', () => {
+  const step = { ...codexStep, harnesses: ['pi'] }
+  const check = { kind: 'verification' } as const
+  const work = { ...teamless, heldIn: null }
+  const cpu = ['host_overloaded'] as const
+  const overloaded = { ...personal('ada'), takesVerifications: false, hostPressure: cpu }
+  const draining = { ...overloaded, takesWork: false }
+
+  test('under CPU pressure it holds back checks but still takes agent Steps', () => {
+    expect(heldBackByHostPressure([overloaded], { ...work, teamId: 'team-1' }, check)).toEqual([overloaded])
+    expect(heldBackByHostPressure([overloaded], work, step)).toEqual([])
+  })
+
+  test('draining under pressure it holds back every kind of work', () => {
+    expect(heldBackByHostPressure([draining], work, step)).toEqual([draining])
+    expect(heldBackByHostPressure([draining], work, { kind: 'orchestration', openNetwork: false })).toEqual([draining])
+  })
+
+  test('none while another Runner that could run the work takes it, or for one that takes no work for another reason', () => {
+    expect(heldBackByHostPressure([draining, { ...personal('ada'), id: 'ada-desktop' }], work, step)).toEqual([])
+    expect(heldBackByHostPressure([{ ...personal('ada'), takesWork: false }], work, step)).toEqual([])
   })
 })
 

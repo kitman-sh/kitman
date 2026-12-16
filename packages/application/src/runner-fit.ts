@@ -9,6 +9,7 @@ import {
 import {
   unrunnableWords,
   type DrainWaitRun,
+  type HostPressure,
   type LackingRunner,
   type RunnerCapability,
   type ReplicaHolding,
@@ -23,15 +24,16 @@ import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
 import type { Transaction } from './program-journal'
 import { runRequester } from './program-run/shared'
-import { attachedToWorkspace, ownerReadsTeam, takesWork } from './runner-eligibility'
+import { attachedToWorkspace, ownerReadsTeam, takesVerifications, takesWork } from './runner-eligibility'
 
 /** A replica that has not heartbeated for this long is not online. */
 const replicaStaleMillis = 120_000
 
+/** A replica heartbeating at `now`; a degraded one, under host pressure, is online though it may take no work. */
 export const liveReplica = (now: Date) =>
   and(
     ne(runnerReplicas.status, 'disabled'),
-    eq(runnerReplicas.healthStatus, 'healthy'),
+    inArray(runnerReplicas.healthStatus, ['healthy', 'degraded']),
     gte(runnerReplicas.lastHeartbeatAt, toDate(now.getTime() - replicaStaleMillis))
   )
 
@@ -56,6 +58,10 @@ export interface OnlineRunner {
   readonly reach: Reach
   /** A claim of it is admitted: one draining its work, say, is online but takes no more. */
   readonly takesWork: boolean
+  /** A claim of it may take a Verification: one under host pressure takes none. */
+  readonly takesVerifications: boolean
+  /** The host pressure it reports, under which it holds work back. */
+  readonly hostPressure?: readonly HostPressure[]
   readonly updateDrain?: RunnerUpdateDrainReport
   /** Whether the Runner paused claiming work because its disk is low. */
   readonly diskLow?: boolean
@@ -82,6 +88,7 @@ export const onlineRunnersOf = (
         capabilities: runners.capabilitiesJson,
         preferredHarness: runners.preferredHarness,
         takesWork: sql<boolean>`bool_or(${takesWork(input.now)})`,
+        takesVerifications: sql<boolean>`bool_or(${takesVerifications(input.now)})`,
         updateDrain: runners.updateDrainJson,
         problems: runners.problemsJson,
         workspaceId: runners.workspaceId,
@@ -163,12 +170,22 @@ export const onlineRunnersOf = (
           capabilities: claimCapabilities(runner.capabilities, runner.preferredHarness),
           reach,
           takesWork: runner.takesWork,
+          takesVerifications: runner.takesVerifications,
           ...(runner.updateDrain === null ? undefined : { updateDrain: runner.updateDrain }),
-          ...(runner.problems.some(problem => problem.code === 'disk_low') ? { diskLow: true } : undefined)
+          ...(runner.problems.some(problem => problem.code === 'disk_low') ? { diskLow: true } : undefined),
+          ...hostPressureOf(runner.problems)
         }
       })
     )
   })
+
+const hostPressureOf = (problems: readonly { readonly code: string }[]) => {
+  const pressure = problems.flatMap(({ code }): HostPressure[] =>
+    code === 'host_overloaded' || code === 'memory_pressure' ? [code] : []
+  )
+
+  return pressure.length === 0 ? undefined : { hostPressure: pressure }
+}
 
 /** `onlineRunnersOf` for each Workspace of `work`, reaching that work's Teams. */
 export const onlineRunnersIn = (
@@ -401,7 +418,7 @@ export const drainingForUpdate = (
 ) => {
   const able = ableRunners(online, work, need)
 
-  return able.some(runner => runner.takesWork) ? [] : able.filter(runner => runner.updateDrain !== undefined)
+  return able.some(runner => takesNeed(runner, need)) ? [] : able.filter(runner => runner.updateDrain !== undefined)
 }
 
 /**
@@ -415,8 +432,30 @@ export const pausedForDiskLow = (
 ) => {
   const able = ableRunners(online, work, need)
 
-  return able.some(runner => runner.takesWork) ? [] : able.filter(runner => runner.diskLow === true)
+  return able.some(runner => takesNeed(runner, need)) ? [] : able.filter(runner => runner.diskLow === true)
 }
+
+/**
+ * The `online` Runners that could run work that needs `need` and hold it back under host pressure, while none that
+ * could run it takes it: the work waits for the pressure to subside.
+ */
+export const heldBackByHostPressure = (
+  online: readonly OnlineRunner[],
+  work: WorkFor & { readonly heldIn: string | null },
+  need: WorkNeed
+) => {
+  const able = ableRunners(online, work, need)
+
+  return able.some(runner => takesNeed(runner, need))
+    ? []
+    : able.flatMap(runner =>
+        runner.hostPressure === undefined ? [] : [{ ...runner, hostPressure: runner.hostPressure }]
+      )
+}
+
+/** Whether a claim of the Runner takes work that needs `need` now. */
+export const takesNeed = (runner: OnlineRunner, need: WorkNeed) =>
+  need.kind === 'verification' ? runner.takesVerifications : runner.takesWork
 
 /**
  * The `online` Runners that reach work that needs `need` and can run it, whether or not they take work now; `heldIn` is
