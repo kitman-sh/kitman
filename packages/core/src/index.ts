@@ -204,6 +204,8 @@ export * from './data-lifecycle'
 
 export * from './run-display'
 
+export * from './release-outcome'
+
 export * from './run-queue'
 
 export * from './step-fallback'

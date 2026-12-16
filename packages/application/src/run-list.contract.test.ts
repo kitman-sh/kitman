@@ -116,6 +116,16 @@ const unsettledOutputs: readonly {
   { output: { unsettled: ['f3: still open'] }, alignment: notAligned, state: 'partial' }
 ]
 
+const releaseOutputs: readonly { readonly output: JsonValue; readonly state: RunDisplayState }[] = [
+  { output: { status: 'gate_failed', reason: 'The checks fail at abc: test', revision: 'abc' }, state: 'failed' },
+  { output: { status: 'published', tag: '1.0.0' }, state: 'succeeded' },
+  { output: { status: 'nothing_to_release', reason: 'Nothing merged' }, state: 'partial' },
+  { output: { status: 'released', repositories: [{ name: 'acme/web', tag: '1.0.0' }] }, state: 'succeeded' },
+  { output: { status: 'published' }, state: 'failed' },
+  { output: { status: 123 }, state: 'failed' },
+  { output: 'done', state: 'failed' }
+]
+
 const runIdOf = (state: RunDisplayState) => `${id}-${state}`
 
 const nestedWorkspaceId = `${id}-nested-workspace`
@@ -292,7 +302,17 @@ const seed = Effect.gen(function* () {
       loopId: parentsLoop,
       createdAt: createdAtOf(seeded.length + 8 + unsettledOutputs.length)
     }),
-    runRow({ id: `${id}-elsewhere`, workspaceId: otherWorkspaceId, status: 'failed', createdAt: now })
+    runRow({ id: `${id}-elsewhere`, workspaceId: otherWorkspaceId, status: 'failed', createdAt: now }),
+    ...releaseOutputs.map((entry, index) =>
+      runRow({
+        id: `${id}-release-${index}`,
+        workspaceId: otherWorkspaceId,
+        status: 'completed',
+        loopId: 'release',
+        output: entry.output,
+        createdAt: createdAtOf(seeded.length + 20 + unsettledOutputs.length + index)
+      })
+    )
   ])
   yield* db.insert(runs).values(
     [
@@ -596,6 +616,28 @@ contract('The Workspace Runs read against Postgres', () => {
       expect(idsOf(partial)).toEqual(expected('partial'))
       expect(idsOf(succeeded)).toEqual(expected('succeeded'))
     })
+  )
+
+  it.live(
+    'shows a completed Release that published no tag as failed or partial, with its reason, and filters the same',
+    () =>
+      Effect.gen(function* () {
+        const scope = { workspaceId: otherWorkspaceId, loop: 'release', limit: 100 }
+        const shown = yield* list(scope)
+
+        const expected = (state: RunDisplayState) =>
+          releaseOutputs
+            .flatMap((entry, index) => (entry.state === state ? [`${id}-release-${index}`] : []))
+            .toReversed()
+
+        expect(shown.items.map(item => [item.run.id, item.display.state]).toReversed()).toEqual(
+          releaseOutputs.map((entry, index) => [`${id}-release-${index}`, entry.state])
+        )
+        expect(shown.items.at(-1)?.display.summary).toBe('gate_failed: The checks fail at abc: test')
+        expect(idsOf(yield* list({ ...scope, states: ['failed'] }))).toEqual(expected('failed'))
+        expect(idsOf(yield* list({ ...scope, states: ['succeeded'] }))).toEqual(expected('succeeded'))
+        expect(idsOf(yield* list({ ...scope, states: ['partial'] }))).toEqual(expected('partial'))
+      })
   )
 
   it.live(

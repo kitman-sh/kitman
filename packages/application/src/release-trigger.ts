@@ -16,7 +16,8 @@ import {
   releaseDueEvent,
   releaseVersion,
   resolveReleaseTrigger,
-  type ResolvedReleaseTrigger
+  type ResolvedReleaseTrigger,
+  releaseSetLoop
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
@@ -155,8 +156,7 @@ const releaseNowScopeKey = (projectId: string, repoBindingId: string) => `releas
 /** One `release.due` for all of a Project's repositories, which starts release-set. */
 const releaseSetScopeKey = (projectId: string) => `release_due:${projectId}:set`
 
-/** The Loop whose Input Default `together` makes a Project record one `release.due` for all its repositories. */
-export const releaseSetLoop = 'release-set'
+export { releaseSetLoop }
 
 const releaseSetWhen = 'release-due'
 

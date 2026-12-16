@@ -1024,6 +1024,8 @@ export const Run = Schema.Struct({
   sessionId: Schema.optionalKey(Id),
   /** The Loop's id in the Kit that declared it. */
   loopId: Id,
+  /** The role its Loop declared when the Run was admitted, such as `release`. */
+  role: Schema.optionalKey(Schema.String),
   /** The Kit version the Run was admitted with. */
   kitVersionId: Schema.optionalKey(Id),
   resourceVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),

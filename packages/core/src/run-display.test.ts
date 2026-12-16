@@ -397,6 +397,94 @@ describe('runDisplay', () => {
     })
   })
 
+  test('a completed Release whose check gate failed published nothing, so it does not succeed and says why', () => {
+    const reason = 'The checks fail at ea7494743, and again in a fresh checkout that did not run alone: test'
+
+    const shown = runDisplay(
+      input(run('completed', { loopId: 'release', output: { status: 'gate_failed', reason, revision: 'ea7494743' } }))
+    )
+
+    expect(shown.state).not.toBe('succeeded')
+    expect(shown.summary).toContain(reason)
+  })
+
+  test.each([
+    ['release', { status: 'published', tag: '1.0.0' }],
+    ['release', { status: 'deployed', tag: '1.0.0' }],
+    ['release-set', { status: 'released', repositories: [{ name: 'acme/web', tag: '1.0.0' }] }],
+    ['build', { status: 'gate_failed', reason: 'Not a Release' }],
+    ['build', { status: 'published' }]
+  ])('a completed %s Run with output %j succeeds', (loopId, output) => {
+    expect(runDisplay(input(run('completed', { loopId, output }))).state).toBe('succeeded')
+  })
+
+  test.each([
+    [{ status: 'nothing_to_release', reason: 'Nothing merged' }, 'nothing_to_release: Nothing merged'],
+    [{ status: 'not_due' }, 'not_due'],
+    [{ status: 'drafted', reason: 'Stopped after notes' }, 'drafted: Stopped after notes'],
+    [{ status: 'rejected', reason: 'Declined' }, 'rejected: Declined']
+  ])('a completed Release with output %j published no tag and failed nothing, so it is partial', (output, summary) => {
+    expect(runDisplay(input(run('completed', { loopId: 'release', output })))).toEqual({
+      state: 'partial',
+      retried: false,
+      summary
+    })
+  })
+
+  test.each([
+    [{ status: 'published' }, 'published, but it published no tag'],
+    [{ status: 'deployed', tag: 7 }, 'deployed, but it published no tag'],
+    [{ status: 123 }, 'It published no tag'],
+    [{ reason: 'Crashed' }, 'It published no tag: Crashed'],
+    [undefined, 'It published no tag']
+  ])('a completed Release with output %j published no tag, so it fails', (output, summary) => {
+    const release = run('completed', { loopId: 'release' })
+
+    if (output !== undefined) Object.assign(release, { output })
+
+    expect(runDisplay(input(release))).toEqual({ state: 'failed', retried: false, summary })
+  })
+
+  test('a released Release Set none of whose repositories has a tag fails', () => {
+    expect(
+      runDisplay(input(run('completed', { loopId: 'release-set', output: { status: 'released', repositories: [{}] } })))
+        .state
+    ).toBe('failed')
+  })
+
+  test('a completed Run of another Loop that declares the release role reads as a Release', () => {
+    expect(
+      runDisplay(
+        input(
+          run('completed', { loopId: 'ship-it', role: 'release', output: { status: 'gate_failed', reason: 'test' } })
+        )
+      )
+    ).toEqual({ state: 'failed', retried: false, summary: 'gate_failed: test' })
+  })
+
+  test('a Release with nothing to release and failed Steps lists both', () => {
+    expect(
+      runDisplay(
+        input(run('completed', { loopId: 'release', output: { status: 'not_due' } }), {
+          steps: [step('notes', 'failed')]
+        })
+      ).summary
+    ).toBe('not_due; notes failed')
+  })
+
+  test('a completed Release Set that tagged nothing fails, with its reason', () => {
+    expect(
+      runDisplay(
+        input(
+          run('completed', {
+            loopId: 'release-set',
+            output: { status: 'not_drafted', reason: 'acme/web ended rejected' }
+          })
+        )
+      )
+    ).toEqual({ state: 'failed', retried: false, summary: 'not_drafted: acme/web ended rejected' })
+  })
+
   test.each([
     ['no output', undefined],
     ['an output that is not an object', 'done'],

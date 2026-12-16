@@ -1,6 +1,7 @@
 import * as Predicate from 'effect/Predicate'
 import type { Question, Run, RunDisplay, RunDisplayState, RunShow, RunWaiting } from './loop'
 import { queueWords } from './run-queue'
+import { isReleaseRun, releaseShortfall } from './release-outcome'
 
 export type RunDisplayInput = Pick<RunShow, 'run' | 'steps' | 'questions' | 'children' | 'waiting'> & {
   /** A Runner has leased one of the Run's orchestration Work Units. */
@@ -106,6 +107,9 @@ export const listedSummary = (summary: string) => {
 const startedAfterSettled = (run: Run, step: RunDisplayInput['steps'][number]) =>
   run.completedAt !== undefined && Date.parse(step.startedAt) >= Date.parse(run.completedAt)
 
+/** Why a completed Release or Release Set published no tag, as its Output says, such as `gate_failed` with its gate's reason. */
+const releaseShortfallOf = (run: Run) => (isReleaseRun(run) ? releaseShortfall(run.output) : undefined)
+
 const missingParts = ({ run, steps, children, failedChecks }: RunDisplayInput) => [
   ...unsettledItems({ run, children }),
   ...children.filter(child => child.status !== 'completed').map(child => `${child.name} ${child.status}`),
@@ -165,7 +169,11 @@ export const runDisplay = (shown: RunDisplayInput): RunDisplay => {
     case 'canceled':
       return display('stopped', inSteps(input))
     case 'completed': {
-      const missing = missingParts(input)
+      const shortfall = releaseShortfallOf(run)
+
+      if (shortfall?.kind === 'failed') return display('failed', shortfall.summary)
+
+      const missing = [...(shortfall === undefined ? [] : [shortfall.summary]), ...missingParts(input)]
 
       return missing.length === 0 ? display('succeeded') : display('partial', missing.join('; '))
     }

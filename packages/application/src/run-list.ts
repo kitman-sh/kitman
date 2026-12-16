@@ -1,4 +1,13 @@
-import { runMiniGraph, runStepStates, type RunDisplayState, type RunList } from '@kitman/core'
+import {
+  releaseLoop,
+  releaseSetLoop,
+  releaseSucceededStatuses,
+  releaseUnreleasedStatuses,
+  runMiniGraph,
+  runStepStates,
+  type RunDisplayState,
+  type RunList
+} from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
 import { cursorInstantOf } from '@kitman/db/cursor-instant'
@@ -88,6 +97,24 @@ const displayFacts = (online: readonly OnlineRunner[], reader: TeamReaderValue |
 
   const missing = missingParts(reader)
 
+  // `releaseShortfall` in release-outcome.ts reads the same.
+  const releaseStatus = sql`case when jsonb_typeof(${runs.outputJson} -> 'status') = 'string' then ${runs.outputJson} ->> 'status' end`
+
+  const tagged = sql`(coalesce(jsonb_typeof(${runs.outputJson} -> 'tag') = 'string', false) or exists (select 1 from jsonb_array_elements(case when jsonb_typeof(${runs.outputJson} -> 'repositories') = 'array' then ${runs.outputJson} -> 'repositories' else '[]'::jsonb end) as repository where jsonb_typeof(repository -> 'tag') = 'string'))`
+
+  const releaseRun = and(
+    eq(runs.status, 'completed'),
+    or(sql`coalesce(${eq(runs.role, 'release')}, false)`, inArray(runs.loopId, [releaseLoop, releaseSetLoop]))
+  )
+
+  const unreleased = sql`coalesce(${inArray(releaseStatus, [...releaseUnreleasedStatuses])}, false)`
+
+  const published = sql`(coalesce(${inArray(releaseStatus, [...releaseSucceededStatuses])}, false) and ${tagged})`
+
+  const releaseFailed = and(releaseRun, not(unreleased), not(published))
+
+  const releaseUnreleased = and(releaseRun, unreleased)
+
   const paused = and(unsettled, isNotNull(runs.pausedAt))
 
   const unpaused = and(unsettled, isNull(runs.pausedAt))
@@ -100,10 +127,15 @@ const displayFacts = (online: readonly OnlineRunner[], reader: TeamReaderValue |
     blocked: and(unpaused, not(waitsOnPerson ?? sql`false`), not(runnerOnline)),
     queued: and(going, or(eq(runs.status, 'pending'), and(eq(runs.status, 'running'), not(claimed)))),
     running: and(going, or(and(eq(runs.status, 'running'), claimed), eq(runs.status, 'blocked'))),
-    failed: inArray(runs.status, ['failed', 'expired']),
+    failed: or(inArray(runs.status, ['failed', 'expired']), releaseFailed),
     stopped: eq(runs.status, 'canceled'),
-    succeeded: and(eq(runs.status, 'completed'), not(missing)),
-    partial: and(eq(runs.status, 'completed'), missing)
+    succeeded: and(
+      eq(runs.status, 'completed'),
+      not(releaseFailed ?? sql`false`),
+      not(releaseUnreleased ?? sql`false`),
+      not(missing)
+    ),
+    partial: and(eq(runs.status, 'completed'), not(releaseFailed ?? sql`false`), or(releaseUnreleased, missing))
   } satisfies Record<RunDisplayState, SQL | undefined>
 }
 

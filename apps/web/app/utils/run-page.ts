@@ -15,6 +15,7 @@ import type {
   RunWaiting,
   TokenUsage
 } from '@kitman/core'
+import { isReleaseRun, releaseShortfall } from '@kitman/core/release-outcome'
 import { turnWords, unsettledItems } from '@kitman/core/run-display'
 import { queueWords } from '@kitman/core/run-queue'
 import { runGraphLayout, ticketOutcomeLabels } from '@kitman/core/run-tickets'
@@ -297,16 +298,21 @@ export const runBanner = (shown: RunShow, questionId?: string): RunBanner | unde
       const failed = nodesOf(shown.graph).findLast(node => node.status === 'failed')
 
       const raw =
-        shown.run.failureSummary ?? failed?.attempts.findLast(attempt => attempt.failureSummary)?.failureSummary
+        shown.run.failureSummary ??
+        failed?.attempts.findLast(attempt => attempt.failureSummary)?.failureSummary ??
+        shown.display.summary
 
       return failedBanner(failed === undefined ? 'The Run failed' : `${stepLabel(failed.name)} failed`, raw)
     }
 
     case 'partial': {
+      const shortfall = isReleaseRun(shown.run) ? releaseShortfall(shown.run.output) : undefined
+
       return {
         kind: 'partial',
         title: 'Finished with parts missing',
         items: [
+          ...(shortfall === undefined ? [] : [shortfall.summary]),
           ...unsettledItems(shown),
           ...nodesOf(shown.graph)
             .filter(node => node.status === 'failed' || node.status === 'stopped')

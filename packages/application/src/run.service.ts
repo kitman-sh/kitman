@@ -152,6 +152,7 @@ export function runFromRow(row: typeof runs.$inferSelect): Run {
     ...(row.taskId === null ? undefined : { taskId: row.taskId }),
     ...(row.sessionId === null ? undefined : { sessionId: row.sessionId }),
     loopId: row.loopId,
+    ...(row.role === null ? undefined : { role: row.role }),
     ...(row.kitVersionId === null ? undefined : { kitVersionId: row.kitVersionId }),
     resourceVersion: row.resourceVersion,
     status: row.status,
