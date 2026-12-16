@@ -1341,6 +1341,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 | `title` | `string` | yes | The plan's title. |
 | `filed` | `boolean` | yes | This revision is filed as Tasks already. |
 | `implement` | `boolean` | yes | Implements the plan when nobody answers within an hour. |
+| `disputed` | `boolean` | no | The plan reviewer still disputes points of this revision, so nobody answering never implements it. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |

@@ -490,7 +490,8 @@ export const planReviewed = step('planReviewed', {
           ...(disputed.length === 0
             ? []
             : [
-                `The plan reviewer still disputes ${disputed.length} point${disputed.length === 1 ? '' : 's'}, listed at the end of the plan.`
+                `The plan reviewer still disputes ${disputed.length} point${disputed.length === 1 ? '' : 's'}, listed at the end of the plan.`,
+                ...(otherPromises === 0 ? ["Nobody's silence approves a revision the reviewer disputes."] : [])
               ]),
           ...(otherPromises === 0
             ? []
@@ -501,7 +502,7 @@ export const planReviewed = step('planReviewed', {
         answer: planReviewDecision(revision),
         recommended: PlanApproval,
         recommendationReason: 'Approve it once the plan reads right; until then the Run waits for you.',
-        ...(otherPromises > 0
+        ...(otherPromises > 0 || disputed.length > 0
           ? { default: null }
           : {
               ...(implement ? { default: PlanApproval, timeout: '1 hour' } : { default: null }),
@@ -553,14 +554,17 @@ export const chosen = step('chosen', {
   payload: {
     title: Schema.String.annotate({ description: "The plan's title." }),
     filed: Schema.Boolean.annotate({ description: 'This revision is filed as Tasks already.' }),
-    implement: Schema.Boolean.annotate({ description: 'Implements the plan when nobody answers within an hour.' })
+    implement: Schema.Boolean.annotate({ description: 'Implements the plan when nobody answers within an hour.' }),
+    disputed: Schema.optionalKey(Schema.Boolean).annotate({
+      description: 'The plan reviewer still disputes points of this revision, so nobody answering never implements it.'
+    })
   },
   success: Schema.Union([ImplementNow, FileAsTasks, Refine, Finish]),
-  run: ({ title, filed: isFiled, implement }) =>
+  run: ({ title, filed: isFiled, implement, disputed = false }) =>
     Effect.gen(function* () {
       const options = menu.filter(option => !(option === 'File as Tasks' && isFiled))
 
-      const fallback: Choice = implement ? 'Implement now' : isFiled ? 'Finish' : 'File as Tasks'
+      const fallback: Choice = implement && !disputed ? 'Implement now' : isFiled ? 'Finish' : 'File as Tasks'
 
       const answer = yield* ask('next', {
         prompt: `What next for the plan "${title}"?`,
@@ -1342,7 +1346,13 @@ export default defineLoop({
         const { plan, revision } = draft
         const { tickets } = plan
         const isFiled = asTasks?.revision === revision
-        const choice = yield* chosen({ title: plan.title, filed: isFiled, implement })
+
+        const choice = yield* chosen({
+          title: plan.title,
+          filed: isFiled,
+          implement,
+          ...(draft.disputed.length === 0 ? undefined : { disputed: true })
+        })
 
         switch (choice._tag) {
           case 'ImplementNow': {

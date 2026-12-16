@@ -4,6 +4,7 @@ import {
   type CaughtUpFailure,
   type CaughtUpQuestion,
   getMission,
+  handOn,
   missionCatchUp,
   nextEvents,
   passTurn,
@@ -119,16 +120,47 @@ const followFailedBuild = (missionId: string, data: RecordedEvent['data'], at: s
 /** Why the PM passes every work Run's Question it reads, until it can decide them. */
 const passedReason = "Passed: the PM decides no work Run's Question yet"
 
+/** The review Question a Plan Run asks of each revision of its plan. */
+const planReviewName = /(^|\/)planReviewed\[\d+\]\/review$/
+
+const planReviewHandOff = {
+  kind: 'person_approval',
+  recommendation:
+    'Read what the plan reviewer still disputes at the end of the plan, request changes on each point you agree with, and approve once the plan reads right.',
+  reason:
+    'Handed on: approving a plan decides what gets built, so a person decides it, above all over points the plan reviewer still disputes, which no default approves.'
+} as const
+
+/** Hands a Plan Run's review Question on to a person with why, journaling `handed_on`: the PM approves no plan. */
+const handOnPlanReview = (event: RecordedEvent, questionId: string) =>
+  Effect.gen(function* () {
+    const handed = yield* handOn(`hand_on:${questionId}`, questionId, planReviewHandOff).pipe(
+      Effect.as(true),
+      Effect.catchTag('StepFailed', () => Effect.succeed(false))
+    )
+
+    if (handed)
+      yield* action(`handed_on:${questionId}`, {
+        v: 1,
+        at: event.occurredAt,
+        kind: 'handed_on',
+        subject: { type: 'question', id: questionId },
+        reason: planReviewHandOff.reason
+      })
+  })
+
 /**
  * Passes the PM's turn on a work Run's Question that `run.question_asked` announced, journaling `passed`, so no Question
- * waits on a PM that cannot decide it. A human-only Question has no turn; one Kitman gave no turn, such as the PM's own,
- * refuses the pass, and is left as it is.
+ * waits on a PM that cannot decide it; a plan review it hands on to a person instead. A human-only Question has no turn;
+ * one Kitman gave no turn, such as the PM's own, refuses the pass, and is left as it is.
  */
 export const passWorkQuestion = (event: RecordedEvent) =>
   Effect.gen(function* () {
     const questionId = text(event.data.questionId)
 
     if (event.data.humanOnly === true || questionId === undefined) return
+
+    if (planReviewName.test(text(event.data.name) ?? '')) return yield* handOnPlanReview(event, questionId)
 
     const passed = yield* passTurn(`pass:${questionId}`, questionId, passedReason).pipe(
       Effect.as(true),

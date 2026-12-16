@@ -1974,12 +1974,17 @@ describe('plan', () => {
     it('waits for a person, with no default and no unattended answer, and files and builds nothing meanwhile', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          for (const fullAuto of [false, true]) {
+          for (const [outputs, fullAuto] of [
+            [otherPromise, false],
+            [otherPromise, true],
+            [otherConcern, false],
+            [otherConcern, true]
+          ] as const) {
             const { created, activities } = host()
 
             const run = yield* testLoop(plan, {
               input: { words: 'add SSO', implement: true },
-              outputs: otherPromise,
+              outputs,
               children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
               fullAuto,
               activities
@@ -1991,7 +1996,9 @@ describe('plan', () => {
             expect(run.questions[0]).not.toHaveProperty('default')
             expect(run.questions[0]).not.toHaveProperty('unattendedAuto')
             expect(run.questions[0]?.prompt).toContain(
-              "The plan reviewer holds that 1 ticket(s) have an acceptance criterion of another promise, so nobody's silence approves this revision."
+              outputs === otherPromise
+                ? "The plan reviewer holds that 1 ticket(s) have an acceptance criterion of another promise, so nobody's silence approves this revision."
+                : "Nobody's silence approves a revision the reviewer disputes."
             )
             expect(run.answers).toEqual([])
             expect(created).toEqual([])
@@ -2046,10 +2053,31 @@ describe('plan', () => {
         })
       ))
 
-    it('asks as before when the dispute names no criterion, or nothing is disputed', () =>
+    it('offers Implement now but does not default to it once a person approves a disputed revision', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          for (const outputs of [otherConcern, { ...planned, 'drafted/plan': drafted([ticket('api')]) }]) {
+          const { created, activities } = host()
+
+          const run = yield* testLoop(plan, {
+            input: { words: 'add SSO', implement: true },
+            outputs: otherConcern,
+            answers: { 'planReviewed[1]/review': approved },
+            activities
+          })
+
+          const next = run.questions.find(question => question.step === 'chosen/next')
+
+          expect(next?.default).toBe('File as Tasks')
+          expect(run.answers).toContainEqual({ step: 'chosen/next', value: 'File as Tasks' })
+          expect(created.length).toBeGreaterThan(0)
+          expect(run.childLaunches).toEqual([])
+        })
+      ))
+
+    it('approves a revision nobody answers when nothing is disputed', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          for (const outputs of [{ ...planned, 'drafted/plan': drafted([ticket('api')]) }]) {
             const run = yield* testLoop(plan, {
               input: { words: 'add SSO', implement: true },
               outputs,
@@ -2067,6 +2095,39 @@ describe('plan', () => {
         })
       ))
   })
+
+  it('neither approves nor builds a plan the reviewer still disputes when nobody answers past its default time', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { created, activities } = host()
+
+        const run = yield* testLoop(plan, {
+          input: { words: 'add SSO', implement: true },
+          outputs: {
+            ...planned,
+            'drafted/plan': drafted([ticket('api')]),
+            'drafted/plan-review': { concerns: [{ ticket: 'api', concern: 'Couriers cannot fetch the VAPID key' }] },
+            'drafted/plan-review:revise': { ...drafted([ticket('api')]), declined: [] },
+            'drafted/plan-review:recheck': {
+              concerns: [{ ticket: 'api', concern: 'Couriers cannot fetch the VAPID key' }]
+            }
+          },
+          children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
+          activities
+        })
+
+        const review = run.questions.find(question => question.step === 'planReviewed[1]/review')
+
+        expect(review?.prompt).toContain('The plan reviewer still disputes 1 point')
+        expect(review?.default).not.toEqual(approved)
+        expect(run.answers.map(answer => answer.value)).not.toContainEqual(approved)
+        expect(
+          run.questions.filter(question => question.step.startsWith('chosen')).map(question => question.default)
+        ).not.toContain('Implement now')
+        expect(created).toEqual([])
+        expect(run.childLaunches).toEqual([])
+      })
+    ))
 
   describe('what it records on the Tasks about the plan review', () => {
     const disputing = {
@@ -2111,7 +2172,7 @@ describe('plan', () => {
         ))
 
     for (const choice of ['File as Tasks', 'Implement now'])
-      it(`records a disputed plan as passed only when a person approved it: ${choice}`, () =>
+      it(`records a disputed plan as passed once a person approved it, and files nothing until then: ${choice}`, () =>
         Effect.runPromise(
           Effect.gen(function* () {
             const answers = { 'chosen/next': choice, 'chosen#2/next': 'Finish' }
@@ -2124,13 +2185,17 @@ describe('plan', () => {
               })
             ).toEqual([true])
 
-            // Nobody answered within the hour, or full auto answered for nobody.
-            expect(
-              yield* recorded({ input: { words: 'add SSO', implement: true }, outputs: disputing, answers })
-            ).toEqual([false])
-            expect(
-              yield* recorded({ input: { words: 'add SSO' }, outputs: disputing, answers, fullAuto: true })
-            ).toEqual([false])
+            // Neither the hour passing nor full auto approves it for nobody.
+            for (const script of [
+              { input: { words: 'add SSO', implement: true }, outputs: disputing, answers },
+              { input: { words: 'add SSO' }, outputs: disputing, answers, fullAuto: true }
+            ]) {
+              const { planReviewed, activities } = host()
+              const run = yield* testLoop(plan, { ...script, activities })
+
+              expect(Exit.isFailure(run.result)).toBe(true)
+              expect(planReviewed).toEqual([])
+            }
           })
         ))
 
@@ -2147,6 +2212,7 @@ describe('plan', () => {
                 'refined/criteria-check': noneMet
               },
               answers: {
+                'planReviewed[1]/review': approved,
                 'chosen/next': 'Refine',
                 'refined/refine': 'Build web instead',
                 'chosen#2/next': 'File as Tasks',

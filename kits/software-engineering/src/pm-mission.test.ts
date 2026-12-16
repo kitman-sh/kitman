@@ -362,6 +362,39 @@ describe("pm-mission and a work Run's Question", () => {
     expect(replayed.activities).toEqual([])
   })
 
+  it("hands a plan's review on to a person with its reasons rather than passing it, and approves no plan", async () => {
+    const script = {
+      recordedEvents: [
+        questionAsked({ questionId: 'review-1', runId: 'plan-1', name: 'planReviewed[1]/review' }),
+        questionAsked(),
+        completed()
+      ]
+    }
+
+    const ran = await run(script)
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(passes(ran)).toEqual(['pass:question-1'])
+    expect(ran.steps.filter(step => step.kind === 'pm_answer')).toEqual([])
+    expect(ran.steps.filter(step => step.kind === 'hand_on').map(step => step.name)).toEqual(['hand_on:review-1'])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'handed_on',
+        subject: { type: 'question', id: 'review-1' },
+        reason: expect.stringContaining('points the plan reviewer still disputes, which no default approves')
+      },
+      {
+        kind: 'passed',
+        subject: { type: 'question', id: 'question-1' },
+        reason: "Passed: the PM decides no work Run's Question yet"
+      }
+    ])
+
+    const replayed = await run({ ...script, journal: ran.journal })
+
+    expect(replayed.activities).toEqual([])
+  })
+
   it('goes on to the next Question when Kitman refuses a pass, journaling no pass for it', async () => {
     const ran = await run({
       recordedEvents: [questionAsked(), questionAsked({ questionId: 'question-2', runId: 'build-2' }), completed()],
