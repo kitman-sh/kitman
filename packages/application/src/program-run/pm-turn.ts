@@ -1,7 +1,7 @@
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { currentDate } from '@kitman/core/time'
+import { currentDate, toDate } from '@kitman/core/time'
 import { questions, runs } from '@kitman/db'
-import { and, eq, inArray, or } from 'drizzle-orm'
+import { and, asc, eq, inArray, lte, or } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { notify } from '../notifications'
 import type { Transaction } from '../program-journal'
@@ -58,4 +58,39 @@ export const endPmTurnsHeldByIn = (tx: Transaction, runId: string) =>
       .returning()
 
     for (const question of ended) yield* noticeAfterPmTurnIn(tx, question)
+  })
+
+/** How long the PM has the first turn on a Question before it goes to people. */
+export const pmTurnLimitMillis = 15 * 60_000
+
+const lapseBatch = 100
+
+/**
+ * Ends the PM's turn on each open Question it has held past `pmTurnLimitMillis` without deciding it, recording when,
+ * and tells each Question's addressee. Returns how many it ended.
+ */
+export const endLapsedPmTurnsIn = (tx: Transaction, now: Date) =>
+  Effect.gen(function* () {
+    const lapsing = and(
+      eq(questions.pmTurn, 'open'),
+      eq(questions.status, 'open'),
+      lte(questions.createdAt, toDate(now.getTime() - pmTurnLimitMillis))
+    )
+
+    const due = tx
+      .select({ id: questions.id })
+      .from(questions)
+      .where(lapsing)
+      .orderBy(asc(questions.createdAt))
+      .limit(lapseBatch)
+
+    const ended = yield* tx
+      .update(questions)
+      .set({ pmTurn: 'ended', pmTurnLapsedAt: now, updatedAt: now })
+      .where(and(lapsing, inArray(questions.id, due)))
+      .returning()
+
+    for (const question of ended) yield* noticeAfterPmTurnIn(tx, question)
+
+    return ended.length
   })

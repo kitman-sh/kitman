@@ -17590,6 +17590,41 @@ contract('ProgramRunStore journal against Postgres', () => {
           )
 
           it.live(
+            "ends a PM's turn the PM leaves unanswered past its limit, telling the addressee, and a person then answers",
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const { work, question } = yield* run(workQuestion(driven.missionId))
+
+                expect(question.pmTurn).toBe('open')
+                expect(yield* waiting(work.id)).toEqual([])
+
+                // The shortest of the turns found open in production, with the PM still running.
+                const tenHoursLater = toDate(Date.parse(question.createdAt) + 10 * 60 * 60_000)
+
+                yield* run(withStore(store => store.answerDueDefaults(tenHoursLater)))
+
+                expect((yield* run(questionRow(question.id)))?.pmTurn).toBe('ended')
+                expect(yield* waiting(work.id)).toEqual([['user-1', 'question_waiting', false]])
+
+                const answered = yield* run(
+                  withStore(store =>
+                    store.answerQuestion({
+                      questionId: question.id,
+                      value: 'Keep',
+                      answeredByUserId: 'user-1',
+                      idempotencyKey: `person:${question.id}`
+                    })
+                  )
+                )
+
+                expect(answered).toMatchObject({ status: 'answered', answer: { value: 'Keep' } })
+              })
+          )
+
+          it.live(
             'ends the turns a pm-mission Child Run holds as the PM releases its Mission, telling each addressee',
             () =>
               Effect.gen(function* () {

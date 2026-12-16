@@ -1,0 +1,1 @@
+ALTER TABLE "questions" ADD COLUMN "pm_turn_lapsed_at" timestamp;

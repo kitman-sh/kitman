@@ -38,6 +38,7 @@ const row: typeof questions.$inferSelect = {
   askedByRunId: null,
   pmTurn: null,
   pmTurnRunId: null,
+  pmTurnLapsedAt: null,
   answeredByRunId: null,
   handedOnByRunId: null,
   approvesChangeRequestId: null,

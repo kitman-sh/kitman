@@ -9,6 +9,7 @@ import {
   missions,
   organizations,
   pmRuns,
+  questions,
   events,
   releases,
   deploys,
@@ -923,5 +924,64 @@ contract("a PM's state, actions and spend, against Postgres", () => {
 
       expect(yield* show(subject)).toMatchObject({ state: 'paused', runId: pm })
     })
+  )
+
+  it.live(
+    'lists each Question whose PM turn lapsed unanswered, with its age, newest first, but not a passed turn nor one of a Run the reader cannot see',
+    () =>
+      Effect.gen(function* () {
+        yield* seedOnce
+        const missionId = yield* missionOf('Lapsed turns')
+        const subject = { kind: 'mission', id: missionId } as const
+        const pm = yield* pmRunOf(subject, 600)
+        const child = yield* runLike(pm, 'pm-mission', { parentRunId: pm, missionId })
+        const work = yield* runLike(pm, 'build')
+        const hiddenWork = yield* runLike(pm, 'build')
+        const hidden = yield* privateTeam('LPS')
+
+        yield* moveRun(hiddenWork, hidden.teamId, hidden.taskId)
+
+        const turn = (runId: string, asked: number, lapsed: number | null) =>
+          db(kitman =>
+            Effect.gen(function* () {
+              const questionId = createId()
+
+              yield* kitman.insert(questions).values({
+                id: questionId,
+                workspaceId,
+                runId,
+                stepKey: `ask/${questionId}`,
+                waitId: createId(),
+                prompt: 'Keep the scope?',
+                deferredName: `ask/${questionId}`,
+                responderPolicyJson: { eligibleMemberIds: [owner], allowWorkspaceAdmins: false },
+                pmTurn: 'ended',
+                pmTurnRunId: child,
+                pmTurnLapsedAt: lapsed === null ? null : at(lapsed),
+                createdAt: at(asked),
+                updatedAt: at(asked)
+              })
+
+              return questionId
+            })
+          )
+
+        const older = yield* turn(work, 601, 616)
+        const newer = yield* turn(work, 620, 650)
+
+        yield* turn(work, 630, null)
+        const unseen = yield* turn(hiddenWork, 640, 655)
+
+        const lapsed = (questionId: string, asked: number, ended: number) => ({
+          questionId,
+          runId: work,
+          askedAt: at(asked).toISOString(),
+          lapsedAt: at(ended).toISOString(),
+          ageSeconds: (ended - asked) * 60
+        })
+
+        expect((yield* show(subject, outsider)).lapsedTurns).toEqual([lapsed(newer, 620, 650), lapsed(older, 601, 616)])
+        expect((yield* show(subject, owner)).lapsedTurns.map(turn => turn.questionId)).toEqual([unseen, newer, older])
+      })
   )
 })

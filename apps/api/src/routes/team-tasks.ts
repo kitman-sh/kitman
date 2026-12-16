@@ -361,6 +361,15 @@ const PmShowView = Schema.Struct({
     ),
     nextCursor: Schema.optionalKey(Schema.String)
   }),
+  lapsedTurns: Schema.Array(
+    Schema.Struct({
+      questionId: Schema.String,
+      runId: Schema.String,
+      askedAt: Schema.String,
+      lapsedAt: Schema.String,
+      ageSeconds: Schema.Int
+    })
+  ),
   spend: Schema.Struct({
     tokens: PmTokens,
     unreportedAttempts: Schema.Int,

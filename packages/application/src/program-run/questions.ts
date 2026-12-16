@@ -34,7 +34,7 @@ import { teamDelivery } from '../team-delivery'
 import { approveVerificationIn, refuseSuggestedCommandIn } from '../verification.store'
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { humanOnlyClass } from './human-only'
-import { noticeAfterPmTurnIn } from './pm-turn'
+import { endLapsedPmTurnsIn, noticeAfterPmTurnIn } from './pm-turn'
 import {
   type ProgramLease,
   type StoreContext,
@@ -124,7 +124,10 @@ export interface QuestionsStore {
     lease: ProgramLease,
     of: { readonly questionId: string }
   ) => Effect.Effect<PmQuestionGrounds, Error>
-  /** Answers each open Question whose default is due with that default; how many it answered. */
+  /**
+   * Ends each PM turn held past its limit, telling the addressee, then answers each open Question whose default is due
+   * with that default; how many it answered.
+   */
   readonly answerDueDefaults: (now?: Date) => Effect.Effect<number, Error>
   /**
    * Every answered Question of the Run's lineage, its Child Runs included, an agent's or a program's, oldest first; only
@@ -890,6 +893,14 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
   answerDueDefaults: candidateNow =>
     Effect.gen(function* () {
       const now = candidateNow ?? (yield* currentDate)
+
+      yield* db
+        .transaction(tx => endLapsedPmTurnsIn(tx, now))
+        .pipe(
+          noticed,
+          // Tried again on the next tick; the defaults below still go.
+          Effect.catch(error => Effect.logWarning('pm_turn_lapse_failed', { error }))
+        )
 
       const due = yield* db
         .select({ id: questions.id, defaultValue: questions.defaultValue })

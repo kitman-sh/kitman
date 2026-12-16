@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
 import type { JsonObject } from '@kitman/core/runtime-type'
+import type { PmShow } from '@kitman-sh/sdk/effect'
 import * as Effect from 'effect/Effect'
 import { writeAuthStore } from './auth'
 import { runEffect } from './commands'
@@ -217,6 +218,52 @@ describe('kitman pm', () => {
     expect(lines.filter(line => line.includes('Original failure'))).toEqual([
       '    Original failure: Red \\u001b[31malert\\u001b[0m.'
     ])
+  })
+
+  it('lists each Question whose PM turn lapsed unanswered with its age, and nothing when none did', () => {
+    const spend = {
+      tokens: { input: '0', output: '0', cached: '0' },
+      unreportedAttempts: 0,
+      releasedTasks: 0,
+      perTask: 'none yet' as const
+    }
+
+    const shown = (lapsedTurns: PmShow['lapsedTurns']) =>
+      pmShowLines(
+        { kind: 'Mission', name: 'Launch' },
+        {
+          state: 'running',
+          runId: 'run-pm-1',
+          actions: { items: [] },
+          spend,
+          ...(lapsedTurns === undefined ? undefined : { lapsedTurns })
+        }
+      )
+
+    expect(
+      shown([
+        {
+          questionId: 'question-1',
+          runId: 'build-1',
+          askedAt: '2026-12-16T01:24:00.000Z',
+          lapsedAt: '2026-12-16T15:40:00.000Z',
+          ageSeconds: 51_360
+        },
+        {
+          questionId: 'question-2',
+          runId: 'build-2',
+          askedAt: '2026-12-16T15:20:00.000Z',
+          lapsedAt: '2026-12-16T15:35:30.000Z',
+          ageSeconds: 930
+        }
+      ]).slice(-3)
+    ).toEqual([
+      'Questions whose PM turn lapsed unanswered, now with people:',
+      '  2026-12-16T15:40:00.000Z  question question-1 of run build-1: lapsed after 14h 16m',
+      '  2026-12-16T15:35:30.000Z  question question-2 of run build-2: lapsed after 15m'
+    ])
+    expect(shown([]).join('\n')).not.toContain('lapsed')
+    expect(shown(undefined).join('\n')).not.toContain('lapsed')
   })
 
   it.live("shows a Mission's PM that is off, with spend per released Task none yet", () =>

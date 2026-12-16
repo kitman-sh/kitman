@@ -66,7 +66,28 @@ const failureLines = (failure: PmShow['actions']['items'][number]['failure']) =>
   return words === '' ? [] : [`    Original failure: ${words}`]
 }
 
-/** What `kitman pm show` prints: the PM's state, its spend and its actions, newest first. */
+const ageWords = (seconds: number) => {
+  const minutes = Math.floor(seconds / 60)
+  const hours = Math.floor(minutes / 60)
+
+  return hours === 0 ? `${minutes}m` : `${hours}h ${minutes % 60}m`
+}
+
+const lapsedTurnLines = (turns: PmShow['lapsedTurns']) =>
+  turns === undefined || turns.length === 0
+    ? []
+    : [
+        'Questions whose PM turn lapsed unanswered, now with people:',
+        ...turns.map(
+          turn =>
+            `  ${turn.lapsedAt}  question ${turn.questionId} of run ${turn.runId}: lapsed after ${ageWords(turn.ageSeconds)}`
+        )
+      ]
+
+/**
+ * What `kitman pm show` prints: the PM's state, its spend, its actions newest first and the Questions whose turn
+ * lapsed.
+ */
 export const pmShowLines = (subject: { readonly kind: string; readonly name: string }, pm: PmShow) => {
   const { spend } = pm
   const unreported = spend.unreportedAttempts === 1 ? '1 Step attempt' : `${spend.unreportedAttempts} Step attempts`
@@ -85,7 +106,10 @@ export const pmShowLines = (subject: { readonly kind: string; readonly name: str
       `  ${action.at}  ${action.kind}  ${action.subject.type} ${action.subject.id}: ${action.reason}`,
       ...failureLines(action.failure)
     ]),
-    ...(pm.actions.nextCursor === undefined ? [] : [`More: repeat this command with --cursor ${pm.actions.nextCursor}`])
+    ...(pm.actions.nextCursor === undefined
+      ? []
+      : [`More: repeat this command with --cursor ${pm.actions.nextCursor}`]),
+    ...lapsedTurnLines(pm.lapsedTurns)
   ]
 }
 

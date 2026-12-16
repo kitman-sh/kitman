@@ -2527,6 +2527,8 @@ export const questions = pgTable(
     pmTurn: text('pm_turn').$type<NonNullable<Question['pmTurn']>>(),
     /** The pm-mission Child Run whose turn it is or was. */
     pmTurnRunId: text('pm_turn_run_id'),
+    /** When the PM's turn passed its limit unanswered, ending it. */
+    pmTurnLapsedAt: timestamp('pm_turn_lapsed_at'),
     /** The PM Run that answered it. */
     answeredByRunId: text('answered_by_run_id'),
     /** The PM Run that handed it on to a person. */

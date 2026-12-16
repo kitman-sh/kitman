@@ -5,6 +5,7 @@ import {
   events,
   missions,
   pmRuns,
+  questions,
   releases,
   repoBindings,
   runJournalActivities,
@@ -47,10 +48,20 @@ export type PmSpend = {
   readonly perTask: (TokenTotal & { readonly incomplete: boolean }) | 'none yet'
 }
 
+/** A Question whose PM turn passed its limit unanswered, went to people; its age is how long the turn waited. */
+export type PmLapsedTurn = {
+  readonly questionId: string
+  readonly runId: string
+  readonly askedAt: string
+  readonly lapsedAt: string
+  readonly ageSeconds: number
+}
+
 export type PmShow = {
   readonly state: PmState
   readonly runId: string | null
   readonly actions: { readonly items: readonly PmAction[]; readonly nextCursor?: string }
+  readonly lapsedTurns: readonly PmLapsedTurn[]
   readonly spend: PmSpend
 }
 
@@ -62,6 +73,8 @@ export type PmShowRequest = {
 }
 
 const defaultLimit = 50
+
+const lapsedTurnLimit = 50
 
 const zero: TokenTotal = { input: '0', output: '0', cached: '0' }
 
@@ -309,6 +322,44 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
 
     const state: PmState = found.pmRunId === null ? 'off' : current?.pausedAt != null ? 'paused' : 'running'
 
+    const lapsed =
+      children.length === 0
+        ? []
+        : yield* tx
+            .select({
+              questionId: questions.id,
+              runId: questions.runId,
+              askedAt: questions.createdAt,
+              lapsedAt: questions.pmTurnLapsedAt
+            })
+            .from(questions)
+            .innerJoin(runs, eq(runs.id, questions.runId))
+            .where(
+              and(
+                inArray(
+                  questions.pmTurnRunId,
+                  children.map(row => row.id)
+                ),
+                isNotNull(questions.pmTurnLapsedAt),
+                reader === undefined ? undefined : readableRunAs('runs', reader)
+              )
+            )
+            .orderBy(desc(questions.pmTurnLapsedAt), desc(questions.id))
+            .limit(lapsedTurnLimit)
+
+    const lapsedTurns = lapsed.flatMap(({ lapsedAt, askedAt, ...turn }) =>
+      lapsedAt === null
+        ? []
+        : [
+            {
+              ...turn,
+              askedAt: askedAt.toISOString(),
+              lapsedAt: lapsedAt.toISOString(),
+              ageSeconds: Math.round((lapsedAt.getTime() - askedAt.getTime()) / 1000)
+            }
+          ]
+    )
+
     return {
       state,
       runId: found.pmRunId,
@@ -316,6 +367,7 @@ export const showPmIn = (tx: Transaction, request: PmShowRequest) =>
         items: actions,
         ...(last === undefined ? undefined : { nextCursor: encodeCursor(last) })
       },
+      lapsedTurns,
       spend: {
         tokens,
         unreportedAttempts,

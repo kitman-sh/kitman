@@ -595,11 +595,22 @@ export type PmAction = {
 
 export type PmTokens = { readonly input: string; readonly output: string; readonly cached: string }
 
+/** A Question whose PM turn passed its limit unanswered and went to people; `ageSeconds` is how long the turn waited. */
+export type PmLapsedTurn = {
+  readonly questionId: string
+  readonly runId: string
+  readonly askedAt: string
+  readonly lapsedAt: string
+  readonly ageSeconds: number
+}
+
 /** A Vision's or Mission's PM as you may see it: its state, its actions newest first, and its token spend. */
 export type PmShow = {
   readonly state: 'off' | 'running' | 'paused'
   readonly runId: string | null
   readonly actions: { readonly items: readonly PmAction[]; readonly nextCursor?: string }
+  /** Questions whose PM turn lapsed unanswered, newest first; absent from an older server. */
+  readonly lapsedTurns?: readonly PmLapsedTurn[]
   readonly spend: {
     readonly tokens: PmTokens
     /** Agent Step attempts that ended with no token report; the spend is incomplete while any are. */
