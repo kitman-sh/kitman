@@ -1613,6 +1613,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     pm_answer: ['pmAnswer'],
     hand_on: ['handOn'],
     pass_turn: ['passTurn'],
+    pm_question_grounds: ['pmQuestionGrounds'],
     mission_catch_up: ['missionCatchUp'],
     proposal_grounds: ['proposalGrounds'],
     pm_conversation_grounds: ['pmConversationGrounds'],

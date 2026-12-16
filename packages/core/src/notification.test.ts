@@ -111,6 +111,18 @@ describe('renderNotification', () => {
     })
   })
 
+  test("says why a Mission's PM passed a Question on", () => {
+    expect(
+      renderNotification({
+        kind: 'question_waiting',
+        subject: { kind: 'run', id: 'run-1' },
+        payload: { loopTitle: 'Build', cause: 'scope', reason: 'Passed: Kitman refused its answer: Expected a number' }
+      }).body
+    ).toBe(
+      'The Question "scope" is open. The PM passed it to you: Passed: Kitman refused its answer: Expected a number'
+    )
+  })
+
   test('links the ChangeRequest a Run left ready for review', () => {
     expect(
       renderNotification({

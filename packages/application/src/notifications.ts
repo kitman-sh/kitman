@@ -72,6 +72,8 @@ export const notify = (
     readonly changeRequestId?: string
     /** The one person a Question is addressed to, told in place of the Delivery Owner and the Task's assignee. */
     readonly addressee?: string
+    /** Why a Mission's PM passed the Question on. */
+    readonly reason?: string
   }
 ) =>
   Effect.gen(function* () {
@@ -113,6 +115,7 @@ export const notify = (
       loopTitle: yield* loopTitleOf(tx, run),
       ...(task === undefined ? undefined : { taskKey: task.taskKey, taskTitle: task.title }),
       cause: input.shown ?? input.cause,
+      ...(input.reason === undefined ? undefined : { reason: input.reason }),
       ...(changeRequest === undefined ? undefined : { changeRequestUrl: changeRequest.url })
     }
 

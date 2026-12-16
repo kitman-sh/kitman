@@ -30,6 +30,7 @@ import {
   pmAnswer,
   handOn,
   passTurn,
+  pmQuestionGrounds,
   missionCatchUp,
   proposeMission,
   reviseMissionProposal,
@@ -171,6 +172,7 @@ export const hostStepsLoop = defineLoop({
           reason: 'It deletes data'
         }),
         passed: yield* passTurn('passed', 'question', 'Not mine to decide yet'),
+        questionGrounds: yield* pmQuestionGrounds('question-grounds', 'question'),
         caughtUp: yield* missionCatchUp('caught-up', 'mission'),
         grounds: yield* proposalGrounds('shape-vision', 'vision'),
         conversation: yield* pmConversationGrounds('converse-grounds', { visionId: 'vision' }),

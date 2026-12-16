@@ -5005,6 +5005,135 @@
       "definitions": {}
     }
   },
+  "pmQuestionGrounds": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "questionId": {
+            "type": "string"
+          }
+        },
+        "required": ["questionId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "prompt": {
+                "type": "string"
+              },
+              "options": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "answerSchema": {},
+              "recommended": {
+                "type": "string"
+              },
+              "recommendationReason": {
+                "type": "string"
+              }
+            },
+            "required": ["id", "prompt"],
+            "additionalProperties": true
+          },
+          "run": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "loop": {
+                "type": "string"
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "failure": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["name", "status"],
+                  "additionalProperties": true
+                }
+              }
+            },
+            "required": ["id", "loop", "steps"],
+            "additionalProperties": true
+          },
+          "task": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "promise": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "acceptanceCriteria": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": ["id", "key", "title", "acceptanceCriteria"],
+            "additionalProperties": true
+          },
+          "mission": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "promise": {
+                "type": "string"
+              }
+            },
+            "required": ["id", "name"],
+            "additionalProperties": true
+          }
+        },
+        "required": ["question", "run", "mission"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
   "missionCatchUp": {
     "request": {
       "dialect": "draft-2020-12",

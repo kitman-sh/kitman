@@ -18,7 +18,7 @@ import { needsDecisionCode, type QuestionsPolicy } from '@kitman/core/needs-deci
 import { redactCredentials } from '@kitman/core/redaction'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
-import { missions, questions, runs, visions, workUnits } from '@kitman/db'
+import { missions, questions, runs, stepAttempts, tasks, visions, workUnits } from '@kitman/db'
 import { teamReadByEveryReaderOfRun } from '@kitman/db/team-reader'
 import { and, asc, eq, inArray, isNotNull, lte, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -116,6 +116,14 @@ export interface QuestionsStore {
     lease: ProgramLease,
     pass: { readonly questionId: string; readonly reason: string }
   ) => Effect.Effect<Question, Error>
+  /**
+   * What the Mission's PM decides a work Run's Question from, on its turn: the Question, its Run's Steps and Task, and
+   * the Mission's Promise. The same authority and refusals as `pmAnswer`.
+   */
+  readonly pmQuestionGrounds: (
+    lease: ProgramLease,
+    of: { readonly questionId: string }
+  ) => Effect.Effect<PmQuestionGrounds, Error>
   /** Answers each open Question whose default is due with that default; how many it answered. */
   readonly answerDueDefaults: (now?: Date) => Effect.Effect<number, Error>
   /**
@@ -124,6 +132,34 @@ export interface QuestionsStore {
    */
   readonly lineageAnswers: (runId: string) => Effect.Effect<readonly EarlierAnswer[], Error>
 }
+
+export type PmQuestionGrounds = {
+  readonly question: {
+    readonly id: string
+    readonly prompt: string
+    readonly options?: readonly string[]
+    readonly answerSchema?: AnswerSchemaJson
+    readonly recommended?: string
+    readonly recommendationReason?: string
+  }
+  readonly run: {
+    readonly id: string
+    readonly loop: string
+    readonly steps: readonly { readonly name: string; readonly status: string; readonly failure?: string }[]
+  }
+  readonly task?: {
+    readonly id: string
+    readonly key: string
+    readonly title: string
+    readonly promise?: string
+    readonly description?: string
+    readonly acceptanceCriteria: readonly string[]
+  }
+  readonly mission: { readonly id: string; readonly name: string; readonly promise?: string }
+}
+
+/** The most of a Step's failure the PM's grounds carry. */
+const groundsFailureChars = 500
 
 /** How a PM hands a work Run's Question on to a person. */
 export type PmHandOff = {
@@ -272,10 +308,10 @@ const pmTurnHolderIn = (
   })
 
 /**
- * The open Question a PM decides on its turn, locked, refused unless the lease's Run is the current PM Run or pm-mission
+ * The open Question a PM decides on its turn, locked unless `lock` is false, refused unless the lease's Run is the current PM Run or pm-mission
  * Child Run of the Mission its Run works for, and unless it is not human-only and the PM's turn on it is open.
  */
-const requirePmTurnIn = (tx: Transaction, lease: ProgramLease, questionId: string) =>
+const requirePmTurnIn = (tx: Transaction, lease: ProgramLease, questionId: string, lock = true) =>
   Effect.gen(function* () {
     const [named] = yield* tx
       .select({ runId: questions.runId, callerRunId: runs.id })
@@ -297,14 +333,16 @@ const requirePmTurnIn = (tx: Transaction, lease: ProgramLease, questionId: strin
       .where(eq(runs.id, named.runId))
       .limit(1)
 
-    const lockAsking = tx.select().from(runs).where(eq(runs.id, named.runId)).for('no key update').limit(1)
+    const askingQuery = tx.select().from(runs).where(eq(runs.id, named.runId)).limit(1)
+    const lockAsking = lock ? askingQuery.for('no key update') : askingQuery
 
     // A Child Run's parent before it; otherwise the asking Run before the PM's, as opening a Question takes them.
     const callerFirst = askingParent?.parentRunId === named.callerRunId
     const callerLeased = callerFirst ? yield* requireRunLease(tx, lease) : undefined
     const [asking] = yield* lockAsking
     const { run: caller } = callerLeased ?? (yield* requireRunLease(tx, lease))
-    const [question] = yield* tx.select().from(questions).where(eq(questions.id, questionId)).for('update').limit(1)
+    const questionQuery = tx.select().from(questions).where(eq(questions.id, questionId)).limit(1)
+    const [question] = yield* lock ? questionQuery.for('update') : questionQuery
 
     if (asking === undefined || question === undefined) return yield* new ApplicationNotFoundError('Question not found')
 
@@ -764,17 +802,91 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
 
           const [passed] = yield* tx
             .update(questions)
-            .set({ pmTurn: 'ended', updatedAt: now })
+            .set({ pmTurn: 'ended', pmReason: reason, updatedAt: now })
             .where(and(eq(questions.id, questionId), eq(questions.status, 'open'), eq(questions.pmTurn, 'open')))
             .returning()
 
           if (passed === undefined) return yield* new ApplicationNotFoundError('Question not found')
-          yield* noticeAfterPmTurnIn(tx, passed)
+          yield* noticeAfterPmTurnIn(tx, passed, reason)
 
           return questionFromRow(passed)
         })
       )
       .pipe(noticed),
+  pmQuestionGrounds: (lease, { questionId }) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const { asking, question, missionId } = yield* requirePmTurnIn(tx, lease, questionId, false)
+
+        const [mission] =
+          missionId === undefined
+            ? []
+            : yield* tx
+                .select({ id: missions.id, name: missions.name, promise: missions.promise })
+                .from(missions)
+                .where(eq(missions.id, missionId))
+                .limit(1)
+
+        if (mission === undefined) return yield* new ApplicationNotFoundError('Mission not found')
+
+        const taskId = question.taskId ?? asking.taskId
+        const [task] = taskId === null ? [] : yield* tx.select().from(tasks).where(eq(tasks.id, taskId)).limit(1)
+
+        const attempts = yield* tx
+          .selectDistinctOn([stepAttempts.stepKey], {
+            name: stepAttempts.stepKey,
+            status: stepAttempts.status,
+            failure: stepAttempts.failureSummary,
+            sequence: stepAttempts.sequence
+          })
+          .from(stepAttempts)
+          .where(eq(stepAttempts.runId, asking.id))
+          .orderBy(stepAttempts.stepKey, sql`${stepAttempts.attempt} desc`)
+
+        const { prompt, options, answerSchema, recommended, recommendationReason } = questionFromRow(question)
+
+        return {
+          question: {
+            id: question.id,
+            prompt,
+            ...(options === undefined ? undefined : { options }),
+            ...(answerSchema === undefined ? undefined : { answerSchema }),
+            ...(recommended === undefined ? undefined : { recommended }),
+            ...(recommendationReason === undefined ? undefined : { recommendationReason })
+          },
+          run: {
+            id: asking.id,
+            loop: asking.loopId,
+            steps: attempts
+              .toSorted((a, b) => a.sequence - b.sequence)
+              .map(({ name, status, failure }) => ({
+                name,
+                status,
+                ...(failure === null
+                  ? undefined
+                  : { failure: redactCredentials(failure).slice(0, groundsFailureChars) })
+              }))
+          },
+          ...(task === undefined
+            ? undefined
+            : {
+                task: {
+                  id: task.id,
+                  key: task.taskKey,
+                  title: task.title,
+                  ...(task.promise === null ? undefined : { promise: task.promise }),
+                  ...(task.description === null ? undefined : { description: task.description }),
+                  acceptanceCriteria: task.acceptanceCriteriaJson
+                }
+              }),
+          mission: {
+            id: mission.id,
+            name: mission.name,
+            ...(mission.promise === null ? undefined : { promise: mission.promise })
+          }
+        }
+      })
+    ),
   answerDueDefaults: candidateNow =>
     Effect.gen(function* () {
       const now = candidateNow ?? (yield* currentDate)

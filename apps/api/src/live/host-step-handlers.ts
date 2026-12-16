@@ -23,6 +23,7 @@ import {
   PmAnswerStep,
   HandOnStep,
   PassTurnStep,
+  PmQuestionGroundsStep,
   ProposeMissionStep,
   ReviseMissionProposalStep,
   WithdrawMissionProposalStep,
@@ -389,6 +390,10 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
         journal(options.clientId, lease, store =>
           Effect.map(store.passTurn(lease, pass), () => ({ questionId: pass.questionId }))
         )
+      ),
+    pmQuestionGrounds: (request, { lease, options }) =>
+      Effect.flatMap(checked(PmQuestionGroundsStep.request, request), of =>
+        journal(options.clientId, lease, store => store.pmQuestionGrounds(lease, of))
       ),
     missionCatchUp: (request, { lease, options }) =>
       journal(options.clientId, lease, store => store.missionCatchUp(lease, request)),

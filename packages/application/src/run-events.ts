@@ -368,6 +368,7 @@ export const runQuestionAskedIn = (
         subjects,
         data: {
           runId: run.id,
+          loop: run.loopId,
           questionId: question.id,
           name: question.name,
           humanOnly: question.humanOnly,

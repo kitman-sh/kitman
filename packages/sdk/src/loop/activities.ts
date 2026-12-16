@@ -1590,6 +1590,55 @@ export const PassTurnStep = defineStep({
   double: request => Effect.succeed({ questionId: request.questionId })
 })
 
+/** What the Mission's PM decides a work Run's Question from. */
+export const PmQuestionGrounds = Schema.Struct({
+  question: Schema.Struct({
+    id: Schema.String,
+    prompt: Schema.String,
+    /** Closed options; an answer outside them is refused. */
+    options: Schema.optionalKey(Schema.Array(Schema.String)),
+    /** The JSON Schema a structured answer is checked against. */
+    answerSchema: Schema.optionalKey(Schema.Json),
+    recommended: Schema.optionalKey(Schema.String),
+    recommendationReason: Schema.optionalKey(Schema.String)
+  }),
+  run: Schema.Struct({
+    id: Schema.String,
+    loop: Schema.String,
+    /** Its Steps so far, oldest first, each by its latest attempt. */
+    steps: Schema.Array(
+      Schema.Struct({ name: Schema.String, status: Schema.String, failure: Schema.optionalKey(Schema.String) })
+    )
+  }),
+  task: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      key: Schema.String,
+      title: Schema.String,
+      promise: Schema.optionalKey(Schema.String),
+      description: Schema.optionalKey(Schema.String),
+      acceptanceCriteria: Schema.Array(Schema.String)
+    })
+  ),
+  mission: Schema.Struct({ id: Schema.String, name: Schema.String, promise: Schema.optionalKey(Schema.String) })
+})
+
+export type PmQuestionGrounds = typeof PmQuestionGrounds.Type
+
+export const PmQuestionGroundsStep = defineStep({
+  id: 'pmQuestionGrounds',
+  kind: 'pm_question_grounds',
+  capability: undefined,
+  request: Schema.Struct({ questionId: Schema.String }),
+  result: PmQuestionGrounds,
+  double: request =>
+    Effect.succeed({
+      question: { id: request.questionId, prompt: request.questionId },
+      run: { id: 'run', loop: 'build', steps: [] },
+      mission: { id: 'mission', name: 'mission' }
+    })
+})
+
 export const StartGateRequest = Schema.Struct({ missionId: Schema.String })
 
 /** `Started`: the gate moved to its Team's pickup state; `Left`: it was past Backlog and Triage already. */
@@ -1713,6 +1762,7 @@ export const hostSteps = [
   PmAnswerStep,
   HandOnStep,
   PassTurnStep,
+  PmQuestionGroundsStep,
   MissionCatchUpStep,
   ProposalGroundsStep,
   ProposeMissionStep,
@@ -2013,6 +2063,12 @@ export const handOn = (
  */
 export const passTurn = (name: string, questionId: string, reason: string) =>
   PassTurnStep.step(name, { questionId, reason })
+
+/**
+ * What the Mission's PM decides a work Run's Question from: the Question, its asking Run's Steps and Task, and the
+ * Mission's Promise. The same authority as `pmAnswer`; a Question it may not decide fails with `not_the_pm`.
+ */
+export const pmQuestionGrounds = (name: string, questionId: string) => PmQuestionGroundsStep.step(name, { questionId })
 
 /**
  * What of the Mission waits on its PM: each of its Tasks' latest Run that is failed, and each open Question in a Run

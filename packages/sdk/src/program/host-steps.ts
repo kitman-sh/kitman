@@ -21,6 +21,7 @@ export {
   PmAnswerStep,
   HandOnStep,
   PassTurnStep,
+  PmQuestionGroundsStep,
   ProposeMissionStep,
   ReviseMissionProposalStep,
   ProposalGroundsStep,

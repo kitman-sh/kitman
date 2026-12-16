@@ -16967,6 +16967,22 @@ contract('ProgramRunStore journal against Postgres', () => {
           const waiting = (runId: string) =>
             noticesOf(runId).pipe(Effect.map(rows => rows.filter(([, kind]) => kind === 'question_waiting')))
 
+          const waitingReasons = (runId: string) =>
+            run(
+              withDb(db =>
+                db
+                  .select({ payload: notifications.payloadJson })
+                  .from(notifications)
+                  .where(
+                    and(
+                      eq(notifications.subjectKind, 'run'),
+                      eq(notifications.subjectId, runId),
+                      eq(notifications.kind, 'question_waiting')
+                    )
+                  )
+              )
+            ).pipe(Effect.map(rows => rows.map(row => row.payload.reason)))
+
           const pmLease = (runId: string) => run(claimRun(runId)).pipe(Effect.map(leaseOf))
 
           it.live(
@@ -17452,12 +17468,19 @@ contract('ProgramRunStore journal against Postgres', () => {
                 const lease = driven.childLease
                 const passed = yield* run(workQuestion(driven.missionId))
 
+                const refusal = 'Passed: Kitman refused its answer: answer_not_accepted: Expected a number'
+
                 yield* run(
-                  withStore(store => store.passTurn(lease, { questionId: passed.question.id, reason: 'Not mine yet.' }))
+                  withStore(store => store.passTurn(lease, { questionId: passed.question.id, reason: refusal }))
                 )
 
-                expect(yield* run(questionRow(passed.question.id))).toMatchObject({ pmTurn: 'ended', pmKind: null })
+                expect(yield* run(questionRow(passed.question.id))).toMatchObject({
+                  pmTurn: 'ended',
+                  pmKind: null,
+                  pmReason: refusal
+                })
                 expect(yield* waiting(passed.work.id)).toEqual([['user-1', 'question_waiting', false]])
+                expect(yield* waitingReasons(passed.work.id)).toEqual([refusal])
                 expect(
                   yield* failure(
                     withStore(store => store.passTurn(lease, { questionId: passed.question.id, reason: 'Again.' }))
@@ -17619,7 +17642,15 @@ contract('ProgramRunStore journal against Postgres', () => {
           )
 
           expect(batch.events.map(event => event.data)).toEqual([
-            { runId: asking.id, questionId: question.id, name: 'scope', humanOnly: false, missionId, visionId }
+            {
+              runId: asking.id,
+              loop: asking.loopId,
+              questionId: question.id,
+              name: 'scope',
+              humanOnly: false,
+              missionId,
+              visionId
+            }
           ])
         })
       )
@@ -17652,6 +17683,7 @@ contract('ProgramRunStore journal against Postgres', () => {
           expect(batch.events.map(event => event.data)).toEqual([
             {
               runId: asking.id,
+              loop: asking.loopId,
               questionId: approval.id,
               name: 'approve-check',
               humanOnly: true,

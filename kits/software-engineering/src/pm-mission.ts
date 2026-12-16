@@ -9,17 +9,22 @@ import {
   missionCatchUp,
   nextEvents,
   passTurn,
+  pmAnswer,
+  type PmQuestionGrounds,
+  pmQuestionGrounds,
   pmRunOf,
   type RecordedEvent,
   retryRun,
   startGate,
-  startRun
+  startRun,
+  type StepFailed
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
-import { pmAsk } from './pm-ask'
+import { pm } from './agents'
+import { pmAsk, PmQuestionKind } from './pm-ask'
 import shepherd from './shepherd'
 
 /** The Events about its Mission a PM's Child Run reads. */
@@ -239,8 +244,95 @@ const followFailedBuild = (missionId: string, data: RecordedEvent['data'], at: s
       })
   })
 
-/** Why the PM passes every work Run's Question it reads, until it can decide them. */
-const passedReason = "Passed: the PM decides no work Run's Question yet"
+/** The Loops a PM's own Questions come from, which it never answers. */
+const pmLoops: ReadonlySet<string> = new Set(['pm', 'pm-mission'])
+
+/** Refusals that mean the Question no longer waits on the PM: settled, or its turn ended. */
+const settledCodes: ReadonlySet<string> = new Set(['question_not_open', 'pm_turn_not_open'])
+
+/** The longest reason Kitman takes with a PM's decision. */
+const reasonChars = 500
+
+const clipped = (reason: string) => (reason.length <= reasonChars ? reason : `${reason.slice(0, reasonChars - 1)}…`)
+
+const Reason = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(reasonChars))
+
+/** The PM answers the Question itself, with why. */
+export const PmAnswer = Schema.TaggedStruct('Answer', {
+  value: Schema.String.check(Schema.isMinLength(1)).annotate({
+    description:
+      'The answer: one of its options when it has them; else JSON text its answer schema accepts, such as "\\"Keep\\"" for a string, when it has one; else plain text.'
+  }),
+  reason: Reason
+})
+
+/** The PM hands the Question on to a person, as one of the decisions it never takes itself. */
+export const PmHandOn = Schema.TaggedStruct('HandOn', {
+  kind: PmQuestionKind,
+  recommendation: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(reasonChars)),
+  reason: Reason
+})
+
+export const PmDecision = Schema.Struct({ decision: Schema.Union([PmAnswer, PmHandOn]) })
+
+export type PmDecision = typeof PmDecision.Type
+
+/** The answer Step's prompt: the Question, the Run that asked it and its Task, and the Mission's Promise. */
+export const answerPrompt = (grounds: PmQuestionGrounds) => {
+  const { question, run, task, mission } = grounds
+
+  return [
+    `A Run of the Mission ${mission.name} (${mission.id}) asks a Question, and you have the first turn on it. Answer it, or hand it on to a person.`,
+    '## Mission',
+    mission.promise === undefined ? 'Its Promise is not set.' : `Its Promise: ${mission.promise}`,
+    '## Question',
+    [
+      question.prompt,
+      question.options === undefined
+        ? undefined
+        : `Options: ${question.options.map(option => `"${option}"`).join(', ')}`,
+      question.options === undefined && question.answerSchema === undefined
+        ? 'It takes a plain-text answer, not JSON.'
+        : undefined,
+      question.answerSchema === undefined
+        ? undefined
+        : `Its answer must be JSON text matching this schema, so a string is quoted, as "\\"Keep\\"":\n${['```json', JSON.stringify(question.answerSchema, null, 2), '```'].join('\n')}`,
+      question.recommended === undefined
+        ? undefined
+        : `The Run recommends "${question.recommended}"${question.recommendationReason === undefined ? '' : `: ${question.recommendationReason}`}`
+    ]
+      .filter(line => line !== undefined)
+      .join('\n\n'),
+    '## Task',
+    task === undefined
+      ? 'The Run works for no Task.'
+      : [
+          `${task.key} ${task.title} (${task.id})`,
+          task.promise === undefined ? undefined : `Promise: ${task.promise}`,
+          task.acceptanceCriteria.length === 0
+            ? undefined
+            : ['Acceptance criteria:', ...task.acceptanceCriteria.map(criterion => `- ${criterion}`)].join('\n'),
+          task.description
+        ]
+          .filter(line => line !== undefined)
+          .join('\n\n'),
+    '## Run',
+    [
+      `${run.loop} Run ${run.id}, its Steps so far:`,
+      ...(run.steps.length === 0
+        ? ['- none']
+        : run.steps.map(
+            step => `- ${step.name}: ${step.status}${step.failure === undefined ? '' : ` (${step.failure})`}`
+          ))
+    ].join('\n'),
+    '## Decide',
+    [
+      'Follow the standing orders in your brief.',
+      "Hand it on, with its kind, the answer you recommend and why, when the decision changes the Mission's scope (mission_scope), cannot be undone (irreversible), needs a person's approval (person_approval) or moves a deadline (deadline). Never answer one of those yourself.",
+      'Otherwise answer it, with one of its options when it has them, and say why in one sentence a person can check against the record.'
+    ].join('\n')
+  ].join('\n\n')
+}
 
 /** The review Question a Plan Run asks of each revision of its plan. */
 const planReviewName = /(^|\/)planReviewed\[\d+\]\/review$/
@@ -272,31 +364,78 @@ const handOnPlanReview = (event: RecordedEvent, questionId: string) =>
   })
 
 /**
- * Passes the PM's turn on a work Run's Question that `run.question_asked` announced, journaling `passed`, so no Question
- * waits on a PM that cannot decide it; a plan review it hands on to a person instead. A human-only Question has no turn;
- * one Kitman gave no turn, such as the PM's own, refuses the pass, and is left as it is.
+ * Decides a work Run's Question that `run.question_asked` announced, on the PM's turn: the pm agent's answer Step
+ * answers it or hands it on. Kitman refusing that answer, or the Step ending without one, passes the turn, so its
+ * person is told as if no PM were there. A Question already settled, or whose turn ended, is journaled skipped. A
+ * plan review it hands on to a person, as the PM approves no plan. A human-only Question, and one a PM's own Run asked,
+ * is left alone.
  */
-export const passWorkQuestion = (event: RecordedEvent) =>
+export const decideWorkQuestion = (event: RecordedEvent) =>
   Effect.gen(function* () {
     const questionId = text(event.data.questionId)
 
-    if (event.data.humanOnly === true || questionId === undefined) return
+    if (event.data.humanOnly === true || questionId === undefined || pmLoops.has(text(event.data.loop) ?? '')) return
 
     if (planReviewName.test(text(event.data.name) ?? '')) return yield* handOnPlanReview(event, questionId)
 
-    const passed = yield* passTurn(`pass:${questionId}`, questionId, passedReason).pipe(
-      Effect.as(true),
-      Effect.catchTag('StepFailed', () => Effect.succeed(false))
+    const subject = { type: 'question' as const, id: questionId }
+
+    const journal = (kind: string, reason: string) =>
+      action(`${kind}:${questionId}`, { v: 1, at: event.occurredAt, kind, subject, reason })
+
+    const skipped = (refused: StepFailed) => journal('skipped', `Skipped: ${refused.reason}`)
+
+    const pass = (why: string) => {
+      const reason = clipped(`Passed: ${why}`)
+
+      return passTurn(`pass:${questionId}`, questionId, reason).pipe(
+        Effect.andThen(journal('passed', reason)),
+        Effect.catchTag('StepFailed', skipped)
+      )
+    }
+
+    /** Settled or ended: skipped; any other refusal passes the turn with it. */
+    const refusedWith = (what: string) => (refused: StepFailed) =>
+      refused.code !== undefined && settledCodes.has(refused.code)
+        ? skipped(refused)
+        : pass(`Kitman refused ${what}: ${refused.reason}`)
+
+    const grounds = yield* pmQuestionGrounds(`grounds:${questionId}`, questionId).pipe(
+      Effect.asSome,
+      Effect.catchTag('StepFailed', refused =>
+        Effect.as(refusedWith('its read of the Question')(refused), Option.none())
+      )
     )
 
-    if (passed)
-      yield* action(`passed:${questionId}`, {
-        v: 1,
-        at: event.occurredAt,
-        kind: 'passed',
-        subject: { type: 'question', id: questionId },
-        reason: passedReason
+    if (Option.isNone(grounds)) return
+
+    const decided = yield* pm(`answer:${questionId}`, { prompt: answerPrompt(grounds.value), output: PmDecision }).pipe(
+      Effect.asSome,
+      Effect.catchTags({
+        StepFailed: failed => Effect.as(pass(`its answer Step failed: ${failed.reason}`), Option.none()),
+        OutputInvalid: invalid =>
+          Effect.as(pass(`its answer Step gave no Answer or HandOn: ${invalid.message}`), Option.none())
       })
+    )
+
+    if (Option.isNone(decided)) return
+    const { decision } = decided.value
+
+    if (decision._tag === 'Answer') {
+      yield* pmAnswer(`decide:${questionId}`, questionId, decision.value, decision.reason).pipe(
+        Effect.andThen(journal('answered', decision.reason)),
+        Effect.catchTag('StepFailed', refusedWith('its answer'))
+      )
+
+      return
+    }
+
+    const { kind, recommendation, reason } = decision
+
+    yield* handOn(`decide:${questionId}`, questionId, { kind, recommendation, reason }).pipe(
+      Effect.andThen(journal('handed_on', `${kind}, recommending "${recommendation}": ${reason}`)),
+      Effect.catchTag('StepFailed', refusedWith('its hand-on'))
+    )
   })
 
 /** Names one attempt's failure, so the catch-up pass and `run.failed` follow it once between them. */
@@ -578,9 +717,9 @@ export default defineLoop({
   },
   input: Input,
   output: Output,
-  agents: {},
+  agents: { pm: 'pm' },
   checkout: 'none',
-  capabilities: ['ask', 'call'],
+  capabilities: ['agent_work', 'ask', 'call'],
   lends: capabilitiesOf(shepherd),
   run: input =>
     Effect.gen(function* () {
@@ -669,7 +808,7 @@ export default defineLoop({
 
           if (event.type === 'run.partial') yield* followPartialBuild(missionId, event, actedOnPartial)
 
-          if (event.type === 'run.question_asked') yield* passWorkQuestion(event)
+          if (event.type === 'run.question_asked') yield* decideWorkQuestion(event)
 
           if (event.type === 'mission.gate_ready' || (event.type === 'mission.lead_changed' && gate === 'refused'))
             gate = yield* startReadyGate(`gate:${event.sequence}`, missionId, event.occurredAt)

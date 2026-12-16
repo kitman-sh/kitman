@@ -18,8 +18,8 @@ const addresseeWithoutPm = (question: QuestionRow, run: typeof runs.$inferSelect
     : addressee
 }
 
-/** Tells a Question's addressee it waits for them, once its PM's turn ended unanswered. */
-export const noticeAfterPmTurnIn = (tx: Transaction, question: QuestionRow) =>
+/** Tells a Question's addressee it waits for them, once its PM's turn ended unanswered, and why the PM passed it. */
+export const noticeAfterPmTurnIn = (tx: Transaction, question: QuestionRow, passedBecause?: string) =>
   Effect.gen(function* () {
     const [run] = yield* tx.select().from(runs).where(eq(runs.id, question.runId)).limit(1)
 
@@ -31,7 +31,8 @@ export const noticeAfterPmTurnIn = (tx: Transaction, question: QuestionRow) =>
       kind: 'question_waiting',
       cause: question.waitId,
       shown: question.stepKey,
-      ...(addressee === undefined ? undefined : { addressee })
+      ...(addressee === undefined ? undefined : { addressee }),
+      ...(passedBecause === undefined ? undefined : { reason: passedBecause })
     })
   })
 

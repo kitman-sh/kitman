@@ -250,6 +250,13 @@ const recordedDeploy = {
   deployedAt: '2026-01-01T00:00:00.000Z'
 }
 
+const questionGrounds = {
+  question: { id: 'question-1', prompt: 'Ship it?', options: ['Yes', 'No'], recommended: 'Yes' },
+  run: { id: 'build-1', loop: 'build', steps: [{ name: 'implement', status: 'succeeded' }] },
+  task: { id: 'task-1', key: 'KIT-1', title: 'Ship', acceptanceCriteria: ['It ships'] },
+  mission: { id: 'mission-1', name: 'Launch', promise: 'Plans ship themselves' }
+}
+
 const caughtUpFailure = {
   runId: 'build-1',
   loop: 'build',
@@ -974,6 +981,12 @@ describe('Runner RPC group', () => {
             reaches: ['passTurn', { questionId: 'question-1', reason: 'Not mine to decide yet' }],
             answer: { id: 'question-1' },
             result: { questionId: 'question-1' }
+          },
+          pmQuestionGrounds: {
+            request: { questionId: 'question-1' },
+            reaches: ['pmQuestionGrounds', { questionId: 'question-1' }],
+            answer: questionGrounds,
+            result: questionGrounds
           },
           missionCatchUp: {
             request: { missionId: 'mission-1' },
