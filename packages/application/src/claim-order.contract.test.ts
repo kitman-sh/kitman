@@ -9,12 +9,15 @@ import {
   agents,
   kitVersions,
   kits,
+  members,
+  missions,
   organizations,
   questions,
   repoBindings,
   resourceClaims,
   runnerHarnessHolds,
   runnerReplicas,
+  runnerWorkspaceAttachments,
   runners,
   runs,
   stepAttempts,
@@ -22,13 +25,16 @@ import {
   teamDeliverySettings,
   taskTypes,
   tasks,
+  teamMembers,
   teams,
   transcriptEntries,
+  users,
   workflowStates,
   workUnits,
   type ProgramStepLaunch
 } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import { and, eq, sql } from 'drizzle-orm'
@@ -414,6 +420,88 @@ const limitReplica = (space: Workspace, maxConcurrentRuns: number) =>
       .set({ capacityJson: { maxConcurrentRuns } })
       .where(eq(runnerReplicas.id, `${space.id}-replica`))
   )
+
+/**
+ * Makes `home`'s Runner the personal Runner of user-1, who requests every Run, attached to `away`. `away`'s own Runner
+ * is disabled unless `awayRunner` is `active`.
+ */
+const sharePersonalRunner = (
+  home: Workspace,
+  away: Workspace,
+  options: { readonly awayRunner?: 'active' | 'disabled' } = {}
+) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const owner = 'user-1'
+    const now = toDate(wallClockMillis())
+
+    yield* db
+      .insert(users)
+      .values({ id: owner, name: 'User', email: `${owner}@example.com` })
+      .onConflictDoNothing()
+
+    for (const space of [home, away])
+      yield* db
+        .insert(members)
+        .values({ id: `${space.id}-member`, organizationId: space.id, userId: owner, createdAt: now })
+    yield* db
+      .update(runners)
+      .set({ scopeKind: 'personal', ownerUserId: owner, teamAccessMode: 'all' })
+      .where(eq(runners.id, `${home.id}-runner`))
+    yield* db.insert(runnerWorkspaceAttachments).values({ runnerId: `${home.id}-runner`, workspaceId: away.id })
+
+    if (options.awayRunner !== 'active')
+      yield* db
+        .update(runners)
+        .set({ status: 'disabled' })
+        .where(eq(runners.id, `${away.id}-runner`))
+  })
+
+/** The claim of the slot of `home`'s Runner once `sharePersonalRunner` made it personal: the id of what it takes. */
+const personalRunner = (home: Workspace) => {
+  const claimant = {
+    workspaceId: home.id,
+    teamIds: [],
+    everyTeam: true,
+    attached: true,
+    personalOwnerUserId: 'user-1',
+    runnerId: `${home.id}-runner`,
+    runnerReplicaId: `${home.id}-replica`,
+    capacitySlot: 'slot-1',
+    leaseDurationSeconds: 60,
+    readsProfiles: true,
+    measures: true,
+    harnesses: ['pi'],
+    sandboxBackends: ['host']
+  }
+
+  const claim = Effect.gen(function* () {
+    const store = yield* ProgramRunStore
+    const idempotencyKey = createId()
+
+    for (const kind of yield* store.claimOrder({ ...claimant, idempotencyKey })) {
+      if (kind === 'verification') {
+        const unit = yield* store.claimVerification({ ...claimant, idempotencyKey })
+
+        if (unit !== undefined) return unit.verification.id
+      }
+
+      if (kind === 'agent_step') {
+        const unit = yield* store.claimAgentStep({ ...claimant, idempotencyKey })
+
+        if (unit !== undefined) return unit.attempt.id
+      }
+    }
+
+    return undefined
+  })
+
+  return { claim }
+}
+
+/** Ends a Work Unit, freeing the slot its lease held. */
+const complete = (workUnitId: string) =>
+  Effect.flatMap(KitmanDb, db => db.update(workUnits).set({ status: 'completed' }).where(eq(workUnits.id, workUnitId)))
 
 const leasesOn = (space: Workspace) =>
   Effect.flatMap(KitmanDb, db =>
@@ -1435,34 +1523,319 @@ contract('Claiming the oldest Run first', () => {
     })
   )
 
-  it.live("places a Run among its own Team's work, leaving out other Teams' and other people's dev versions", () =>
+  it.live(
+    "places a Run among the work its Runner also claims, of other Teams too, leaving out other people's dev versions",
+    () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const elsewhere = yield* run(otherTeam(space))
+        const someoneElses = yield* run(devVersion(space, 'user-2'))
+        const mine = yield* run(devVersion(space, 'user-1'))
+
+        const otherTeams = yield* run(openRun(space, hoursAgo(6), { teamId: elsewhere }))
+        yield* run(orchestrate(space, otherTeams, elsewhere))
+        const theirDev = yield* run(openRun(space, hoursAgo(5), { kitVersionId: someoneElses }))
+        yield* run(orchestrate(space, theirDev))
+        const older = yield* run(openRun(space, hoursAgo(4)))
+        yield* run(orchestrate(space, older))
+        const myDev = yield* run(openRun(space, hoursAgo(3), { kitVersionId: mine }))
+        yield* run(orchestrate(space, myDev))
+        const placed = yield* run(openRun(space, hoursAgo(1)))
+        yield* run(orchestrate(space, placed))
+
+        const queued = (runId: string) =>
+          run(
+            withStep(store =>
+              Effect.map(store.waiting(runId), waiting => waiting.filter(entry => entry.kind === 'queue'))
+            )
+          )
+
+        expect(yield* queued(placed)).toMatchObject([{ position: 3, reason: 'behind 2 Runs queued earlier' }])
+        expect(yield* queued(myDev)).toMatchObject([{ position: 2, reason: 'behind 1 Run queued earlier' }])
+        expect(yield* queued(otherTeams)).toMatchObject([{ position: 1 }])
+      })
+  )
+
+  it.live(
+    "leaves a private Team's work out of the place a reader outside it sees, and says its Runner may claim it",
+    () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const privateTeam = yield* run(otherTeam(space))
+        const reader = `${space.id}-reader`
+
+        yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+
+            yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privateTeam))
+            yield* db.insert(users).values({ id: reader, name: 'Reader', email: `${reader}@example.com` })
+            yield* db.insert(members).values({
+              id: `${reader}-member`,
+              organizationId: space.id,
+              userId: reader,
+              createdAt: toDate(wallClockMillis())
+            })
+          })
+        )
+
+        const privateRun = yield* run(openRun(space, hoursAgo(2), { teamId: privateTeam }))
+        yield* run(orchestrate(space, privateRun, privateTeam))
+        const placed = yield* run(openRun(space, hoursAgo(1)))
+        yield* run(orchestrate(space, placed))
+
+        expect(yield* run(queuedOf(placed).pipe(Effect.provideService(TeamReader, { person: reader })))).toMatchObject([
+          {
+            position: 1,
+            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+          }
+        ])
+        expect(yield* run(queuedOf(placed))).toMatchObject([{ position: 2, reason: 'behind 1 Run queued earlier' }])
+      })
+  )
+
+  it.live(
+    'leaves a Run on a private Mission out of the place a reader outside it sees, and says its Runner may claim it',
+    () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const reader = `${space.id}-reader`
+        const mission = `${space.id}-mission`
+
+        yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+
+            yield* db.insert(users).values({ id: reader, name: 'Reader', email: `${reader}@example.com` })
+            yield* db.insert(members).values({
+              id: `${reader}-member`,
+              organizationId: space.id,
+              userId: reader,
+              createdAt: toDate(wallClockMillis())
+            })
+            yield* db
+              .insert(missions)
+              .values({ id: mission, workspaceId: space.id, name: mission, status: 'active', visibility: 'private' })
+          })
+        )
+
+        const missionRun = yield* run(openRun(space, hoursAgo(2)))
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(runs)
+              .set({ contextJson: sql`jsonb_build_object('mission', jsonb_build_object('id', ${mission}::text))` })
+              .where(eq(runs.id, missionRun))
+          )
+        )
+        yield* run(orchestrate(space, missionRun))
+        const placed = yield* run(openRun(space, hoursAgo(1)))
+        yield* run(orchestrate(space, placed))
+
+        expect(yield* run(queuedOf(placed).pipe(Effect.provideService(TeamReader, { person: reader })))).toMatchObject([
+          {
+            position: 1,
+            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+          }
+        ])
+        expect(yield* run(queuedOf(placed))).toMatchObject([{ position: 2, reason: 'behind 1 Run queued earlier' }])
+      })
+  )
+
+  it.live('says its Runner may claim a queued Run in a private Mission that is completed', () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)
-      const elsewhere = yield* run(otherTeam(space))
-      const someoneElses = yield* run(devVersion(space, 'user-2'))
-      const mine = yield* run(devVersion(space, 'user-1'))
+      const reader = `${space.id}-reader`
+      const mission = `${space.id}-mission`
 
-      const otherTeams = yield* run(openRun(space, hoursAgo(6), { teamId: elsewhere }))
-      yield* run(orchestrate(space, otherTeams, elsewhere))
-      const theirDev = yield* run(openRun(space, hoursAgo(5), { kitVersionId: someoneElses }))
-      yield* run(orchestrate(space, theirDev))
-      const older = yield* run(openRun(space, hoursAgo(4)))
-      yield* run(orchestrate(space, older))
-      const myDev = yield* run(openRun(space, hoursAgo(3), { kitVersionId: mine }))
-      yield* run(orchestrate(space, myDev))
+      yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+
+          yield* db.insert(users).values({ id: reader, name: 'Reader', email: `${reader}@example.com` })
+          yield* db.insert(members).values({
+            id: `${reader}-member`,
+            organizationId: space.id,
+            userId: reader,
+            createdAt: toDate(wallClockMillis())
+          })
+          yield* db
+            .insert(missions)
+            .values({ id: mission, workspaceId: space.id, name: mission, status: 'completed', visibility: 'private' })
+        })
+      )
+
+      const missionRun = yield* run(openRun(space, hoursAgo(2)))
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .update(runs)
+            .set({ contextJson: sql`jsonb_build_object('mission', jsonb_build_object('id', ${mission}::text))` })
+            .where(eq(runs.id, missionRun))
+        )
+      )
+      yield* run(orchestrate(space, missionRun))
       const placed = yield* run(openRun(space, hoursAgo(1)))
       yield* run(orchestrate(space, placed))
 
-      const queued = (runId: string) =>
-        run(
-          withStep(store =>
-            Effect.map(store.waiting(runId), waiting => waiting.filter(entry => entry.kind === 'queue'))
-          )
+      expect(yield* run(queuedOf(placed).pipe(Effect.provideService(TeamReader, { person: reader })))).toMatchObject([
+        {
+          position: 1,
+          reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+        }
+      ])
+    })
+  )
+
+  it.live(
+    "says an attached Runner may claim a private Team's work its owner reads, whether or not that Team has work queued",
+    () =>
+      Effect.gen(function* () {
+        const home = yield* run(workspace)
+        const away = yield* run(workspace)
+        const privateTeam = yield* run(otherTeam(away))
+        const reader = `${away.id}-reader`
+
+        const awayRun = yield* run(verifying(away, hoursAgo(3)))
+
+        yield* run(sharePersonalRunner(home, away))
+        yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+            const now = toDate(wallClockMillis())
+
+            yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privateTeam))
+            yield* db.insert(teamMembers).values({ id: `${privateTeam}-owner`, teamId: privateTeam, userId: 'user-1' })
+            yield* db.insert(users).values({ id: reader, name: 'Reader', email: `${reader}@example.com` })
+
+            for (const space of [home, away])
+              yield* db
+                .insert(members)
+                .values({ id: `${space.id}-${reader}`, organizationId: space.id, userId: reader, createdAt: now })
+          })
         )
 
-      expect(yield* queued(placed)).toMatchObject([{ position: 2, reason: 'behind 1 Run queued earlier' }])
-      expect(yield* queued(myDev)).toMatchObject([{ position: 2, reason: 'behind 1 Run queued earlier' }])
-      expect(yield* queued(otherTeams)).toMatchObject([{ position: 1 }])
+        const asReader = queuedOf(awayRun).pipe(Effect.provideService(TeamReader, { person: reader }))
+
+        const caveat = {
+          position: 1,
+          reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+        }
+
+        expect(yield* run(asReader)).toMatchObject([caveat])
+
+        const privateRun = yield* run(openRun(away, hoursAgo(4), { teamId: privateTeam }))
+        yield* run(orchestrate(away, privateRun, privateTeam))
+
+        expect(yield* run(asReader)).toMatchObject([caveat])
+      })
+  )
+
+  it.live(
+    'places a Verification in the one queue of a personal Runner that serves two Workspaces, and claims first the one queued first',
+    () =>
+      Effect.gen(function* () {
+        const home = yield* run(workspace)
+        const away = yield* run(workspace)
+        const startedAt = hoursAgo(3)
+
+        const awayRun = yield* run(verifying(away, startedAt))
+        const homeRun = yield* run(verifying(home, startedAt))
+        const busy = yield* run(openRun(home, hoursAgo(4)))
+        const busyStep = yield* run(agentStep(home, busy))
+
+        yield* run(sharePersonalRunner(home, away))
+        yield* run(limitReplica(home, 1))
+
+        const { claim } = personalRunner(home)
+
+        expect(yield* run(claim)).toBe(busyStep)
+
+        const [awayVerification] = yield* run(queuedOf(awayRun))
+        const [homeVerification] = yield* run(queuedOf(homeRun))
+
+        // One Runner serves both Workspaces, so both Verifications are in its one queue, the one queued first ahead.
+        expect(awayVerification).toMatchObject({ position: 1, reason: expect.stringMatching(/^next in line/u) })
+        expect(homeVerification).toMatchObject({
+          position: 2,
+          reason: expect.stringMatching(/^behind 1 Run queued earlier/u)
+        })
+
+        yield* run(complete(busyStep))
+
+        expect(yield* run(claim)).toBe(awayVerification?.workUnitId)
+        expect(yield* run(queuedOf(homeRun))).toMatchObject([
+          { position: 1, reason: expect.stringMatching(/^next in line/u) }
+        ])
+
+        yield* run(complete(awayVerification?.workUnitId ?? ''))
+
+        expect(yield* run(claim)).toBe(homeVerification?.workUnitId)
+      })
+  )
+
+  it.live(
+    "keeps another Workspace's work out of the place a reader sees there, and says its Runner may claim work they cannot see",
+    () =>
+      Effect.gen(function* () {
+        const home = yield* run(workspace)
+        const away = yield* run(workspace)
+        const startedAt = hoursAgo(3)
+
+        yield* run(verifying(away, startedAt))
+        const homeRun = yield* run(verifying(home, startedAt))
+
+        yield* run(sharePersonalRunner(home, away))
+
+        const homeMember = `${home.id}-reader`
+
+        yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+
+            yield* db.insert(users).values({ id: homeMember, name: 'Reader', email: `${homeMember}@example.com` })
+            yield* db.insert(members).values({
+              id: `${homeMember}-member`,
+              organizationId: home.id,
+              userId: homeMember,
+              createdAt: toDate(wallClockMillis())
+            })
+          })
+        )
+
+        expect(
+          yield* run(queuedOf(homeRun).pipe(Effect.provideService(TeamReader, { person: homeMember })))
+        ).toMatchObject([
+          {
+            position: 1,
+            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+          }
+        ])
+        // Its owner, a member of both, sees the one queue.
+        expect(
+          yield* run(queuedOf(homeRun).pipe(Effect.provideService(TeamReader, { person: 'user-1' })))
+        ).toMatchObject([{ position: 2, reason: 'behind 1 Run queued earlier' }])
+      })
+  )
+
+  it.live("leaves another Workspace's work out of a Run's place while the one Runner they share takes no work", () =>
+    Effect.gen(function* () {
+      const home = yield* run(workspace)
+      const away = yield* run(workspace)
+
+      const homeRun = yield* run(verifying(home, hoursAgo(4)))
+      const awayRun = yield* run(verifying(away, hoursAgo(3)))
+
+      yield* run(sharePersonalRunner(home, away, { awayRunner: 'active' }))
+
+      expect(yield* run(queuedOf(awayRun))).toMatchObject([{ position: 2 }])
+
+      yield* updateReplica(home, { drainState: 'draining' })
+
+      expect(yield* run(queuedOf(awayRun))).toMatchObject([
+        { position: 1, reason: 'next in line for a free Runner slot' }
+      ])
+      expect(yield* run(queuedOf(homeRun))).toMatchObject([{ position: 1 }])
     })
   )
 

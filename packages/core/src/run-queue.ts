@@ -22,6 +22,10 @@ export const claimRankOf = (stored: number, ships: boolean): ClaimRank =>
 export interface ClaimOrdered {
   readonly id: string
   readonly rank: ClaimRank
+  /** The stored `claim_rank`, which still orders work of one kind within `shipping`, as its claim does. */
+  readonly claimRank?: number
+  /** The kind of Work Unit: a claim takes each kind's first by `claim_rank`, then the first of those heads. */
+  readonly kind?: string
   /** `agedUrgency`: 1 urgent to 5 for no priority. */
   readonly urgency: number
   /** The Run's Task priority, which orders before aged urgency so waiting never takes work past a more urgent Task. */
@@ -69,6 +73,32 @@ export const compareClaimOrder = (a: ClaimOrdered, b: ClaimOrdered) =>
   a.rootRunCreatedAt.getTime() - b.rootRunCreatedAt.getTime() ||
   a.createdAt.getTime() - b.createdAt.getTime() ||
   a.id.localeCompare(b.id)
+
+/** `claimOrderBy`: the order one kind's claim reads, its stored rank first within `shipping`. */
+const compareWithinKind = (a: ClaimOrdered, b: ClaimOrdered) =>
+  ClaimRanks.indexOf(a.rank) - ClaimRanks.indexOf(b.rank) ||
+  (a.claimRank ?? 0) - (b.claimRank ?? 0) ||
+  compareClaimOrder(a, b)
+
+/** The order a Runner claims `queue` in: each kind in its own claim's order, the first of their heads taken each time. */
+export const claimSequence = <Work extends ClaimOrdered>(queue: readonly Work[]): readonly Work[] => {
+  const kinds = new Map<string | undefined, Work[]>()
+
+  for (const work of queue) kinds.set(work.kind, [...(kinds.get(work.kind) ?? []), work])
+
+  const lanes = [...kinds.values()].map(lane => lane.toSorted(compareWithinKind))
+  const sequence: Work[] = []
+
+  for (;;) {
+    const next = lanes
+      .flatMap(lane => (lane[0] === undefined ? [] : [{ lane, head: lane[0] }]))
+      .toSorted((a, b) => compareClaimOrder(a.head, b.head))[0]
+
+    if (next === undefined) return sequence
+    next.lane.shift()
+    sequence.push(next.head)
+  }
+}
 
 export interface QueuePlace {
   /** 1 plus the other Runs with work ahead of it. */
@@ -215,6 +245,10 @@ const agedAt = (queue: readonly QueuedWork[], now: Date): readonly Aged[] =>
 
 const aheadKind = (ahead: Aged, place: Aged): AheadKind => {
   if (ahead.rank !== place.rank && ahead.rank !== 'new') return ahead.rank
+  const storedAhead = StoredClaimRanks[ahead.claimRank ?? 0]
+
+  if ((ahead.claimRank ?? 0) < (place.claimRank ?? 0) && storedAhead !== undefined && storedAhead !== 'new')
+    return storedAhead
 
   if (ahead.priority < place.priority) return 'urgent'
 
@@ -235,12 +269,11 @@ const movesUpAt = (queue: readonly QueuedWork[], place: QueuedWork, runsAhead: R
     .toSorted((a, b) => a - b)
     .map(time => new Date(time))
     .find(at => {
-      const aged = agedAt(queue, at)
-      const me = aged.find(work => work.id === place.id)
+      const sequence = claimSequence(agedAt(queue, at))
+      const mine = sequence.findIndex(work => work.id === place.id)
 
       return (
-        me !== undefined &&
-        [...runsAhead].some(runId => aged.every(work => work.runId !== runId || compareClaimOrder(work, me) > 0))
+        mine >= 0 && [...runsAhead].some(runId => sequence.every((work, index) => work.runId !== runId || index > mine))
       )
     })
 }
@@ -269,7 +302,7 @@ const reasonFor = (ahead: ReadonlyMap<AheadKind, number>) => {
  * takes it ahead of one of them.
  */
 export const queuePlaces = (now: Date, queue: readonly QueuedWork[]): ReadonlyMap<string, QueuePlace> => {
-  const ordered = agedAt(queue, now).toSorted(compareClaimOrder)
+  const ordered = claimSequence(agedAt(queue, now))
 
   return new Map(
     ordered.map((place, index) => {
@@ -413,6 +446,10 @@ export const slotsHeldWords = (full: readonly FullRunner[]) =>
         `the ${slotWords(runner)} of Runner "${runner.name}" ${runner.slots === 1 ? 'is' : 'are'} held by ${runsWords(runner.runs)}`
     )
   )
+
+/** Why a place may not be next: `runners` also claim work the reader cannot see, which stays uncounted. */
+export const unseenWorkWords = (runners: readonly string[]) =>
+  `${runners.length === 1 ? 'Runner' : 'Runners'} ${listed(runners.map(name => `"${name}"`))} may first claim work you cannot see`
 
 /** A place's reason, with the Runs that hold the slots it waits for when every Runner able to run it is full. */
 export const reasonWithSlotsHeld = (reason: string, full: readonly FullRunner[]) =>

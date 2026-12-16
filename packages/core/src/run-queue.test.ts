@@ -33,6 +33,26 @@ const ordered = (queue: readonly QueuedWork[]) =>
   queue.map(entry => ({ ...entry, urgency: agedUrgency(entry, now) })).toSorted(compareClaimOrder)
 
 describe('the claim order', () => {
+  test("orders one kind's shipping work by its stored rank, and the heads of each kind as the claim order does", () => {
+    const firstTurn = work('first-turn', {
+      kind: 'orchestration',
+      rank: 'shipping',
+      claimRank: 2,
+      rootRunCreatedAt: hoursAgo(5),
+      createdAt: hoursAgo(5)
+    })
+
+    const resumed = { ...firstTurn, id: 'resumed', runId: 'resumed', claimRank: 0, rootRunCreatedAt: hoursAgo(1) }
+
+    expect(queuePlaces(now, [firstTurn, resumed]).get('first-turn')).toEqual({
+      position: 2,
+      reason: 'behind 1 Run already in progress'
+    })
+    expect(queuePlaces(now, [firstTurn, { ...resumed, kind: 'agent_step' }]).get('first-turn')).toMatchObject({
+      position: 1
+    })
+  })
+
   test('raises a queued Run a priority level for each period its Team sets that it has waited, up to urgent', () => {
     const queued = { priority: 5, hoursPerPriorityLevel: 2, createdAt: hoursAgo(5) }
 
