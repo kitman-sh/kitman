@@ -16,6 +16,7 @@ const row = (tree: string, status: 'passed' | 'failed') => ({
   verificationId: 'verification-0',
   status,
   exitCode: status === 'passed' ? 0 : 1,
+  outputTail: status === 'passed' ? 'ok' : '(fail) store > saves',
   testsJson: null
 })
 
@@ -46,6 +47,14 @@ describe("a verify Step's check at the baseline tree", () => {
         preExisting: true
       })
       expect(yield* checkedAt([failedOnHead])).toEqual({ baseline: undefined, preExisting: false })
+      // An approved check broken alike on both trees stays pre-existing, though its runner ran no test.
+      expect(
+        yield* checkedAt([failedOnHead, { ...row('base', 'failed'), outputTail: 'Ran 0 tests across 1 file.' }])
+      ).toEqual({ baseline: 'failed', preExisting: true })
+      expect(yield* checkedAt([failedOnHead, { ...row('base', 'failed'), exitCode: 127 }])).toEqual({
+        baseline: 'failed',
+        preExisting: false
+      })
       expect(yield* checkedAt([failedOnHead, row('base', 'passed')], null)).toEqual({
         baseline: undefined,
         preExisting: false

@@ -360,6 +360,50 @@ export const checkTests = (reports: readonly string[], printed: readonly string[
   }
 }
 
+/** What vitest, bun, jest, pytest, go and cargo print when a run collected no test or none ran. */
+const noTestsRan = [
+  /^\s*Tests\s+no tests\b/mu,
+  /No test files found/u,
+  /^Ran 0 tests\b/mu,
+  /^# Unhandled error between tests$/mu,
+  /did not match any test files/u,
+  /^Test filter .* had no matches/mu,
+  /\bmatched 0 tests\b/u,
+  /No tests found/u,
+  /\bno tests ran\b/u,
+  /errors? during collection/u,
+  /no tests to run/u,
+  /^running 0 tests$/mu
+]
+
+/** What bun, vitest, jest, pytest, cargo and go print for tests that passed. */
+const testsPassed = [
+  /^\s*[1-9]\d* pass$/mu,
+  /\b[1-9]\d* passed\b/u,
+  /^--- PASS/mu,
+  /^ok\s+\S+\s+(?:[\d.]+s|\(cached\))\s*$/mu
+]
+
+/** vitest names a test file that failed to load by its path alone. */
+const isFileName = (name: string) => /^\S+\.\w+$/u.test(name)
+
+/**
+ * A run that ran no test: its reports hold none that ran, or its output says none ran, shows no test passing and names no
+ * failed test but a file that failed to load. Its outcome shows nothing of what the tests check.
+ */
+export const ranNoTests = (run: { readonly outputTail: string; readonly tests: CheckTests | null | undefined }) => {
+  const tests = run.tests ?? undefined
+
+  if (tests !== undefined && tests.reports > 0) return tests.passed + tests.failed === 0
+  const output = run.outputTail.replaceAll(ansiColours, '')
+
+  return (
+    noTestsRan.some(pattern => pattern.test(output)) &&
+    !testsPassed.some(pattern => pattern.test(output)) &&
+    (tests?.failedTests ?? []).every(isFileName)
+  )
+}
+
 /** The head's tests verify never ran: skipped there, while the baseline ran them or did not have them. */
 export type TestsNotRun = {
   /** Skipped on the head, and ran on the baseline. */

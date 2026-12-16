@@ -1974,6 +1974,94 @@ describe('build', () => {
       })
     ))
 
+  it('does not take a continued branch head that already holds the fix as the tree before it (KIT-912)', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, {
+          context: {
+            continuing: {
+              changeRequestId: 'cr-1',
+              number: '7',
+              url: 'https://code.example/acme/app/pull/7',
+              branch: 'kitman/KIT-7/run-1',
+              targetBranch: 'main',
+              lastRunId: 'run-1',
+              lastRunStatus: 'failed'
+            }
+          },
+          input: { taskId: 'task-1', outcome: 'bug', land: false },
+          outputs: {
+            ...synced,
+            // The branch has a commit with the test and not the fix, but the agent names no revision.
+            'reproduced/reproduce': { check: regression, summary: 'The earlier Run added it' },
+            'implemented/implement': { ...implemented, criteria: [] },
+            'implemented/criteria': { criteria: [] }
+          },
+          verifications: {
+            'reproduced/verify': verified('r-fixed', [check('regression', 'passed')]),
+            'rallied/reviewed/verify': verified('r-fixed', [check('regression', 'passed')])
+          },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities: host().activities
+        })
+
+        const reproducedVisit = run.visits.find(visit => visit.step === 'reproduced')
+
+        expect(
+          reproducedVisit?.status === 'succeeded' &&
+            reproducedVisit.outcome === 'Reproduced' &&
+            JSON.stringify(reproducedVisit.result).includes('"name":"regression"') &&
+            JSON.stringify(reproducedVisit.result).includes('"status":"passed"')
+        ).toBe(false)
+        expect(JSON.stringify(Exit.isSuccess(run.result) ? run.result.value : null)).not.toContain(
+          'does not fail on the base tree'
+        )
+      })
+    ))
+
+  it('asks for the commit before the fix when a continued branch head passes the reproducing check, and settles on it (KIT-912)', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, {
+          context: {
+            continuing: {
+              changeRequestId: 'cr-1',
+              number: '7',
+              url: 'https://code.example/acme/app/pull/7',
+              branch: 'kitman/KIT-7/run-1',
+              targetBranch: 'main',
+              lastRunId: 'run-1',
+              lastRunStatus: 'failed'
+            }
+          },
+          input: { taskId: 'task-1', outcome: 'bug', land: false },
+          outputs: {
+            ...synced,
+            'reproduced/reproduce': { check: regression, summary: 'The earlier Run added it' },
+            'reproduced/before': { revision: 'r-test' },
+            'implemented/implement': { ...implemented, criteria: [] },
+            'implemented/criteria': { criteria: [] }
+          },
+          verifications: {
+            'reproduced/verify': verified('r-fixed', [check('regression', 'passed')]),
+            'reproduced/verify-before': verified('r-test', [check('regression', 'failed')]),
+            'rallied/reviewed/verify': verified('r-fixed', [check('regression', 'passed')])
+          },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities: host().activities
+        })
+
+        expect(run.agentLaunches.find(launch => launch.step === 'reproduced/before')?.prompt).toContain(
+          '`regression` passed on the branch head, tree tree-r-fixed'
+        )
+        expect(run.verifyLaunches.find(launch => launch.step === 'reproduced/verify-before')).toMatchObject({
+          revision: 'r-test',
+          extra: [regression]
+        })
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true, unsettled: [] })
+      })
+    ))
+
   it('runs the checks the agent suggests on a repository with none approved, and labels them in the ChangeRequest', () =>
     Effect.runPromise(
       Effect.gen(function* () {

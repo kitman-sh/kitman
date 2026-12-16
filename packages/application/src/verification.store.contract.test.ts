@@ -1679,6 +1679,35 @@ contract('Evidence against Postgres', () => {
           checks: [{ name: 'new-example', status: 'failed', preExisting: false }]
         })
 
+        // A test run under a runner its package does not use errors before any test, which shows no bug (KIT-912).
+        const wrongRunner = {
+          name: 'wrong-runner',
+          command: 'bunx vitest run src/pm-mission.test.ts',
+          workingDirectory: 'kits/software-engineering'
+        }
+
+        const ranNone = yield* extraAt('wrong-runner', wrongRunner, {
+          ...failed(wrongRunner.name, wrongRunner.command),
+          outputTail: ' Test Files  1 failed (1)\n      Tests  no tests'
+        })
+
+        expect(ranNone.result).toMatchObject({
+          passed: false,
+          checks: [{ name: 'wrong-runner', status: 'failed', suggested: true, notStarted: true }]
+        })
+
+        // A filter that matches no test exits 0 under go, and still ran none.
+        const noMatch = { name: 'no-match', command: 'go test -run TestMissing ./...', workingDirectory: 'examples/go' }
+
+        const matchedNone = yield* extraAt('no-match', noMatch, {
+          ...passed(noMatch.name, noMatch.command),
+          outputTail: 'testing: warning: no tests to run\nPASS\nok  \texample.com/pm\t0.002s [no tests to run]'
+        })
+
+        expect(matchedNone.result).toMatchObject({
+          checks: [{ name: 'no-match', status: 'passed', suggested: true, notStarted: true }]
+        })
+
         const missing = { name: 'missing', command: 'kitman-missing' }
 
         const unstarted = yield* extraAt('missing', missing, {

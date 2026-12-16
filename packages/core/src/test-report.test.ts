@@ -5,6 +5,7 @@ import {
   failedTestsOf,
   isTestReportName,
   junitTestCases,
+  ranNoTests,
   reportedTestId,
   storableTestId,
   storableTests,
@@ -542,5 +543,99 @@ describe('testsNotRun', () => {
     expect(stored.every(id => !/\0|\p{Cs}/u.test(id))).toBe(true)
     expect(storableTestId('s > ab')).toBe('s > ab')
     expect(storableTestId('s > \u{1f600}')).toBe('s > \u{1f600}')
+  })
+})
+
+describe('ranNoTests', () => {
+  const none = checkTests([])
+
+  test('tells a run that errored before any test, or matched none, from one whose tests failed', () => {
+    const loadError = [
+      ' FAIL  src/pm-mission.test.ts [ src/pm-mission.test.ts ]',
+      'Error: Cannot use describe() outside of the test runner. Run "bun test" to run tests.',
+      ' Test Files  1 failed (1)',
+      '      Tests  no tests'
+    ].join('\n')
+
+    expect(ranNoTests({ outputTail: loadError, tests: { ...none, failedTests: ['src/pm-mission.test.ts'] } })).toBe(
+      true
+    )
+    expect(ranNoTests({ outputTail: 'No test files found, exiting with code 1', tests: none })).toBe(true)
+    expect(ranNoTests({ outputTail: ' 0 pass\n 0 fail\nRan 0 tests across 1 file. [12.00ms]', tests: none })).toBe(true)
+    expect(ranNoTests({ outputTail: 'No tests found, exiting with code 1', tests: none })).toBe(true)
+    expect(ranNoTests({ outputTail: '============ no tests ran in 0.01s ============', tests: none })).toBe(true)
+    expect(ranNoTests({ outputTail: 'testing: warning: no tests to run', tests: none })).toBe(true)
+    expect(
+      ranNoTests({
+        outputTail:
+          'load.test.ts:\n\n# Unhandled error between tests\nerror: boom\n\n 0 pass\n 1 fail\n 1 error\nRan 1 test across 1 file.',
+        tests: none
+      })
+    ).toBe(true)
+    expect(
+      ranNoTests({
+        outputTail: 'The following filters did not match any test files in --cwd="/repo":\n src/missing.test.ts',
+        tests: none
+      })
+    ).toBe(true)
+    expect(
+      ranNoTests({ outputTail: 'Test filter "./missing.test.ts" had no matches in --cwd="/repo"', tests: none })
+    ).toBe(true)
+    expect(ranNoTests({ outputTail: 'error: regex "nomatch" matched 0 tests. Searched 1 file', tests: none })).toBe(
+      true
+    )
+
+    expect(
+      ranNoTests({
+        outputTail: '(fail) pm mission > reads and does not act\n 0 pass\n 1 fail\nRan 1 test across 1 file.',
+        tests: { ...none, failedTests: ['pm mission > reads and does not act'] }
+      })
+    ).toBe(false)
+    expect(ranNoTests({ outputTail: 'FAIL', tests: none })).toBe(false)
+  })
+
+  test('reads JUnit reports that hold no test that ran as none run, whatever the output says', () => {
+    const skippedOnly = checkTests(['<testcase classname="a.test.ts" name="needs root"><skipped/></testcase>'])
+    const ranOne = checkTests(['<testcase classname="a.test.ts" name="runs"><failure/></testcase>'])
+
+    expect(ranNoTests({ outputTail: 'FAIL', tests: skippedOnly })).toBe(true)
+    expect(ranNoTests({ outputTail: 'Ran 0 tests across 1 file.', tests: ranOne })).toBe(false)
+  })
+
+  test('reads a run that exited 0 having run no test as none run', () => {
+    expect(ranNoTests({ outputTail: 'PASS\nok  \texample.com/pm\t0.002s [no tests to run]', tests: none })).toBe(true)
+    expect(ranNoTests({ outputTail: 'running 0 tests\n\ntest result: ok. 0 passed; 0 failed', tests: none })).toBe(true)
+    expect(ranNoTests({ outputTail: ' Test Files  no tests\n      Tests  no tests', tests: none })).toBe(true)
+  })
+
+  test('does not take a run where some test passed for none run', () => {
+    expect(
+      ranNoTests({
+        outputTail: 'ok  \texample.com/a\t0.002s [no tests to run]\nok  \texample.com/b\t0.004s',
+        tests: none
+      })
+    ).toBe(false)
+    expect(
+      ranNoTests({
+        outputTail:
+          'running 2 tests\ntest result: ok. 2 passed; 0 failed\n\nrunning 0 tests\ntest result: ok. 0 passed',
+        tests: none
+      })
+    ).toBe(false)
+    expect(
+      ranNoTests({
+        outputTail: '# Unhandled error between tests\nerror: boom\n 3 pass\n 1 fail\n 1 error',
+        tests: none
+      })
+    ).toBe(false)
+  })
+
+  test('does not take a test failure for none run where a workspace of the same run had no tests', () => {
+    expect(
+      ranNoTests({
+        outputTail: 'Ran 0 tests across 0 files.\n(fail) store > saves\nRan 3 tests across 1 file.',
+        tests: { ...none, failedTests: ['store > saves'] }
+      })
+    ).toBe(false)
   })
 })

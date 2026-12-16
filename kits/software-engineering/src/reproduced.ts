@@ -16,7 +16,7 @@ const ReproducingTest = Schema.Struct({
 })
 
 const reproducingCheckGuidance =
-  'Give in `check` the command that runs only that test, with a `name` of letters, digits, `.`, `_`, `:` and `-` that no approved verification of the repository has, unless it is exactly that approved check. Kitman runs it before the fix, where it must fail, and on every head after, where it must pass.'
+  "Give in `check` the command that runs only that test with the runner its package's test script uses, with a `name` of letters, digits, `.`, `_`, `:` and `-` that no approved verification of the repository has, unless it is exactly that approved check. Kitman runs it before the fix, where it must fail, and on every head after, where it must pass."
 
 const reproducePrompt = (task: string) =>
   [
@@ -31,6 +31,18 @@ const reproducedOnBranchPrompt = (task: string) =>
     'Find the commit on this branch where the test reproducing the bug was in place and the fix was not yet, and give it as `revision`. Change nothing.',
     'If no commit on the branch has the reproducing test without the fix, add a test that fails on the branch head now, change nothing else, and give no `revision`.',
     reproducingCheckGuidance
+  ].join('\n\n')
+
+const ReproducingRevision = Schema.Struct({
+  /** The branch's commit where the reproducing test is in place and the fix is not yet. */
+  revision: Schema.optional(Schema.String)
+})
+
+const passedOnHeadPrompt = (check: typeof SuggestedCheck.Type, tree: string) =>
+  [
+    `\`${check.name}\` passed on the branch head, tree ${tree}, so the head already holds the fix and is not the tree before it.`,
+    'Find the commit on this branch where the test reproducing the bug is in place and the fix is not yet, and give it as `revision`. Change nothing.',
+    'Give no `revision` only if no commit on the branch has that test without the fix.'
   ].join('\n\n')
 
 /**
@@ -70,13 +82,13 @@ export const reproduced = step('reproduced', {
 
       const task = taskOf(words)
 
-      const { check, revision } = yield* implementer('reproduce', {
+      const { check, revision: named } = yield* implementer('reproduce', {
         prompt: continuing === undefined ? reproducePrompt(task) : reproducedOnBranchPrompt(task),
         output: ReproducingTest
       })
 
       // A reproducing check that did not start has not shown the bug, so it is refused rather than counted as failing.
-      const verifyAt = (name: string, reproducing: typeof SuggestedCheck.Type) =>
+      const verifyAt = (name: string, reproducing: typeof SuggestedCheck.Type, revision = named) =>
         verify(name, { ...(revision === undefined ? undefined : { revision }), extra: [reproducing] }).pipe(
           Effect.flatMap(base => {
             const refusal = unstartedRefusal(name, base, [reproducing])
@@ -87,7 +99,7 @@ export const reproduced = step('reproduced', {
           })
         )
 
-      return yield* verifyAt('verify', check).pipe(
+      const found = yield* verifyAt('verify', check).pipe(
         Effect.catchTag('StepFailed', error =>
           refusedCheck(error)
             ? Effect.gen(function* () {
@@ -103,5 +115,20 @@ export const reproduced = step('reproduced', {
             : Effect.fail(error)
         )
       )
+
+      // Continuing, a check that passes on the head it ran on proves nothing: the earlier Run's fix may be there.
+      const passedOnHead =
+        continuing !== undefined &&
+        named === undefined &&
+        found.base.checks.some(entry => entry.name === found.check.name && entry.status === 'passed')
+
+      if (!passedOnHead) return found
+
+      const { revision } = yield* implementer('before', {
+        prompt: passedOnHeadPrompt(found.check, found.base.tree),
+        output: ReproducingRevision
+      })
+
+      return revision === undefined ? found : yield* verifyAt('verify-before', found.check, revision)
     })
 })

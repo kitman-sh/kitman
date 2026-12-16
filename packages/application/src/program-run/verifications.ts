@@ -20,6 +20,7 @@ import {
   type VerificationEvidence,
   type VerificationEnvironment,
   journalSuccess,
+  ranNoTests,
   storableTests,
   testsNotRun,
   type TestsNotRun,
@@ -1427,8 +1428,13 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
   })
 
 // A shell exits 126 for a command it cannot execute and 127 for one it cannot find.
-const notStarted = (evidence: Pick<typeof verificationEvidence.$inferSelect, 'exitCode'>) =>
+const couldNotStart = (evidence: Pick<typeof verificationEvidence.$inferSelect, 'exitCode'>) =>
   evidence.exitCode === 126 || evidence.exitCode === 127
+
+// A check an agent named ran no test when it could not start, or its runner ran none, whether or not it exited 0.
+const notStarted = (
+  evidence: Pick<typeof verificationEvidence.$inferSelect, 'exitCode' | 'outputTail' | 'testsJson'>
+) => couldNotStart(evidence) || ranNoTests({ outputTail: evidence.outputTail, tests: evidence.testsJson })
 
 /**
  * Each approved check's evidence at the head tree; a failure the baseline tree shares, where it started, is pre-existing,
@@ -1478,7 +1484,7 @@ export const verificationChecks = (
       return {
         check,
         head,
-        preExisting: head?.status === 'failed' && baseline?.status === 'failed' && !notStarted(baseline),
+        preExisting: head?.status === 'failed' && baseline?.status === 'failed' && !couldNotStart(baseline),
         ...(baseline === undefined ? undefined : { baseline: baseline.status }),
         notRun: testsNotRun(head?.testsJson ?? undefined, baseline?.testsJson ?? undefined, ranAtHead)
       }
@@ -1520,7 +1526,9 @@ const verifyResult = (
                 ? { outputTail: head.outputTail, ...failedTestsField(head) }
                 : environmentFailureField(head)),
               ...(check.suggested === true ? { suggested: true } : undefined),
-              ...(check.suggested === true && notStarted(head) ? { notStarted: true } : undefined),
+              ...(check.suggested === true && notStarted(head)
+                ? { notStarted: true, outputTail: head.outputTail }
+                : undefined),
               ...notRunFields(notRun)
             }
           ]

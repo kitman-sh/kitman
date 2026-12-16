@@ -21,7 +21,7 @@ export const EvidenceCheck = Schema.Struct({
   failedTests: Schema.optionalKey(Schema.Array(Schema.String)),
   /** An agent suggested it because the repository has none approved; a person should check it. */
   suggested: Schema.optionalKey(Schema.Boolean),
-  /** An agent named it and its command could not start on this tree, such as a program that is not installed. */
+  /** An agent named it and it ran no test on this tree: its command could not start, or its runner found no test. */
   notStarted: Schema.optionalKey(Schema.Boolean),
   /** Tests its JUnit reports show ran on the baseline and were skipped on this tree. */
   skippedSinceBaseline: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -180,14 +180,18 @@ const bugReasons = (input: EvidenceGateInput) => {
   return [
     ...(base.found === undefined
       ? [base.reason]
-      : base.found.status === 'failed'
-        ? []
-        : [`${base.found.name} does not fail on the base tree ${input.base?.tree}, so the bug is not reproduced`]),
+      : base.found.notStarted === true
+        ? [`${base.found.name} did not run a test on the base tree ${input.base?.tree}, so the bug is not reproduced`]
+        : base.found.status === 'failed'
+          ? []
+          : [`${base.found.name} does not fail on the base tree ${input.base?.tree}, so the bug is not reproduced`]),
     ...(head.found === undefined
       ? [head.reason]
-      : head.found.status === 'passed'
-        ? []
-        : [failsOn('head', head.found, input.head?.tree)])
+      : head.found.notStarted === true
+        ? [`${head.found.name} did not run a test on the head tree ${input.head?.tree}, so the fix is not shown`]
+        : head.found.status === 'passed'
+          ? []
+          : [failsOn('head', head.found, input.head?.tree)])
   ]
 }
 

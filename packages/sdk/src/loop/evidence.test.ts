@@ -139,6 +139,29 @@ describe('evidenceGate', () => {
     })
   )
 
+  it.effect('bug does not settle on a reproducing check that ran no test on the base', () =>
+    Effect.gen(function* () {
+      expect(
+        yield* gate('bug', {
+          base: result('base', { ...check('repro', 'failed'), suggested: true, notStarted: true }),
+          head: result('head', check('repro', 'passed'))
+        })
+      ).toEqual({
+        settled: false,
+        reasons: ['repro did not run a test on the base tree tree-base, so the bug is not reproduced']
+      })
+      expect(
+        yield* gate('bug', {
+          base: result('base', check('repro', 'failed')),
+          head: result('head', { ...check('repro', 'passed'), suggested: true, notStarted: true })
+        })
+      ).toEqual({
+        settled: false,
+        reasons: ['repro did not run a test on the head tree tree-head, so the fix is not shown']
+      })
+    })
+  )
+
   it.effect('bug settles when the reproducing check fails on the base and passes on the head', () =>
     Effect.gen(function* () {
       expect(
