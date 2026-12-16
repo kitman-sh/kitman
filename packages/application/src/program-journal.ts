@@ -168,7 +168,12 @@ export type AgentStepResult =
       /** What the Runner found the Run's write checkout changed. */
       readonly boundary?: BoundaryChange
     }
-  | { readonly status: 'failed' | 'canceled'; readonly reason: string }
+  | {
+      readonly status: 'failed' | 'canceled'
+      readonly reason: string
+      /** The error class the Runner failed the Step with, which tells why it failed without reading its reason. */
+      readonly code?: string
+    }
 
 /** The Run graph node a Step's journal name belongs to: each round of an agent Step's is its first's. */
 export const stepNode = (name: string) => {
@@ -236,7 +241,13 @@ export const settleAgentStep = (
       attempt.deferredName,
       result.status === 'completed'
         ? journalSuccess(result.output)
-        : journalFailure(JournalStepFailed.make({ step: attempt.stepKey, reason: result.reason })),
+        : journalFailure(
+            JournalStepFailed.make({
+              step: attempt.stepKey,
+              reason: result.reason,
+              ...(result.code === undefined ? undefined : { code: result.code })
+            })
+          ),
       now
     )
   })

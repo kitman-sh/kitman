@@ -234,6 +234,22 @@ describe('pm-mission and a failed Build', () => {
     ])
   })
 
+  it("does not retry a Build whose Step's work conflicts with its branch", async () => {
+    const ran = await run({
+      recordedEvents: [buildFailed({ errorClass: 'BranchConflict', step: 'implement' }), completed()]
+    })
+
+    expect(retries(ran)).toEqual([])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'not_retried',
+        subject: { type: 'run', id: 'build-1' },
+        reason:
+          'Not retried: BranchConflict in implement: its work conflicts with its branch, for a person to settle or rebase'
+      }
+    ])
+  })
+
   it('leaves a failed Run of another Loop alone', async () => {
     const ran = await run({ recordedEvents: [buildFailed({ loop: 'review' }), completed()] })
 

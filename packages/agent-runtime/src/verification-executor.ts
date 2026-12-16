@@ -53,7 +53,9 @@ import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as HttpClient from 'effect/http/HttpClient'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import {
+  BranchConflict,
   pushWork,
+  unfetchable,
   repositoryClone,
   runChange,
   runCheckouts,
@@ -2567,8 +2569,9 @@ export const verificationExecutor =
           return {
             status: 'failed',
             failureSummary: redactCredentials(
-              `What ${command.run} changed could not be pushed to ${command.branch}: ${pushed.failure.message}`
-            )
+              `What ${command.run} changed could not be pushed to ${command.branch}: ${pushed.failure.message}${pushed.failure instanceof BranchConflict ? ` ${unfetchable(pushed.failure)} The command starts again from the same base, so it conflicts again until the branch is settled.` : ''}`
+            ),
+            ...(pushed.failure instanceof BranchConflict ? { failureClass: 'BranchConflict' as const } : undefined)
           } satisfies WorkUnitOutcome
 
         // Without it Kitman records the boundary's rules as unchecked, never as passing.

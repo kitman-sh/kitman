@@ -203,6 +203,20 @@ describe('bug evidence', () => {
     expect(failureOf(verify)).toMatchObject({ stepKind: 'verify', harnessKind: 'none' })
   })
 
+  it('takes the error class a failed Step names as its code, and StepFailed for a code outside the catalog', () => {
+    const conflicted = failedRun([
+      settled(fixRound, { _tag: 'StepFailed', step: 'fix', reason: 'conflicts', code: 'BranchConflict' })
+    ])
+
+    expect(failureOf(conflicted)).toMatchObject({ stepKind: 'agent', errorClass: 'BranchConflict' })
+
+    const refused = failedRun([
+      settled(fixRound, { _tag: 'StepFailed', step: 'fix', reason: 'no', code: 'gate_not_ready' })
+    ])
+
+    expect(failureOf(refused)?.errorClass).toBe('StepFailed')
+  })
+
   it("uses the Run's failure code only when no Step failed", () => {
     expect(failureOf(failedRun([], { failureCode: 'StepFailed' }))?.errorClass).toBe('StepFailed')
   })

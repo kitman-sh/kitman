@@ -194,7 +194,12 @@ export interface VerificationsStore {
     lease: ProgramLease,
     outcome:
       | { readonly status: 'completed'; readonly evidence: VerificationEvidence }
-      | { readonly status: 'failed' | 'canceled'; readonly failureSummary: string }
+      | {
+          readonly status: 'failed' | 'canceled'
+          readonly failureSummary: string
+          /** The error class the Runner failed the Step with, which the Step's failure carries as its code. */
+          readonly failureClass?: 'BranchConflict'
+        }
   ) => Effect.Effect<void, Error>
 }
 
@@ -971,7 +976,13 @@ export const verificationsStore = ({
             tx,
             verification.runId,
             verification.deferredName,
-            journalFailure(JournalStepFailed.make({ step: verification.step, reason: failureSummary })),
+            journalFailure(
+              JournalStepFailed.make({
+                step: verification.step,
+                reason: failureSummary,
+                ...(outcome.failureClass === undefined ? undefined : { code: outcome.failureClass })
+              })
+            ),
             now
           )
         }

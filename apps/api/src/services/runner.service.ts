@@ -4744,6 +4744,9 @@ export const RunnerServiceLive = Layer.effect(
                       ...(input.outcome.status === 'failed' && input.outcome.harnessHold !== undefined
                         ? { harnessHold: input.outcome.harnessHold }
                         : undefined),
+                      ...(input.outcome.status === 'failed' && input.outcome.failureClass !== undefined
+                        ? { failureClass: input.outcome.failureClass }
+                        : undefined),
                       ...(input.outcome.status === 'failed' && input.outcome.harnessStarted === false
                         ? { harnessStarted: false as const }
                         : undefined),
@@ -4762,7 +4765,10 @@ export const RunnerServiceLive = Layer.effect(
                   ? { status: 'completed', evidence: input.outcome.evidence }
                   : {
                       status: input.outcome.status === 'canceled' ? 'canceled' : 'failed',
-                      failureSummary: input.outcome.failureSummary ?? `Verification ${input.outcome.status}`
+                      failureSummary: input.outcome.failureSummary ?? `Verification ${input.outcome.status}`,
+                      ...(input.outcome.status === 'failed' && input.outcome.failureClass !== undefined
+                        ? { failureClass: input.outcome.failureClass }
+                        : undefined)
                     }
               )
           }

@@ -17,7 +17,11 @@ export const decodeJournalExit = Schema.decodeUnknownEffect(JournalExit)
 export const journalSuccess = (value: Schema.Json) => Effect.runSync(encodeJournalExit(Exit.succeed(value)))
 
 /** The SDK's Step failure as the journal holds it, for a Step Kitman fails on a program's behalf. */
-export const JournalStepFailed = Schema.TaggedStruct('StepFailed', { step: Schema.String, reason: Schema.String })
+export const JournalStepFailed = Schema.TaggedStruct('StepFailed', {
+  step: Schema.String,
+  reason: Schema.String,
+  code: Schema.optionalKey(Schema.String)
+})
 
 /** The SDK's refusal of an agent's Output as the journal holds it. */
 export const JournalOutputInvalid = Schema.TaggedStruct('OutputInvalid', {

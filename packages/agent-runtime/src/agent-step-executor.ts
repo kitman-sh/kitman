@@ -108,6 +108,16 @@ const checkpointTransfer = { timeout: '5 minutes' } as const
 
 type RepoBinding = NonNullable<AgentStepWorkUnit['repoBinding']>
 
+/** What a checkout reads of the Step it is for. */
+type CheckoutWork = {
+  readonly runId: string
+  readonly id: string
+  readonly baseRevision?: string | undefined
+  readonly checkout?: AgentStepWorkUnit['checkout'] | undefined
+  readonly branch?: string | undefined
+  readonly runBaseRevision?: string | undefined
+}
+
 /** A forge credential Kitman issues for a RepoBinding's git transfers. */
 export type GitCredential = { readonly username: string; readonly password: string }
 
@@ -244,9 +254,65 @@ export const runCheckouts = (
           Exit.isSuccess
         )
 
+  /**
+   * Where a write Step on a branch the Run took over starts: the branch's head when it holds the Step's base, so commits
+   * pushed to it since the Run's last Step are not merged into the Step's work afterwards.
+   */
+  const startRevision = (repository: string, work: CheckoutWork, base: string) =>
+    Effect.gen(function* () {
+      if (work.checkout !== 'write' || work.branch === undefined || work.runBaseRevision !== `origin/${work.branch}`)
+        return base
+
+      const head = work.runBaseRevision
+
+      if (base === head) return base
+
+      const holdsBase = yield* Effect.exit(
+        runCommand('git', ['-C', repository, 'merge-base', '--is-ancestor', base, head])
+      )
+
+      return Exit.isSuccess(holdsBase) ? head : base
+    })
+
+  /**
+   * Fails when a checkpoint on a branch the Run took over started before the branch's head, so the Step starts from the
+   * head instead and its result applies cleanly; an unreachable forge keeps the checkpoint.
+   */
+  const refuseBehindBranch = (
+    repository: string,
+    work: CheckoutWork,
+    checkpoint: { readonly ref: string; readonly revision: string },
+    env: TransferEnv
+  ) =>
+    Effect.gen(function* () {
+      const { branch } = work
+
+      if (work.checkout !== 'write' || branch === undefined || work.runBaseRevision !== `origin/${branch}`) return
+
+      if (Exit.isFailure(yield* Effect.exit(fetch(repository, env)))) return
+
+      const holdsHead = yield* Effect.exit(
+        runCommand('git', [
+          '-C',
+          repository,
+          'merge-base',
+          '--is-ancestor',
+          `origin/${branch}`,
+          `${checkpoint.revision}^`
+        ])
+      )
+
+      if (Exit.isFailure(holdsHead))
+        return yield* new CheckpointBehindBranch({
+          ref: checkpoint.ref,
+          branch,
+          head: (yield* runCommand('git', ['-C', repository, 'rev-parse', `origin/${branch}`])).trim()
+        })
+    })
+
   /** Checks out the attempt's base revision, or the workspace a checkpoint holds. */
   const checkout = (
-    work: { readonly runId: string; readonly id: string; readonly baseRevision?: string | undefined },
+    work: CheckoutWork,
     repoBinding: RepoBinding,
     checkpoint?: { readonly ref: string; readonly revision: string }
   ) =>
@@ -278,7 +344,11 @@ export const runCheckouts = (
       yield* runCommand('git', ['-C', repository, 'worktree', 'prune'])
 
       if (checkpoint === undefined) {
-        const targetRevision = work.baseRevision ?? `origin/${repoBinding.defaultTargetBranch}`
+        const targetRevision = yield* startRevision(
+          repository,
+          work,
+          work.baseRevision ?? `origin/${repoBinding.defaultTargetBranch}`
+        )
 
         const seeded = yield* bases.seedWorktree({
           repository,
@@ -303,6 +373,7 @@ export const runCheckouts = (
         ...transfer,
         env
       })
+      yield* refuseBehindBranch(repository, work, checkpoint, env)
 
       const seededCheckpoint = yield* bases.seedWorktree({
         repository,
@@ -555,10 +626,85 @@ export const listenForSignals = (input: {
     Effect.forever
   )
 
+/** Unmerged porcelain statuses, by what conflicted. */
+const conflictKinds = new Map([
+  ['AA', 'both added'],
+  ['UU', 'both modified'],
+  ['DU', 'deleted by the Step'],
+  ['UD', 'deleted on the branch'],
+  ['AU', 'added by the Step'],
+  ['UA', 'added on the branch'],
+  ['DD', 'both deleted']
+])
+
+/** The most conflicted paths a summary names. */
+const conflictsNamed = 20
+
+/** The Step's commit conflicts with commits pushed to the branch it took over, so it cannot be pushed. */
+export class BranchConflict extends Data.TaggedError('BranchConflict')<{
+  readonly branch: string
+  readonly step: string
+  /** The Step's commit, which the replica's clone keeps. */
+  readonly ours: string
+  /** The branch's head on the forge. */
+  readonly theirs: string
+  readonly conflicts: readonly { readonly path: string; readonly kind: string }[]
+}> {
+  override get message() {
+    const named = this.conflicts.slice(0, conflictsNamed).map(({ path, kind }) => `${path} (${kind})`)
+    const more = this.conflicts.length - named.length
+
+    return [
+      `Step ${this.step}'s commit ${this.ours.slice(0, 12)} conflicts with ${this.theirs.slice(0, 12)}, the head of ${this.branch}, which moved since the Step started:`,
+      `${named.join(', ')}${more > 0 ? ` and ${more} more` : ''}.`,
+      'Kitman left the branch as it was; a person settles the conflict, or the branch is rebased.'
+    ].join(' ')
+  }
+}
+
+/** Says that a conflicting commit cannot be fetched: Kitman pushes nothing of it. */
+export const unfetchable = (conflict: BranchConflict) =>
+  `Commit ${conflict.ours.slice(0, 12)} is only in the Runner's clone, so it cannot be fetched.`
+
+/** A checkpoint on a branch the Run took over started before commits since pushed to the branch. */
+export class CheckpointBehindBranch extends Data.TaggedError('CheckpointBehindBranch')<{
+  readonly ref: string
+  readonly branch: string
+  readonly head: string
+}> {
+  override get message() {
+    return `Checkpoint ${this.ref} started before ${this.head.slice(0, 12)}, the head of ${this.branch}; the Step starts again from the head`
+  }
+}
+
+/** Ends a merge of the branch's head that conflicted, and fails with what conflicted; any other failure as it was. */
+const conflictOf = (
+  git: Git,
+  failed: Effect.Error<ReturnType<Git>>,
+  context: { readonly branch: string; readonly step: string; readonly ours: string }
+) =>
+  Effect.gen(function* () {
+    const status = (yield* git('status', '--porcelain=v1', '-z', '--untracked-files=no')).split('\0')
+
+    const conflicts = status.flatMap(entry => {
+      const kind = conflictKinds.get(entry.slice(0, 2))
+
+      return kind === undefined ? [] : [{ path: entry.slice(3), kind }]
+    })
+
+    if (conflicts.length === 0) return yield* failed
+
+    const theirs = (yield* git('rev-parse', 'MERGE_HEAD')).trim()
+
+    yield* git('merge', '--abort')
+
+    return yield* new BranchConflict({ ...context, theirs, conflicts })
+  })
+
 /**
  * Commits what the Step left and pushes it to the Run's branch; the revision is what the next Step starts from. A
  * branch the Run took over (`shared`), such as an open ChangeRequest's, is never force-pushed: commits someone pushed
- * meanwhile are merged in instead.
+ * meanwhile are merged in instead, and a conflict fails with `BranchConflict`.
  */
 export const pushWork = (worktree: string, branch: string, step: string, shared: boolean, env: TransferEnv) =>
   Effect.gen(function* () {
@@ -583,7 +729,17 @@ export const pushWork = (worktree: string, branch: string, step: string, shared:
         ...transfer,
         env
       })
-      yield* git('-c', 'user.name=Kitman', '-c', 'user.email=runner@kitman.invalid', 'merge', '--no-edit', 'FETCH_HEAD')
+      const ours = (yield* git('rev-parse', 'HEAD')).trim()
+
+      yield* git(
+        '-c',
+        'user.name=Kitman',
+        '-c',
+        'user.email=runner@kitman.invalid',
+        'merge',
+        '--no-edit',
+        'FETCH_HEAD'
+      ).pipe(Effect.catch(failed => conflictOf(git, failed, { branch, step, ours })))
       yield* push
     }
 
@@ -1536,13 +1692,27 @@ const stepAttempt =
           const mergeCommit =
             merge === undefined ? undefined : (yield* runCommand('git', ['-C', worktree, 'rev-parse', 'HEAD'])).trim()
 
-          const revision = yield* pushWork(
+          const pushed = yield* pushWork(
             worktree,
             branch,
             work.stepKey,
             sharedBranch(work),
             yield* checkouts.transferEnv(repoBinding)
-          )
+          ).pipe(Effect.catchTag('BranchConflict', conflict => Effect.succeed(conflict)))
+
+          if (pushed instanceof BranchConflict)
+            return {
+              status: 'failed',
+              failureSummary:
+                `${pushed.message} ${unfetchable(pushed)}${workCheckpoint === undefined ? '' : ` The Step's work up to its last checkpoint is at ${workCheckpoint}.`} A Step started again begins from the branch's head.`.slice(
+                  0,
+                  4_000
+                ),
+              failureClass: pushed._tag,
+              ...spent
+            } satisfies WorkUnitOutcome
+
+          const revision = pushed
 
           // Without it Kitman records the boundary's rules as unchecked, never as passing.
           const boundary = yield* runChange(
@@ -1636,7 +1806,8 @@ const stepAttempt =
               ? { home, confinedTo: writableSessions }
               : { home }
 
-      const storedSession = point?.session
+      // A conversation without the workspace it left would tell the agent its work is there when it is not.
+      const storedSession = saved !== undefined && restored === undefined ? undefined : point?.session
 
       const transcript =
         storedSession === undefined || adapter?.session?.resume === undefined || storedSession.harness !== adapter.id
@@ -1660,6 +1831,8 @@ const stepAttempt =
       // What Kitman last recorded; a checkpoint it refuses leaves this as it was. Coming back to this attempt's own ref,
       // that is the revision Kitman holds for it.
       let last: Checkpointed = saved?.ref === checkpointRef(work) ? saved : {}
+      // The checkpoint that holds this attempt's workspace; a refused one does not.
+      let workCheckpoint = restored === undefined ? undefined : saved?.ref
       const rolloutDirectories: RolloutDirectories = new Map()
       const sessionFiles = input.sessionFiles ?? harnessSessionFiles
       const checkpointTurn = Semaphore.makeUnsafe(1)
@@ -1736,6 +1909,8 @@ const stepAttempt =
             )
           )
         last = next
+
+        if (workspace !== undefined) workCheckpoint = workspace.ref
       }).pipe(saving => checkpointTurn.withPermit(saving))
 
       const checkpoint = takeCheckpoint.pipe(

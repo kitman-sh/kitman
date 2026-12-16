@@ -880,7 +880,9 @@ export const WorkUnitOutcome = Schema.Struct({
   tokens: Schema.optionalKey(AttemptTokens),
   /** The model an agent Step's Harness ran, as its session named it. */
   ranModel: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
-  failureSummary: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000)))
+  failureSummary: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000))),
+  /** The error class a failed Step failed with, when it is one only a person or a rebase settles. */
+  failureClass: Schema.optionalKey(Schema.Literal('BranchConflict'))
 })
 
 export const WorkUnitCompletion = Schema.Struct({

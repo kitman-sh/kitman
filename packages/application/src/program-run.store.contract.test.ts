@@ -1717,6 +1717,36 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
+  it.live('an agent Step the Runner failed with an error class fails its Step with that code', () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      const lease = leaseOf(yield* run(claimRun(admitted.id)))
+
+      yield* run(launchStep(lease, 'draft'))
+      yield* run(withStore(store => store.suspend(lease)))
+
+      const claimed = yield* run(claimStepOf(admitted.id, { replica: replicaB }))
+
+      yield* run(
+        withStore(store =>
+          store.completeAgentStep(stepLease(claimed), {
+            status: 'failed',
+            failureSummary: 'It conflicts with the branch',
+            failureClass: 'BranchConflict'
+          })
+        )
+      )
+
+      const { deferreds } = yield* run(withStore(store => store.journal(admitted.id)))
+
+      expect(Object.values(deferreds)).toEqual([
+        journalFailure(
+          JournalStepFailed.make({ step: 'draft', reason: 'It conflicts with the branch', code: 'BranchConflict' })
+        )
+      ])
+    })
+  )
+
   it.live('a Run that settles leaves none of its Questions open', () =>
     Effect.gen(function* () {
       const admitted = yield* run(admit())

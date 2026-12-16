@@ -264,8 +264,215 @@ describe('agentStepExecutor', () => {
           )
       })(taken('attempt-3')).pipe(Effect.exit)
 
-      expect(Exit.isFailure(conflicted)).toBe(true)
+      expect(Exit.isSuccess(conflicted) ? conflicted.value : conflicted).toMatchObject({
+        status: 'failed',
+        failureClass: 'BranchConflict'
+      })
       expect(yield* git('rev-parse', 'refs/heads/fix/theirs')).toBe(conflicting)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect(
+    'fails a Step whose work conflicts with the branch it took over, naming the conflicting files and the two commits',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const origin = yield* forge
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+        const git = (...args: string[]) => Effect.map(runCommand('git', ['-C', origin, ...args]), out => out.trim())
+
+        yield* git('update-ref', 'refs/heads/fix/theirs', 'refs/heads/main')
+
+        const blob = yield* Effect.map(
+          runCommand('sh', ['-c', `printf 'theirs\\n' | git -C '${origin}' hash-object -w --stdin`]),
+          out => out.trim()
+        )
+
+        const index = { GIT_INDEX_FILE: `${rootDir}/their-index` }
+        const indexed = (...args: string[]) => runCommand('git', ['-C', origin, ...args], { env: index })
+
+        yield* indexed('read-tree', 'refs/heads/fix/theirs')
+        yield* indexed('update-index', '--add', '--cacheinfo', `100644,${blob},ADDED.md`)
+
+        const theirHead = yield* git(
+          '-c',
+          'user.name=Someone',
+          '-c',
+          'user.email=someone@example.com',
+          'commit-tree',
+          '-p',
+          'refs/heads/fix/theirs',
+          '-m',
+          'Their commit',
+          (yield* indexed('write-tree')).trim()
+        )
+
+        const outcome = yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.succeed(submitted),
+          runAgent: (_work, worktree) =>
+            Effect.andThen(
+              git('update-ref', 'refs/heads/fix/theirs', theirHead).pipe(Effect.provide(BunServices.layer)),
+              fs.writeFileString(`${worktree}/ADDED.md`, 'ours\n').pipe(Effect.as({ status: 'finished' as const }))
+            )
+        })(
+          work(origin, {
+            branch: 'fix/theirs',
+            baseRevision: 'origin/fix/theirs',
+            runBaseRevision: 'origin/fix/theirs'
+          })
+        )
+
+        expect(outcome).toMatchObject({ status: 'failed', failureClass: 'BranchConflict' })
+
+        const summary = outcome.status === 'failed' ? (outcome.failureSummary ?? '') : ''
+
+        expect(summary).toContain('ADDED.md')
+        expect(summary).toContain(theirHead.slice(0, 7))
+
+        const clone = repositoryClone(rootDir, 'repo-1')
+
+        const ourCommits = yield* Effect.filter(
+          [...new Set(summary.match(/\b[0-9a-f]{7,40}\b/gu) ?? [])].filter(sha => !theirHead.startsWith(sha)),
+          sha =>
+            Effect.map(
+              Effect.exit(runCommand('git', ['-C', clone, 'show', `${sha}:ADDED.md`])),
+              shown => Exit.isSuccess(shown) && shown.value === 'ours\n'
+            )
+        )
+
+        expect(ourCommits).not.toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect(
+    "starts a write Step on a branch the Run took over from the branch's head, when it holds the Step's base",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const origin = yield* forge
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+        const seed = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-pusher-' })
+        const git = (...args: string[]) => Effect.map(runCommand('git', ['-C', seed, ...args]), out => out.trim())
+        const base = yield* Effect.map(runCommand('git', ['-C', origin, 'rev-parse', 'main']), out => out.trim())
+
+        yield* runCommand('git', ['clone', '--quiet', origin, seed])
+        yield* git('checkout', '-b', 'fix/theirs')
+        yield* fs.writeFileString(`${seed}/ADDED.md`, 'theirs\n')
+        yield* git('add', 'ADDED.md')
+        yield* git('-c', 'user.name=Someone', '-c', 'user.email=someone@example.com', 'commit', '-m', 'Their commit')
+        yield* git('push', '--quiet', 'origin', 'fix/theirs')
+
+        const theirHead = yield* git('rev-parse', 'HEAD')
+        let seen = ''
+
+        const outcome = yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.succeed(submitted),
+          runAgent: (_work, worktree) =>
+            Effect.map(fs.readFileString(`${worktree}/ADDED.md`), text => {
+              seen = text
+
+              return { status: 'finished' as const }
+            })
+        })(work(origin, { branch: 'fix/theirs', baseRevision: base, runBaseRevision: 'origin/fix/theirs' }))
+
+        expect(seen).toBe('theirs\n')
+        expect(outcome.status).toBe('completed')
+        expect(yield* Effect.map(runCommand('git', ['-C', origin, 'rev-parse', 'fix/theirs']), out => out.trim())).toBe(
+          theirHead
+        )
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect.each([
+    { moved: true, starts: 'from the branch head, not a checkpoint started before it' },
+    { moved: false, starts: 'from its checkpoint when the branch has not moved' }
+  ])('restarts a write Step on a branch the Run took over $starts', ({ moved }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-home-' })
+      const git = (...args: string[]) => Effect.map(runCommand('git', ['-C', origin, ...args]), out => out.trim())
+      const index = { GIT_INDEX_FILE: `${rootDir}/index` }
+      const indexed = (...args: string[]) => runCommand('git', ['-C', origin, ...args], { env: index })
+      const author = ['-c', 'user.name=Someone', '-c', 'user.email=someone@example.com']
+
+      const commitWith = (parent: string, file: string, message: string) =>
+        Effect.gen(function* () {
+          const blob = yield* Effect.map(
+            runCommand('sh', ['-c', `printf '${file}\\n' | git -C '${origin}' hash-object -w --stdin`]),
+            out => out.trim()
+          )
+
+          yield* indexed('read-tree', parent)
+          yield* indexed('update-index', '--add', '--cacheinfo', `100644,${blob},${file}`)
+
+          return yield* git(
+            ...author,
+            'commit-tree',
+            '-p',
+            parent,
+            '-m',
+            message,
+            (yield* indexed('write-tree')).trim()
+          )
+        })
+
+      const base = yield* git('rev-parse', 'main')
+      const ref = 'refs/kitman/checkpoints/run-1/attempt-0'
+
+      yield* git('update-ref', ref, yield* commitWith(base, 'CHECKPOINT.md', 'Kitman checkpoint'))
+      yield* git(
+        'update-ref',
+        'refs/heads/fix/theirs',
+        moved ? yield* commitWith(base, 'ADDED.md', 'Their commit') : base
+      )
+
+      const revision = yield* git('rev-parse', ref)
+
+      const session = {
+        harness: 'claude',
+        id: 'session-1',
+        name: 'session-1.jsonl',
+        content: new Uint8Array(gzipSync('{"turn":1}\n'))
+      }
+
+      let files: string[] = []
+      let resumed: StepSession | undefined
+
+      const outcome = yield* agentStepExecutor({
+        rootDir,
+        home,
+        heartbeat: () => Effect.succeed(submitted),
+        checkpoints: {
+          resume: () => Effect.succeed({ ref, revision, session }),
+          save: () => Effect.void,
+          sessionUpdated: () => Effect.never
+        },
+        runAgent: (_work, worktree, started) =>
+          Effect.map(fs.readDirectory(worktree), entries => {
+            files = entries
+            resumed = started
+
+            return { status: 'finished' as const }
+          })
+      })(
+        work(origin, {
+          branch: 'fix/theirs',
+          baseRevision: base,
+          runBaseRevision: 'origin/fix/theirs',
+          brief: { ...work(origin).brief, harness: 'claude' }
+        })
+      )
+
+      expect(outcome.status).toBe('completed')
+      expect(files.includes('CHECKPOINT.md')).toBe(!moved)
+      expect(files.includes('ADDED.md')).toBe(moved)
+      // The agent is told its work is restored only when it is.
+      expect(resumed?.workspaceRestored).toBe(!moved)
+      expect(resumed?.transcript !== undefined).toBe(!moved)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

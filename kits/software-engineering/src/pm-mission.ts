@@ -53,8 +53,14 @@ export class DiagnosisNeeded extends Schema.TaggedClass<DiagnosisNeeded>()('Diag
 export const diagnosisNeededOf = ({ taskId, runId }: { readonly taskId: string; readonly runId: string }) =>
   new DiagnosisNeeded({ taskId, runIds: [runId] })
 
-/** Failures only a person resolves: a refused approval, a declined human-only Question. */
-const personOnly: ReadonlySet<string> = new Set(['ApprovalRefused', 'Unapproved', 'QuestionRefused'])
+/** Failures only a person resolves, and why: a refused approval, a declined human-only Question, a conflicted branch. */
+const personOnly: ReadonlyMap<string, string> = new Map([
+  ['ApprovalRefused', ' is for a person to resolve'],
+  ['Unapproved', ' is for a person to resolve'],
+  ['QuestionRefused', ' is for a person to resolve'],
+  // A retry merges the same work onto the same branch again.
+  ['BranchConflict', ': its work conflicts with its branch, for a person to settle or rebase']
+])
 
 const buildLoop = 'build'
 
@@ -204,13 +210,15 @@ const followFailedBuild = (missionId: string, data: RecordedEvent['data'], at: s
       return
     }
 
-    if (personOnly.has(errorClass)) {
+    const forPerson = personOnly.get(errorClass)
+
+    if (forPerson !== undefined) {
       yield* action(`not_retried:${runId}:${attempt}`, {
         v: 1,
         at,
         kind: 'not_retried',
         subject: run,
-        reason: `Not retried: ${errorClass} in ${where} is for a person to resolve`
+        reason: `Not retried: ${errorClass} in ${where}${forPerson}`
       })
 
       return

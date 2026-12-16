@@ -116,15 +116,23 @@ const isHarnessKind = Schema.is(Schema.Literals(BugHarnessKinds))
 
 const isRunId = Schema.is(BugRunId)
 
-/** Only the `_tag` of a failed journal Exit's error is decoded into evidence. */
-const FailedReason = Schema.TaggedStruct('Fail', { error: Schema.Struct({ _tag: Schema.String }) })
+/** Only the `_tag` of a failed journal Exit's error, and the error class a failed Step names, is decoded into evidence. */
+const FailedReason = Schema.TaggedStruct('Fail', {
+  error: Schema.Struct({ _tag: Schema.String, code: Schema.optionalKey(Schema.Unknown) })
+})
 
 const FailedExit = Schema.TaggedStruct('Failure', { cause: Schema.Array(Schema.Json) })
 
 const failedTag = (exit: Schema.Json): string | undefined =>
   Option.match(Schema.decodeUnknownOption(FailedExit)(exit), {
     onNone: () => undefined,
-    onSome: ({ cause }) => cause.flatMap(reason => (Schema.is(FailedReason)(reason) ? [reason.error._tag] : []))[0]
+    onSome: ({ cause }) =>
+      cause.flatMap(reason => {
+        if (!Schema.is(FailedReason)(reason)) return []
+        const { _tag, code } = reason.error
+
+        return [_tag === 'StepFailed' && isErrorClass(code) ? code : _tag]
+      })[0]
   })
 
 const failedStepOf = ({ outline = [], failedEntries }: RunFailureRecord) =>

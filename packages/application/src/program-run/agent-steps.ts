@@ -270,6 +270,8 @@ export interface AgentStepsStore {
           readonly harnessStarted?: false
           /** The Harness lost its login while it ran: the Step starts again, signed in afresh, a few times at most. */
           readonly restart?: StepRestart
+          /** The error class the Runner failed the Step with, which the Step's failure carries as its code. */
+          readonly failureClass?: 'BranchConflict'
           readonly tokens?: AttemptTokens
           readonly ranModel?: string
         }
@@ -1017,7 +1019,11 @@ export const agentStepsStore = ({
             return yield* settleAgentStep(
               tx,
               attempt,
-              { status: outcome.status, reason: failureSummary ?? outcome.failureSummary },
+              {
+                status: outcome.status,
+                reason: failureSummary ?? outcome.failureSummary,
+                ...(outcome.failureClass === undefined ? undefined : { code: outcome.failureClass })
+              },
               now
             )
 
