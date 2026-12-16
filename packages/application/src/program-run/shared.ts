@@ -385,11 +385,15 @@ export const claimShips = sql<boolean>`EXISTS (
   )
 )`.mapWith(Boolean)
 
-/** `compareClaimOrder` in SQL at `now`: ship what is merged, finish what is started, then the most urgent, then the oldest. */
+/**
+ * `compareClaimOrder` in SQL at `now`: ship what is merged, finish what is started, then the Task's priority, then
+ * the most aged urgency, then the oldest.
+ */
 export const claimOrderBy = (now: Date) =>
   [
     desc(claimShips),
     asc(workUnits.claimRank),
+    asc(claimPriority),
     asc(claimUrgency(now)),
     asc(workUnits.rootRunCreatedAt),
     asc(workUnits.createdAt),

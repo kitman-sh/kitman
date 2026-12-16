@@ -1254,52 +1254,57 @@ contract('Claiming the oldest Run first', () => {
       })
   )
 
-  it.live('claims an old Run with no priority ahead of a newer urgent one once it has waited long enough', () =>
+  it.live("claims a more urgent Task's Run first, however long a Run with no priority has waited", () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)
       const task = yield* run(taskBoard(space))
       yield* run(agesEvery(space, 2))
 
-      // Four periods of two hours raise no priority to urgent, and the older Run goes first among equals.
+      // Four periods of two hours age no priority to urgent, which still goes after every more urgent Task.
       const untracked = yield* run(openRun(space, hoursAgo(8)))
       yield* run(orchestrate(space, untracked, space.teamId, hoursAgo(8)))
+      const high = yield* run(openRun(space, hoursAgo(1), { taskId: yield* run(task(2)) }))
+      yield* run(orchestrate(space, high))
       const urgent = yield* run(openRun(space, hoursAgo(1), { taskId: yield* run(task(1)) }))
       yield* run(orchestrate(space, urgent))
 
       const { claim } = runner(space)
 
-      expect((yield* run(claim()))?.runId).toBe(untracked)
       expect((yield* run(claim()))?.runId).toBe(urgent)
+      expect((yield* run(claim()))?.runId).toBe(high)
+      expect((yield* run(claim()))?.runId).toBe(untracked)
     })
   )
 
-  it.live('serves a newer urgent Run first until the older one has waited long enough, and says when that is', () =>
-    Effect.gen(function* () {
-      const space = yield* run(workspace)
-      const task = yield* run(taskBoard(space))
-      yield* run(agesEvery(space, 2))
+  it.live(
+    'serves work of its priority queued earlier first until an older Run has aged to its level, and says when that is',
+    () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(agesEvery(space, 2))
 
-      const untracked = yield* run(openRun(space, hoursAgo(3)))
-      const queuedAt = hoursAgo(3)
-      yield* run(orchestrate(space, untracked, space.teamId, queuedAt))
-      const urgent = yield* run(openRun(space, hoursAgo(1), { taskId: yield* run(task(1)) }))
-      yield* run(orchestrate(space, urgent))
+        const earlier = yield* run(openRun(space, hoursAgo(3)))
+        yield* run(orchestrate(space, earlier, space.teamId, hoursAgo(3)))
+        const older = yield* run(openRun(space, hoursAgo(7)))
+        const queuedAt = hoursAgo(0)
+        yield* run(orchestrate(space, older, space.teamId, queuedAt))
 
-      const queued = yield* run(
-        withStep(store =>
-          Effect.map(store.waiting(untracked), waiting => waiting.filter(entry => entry.kind === 'queue'))
+        const queued = yield* run(
+          withStep(store =>
+            Effect.map(store.waiting(older), waiting => waiting.filter(entry => entry.kind === 'queue'))
+          )
         )
-      )
 
-      expect(queued).toMatchObject([
-        {
-          position: 2,
-          reason: 'behind 1 Run of a more urgent Task, moving up in 5 h as it waits',
-          movesUpAt: toDate(queuedAt.getTime() + 8 * 3_600_000).toISOString()
-        }
-      ])
-      expect((yield* run(runner(space).claim()))?.runId).toBe(urgent)
-    })
+        // Both age, so 'older' catches up only at the most urgent level, where the older Run goes first.
+        expect(queued).toMatchObject([
+          {
+            position: 2,
+            reason: 'behind 1 Run queued earlier, moving up in 8 h as it waits',
+            movesUpAt: toDate(queuedAt.getTime() + 8 * 3_600_000).toISOString()
+          }
+        ])
+        expect((yield* run(runner(space).claim()))?.runId).toBe(earlier)
+      })
   )
 
   it.live("serves a new Run's program as work in progress once a Runner has claimed it", () =>
@@ -1413,8 +1418,7 @@ contract('Claiming the oldest Run first', () => {
           name: 'program',
           rank: 'new',
           position: 4,
-          reason:
-            'behind 1 Run already in progress, 1 Run finishing a ChangeRequest, 1 Run of a more urgent Task, moving up in 2 h as it waits'
+          reason: 'behind 1 Run already in progress, 1 Run finishing a ChangeRequest, 1 Run of a more urgent Task'
         }
       ])
       expect(yield* queued(shepherd)).toMatchObject([{ rank: 'finishing', position: 2 }])
@@ -1425,7 +1429,7 @@ contract('Claiming the oldest Run first', () => {
       expect(yield* queued(normal)).toMatchObject([
         {
           position: 3,
-          reason: 'behind 1 Run finishing a ChangeRequest, 1 Run of a more urgent Task, moving up in 2 h as it waits'
+          reason: 'behind 1 Run finishing a ChangeRequest, 1 Run of a more urgent Task'
         }
       ])
     })

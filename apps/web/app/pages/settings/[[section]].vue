@@ -1232,7 +1232,7 @@ async function submitAction() {
           <UFormField label="Epic branch" required><UInput v-model="deliveryDraft.epicBranchTemplate" class="w-full" /></UFormField>
           <UFormField label="Isolated child branch" required><UInput v-model="deliveryDraft.isolatedChildBranchTemplate" class="w-full" /></UFormField>
           <UAlert color="neutral" variant="subtle" title="TaskKey-only identity" description="Templates accept {taskKey} and {epicTaskKey}; titles are never parsed as identity." />
-          <UFormField label="Hours per priority level" hint="Queued work gains a priority level each time it waits this long, so no Run waits forever behind more urgent ones" required>
+          <UFormField label="Hours per priority level" hint="Queued work gains a priority level each time it waits this long, up to urgent, among work of its Task's priority; a more urgent Task's work still goes first" required>
             <UInputNumber v-model="deliveryDraft.hoursPerPriorityLevel" :min="1" :max="168" class="w-full" />
           </UFormField>
           <USwitch

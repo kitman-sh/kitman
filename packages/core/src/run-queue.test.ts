@@ -44,14 +44,28 @@ describe('the claim order', () => {
     expect(agedUrgency(queued, hoursAgo(6))).toBe(5)
   })
 
-  test('serves an old Run with no priority ahead of a newer urgent one once it has waited long enough', () => {
+  test('serves more urgent Tasks first, however long a Run with no priority has waited', () => {
     const queue = [
       work('untracked', { rootRunCreatedAt: hoursAgo(8), createdAt: hoursAgo(8), hoursPerPriorityLevel: 2 }),
+      work('high', { priority: 2, rootRunCreatedAt: hoursAgo(1), createdAt: hoursAgo(1), hoursPerPriorityLevel: 2 }),
       work('urgent', { priority: 1, rootRunCreatedAt: hoursAgo(1), createdAt: hoursAgo(1), hoursPerPriorityLevel: 2 })
     ]
 
-    expect(ordered(queue).map(entry => entry.id)).toEqual(['untracked', 'urgent'])
-    expect(queuePlaces(now, queue).get('urgent')).toEqual({ position: 2, reason: 'behind 1 Run queued earlier' })
+    expect(ordered(queue).map(entry => entry.id)).toEqual(['urgent', 'high', 'untracked'])
+    expect(queuePlaces(now, queue).get('high')).toEqual({ position: 2, reason: 'behind 1 Run of a more urgent Task' })
+    expect(queuePlaces(now, queue).get('untracked')).toEqual({
+      position: 3,
+      reason: 'behind 2 Runs of more urgent Tasks'
+    })
+  })
+
+  test('among Runs of one priority, serves work queued earlier first until an older Run has aged to its level', () => {
+    const queue = [
+      work('older-run', { rootRunCreatedAt: hoursAgo(6), createdAt: now, hoursPerPriorityLevel: 2 }),
+      work('queued-earlier', { rootRunCreatedAt: hoursAgo(3), createdAt: hoursAgo(3), hoursPerPriorityLevel: 2 })
+    ]
+
+    expect(ordered(queue).map(entry => entry.id)).toEqual(['queued-earlier', 'older-run'])
   })
 
   test('serves work of Runs in progress, then Runs finishing a ChangeRequest, then new Runs by urgency, then age', () => {
@@ -96,6 +110,40 @@ describe('the claim order', () => {
     })
   })
 
+  test("offers an urgent Task's rejoining Step a slot ahead of no-priority and low-priority Runs queued earlier", () => {
+    // KIT-901, at 22:10: KIT-899 (urgent) queued its verify Step at 22:05, behind Steps that waited hours.
+    const step = (id: string, fields: Partial<QueuedWork>) =>
+      work(id, { rank: 'in_progress', hoursPerPriorityLevel: 1, ...fields })
+
+    const queue = [
+      step('kit-725-shepherd', { priority: 5, rootRunCreatedAt: hoursAgo(6), createdAt: hoursAgo(4.5) }),
+      step('kit-702-shepherd', { priority: 5, rootRunCreatedAt: hoursAgo(7), createdAt: hoursAgo(4.2) }),
+      step('kit-795-build', { priority: 4, rootRunCreatedAt: hoursAgo(5), createdAt: hoursAgo(3.2) }),
+      step('kit-899-verify', { priority: 1, rootRunCreatedAt: hoursAgo(3.4), createdAt: hoursAgo(0.1) })
+    ]
+
+    expect(ordered(queue)[0]?.id).toBe('kit-899-verify')
+    expect(queuePlaces(now, queue).get('kit-899-verify')).toEqual({
+      position: 1,
+      reason: 'next in line for a free Runner slot'
+    })
+  })
+
+  test("offers a more urgent Task's Run a slot ahead of a less urgent Run that aged to its level or past it", () => {
+    // KIT-901: a no-priority Run aged to urgent must not take the slot ahead of a fresh high-priority Task's Run.
+    const queue = [
+      work('untracked', { rootRunCreatedAt: hoursAgo(8), createdAt: hoursAgo(8), hoursPerPriorityLevel: 2 }),
+      work('low', { priority: 4, rootRunCreatedAt: hoursAgo(6), createdAt: hoursAgo(6), hoursPerPriorityLevel: 2 }),
+      work('high', { priority: 2, rootRunCreatedAt: hoursAgo(1), createdAt: hoursAgo(1), hoursPerPriorityLevel: 2 })
+    ]
+
+    expect(ordered(queue).map(entry => entry.id)).toEqual(['high', 'low', 'untracked'])
+    expect(queuePlaces(now, queue).get('high')).toEqual({
+      position: 1,
+      reason: 'next in line for a free Runner slot'
+    })
+  })
+
   test('orders work of one Run by the order it was queued, then by id', () => {
     const queue = [
       work('b', { createdAt: hoursAgo(1) }),
@@ -121,8 +169,7 @@ describe('a place in the queue', () => {
     expect(places.get('mine')).toEqual({
       position: 6,
       reason:
-        'behind 2 Runs already in progress, 1 Run finishing a ChangeRequest, 1 Run of a more urgent Task, 1 Run queued earlier, moving up in 47 h as it waits',
-      movesUpAt: hoursAgo(-47)
+        'behind 2 Runs already in progress, 1 Run finishing a ChangeRequest, 1 Run of a more urgent Task, 1 Run queued earlier'
     })
     expect(places.get('step-1')).toEqual({ position: 1, reason: 'next in line for a free Runner slot' })
     expect(places.get('step-2')).toEqual({ position: 2, reason: 'behind 1 Run queued earlier' })
@@ -140,36 +187,47 @@ describe('a place in the queue', () => {
 
     expect(places.get('mine')).toEqual({
       position: 3,
-      reason: 'behind 1 Run already in progress, 1 Run of a more urgent Task, moving up in 95 h as it waits',
-      movesUpAt: hoursAgo(-95)
+      reason: 'behind 1 Run already in progress, 1 Run of a more urgent Task'
     })
     expect(places.get('build-docs')).toEqual({ position: 1, reason: 'next in line for a free Runner slot' })
   })
 
-  test('says when waiting will move it ahead of a Run of a more urgent Task', () => {
+  test('says when waiting will move it ahead of a Run of its priority queued earlier', () => {
     const places = queuePlaces(now, [
-      work('mine', { rootRunCreatedAt: hoursAgo(1), createdAt: hoursAgo(1), hoursPerPriorityLevel: 2 }),
-      work('normal', { priority: 3, rootRunCreatedAt: now, createdAt: now, hoursPerPriorityLevel: 2 }),
-      work('urgent', { priority: 1, rootRunCreatedAt: hoursAgo(0.1), createdAt: now, hoursPerPriorityLevel: 2 })
+      work('mine', { priority: 3, rootRunCreatedAt: hoursAgo(6.5), createdAt: now, hoursPerPriorityLevel: 2 }),
+      work('earlier', { priority: 3, rootRunCreatedAt: hoursAgo(2), createdAt: hoursAgo(2), hoursPerPriorityLevel: 2 }),
+      work('urgent', { priority: 1, rootRunCreatedAt: now, createdAt: now, hoursPerPriorityLevel: 2 })
     ])
 
-    // Both age, so 'mine' catches 'normal' only at the most urgent level, where the older Run goes first.
+    // Both age, so 'mine' catches 'earlier' only at the most urgent level, where the older Run goes first.
     expect(places.get('mine')).toEqual({
       position: 3,
-      reason: 'behind 2 Runs of more urgent Tasks, moving up in 7 h as it waits',
-      movesUpAt: hoursAgo(-7)
+      reason: 'behind 1 Run of a more urgent Task, 1 Run queued earlier, moving up in 4 h as it waits',
+      movesUpAt: hoursAgo(-4)
     })
-    expect(places.get('normal')).toEqual({ position: 2, reason: 'behind 1 Run of a more urgent Task' })
+  })
+
+  test('names a Run whose Team ages queued work faster, not as one that has waited longer or was queued earlier', () => {
+    const places = queuePlaces(now, [
+      work('mine', { priority: 3, rootRunCreatedAt: hoursAgo(4), createdAt: hoursAgo(4) }),
+      work('fast-a', { priority: 3, createdAt: hoursAgo(3), hoursPerPriorityLevel: 1 }),
+      work('fast-b', { priority: 3, createdAt: hoursAgo(2), hoursPerPriorityLevel: 1 })
+    ])
+
+    expect(places.get('mine')).toMatchObject({
+      position: 3,
+      reason: expect.stringMatching(/^behind 2 Runs whose Teams age queued work faster,/)
+    })
   })
 
   test('says when to the minute', () => {
     const places = queuePlaces(now, [
-      work('mine', { priority: 2, createdAt: hoursAgo(0.3), hoursPerPriorityLevel: 1 }),
-      work('urgent', { priority: 1, rootRunCreatedAt: now, createdAt: now })
+      work('mine', { priority: 2, rootRunCreatedAt: hoursAgo(2), createdAt: hoursAgo(0.3), hoursPerPriorityLevel: 1 }),
+      work('old', { priority: 2, createdAt: hoursAgo(4.2), hoursPerPriorityLevel: 1 })
     ])
 
     expect(places.get('mine')).toMatchObject({
-      reason: 'behind 1 Run of a more urgent Task, moving up in 42 min as it waits'
+      reason: 'behind 1 Run queued earlier, moving up in 42 min as it waits'
     })
   })
 

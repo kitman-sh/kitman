@@ -24,6 +24,8 @@ export interface ClaimOrdered {
   readonly rank: ClaimRank
   /** `agedUrgency`: 1 urgent to 5 for no priority. */
   readonly urgency: number
+  /** The Run's Task priority, which orders before aged urgency so waiting never takes work past a more urgent Task. */
+  readonly priority: number
   readonly rootRunCreatedAt: Date
   readonly createdAt: Date
 }
@@ -62,6 +64,7 @@ export interface QueuedWork extends Omit<ClaimOrdered, 'urgency'>, AgingPriority
 
 export const compareClaimOrder = (a: ClaimOrdered, b: ClaimOrdered) =>
   ClaimRanks.indexOf(a.rank) - ClaimRanks.indexOf(b.rank) ||
+  a.priority - b.priority ||
   a.urgency - b.urgency ||
   a.rootRunCreatedAt.getTime() - b.rootRunCreatedAt.getTime() ||
   a.createdAt.getTime() - b.createdAt.getTime() ||
@@ -195,20 +198,26 @@ const aheadLabels = {
   in_progress: ['Run already in progress', 'Runs already in progress'],
   finishing: ['Run finishing a ChangeRequest', 'Runs finishing ChangeRequests'],
   urgent: ['Run of a more urgent Task', 'Runs of more urgent Tasks'],
+  faster: ['Run whose Team ages queued work faster', 'Runs whose Teams age queued work faster'],
   earlier: ['Run queued earlier', 'Runs queued earlier']
 } as const
 
 type AheadKind = keyof typeof aheadLabels
 
-const aheadKinds: readonly AheadKind[] = ['shipping', 'in_progress', 'finishing', 'urgent', 'earlier']
+const aheadKinds: readonly AheadKind[] = ['shipping', 'in_progress', 'finishing', 'urgent', 'faster', 'earlier']
 
 type Aged = QueuedWork & ClaimOrdered
 
 const agedAt = (queue: readonly QueuedWork[], now: Date): readonly Aged[] =>
   queue.map(work => ({ ...work, urgency: agedUrgency(work, now) }))
 
-const aheadKind = (ahead: Aged, place: Aged): AheadKind =>
-  ahead.rank !== place.rank && ahead.rank !== 'new' ? ahead.rank : ahead.urgency < place.urgency ? 'urgent' : 'earlier'
+const aheadKind = (ahead: Aged, place: Aged): AheadKind => {
+  if (ahead.rank !== place.rank && ahead.rank !== 'new') return ahead.rank
+
+  if (ahead.priority < place.priority) return 'urgent'
+
+  return ahead.urgency < place.urgency && ahead.createdAt > place.createdAt ? 'faster' : 'earlier'
+}
 
 /** The first time a Work Unit gains a level at which `place` goes ahead of all the work of a Run now ahead of it. */
 const movesUpAt = (queue: readonly QueuedWork[], place: QueuedWork, runsAhead: ReadonlySet<string>, now: Date) => {

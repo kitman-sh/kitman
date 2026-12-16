@@ -12,6 +12,7 @@ import { offeredOrchestration } from './lifecycle'
 import { stepHarnesses } from './queue'
 import {
   claimOrderBy,
+  claimPriority,
   claimShips,
   claimUrgency,
   heldByClaim,
@@ -137,6 +138,7 @@ const units = (q: Pick<Transaction, 'select'>, now: Date) =>
       claimRank: workUnits.claimRank,
       ships: claimShips,
       urgency: claimUrgency(now),
+      priority: claimPriority,
       rootRunCreatedAt: workUnits.rootRunCreatedAt,
       createdAt: workUnits.createdAt,
       id: workUnits.id
