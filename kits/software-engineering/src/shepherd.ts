@@ -1911,6 +1911,9 @@ const failureWeighed = (charge: Charge, at: Shepherding, pipeline: PipelineStatu
     })
   })
 
+/** The forge has worked out that the ChangeRequest neither conflicts nor needs its target merged in. */
+const forgeMergeable = (read: PipelineStatus) => read.conflicts === false && read.needsRebase === false
+
 /** A review comment posted since `pipeline` was read, which goes round again to be read and answered. */
 const commentedSince = (charge: Charge, pipeline: PipelineStatus) => ({
   event: 'change_request.comment',
@@ -2220,21 +2223,35 @@ export const looked = step('looked', {
 
       if (replied._tag !== 'Onward') return replied
 
-      const mergeable = yield* waitFor('mergeable', {
-        event: 'change_request.mergeable',
-        filter: { changeRequestId },
-        timeout: '1 hour',
-        or: [commentedSince(charge, pipeline)]
-      }).pipe(endedOn(charge, replied.at))
+      // A ChangeRequest the forge already reads as mergeable emits no further Event to wait for.
+      const mergeable = forgeMergeable(pipeline)
+        ? undefined
+        : yield* waitFor('mergeable', {
+            event: 'change_request.mergeable',
+            filter: { changeRequestId },
+            timeout: '1 hour',
+            or: [commentedSince(charge, pipeline)]
+          }).pipe(
+            Effect.catchTag('WaitTimedOut', timedOut =>
+              pipelineStatus('mergeable-read', { changeRequestId }).pipe(
+                Effect.flatMap(read =>
+                  read.head === head && forgeMergeable(read) ? Effect.undefined : Effect.fail(timedOut)
+                )
+              )
+            ),
+            endedOn(charge, replied.at)
+          )
 
-      if ('_tag' in mergeable) return mergeable
+      if (mergeable !== undefined && '_tag' in mergeable) return mergeable
 
-      if (mergeable.type === 'change_request.comment') return new Again({ at: replied.at })
+      if (mergeable?.type === 'change_request.comment') return new Again({ at: replied.at })
 
       // GitLab says `need_rebase` for a branch behind its target; the merge finds that and catches up on its turn, and
       // a held Run catches up now.
       if (
-        (mergeable.payload.mergeable === false && (hold || mergeable.payload.mergeState !== 'need_rebase')) ||
+        (mergeable !== undefined &&
+          mergeable.payload.mergeable === false &&
+          (hold || mergeable.payload.mergeState !== 'need_rebase')) ||
         replied.at.behind
       ) {
         const catching = { ...replied.at, behind: false }
