@@ -105,7 +105,9 @@ import type {
   SkippedChoice,
   HarnessHoldReason,
   PassOverReason,
-  TaskOutcome
+  StepRoutingProvenance,
+  TaskOutcome,
+  WorkDomain
 } from '@kitman/core'
 import { agentHosts, agents as betterAuthAgents, organizations, teams, users } from './better-auth'
 import { kitBundles } from './kit'
@@ -208,6 +210,12 @@ export type ProgramStepLaunch = {
   readonly afterMerge?: { readonly command: string; readonly workingDirectory?: string }
   /** A Judgement's evidence: the brief puts it last, after the Output schema, as untrusted. */
   readonly untrustedEvidence?: string
+  /** Dynamic model routing provenance recorded when the Step launched. */
+  readonly routing?: StepRoutingProvenance
+  /** Resolved work domain for this Step. */
+  readonly domain?: WorkDomain
+  /** Paths changed by this attempt's boundary, persisted on completion for downstream domain inference. */
+  readonly changedPaths?: readonly string[]
 }
 
 const timestamps = {
@@ -1371,20 +1379,15 @@ export const liveEvents = pgTable(
   },
   table => [
     uniqueIndex('live_events_commit_position_uidx').on(table.commitPosition),
+    index('live_events_workspace_commit_position_idx').on(table.workspaceId, table.commitPosition),
     index('live_events_workspace_created_idx').on(table.workspaceId, table.createdAt, table.id),
     // Scope lookups are by equality, so an event without the column has no entry to keep up on every append.
     index('live_events_team_created_idx')
       .on(table.teamId, table.createdAt, table.id)
       .where(sql`${table.teamId} IS NOT NULL`),
-    index('live_events_task_created_idx')
-      .on(table.taskId, table.createdAt, table.id)
-      .where(sql`${table.taskId} IS NOT NULL`),
     index('live_events_session_created_idx')
       .on(table.sessionId, table.createdAt, table.id)
       .where(sql`${table.sessionId} IS NOT NULL`),
-    index('live_events_step_attempt_created_idx')
-      .on(table.stepAttemptId, table.createdAt, table.id)
-      .where(sql`${table.stepAttemptId} IS NOT NULL`),
     index('live_events_recipient_created_idx')
       .on(table.recipientUserId, table.createdAt, table.id)
       .where(sql`${table.recipientUserId} IS NOT NULL`)
@@ -2274,6 +2277,9 @@ export const runs = pgTable(
     index('runs_team_created_idx')
       .on(table.teamId, table.createdAt, table.id)
       .where(sql`${table.parentRunId} IS NULL`),
+    index('runs_workspace_created_idx')
+      .on(table.workspaceId, table.createdAt, table.id)
+      .where(sql`${table.parentRunId} IS NULL`),
     // My Teams' Runs in no Team; the workspace index above would read every Team's Runs to find them.
     index('runs_teamless_status_updated_idx')
       .on(table.workspaceId, table.status, table.updatedAt)
@@ -2406,13 +2412,6 @@ export const stepAttempts = pgTable(
       .where(sql`${table.deadlineAt} IS NOT NULL AND ${table.status} = 'waiting'`),
     index('step_attempts_run_step_status_idx').on(table.runId, table.stepKey, table.status, table.attempt),
     uniqueIndex('step_attempts_run_step_attempt_uidx').on(table.runId, table.stepKey, table.attempt),
-    index('step_attempts_program_claim_idx')
-      .on(table.teamId, table.createdAt, table.id)
-      .where(sql`${table.deferredName} IS NOT NULL AND ${table.status} = 'waiting'`),
-    // A Runner of every Team claims by Workspace; without it that claim reads every Workspace's waiting Steps.
-    index('step_attempts_program_workspace_claim_idx')
-      .on(table.workspaceId, table.createdAt, table.id)
-      .where(sql`${table.deferredName} IS NOT NULL AND ${table.status} = 'waiting'`),
     uniqueIndex('step_attempts_id_team_id_uidx').on(table.id, table.teamId),
     uniqueIndex('step_attempts_id_task_id_uidx').on(table.id, table.taskId),
     foreignKey({
@@ -2668,6 +2667,12 @@ export const changeRequests = pgTable(
     index('change_requests_merged_unrevised_idx')
       .on(table.mergeRevisionAskedAt.asc().nullsFirst(), table.lastObservedAt, table.id)
       .where(sql`${table.status} = 'merged' AND ${table.mergeRevision} IS NULL`),
+    index('change_requests_open_observed_idx')
+      .on(table.lastObservedAt, table.id)
+      .where(sql`${table.status} = 'open'`),
+    index('change_requests_reconciliation_required_idx')
+      .on(table.lastObservedAt, table.id)
+      .where(sql`(${table.providerMetadataJson}->>'reconciliationState') = 'required'`),
     // A Release's ChangeRequests, whose merge revision is one of its commits, and a repository's approved revisions a branch's head is walked through.
     index('change_requests_repo_merge_revision_idx')
       .on(table.repoBindingId, table.mergeRevision)

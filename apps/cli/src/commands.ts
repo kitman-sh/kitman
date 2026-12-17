@@ -159,6 +159,7 @@ import {
 } from './auth'
 import { cliSessionChecker, cliSessionExpired } from './cli-session'
 import { createSdkClient, refreshSession, shouldRefresh } from './client'
+import { formatWorkspaceModelRouting, parseRoutingArgs } from './routing-command'
 import { commandHelp, Usage } from './command-help'
 import {
   createHerdrRunnerClient,
@@ -494,6 +495,8 @@ export function runEffect(args: readonly string[]) {
     if (command === 'config') return yield* configCommand(args)
 
     if (command === 'workspace') return yield* workspaceCommand(args)
+
+    if (command === 'routing') return yield* routingCommand(rest)
 
     if (command === 'feedback') return yield* feedbackCommand(args)
 
@@ -1345,6 +1348,30 @@ function isHttpUrl(value: string) {
   const { protocol, hostname } = new URL(value)
 
   return (protocol === 'http:' || protocol === 'https:') && hostname !== ''
+}
+
+function routingCommand(args: readonly string[]) {
+  return Effect.gen(function* () {
+    const parsed = parseRoutingArgs(args)
+
+    if (!parsed.ok) return yield* new CliError({ message: parsed.message })
+
+    const { domain, json, apiUrl: apiUrlFlag, workspace } = parsed.options
+    const apiUrl = yield* resolveApiUrl(apiUrlFlag)
+    const session = yield* requiredSessionForApi(apiUrl)
+    const client = yield* clientFor(apiUrl, session)
+
+    const workspaceId = yield* activeWorkspaceId({
+      ...(apiUrlFlag === undefined ? undefined : { apiUrl: apiUrlFlag }),
+      ...(workspace === undefined ? undefined : { workspace })
+    })
+
+    const routing = yield* client.getWorkspaceModelRouting(workspaceId, domain === undefined ? undefined : { domain })
+
+    if (json) return yield* printJson(routing)
+
+    return yield* Console.log(formatWorkspaceModelRouting(routing))
+  })
 }
 
 function workspaceCommand(args: readonly string[]) {
@@ -3060,6 +3087,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       workspaceRetention,
       ensureRunnerDataDir,
       packageCacheMaxBytesFromEnv,
+      pruneLoopBundles,
       prunePackageCache,
       pruneUnusedDockerImages,
       assessDiskSpace,
@@ -3261,7 +3289,16 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const hostDocker = stepContainers.checkEnvironment
 
-    const stepProcesses = makeStepProcesses(yield* systemProcessTable, { scopes, containers: stepContainers })
+    const stepProcessesBase = makeStepProcesses(yield* systemProcessTable, { scopes, containers: stepContainers })
+    const reapedAttempts = new Set<string>()
+
+    const stepProcesses: typeof stepProcessesBase = {
+      ...stepProcessesBase,
+      reapAttempt: (runnerId, attemptId) =>
+        stepProcessesBase
+          .reapAttempt(runnerId, attemptId)
+          .pipe(Effect.tap(() => Effect.sync(() => void reapedAttempts.add(attemptId))))
+    }
 
     const slicePlacement = stepProcesses.scoped ? placement : undefined
 
@@ -3600,6 +3637,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           const checkouts = runCheckouts(layout.root, rpc.gitCredential)
           yield* checkouts.clearScratch
           yield* Effect.ignore(checkouts.warmBases.pruneStale())
+          yield* Effect.ignore(pruneLoopBundles({ cacheDir: bundleCache }))
           yield* Effect.ignore(
             prunePackageCache({ cacheDir: layout.cache, maxBytes: cacheMaxBytes, isIdle: () => true })
           )
@@ -3711,6 +3749,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           const reclaimUnderDiskPressure = Effect.gen(function* () {
             const baseEvicted = (yield* checkouts.warmBases.evictOldest).evicted
+            const bundlesPruned = (yield* pruneLoopBundles({ cacheDir: bundleCache })).removed > 0
 
             const cachePruned = (yield* prunePackageCache({
               cacheDir: layout.cache,
@@ -3725,7 +3764,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               forceWhenBusy: true
             })).pruned
 
-            return baseEvicted || cachePruned || imagesPruned
+            return baseEvicted || bundlesPruned || cachePruned || imagesPruned
           }).pipe(
             Effect.orElseSucceed(() => false),
             Effect.provideContext(platform)
@@ -3756,10 +3795,11 @@ function startCanonicalHerdrRunnerCommand(input: {
               )
           )
 
-          // Periodic idle maintenance: prune stale warm bases, cap package caches, and prune unused Docker images.
+          // Periodic idle maintenance: prune stale warm bases, LRU-prune bundle cache, cap package caches, and prune unused Docker images.
           yield* Effect.gen(function* () {
             if (!isRunnerIdle()) return
             yield* Effect.ignore(checkouts.warmBases.pruneStale())
+            yield* Effect.ignore(pruneLoopBundles({ cacheDir: bundleCache }))
             yield* Effect.ignore(
               prunePackageCache({ cacheDir: layout.cache, maxBytes: cacheMaxBytes, isIdle: isRunnerIdle })
             )
@@ -4181,6 +4221,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               execute: work =>
                 Effect.acquireUseRelease(
                   Effect.sync(() => {
+                    reapedAttempts.delete(work.id)
                     runningWork.set(work.id, work.kind)
                     activeRunCounts.set(work.runId, (activeRunCounts.get(work.runId) ?? 0) + 1)
                   }),
@@ -4212,7 +4253,14 @@ function startCanonicalHerdrRunnerCommand(input: {
 
                   return spend
                 }),
-              reap: work => Effect.asVoid(stepProcesses.reapAttempt(input.runnerId, work.id))
+              reap: work =>
+                work.kind === 'orchestration'
+                  ? Effect.void
+                  : Effect.suspend(() =>
+                      reapedAttempts.delete(work.id)
+                        ? Effect.void
+                        : Effect.asVoid(stepProcessesBase.reapAttempt(input.runnerId, work.id))
+                    )
             },
             signals
           })

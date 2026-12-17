@@ -92,3 +92,26 @@ describe('Settings notifications', () => {
     expect(source).not.toContain('Edit notifications')
   })
 })
+
+describe('Settings model routing', () => {
+  const sectionsSource = readFileSync(new URL('../../utils/settings-sections.ts', import.meta.url), 'utf8')
+
+  const modelRoutingSource = readFileSync(
+    new URL('../../components/settings/WorkspaceModelRouting.vue', import.meta.url),
+    'utf8'
+  )
+
+  test('registers and wires the model-routing workspace settings section', () => {
+    expect(sectionsSource).toContain("section('model-routing', 'Model routing', 'i-lucide-cpu')")
+    expect(source).toMatch(/<template v-if="section\.id === 'model-routing'">\s*<SettingsWorkspaceModelRouting/)
+  })
+
+  test('renders posture selector, cross-vendor review toggle, harness/model toggles, custom model form, and preview matrix', () => {
+    expect(modelRoutingSource).toContain('useWorkspaceModelRoutingQuery')
+    expect(modelRoutingSource).toContain('useWorkspaceUpdateMutation')
+    expect(modelRoutingSource).toContain('v-model="posture"')
+    expect(modelRoutingSource).toContain('v-model="crossVendorReview"')
+    expect(modelRoutingSource).toContain('Add custom model')
+    expect(modelRoutingSource).toContain('Live routing preview')
+  })
+})

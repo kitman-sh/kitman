@@ -1,17 +1,24 @@
 <script setup lang="ts">
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
-import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer } from './utils/kitman-atoms'
+import { kitmanApiLayer, kitmanRuntime, kitmanRuntimeLayer, kitmanServerApiLayer } from './utils/kitman-atoms'
 import { themeColorForMode } from './utils/theme-color'
 import { pushWorkerUrl } from './utils/push-devices'
 
 const apiBaseUrl = useKitmanApiBaseUrl()
 
-provide(
-  registryKey,
-  AtomRegistry.make({
-    initialValues: [[kitmanRuntime.layer, kitmanRuntimeLayer(kitmanApiLayer(apiBaseUrl))]]
+const registry = AtomRegistry.make({
+  initialValues: [
+    [kitmanRuntime.layer, kitmanRuntimeLayer(import.meta.server ? kitmanServerApiLayer : kitmanApiLayer(apiBaseUrl))]
+  ]
+})
+
+provide(registryKey, registry)
+
+if (import.meta.server) {
+  useNuxtApp().hook('app:rendered', () => {
+    registry.dispose()
   })
-)
+}
 
 // The worker shows push notifications, and lets the app be installed.
 onMounted(() => {

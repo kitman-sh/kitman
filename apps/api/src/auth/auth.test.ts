@@ -30,6 +30,8 @@ describe('Better Auth database adapter', () => {
       })
 
       expect(db.$client).toBeInstanceOf(Pool)
+      expect(db.$client.options.max).toBe(10)
+      expect(db.$client.options.options).toBe('-c jit=off')
       yield* Effect.promise(() => db.$client.end())
     })
   )
@@ -196,6 +198,23 @@ describe('Better Auth CLI OAuth configuration', () => {
     expect(options.scopes).toEqual(['openid', 'profile', 'email', 'offline_access', 'kitman:cli'])
     expect(options.cachedTrustedClients).toEqual(new Set(['custom-cli']))
     expect(options.refreshTokenReuseInterval).toBe(60)
+    expect(options.accessTokenExpiresIn).toBe(28_800)
+  })
+
+  test('enables Better Auth session cookie caching', () => {
+    const options = createAuthOptions({
+      // SAFETY: test double; only the members this test exercises are provided.
+      db: {} as never,
+      secret: 'x'.repeat(32),
+      baseURL: 'http://localhost:3000'
+    })
+
+    expect(options.session).toEqual({
+      cookieCache: {
+        enabled: true,
+        maxAge: 300
+      }
+    })
   })
 
   test('provisions a public native CLI OAuth client', () => {

@@ -124,8 +124,18 @@ export function runnerDefaultHarness(harnesses: readonly string[], chosen: strin
 }
 
 /** The capabilities a Runner's claims read: what it reports, with Kitman's default Harness instead of its own. */
-export function claimCapabilities(reported: RunnerCapabilities, preferredHarness: string | null): RunnerCapabilities {
-  const { defaultHarness: _reported, ...capabilities } = reported
+export function claimCapabilities(
+  reported: RunnerCapabilities,
+  preferredHarness: string | null,
+  disabledHarnesses?: readonly string[]
+): RunnerCapabilities {
+  const { defaultHarness: _reported, ...rest } = reported
+
+  const disabled =
+    disabledHarnesses === undefined || disabledHarnesses.length === 0 ? undefined : new Set(disabledHarnesses)
+
+  const harnesses = disabled === undefined ? rest.harnesses : rest.harnesses.filter(harness => !disabled.has(harness))
+  const capabilities = disabled === undefined ? rest : { ...rest, harnesses }
 
   const defaultHarness = runnerDefaultHarness(
     capabilities.harnesses,
@@ -133,6 +143,16 @@ export function claimCapabilities(reported: RunnerCapabilities, preferredHarness
   )
 
   return defaultHarness === undefined ? capabilities : { ...capabilities, defaultHarness }
+}
+
+const isRunnerModelDisabled = (
+  harness: string,
+  model: string | undefined,
+  disabledModels: readonly string[] | undefined
+): boolean => {
+  if (model === undefined || disabledModels === undefined || disabledModels.length === 0) return false
+
+  return disabledModels.includes(model) || disabledModels.includes(`${harness}/${model}`)
 }
 
 /**
@@ -143,7 +163,8 @@ export function offeredChoice(
   capabilities: Pick<RunnerCapabilities, 'harnesses' | 'defaultHarness'>,
   choices: readonly AgentChoice[],
   /** The Runner's live Harness Holds; a held choice is skipped. `model` is `''` for the Harness's own. */
-  holds: readonly RunnerHarnessHold[] = []
+  holds: readonly RunnerHarnessHold[] = [],
+  disabledModels?: readonly string[]
 ):
   | { readonly choice: AgentChoice & { readonly harness: string }; readonly skipped: readonly SkippedChoice[] }
   | undefined {
@@ -152,7 +173,11 @@ export function offeredChoice(
   for (const choice of choices) {
     const harness = choice.harness ?? capabilities.defaultHarness
 
-    if (harness === undefined || (choice.harness !== undefined && !capabilities.harnesses.includes(harness))) {
+    if (
+      harness === undefined ||
+      (choice.harness !== undefined && !capabilities.harnesses.includes(harness)) ||
+      isRunnerModelDisabled(harness, choice.model, disabledModels)
+    ) {
       skipped.push({ ...choice, reason: 'not_on_runner' })
       continue
     }
@@ -171,6 +196,55 @@ export function offeredChoice(
   return undefined
 }
 
+/** An online Runner's effective supply for fleet-level choice ranking. */
+export interface FleetRunnerSupply {
+  readonly capabilities: Pick<RunnerCapabilities, 'harnesses' | 'defaultHarness'>
+  readonly holds?: readonly RunnerHarnessHold[] | undefined
+  readonly disabledModels?: readonly string[] | undefined
+}
+
+/**
+ * The lowest choice index (0-based) that at least one online Runner in `fleetRunners` can currently serve unheld,
+ * or undefined when no Runner in the fleet can serve any choice.
+ */
+export function bestFleetChoiceIndex(
+  fleetRunners: readonly FleetRunnerSupply[],
+  choices: readonly AgentChoice[]
+): number | undefined {
+  let best: number | undefined
+
+  for (const runner of fleetRunners) {
+    const offered = offeredChoice(runner.capabilities, choices, runner.holds ?? [], runner.disabledModels)
+
+    if (offered === undefined) continue
+    const index = offered.skipped.length
+
+    if (best === undefined || index < best) best = index
+  }
+
+  return best
+}
+
+/**
+ * Whether this Runner's best unheld choice achieves the fleet-best choice index, preventing a less-capable Runner
+ * from downgrading a Step while a higher-ranked Runner in the fleet is online and unheld.
+ */
+export function runnerCanClaimAtFleetBest(
+  runnerCapabilities: Pick<RunnerCapabilities, 'harnesses' | 'defaultHarness'>,
+  runnerHolds: readonly RunnerHarnessHold[],
+  fleetRunners: readonly FleetRunnerSupply[],
+  choices: readonly AgentChoice[],
+  disabledModels?: readonly string[]
+): boolean {
+  const own = offeredChoice(runnerCapabilities, choices, runnerHolds, disabledModels)
+
+  if (own === undefined) return false
+
+  const fleetBest = bestFleetChoiceIndex(fleetRunners, choices)
+
+  return fleetBest === undefined || own.skipped.length <= fleetBest
+}
+
 /**
  * Of `choices` a Runner offers none of now, the first that can be tried again and why it cannot yet; undefined when it
  * offers one now or none has a known end.
@@ -178,14 +252,20 @@ export function offeredChoice(
 export function firstHoldToEnd(
   capabilities: Pick<RunnerCapabilities, 'harnesses' | 'defaultHarness'>,
   choices: readonly AgentChoice[],
-  holds: readonly RunnerHarnessHold[]
+  holds: readonly RunnerHarnessHold[],
+  disabledModels?: readonly string[]
 ): { readonly reason: PassOverReason; readonly until: string } | undefined {
-  if (offeredChoice(capabilities, choices, holds) !== undefined) return undefined
+  if (offeredChoice(capabilities, choices, holds, disabledModels) !== undefined) return undefined
 
   const ends = choices.flatMap(choice => {
     const harness = choice.harness ?? capabilities.defaultHarness
 
-    if (harness === undefined || !capabilities.harnesses.includes(harness)) return []
+    if (
+      harness === undefined ||
+      !capabilities.harnesses.includes(harness) ||
+      isRunnerModelDisabled(harness, choice.model, disabledModels)
+    )
+      return []
     const held = holds.filter(hold => hold.harness === harness && hold.model === (choice.model ?? ''))
 
     const last = held

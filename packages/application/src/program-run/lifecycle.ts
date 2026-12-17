@@ -186,8 +186,8 @@ export const offeredOrchestration = (
   now: Date
 ) =>
   and(
-    eq(workUnits.kind, 'orchestration'),
-    eq(workUnits.status, 'active'),
+    sql`${workUnits.kind} = 'orchestration'`,
+    sql`${workUnits.status} = 'active'`,
     reachedWorkUnit(q, input, true),
     claimableRun(q, workUnits.runId, input),
     unpausedRun(workUnits.runId),
@@ -332,7 +332,7 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
             .where(and(inArray(runs.parentRunId, runIds), eq(runs.status, 'running'), readableRun(reader)))
             .orderBy(asc(runs.createdAt))
         },
-        { concurrency: 'unbounded' }
+        { concurrency: 4 }
       )
 
       const waiting = new Map<string, RunWaiting[]>()

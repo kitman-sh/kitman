@@ -656,7 +656,7 @@ An Orchestrator Agent is a reusable Agent invoked by a Loop, such as the [PM](#p
 
 The coding agent selected for an agent-backed Step, such as Pi, Codex, Claude Code, OpenCode, or Antigravity. A Harness is responsible for running model-facing work under Kitman's Step contract and returning a stable typed result. Harness-native sessions, runs, and traces are implementation details unless Kitman explicitly stores safe references to them.
 
-A Runner offers each supported Harness it finds installed and logged in: Pi, Claude Code, Codex and Antigravity. An Agent that names a Harness runs only where it is offered; an Agent that names none, as most of the software-engineering Kit's Agents do, runs on the claiming Runner's default Harness ([ADR-0067](docs/adr/0067-run-agents-on-the-harness-the-runner-has.md)). An Agent may list ordered fallbacks, each a Harness with an optional model and effort: its Step launches the first choice the claiming Runner offers, and the StepAttempt records the choices it skipped and why. Kitman's shipped Agents list Pi, on its own model, so a Step whose default Harness is held, such as Claude Code out of quota, moves to Pi; its implementers list Antigravity with Gemini 4 Neon instead, and its reviewers list Neon before Opus; an Agent that extends one inherits that fallback, even when it names a Harness, unless it sets `fallbacks: []`. Each new attempt chooses again; an attempt that resumes stays on what it launched.
+A Runner offers each supported Harness it finds installed and logged in (Pi, Claude Code, Codex, OpenCode, and Antigravity), minus any Harnesses or models disabled in its Runner settings. Unless a Step override, Workspace override, or custom Kit pins a Harness or model, Kitman routes each agent Step dynamically across the Workspace's enabled Harnesses and models using its `role`, `domain`, `effort`, and the Workspace's [Model Routing Policy](#workspace-model-routing-policy) ([ADR-0114](docs/adr/0114-route-agent-steps-dynamically-across-enabled-harnesses-and-models.md), amending [ADR-0067](docs/adr/0067-run-agents-on-the-harness-the-runner-has.md)). Each StepAttempt freezes its ordered choice chain and `StepRoutingProvenance`, claims on a Runner able to serve the best unheld choice in the fleet, and records skipped choices and why. Each new attempt chooses again; an attempt that resumes stays on what it launched.
 
 A Step gets the Run's Kit setup, not the operator's. Pi runs each attempt in an agent directory of its own under the attempt's config directory: it holds Kitman's MCP servers, the operator's login, copies of their model lists, and their default model, per-model thinking levels and proxy. The skills, extensions, MCP servers and instructions in the operator's Pi directory stay out, and so do the repository's `.pi` files. Under `docker` the attempt carries none of the operator's files, only Kitman's MCP servers, and under `srt` it carries no login, only references to the Runner's provider keys. Nothing Kitman launches Pi with is written to the worktree.
 
@@ -664,6 +664,10 @@ A Step's copy of the login has no OAuth refresh tokens, because only processes t
 
 Harness is distinct from SandboxBackend and Agent Backend. For example, one Step can run Pi in an `srt` sandbox and a later review Step can run Codex in `docker`, both through herdr, against the same Run and delivery artifact. Agent frameworks that orchestrate their own steps, such as Flue, are not Harnesses: a Loop's program is the orchestration.
 _Avoid_: Flue package Step
+
+## Workspace Model Routing Policy
+
+A Workspace's policy for Dynamic Model Selection, stored under `modelRouting` in `organizations.metadata` ([ADR-0114](docs/adr/0114-route-agent-steps-dynamically-across-enabled-harnesses-and-models.md)). With zero configuration, every Runner-enabled Harness participates using `@kitman/core`'s curated Model Catalogue, `best` posture, and cross-vendor review enabled. Workspace admins may disable Harnesses or models, add custom/BYO models, set the posture (`best`, `balanced`, `budget`), toggle cross-vendor review, or declare explicit `role` / `role:domain` overrides that take precedence over Kit pins.
 
 ## Harness Hold
 
@@ -902,7 +906,8 @@ or leaving ends its leases there ([ADR-0095](docs/adr/0095-let-owners-attach-the
 
 Kitman keeps a Runner's settings: its concurrency, verification concurrency (how
 many of its slots may run Verifications at once), sandbox, Docker image, check
-hosts and check images. Its owner or a Workspace admin changes them, each change
+hosts, check images, and optional Harness or model opt-outs (`disabledHarnesses`,
+`disabledModels`). Its owner or a Workspace admin changes them, each change
 recorded, and the Runner applies them as it runs. Running agents on the host also
 takes its machine's own consent, `KITMAN_RUNNER_ALLOW_FULL_ACCESS=1`, which
 Kitman cannot give ([ADR-0097](docs/adr/0097-keep-runner-settings-in-the-control-plane.md)).

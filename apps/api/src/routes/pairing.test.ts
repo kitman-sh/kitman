@@ -6,7 +6,9 @@ import { describe, expect, it } from '@effect/vitest'
 import { createApp } from '../app'
 import type { AppConfigValue } from '../infra/config'
 import { HttpError } from '../http-error'
+import { fixedWindowLimit } from '../infra/fixed-window-limit'
 import { PairingService, type PairingServiceValue } from '../services/pairing.service'
+import { clientOf } from './pairing'
 
 const testConfig: AppConfigValue = {
   // SAFETY: test double; only the members this test exercises are provided.
@@ -231,6 +233,32 @@ describe('Pairing routes', () => {
       expect(response.headers.get('content-type')).toContain('text/x-shellscript')
       expect(script.startsWith('#!/bin/sh')).toBe(true)
       expect(script).toContain("KITMAN_API_URL='https://api.kitman.test'")
+    })
+  )
+
+  it.effect('prefers CF-Connecting-IP in clientOf and strictly bounds fixedWindowLimit entries', () =>
+    Effect.sync(() => {
+      const cfRequest = new Request('http://localhost/v1/pairing-codes/redeem', {
+        headers: { 'cf-connecting-ip': '198.51.100.42', 'x-forwarded-for': '203.0.113.9, 10.0.0.1' }
+      })
+
+      expect(clientOf(cfRequest, null)).toBe('198.51.100.42')
+
+      const xffRequest = new Request('http://localhost/v1/pairing-codes/redeem', {
+        headers: { 'x-forwarded-for': '203.0.113.9, 10.0.0.1' }
+      })
+
+      expect(clientOf(xffRequest, null)).toBe('10.0.0.1')
+
+      // Bounded cap evicts oldest clients under spoofed IP floods instead of growing unboundedly.
+      const limit = fixedWindowLimit(60_000, 3)
+      expect(limit('ip-1', 1_000, 1)).toBe(true)
+      expect(limit('ip-1', 1_000, 1)).toBe(false)
+      expect(limit('ip-2', 1_000, 1)).toBe(true)
+      expect(limit('ip-3', 1_000, 1)).toBe(true)
+      // Adding ip-4 evicts oldest (ip-1), proving the map never exceeds maxEntries=3.
+      expect(limit('ip-4', 1_000, 1)).toBe(true)
+      expect(limit('ip-1', 1_000, 1)).toBe(true)
     })
   )
 })

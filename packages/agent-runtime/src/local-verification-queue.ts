@@ -54,6 +54,9 @@ export const defaultVerifyWaitTimeoutMs = 480_000
 
 const maxBufferedOutputChars = 512 * 1024
 
+/** Maximum accepted size for a `POST /jobs` JSON body (256 KiB). */
+export const maxSubmitBodyBytes = 256 * 1024
+
 const defaultMaxRetainedJobs = 100
 
 export const LocalVerificationJobStatus = Schema.Literals(['queued', 'running', 'passed', 'failed', 'canceled'])
@@ -537,6 +540,51 @@ const grantedSubmission = (grant: VerificationQueueGrant, input: LocalVerificati
     }
   })
 
+type BoundedBodyResult = { readonly ok: true; readonly text: string } | { readonly ok: false }
+
+const readBoundedText = (request: Request, maxBytes: number): Effect.Effect<BoundedBodyResult> =>
+  Effect.gen(function* () {
+    const declared = request.headers.get('content-length')
+
+    if (declared !== null) {
+      const parsed = Number(declared)
+
+      if (Number.isFinite(parsed) && parsed > maxBytes) return { ok: false } as const
+    }
+
+    const body = request.body
+
+    if (body === null) return { ok: true, text: '' } as const
+
+    const reader = body.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+
+    return yield* Effect.gen(function* () {
+      for (;;) {
+        const next = yield* Effect.tryPromise(() => reader.read())
+
+        if (next.done) break
+
+        if (next.value === undefined) continue
+        total += next.value.byteLength
+
+        if (total > maxBytes) {
+          yield* Effect.ignore(Effect.tryPromise(() => reader.cancel()))
+
+          return { ok: false } as const
+        }
+
+        chunks.push(next.value)
+      }
+
+      return { ok: true, text: new TextDecoder().decode(Buffer.concat(chunks)) } as const
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => reader.releaseLock())),
+      Effect.orElseSucceed((): BoundedBodyResult => ({ ok: true, text: '' }))
+    )
+  })
+
 const jobNotFound = (jobId: string) => jsonResponse(404, { error: `Verification job ${jobId} not found` })
 
 const routeRequest = (
@@ -555,8 +603,11 @@ const routeRequest = (
     const { pathname } = parsedUrl
 
     if (request.method === 'POST' && pathname === '/jobs') {
-      const raw = yield* Effect.tryPromise(() => request.text()).pipe(Effect.orElseSucceed(() => ''))
-      const parsed = Option.flatMap(decodeJsonStringOption(raw), decodeSubmitInput)
+      const raw = yield* readBoundedText(request, maxSubmitBodyBytes)
+
+      if (!raw.ok) return jsonResponse(413, { error: 'Verification job request body too large' })
+
+      const parsed = Option.flatMap(decodeJsonStringOption(raw.text), decodeSubmitInput)
 
       if (Option.isNone(parsed)) return jsonResponse(400, { error: 'Invalid verification job request' })
 
@@ -705,8 +756,8 @@ export const startLocalVerificationQueueServer = (options: {
               try: () => {
                 const served = Bun.serve({ unix: path, fetch })
 
-                // A container's user may not be the Runner's, and connecting needs write permission.
-                chmodSync(path, 0o666)
+                // Restrict to owner read/write so other local users cannot connect to the Runner's queue socket.
+                chmodSync(path, 0o600)
 
                 return served
               },

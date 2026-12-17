@@ -444,26 +444,28 @@ export const antigravityProviderRefusal = (line: JsonValue | undefined): Provide
 const antigravityLoggedOut = /\bnot logged in(?:to)?\b/i
 
 /**
- * The refusal in the last error a Harness's own log ended with, since one it retried past did not stop it; a reset it
- * names counts from `now`, since the log's timestamps carry no year or zone.
+ * The newest provider refusal in a Harness's own log; scans from newest to oldest so trailing noise or shutdown
+ * errors do not hide an HTTP 429 or login refusal. A reset it names counts from `now`, since the log's timestamps
+ * carry no year or zone.
  */
 export const loggedProviderRefusal = (errors: readonly string[], now: number): ProviderRefusal | undefined => {
-  const said = errors.at(-1)
+  for (const said of errors.toReversed()) {
+    const summary = bounded(said)
 
-  if (said === undefined) return undefined
-  const summary = bounded(said)
+    if (quotaError.test(said) && !passingLimit.test(said)) {
+      const wait = antigravityWait(said)
 
-  if (quotaError.test(said) && !passingLimit.test(said)) {
-    const wait = antigravityWait(said)
-
-    return {
-      summary,
-      kind: 'out_of_quota',
-      ...(wait === undefined || wait <= 0 ? undefined : { until: toIso(now + wait) })
+      return {
+        summary,
+        kind: 'out_of_quota',
+        ...(wait === undefined || wait <= 0 ? undefined : { until: toIso(now + wait) })
+      }
     }
+
+    if (antigravityLoggedOut.test(said) || loginError.test(said)) return { summary, kind: 'login_refused' }
   }
 
-  return antigravityLoggedOut.test(said) || loginError.test(said) ? { summary, kind: 'login_refused' } : undefined
+  return undefined
 }
 
 /** Whether `line` is a reply of Pi's, after which an earlier provider error no longer stands. */

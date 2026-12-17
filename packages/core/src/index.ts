@@ -233,3 +233,5 @@ export * from './kit-install'
 export * from './callable-loop'
 
 export * from './mission-delivery'
+
+export * from './model-routing'

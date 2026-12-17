@@ -47,6 +47,10 @@ export interface AppConfigValue {
   readonly runFileMaxBytes?: number
   readonly runFileMaxPerRun?: number
   readonly runnerBinariesDir?: string
+  /** Whether `/openapi` is mounted; disabled by default in `NODE_ENV=production` unless `KITMAN_ENABLE_OPENAPI=true`. */
+  readonly enableOpenApi?: boolean
+  /** Optional bearer token protecting `/v1/metrics`; when unset, `/v1/metrics` stays unauthenticated. */
+  readonly metricsToken?: Redacted.Redacted<string>
   /** The release and commit the image was built from, which its build bakes in; absent outside an image. */
   readonly build?: { readonly version?: string; readonly commit?: string }
   /** The deployment's own GitHub App, which connects GitHub.com in one click. */
@@ -84,6 +88,9 @@ export const AppConfigLive = Layer.effect(AppConfig)(
     const assetPresignSeconds = yield* Config.Int('KITMAN_ASSET_PRESIGN_SECONDS').pipe(Config.withDefault(900))
     const assetLocalDir = yield* Config.String('KITMAN_ASSET_LOCAL_DIR').pipe(Config.option)
     const runnerBinariesDir = yield* Config.String('KITMAN_RUNNER_BINARIES_DIR').pipe(Config.withDefault(''))
+    const nodeEnv = yield* Config.String('NODE_ENV').pipe(Config.withDefault(''))
+    const enableOpenApiRaw = yield* Config.String('KITMAN_ENABLE_OPENAPI').pipe(Config.withDefault(''))
+    const metricsToken = yield* Config.Redacted('KITMAN_METRICS_TOKEN').pipe(Config.option)
     const buildVersion = yield* Config.String('KITMAN_VERSION').pipe(Config.withDefault(''))
     const buildCommit = yield* Config.String('KITMAN_COMMIT').pipe(Config.withDefault(''))
 
@@ -206,6 +213,17 @@ export const AppConfigLive = Layer.effect(AppConfig)(
       })
     }
 
+    const trimmedMetricsToken = Option.match(metricsToken, {
+      onNone: () => undefined,
+      onSome: value => {
+        const trimmed = Redacted.value(value).trim()
+
+        return trimmed ? Redacted.make(trimmed) : undefined
+      }
+    })
+
+    const enableOpenApi = nodeEnv.trim() === 'production' ? enableOpenApiRaw.trim() === 'true' : true
+
     const hasAnyAssetS3Config =
       trimmedAssetS3Endpoint !== undefined ||
       trimmedAssetS3Bucket !== undefined ||
@@ -320,6 +338,8 @@ export const AppConfigLive = Layer.effect(AppConfig)(
         }
       }),
       ...(runnerBinariesDir.trim() ? { runnerBinariesDir: runnerBinariesDir.trim() } : undefined),
+      enableOpenApi,
+      ...(trimmedMetricsToken ? { metricsToken: trimmedMetricsToken } : undefined),
       build: {
         ...(buildVersion.trim() ? { version: buildVersion.trim() } : undefined),
         ...(buildCommit.trim() ? { commit: buildCommit.trim() } : undefined)

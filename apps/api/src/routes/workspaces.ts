@@ -9,6 +9,8 @@ import {
   WorkspaceDelete,
   WorkspaceDeleteResult,
   WorkspaceList,
+  WorkspaceModelRouting,
+  WorkspaceModelRoutingQuery,
   WorkspaceSetup,
   WorkspaceUpdate
 } from '@kitman/core'
@@ -35,6 +37,7 @@ import * as Option from 'effect/Option'
 import { Elysia } from 'elysia'
 import type { ActorContext } from '../auth/actor-context'
 import type { RunEffect } from '../plugins/effect'
+import { InternalError } from '../http-error'
 import { loggedFailure } from '../logged-failure'
 import { RunnerService } from '../services/runner.service'
 import { WorkspaceService } from '../services/workspace.service'
@@ -97,6 +100,29 @@ export const WorkspaceRoutes = new Elysia({ prefix: '/workspaces', tags: ['Works
       )
     },
     { params: standard(Schema.Struct({ workspaceId: Schema.String })), response: { 200: standardResponse(Workspace) } }
+  )
+  .get(
+    '/:workspaceId/model-routing',
+    ({ params, query, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseWorkspaceRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const service = yield* WorkspaceService
+
+          if (service.modelRouting === undefined)
+            return yield* new InternalError({ message: 'Workspace model routing is unavailable' })
+
+          return yield* service.modelRouting(actor, params.workspaceId, query)
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      query: standard(WorkspaceModelRoutingQuery),
+      response: { 200: standardResponse(WorkspaceModelRouting) }
+    }
   )
   .get(
     '/:workspaceId/setup',

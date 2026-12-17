@@ -29,6 +29,7 @@ export type RunnerSettingsForm = {
   checkDockerImage: string
   checkRegistryImage: string
   failedWorkspaceRetentionHours: string
+  disabledHarnesses: string[]
 }
 
 export const runnerSettingLabels: Record<RunnerSettingName, string> = {
@@ -40,7 +41,9 @@ export const runnerSettingLabels: Record<RunnerSettingName, string> = {
   checkHosts: 'Check hosts',
   checkDockerImage: "Checks' Docker image",
   checkRegistryImage: "Checks' registry image",
-  failedWorkspaceRetentionHours: 'Failed workspace retention (hours)'
+  failedWorkspaceRetentionHours: 'Failed workspace retention (hours)',
+  disabledHarnesses: 'Disabled harnesses',
+  disabledModels: 'Disabled models'
 }
 
 export function runnerSettingsForm(settings: RunnerSettings): RunnerSettingsForm {
@@ -53,7 +56,8 @@ export function runnerSettingsForm(settings: RunnerSettings): RunnerSettingsForm
     checkHosts: settings.checkHosts.join(', '),
     checkDockerImage: settings.checkDockerImage ?? '',
     checkRegistryImage: settings.checkRegistryImage ?? '',
-    failedWorkspaceRetentionHours: String(settings.failedWorkspaceRetentionHours)
+    failedWorkspaceRetentionHours: String(settings.failedWorkspaceRetentionHours),
+    disabledHarnesses: [...(settings.disabledHarnesses ?? [])]
   }
 }
 
@@ -124,6 +128,16 @@ export function runnerSettingsUpdate(settings: RunnerSettings, form: RunnerSetti
 
   for (const setting of RunnerSettingNames)
     if (!sameRunnerSetting(next[setting], settings[setting])) copyRunnerSetting(update, next, setting)
+
+  const currentDisabledHarnesses = [...new Set(settings.disabledHarnesses ?? [])].toSorted()
+  const nextDisabledHarnesses = [...new Set(form.disabledHarnesses)].toSorted()
+
+  if (
+    currentDisabledHarnesses.length !== nextDisabledHarnesses.length ||
+    currentDisabledHarnesses.some((harness, index) => harness !== nextDisabledHarnesses[index])
+  ) {
+    update.disabledHarnesses = nextDisabledHarnesses
+  }
 
   const changed: RunnerSettingsUpdate = update
 

@@ -1,7 +1,7 @@
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
 import { questions, runs } from '@kitman/db'
-import { and, asc, eq, inArray, lte, or } from 'drizzle-orm'
+import { and, asc, eq, inArray, lte, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { notify } from '../notifications'
 import type { Transaction } from '../program-journal'
@@ -50,8 +50,8 @@ export const endPmTurnsHeldByIn = (tx: Transaction, runId: string) =>
       .set({ pmTurn: 'ended', updatedAt: now })
       .where(
         and(
-          eq(questions.pmTurn, 'open'),
-          eq(questions.status, 'open'),
+          sql`${questions.pmTurn} = 'open'`,
+          sql`${questions.status} = 'open'`,
           or(eq(questions.pmTurnRunId, runId), inArray(questions.pmTurnRunId, children))
         )
       )
@@ -65,17 +65,21 @@ export const pmTurnLimitMillis = 15 * 60_000
 
 const lapseBatch = 100
 
+/** Predicate matching open Questions whose PM turn has passed `pmTurnLimitMillis`. */
+export const lapsingPmTurnWhere = (now: Date) =>
+  and(
+    sql`${questions.pmTurn} = 'open'`,
+    sql`${questions.status} = 'open'`,
+    lte(questions.createdAt, toDate(now.getTime() - pmTurnLimitMillis))
+  )
+
 /**
  * Ends the PM's turn on each open Question it has held past `pmTurnLimitMillis` without deciding it, recording when,
  * and tells each Question's addressee. Returns how many it ended.
  */
 export const endLapsedPmTurnsIn = (tx: Transaction, now: Date) =>
   Effect.gen(function* () {
-    const lapsing = and(
-      eq(questions.pmTurn, 'open'),
-      eq(questions.status, 'open'),
-      lte(questions.createdAt, toDate(now.getTime() - pmTurnLimitMillis))
-    )
+    const lapsing = lapsingPmTurnWhere(now)
 
     const due = tx
       .select({ id: questions.id })

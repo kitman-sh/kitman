@@ -27,7 +27,12 @@ import { describe, expect, it } from '@effect/vitest'
 import type { ActorContext } from '../auth/actor-context'
 import { Db } from '../infra/db'
 import { LiveEventService } from './live-event.service'
-import { ChangeRequestService, ChangeRequestServiceLive, type ChangeRequestCreateInput } from './change-request.service'
+import {
+  ChangeRequestService,
+  ChangeRequestServiceLive,
+  reconcileBackoffDelayMs,
+  type ChangeRequestCreateInput
+} from './change-request.service'
 import { ForgeConnectionService } from './forge-connection.service'
 import { CredentialEncryptionService } from './credential-encryption.service'
 import { RunService, type RunServiceValue } from './run.service'
@@ -1276,6 +1281,15 @@ describe('ChangeRequestServiceLive', () => {
           )
         )
       ).toMatchObject({ message: expect.stringContaining('credentials') })
+    })
+  )
+
+  it.effect('computes bounded exponential backoff for repeated reconciliation failures', () =>
+    Effect.sync(() => {
+      expect(reconcileBackoffDelayMs(1)).toBe(120_000)
+      expect(reconcileBackoffDelayMs(2)).toBe(240_000)
+      expect(reconcileBackoffDelayMs(3)).toBe(480_000)
+      expect(reconcileBackoffDelayMs(10)).toBe(6 * 60 * 60 * 1_000)
     })
   )
 })

@@ -195,6 +195,10 @@ export const workUnits = pgTable(
     index('work_units_leased_idx')
       .on(table.createdAt)
       .where(sql`${table.status} = 'active' AND ${table.leaseId} IS NOT NULL`),
+    index('work_units_run_idx').on(table.runId),
+    index('work_units_active_lease_replica_idx')
+      .on(table.leaseRunnerReplicaId)
+      .where(sql`${table.status} = 'active' AND ${table.leaseId} IS NOT NULL`),
     index('work_units_wake_idx')
       .on(table.wakeAt)
       .where(sql`${table.status} = 'active' AND ${table.wakeAt} IS NOT NULL`),
@@ -620,6 +624,10 @@ export const runFiles = pgTable(
     index('run_files_workspace_run_idx').on(table.workspaceId, table.runId, table.createdAt),
     index('run_files_workspace_team_idx').on(table.workspaceId, table.teamId),
     index('run_files_workspace_task_idx').on(table.workspaceId, table.taskId),
+    index('run_files_workspace_object_key_removing_idx')
+      .on(table.workspaceId, table.objectKey)
+      .where(sql`${table.status} = 'removing'`),
+    index('run_files_workspace_slot_expires_idx').on(table.workspaceId, table.slotExpiresAt),
     check('run_files_made_by_check', sql`${table.madeBy} IN ('program', 'agent', 'check')`),
     check('run_files_purpose_check', sql`${table.purpose} IN ('evidence', 'checkpoint')`),
     check('run_files_kind_check', sql`${table.kind} IN ('image', 'video', 'html', 'text', 'other')`),
@@ -940,6 +948,10 @@ export const verificationEvidence = pgTable(
     uniqueIndex('verification_evidence_tree_check_uidx')
       .on(table.repoBindingId, table.treeFingerprint, table.name, table.command, table.workingDirectory)
       .where(sql`${table.readsTarget} = false`),
+    index('verification_evidence_repo_tree_idx').on(table.repoBindingId, table.treeFingerprint),
+    index('verification_evidence_verification_idx')
+      .on(table.verificationId)
+      .where(sql`${table.verificationId} IS NOT NULL`),
     check('verification_evidence_status_check', sql`${table.status} IN ('passed', 'failed')`)
   ]
 )

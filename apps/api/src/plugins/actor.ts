@@ -1,7 +1,10 @@
 import { ConverseCredentialHeader } from '@kitman/core/converse-credential'
+import { digestSha256 } from '@kitman/core/crypto'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { RunnerHeaders } from '@kitman/live/rpc/runner'
 import { APIError } from 'better-auth/api'
+import * as Clock from 'effect/Clock'
+import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import Elysia from 'elysia'
@@ -55,19 +58,142 @@ const protocolOutdated = (actor: ActorContext, sent: string | null) =>
       yield* runners.clientProtocolOutdated(actor.runnerId, sent ?? undefined)
   }).pipe(Effect.ignore)
 
+const DefaultAgentSessionCacheTtlMs = 15_000
+
+const MaxAgentSessionCacheEntries = 2_000
+
+/** How long a verified agent session is cached per auth instance; tests may set 0 to bypass. */
+export const AgentSessionCacheTtlMs = Context.Reference<number>('AgentSessionCacheTtlMs', {
+  defaultValue: () => DefaultAgentSessionCacheTtlMs
+})
+
+type CachedAgentSession = {
+  readonly session: Awaited<ReturnType<BetterAuthService['Service']['auth']['api']['getAgentSession']>>
+  readonly agentId: string | undefined
+  readonly generation: number
+  readonly expiresAt: number
+}
+
+const agentSessionCaches = new WeakMap<BetterAuthService['Service']['auth'], Map<string, CachedAgentSession>>()
+
+let globalAgentSessionCacheGeneration = 0
+
+let clearAllAgentSessionGeneration = 0
+
+const revokedAgentGeneration = new Map<string, number>()
+
+const agentIdOfSession = (session: CachedAgentSession['session']) => {
+  if (!RuntimeType.isObject(session) || session === null) return undefined
+  const agent = Object.getOwnPropertyDescriptor(session, 'agent')?.value
+
+  if (!RuntimeType.isObject(agent) || agent === null) return undefined
+  const id = Object.getOwnPropertyDescriptor(agent, 'id')?.value
+
+  return RuntimeType.isString(id) && id.length > 0 ? id : undefined
+}
+
+const cacheForAuth = (auth: BetterAuthService['Service']['auth']) => {
+  let cache = agentSessionCaches.get(auth)
+
+  if (cache === undefined) {
+    cache = new Map<string, CachedAgentSession>()
+    agentSessionCaches.set(auth, cache)
+  }
+
+  return cache
+}
+
+/** Evicts cached verified agent sessions (for a specific agentId when provided, or all entries). */
+export function invalidateAgentSessionCache(agentId?: string) {
+  globalAgentSessionCacheGeneration += 1
+
+  if (agentId === undefined) {
+    clearAllAgentSessionGeneration = globalAgentSessionCacheGeneration
+    revokedAgentGeneration.clear()
+
+    return
+  }
+
+  if (revokedAgentGeneration.size >= MaxAgentSessionCacheEntries) {
+    const oldest = revokedAgentGeneration.keys().next().value
+
+    if (oldest !== undefined) revokedAgentGeneration.delete(oldest)
+  }
+
+  revokedAgentGeneration.set(agentId, globalAgentSessionCacheGeneration)
+}
+
+const isCachedSessionValid = (entry: CachedAgentSession, now: number) => {
+  if (entry.expiresAt <= now) return false
+
+  if (entry.generation < clearAllAgentSessionGeneration) return false
+
+  if (entry.agentId !== undefined) {
+    const revokedAt = revokedAgentGeneration.get(entry.agentId)
+
+    if (revokedAt !== undefined && revokedAt > entry.generation) return false
+  }
+
+  return true
+}
+
+const bearerTokenOf = (headers: Headers) => /^Bearer\s+(\S+)$/i.exec(headers.get('authorization') ?? '')?.[1]
+
 /** Agent Auth refuses a revoked or otherwise unusable agent by throwing; that refusal is the response. */
 const agentSessionOf = (auth: BetterAuthService['Service']['auth'], headers: Headers) =>
-  Effect.tryPromise({
-    try: () => auth.api.getAgentSession({ headers }),
-    catch: error =>
-      error instanceof APIError && error.statusCode < 500
-        ? new HttpError(error.statusCode, String(error.body?.error ?? error.status), error.message)
-        : toApiError(error)
-  }).pipe(
-    Effect.tapError(error =>
-      error instanceof HttpError && error.status < 500 ? credentialRefused(headers) : Effect.void
+  Effect.gen(function* () {
+    const ttlMs = yield* AgentSessionCacheTtlMs
+    const bearer = bearerTokenOf(headers)
+    const cacheKey = bearer === undefined || ttlMs <= 0 ? undefined : digestSha256(bearer, 'hex')
+
+    if (cacheKey !== undefined) {
+      const now = yield* Clock.currentTimeMillis
+      const cache = cacheForAuth(auth)
+      const cached = cache.get(cacheKey)
+
+      if (cached !== undefined) {
+        if (isCachedSessionValid(cached, now)) return cached.session
+        cache.delete(cacheKey)
+      }
+    }
+
+    const generationBeforeLookup = globalAgentSessionCacheGeneration
+
+    const session = yield* Effect.tryPromise({
+      try: () => auth.api.getAgentSession({ headers }),
+      catch: error =>
+        error instanceof APIError && error.statusCode < 500
+          ? new HttpError(error.statusCode, String(error.body?.error ?? error.status), error.message)
+          : toApiError(error)
+    }).pipe(
+      Effect.tapError(error =>
+        error instanceof HttpError && error.status < 500 ? credentialRefused(headers) : Effect.void
+      )
     )
-  )
+
+    if (cacheKey !== undefined && session !== null && session !== undefined) {
+      const now = yield* Clock.currentTimeMillis
+      const cache = cacheForAuth(auth)
+
+      if (cache.size >= MaxAgentSessionCacheEntries) {
+        for (const [key, entry] of cache) if (!isCachedSessionValid(entry, now)) cache.delete(key)
+
+        for (const key of cache.keys()) {
+          if (cache.size < MaxAgentSessionCacheEntries) break
+          cache.delete(key)
+        }
+      }
+
+      cache.set(cacheKey, {
+        session,
+        agentId: agentIdOfSession(session),
+        generation: generationBeforeLookup,
+        expiresAt: now + ttlMs
+      })
+    }
+
+    return session
+  })
 
 /** The Run's starter, as a converse credential bound to the live lease acts: in the Run's Workspace, with its Step's grants. */
 const converseActor = (credential: string) =>
@@ -166,6 +292,8 @@ export const resolveActor = (headers: Headers) =>
     const { auth } = yield* BetterAuthService
 
     if (hasBearerCredential(headers)) {
+      if (!headers.has('authorization')) return null
+
       const agentSession = yield* agentSessionOf(auth, headers)
       const actor = yield* agentSessionActor(agentSession, headers)
 
@@ -209,6 +337,8 @@ export const resolveActor = (headers: Headers) =>
         ...(workspaceId ? { workspaceId, activeWorkspaceId: workspaceId } : undefined)
       } satisfies ActorContext
     }
+
+    if (!headers.has('authorization')) return null
 
     const agentSession = yield* agentSessionOf(auth, headers)
     const actor = yield* agentSessionActor(agentSession, headers)

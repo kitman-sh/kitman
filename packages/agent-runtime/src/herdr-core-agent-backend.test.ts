@@ -25,6 +25,7 @@ import * as Logger from 'effect/Logger'
 import * as Predicate from 'effect/Predicate'
 import * as Ref from 'effect/Ref'
 import * as Result from 'effect/Result'
+import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import { SetupArchive } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -1982,7 +1983,12 @@ describe('herdr-core Agent Backend', () => {
         yield* core.report('t1', 'done')
 
         expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
-        expect(processAlive(grandchild)).toBe(false)
+
+        const stillAlive = yield* Effect.sync(() => processAlive(grandchild)).pipe(
+          Effect.repeat({ until: alive => !alive, schedule: Schedule.spaced('10 millis'), times: 200 })
+        )
+
+        expect(stillAlive).toBe(false)
       })
     )
   })

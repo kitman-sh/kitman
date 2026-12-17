@@ -1,6 +1,5 @@
 import {
   afterMergeCommandName,
-  agentChoices,
   choiceLaunch,
   createId,
   decodeJournalExit,
@@ -18,7 +17,8 @@ import {
   type HarnessHoldReason,
   type PassOverReason,
   type SkippedChoice,
-  type StepRestart
+  type StepRestart,
+  type WorkDomain
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
@@ -96,6 +96,7 @@ import {
   type TeamReach
 } from './shared'
 import { manifestOf } from './admission'
+import { resolveRunStepRouting, runnerMeetsFleetBestForAttempt } from './model-routing'
 import {
   firstPassedOver,
   hasUntriedChoice,
@@ -160,6 +161,8 @@ export interface AgentStepsStore {
       readonly applyChange?: { readonly changeRequestId: string; readonly revert?: boolean }
       /** The agent may ask nobody: its every Question is refused with NeedsDecision, failing the Step. */
       readonly questions?: 'refuse'
+      /** Explicit work domain override for dynamic model routing. */
+      readonly domain?: WorkDomain
     }
   ) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
   /** Claims the oldest agent Step this Runner can run. An attempt whose Runner died is retried as a new attempt. */
@@ -179,6 +182,8 @@ export interface AgentStepsStore {
     readonly harnesses: readonly string[]
     /** Where a Step whose Agent names no Harness launches; without it such Steps are left for another Runner. */
     readonly defaultHarness?: string
+    /** Models opted out on this Runner; choices naming them are skipped. */
+    readonly disabledModels?: readonly string[]
     /** SandboxBackends the Runner advertises; a Step whose Agent requires another is left for one that has it. */
     readonly sandboxBackends: readonly string[]
     /** The Runner reports it applies a merged change; otherwise it is offered no `applyChange` Step. */
@@ -283,6 +288,7 @@ type StepClaimant = TeamReach & {
   readonly personalOwnerUserId?: string | undefined
   readonly harnesses: readonly string[]
   readonly defaultHarness?: string | undefined
+  readonly disabledModels?: readonly string[] | undefined
   readonly sandboxBackends: readonly string[]
   /** The Runner applies a merged change; otherwise it is offered no `applyChange` Step. */
   readonly appliesChanges?: boolean | undefined
@@ -375,8 +381,8 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
   const launchable = [...input.harnesses, ...(input.defaultHarness === undefined ? [] : [input.defaultHarness])]
 
   return and(
-    eq(workUnits.kind, 'agent_step'),
-    eq(workUnits.status, 'active'),
+    sql`${workUnits.kind} = 'agent_step'`,
+    sql`${workUnits.status} = 'active'`,
     eq(stepAttempts.status, 'waiting'),
     isNotNull(stepAttempts.deferredName),
     reachedWorkUnit(q, input, true),
@@ -402,6 +408,17 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
           coalesce(choice.value->>'model', '') AS model
       ) AS launch
       WHERE ${launchable.length === 0 ? sql`false` : inArray(sql`launch.harness`, launchable)}
+      ${
+        input.disabledModels === undefined || input.disabledModels.length === 0
+          ? sql``
+          : sql`AND NOT (
+              launch.model <> ''
+              AND (
+                ${inArray(sql`launch.model`, [...input.disabledModels])}
+                OR ${inArray(sql`launch.harness || '/' || launch.model`, [...input.disabledModels])}
+              )
+            )`
+      }
       AND NOT EXISTS (
         SELECT 1
         FROM ${runnerHarnessHolds}
@@ -500,8 +517,29 @@ export const agentStepsStore = ({
 
         const earlier = yield* earlierRound(tx, run.id, launch.step)
 
-        const choices =
-          earlier === undefined || earlier.launchJson === null ? agentChoices(agent) : launchChoices(earlier.launchJson)
+        const resolved =
+          earlier !== undefined && earlier.launchJson !== null
+            ? {
+                choices: launchChoices(earlier.launchJson),
+                domain: earlier.launchJson.domain,
+                routing: earlier.launchJson.routing
+              }
+            : yield* Effect.map(
+                resolveRunStepRouting(tx, {
+                  run,
+                  agent,
+                  agentId: launch.agentId,
+                  role: launch.role,
+                  explicitDomain: launch.domain
+                }),
+                result => ({
+                  choices: result.choices,
+                  domain: result.provenance.domain,
+                  routing: result.provenance
+                })
+              )
+
+        const { choices, domain, routing } = resolved
 
         const stepAttemptId = createId()
 
@@ -554,6 +592,8 @@ export const agentStepsStore = ({
             ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
             ...choiceLaunch(firstChoice(choices)),
             choices,
+            ...(domain === undefined ? undefined : { domain }),
+            ...(routing === undefined ? undefined : { routing }),
             ...recoveryState(earlier?.launchJson ?? null),
             ...(agent?.network === undefined ? undefined : { network: agent.network }),
             ...(agent?.sandbox === undefined ? undefined : { sandbox: agent.sandbox }),
@@ -629,14 +669,55 @@ export const agentStepsStore = ({
 
           const [held] = yield* leased().where(heldWhere).limit(1)
 
-          const [offered] =
-            held === undefined && input.heldOnly !== true && (yield* replicaHasRoom(tx, input.runnerReplicaId, now))
-              ? yield* leased()
-                  .where(offeredWhere(tx))
-                  .orderBy(...claimOrderBy(now))
-                  .for('update', { skipLocked: true })
-                  .limit(1)
-              : [undefined]
+          const ownHolds = held === undefined ? yield* liveHolds(tx, [input.runnerId], now) : []
+
+          let offered: LeasedAgentStep | undefined
+          let effectiveDisabledModels = input.disabledModels
+
+          if (
+            held === undefined &&
+            input.heldOnly !== true &&
+            (yield* replicaHasRoom(tx, input.runnerReplicaId, now))
+          ) {
+            const candidates = yield* leased()
+              .where(offeredWhere(tx))
+              .orderBy(...claimOrderBy(now))
+              .limit(20)
+
+            for (const candidateRow of candidates) {
+              const candidateLaunch = candidateRow.attempt.launchJson
+
+              const willChoose =
+                candidateLaunch !== null &&
+                (candidateRow.attempt.startedAt === null || candidateRow.unit.leaseId !== null)
+
+              if (willChoose) {
+                const fleetCheck = yield* runnerMeetsFleetBestForAttempt(tx, {
+                  runnerId: input.runnerId,
+                  capabilities: input,
+                  ownHolds,
+                  disabledModels: input.disabledModels,
+                  runId: candidateRow.attempt.runId,
+                  launch: candidateLaunch,
+                  now
+                })
+
+                effectiveDisabledModels = fleetCheck.disabledModels
+
+                if (!fleetCheck.allowed) continue
+              }
+
+              const [locked] = yield* leased()
+                .where(and(eq(stepAttempts.id, candidateRow.attempt.id), offeredWhere(tx)))
+                .for('update', { skipLocked: true })
+                .limit(1)
+
+              if (locked !== undefined) {
+                offered = locked
+                break
+              }
+            }
+          }
 
           const candidate = held ?? (offered === undefined ? undefined : yield* retryIfAbandoned(tx, offered, now))
 
@@ -651,7 +732,11 @@ export const agentStepsStore = ({
             ? offeredChoice(
                 input,
                 placed.map(({ choice }) => choice),
-                [...(yield* liveHolds(tx, [input.runnerId], now)), ...passedOver(launchJson, now)]
+                [
+                  ...(held === undefined ? ownHolds : yield* liveHolds(tx, [input.runnerId], now)),
+                  ...passedOver(launchJson, now)
+                ],
+                effectiveDisabledModels
               )
             : undefined
 
@@ -797,7 +882,7 @@ export const agentStepsStore = ({
                   .where(
                     and(
                       eq(workUnits.id, lease.workUnitId),
-                      eq(workUnits.status, 'active'),
+                      sql`${workUnits.status} = 'active'`,
                       heldLeaseWhere(workUnits, claimOf(lease), now)
                     )
                   )
@@ -1049,6 +1134,16 @@ export const agentStepsStore = ({
               { status: 'failed', reason: 'The agent finished without submitting its Output' },
               now
             )
+
+          if (
+            outcome.boundary?.kind === 'change' &&
+            outcome.boundary.changedPaths.length > 0 &&
+            attempt.launchJson !== null
+          )
+            yield* tx
+              .update(stepAttempts)
+              .set({ launchJson: { ...attempt.launchJson, changedPaths: [...outcome.boundary.changedPaths] } })
+              .where(eq(stepAttempts.id, attempt.id))
 
           yield* settleAgentStep(
             tx,
@@ -1567,7 +1662,8 @@ const harnessLiveOn = (tx: Transaction, runnerId: string, harness: string, model
     .where(
       and(
         eq(workUnits.leaseOwnerId, runnerId),
-        eq(workUnits.status, 'active'),
+        sql`${workUnits.status} = 'active'`,
+        isNotNull(workUnits.leaseId),
         gt(workUnits.leaseExpiresAt, now),
         isNotNull(stepAttempts.startedAt),
         sql`${workUnits.id} <> ${except}`,

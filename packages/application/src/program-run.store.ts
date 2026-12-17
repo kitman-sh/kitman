@@ -82,6 +82,8 @@ export {
   notRunFields,
   requireVerificationLease,
   verificationChecks,
+  verificationChecksBatch,
+  type VerificationChecksOptions,
   type VerificationClaim
 } from './program-run/verifications'
 

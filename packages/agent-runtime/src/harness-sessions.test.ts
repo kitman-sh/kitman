@@ -13,6 +13,7 @@ import { gunzipSync, gzipSync } from 'node:zlib'
 import {
   findSession,
   packSession,
+  pruneClaudeWorktreeProjectDir,
   readSessionRange,
   restoreSession,
   sessionExtent,
@@ -832,6 +833,34 @@ describe('harness sessions', () => {
         path: `${project}/s-2.jsonl`,
         subagents: `${project}/s-2/subagents`
       })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('does not walk all host ~/.claude/projects subdirectories when own session file does not exist yet', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const place = yield* machine
+      const other = `${place.home}/.claude/projects/other-worktree`
+      yield* fs.makeDirectory(other, { recursive: true })
+      yield* fs.writeFileString(`${other}/s-missing.jsonl`, '{"type":"user"}\n')
+
+      expect(yield* findSession(adapter('claude'), { ...place, id: 's-missing' })).toBeUndefined()
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('prunes Claude project directory for a removed worktree without failing when missing', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const place = yield* machine
+      const project = `${place.home}/.claude/projects/${place.worktree.replace(/[^a-zA-Z0-9]/g, '-')}`
+      yield* fs.makeDirectory(project, { recursive: true })
+      yield* fs.writeFileString(`${project}/s-1.jsonl`, '{"type":"user"}\n')
+
+      yield* pruneClaudeWorktreeProjectDir(place.worktree, place.home)
+      expect(yield* fs.exists(project)).toBe(false)
+
+      // Best-effort when already missing.
+      yield* pruneClaudeWorktreeProjectDir(place.worktree, place.home)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

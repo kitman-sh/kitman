@@ -462,17 +462,38 @@ export const TranscriptStoreLive = Layer.effect(
   })
 )
 
+const transcriptPruneBatchSize = 5000
+
 /** Deletes the entries older than their Workspace's retention; returns how many it deleted. */
 export const pruneExpiredTranscripts = Effect.gen(function* () {
   const db = yield* KitmanDb
+
+  const settings = yield* db
+    .select({
+      workspaceId: workspaceTranscriptSettings.workspaceId,
+      retentionDays: workspaceTranscriptSettings.retentionDays
+    })
+    .from(workspaceTranscriptSettings)
+
+  if (settings.length === 0) return 0
+
   const now = (yield* currentDate).toISOString()
+  let total = 0
 
-  const deleted = yield* db
-    .delete(transcriptEntries)
-    .where(
-      sql`exists (select 1 from ${workspaceTranscriptSettings} where ${workspaceTranscriptSettings.workspaceId} = ${transcriptEntries.workspaceId} and ${transcriptEntries.createdAt} < ${now}::timestamp - make_interval(days => ${workspaceTranscriptSettings.retentionDays}))`
-    )
-    .returning({ sequence: transcriptEntries.sequence })
+  for (const { workspaceId, retentionDays } of settings) {
+    while (true) {
+      const deleted = yield* db
+        .delete(transcriptEntries)
+        .where(
+          sql`ctid IN (SELECT te.ctid FROM ${transcriptEntries} AS te WHERE te.workspace_id = ${workspaceId} AND te.created_at < ${now}::timestamp - make_interval(days => ${retentionDays}) LIMIT ${transcriptPruneBatchSize})`
+        )
+        .returning({ sequence: transcriptEntries.sequence })
 
-  return deleted.length
+      total += deleted.length
+
+      if (deleted.length < transcriptPruneBatchSize) break
+    }
+  }
+
+  return total
 })

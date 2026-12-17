@@ -3452,11 +3452,26 @@ describe("a refusal in a Harness's own log", () => {
   const quota =
     'generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Resets in 1h59m17s.'
 
-  it('holds on the error that stopped the Harness, not one it retried past', () => {
-    expect(loggedProviderRefusal([quota, 'RPC error in StreamGenerate: UNAVAILABLE: 503'], 0)).toBeUndefined()
+  it('finds the newest refusal scanning from newest to oldest even when trailing errors follow it', () => {
+    expect(loggedProviderRefusal([quota, 'skipping empty or temp file: /tmp/a'], 0)).toMatchObject({
+      kind: 'out_of_quota',
+      until: '1970-01-01T01:59:17.000Z'
+    })
     expect(loggedProviderRefusal(['RPC error in StreamGenerate: UNAVAILABLE: 503', quota], 0)).toMatchObject({
       kind: 'out_of_quota',
       until: '1970-01-01T01:59:17.000Z'
+    })
+    expect(
+      loggedProviderRefusal(
+        [
+          quota,
+          'generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Resets in 30m.'
+        ],
+        0
+      )
+    ).toMatchObject({
+      kind: 'out_of_quota',
+      until: '1970-01-01T00:30:00.000Z'
     })
   })
 

@@ -29,17 +29,26 @@ self.addEventListener('push', event => {
 })
 
 const open = async url => {
-  const target = new URL(url, self.location.origin).href
+  let target
+
+  try {
+    target = new URL(url, self.location.origin)
+  } catch {
+    return
+  }
+
+  if (target.origin !== self.location.origin) return
+
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
   const shown = windows.find(client => new URL(client.url).origin === self.location.origin)
 
   if (shown) {
     await shown.focus()
 
-    return shown.navigate(target)
+    return shown.navigate(target.href)
   }
 
-  return self.clients.openWindow(target)
+  return self.clients.openWindow(target.href)
 }
 
 const accept = async message => {

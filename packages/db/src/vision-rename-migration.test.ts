@@ -16,7 +16,7 @@ const settingsChanged = LiveEventTypes.TaskSettingsChanged
 const constraintsOf = (sql: PgClient.PgClient, ...tables: string[]) =>
   sql<{
     readonly conname: string
-  }>`SELECT conname FROM pg_constraint WHERE conrelid::regclass::text IN ${sql.in(tables)} ORDER BY conname`.pipe(
+  }>`SELECT conname FROM pg_constraint WHERE conrelid::regclass::text IN ${sql.in(tables)} AND contype <> 'n' ORDER BY conname`.pipe(
     Effect.map(rows => rows.map(row => row.conname))
   )
 

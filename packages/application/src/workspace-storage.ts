@@ -551,7 +551,7 @@ const settleDisposal = (tx: Transaction, entry: typeof storageDisposals.$inferSe
         and(
           eq(runFiles.workspaceId, entry.workspaceId),
           eq(runFiles.objectKey, entry.objectKey),
-          eq(runFiles.status, 'removing')
+          sql`${runFiles.status} = 'removing'`
         )
       )
       .returning()

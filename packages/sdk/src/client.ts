@@ -377,6 +377,8 @@ import type {
   ForgeTokenConnect,
   GitlabConnectStart,
   Workspace,
+  WorkspaceModelRouting,
+  WorkspaceModelRoutingQuery,
   WorkspaceSetup,
   WorkspaceStorageSaved,
   WorkspaceStorageSettings,
@@ -655,6 +657,10 @@ export class KitmanClient {
 
   resolveFeedback(taskId: string, input: FeedbackResolve): Promise<FeedbackResolution> {
     return this.run(this.effectClient.resolveFeedback(taskId, input))
+  }
+
+  getWorkspaceModelRouting(workspaceId: string, options?: WorkspaceModelRoutingQuery): Promise<WorkspaceModelRouting> {
+    return this.run(this.effectClient.getWorkspaceModelRouting(workspaceId, options))
   }
 
   getWorkspaceSetup(workspaceId: string): Promise<WorkspaceSetup> {

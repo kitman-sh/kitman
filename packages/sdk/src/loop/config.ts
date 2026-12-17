@@ -1,3 +1,4 @@
+import type { RoutingRole, WorkDomain } from '@kitman/core'
 import type { ScheduleDeclaration } from '@kitman/core/kit-declarations'
 import type { KitSetup } from '@kitman/core/kit-setup'
 import type { LoopDefinition } from './define'
@@ -9,6 +10,10 @@ export type AgentConfig = {
   /** The Agent this one extends. */
   readonly extends?: string
   readonly instructions?: AgentInstructions
+  /** Semantic routing role for dynamic model selection. */
+  readonly role?: RoutingRole
+  /** Inherent work domain for dynamic model selection. */
+  readonly domain?: WorkDomain
   readonly harness?: string
   readonly model?: string
   /** How hard its harness thinks; a harness without the control ignores it. */

@@ -1,14 +1,20 @@
 import { getProcessTelemetry, layerProcessTelemetryExport } from '@kitman/core'
 import { kitmanConfig } from '@kitman/core/config-provider'
+import { currentDate, toDate } from '@kitman/core/time'
+import { liveEvents, runnerReplicas } from '@kitman/db'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm'
 import {
   FeedbackForwarder,
   type FeedbackFixScope,
   reconcileFeedbackFixes,
   runningKitmanVersionConfig,
-  type KitmanDb,
+  KitmanDb,
   KitStore,
   ProgramRunStore,
+  pruneExpiredRunFiles,
   pruneExpiredTranscripts,
+  pruneSentPushes,
+  pruneSettledWorkUnits,
   PushDispatcher,
   HeldEvents,
   ScheduleHost,
@@ -121,6 +127,123 @@ export const pruneTranscripts = pruneExpiredTranscripts.pipe(
   logDefect('transcript_prune_failed')
 )
 
+/** Live event retention window; at least the newest row is always kept so `commit_position` stays monotonic. */
+export const liveEventsRetentionDays = 14
+
+export const liveEventsPruneIntervalMs = 60 * 60_000
+
+export const liveEventsPruneBatchSize = 5_000
+
+export const liveEventsPruneMaxBatchesPerRun = 20
+
+export const pruneLiveEventsPass = (
+  options: { readonly retentionDays?: number; readonly batchSize?: number; readonly maxBatches?: number } = {}
+) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const retentionDays = options.retentionDays ?? liveEventsRetentionDays
+    const batchSize = options.batchSize ?? liveEventsPruneBatchSize
+    const maxBatches = options.maxBatches ?? liveEventsPruneMaxBatchesPerRun
+    const now = yield* currentDate
+    const cutoff = toDate(now.getTime() - retentionDays * 24 * 60 * 60 * 1_000)
+
+    const [newest] = yield* db
+      .select({ commitPosition: liveEvents.commitPosition })
+      .from(liveEvents)
+      .orderBy(desc(liveEvents.commitPosition))
+      .limit(1)
+
+    if (newest === undefined) return 0
+
+    let deleted = 0
+
+    for (let batch = 0; batch < maxBatches; batch += 1) {
+      const candidates = yield* db
+        .select({ id: liveEvents.id })
+        .from(liveEvents)
+        .where(and(lt(liveEvents.committedAt, cutoff), lt(liveEvents.commitPosition, newest.commitPosition)))
+        .orderBy(asc(liveEvents.commitPosition))
+        .limit(batchSize)
+
+      if (candidates.length === 0) break
+
+      yield* db.delete(liveEvents).where(
+        inArray(
+          liveEvents.id,
+          candidates.map(row => row.id)
+        )
+      )
+
+      deleted += candidates.length
+
+      if (candidates.length < batchSize) break
+    }
+
+    if (deleted > 0) yield* Effect.logInfo('live_events.pruned').pipe(Effect.annotateLogs({ deleted, retentionDays }))
+
+    return deleted
+  })
+
+export const pruneLiveEvents = pruneLiveEventsPass().pipe(
+  Effect.catch(error => Effect.logWarning('live_events_prune_failed', error.message)),
+  logDefect('live_events_prune_failed')
+)
+
+export const prunePushOutbox = pruneSentPushes.pipe(
+  Effect.catch(error => Effect.logWarning('push_outbox_prune_failed', error.message)),
+  logDefect('push_outbox_prune_failed')
+)
+
+export const pruneWorkUnits = pruneSettledWorkUnits().pipe(
+  Effect.catch(error => Effect.logWarning('work_units_prune_failed', error.message)),
+  logDefect('work_units_prune_failed')
+)
+
+export const pruneRunFiles = pruneExpiredRunFiles().pipe(
+  Effect.catch(error => Effect.logWarning('run_files_prune_failed', error.message)),
+  logDefect('run_files_prune_failed')
+)
+
+/** Active Runner replicas silent for this long are reaped so zombie rows do not accumulate. */
+export const staleRunnerReplicaThresholdMs = 15 * 60_000
+
+export const staleRunnerReplicaReapIntervalMs = 5 * 60_000
+
+export const reapStaleRunnerReplicasPass = (thresholdMs = staleRunnerReplicaThresholdMs) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const now = yield* currentDate
+    const cutoff = toDate(now.getTime() - thresholdMs)
+
+    const reaped = yield* db
+      .update(runnerReplicas)
+      .set({
+        status: 'stopped',
+        drainState: 'drained',
+        updatedAt: now
+      })
+      .where(
+        and(
+          eq(runnerReplicas.status, 'active'),
+          or(
+            and(isNotNull(runnerReplicas.lastHeartbeatAt), lt(runnerReplicas.lastHeartbeatAt, cutoff)),
+            and(isNull(runnerReplicas.lastHeartbeatAt), lt(runnerReplicas.createdAt, cutoff))
+          )
+        )
+      )
+      .returning({ id: runnerReplicas.id })
+
+    if (reaped.length > 0)
+      yield* Effect.logInfo('runner_replicas.reaped').pipe(Effect.annotateLogs({ reaped: reaped.length, thresholdMs }))
+
+    return reaped.length
+  })
+
+export const reapStaleRunnerReplicas = reapStaleRunnerReplicasPass().pipe(
+  Effect.catch(error => Effect.logWarning('runner_replica_reap_failed', error.message)),
+  logDefect('runner_replica_reap_failed')
+)
+
 /** A failed delete waits at least 30 seconds before its next attempt, so a minute between passes keeps up. */
 export const storageDisposalIntervalMs = 60_000
 
@@ -220,6 +343,10 @@ export function runWorker<Error>(
     return yield* Effect.gen(function* () {
       yield* fs.writeFileString(path, '')
       recordWorkerStartup()
+      yield* Effect.logInfo('worker.ready').pipe(Effect.annotateLogs({ service: 'kitman-worker' }))
+      yield* Effect.addFinalizer(() =>
+        Effect.logInfo('worker.shutting_down').pipe(Effect.annotateLogs({ service: 'kitman-worker' }))
+      )
       const telemetry = getProcessTelemetry('kitman-worker')
       // Scoped: they stop before `services` closes the pool they use.
       yield* Effect.forkScoped(
@@ -228,6 +355,18 @@ export function runWorker<Error>(
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(pruneKitBundles, Effect.sleep(kitBundlePruneIntervalMs))))
       // Retention is counted in days, so the bundle sweep's hour suits it too.
       yield* Effect.forkScoped(Effect.forever(Effect.andThen(pruneTranscripts, Effect.sleep(kitBundlePruneIntervalMs))))
+      yield* Effect.forkScoped(Effect.forever(Effect.andThen(pruneLiveEvents, Effect.sleep(liveEventsPruneIntervalMs))))
+      yield* Effect.forkScoped(
+        Effect.forever(
+          Effect.andThen(
+            Effect.all([prunePushOutbox, pruneWorkUnits, pruneRunFiles], { discard: true }),
+            Effect.sleep(kitBundlePruneIntervalMs)
+          )
+        )
+      )
+      yield* Effect.forkScoped(
+        Effect.forever(Effect.andThen(reapStaleRunnerReplicas, Effect.sleep(staleRunnerReplicaReapIntervalMs)))
+      )
       yield* Effect.forkScoped(
         Effect.forever(Effect.andThen(disposeStoredObjects, Effect.sleep(storageDisposalIntervalMs)))
       )
@@ -250,7 +389,15 @@ export function runWorker<Error>(
           yield* Effect.sleep(scheduleHostPollIntervalMs)
         })
       )
-    }).pipe(Effect.scoped, Effect.provide(services), Effect.ensuring(Effect.ignore(notReady)))
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(services),
+      Effect.ensuring(
+        Effect.ignore(notReady).pipe(
+          Effect.andThen(Effect.logInfo('worker.stopped').pipe(Effect.annotateLogs({ service: 'kitman-worker' })))
+        )
+      )
+    )
   })
 }
 

@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- traverses node_modules synchronously without per-package Effect fibers
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import {
   checkTests,
   failedTestOfLine,
@@ -6,6 +8,7 @@ import {
   parallelCommandOutput,
   parallelFailureOfLine,
   printedNotReported,
+  runFileContentType,
   testDigest,
   testOutcomes,
   isTestReportName,
@@ -553,6 +556,25 @@ const redactedCopy = (from: string, to: string) =>
     )
   })
 
+const keptCheckFileContentTypes = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'video/webm',
+  'video/mp4',
+  'text/html',
+  'text/plain',
+  'text/x-log',
+  'application/pdf',
+  'application/zip',
+  'application/gzip',
+  'application/x-tar'
+])
+
+/** Only file types Kitman's Run Files store accepts; skips JUnit XML and other disallowed artifacts before RPC. */
+const isKeepableCheckFile = (name: string) => keptCheckFileContentTypes.has(runFileContentType(name))
+
 /**
  * Keeps, as Run Files under the verification's lease, each check's redacted output as `<check>.log` and what it left
  * in its `KITMAN_RUN_FILES_DIR`, the baseline's names prefixed so they don't take the head's. A file Kitman does not
@@ -578,7 +600,7 @@ const checkFileKeeper = (work: VerificationWorkUnit, runFiles: CheckRunFiles, st
     Effect.gen(function* () {
       const path = yield* Path.Path
       const log = `${input.output}.log`
-      const taken = (yield* regularFiles(input.filesDir)).slice(0, left)
+      const taken = (yield* regularFiles(input.filesDir)).filter(isKeepableCheckFile).slice(0, left)
 
       left -= taken.length
       yield* redactedCopy(input.output, log)
@@ -829,21 +851,32 @@ const unresolvedDependencies = (worktree: string) =>
     const linkedWithin = (dir: string) =>
       within(store, dir) ? path.join(store, path.relative(store, dir).split(path.sep)[0] ?? '') : worktree
 
-    const located = (dir: string, name: string, root: string): Effect.Effect<string | undefined> =>
-      Effect.gen(function* () {
+    const located = (start: string, name: string, root: string): string | undefined => {
+      let dir = start
+
+      for (;;) {
         const candidate = path.join(dir, 'node_modules', name)
 
-        if (yield* fs.exists(path.join(candidate, 'package.json'))) return yield* fs.realPath(candidate)
+        try {
+          if (existsSync(path.join(candidate, 'package.json'))) return realpathSync(candidate)
+        } catch {
+          // Ignore unreadable entries and continue walking upward.
+        }
+
         const parent = path.dirname(dir)
 
-        return dir === root || parent === dir || !within(root, parent) ? undefined : yield* located(parent, name, root)
-      }).pipe(Effect.orElseSucceed(() => undefined))
+        if (dir === root || parent === dir || !within(root, parent)) return undefined
+        dir = parent
+      }
+    }
 
-    const manifestAt = (dir: string) =>
-      fs.readFileString(path.join(dir, 'package.json')).pipe(
-        Effect.map(text => Option.getOrUndefined(decodeJsonStringOption(text))),
-        Effect.orElseSucceed(() => undefined)
-      )
+    const manifestAt = (dir: string): JsonValue | undefined => {
+      try {
+        return Option.getOrUndefined(decodeJsonStringOption(readFileSync(path.join(dir, 'package.json'), 'utf8')))
+      } catch {
+        return undefined
+      }
+    }
 
     const unresolved: string[] = []
     const visited = new Set<string>()
@@ -856,33 +889,37 @@ const unresolvedDependencies = (worktree: string) =>
         names: declaredNames(workspace, ['dependencies', 'devDependencies'])
       })
 
+    let checked = 0
+
     while (due.length > 0) {
       const next: typeof due = []
 
-      yield* Effect.forEach(
-        due,
-        ({ from, label, names }) =>
-          Effect.forEach(
-            names,
-            name =>
-              Effect.gen(function* () {
-                const found = yield* located(from, name, linkedWithin(from))
+      for (const { from, label, names } of due) {
+        const root = linkedWithin(from)
 
-                if (found === undefined) return unresolved.push(`${label} cannot resolve ${name}`)
+        for (const name of names) {
+          const found = located(from, name, root)
 
-                if (visited.has(found)) return
+          if (found === undefined) {
+            unresolved.push(`${label} cannot resolve ${name}`)
+            continue
+          }
 
-                visited.add(found)
-                next.push({
-                  from: found,
-                  label: name,
-                  names: declaredNames(yield* manifestAt(found), ['dependencies'])
-                })
-              }),
-            { discard: true }
-          ),
-        { concurrency: 16, discard: true }
-      )
+          if (visited.has(found)) continue
+
+          visited.add(found)
+          next.push({
+            from: found,
+            label: name,
+            names: declaredNames(manifestAt(found), ['dependencies'])
+          })
+
+          checked += 1
+
+          if (checked % 256 === 0) yield* Effect.yieldNow
+        }
+      }
+
       due = next
     }
 
@@ -1660,7 +1697,9 @@ const measureRevisions = <E, R>(
 
     const base = yield* checkouts.checkout(
       { runId: work.runId, id: `${work.id}-base`, baseRevision: measure.base },
-      work.repoBinding
+      work.repoBinding,
+      undefined,
+      { removeOnClose: true }
     )
 
     const call = (checkout: string, command: string) =>
@@ -1761,7 +1800,9 @@ const resolveRevisions = (
   Effect.gen(function* () {
     const checkout = yield* checkouts.checkout(
       { runId: work.runId, id: work.id, baseRevision: work.revision },
-      work.repoBinding
+      work.repoBinding,
+      undefined,
+      { seed: false, removeOnClose: true }
     )
 
     const commits: string[] = []
@@ -1814,7 +1855,9 @@ const checkoutWithTags = (work: VerificationWorkUnit, checkouts: ReturnType<type
   Effect.gen(function* () {
     const checkout = yield* checkouts.checkout(
       { runId: work.runId, id: work.id, baseRevision: work.revision },
-      work.repoBinding
+      work.repoBinding,
+      undefined,
+      { seed: false, removeOnClose: true }
     )
 
     yield* runCommand(
@@ -2651,7 +2694,9 @@ export const verificationExecutor =
             id: `${work.id}-baseline`,
             ...(baseRevision === undefined ? undefined : { baseRevision })
           },
-          work.repoBinding
+          work.repoBinding,
+          undefined,
+          { removeOnClose: true }
         )
 
       // A pipeline reports its head alone; the agent that fixes a failure compares it with the target itself.
@@ -2749,6 +2794,14 @@ export const verificationExecutor =
           ).pipe(Effect.scoped)
         : []
 
+      const baselineRevision =
+        headTree === baselineTree ? undefined : (yield* runCommand('git', ['-C', baseline, 'rev-parse', 'HEAD'])).trim()
+
+      if (!pipelineOnly)
+        yield* Effect.ignore(
+          checkouts.removeWorktree({ runId: work.runId, id: `${work.id}-baseline` }, work.repoBinding)
+        )
+
       const headRevision = (yield* runCommand('git', ['-C', head, 'rev-parse', 'HEAD'])).trim()
 
       /** The check run once more at the head's revision, in a clean checkout with a fresh install and service. */
@@ -2756,7 +2809,9 @@ export const verificationExecutor =
         Effect.gen(function* () {
           const worktree = yield* checkouts.checkout(
             { runId: work.runId, id: `${work.id}-rerun`, baseRevision: headRevision },
-            work.repoBinding
+            work.repoBinding,
+            undefined,
+            { removeOnClose: true }
           )
 
           const run = runChecksIn(worktree)
@@ -2815,11 +2870,11 @@ export const verificationExecutor =
             tree: headTree,
             checks: headChecks
           },
-          ...(headTree === baselineTree
+          ...(baselineRevision === undefined
             ? undefined
             : {
                 baseline: {
-                  revision: (yield* runCommand('git', ['-C', baseline, 'rev-parse', 'HEAD'])).trim(),
+                  revision: baselineRevision,
                   tree: baselineTree,
                   checks: baselineChecks
                 }

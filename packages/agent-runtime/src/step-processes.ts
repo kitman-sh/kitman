@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- reads /proc synchronously in a single pass without per-PID Effect fibers
+import { readdirSync, readFileSync } from 'node:fs'
 import type { RunnerExecutionBackend, RunnerProblemReport } from '@kitman/core'
 import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
@@ -69,6 +71,8 @@ type Marker = { readonly name: string; readonly value: string }
 export type ProcessTable = {
   /** The processes whose environment variable `name` lists `value`. */
   readonly marked: (marker: Marker) => Effect.Effect<readonly StepProcess[]>
+  /** The processes whose environment matches any of `markers`, inspected in a single pass when supported. */
+  readonly markedAny?: (markers: readonly Marker[]) => Effect.Effect<readonly StepProcess[]>
   /** Sends `signal`; a process that is gone or not ours is no error. */
   readonly signal: (pid: number, signal: 'SIGTERM' | 'SIGKILL') => Effect.Effect<void>
   /** Whether `pid` still runs; a zombie holds nothing and does not. */
@@ -88,34 +92,82 @@ const signalled = (pid: number) =>
 const procCommand = (fs: FileSystem.FileSystem, pid: number) =>
   Effect.map(fs.readFile(`/proc/${pid}/cmdline`).pipe(Effect.orElseSucceed(() => new Uint8Array())), commandLine)
 
+const procChunkSize = 128
+
+const readProcFileSync = (path: string): Buffer | undefined => {
+  try {
+    return readFileSync(path)
+  } catch {
+    return undefined
+  }
+}
+
+const readProcEntriesSync = (): readonly string[] => {
+  try {
+    return readdirSync('/proc')
+  } catch {
+    return []
+  }
+}
+
+const scanProcMarked = (markers: readonly Marker[]): Effect.Effect<readonly StepProcess[]> =>
+  Effect.gen(function* () {
+    if (markers.length === 0) return []
+
+    const compiled = markers.map(marker => {
+      const prefix = `${marker.name}=`
+
+      return { prefix, prefixBytes: Buffer.from(prefix), value: marker.value }
+    })
+
+    const entries = readProcEntriesSync()
+
+    if (entries.length === 0) return []
+
+    const found: StepProcess[] = []
+
+    for (let index = 0; index < entries.length; index += procChunkSize) {
+      const end = Math.min(index + procChunkSize, entries.length)
+
+      for (let cursor = index; cursor < end; cursor += 1) {
+        const pidText = entries[cursor]
+
+        if (pidText === undefined || !/^\d+$/.test(pidText)) continue
+        const environ = readProcFileSync(`/proc/${pidText}/environ`)
+
+        if (environ === undefined || !compiled.some(({ prefixBytes }) => environ.includes(prefixBytes))) continue
+
+        const decoded = environEntries(environ)
+
+        const matched = compiled.some(({ prefix, value }) =>
+          decoded.some(entry => entry.startsWith(prefix) && lists(entry.slice(prefix.length), value))
+        )
+
+        if (!matched) continue
+
+        const stat = readProcFileSync(`/proc/${pidText}/stat`)
+
+        if (stat !== undefined) {
+          const statText = new TextDecoder().decode(stat)
+
+          if (/^[ZX]/.test(statText.slice(statText.lastIndexOf(')') + 2))) continue
+        }
+
+        const cmdline = readProcFileSync(`/proc/${pidText}/cmdline`)
+
+        found.push({ pid: Number(pidText), command: cmdline === undefined ? '' : commandLine(cmdline) })
+      }
+
+      if (end < entries.length) yield* Effect.yieldNow
+    }
+
+    return found
+  })
+
 /** Reads `/proc`; a process whose environment this user may not read is not one of its Steps'. */
 export const procProcessTable = Effect.map(FileSystem.FileSystem, (fs): ProcessTable => ({
-  marked: ({ name, value }) =>
-    Effect.gen(function* () {
-      const prefix = `${name}=`
-
-      const pids = (yield* fs.readDirectory('/proc').pipe(Effect.orElseSucceed(() => []))).filter(pid =>
-        /^\d+$/.test(pid)
-      )
-
-      const found = yield* Effect.forEach(
-        pids,
-        pid =>
-          fs.readFile(`/proc/${pid}/environ`).pipe(
-            Effect.flatMap(environ =>
-              environEntries(environ).some(
-                entry => entry.startsWith(prefix) && lists(entry.slice(prefix.length), value)
-              )
-                ? Effect.map(procCommand(fs, Number(pid)), command => [{ pid: Number(pid), command }])
-                : Effect.succeed([])
-            ),
-            Effect.orElseSucceed(() => [])
-          ),
-        { concurrency: 16 }
-      )
-
-      return found.flat()
-    }),
+  marked: marker => scanProcMarked([marker]),
+  markedAny: scanProcMarked,
   signal: signalProcess,
   // The state follows the command name, which is in parentheses and may hold any character.
   alive: pid =>
@@ -349,13 +401,24 @@ export const makeStepProcesses = (
   const pollMs = options.pollMs ?? 50
 
   const finding = (markers: readonly Marker[], scoped: Effect.Effect<readonly StepProcess[]>) =>
-    Effect.map(Effect.all([Effect.forEach(markers, marker => table.marked(marker)), scoped]), ([marked, inScopes]) => {
-      const found = new Map([...marked.flat(), ...inScopes].map(candidate => [candidate.pid, candidate]))
+    Effect.map(
+      Effect.all([
+        table.markedAny !== undefined
+          ? table.markedAny(markers)
+          : Effect.map(
+              Effect.forEach(markers, marker => table.marked(marker)),
+              groups => groups.flat()
+            ),
+        scoped
+      ]),
+      ([marked, inScopes]) => {
+        const found = new Map([...marked, ...inScopes].map(candidate => [candidate.pid, candidate]))
 
-      found.delete(process.pid)
+        found.delete(process.pid)
 
-      return [...found.values()]
-    })
+        return [...found.values()]
+      }
+    )
 
   const running = (processes: readonly StepProcess[]) => Effect.filter(processes, ({ pid }) => table.alive(pid))
 
@@ -392,7 +455,7 @@ export const makeStepProcesses = (
       for (let round = 0; round < reapRounds; round += 1) {
         const found = (yield* find).filter(candidate => !seen.has(candidate.pid))
 
-        if (found.length === 0) continue
+        if (found.length === 0) break
 
         for (const candidate of found) seen.add(candidate.pid)
 
@@ -402,7 +465,7 @@ export const makeStepProcesses = (
       }
 
       // Found again, so a pid another process took since is not counted.
-      const left = yield* running(yield* find)
+      const left = seen.size === 0 ? [] : yield* running(yield* find)
 
       if (seen.size > 0) yield* Effect.logInfo('step_processes_reaped', { of: key, stopped, left: left.length })
 

@@ -10,7 +10,7 @@ type RenderResponse = { body: string | Uint8Array; headers?: Record<string, stri
 
 type RenderEvent = { acceptEncoding?: string; context?: { nuxt?: { '~rendering-error'?: boolean } } }
 
-type RenderHook = (response: RenderResponse, context: { event: RenderEvent }) => void
+type RenderHook = (response: RenderResponse, context: { event: RenderEvent }) => void | Promise<void>
 
 const page = `<!DOCTYPE html><html><body>${'<p>Inbox</p>'.repeat(200)}</body></html>`
 
@@ -37,7 +37,7 @@ describe('server-rendered page compression', () => {
       const hook = yield* renderHook
       const response: RenderResponse = { body: page, headers: { 'content-type': 'text/html', vary: 'origin' } }
 
-      hook(response, { event: { acceptEncoding: 'gzip, br' } })
+      yield* Effect.promise(() => Promise.resolve(hook(response, { event: { acceptEncoding: 'gzip, br' } })))
 
       expect(response.headers).toEqual({
         'content-type': 'text/html',
@@ -59,7 +59,9 @@ describe('server-rendered page compression', () => {
       ] as const) {
         const response: RenderResponse = { body, headers: { 'content-type': 'text/html' } }
 
-        hook(response, { event: acceptEncoding === undefined ? {} : { acceptEncoding } })
+        yield* Effect.promise(() =>
+          Promise.resolve(hook(response, { event: acceptEncoding === undefined ? {} : { acceptEncoding } }))
+        )
 
         expect(response).toEqual({ body, headers: { 'content-type': 'text/html' } })
       }
@@ -72,7 +74,11 @@ describe('server-rendered page compression', () => {
       const response: RenderResponse = { body: page, headers: { 'content-type': 'text/html' } }
 
       // Nuxt's error handler renders the page through localFetch, forwarding the client's headers.
-      hook(response, { event: { acceptEncoding: 'gzip, br', context: { nuxt: { '~rendering-error': true } } } })
+      yield* Effect.promise(() =>
+        Promise.resolve(
+          hook(response, { event: { acceptEncoding: 'gzip, br', context: { nuxt: { '~rendering-error': true } } } })
+        )
+      )
 
       const html = RuntimeType.isString(response.body) ? response.body : new TextDecoder().decode(response.body)
 

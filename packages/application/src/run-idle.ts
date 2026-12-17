@@ -107,8 +107,8 @@ export const occupiedIn = (tx: Transaction, runId: string, now: Date) => {
                 .where(
                   and(
                     eq(workUnits.runId, runId),
-                    eq(workUnits.kind, 'orchestration'),
-                    eq(workUnits.status, 'active'),
+                    sql`${workUnits.kind} = 'orchestration'`,
+                    sql`${workUnits.status} = 'active'`,
                     or(and(isNull(workUnits.leaseId), eq(workUnits.leaseAttempt, 0)), gt(workUnits.leaseExpiresAt, now))
                   )
                 )

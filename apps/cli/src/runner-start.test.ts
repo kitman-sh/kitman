@@ -450,10 +450,9 @@ describe('kitman runner start', () => {
             expect(failure).toContain('open the Runner RPC')
             expect(seconds).toBeGreaterThanOrEqual(600)
 
-            expect(kitman.calls.map(call => call.route).slice(0, inContainer ? 4 : 5)).toEqual([
+            expect(kitman.calls.map(call => call.route).slice(0, 4)).toEqual([
               'POST /v1/runners/runner-1/heartbeat',
               'GET /v1/runner-release',
-              ...(inContainer ? [] : [expect.stringMatching(/^GET \/v1\/runner-release\//u)]),
               'POST /v1/runners/runner-1/heartbeat',
               'POST /v1/runners/runner-1/replicas'
             ])

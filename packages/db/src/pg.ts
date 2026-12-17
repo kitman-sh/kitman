@@ -225,18 +225,66 @@ const rerunVictims = (client: PgClient.PgClient): PgClient.PgClient => {
  */
 const startupParameters = { jit: 'off' }
 
+export const defaultPgMaxConnections = 10
+
+export const defaultPgStatementTimeoutMs = 15_000
+
+export const defaultPgLockTimeoutMs = 5_000
+
+export const defaultPgIdleInTransactionSessionTimeoutMs = 30_000
+
+export type KitmanPgClientOptions = Omit<PgClient.PgPoolConfig, 'types'> & {
+  /** Maximum statement runtime in ms (`statement_timeout`); set to `0` to disable. Defaults to `15_000`. */
+  readonly statementTimeoutMs?: number | undefined
+  /** Maximum wait for a lock in ms (`lock_timeout`); set to `0` to disable. Defaults to `5_000`. */
+  readonly lockTimeoutMs?: number | undefined
+  /** Maximum idle time inside an open transaction in ms (`idle_in_transaction_session_timeout`); set to `0` to disable. Defaults to `30_000`. */
+  readonly idleInTransactionSessionTimeoutMs?: number | undefined
+}
+
+export const kitmanPgStartupParameters = (
+  options: Pick<
+    KitmanPgClientOptions,
+    'startupParameters' | 'statementTimeoutMs' | 'lockTimeoutMs' | 'idleInTransactionSessionTimeoutMs'
+  > = {}
+) => ({
+  ...startupParameters,
+  statement_timeout: String(options.statementTimeoutMs ?? defaultPgStatementTimeoutMs),
+  lock_timeout: String(options.lockTimeoutMs ?? defaultPgLockTimeoutMs),
+  idle_in_transaction_session_timeout: String(
+    options.idleInTransactionSessionTimeoutMs ?? defaultPgIdleInTransactionSessionTimeoutMs
+  ),
+  ...options.startupParameters
+})
+
 /**
- * Kitman's Postgres client: its codecs, sessions without JIT, and outermost transactions rerun when Postgres picks
- * them as a victim.
+ * Kitman's Postgres client: its codecs, sessions without JIT, bounded pool/session timeouts, and outermost
+ * transactions rerun when Postgres picks them as a victim.
  */
-export const kitmanPgClientLayer = (options: Omit<PgClient.PgPoolConfig, 'types'>) =>
-  PgClient.layerFrom(
+export const kitmanPgClientLayer = (options: KitmanPgClientOptions) => {
+  const {
+    statementTimeoutMs,
+    lockTimeoutMs,
+    idleInTransactionSessionTimeoutMs,
+    maxConnections,
+    startupParameters: extraStartupParameters,
+    ...poolOptions
+  } = options
+
+  return PgClient.layerFrom(
     Effect.map(
       PgClient.make({
-        ...options,
-        startupParameters: { ...startupParameters, ...options.startupParameters },
+        ...poolOptions,
+        maxConnections: maxConnections ?? defaultPgMaxConnections,
+        startupParameters: kitmanPgStartupParameters({
+          statementTimeoutMs,
+          lockTimeoutMs,
+          idleInTransactionSessionTimeoutMs,
+          startupParameters: extraStartupParameters
+        }),
         types: kitmanPgTypes
       }),
       rerunVictims
     )
   )
+}

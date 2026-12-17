@@ -128,32 +128,38 @@ export interface AdmissionStore {
 }
 
 export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore => ({
-  bundle: input =>
-    db
-      .select({ bundle: kitBundles.bundle })
-      .from(kitBundles)
-      .innerJoin(
-        runs,
-        or(
-          eq(runs.kitBundleDigest, kitBundles.digest),
-          sql`${runs.kitPinsJson} @> ${JSON.stringify([{ setupDigest: input.digest }])}::jsonb`
-        )
+  bundle: input => {
+    const runScope = and(
+      eq(runs.workspaceId, input.workspaceId),
+      input.attachedFor === undefined
+        ? undefined
+        : attachedWork(input.attachedFor.runnerId, input.attachedFor.ownerUserId, {
+            workspaceId: runs.workspaceId,
+            teamId: runs.teamId,
+            runId: runs.id
+          })
+    )
+
+    const fetchBundle = (runMatch: ReturnType<typeof eq>) =>
+      db
+        .select({ bundle: kitBundles.bundle })
+        .from(kitBundles)
+        .innerJoin(runs, runMatch)
+        .where(and(eq(kitBundles.digest, input.digest), runScope))
+        .limit(1)
+
+    return Effect.gen(function* () {
+      const [byDigest] = yield* fetchBundle(eq(runs.kitBundleDigest, kitBundles.digest))
+
+      if (byDigest !== undefined) return new TextDecoder().decode(byDigest.bundle)
+
+      const [byPin] = yield* fetchBundle(
+        sql`${runs.kitPinsJson} @> jsonb_build_array(jsonb_build_object('setupDigest', ${input.digest}::text))`
       )
-      .where(
-        and(
-          eq(kitBundles.digest, input.digest),
-          eq(runs.workspaceId, input.workspaceId),
-          input.attachedFor === undefined
-            ? undefined
-            : attachedWork(input.attachedFor.runnerId, input.attachedFor.ownerUserId, {
-                workspaceId: runs.workspaceId,
-                teamId: runs.teamId,
-                runId: runs.id
-              })
-        )
-      )
-      .limit(1)
-      .pipe(Effect.map(([row]) => (row === undefined ? undefined : new TextDecoder().decode(row.bundle)))),
+
+      return byPin === undefined ? undefined : new TextDecoder().decode(byPin.bundle)
+    })
+  },
   admit: input => db.transaction(tx => admitIn(tx, input)).pipe(noticed),
   admitChild: (lease, child) =>
     db

@@ -55,6 +55,10 @@ export interface OnlineRunner {
   readonly personalOwnerUserId?: string
   /** As its claims read them. */
   readonly capabilities: RunnerCapabilities
+  /** Harnesses opted out on this Runner, already excluded from `capabilities.harnesses`. */
+  readonly disabledHarnesses?: readonly string[]
+  /** Models opted out on this Runner; skipped when evaluating launch choices. */
+  readonly disabledModels?: readonly string[]
   readonly reach: Reach
   /** A claim of it is admitted: one draining its work, say, is online but takes no more. */
   readonly takesWork: boolean
@@ -87,6 +91,7 @@ export const onlineRunnersOf = (
         version: runners.reportedVersion,
         capabilities: runners.capabilitiesJson,
         preferredHarness: runners.preferredHarness,
+        settings: runners.settingsJson,
         takesWork: sql<boolean>`bool_or(${takesWork(input.now)})`,
         takesVerifications: sql<boolean>`bool_or(${takesVerifications(input.now)})`,
         updateDrain: runners.updateDrainJson,
@@ -161,13 +166,18 @@ export const onlineRunnersOf = (
                   ownRunsOnly: false
                 }
 
+        const disabledHarnesses = runner.settings?.disabledHarnesses
+        const disabledModels = runner.settings?.disabledModels
+
         return {
           id: runner.id,
           workspaceId: runner.workspaceId,
           name: runner.name,
           ...(runner.version === null ? undefined : { version: runner.version }),
           ...(personalOwnerUserId === undefined ? undefined : { personalOwnerUserId }),
-          capabilities: claimCapabilities(runner.capabilities, runner.preferredHarness),
+          capabilities: claimCapabilities(runner.capabilities, runner.preferredHarness, disabledHarnesses),
+          ...(disabledHarnesses && disabledHarnesses.length > 0 ? { disabledHarnesses } : undefined),
+          ...(disabledModels && disabledModels.length > 0 ? { disabledModels } : undefined),
           reach,
           takesWork: runner.takesWork,
           takesVerifications: runner.takesVerifications,
@@ -573,7 +583,8 @@ export const runsHeldBy = (
           .where(
             and(
               inArray(runnerReplicas.runnerId, [...runnerIds]),
-              eq(workUnits.status, 'active'),
+              sql`${workUnits.status} = 'active'`,
+              isNotNull(workUnits.leaseId),
               gt(workUnits.leaseExpiresAt, now)
             )
           )

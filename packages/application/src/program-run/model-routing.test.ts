@@ -1,0 +1,492 @@
+import {
+  claimCapabilities,
+  defaultWorkspaceModelRoutingPolicy,
+  type ResolvedAgent,
+  type RunnerCapabilities,
+  type RunnerHarnessHold
+} from '@kitman/core'
+import { toDate } from '@kitman/core/time'
+import type { ProgramStepLaunch } from '@kitman/db'
+import { describe, expect, test } from 'vitest'
+import { platformJudge } from '../judge-agent'
+import type { OnlineRunner, Reach } from '../runner-fit'
+import {
+  canClaimAttemptAtFleetBest,
+  collectChangedPaths,
+  detectAuthoringProvider,
+  resolveStepRouting,
+  type PriorStepAttempt
+} from './model-routing'
+
+const baseLaunch = (more: Partial<ProgramStepLaunch> = {}): ProgramStepLaunch => ({
+  role: 'implementer',
+  agentId: 'implementer',
+  prompt: 'Do the work',
+  outputSchema: {},
+  ...more
+})
+
+const priorAttempt = (more: Partial<PriorStepAttempt> = {}): PriorStepAttempt => ({
+  id: 'att-1',
+  runId: 'run-1',
+  status: 'completed',
+  checkout: 'write',
+  deferredName: 'step/implement',
+  launchJson: baseLaunch({ harness: 'claude', model: 'opus' }),
+  ...more
+})
+
+const capabilities = (more: Partial<RunnerCapabilities> = {}): RunnerCapabilities => ({
+  harnesses: ['claude'],
+  configWriters: [],
+  sandboxBackends: ['host'],
+  deliveryTools: [],
+  bun: { available: true },
+  secretProviderTypes: [],
+  ...more
+})
+
+const workspaceReach: Reach = { teams: 'every', teamless: 'any', ownRunsOnly: false }
+
+const onlineRunner = (
+  id: string,
+  more: {
+    readonly capabilities?: Partial<RunnerCapabilities>
+    readonly preferredHarness?: string | null
+    readonly disabledHarnesses?: readonly string[]
+    readonly disabledModels?: readonly string[]
+    readonly takesWork?: boolean
+    readonly reach?: Reach
+  } = {}
+): OnlineRunner => ({
+  id,
+  workspaceId: 'ws-1',
+  name: id,
+  capabilities: claimCapabilities(
+    capabilities(more.capabilities),
+    more.preferredHarness ?? null,
+    more.disabledHarnesses
+  ),
+  ...(more.disabledHarnesses === undefined ? undefined : { disabledHarnesses: more.disabledHarnesses }),
+  ...(more.disabledModels === undefined ? undefined : { disabledModels: more.disabledModels }),
+  reach: more.reach ?? workspaceReach,
+  takesWork: more.takesWork ?? true,
+  takesVerifications: true
+})
+
+describe('dynamic step routing and domain inference', () => {
+  test('routes backend vs frontend vs devops steps from prior changedPaths and records provenance', () => {
+    const reviewer: ResolvedAgent = { id: 'reviewer', role: 'reviewer', effort: 'medium' }
+
+    const frontendResult = resolveStepRouting({
+      policy: defaultWorkspaceModelRoutingPolicy,
+      agent: reviewer,
+      runId: 'run-1',
+      priorAttempts: [
+        priorAttempt({
+          launchJson: baseLaunch({
+            harness: 'antigravity',
+            model: 'gemini-4-neon',
+            changedPaths: ['apps/web/src/components/Button.vue', 'apps/web/src/pages/index.vue']
+          })
+        })
+      ]
+    })
+
+    expect(frontendResult.provenance).toMatchObject({
+      role: 'reviewer',
+      domain: 'frontend',
+      domainSource: 'paths',
+      posture: 'best',
+      source: 'auto',
+      crossVendorAvoided: 'google'
+    })
+    expect(frontendResult.choices[0]?.harness).not.toBe('antigravity')
+
+    const backendResult = resolveStepRouting({
+      policy: defaultWorkspaceModelRoutingPolicy,
+      agent: { id: 'implementer', role: 'implementer', effort: 'high' },
+      runId: 'run-1',
+      priorAttempts: [
+        priorAttempt({
+          launchJson: baseLaunch({
+            changedPaths: ['apps/api/src/routes/users.ts', 'packages/db/src/schema/users.ts']
+          })
+        })
+      ]
+    })
+
+    expect(backendResult.provenance).toMatchObject({
+      role: 'implementer',
+      domain: 'backend',
+      domainSource: 'paths',
+      source: 'auto'
+    })
+    expect(backendResult.choices[0]).toMatchObject({
+      harness: 'antigravity',
+      model: 'gemini-4-neon',
+      effort: 'high'
+    })
+
+    const devopsResult = resolveStepRouting({
+      policy: defaultWorkspaceModelRoutingPolicy,
+      agent: { id: 'implementer', role: 'implementer' },
+      runId: 'run-1',
+      priorAttempts: [
+        priorAttempt({
+          launchJson: baseLaunch({
+            changedPaths: ['deploy/terraform/main.tf', '.github/workflows/ci.yml']
+          })
+        })
+      ]
+    })
+
+    expect(devopsResult.provenance).toMatchObject({
+      role: 'implementer',
+      domain: 'devops',
+      domainSource: 'paths'
+    })
+    expect(devopsResult.choices[0]).toMatchObject({
+      harness: 'antigravity',
+      model: 'gemini-4-neon'
+    })
+  })
+
+  test('collects changedPaths from the current Run first and falls back to parent/continued Runs', () => {
+    const parent = priorAttempt({
+      id: 'att-parent',
+      runId: 'run-parent',
+      launchJson: baseLaunch({ changedPaths: ['deploy/k8s/app.yaml'] })
+    })
+
+    const own = priorAttempt({
+      id: 'att-own',
+      runId: 'run-child',
+      launchJson: baseLaunch({ changedPaths: ['apps/web/App.vue'] })
+    })
+
+    expect(collectChangedPaths([parent], 'run-child')).toEqual(['deploy/k8s/app.yaml'])
+    expect(collectChangedPaths([own, parent], 'run-child')).toEqual(['apps/web/App.vue'])
+  })
+
+  test('respects domain precedence: explicit > agent > paths > repo > default', () => {
+    const paths = [priorAttempt({ launchJson: baseLaunch({ changedPaths: ['apps/api/src/index.ts'] }) })]
+
+    const explicit = resolveStepRouting({
+      policy: defaultWorkspaceModelRoutingPolicy,
+      agent: { id: 'implementer', role: 'implementer', domain: 'devops' },
+      explicitDomain: 'design',
+      runId: 'run-1',
+      priorAttempts: paths,
+      repo: { name: 'infra', pathPrefix: 'deploy/terraform' }
+    })
+
+    expect(explicit.provenance.domain).toBe('design')
+    expect(explicit.provenance.domainSource).toBe('explicit')
+
+    const fromRepo = resolveStepRouting({
+      policy: defaultWorkspaceModelRoutingPolicy,
+      agent: { id: 'implementer', role: 'implementer' },
+      runId: 'run-1',
+      priorAttempts: [],
+      repo: { name: 'monorepo', pathPrefix: 'apps/web' }
+    })
+
+    expect(fromRepo.provenance.domain).toBe('frontend')
+    expect(fromRepo.provenance.domainSource).toBe('repo')
+  })
+
+  test('applies workspace policy posture, disabled harnesses, and role overrides', () => {
+    const lowEffort = resolveStepRouting({
+      policy: { ...defaultWorkspaceModelRoutingPolicy, posture: 'balanced' },
+      agent: { id: 'planned-implementer', role: 'implementer', effort: 'low' },
+      runId: 'run-1',
+      priorAttempts: []
+    })
+
+    expect(lowEffort.choices[0]).toMatchObject({ harness: 'claude', model: 'sonnet', effort: 'low' })
+    expect(lowEffort.provenance.posture).toBe('balanced')
+
+    const overridden = resolveStepRouting({
+      policy: {
+        ...defaultWorkspaceModelRoutingPolicy,
+        overrides: { 'implementer:backend': [{ harness: 'codex', model: 'gpt-6.3-astra' }] }
+      },
+      agent: { id: 'implementer', role: 'implementer', effort: 'high' },
+      explicitDomain: 'backend',
+      runId: 'run-1',
+      priorAttempts: []
+    })
+
+    expect(overridden.provenance.source).toBe('workspace-override')
+    expect(overridden.choices).toEqual([{ harness: 'codex', model: 'gpt-6.3-astra', effort: 'high' }])
+  })
+})
+
+describe('cross-vendor authoring provider detection', () => {
+  test('prefers write/implementer attempts, ignores reviewer/judge/sync attempts, and uses ranModel when present', () => {
+    const attempts: readonly PriorStepAttempt[] = [
+      priorAttempt({
+        id: 'att-sync',
+        deferredName: 'sync/base',
+        launchJson: baseLaunch({ role: 'implementer', harness: 'codex', model: 'gpt-6.3-astra' })
+      }),
+      priorAttempt({
+        id: 'att-review',
+        checkout: 'read',
+        deferredName: 'step/review',
+        launchJson: baseLaunch({ role: 'reviewer', agentId: 'reviewer', harness: 'codex', model: 'gpt-6.3-astra' })
+      }),
+      priorAttempt({
+        id: 'att-impl',
+        checkout: 'write',
+        deferredName: 'step/implement',
+        launchJson: baseLaunch({
+          role: 'implementer',
+          agentId: 'implementer',
+          harness: 'antigravity',
+          model: 'gemini-4-neon',
+          ranModel: 'claude-opus-5-5'
+        })
+      })
+    ]
+
+    expect(detectAuthoringProvider(attempts, 'run-1')).toBe('anthropic')
+  })
+
+  test('platformJudge declares role judge without hardcoded fallbacks and routes cross-vendor dynamically', () => {
+    expect(platformJudge.role).toBe('judge')
+    expect(platformJudge.fallbacks).toBeUndefined()
+
+    const afterClaude = resolveStepRouting({
+      policy: defaultWorkspaceModelRoutingPolicy,
+      agent: platformJudge,
+      agentId: 'judge',
+      role: 'judge',
+      runId: 'run-1',
+      priorAttempts: [
+        priorAttempt({
+          launchJson: baseLaunch({
+            harness: 'claude',
+            model: 'opus',
+            changedPaths: ['apps/web/src/components/Card.vue']
+          })
+        })
+      ]
+    })
+
+    expect(afterClaude.provenance).toMatchObject({
+      role: 'judge',
+      domain: 'frontend',
+      domainSource: 'paths',
+      source: 'auto',
+      crossVendorAvoided: 'anthropic'
+    })
+    expect(afterClaude.choices[0]?.harness).not.toBe('claude')
+
+    const afterGoogle = resolveStepRouting({
+      policy: defaultWorkspaceModelRoutingPolicy,
+      agent: platformJudge,
+      agentId: 'judge',
+      role: 'judge',
+      runId: 'run-1',
+      priorAttempts: [
+        priorAttempt({
+          launchJson: baseLaunch({
+            harness: 'antigravity',
+            model: 'gemini-4-neon',
+            changedPaths: ['apps/api/src/server.ts']
+          })
+        })
+      ]
+    })
+
+    expect(afterGoogle.provenance).toMatchObject({
+      role: 'judge',
+      domain: 'backend',
+      crossVendorAvoided: 'google'
+    })
+    expect(afterGoogle.choices[0]).toMatchObject({ harness: 'codex', model: 'gpt-6.3-astra' })
+
+    const crossVendorOff = resolveStepRouting({
+      policy: { ...defaultWorkspaceModelRoutingPolicy, crossVendorReview: false },
+      agent: platformJudge,
+      agentId: 'judge',
+      role: 'judge',
+      runId: 'run-1',
+      priorAttempts: [
+        priorAttempt({
+          launchJson: baseLaunch({
+            harness: 'antigravity',
+            model: 'gemini-4-neon',
+            changedPaths: ['apps/api/src/server.ts']
+          })
+        })
+      ]
+    })
+
+    expect(crossVendorOff.provenance.crossVendorAvoided).toBeUndefined()
+    expect(crossVendorOff.choices[0]).toMatchObject({ harness: 'antigravity', model: 'gemini-4-neon' })
+  })
+})
+
+describe('best-available-in-fleet claiming', () => {
+  const now = toDate('2026-12-17T18:00:00.000Z')
+  const work = { teamId: 'team-1', requestedByUserId: 'user-1', heldFor: null, heldIn: null }
+
+  const backendLaunch = baseLaunch({
+    harness: 'antigravity',
+    model: 'gemini-4-neon',
+    choices: [
+      { harness: 'antigravity', model: 'gemini-4-neon', effort: 'high' },
+      { harness: 'claude', model: 'opus', effort: 'high' }
+    ]
+  })
+
+  test('prevents a Docker runner (#1) from stealing a Step while an online unheld host runner can serve #0', () => {
+    const host = onlineRunner('host-1', { capabilities: { harnesses: ['antigravity', 'claude'] } })
+
+    const docker = onlineRunner('docker-1', {
+      capabilities: { harnesses: ['claude'], sandboxBackends: ['docker'] }
+    })
+
+    expect(
+      canClaimAttemptAtFleetBest({
+        runner: { id: docker.id, capabilities: docker.capabilities, holds: [] },
+        onlineRunners: [host, docker],
+        holdsByRunner: new Map(),
+        work,
+        launch: backendLaunch,
+        now
+      })
+    ).toBe(false)
+
+    expect(
+      canClaimAttemptAtFleetBest({
+        runner: { id: host.id, capabilities: host.capabilities, holds: [] },
+        onlineRunners: [host, docker],
+        holdsByRunner: new Map(),
+        work,
+        launch: backendLaunch,
+        now
+      })
+    ).toBe(true)
+  })
+
+  test('allows the Docker runner to claim #1 immediately when the host runner is held, draining, or opted out of #0', () => {
+    const host = onlineRunner('host-1', { capabilities: { harnesses: ['antigravity', 'claude'] } })
+
+    const docker = onlineRunner('docker-1', {
+      capabilities: { harnesses: ['claude'], sandboxBackends: ['docker'] }
+    })
+
+    const hold: RunnerHarnessHold = {
+      harness: 'antigravity',
+      model: 'gemini-4-neon',
+      reason: 'out_of_quota',
+      until: '2026-12-17T19:00:00.000Z'
+    }
+
+    // Host runner has a live hold on #0 -> Docker runner claims #1 immediately.
+    expect(
+      canClaimAttemptAtFleetBest({
+        runner: { id: docker.id, capabilities: docker.capabilities, holds: [] },
+        onlineRunners: [host, docker],
+        holdsByRunner: new Map([[host.id, [hold]]]),
+        work,
+        launch: backendLaunch,
+        now
+      })
+    ).toBe(true)
+
+    // Host runner is draining (takesWork: false) -> Docker runner claims #1 immediately.
+    expect(
+      canClaimAttemptAtFleetBest({
+        runner: { id: docker.id, capabilities: docker.capabilities, holds: [] },
+        onlineRunners: [{ ...host, takesWork: false }, docker],
+        holdsByRunner: new Map(),
+        work,
+        launch: backendLaunch,
+        now
+      })
+    ).toBe(true)
+
+    // Host runner opted out of gemini-4-neon via disabledModels -> Docker runner claims #1 immediately.
+    const hostOptedOut = onlineRunner('host-1', {
+      capabilities: { harnesses: ['antigravity', 'claude'] },
+      disabledModels: ['antigravity/gemini-4-neon']
+    })
+
+    expect(
+      canClaimAttemptAtFleetBest({
+        runner: { id: docker.id, capabilities: docker.capabilities, holds: [] },
+        onlineRunners: [hostOptedOut, docker],
+        holdsByRunner: new Map(),
+        work,
+        launch: backendLaunch,
+        now
+      })
+    ).toBe(true)
+
+    // Step requires docker sandbox which host lacks -> Docker runner claims #1 immediately.
+    expect(
+      canClaimAttemptAtFleetBest({
+        runner: { id: docker.id, capabilities: docker.capabilities, holds: [] },
+        onlineRunners: [host, docker],
+        holdsByRunner: new Map(),
+        work,
+        launch: { ...backendLaunch, sandbox: 'docker' },
+        now
+      })
+    ).toBe(true)
+  })
+
+  test('respects the claiming runner disabledModels and step-level cannotServe pass-overs', () => {
+    const docker = onlineRunner('docker-1', {
+      capabilities: { harnesses: ['claude'], sandboxBackends: ['docker'] },
+      disabledModels: ['claude/opus']
+    })
+
+    expect(
+      canClaimAttemptAtFleetBest({
+        runner: {
+          id: docker.id,
+          capabilities: docker.capabilities,
+          holds: [],
+          disabledModels: ['claude/opus']
+        },
+        onlineRunners: [docker],
+        holdsByRunner: new Map(),
+        work,
+        launch: backendLaunch,
+        now
+      })
+    ).toBe(false)
+
+    const host = onlineRunner('host-1', { capabilities: { harnesses: ['antigravity', 'claude'] } })
+    const dockerEnabled = onlineRunner('docker-2', { capabilities: { harnesses: ['claude'] } })
+
+    const passedOverLaunch: ProgramStepLaunch = {
+      ...backendLaunch,
+      cannotServe: [
+        {
+          harness: 'antigravity',
+          model: 'gemini-4-neon',
+          reason: 'out_of_quota',
+          until: '2026-12-17T19:00:00.000Z'
+        }
+      ]
+    }
+
+    expect(
+      canClaimAttemptAtFleetBest({
+        runner: { id: dockerEnabled.id, capabilities: dockerEnabled.capabilities, holds: [] },
+        onlineRunners: [host, dockerEnabled],
+        holdsByRunner: new Map(),
+        work,
+        launch: passedOverLaunch,
+        now
+      })
+    ).toBe(true)
+  })
+})

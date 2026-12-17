@@ -213,7 +213,7 @@ export const heartbeatLease = (
         and(
           eq(workUnits.id, lease.workUnitId),
           eq(workUnits.kind, kind),
-          eq(workUnits.status, 'active'),
+          sql`${workUnits.status} = 'active'`,
           heldLeaseWhere(workUnits, claimOf(lease), now),
           leaseHolderServes(workUnits)
         )
@@ -406,14 +406,9 @@ export const reachesEveryTeam = (input: TeamReach) => input.everyTeam === true |
  * Work in a Team the Runner serves: for a Runner of every Team any of the Workspace's, checked in the claim
  * itself rather than by first reading every Team id of the Workspace.
  */
-export const inTeams = (tx: Pick<Transaction, 'select'>, teamId: AnyPgColumn, input: TeamReach) =>
+export const inTeams = (_tx: Pick<Transaction, 'select'>, teamId: AnyPgColumn, input: TeamReach) =>
   reachesEveryTeam(input)
-    ? exists(
-        tx
-          .select({ id: teams.id })
-          .from(teams)
-          .where(and(eq(teams.id, teamId), eq(teams.organizationId, input.workspaceId)))
-      )
+    ? sql`${teamId} = ANY(ARRAY(SELECT ${teams.id} FROM ${teams} WHERE ${teams.organizationId} = ${input.workspaceId}))`
     : input.teamIds.length === 0
       ? sql`false`
       : inArray(teamId, [...input.teamIds])
@@ -473,7 +468,7 @@ export const lapsedLease = (now: Date) =>
 /** A Work Unit's lease, held by `runnerId` under `idempotencyKey`, that its Runner still serves. */
 export const heldByClaim = (input: { readonly runnerId: string; readonly idempotencyKey: string }, now: Date) =>
   and(
-    eq(workUnits.status, 'active'),
+    sql`${workUnits.status} = 'active'`,
     eq(workUnits.leaseOwnerId, input.runnerId),
     eq(workUnits.claimIdempotencyKey, input.idempotencyKey),
     gt(workUnits.leaseExpiresAt, now),

@@ -2,7 +2,7 @@ import { missionNoun } from './mission-noun'
 
 /** What `kitman --help` prints. */
 export const Usage = [
-  'Usage: kitman <init|pair|docs|run|inbox|loop|agent|deploy|validate|verify|secret|claim|team|repo|constraint|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
+  'Usage: kitman <init|pair|docs|run|inbox|loop|agent|routing|deploy|validate|verify|secret|claim|team|repo|constraint|mcp|sync|whoami|config|kit|task|memory|proposal|decision|context|schedule|delivery|reconcile|lifecycle|logout> [options]',
   '',
   'Set up, in a repository (run it again to repair what is missing):',
   '  kitman init [--yes] [--api-url <url>]',
@@ -61,6 +61,7 @@ export const Usage = [
   `  kitman loop input <loop> [--team <team>|${missionNoun.flag} <${missionNoun.command}>] [--when <name>] [<field>=<value>...] [--off|--on] [--clear]`,
   `                                          (read or set the Workspace's, a Team's or a ${missionNoun.noun}'s Input Defaults)`,
   "  kitman agent list [--team <team>]   (each Agent as the Team's Runs resolve it, or the Workspace's without a Team)",
+  "  kitman routing [--domain <domain>] [--json]   (the Workspace's live model routing table and fleet supply)",
   '',
   'Kits of your own, to deploy with kitman deploy:',
   '  kitman init --kit [dir]            (a new Kit with an example Loop and a GitLab pipeline)',
@@ -361,6 +362,7 @@ const examples: readonly string[] = [
   'kitman loop catalog',
   'kitman loop validate build --input \'{"task":"KIT-42"}\'',
   'kitman agent list --team KIT',
+  'kitman routing --domain backend',
   'kitman verify list',
   'kitman verify run test',
   'kitman verify add unit-tests "bun run test" --cwd apps/cli',

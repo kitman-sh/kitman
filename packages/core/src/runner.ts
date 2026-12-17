@@ -543,6 +543,12 @@ export const RunnerSettings = Schema.Struct({
   /** Hours to keep a failed Run's workspace for debugging before deleting it; 0 deletes it immediately. */
   failedWorkspaceRetentionHours: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(0))
+  ),
+  /** Harnesses opted out on this Runner; excluded from claim capabilities. */
+  disabledHarnesses: Schema.optionalKey(Schema.Array(RuntimeImplementationId).check(Schema.isMaxLength(50))),
+  /** Models (`model` or `harness/model`) opted out on this Runner; skipped during claiming. */
+  disabledModels: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))).check(Schema.isMaxLength(200))
   )
 })
 
@@ -583,7 +589,11 @@ export const RunnerSettingsUpdate = Schema.Struct({
   checkHosts: Schema.optionalKey(RunnerSettings.fields.checkHosts),
   checkDockerImage: Schema.optionalKey(RunnerSettings.fields.checkDockerImage),
   checkRegistryImage: Schema.optionalKey(RunnerSettings.fields.checkRegistryImage),
-  failedWorkspaceRetentionHours: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))
+  failedWorkspaceRetentionHours: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  disabledHarnesses: Schema.optionalKey(Schema.Array(RuntimeImplementationId).check(Schema.isMaxLength(50))),
+  disabledModels: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))).check(Schema.isMaxLength(200))
+  )
 })
 
 export type RunnerSettingsUpdate = (typeof RunnerSettingsUpdate)['Type']

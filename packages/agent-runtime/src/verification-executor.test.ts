@@ -3757,6 +3757,21 @@ describe('what a check records', () => {
       ])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  it.effect('filters out disallowed JUnit XML files before createRunFile while still parsing their test cases', () =>
+    Effect.gen(function* () {
+      const { outcome, created } = yield* recorded([
+        {
+          name: 'unit',
+          command:
+            'printf \'<testsuite><testcase classname="a.test.ts" name="works"/></testsuite>\' > "$KITMAN_RUN_FILES_DIR/vitest-junit.xml" && printf png > "$KITMAN_RUN_FILES_DIR/shot.png"'
+        }
+      ])
+
+      expect(created.map(file => file.name)).toEqual(['unit.log', 'shot.png'])
+      expect(outcome.evidence?.head.checks[0]?.tests?.passed).toBe(1)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
 })
 
 describe('running a command', () => {

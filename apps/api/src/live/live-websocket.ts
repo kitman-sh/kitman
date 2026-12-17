@@ -16,6 +16,7 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Queue from 'effect/Queue'
+import type * as Scope from 'effect/Scope'
 import * as Stream from 'effect/Stream'
 import type { Headers } from 'effect/http/Headers'
 import { RpcServer } from 'effect/rpc'
@@ -36,6 +37,7 @@ type LiveRootRun = RunEffect<
 type LiveWebSocketHandlerOptions = {
   readonly telemetry?: Telemetry
   readonly parentForRequest?: (request: Request) => TraceContext | undefined
+  readonly scope?: Scope.Scope
 }
 
 type LiveConnection = {
@@ -238,6 +240,7 @@ export function createLiveWebSocketHandlers(run: LiveRootRun, options: LiveWebSo
   return createRpcWebSocketHandlers({
     server: protocol => RpcServer.make(LiveRpcs).pipe(Effect.provide(Layer.merge(live.layer, protocol))),
     run: Effect.runPromise,
-    onDisconnect: live.disconnect
+    onDisconnect: live.disconnect,
+    ...(options.scope === undefined ? undefined : { scope: options.scope })
   })
 }

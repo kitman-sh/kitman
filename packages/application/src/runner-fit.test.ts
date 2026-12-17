@@ -1,4 +1,4 @@
-import type { RunnerCapabilities } from '@kitman/core'
+import { claimCapabilities, type RunnerCapabilities } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
   ableRunners,
@@ -90,6 +90,29 @@ describe('which online Runner claims an agent Step', () => {
     expect(claimantsOf([attached], { ...dev, heldIn: 'elsewhere' }, step)).toEqual([])
     expect(claimantsOf([ada], { ...dev, heldIn: 'home' }, step)).toEqual([ada])
     expect(claimantsOf([attached], work, step)).toEqual([attached])
+  })
+
+  test('a Runner whose harness was opted out via disabledHarnesses is excluded from claiming that harness', () => {
+    const reported = capabilities({ harnesses: ['claude', 'antigravity'] })
+
+    const optedOut: OnlineRunner = {
+      ...ada,
+      capabilities: claimCapabilities(reported, 'antigravity', ['antigravity']),
+      disabledHarnesses: ['antigravity'],
+      disabledModels: ['claude/haiku']
+    }
+
+    expect(optedOut.capabilities.harnesses).toEqual(['claude'])
+    expect(optedOut.capabilities.defaultHarness).toBe('claude')
+    expect(optedOut.disabledHarnesses).toEqual(['antigravity'])
+    expect(optedOut.disabledModels).toEqual(['claude/haiku'])
+    expect(claimantsOf([optedOut], work, { kind: 'agent_step', harnesses: ['antigravity'], sandbox: null })).toEqual([])
+    expect(claimantsOf([optedOut], work, { kind: 'agent_step', harnesses: ['claude'], sandbox: null })).toEqual([
+      optedOut
+    ])
+    expect(
+      unrunnable([optedOut], teamless, { kind: 'agent_step', harnesses: ['antigravity'], sandbox: null })?.why
+    ).toBe('Runner "ada-laptop" has none of its Harnesses (antigravity)')
   })
 })
 

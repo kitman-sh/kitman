@@ -87,6 +87,8 @@ export type HarnessAdapter = {
   }
   /** Arguments that set the Agent's effort; `{effort}` is its level. Absent where the harness has no such control. */
   readonly effortArgs?: readonly string[]
+  /** Models for which `effortArgs` must be omitted because the harness rejects `--effort` for them. */
+  readonly effortUnsupportedModels?: readonly string[]
   readonly autoPermissionArgs: readonly string[]
   /** Variables every launch sets. */
   readonly env?: Readonly<Record<string, string>>
@@ -204,7 +206,11 @@ export type HarnessAdapter = {
    * cannot be pointed elsewhere. The Runner links each of the operator's home entries into it but `own`, which the
    * harness gets of its own, and copies `copies` from the operator's home, so their commands still find their config.
    */
-  readonly ownHome?: { readonly own: readonly string[]; readonly copies: readonly string[] }
+  readonly ownHome?: {
+    readonly own: readonly string[]
+    readonly copies: readonly string[]
+    readonly directories?: readonly string[]
+  }
   /** Its settings file under the config directory, with the worktree in `trustKey`, which it otherwise asks to trust. */
   readonly settings?: {
     readonly path: string
@@ -495,13 +501,17 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     // It signs in with Google through Code Assist.
     providerHosts: ['cloudcode-pa.googleapis.com', 'oauth2.googleapis.com'],
     effortArgs: ['--effort', '{effort}'],
+    effortUnsupportedModels: ['gemini-4-neon'],
     autoPermissionArgs: ['--dangerously-skip-permissions'],
+    // Override the default auto-compaction threshold so Antigravity Steps keep up to 300K tokens of context.
+    env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: '300K' },
     // Its config, skills, plugins, MCP servers, rules and sessions are all under `~/.gemini`, and it reads skills in
     // `~/.agents/skills` too; nothing moves them. A Step gets its own of both, holding the Run's Kit setup, while its
     // login stays in the OS keyring. It shows its first-run setup without the onboarding it records.
     ownHome: {
       own: ['.gemini', '.agents'],
-      copies: ['.gemini/antigravity-cli/cache/onboarding.json', '.gemini/antigravity-cli/jetski_state.pbtxt']
+      copies: ['.gemini/antigravity-cli/cache/onboarding.json', '.gemini/antigravity-cli/jetski_state.pbtxt'],
+      directories: ['.gemini/antigravity/conversations']
     },
     // https://antigravity.google/docs/settings: commands run outside its own sandbox, which would keep the agent out of
     // the Step's tools, and nothing waits for a person to review a plan or to answer a survey.
@@ -644,6 +654,7 @@ export type HarnessLaunch = {
     readonly source: string
     readonly own: readonly string[]
     readonly copies: readonly { readonly path: string; readonly source: string }[]
+    readonly directories?: readonly string[]
   }
 }
 
@@ -697,7 +708,11 @@ export function resolveHarnessLaunch(input: LaunchInput): HarnessLaunch {
       ? launch
       : { ...launch, env: { ...launch.env, [input.adapter.tempDirectoryVariable]: `${input.configDir}/tmp` } }
 
-  const effort = input.effort
+  const effort =
+    input.effort !== undefined &&
+    (input.model === undefined || input.adapter.effortUnsupportedModels?.includes(input.model) !== true)
+      ? input.effort
+      : undefined
 
   const effortful =
     effort === undefined || input.adapter.effortArgs === undefined
@@ -740,7 +755,10 @@ function ownHomeLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch
       path: input.configDir,
       source: home,
       own: own.own,
-      copies: own.copies.map(file => ({ path: `${input.configDir}/${file}`, source: `${home}/${file}` }))
+      copies: own.copies.map(file => ({ path: `${input.configDir}/${file}`, source: `${home}/${file}` })),
+      ...(own.directories === undefined
+        ? undefined
+        : { directories: own.directories.map(directory => `${input.configDir}/${directory}`) })
     }
   }
 }

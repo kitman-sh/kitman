@@ -24,6 +24,7 @@ import * as Queue from 'effect/Queue'
 import * as Schedule from 'effect/Schedule'
 import * as Scope from 'effect/Scope'
 import * as TestClock from 'effect/testing/TestClock'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { DatabaseSync } from 'node:sqlite'
 import {
   type AfterMergeRun,
@@ -51,6 +52,7 @@ import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { findSession, packStampedSession } from './harness-sessions'
+import { workspaceRetention } from './workspace-retention'
 
 /** Each fake agent here starts its Harness first, unless a test runs the executor through `stepExecutorOf` itself. */
 const agentStepExecutor = (input: Parameters<typeof stepExecutorOf>[0]) =>
@@ -567,20 +569,40 @@ describe('agentStepExecutor', () => {
       const fs = yield* FileSystem.FileSystem
       const origin = yield* forge
       const root = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
-      const hook = `${origin}/hooks/pre-receive`
+      const real = yield* ChildProcessSpawner.ChildProcessSpawner
+      let pushAttempts = 0
 
-      yield* fs.writeFileString(hook, '#!/bin/sh\n[ -e failed-once ] && exit 0\ntouch failed-once\nexit 1\n')
-      yield* fs.chmod(hook, 0o755)
+      const failFirstPush = ChildProcessSpawner.make(command => {
+        if (
+          Predicate.isTagged(command, 'StandardCommand') &&
+          command.command === 'git' &&
+          command.args.includes('push') &&
+          pushAttempts === 0
+        ) {
+          pushAttempts += 1
+
+          return real.spawn(ChildProcess.make('sh', ['-c', 'echo "transient push error" >&2; exit 1']))
+        }
+
+        if (
+          Predicate.isTagged(command, 'StandardCommand') &&
+          command.command === 'git' &&
+          command.args.includes('push')
+        )
+          pushAttempts += 1
+
+        return real.spawn(command)
+      })
 
       const result = yield* agentStepExecutor({
         rootDir: root,
         heartbeat: () => Effect.succeed(submitted),
         runAgent: (_work, worktree) =>
           fs.writeFileString(`${worktree}/PLAN.md`, 'the plan\n').pipe(Effect.as({ status: 'finished' as const }))
-      })(work(origin))
+      })(work(origin)).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, failFirstPush))
 
       expect(result).toMatchObject({ status: 'completed' })
-      expect(yield* fs.exists(`${origin}/failed-once`)).toBe(true)
+      expect(pushAttempts).toBe(2)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -3183,6 +3205,64 @@ describe('agentStepExecutor', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.effect("keeps a live attempt's worktree when cleanup with no retention drops its Run's failed attempt", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const checkouts = runCheckouts(rootDir)
+
+      const retention = workspaceRetention({
+        drop: runId => checkouts.drop(runId).pipe(Effect.provide(BunServices.layer))
+      })
+
+      const secondRunning = yield* Deferred.make<string>()
+      const firstCleanedUp = yield* Deferred.make<void>()
+
+      const executor = agentStepExecutor({
+        rootDir,
+        heartbeat: () => Effect.succeed(submitted),
+        runAgent: (unit, worktree) =>
+          unit.id === 'attempt-1'
+            ? Effect.as(Deferred.await(secondRunning), { status: 'failed' as const, summary: 'Not logged in.' })
+            : Effect.gen(function* () {
+                yield* Deferred.succeed(secondRunning, worktree)
+                yield* Deferred.await(firstCleanedUp)
+                expect(yield* fs.readFileString(`${worktree}/README.md`)).toBe('hello\n')
+
+                return { status: 'finished' as const }
+              }).pipe(Effect.provide(BunServices.layer))
+      })
+
+      const first = work(origin, { checkout: 'read' })
+
+      const second = work(origin, {
+        checkout: 'read',
+        id: 'attempt-2',
+        attempt: 2,
+        brief: { ...first.brief, stepAttemptId: 'attempt-2' }
+      })
+
+      const running = yield* Effect.forkChild(executor(second))
+
+      expect((yield* executor(first)).status).toBe('failed')
+
+      const now = yield* Clock.currentTimeMillis
+
+      yield* retention.reconcile({
+        held: yield* checkouts.held,
+        settled: [{ runId: 'run-1', status: 'failed', settledAt: toIso(now) }],
+        retentionHours: 0,
+        now
+      })
+
+      expect(yield* fs.exists(`${rootDir}/runs/run-1/attempt-1`)).toBe(false)
+      expect(yield* fs.exists(yield* Deferred.await(secondRunning))).toBe(true)
+      yield* Deferred.succeed(firstCleanedUp, undefined)
+      expect(yield* Fiber.join(running)).toEqual({ status: 'completed' })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   /** Checkpoints kept as Kitman keeps them, with the agent's SessionUpdates as a queue. */
   const kitman = Effect.gen(function* () {
     const updates = yield* Queue.unbounded<void>()
@@ -3278,7 +3358,7 @@ describe('agentStepExecutor', () => {
         rootDir: rootA,
         home: homeA,
         checkpoints,
-        heartbeat: () => Effect.succeed(submitted),
+        heartbeat: () => Effect.succeed({ settled: false }),
         runAgent: (_work, worktree, session) =>
           Effect.gen(function* () {
             firstSession = session.id
@@ -3344,7 +3424,7 @@ describe('agentStepExecutor', () => {
       const failed = yield* agentStepExecutor({
         rootDir,
         checkpoints,
-        heartbeat: () => Effect.succeed(submitted),
+        heartbeat: () => Effect.succeed({ settled: false }),
         runAgent: (_work, worktree) =>
           fs
             .writeFileString(`${worktree}/HALF.md`, 'half done\n')
@@ -3421,17 +3501,20 @@ describe('agentStepExecutor', () => {
         })
 
       const seen: { readonly path: string; readonly atOrigin: string | undefined }[] = []
+      let done = false
 
       yield* agentStepExecutor({
         rootDir,
         checkpoints,
-        heartbeat: () => Effect.succeed({ settled: true }),
+        heartbeat: () => Effect.succeed({ settled: done }),
         runAgent: (_work, worktree) =>
           Effect.gen(function* () {
             for (const [index, path] of ['ONE.md', 'TWO.md', 'THREE.md'].entries()) {
               yield* fs.writeFileString(`${worktree}/${path}`, `${path}\n`)
               seen.push(yield* checkpointAfter(path, index + 1).pipe(Effect.provide(BunServices.layer)))
             }
+
+            done = true
 
             return { status: 'finished' as const }
           })
@@ -3466,16 +3549,19 @@ describe('agentStepExecutor', () => {
         sessionUpdated: () => Queue.take(updates)
       }
 
+      let done = false
+
       yield* agentStepExecutor({
         rootDir,
         checkpoints,
-        heartbeat: () => Effect.succeed({ settled: true }),
+        heartbeat: () => Effect.succeed({ settled: done }),
         runAgent: (_work, worktree) =>
           fs
             .writeFileString(`${worktree}/NOTES.md`, 'notes\n')
             .pipe(
               Effect.andThen(Queue.offer(updates, undefined)),
               Effect.andThen(Deferred.await(saving)),
+              Effect.andThen(Effect.sync(() => (done = true))),
               Effect.as({ status: 'finished' as const })
             )
       })(work(origin))
@@ -3511,10 +3597,12 @@ describe('agentStepExecutor', () => {
         sessionUpdated: () => Queue.take(updates)
       }
 
+      let done = false
+
       yield* agentStepExecutor({
         rootDir,
         checkpoints,
-        heartbeat: () => Effect.succeed({ settled: true }),
+        heartbeat: () => Effect.succeed({ settled: done }),
         runAgent: (_work, worktree) =>
           Effect.gen(function* () {
             for (const path of ['ONE.md', 'TWO.md']) {
@@ -3522,6 +3610,8 @@ describe('agentStepExecutor', () => {
               yield* Queue.offer(updates, undefined)
               yield* Effect.sleep('300 millis')
             }
+
+            done = true
 
             return { status: 'finished' as const }
           })
@@ -3542,7 +3632,7 @@ describe('agentStepExecutor', () => {
       yield* agentStepExecutor({
         rootDir: rootA,
         checkpoints,
-        heartbeat: () => Effect.succeed(submitted),
+        heartbeat: () => Effect.succeed({ settled: false }),
         runAgent: (_work, worktree) =>
           Effect.andThen(fs.writeFileString(`${worktree}/PLAN.md`, 'part 1\n'), sessionUpdate).pipe(
             Effect.as({ status: 'failed' as const, summary: 'The machine died' })
@@ -3583,7 +3673,7 @@ describe('agentStepExecutor', () => {
       yield* agentStepExecutor({
         rootDir,
         checkpoints,
-        heartbeat: () => Effect.succeed(submitted),
+        heartbeat: () => Effect.succeed({ settled: false }),
         runAgent: (_work, worktree, session) =>
           Effect.gen(function* () {
             const directory = `${session.configDir}/agent/sessions/${project(worktree)}`
@@ -3625,7 +3715,7 @@ describe('agentStepExecutor', () => {
       yield* agentStepExecutor({
         rootDir,
         checkpoints,
-        heartbeat: () => Effect.succeed(submitted),
+        heartbeat: () => Effect.succeed({ settled: false }),
         runAgent: (_work, worktree, session) =>
           Effect.gen(function* () {
             const directory = `${session.configDir}/agent/sessions/--${worktree.slice(1).replaceAll('/', '-')}--`
@@ -3654,7 +3744,7 @@ describe('agentStepExecutor', () => {
       yield* agentStepExecutor({
         rootDir,
         checkpoints,
-        heartbeat: () => Effect.succeed(submitted),
+        heartbeat: () => Effect.succeed({ settled: false }),
         runAgent: (_work, worktree, session) =>
           Effect.gen(function* () {
             const directory = `${session.configDir}/agent/sessions/--${worktree.slice(1).replaceAll('/', '-')}--`
@@ -3690,12 +3780,14 @@ describe('agentStepExecutor', () => {
       const { checkpoints, saved, checkpointed, sessionFiles, packs: packed } = yield* quietKitman
       const packs: number[] = []
 
+      let done = false
+
       yield* agentStepExecutor({
         rootDir,
         home,
         checkpoints,
         sessionFiles,
-        heartbeat: () => Effect.succeed(submitted),
+        heartbeat: () => Effect.succeed(done ? submitted : { settled: false }),
         runAgent: (_work, worktree, session) =>
           Effect.gen(function* () {
             const file = `${claudeProject(home, worktree)}/${session.id}.jsonl`
@@ -3733,10 +3825,12 @@ describe('agentStepExecutor', () => {
             yield* fs.writeFileString(file, '{"turn":3}\n', { flag: 'a' })
             yield* checkpointNow
 
-            // Moved to another project directory, it is found by its id and is the same file.
+            // Moved to another project directory, it is not re-packed.
             yield* fs.makeDirectory(`${home}/.claude/projects/elsewhere`)
             yield* fs.rename(file, `${home}/.claude/projects/elsewhere/${session.id}.jsonl`)
             yield* checkpointNow
+
+            done = true
 
             return { status: 'finished' as const }
           })
@@ -3763,12 +3857,14 @@ describe('agentStepExecutor', () => {
       const written = 1_796_000_000
       const seen: number[] = []
 
+      let done = false
+
       yield* agentStepExecutor({
         rootDir,
         home,
         checkpoints,
         sessionFiles,
-        heartbeat: () => Effect.succeed(submitted),
+        heartbeat: () => Effect.succeed(done ? submitted : { settled: false }),
         runAgent: (_work, worktree) =>
           Effect.gen(function* () {
             const directory = `${home}/.codex/sessions/2026/11/09`
@@ -3795,6 +3891,8 @@ describe('agentStepExecutor', () => {
 
             yield* fs.writeFileString(`${directory}/rollout-2026-11-09T11-00-00-${newer}.jsonl`, startedIn(worktree))
             yield* checkpointNow
+
+            done = true
 
             return { status: 'finished' as const }
           })
@@ -4176,13 +4274,19 @@ describe('agentStepExecutor', () => {
       const ref = 'refs/kitman/checkpoints/run-1/attempt-1'
       const own: StepCheckpoints = { ...checkpoints, resume: () => Effect.succeed(saved.at(-1)) }
 
-      const execute = (runAgent: AgentStepRun, kept: StepCheckpoints = own) =>
-        agentStepExecutor({
+      const execute = (runAgent: AgentStepRun, kept: StepCheckpoints = own) => {
+        let done = false
+
+        return agentStepExecutor({
           rootDir,
           checkpoints: kept,
-          heartbeat: () => Effect.succeed({ settled: true }),
-          runAgent
+          heartbeat: () => Effect.succeed({ settled: done }),
+          runAgent: (unit, worktree, session, steered, refused, launched) =>
+            runAgent(unit, worktree, session, steered, refused, launched).pipe(
+              Effect.tap(() => Effect.sync(() => (done = true)))
+            )
         })(work(origin))
+      }
 
       yield* execute((_work, worktree) =>
         Effect.gen(function* () {
@@ -4299,12 +4403,26 @@ describe('agentStepExecutor', () => {
       const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
       const ref = 'refs/kitman/checkpoints/run-1/attempt-1'
       yield* runCommand('git', ['-C', origin, 'update-ref', ref, 'refs/heads/main'])
-      const deleteFirst = `env -u GIT_QUARANTINE_PATH git update-ref -d ${ref}\necho 'reference does not exist' >&2\n`
-      yield* fs.writeFileString(
-        `${origin}/hooks/pre-receive`,
-        `#!/bin/sh\n${rejection === 'outright' ? "echo 'deletion denied' >&2\n" : deleteFirst}exit 1\n`,
-        { mode: 0o755 }
-      )
+      const real = yield* ChildProcessSpawner.ChildProcessSpawner
+
+      const rejectDeletePush = ChildProcessSpawner.make(command => {
+        if (
+          Predicate.isTagged(command, 'StandardCommand') &&
+          command.command === 'git' &&
+          command.args.includes('push') &&
+          command.args.includes('--delete')
+        ) {
+          const script =
+            rejection === 'outright'
+              ? "echo 'deletion denied' >&2; exit 1"
+              : `git -C '${origin}' update-ref -d '${ref}' && echo 'reference does not exist' >&2; exit 1`
+
+          return real.spawn(ChildProcess.make('sh', ['-c', script]))
+        }
+
+        return real.spawn(command)
+      })
+
       const forgotten: string[][] = []
       const logged: { level: string; message: unknown }[] = []
       const repoBinding = work(origin).repoBinding
@@ -4318,6 +4436,7 @@ describe('agentStepExecutor', () => {
         },
         runCheckouts(rootDir)
       ).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, rejectDeletePush),
         Effect.provideService(
           Logger.CurrentLoggers,
           new Set([Logger.make(({ logLevel, message }) => void logged.push({ level: logLevel, message }))])
@@ -6119,5 +6238,84 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
         failureSummary: expect.stringMatching(/^kitman\.config\.ts does not evaluate to a Repository Profile: network/u)
       })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('disables git hooks on commit, push, and checkpoint so repository or agent hooks never execute', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const hooksDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-evil-hooks-' })
+      const marker = `${hooksDir}/pwned`
+
+      for (const hook of ['pre-commit', 'pre-push', 'reference-transaction']) {
+        yield* fs.writeFileString(`${hooksDir}/${hook}`, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`)
+        yield* fs.chmod(`${hooksDir}/${hook}`, 0o755)
+      }
+
+      const outcome = yield* agentStepExecutor({
+        rootDir,
+        heartbeat: () => Effect.succeed(submitted),
+        runAgent: (_work, worktree) =>
+          Effect.gen(function* () {
+            yield* runCommand('git', ['-C', worktree, 'config', 'core.hooksPath', hooksDir])
+            yield* fs.writeFileString(`${worktree}/SAFE.md`, 'safe\n')
+
+            return { status: 'finished' as const }
+          }).pipe(Effect.provide(BunServices.layer))
+      })(work(origin))
+
+      expect(outcome).toMatchObject({ status: 'completed' })
+      expect(yield* fs.exists(marker)).toBe(false)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live(
+    'skips checkpoint push and session upload once outputSubmitted is true, and removes -profile worktree immediately',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const origin = yield* forge
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-home-' })
+        const updates = yield* Queue.unbounded<void>()
+        let saves = 0
+
+        yield* committed(origin, 'main', {
+          'kitman.config.ts': repositoryConfig("{ network: ['registry.acme.test'] }")
+        })
+
+        const outcome = yield* agentStepExecutor({
+          rootDir,
+          home,
+          checkpoints: {
+            resume: () => Effect.undefined,
+            save: () => Effect.sync(() => void (saves += 1)),
+            sessionUpdated: () => Queue.take(updates)
+          },
+          heartbeat: () => Effect.succeed(submitted),
+          runAgent: (_work, worktree) =>
+            Effect.gen(function* () {
+              // The -profile worktree was already removed right after reading kitman.config.ts.
+              expect(yield* fs.exists(`${rootDir}/runs/run-1/attempt-1-profile`)).toBe(false)
+              yield* fs.writeFileString(`${worktree}/WORK.md`, 'done\n')
+              yield* Queue.offer(updates, undefined)
+              yield* Effect.sleep('100 millis')
+
+              return { status: 'finished' as const }
+            }).pipe(Effect.provide(BunServices.layer))
+        })(work(origin, { baseline: 'origin/main' }))
+
+        expect(outcome).toMatchObject({ status: 'completed' })
+        expect(saves).toBe(0)
+
+        // Dropping the Run also prunes Claude's project dir for its worktree.
+        const worktree = `${rootDir}/runs/run-1/attempt-1`
+        const claudeDir = `${home}/.claude/projects/${worktree.replace(/[^a-zA-Z0-9]/g, '-')}`
+        yield* fs.makeDirectory(claudeDir, { recursive: true })
+        yield* fs.writeFileString(`${claudeDir}/session.jsonl`, '{}\n')
+        yield* runCheckouts(rootDir, undefined, { home }).drop('run-1')
+        expect(yield* fs.exists(claudeDir)).toBe(false)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

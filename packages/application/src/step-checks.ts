@@ -4,7 +4,7 @@ import { and, desc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationNotFoundError } from './errors'
-import { failedTestsField, verificationChecks } from './program-run.store'
+import { failedTestsField, verificationChecksBatch } from './program-run.store'
 
 const failedChecksListed = 50
 
@@ -77,6 +77,8 @@ const failedChecks = (db: KitmanDbValue, runId: string) =>
       .orderBy(desc(newest.completedAt))
       .limit(failedChecksListed)
 
+    if (listed.length === 0) return []
+
     const verifications = yield* db
       .select()
       .from(runVerifications)
@@ -88,24 +90,25 @@ const failedChecks = (db: KitmanDbValue, runId: string) =>
       )
       .orderBy(desc(runVerifications.completedAt), desc(runVerifications.id))
 
-    const found = yield* Effect.forEach(verifications, verification =>
-      Effect.map(
-        verificationChecks(
-          db,
-          verification,
-          verification.treeFingerprint ?? '',
-          verification.baselineTreeFingerprint ?? undefined
-        ),
-        checks =>
-          checks.flatMap(({ head, preExisting, baseline }) =>
-            head?.status === 'failed' ? [{ evidence: head, step: verification.step, preExisting, baseline }] : []
-          )
+    const checksByVerification = yield* verificationChecksBatch(
+      db,
+      verifications.map(verification => ({
+        ...verification,
+        headTree: verification.treeFingerprint ?? '',
+        baselineTree: verification.baselineTreeFingerprint ?? undefined
+      })),
+      { includeOutputTail: false, includeTests: 'failedOnly' }
+    )
+
+    const found = verifications.flatMap(verification =>
+      (checksByVerification.get(verification.id) ?? []).flatMap(({ head, preExisting, baseline }) =>
+        head?.status === 'failed' ? [{ evidence: head, step: verification.step, preExisting, baseline }] : []
       )
     )
 
     const read = new Set<string>()
 
-    return found.flat().filter(({ evidence }) => !read.has(evidence.id) && read.add(evidence.id))
+    return found.filter(({ evidence }) => !read.has(evidence.id) && read.add(evidence.id))
   })
 
 type FailedCheck = Effect.Success<ReturnType<typeof failedChecks>>[number]
@@ -168,11 +171,17 @@ export const stepFailedCheck = (
               )
             )
 
+    const [tailRow] = yield* db
+      .select({ outputTail: verificationEvidence.outputTail })
+      .from(verificationEvidence)
+      .where(eq(verificationEvidence.id, evidence.id))
+      .limit(1)
+
     const log = shownLog(evidence, files)
 
     return {
       check: toStepFailedCheck(found),
-      outputTail: evidence.outputTail,
+      outputTail: tailRow?.outputTail ?? '',
       ...(log === undefined ? undefined : { log: { id: log.id, runId: log.runId, byteSize: log.byteSize } })
     }
   })

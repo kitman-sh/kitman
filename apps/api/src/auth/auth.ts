@@ -79,10 +79,22 @@ const authRelations = defineRelations(
 )
 
 export function createBetterAuthDb(postgresUrl: string) {
-  const pool = new Pool({ connectionString: postgresUrl, application_name: 'kitman-api' })
+  const pool = new Pool({
+    connectionString: postgresUrl,
+    application_name: 'kitman-api',
+    max: 10,
+    options: '-c jit=off'
+  })
+
   // pg-pool drops an idle client whose connection dies (a Postgres restart or failover) and the next
   // query opens a fresh one; without a listener that 'error' event would crash the API process.
-  pool.on('error', () => {})
+  pool.on('error', error => {
+    Effect.runSync(
+      Effect.logError('auth.pg_pool_error').pipe(
+        Effect.annotateLogs({ error_type: error.name, error_message: error.message })
+      )
+    )
+  })
 
   return drizzle({ client: pool, relations: authRelations })
 }
@@ -268,11 +280,14 @@ function ensureCliOAuthClient(db: BetterAuthDb, config: Pick<CliOAuthProviderCon
 // replays inside it. A replay after it still revokes the login.
 const refreshTokenReuseIntervalSeconds = 60
 
+const cliOAuthAccessTokenExpiresInSeconds = 28_800
+
 export function createCliOAuthProviderOptions(config: CliOAuthProviderConfig): OAuthOptions<Scope[]> {
   return {
     loginPage: new URL('/login', config.webAppUrl ?? config.baseURL).toString(),
     consentPage: '/oauth/consent',
     scopes: cliOAuthScopes,
+    accessTokenExpiresIn: cliOAuthAccessTokenExpiresInSeconds,
     cachedTrustedClients: new Set([config.cliOauthClientId ?? 'kitman-cli']),
     refreshTokenReuseInterval: refreshTokenReuseIntervalSeconds,
     customUserInfoClaims: ({ jwt, user }) => ({
@@ -346,6 +361,12 @@ export function createAuthOptions(config: CreateAuthConfig) {
     }),
     emailAndPassword: {
       enabled: true
+    },
+    session: {
+      cookieCache: {
+        enabled: true,
+        maxAge: 300
+      }
     },
     account: { encryptOAuthTokens: true },
     user: {
@@ -593,12 +614,6 @@ export function createAuth(config: CreateAuthConfig) {
     ]
   })
 }
-
-export const auth = createAuth({
-  db: createBetterAuthDb('postgres://kitman:kitman@localhost:5432/kitman'),
-  secret: 'kitman-cli-only-secret-not-for-runtime',
-  baseURL: 'http://localhost:3000'
-})
 
 export class BetterAuthService extends Context.Service<
   BetterAuthService,

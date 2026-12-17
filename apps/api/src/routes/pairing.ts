@@ -34,11 +34,15 @@ const redeemAttempts = fixedWindowLimit(RedeemWindowMs)
 
 const allowRedeem = (client: string, now: number) => redeemAttempts(client, now, RedeemAttemptsPerWindow)
 
-/** The last `X-Forwarded-For` hop is the one the API's own proxy added, so a client cannot choose it. */
+/** Prefer Cloudflare's edge header when present; otherwise use the last `X-Forwarded-For` hop added by our proxy. */
 export function clientOf(
   request: Request,
   server: { requestIP: (request: Request) => { address: string } | null } | null
 ) {
+  const cfConnectingIp = request.headers.get('cf-connecting-ip')?.trim()
+
+  if (cfConnectingIp) return cfConnectingIp
+
   const forwarded = request.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim()
 
   return forwarded || server?.requestIP(request)?.address || 'unknown'

@@ -229,7 +229,9 @@ const settingFlagRefused: Record<RunnerSettingName, string> = {
   checkDockerImage: '--check-docker-image takes an image pinned by digest (name@sha256:...), or none',
   checkRegistryImage: '--check-registry-image takes an image pinned by digest (name@sha256:...), or none',
   failedWorkspaceRetentionHours:
-    '--failed-workspace-retention-hours takes a whole number of hours from 0 up (0 deletes immediately), or none'
+    '--failed-workspace-retention-hours takes a whole number of hours from 0 up (0 deletes immediately), or none',
+  disabledHarnesses: 'disabledHarnesses takes harness identifiers',
+  disabledModels: 'disabledModels takes model identifiers'
 }
 
 /** One row per setting: what Kitman keeps, and what the Runner last reported it applies where that differs. */

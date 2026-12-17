@@ -114,10 +114,10 @@ export const runnerUpdater = (input: {
   /** Whether this Runner may run `version`, whatever the control plane serves: a release candidate only on `next`, never a dev build. */
   const onChannel = (version: string) => releaseChannelOffers(channel(), version)
 
-  /** Downloads the served kitman newer than `than`, and checks that it starts. */
+  /** Checks the served manifest before downloading the ~100 MB binary, then verifies it starts. */
   const prepare = (than: string | undefined) =>
     Effect.gen(function* () {
-      const downloaded = yield* downloadManagedKitman(input.apiUrl, input.platform).pipe(
+      const manifest = yield* servedKitmanRelease(input.apiUrl).pipe(
         Effect.filterOrFail(
           (found): found is NonNullable<typeof found> => found !== undefined,
           () => new UpdateStepFailed({ step: 'download', reason: `${input.apiUrl} serves no kitman` })
@@ -125,16 +125,24 @@ export const runnerUpdater = (input: {
         step('download')
       )
 
-      // Mid-deploy the old API task still serves the current release.
-      if (than !== undefined && !newerKitmanVersion(downloaded.version, than))
+      // Mid-deploy the old API task still serves the current release; reject before downloading the binary.
+      if (than !== undefined && !newerKitmanVersion(manifest.version, than))
         return yield* new NothingNewer({
-          reason: `${input.apiUrl} serves kitman ${downloaded.version}, not newer than ${than}`
+          reason: `${input.apiUrl} serves kitman ${manifest.version}, not newer than ${than}`
         })
 
-      if (!onChannel(downloaded.version))
+      if (!onChannel(manifest.version))
         return yield* new NothingNewer({
-          reason: `${input.apiUrl} serves kitman ${downloaded.version}, which the ${channel()} channel this Runner follows does not offer`
+          reason: `${input.apiUrl} serves kitman ${manifest.version}, which the ${channel()} channel this Runner follows does not offer`
         })
+
+      const downloaded = yield* downloadManagedKitman(input.apiUrl, input.platform, manifest).pipe(
+        Effect.filterOrFail(
+          (found): found is NonNullable<typeof found> => found !== undefined,
+          () => new UpdateStepFailed({ step: 'download', reason: `${input.apiUrl} serves no kitman` })
+        ),
+        step('download')
+      )
 
       const reported = (yield* runCommand(downloaded.kitman, ['--version'], { timeout: '30 seconds' }).pipe(
         step('start')

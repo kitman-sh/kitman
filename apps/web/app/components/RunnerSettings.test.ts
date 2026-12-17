@@ -51,4 +51,10 @@ describe('Runner settings', () => {
     expect(source).toContain('runnerSettingChangeSentence(change, me)')
     expect(mutations).toContain('.listRunnerSettingsHistory(runnerId.value)')
   })
+
+  test('let runner owners toggle detected harnesses on or off', () => {
+    expect(source).toContain('v-for="harness in runnerHarnesses"')
+    expect(source).toContain('isHarnessEnabled(harness)')
+    expect(source).toContain('setHarnessEnabled(harness, enabled)')
+  })
 })

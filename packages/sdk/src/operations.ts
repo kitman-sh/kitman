@@ -548,6 +548,14 @@ const operationSpecs: readonly OperationSpec[] = [
     summary: "Set the Mission's delivery target to `default_branch` or `epic_branch`, or `null` to inherit its Team's."
   },
   {
+    name: 'getWorkspaceModelRouting',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['workspaces', 'modelRouting'],
+    tags: ['workspaces'],
+    summary:
+      "The Workspace's model routing policy, curated catalogue, live fleet supply, and role × domain routing preview matrix (optionally filtered by `options.domain`)."
+  },
+  {
     name: 'getWorkspaceSetup',
     parameters: ['workspaceId'],
     namespacePath: ['workspaces', 'setup'],

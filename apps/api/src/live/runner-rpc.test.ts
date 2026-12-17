@@ -38,6 +38,7 @@ import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import { ConnectionError, SqlError, UnknownError } from 'effect/sql/SqlError'
 import * as Stream from 'effect/Stream'
+import { TestClock } from 'effect/testing'
 import { RpcClient, RpcTest } from 'effect/rpc'
 import {
   GateStarted,
@@ -51,6 +52,7 @@ import { AgentBindings } from '../auth/agent-actor'
 import { HeldWorkProtocols } from '../auth/client-protocol'
 import { BetterAuthService } from '../auth/auth'
 import { toApiError } from '../http-error'
+import { AgentSessionCacheTtlMs } from '../plugins/actor'
 import { RunnerService, type RunnerServiceValue } from '../services/runner.service'
 import type { WorkSignalFanoutNotification } from '../services/live-event-fanout.service'
 import { createRunnerWebSocketHandlers, runnerRpcLayer } from './runner-rpc'
@@ -389,6 +391,34 @@ describe('Runner RPC group', () => {
     }).pipe(Effect.scoped)
   )
 
+  it.effect('caches stillHeld checks per connection for 15 seconds before re-querying bindings', () =>
+    Effect.gen(function* () {
+      let holdChecks = 0
+      const harness = runnerHarness({ leaseState: 'held', canceled: false })
+
+      const services = harness.services.pipe(
+        Context.add(
+          AgentBindings,
+          AgentBindings.of({
+            holdsRunner: () => Effect.sync(() => (++holdChecks, true)),
+            find: () => Effect.succeed({ workspaceId: 'ws-1', runnerId: 'runner-1' })
+          })
+        )
+      )
+
+      const { layer } = yield* runnerRpcLayer.pipe(Effect.provideContext(services))
+      const client = yield* RpcTest.makeClient(RunnerRpcs).pipe(Effect.provide(layer))
+
+      yield* authorized(client.Heartbeat({ workUnitId: 'work-1', lease }))
+      yield* authorized(client.Heartbeat({ workUnitId: 'work-1', lease }))
+      expect(holdChecks).toBe(1)
+
+      yield* TestClock.adjust('15 seconds')
+      yield* authorized(client.Heartbeat({ workUnitId: 'work-1', lease }))
+      expect(holdChecks).toBe(2)
+    }).pipe(Effect.scoped)
+  )
+
   it.effect("refuses a revoked identity's call and signs the connection in again on its next call", () =>
     Effect.gen(function* () {
       const state: LeaseScript = { leaseState: 'held', canceled: false }
@@ -401,6 +431,7 @@ describe('Runner RPC group', () => {
 
       yield* claim
       state.identityRevoked = true
+      yield* TestClock.adjust('15 seconds')
 
       expect(yield* Effect.flip(claim)).toMatchObject({ code: 'runner_identity_revoked', status: 401 })
 
@@ -437,6 +468,7 @@ describe('Runner RPC group', () => {
 
       yield* authorized(perform(runner))
       state.identityRevoked = true
+      yield* TestClock.adjust('15 seconds')
 
       expect(yield* Effect.flip(authorized(perform(runner)))).toMatchObject({
         code: 'runner_identity_revoked',
@@ -1811,6 +1843,7 @@ describe('Runner RPC group', () => {
       const harness = runnerHarness({ leaseState: 'held', canceled: false })
 
       const services = harness.services.pipe(
+        Context.add(AgentSessionCacheTtlMs, 0),
         // SAFETY: test double; only getAgentSession is called for an agent bearer.
         Context.add(BetterAuthService, {
           auth: {

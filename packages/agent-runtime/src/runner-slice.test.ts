@@ -92,7 +92,7 @@ describe("A Runner's slice", () => {
     }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
 
   describe.skipIf(!systemdScopesRun)('with a systemd user manager', () => {
-    const testRunner = `runner-priority-${process.pid}`
+    const testRunner = 'runner-priority-test'
     const testSlice = runnerSliceName(testRunner)
 
     const cpuWeight = runCommand('systemctl', ['--user', 'show', '--property=CPUWeight', '--value', testSlice]).pipe(
@@ -102,7 +102,9 @@ describe("A Runner's slice", () => {
     it.live('runs background on idle CPU weight, covering a Step already running, and normal resets it', () =>
       Effect.gen(function* () {
         yield* Effect.addFinalizer(() =>
-          Effect.ignore(runCommand('systemctl', ['--user', 'set-property', '--runtime', testSlice, 'CPUWeight=']))
+          Effect.ignore(runCommand('systemctl', ['--user', 'stop', testSlice])).pipe(
+            Effect.andThen(Effect.ignore(runCommand('systemctl', ['--user', 'revert', testSlice])))
+          )
         )
 
         // A Step already running in the slice.

@@ -10,6 +10,7 @@ import * as Path from 'effect/Path'
 import { constants, type BigIntStats } from 'node:fs'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
 import { lstat, open, readdir, stat, type FileHandle } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { promisify } from 'node:util'
 import { gunzip, gzip } from 'node:zlib'
 import type { HarnessAdapter } from './harness-adapters'
@@ -41,6 +42,25 @@ const gunzipped = promisify(gunzip)
 const projectDirectory = (worktree: string) => worktree.replace(/[^a-zA-Z0-9]/g, '-')
 
 const stampedDirectory = (worktree: string) => `--${worktree.replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`
+
+/**
+ * Removes Claude Code's per-worktree project directory under `home/.claude/projects/` for a removed worktree.
+ * Best-effort: never fails if the directory is missing or cannot be removed.
+ */
+export const pruneClaudeWorktreeProjectDir = (
+  worktree: string,
+  home: string = homedir(),
+  realWorktree?: string
+): Effect.Effect<void, never, FileSystem.FileSystem> =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const targets = new Set([`${home}/.claude/projects/${projectDirectory(worktree)}`])
+
+    if (realWorktree !== undefined && realWorktree !== worktree)
+      targets.add(`${home}/.claude/projects/${projectDirectory(realWorktree)}`)
+
+    for (const dir of targets) yield* Effect.ignore(fs.remove(dir, { recursive: true, force: true }))
+  })
 
 /** Claude's or another per-directory Harness's session directory for this worktree under `home`; undefined for any other layout. */
 export const worktreeSessionDirectory = (adapter: HarnessAdapter, home: string, worktree: string) => {
@@ -194,9 +214,22 @@ export const findSession = (
       const own = `${root}/${projectDirectory(place.worktree)}/${name}`
       const fs = yield* FileSystem.FileSystem
 
-      const path = (yield* fs.exists(own))
-        ? own
-        : (yield* sessionFiles(root, 1, confined?.confinedTo)).find(file => file.endsWith(`/${name}`))
+      let path: string | undefined
+
+      if (yield* fs.exists(own)) path = own
+      else {
+        const realWorktree = yield* fs.realPath(place.worktree).pipe(Effect.orElseSucceed(() => undefined))
+
+        if (realWorktree !== undefined && realWorktree !== place.worktree) {
+          const realOwn = `${root}/${projectDirectory(realWorktree)}/${name}`
+
+          if (yield* fs.exists(realOwn)) path = realOwn
+        }
+
+        // Only walk all project dirs inside a confined per-attempt home, never the host's ~/.claude/projects.
+        if (path === undefined && confined?.confinedTo !== undefined)
+          path = (yield* sessionFiles(root, 1, confined.confinedTo)).find(file => file.endsWith(`/${name}`))
+      }
 
       return path === undefined ? undefined : { id: place.id, name, path, ...confined }
     }

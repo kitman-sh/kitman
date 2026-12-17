@@ -54,6 +54,20 @@ describe('Runner settings form', () => {
     })
   })
 
+  test('tracks disabledHarnesses opt-out changes', () => {
+    const form = runnerSettingsForm(settings)
+
+    expect(runnerSettingsUpdate(settings, form)).toEqual({})
+    expect(runnerSettingsUpdate(settings, { ...form, disabledHarnesses: ['codex', 'antigravity'] })).toEqual({
+      disabledHarnesses: ['antigravity', 'codex']
+    })
+
+    const withDisabled = { ...settings, disabledHarnesses: ['antigravity'] }
+    const reEnabledForm = { ...runnerSettingsForm(withDisabled), disabledHarnesses: [] }
+
+    expect(runnerSettingsUpdate(withDisabled, reEnabledForm)).toEqual({ disabledHarnesses: [] })
+  })
+
   test('changes verification concurrency as it changes concurrency', () => {
     const form = runnerSettingsForm({ ...settings, concurrency: 8 })
 

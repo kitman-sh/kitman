@@ -34,7 +34,7 @@ import { teamDelivery } from '../team-delivery'
 import { approveVerificationIn, refuseSuggestedCommandIn } from '../verification.store'
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { humanOnlyClass } from './human-only'
-import { endLapsedPmTurnsIn, noticeAfterPmTurnIn } from './pm-turn'
+import { endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnIn } from './pm-turn'
 import {
   type ProgramLease,
   type StoreContext,
@@ -894,20 +894,24 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
     Effect.gen(function* () {
       const now = candidateNow ?? (yield* currentDate)
 
-      yield* db
-        .transaction(tx => endLapsedPmTurnsIn(tx, now))
-        .pipe(
-          noticed,
-          // Tried again on the next tick; the defaults below still go.
-          Effect.catch(error => Effect.logWarning('pm_turn_lapse_failed', { error }))
-        )
+      const [lapsing] = yield* db.select({ id: questions.id }).from(questions).where(lapsingPmTurnWhere(now)).limit(1)
+
+      if (lapsing !== undefined) {
+        yield* db
+          .transaction(tx => endLapsedPmTurnsIn(tx, now))
+          .pipe(
+            noticed,
+            // Tried again on the next tick; the defaults below still go.
+            Effect.catch(error => Effect.logWarning('pm_turn_lapse_failed', { error }))
+          )
+      }
 
       const due = yield* db
         .select({ id: questions.id, defaultValue: questions.defaultValue })
         .from(questions)
         .where(
           and(
-            eq(questions.status, 'open'),
+            sql`${questions.status} = 'open'`,
             eq(questions.humanOnly, false),
             or(isNotNull(questions.deferredName), isNotNull(questions.stepAttemptId)),
             isNotNull(questions.defaultValue),

@@ -31,10 +31,9 @@ contract('Better Auth against Postgres', () => {
         })
       )
 
-      const cookie = signedUp.headers
-        .getSetCookie()
-        .map(value => value.split(';')[0])
-        .join('; ')
+      const cookies = signedUp.headers.getSetCookie().map(value => value.split(';')[0] ?? '')
+      const cookie = cookies.join('; ')
+      const sessionOnlyCookie = cookies.filter(pair => !pair.startsWith('better-auth.session_data=')).join('; ')
 
       const query = db.$client.query.bind(db.$client)
       let statements = 0
@@ -46,7 +45,14 @@ contract('Better Auth against Postgres', () => {
         return query(...args)
       }) as typeof query
 
-      const session = yield* Effect.promise(() => auth.api.getSession({ headers: new Headers({ cookie }) }))
+      const cached = yield* Effect.promise(() => auth.api.getSession({ headers: new Headers({ cookie }) }))
+
+      expect(cached?.user.name).toBe('Joins')
+      expect(statements).toBe(0)
+
+      const session = yield* Effect.promise(() =>
+        auth.api.getSession({ headers: new Headers({ cookie: sessionOnlyCookie }) })
+      )
 
       expect(session?.user.name).toBe('Joins')
       expect(statements).toBe(1)

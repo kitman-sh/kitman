@@ -10,19 +10,46 @@ import * as Schema from 'effect/Schema'
 import { requestErrorKind, requestErrorMessage } from './browser-request'
 
 /** The Kitman API as the signed-in browser reaches it. */
-export class KitmanApi extends Context.Service<KitmanApi, { readonly client: KitmanEffectClient }>()(
-  '@kitman/web/KitmanApi'
-) {}
+export class KitmanApi extends Context.Service<
+  KitmanApi,
+  { readonly client: KitmanEffectClient; readonly defer?: boolean }
+>()('@kitman/web/KitmanApi') {}
 
 export const withApi = <A, E>(use: (client: KitmanEffectClient) => Effect.Effect<A, E>) =>
   Effect.gen(function* () {
-    return yield* use((yield* KitmanApi).client)
+    const api = yield* KitmanApi
+
+    if (api.defer === true) return yield* Effect.never
+
+    return yield* use(api.client)
   })
 
 const credentialedFetch: KitmanFetch = (input, init) => fetch(input, { ...init, credentials: 'include' })
 
+const ssrDeferredFetch: KitmanFetch = (_input, init) =>
+  new Promise<Response>((_resolve, reject) => {
+    const abort = () => reject(init?.signal?.reason ?? new DOMException('Aborted', 'AbortError'))
+
+    if (init?.signal?.aborted) {
+      abort()
+
+      return
+    }
+
+    init?.signal?.addEventListener('abort', abort, { once: true })
+  })
+
 export const kitmanApiLayer = (baseUrl: string, fetchImpl: KitmanFetch = credentialedFetch) =>
   Layer.succeed(KitmanApi)({ client: new KitmanEffectClient({ baseUrl, fetch: fetchImpl }) })
+
+/**
+ * Provides `KitmanApi` during SSR without firing unauthenticated fetches to the public API:
+ * `withApi` suspends until the SSR request disposes its `AtomRegistry`.
+ */
+export const kitmanServerApiLayer = Layer.succeed(KitmanApi)({
+  client: new KitmanEffectClient({ baseUrl: 'http://ssr.invalid', fetch: ssrDeferredFetch }),
+  defer: true
+})
 
 /** Runs atoms against the Kitman API; the app's registry points it at the configured API. */
 export const kitmanRuntime = Atom.runtime(kitmanApiLayer(''))

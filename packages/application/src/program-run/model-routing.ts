@@ -1,0 +1,378 @@
+import {
+  inferWorkDomain,
+  providerOfChoice,
+  resolveRoutingRole,
+  routeModelChoices,
+  runnerCanClaimAtFleetBest,
+  type CustomModelEntry,
+  type FleetRunnerSupply,
+  type ModelProvider,
+  type ResolvedAgent,
+  type RouteModelChoicesResult,
+  type RunnerCapabilities,
+  type RunnerHarnessHold,
+  type WorkDomain,
+  type WorkspaceModelRoutingPolicy
+} from '@kitman/core'
+import { kitVersions, organizations, repoBindings, runs, stepAttempts, type ProgramStepLaunch } from '@kitman/db'
+import { and, desc, eq, inArray } from 'drizzle-orm'
+import * as Effect from 'effect/Effect'
+import type { Transaction } from '../program-journal'
+import { claimantsOf, onlineRunnersOf, type OnlineRunner, type WorkFor } from '../runner-fit'
+import { workspaceModelRouting } from '../workspace-preferences'
+import { liveHolds, passedOver, placedStepChoices } from './quota-wait'
+import { runRequester } from './shared'
+
+/** Minimal projection of a prior StepAttempt used for domain and cross-vendor inference. */
+export interface PriorStepAttempt {
+  readonly id: string
+  readonly runId: string
+  readonly status: string
+  readonly checkout: string | null
+  readonly deferredName: string | null
+  readonly launchJson: ProgramStepLaunch | null
+}
+
+const isInfraAttempt = (attempt: PriorStepAttempt): boolean =>
+  attempt.deferredName?.startsWith('sync/') === true ||
+  attempt.deferredName?.startsWith('apply/') === true ||
+  attempt.deferredName?.startsWith('judge/') === true
+
+/**
+ * Collects unique changed paths from prior completed attempts in the Run, falling back to related runs
+ * (continued/parent runs) when the current Run has not recorded any changed paths yet.
+ */
+export const collectChangedPaths = (attempts: readonly PriorStepAttempt[], runId: string): readonly string[] => {
+  const fromRun = (predicate: (attempt: PriorStepAttempt) => boolean): readonly string[] => {
+    const seen = new Set<string>()
+    const paths: string[] = []
+
+    for (const attempt of attempts) {
+      if (attempt.status !== 'completed' || !predicate(attempt)) continue
+      const changed = attempt.launchJson?.changedPaths
+
+      if (changed === undefined || changed.length === 0) continue
+
+      for (const path of changed) {
+        if (!seen.has(path)) {
+          seen.add(path)
+          paths.push(path)
+        }
+      }
+    }
+
+    return paths
+  }
+
+  const own = fromRun(attempt => attempt.runId === runId)
+
+  return own.length > 0 ? own : fromRun(attempt => attempt.runId !== runId)
+}
+
+const providerOfAttempt = (
+  attempt: PriorStepAttempt,
+  customModels?: readonly CustomModelEntry[]
+): ModelProvider | undefined => {
+  const launch = attempt.launchJson
+
+  if (launch === null) return undefined
+  const launched = launch.launchedChoice !== undefined ? launch.choices?.[launch.launchedChoice] : undefined
+  const harness = launch.harness ?? launched?.harness
+  const model = launch.ranModel ?? launch.model ?? launched?.model
+
+  if (harness === undefined && model === undefined) return undefined
+
+  const provider = providerOfChoice(
+    {
+      ...(harness === undefined ? undefined : { harness }),
+      ...(model === undefined ? undefined : { model })
+    },
+    customModels
+  )
+
+  return provider === 'other' ? undefined : provider
+}
+
+const roleOfAttempt = (attempt: PriorStepAttempt) =>
+  attempt.launchJson?.routing?.role ?? resolveRoutingRole(attempt.launchJson?.agentId ?? attempt.launchJson?.role)
+
+/**
+ * Finds the provider family of the most recent completed authoring attempt in the Run (preferring write/implementer/
+ * planner attempts in the current Run, then any non-reviewer/non-judge attempt in the current or parent/continued Run).
+ * Expects `attempts` ordered most-recent first.
+ */
+export const detectAuthoringProvider = (
+  attempts: readonly PriorStepAttempt[],
+  runId: string,
+  customModels?: readonly CustomModelEntry[]
+): ModelProvider | undefined => {
+  const authoring = attempts.filter(attempt => {
+    if (attempt.status !== 'completed' || attempt.launchJson === null || isInfraAttempt(attempt)) return false
+    const role = roleOfAttempt(attempt)
+
+    return role !== 'reviewer' && role !== 'judge'
+  })
+
+  const isPrimaryAuthor = (attempt: PriorStepAttempt) => {
+    const role = roleOfAttempt(attempt)
+
+    return attempt.checkout === 'write' || role === 'implementer' || role === 'planner'
+  }
+
+  const buckets: readonly (readonly PriorStepAttempt[])[] = [
+    authoring.filter(attempt => attempt.runId === runId && isPrimaryAuthor(attempt)),
+    authoring.filter(attempt => attempt.runId === runId),
+    authoring.filter(attempt => attempt.runId !== runId && isPrimaryAuthor(attempt)),
+    authoring.filter(attempt => attempt.runId !== runId)
+  ]
+
+  for (const bucket of buckets) {
+    for (const attempt of bucket) {
+      const provider = providerOfAttempt(attempt, customModels)
+
+      if (provider !== undefined) return provider
+    }
+  }
+
+  return undefined
+}
+
+const repoMarkersOf = (
+  repo: { readonly name?: string | null; readonly pathPrefix?: string | null } | undefined
+): readonly string[] | undefined => {
+  if (repo === undefined) return undefined
+
+  const markers = [repo.pathPrefix, repo.name].filter(
+    (value): value is string => value !== undefined && value !== null && value.trim().length > 0
+  )
+
+  return markers.length === 0 ? undefined : markers
+}
+
+export interface ResolveStepRoutingInput {
+  readonly policy: WorkspaceModelRoutingPolicy
+  readonly agent?: ResolvedAgent | undefined
+  readonly agentId?: string | undefined
+  readonly role?: string | undefined
+  readonly explicitDomain?: WorkDomain | undefined
+  readonly priorAttempts: readonly PriorStepAttempt[]
+  readonly runId: string
+  readonly repo?: { readonly name?: string | null; readonly pathPrefix?: string | null } | undefined
+}
+
+/**
+ * Pure step routing resolution: infers work domain from explicit -> agent -> prior changedPaths -> repo markers ->
+ * general, detects cross-vendor authoring provider for reviewer/judge roles, and invokes `routeModelChoices`.
+ */
+export const resolveStepRouting = (input: ResolveStepRoutingInput): RouteModelChoicesResult => {
+  const routingRole = resolveRoutingRole(input.agent?.id ?? input.agentId ?? input.role, input.agent?.role)
+  const changedPaths = collectChangedPaths(input.priorAttempts, input.runId)
+  const repoMarkers = repoMarkersOf(input.repo)
+
+  const inferred = inferWorkDomain({
+    ...(input.explicitDomain === undefined ? undefined : { explicit: input.explicitDomain }),
+    ...(input.agent?.domain === undefined ? undefined : { agentDomain: input.agent.domain }),
+    ...(changedPaths.length === 0 ? undefined : { changedPaths }),
+    ...(repoMarkers === undefined ? undefined : { repoMarkers })
+  })
+
+  const avoidProvider =
+    routingRole === 'reviewer' || routingRole === 'judge'
+      ? detectAuthoringProvider(input.priorAttempts, input.runId, input.policy.customModels)
+      : undefined
+
+  return routeModelChoices({
+    policy: input.policy,
+    role: routingRole,
+    agentId: input.agent?.id ?? input.agentId,
+    domain: inferred.domain,
+    domainSource: inferred.source,
+    effort: input.agent?.effort,
+    kitAgent: input.agent,
+    ...(avoidProvider === undefined ? undefined : { avoidProvider })
+  })
+}
+
+export interface ResolveRunStepRoutingInput {
+  readonly run: Pick<
+    typeof runs.$inferSelect,
+    'id' | 'workspaceId' | 'repoBindingId' | 'parentRunId' | 'continuesRunId'
+  >
+  readonly agent?: ResolvedAgent | undefined
+  readonly agentId?: string | undefined
+  readonly role?: string | undefined
+  readonly explicitDomain?: WorkDomain | undefined
+}
+
+/** Loads Workspace policy, prior Run attempts, and repo markers to resolve dynamic model choices for a Step. */
+export const resolveRunStepRouting = (
+  tx: Transaction,
+  input: ResolveRunStepRoutingInput
+): Effect.Effect<RouteModelChoicesResult, Error> =>
+  Effect.gen(function* () {
+    const [org] = yield* tx
+      .select({ metadata: organizations.metadata })
+      .from(organizations)
+      .where(eq(organizations.id, input.run.workspaceId))
+      .limit(1)
+
+    const policy = workspaceModelRouting(org?.metadata)
+
+    const relatedRunIds = [
+      input.run.id,
+      ...(input.run.continuesRunId === null ? [] : [input.run.continuesRunId]),
+      ...(input.run.parentRunId === null ? [] : [input.run.parentRunId])
+    ]
+
+    const priorAttempts = yield* tx
+      .select({
+        id: stepAttempts.id,
+        runId: stepAttempts.runId,
+        status: stepAttempts.status,
+        checkout: stepAttempts.checkout,
+        deferredName: stepAttempts.deferredName,
+        launchJson: stepAttempts.launchJson
+      })
+      .from(stepAttempts)
+      .where(and(inArray(stepAttempts.runId, relatedRunIds), eq(stepAttempts.status, 'completed')))
+      .orderBy(desc(stepAttempts.completedAt), desc(stepAttempts.createdAt), desc(stepAttempts.id))
+
+    const [repo] =
+      input.run.repoBindingId === null
+        ? []
+        : yield* tx
+            .select({ name: repoBindings.name, pathPrefix: repoBindings.pathPrefix })
+            .from(repoBindings)
+            .where(eq(repoBindings.id, input.run.repoBindingId))
+            .limit(1)
+
+    return resolveStepRouting({
+      policy,
+      agent: input.agent,
+      agentId: input.agentId,
+      role: input.role,
+      explicitDomain: input.explicitDomain,
+      priorAttempts,
+      runId: input.run.id,
+      repo
+    })
+  })
+
+/**
+ * Pure best-available-in-fleet check for an offered agent Step: returns true iff this Runner's best unheld choice
+ * is at least as good as the best choice achievable by any eligible, online, non-held Runner in the Workspace fleet.
+ */
+export const canClaimAttemptAtFleetBest = (input: {
+  readonly runner: {
+    readonly id: string
+    readonly capabilities: Pick<RunnerCapabilities, 'harnesses' | 'defaultHarness'>
+    readonly holds: readonly RunnerHarnessHold[]
+    readonly disabledModels?: readonly string[] | undefined
+  }
+  readonly onlineRunners: readonly OnlineRunner[]
+  readonly holdsByRunner: ReadonlyMap<string, readonly RunnerHarnessHold[]>
+  readonly work: WorkFor & { readonly heldIn: string | null }
+  readonly launch: ProgramStepLaunch
+  readonly now: Date
+}): boolean => {
+  const choices = placedStepChoices(input.launch).map(({ choice }) => choice)
+  const passed = passedOver(input.launch, input.now)
+
+  const eligibleFleet = claimantsOf(input.onlineRunners, input.work, {
+    kind: 'agent_step',
+    harnesses: choices.map(choice => choice.harness ?? null),
+    sandbox: input.launch.sandbox ?? null,
+    ...(input.launch.applyChange === undefined ? undefined : { capability: 'applyChange' as const })
+  })
+
+  const fleetSupply: FleetRunnerSupply[] = eligibleFleet.map(fleetRunner =>
+    fleetRunner.id === input.runner.id
+      ? {
+          capabilities: input.runner.capabilities,
+          holds: [...input.runner.holds, ...passed],
+          disabledModels: input.runner.disabledModels ?? fleetRunner.disabledModels
+        }
+      : {
+          capabilities: fleetRunner.capabilities,
+          holds: [...(input.holdsByRunner.get(fleetRunner.id) ?? []), ...passed],
+          disabledModels: fleetRunner.disabledModels
+        }
+  )
+
+  return runnerCanClaimAtFleetBest(
+    input.runner.capabilities,
+    [...input.runner.holds, ...passed],
+    fleetSupply,
+    choices,
+    input.runner.disabledModels
+  )
+}
+
+/**
+ * Loads the Workspace's online Runner fleet and live Harness Holds (using plain MVCC reads that take no row locks)
+ * and evaluates whether the claiming Runner achieves the fleet-best choice for `attempt`.
+ */
+export const runnerMeetsFleetBestForAttempt = (
+  tx: Transaction,
+  input: {
+    readonly runnerId: string
+    readonly capabilities: Pick<RunnerCapabilities, 'harnesses' | 'defaultHarness'>
+    readonly ownHolds: readonly RunnerHarnessHold[]
+    readonly disabledModels?: readonly string[] | undefined
+    readonly runId: string
+    readonly launch: ProgramStepLaunch
+    readonly now: Date
+  }
+): Effect.Effect<{ readonly allowed: boolean; readonly disabledModels?: readonly string[] | undefined }, Error> =>
+  Effect.gen(function* () {
+    const [run] = yield* tx
+      .select({
+        workspaceId: runs.workspaceId,
+        teamId: runs.teamId,
+        requestedByUserId: runRequester,
+        heldFor: kitVersions.deployedForUserId,
+        heldIn: kitVersions.workspaceId
+      })
+      .from(runs)
+      .leftJoin(kitVersions, and(eq(kitVersions.id, runs.kitVersionId), eq(kitVersions.status, 'dev')))
+      .where(eq(runs.id, input.runId))
+      .limit(1)
+
+    if (run === undefined) return { allowed: true, disabledModels: input.disabledModels }
+
+    const online = yield* onlineRunnersOf(tx, {
+      workspaceId: run.workspaceId,
+      teamIds: run.teamId === null ? [] : [run.teamId],
+      now: input.now
+    })
+
+    const selfOnline = online.find(runner => runner.id === input.runnerId)
+    const effectiveDisabledModels = input.disabledModels ?? selfOnline?.disabledModels
+
+    const otherRunnerIds = online.filter(runner => runner.id !== input.runnerId).map(runner => runner.id)
+    const otherHolds = otherRunnerIds.length === 0 ? [] : yield* liveHolds(tx, otherRunnerIds, input.now)
+    const holdsByRunner = new Map<string, RunnerHarnessHold[]>()
+
+    for (const hold of otherHolds) {
+      const list = holdsByRunner.get(hold.runnerId)
+
+      if (list === undefined) holdsByRunner.set(hold.runnerId, [hold])
+      else list.push(hold)
+    }
+
+    const allowed = canClaimAttemptAtFleetBest({
+      runner: {
+        id: input.runnerId,
+        capabilities: input.capabilities,
+        holds: input.ownHolds,
+        disabledModels: effectiveDisabledModels
+      },
+      onlineRunners: online,
+      holdsByRunner,
+      work: run,
+      launch: input.launch,
+      now: input.now
+    })
+
+    return { allowed, disabledModels: effectiveDisabledModels }
+  })

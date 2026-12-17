@@ -120,7 +120,7 @@ import {
   ProgramRunStore,
   failedTestsField,
   notRunFields,
-  verificationChecks,
+  verificationChecksBatch,
   worksOnRepository
 } from './program-run.store'
 import {
@@ -594,7 +594,9 @@ const recoverIn = (tx: Transaction, runId: string, reason: string, actor: RunAct
     yield* tx
       .update(workUnits)
       .set({ status: 'canceled', settledAt: now, updatedAt: now })
-      .where(and(eq(workUnits.runId, runId), eq(workUnits.kind, 'orchestration'), eq(workUnits.status, 'active')))
+      .where(
+        and(eq(workUnits.runId, runId), sql`${workUnits.kind} = 'orchestration'`, sql`${workUnits.status} = 'active'`)
+      )
     yield* insertOrchestration(tx, run, now)
 
     const [recovered] = yield* tx
@@ -2257,41 +2259,45 @@ export const RunOperationsLive = Layer.effect(
               }))
           )
 
-          const evidence = yield* Effect.forEach(verified, verification =>
+          const withTrees = verified.filter(
+            (v): v is typeof v & { readonly treeFingerprint: string } => v.treeFingerprint !== null
+          )
+
+          const checksByVerification = yield* verificationChecksBatch(
+            db,
+            withTrees.map(verification => ({
+              ...verification,
+              headTree: verification.treeFingerprint,
+              baselineTree: verification.baselineTreeFingerprint ?? undefined
+            }))
+          )
+
+          const evidence = verified.map(verification =>
             verification.treeFingerprint === null
-              ? Effect.succeed([])
-              : Effect.map(
-                  verificationChecks(
-                    db,
-                    verification,
-                    verification.treeFingerprint,
-                    verification.baselineTreeFingerprint ?? undefined
-                  ),
-                  checks =>
-                    checks.flatMap(({ head, preExisting, notRun }) =>
-                      head === undefined
-                        ? []
-                        : [
-                            {
-                              id: head.id,
-                              step: verification.step,
-                              name: head.name,
-                              command: head.command,
-                              status: head.status,
-                              preExisting,
-                              revision: head.revision,
-                              tree: head.treeFingerprint,
-                              durationMs: head.durationMs,
-                              outputTail: head.outputTail,
-                              ...(head.fileIds.length === 0 || !verified.some(ofRun => ofRun.id === head.verificationId)
-                                ? undefined
-                                : { fileIds: head.fileIds }),
-                              ...failedTestsField(head),
-                              ...notRunFields(notRun),
-                              recordedAt: head.createdAt.toISOString()
-                            }
-                          ]
-                    )
+              ? []
+              : (checksByVerification.get(verification.id) ?? []).flatMap(({ head, preExisting, notRun }) =>
+                  head === undefined
+                    ? []
+                    : [
+                        {
+                          id: head.id,
+                          step: verification.step,
+                          name: head.name,
+                          command: head.command,
+                          status: head.status,
+                          preExisting,
+                          revision: head.revision,
+                          tree: head.treeFingerprint,
+                          durationMs: head.durationMs,
+                          outputTail: head.outputTail,
+                          ...(head.fileIds.length === 0 || !verified.some(ofRun => ofRun.id === head.verificationId)
+                            ? undefined
+                            : { fileIds: head.fileIds }),
+                          ...failedTestsField(head),
+                          ...notRunFields(notRun),
+                          recordedAt: head.createdAt.toISOString()
+                        }
+                      ]
                 )
           )
 

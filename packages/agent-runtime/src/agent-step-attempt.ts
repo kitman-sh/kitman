@@ -1118,6 +1118,11 @@ export const writeHarnessFiles = (input: {
     if (ownHome !== undefined) {
       if (!isPathWithin(path, input.configDir, ownHome.path)) return yield* unwritable
 
+      for (const directory of ownHome.directories ?? []) {
+        if (!isPathWithin(path, input.configDir, directory)) return yield* unwritable
+        yield* fs.makeDirectory(directory, { recursive: true }).pipe(Effect.mapError(() => unwritable))
+      }
+
       for (const entry of yield* fs.readDirectory(ownHome.source).pipe(Effect.mapError(() => unwritable))) {
         const link = path.join(ownHome.path, entry)
 

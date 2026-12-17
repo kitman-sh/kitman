@@ -24,14 +24,18 @@ export default defineNuxtRouteMiddleware(async to => {
   const resolvedContext = useResolvedKitmanContext()
   const selectedWorkspaceId = useSelectedWorkspaceId()
 
+  const isHttps = useRequestURL().protocol === 'https:'
+
   const workspaceCookie = useCookie<string | null>(workspaceCookieName, {
     default: () => null,
-    sameSite: 'lax'
+    sameSite: 'lax',
+    secure: isHttps
   })
 
   const retiredTeamCookie = useCookie<string | null>(retiredTeamPreferenceName, {
     default: () => null,
-    sameSite: 'lax'
+    sameSite: 'lax',
+    secure: isHttps
   })
 
   if (retiredTeamCookie.value !== null) retiredTeamCookie.value = null

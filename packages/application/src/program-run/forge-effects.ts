@@ -807,7 +807,9 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
             `The verify Step "${request.step}" did not run exactly the repository's approved pipeline checks`
           )
 
-        const checks = yield* verificationChecks(tx, verification, verification.treeFingerprint, undefined)
+        const checks = yield* verificationChecks(tx, verification, verification.treeFingerprint, undefined, {
+          includeTests: 'none'
+        })
 
         const jobs = checks.flatMap(({ check, head }) =>
           head === undefined

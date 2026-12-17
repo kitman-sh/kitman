@@ -329,6 +329,8 @@ import type {
   GitlabConnectComplete,
   GitlabConnectStart,
   Workspace,
+  WorkspaceModelRouting,
+  WorkspaceModelRoutingQuery,
   WorkspaceSetup,
   WorkspaceStorageSaved,
   WorkspaceStorageSettings,
@@ -1120,6 +1122,17 @@ export class KitmanEffectClient {
       method: 'POST',
       headers: this.headers(true),
       body: JSON.stringify(input)
+    })
+  }
+
+  getWorkspaceModelRouting(
+    workspaceId: string,
+    options: WorkspaceModelRoutingQuery = {}
+  ): Effect.Effect<WorkspaceModelRouting, KitmanClientError> {
+    const query = options.domain === undefined ? '' : `?domain=${encodeURIComponent(options.domain)}`
+
+    return this.request('getWorkspaceModelRouting', `/workspaces/${segment(workspaceId)}/model-routing${query}`, {
+      headers: this.headers()
     })
   }
 

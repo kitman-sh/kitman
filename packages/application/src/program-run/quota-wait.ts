@@ -191,11 +191,11 @@ export const launchableAt = (
         sandbox: step.launch.sandbox ?? null
       })
 
-      const ends = offering.flatMap(({ id, capabilities }) => {
+      const ends = offering.flatMap(({ id, capabilities, disabledModels }) => {
         const held = [...holds.filter(hold => hold.runnerId === id), ...passed]
 
-        if (offeredChoice(capabilities, [choice], held) !== undefined) return [now]
-        const end = firstHoldToEnd(capabilities, [choice], held)
+        if (offeredChoice(capabilities, [choice], held, disabledModels) !== undefined) return [now]
+        const end = firstHoldToEnd(capabilities, [choice], held, disabledModels)
 
         return end === undefined ? [] : [toDate(end.until)]
       })

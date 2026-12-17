@@ -1,5 +1,9 @@
 import { createHttpProxyServer } from '@anthropic-ai/sandbox-runtime/dist/sandbox/http-proxy.js'
 import * as BunServices from '@effect/platform-bun/BunServices'
+import * as FetchHttpClient from 'effect/http/FetchHttpClient'
+import * as HttpClient from 'effect/http/HttpClient'
+import * as HttpClientRequest from 'effect/http/HttpClientRequest'
+import { encodeJsonStringSync } from '@kitman/core/json'
 import { describe, expect, it } from '@effect/vitest'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
@@ -345,6 +349,8 @@ describe.skipIf(!unixSocketsAllowed)('the local verification queue on a Unix soc
 
       yield* server.serveSocket(`${socketDir}/queue.sock`)
 
+      expect((yield* fs.stat(`${socketDir}/queue.sock`)).mode & 0o777).toBe(0o600)
+
       const client = localVerificationQueueClient(
         'http://localhost',
         yield* server.grant({ attemptId: 'attempt-docker', workspace, sandboxed: true }),
@@ -354,6 +360,17 @@ describe.skipIf(!unixSocketsAllowed)('the local verification queue on a Unix soc
       const job = yield* client.submit({ checkout: workspace })
 
       expect((yield* client.wait(job.jobId, { timeoutMs: 5_000 })).status).toBe('passed')
+
+      const httpClient = yield* HttpClient.HttpClient.pipe(Effect.provide(FetchHttpClient.layer))
+
+      const oversized = yield* httpClient.execute(
+        HttpClientRequest.post(`${server.url}/jobs`).pipe(
+          HttpClientRequest.setHeader('authorization', `Bearer ${server.token}`),
+          HttpClientRequest.bodyText(encodeJsonStringSync({ checkout: 'x'.repeat(300 * 1024) }), 'application/json')
+        )
+      )
+
+      expect(oversized.status).toBe(413)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

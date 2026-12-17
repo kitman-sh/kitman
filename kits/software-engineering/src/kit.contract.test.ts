@@ -8,7 +8,7 @@ import {
   programLoops,
   resolveProgramAgent
 } from '@kitman/application'
-import { agentChoices, createId, defaultKitName, offeredChoice } from '@kitman/core'
+import { createId, defaultKitName } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { organizations, teams } from '@kitman/db'
 import { kitmanPgClientLayer } from '@kitman/db/pg'
@@ -137,72 +137,60 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
       agentIds.map(agent => run(KitmanDb.use(db => resolveProgramAgent(db, { workspaceId, agent }))))
     )
 
-    expect(agents.map(resolved => resolved?.agent.harness)).toEqual(
-      agentIds.map(agentId => {
-        if (agentId.endsWith('reviewer')) return 'pi'
-
-        return agentId === 'planner' || agentId.endsWith('implementer') ? 'claude' : undefined
-      })
-    )
+    expect(agents.map(resolved => resolved?.agent.harness)).toEqual(agentIds.map(() => undefined))
     expect(agents).toEqual(
       agentIds.map(agentId => ({
         layer: 'workspace',
-        agent: expect.objectContaining({ id: agentId, effort: efforts.get(agentId) }),
+        agent: expect.objectContaining({ id: agentId, effort: efforts.get(agentId), role: expect.any(String) }),
         fieldLayers: expect.objectContaining({ effort: 'workspace' })
       }))
     )
   })
 
-  it('resolves the implementer to Claude and then Neon, the planner to Opus, and the reviewers to Sol, Neon at medium effort, Opus on Antigravity and then Opus on Claude Code, at high effort for plans and medium otherwise', async () => {
-    const choices = async (agent: string) =>
-      agentChoices((await run(KitmanDb.use(db => resolveProgramAgent(db, { workspaceId, agent }))))?.agent)
+  it('resolves shipped Agents with semantic roles and inherent domains and routes them dynamically', async () => {
+    const resolvedAgent = async (agent: string) =>
+      (await run(KitmanDb.use(db => resolveProgramAgent(db, { workspaceId, agent }))))?.agent
 
-    expect(await choices('implementer')).toEqual([
-      { harness: 'claude', effort: 'medium' },
-      { harness: 'antigravity', model: 'gemini-4-neon', effort: 'medium' }
-    ])
-    expect(await choices('planner')).toEqual([
-      { harness: 'claude', model: 'opus', effort: 'high' },
-      { harness: 'pi', effort: 'high' }
-    ])
+    const implementer = await resolvedAgent('implementer')
+    const planner = await resolvedAgent('planner')
+    const releaser = await resolvedAgent('releaser')
+    const climber = await resolvedAgent('climber')
 
-    for (const reviewer of ['reviewer', 'code-reviewer', 'quality-reviewer'])
-      expect(await choices(reviewer)).toEqual([
-        { harness: 'pi', model: 'openai-codex/gpt-6.2-sol', effort: 'high' },
-        { harness: 'antigravity', model: 'gemini-4-neon', effort: 'medium' },
-        { harness: 'antigravity', model: 'claude-opus-5-5', effort: 'medium' },
-        { harness: 'claude', model: 'opus', effort: 'medium' }
-      ])
+    expect(implementer).toMatchObject({ role: 'implementer', effort: 'medium' })
+    expect(implementer?.harness).toBeUndefined()
+    expect(planner).toMatchObject({ role: 'planner', effort: 'high' })
+    expect(planner?.harness).toBeUndefined()
+    expect(releaser).toMatchObject({ role: 'releaser', domain: 'devops', effort: 'medium' })
+    expect(climber).toMatchObject({ role: 'implementer', domain: 'performance', effort: 'high' })
 
-    expect(await choices('plan-reviewer')).toEqual([
-      { harness: 'pi', model: 'openai-codex/gpt-6.2-sol', effort: 'high' },
-      { harness: 'antigravity', model: 'gemini-4-neon', effort: 'medium' },
-      { harness: 'antigravity', model: 'claude-opus-5-5', effort: 'high' },
-      { harness: 'claude', model: 'opus', effort: 'high' }
-    ])
+    for (const reviewer of ['reviewer', 'code-reviewer', 'quality-reviewer', 'plan-reviewer']) {
+      const resolved = await resolvedAgent(reviewer)
+
+      expect(resolved).toMatchObject({ role: 'reviewer', effort: 'high' })
+      expect(resolved?.harness).toBeUndefined()
+      expect(resolved?.fallbacks).toBeUndefined()
+    }
   })
 
-  it('resolves the implement Step of a plan-reviewed Task to Claude at low effort and its other Steps to medium, until a Team replaces the Agent', async () => {
+  it('resolves the implement Step of a plan-reviewed Task at low effort and its other Steps at medium, until a Team replaces the Agent', async () => {
     const build = await run(KitmanDb.use(db => programLoopDetail(db, { workspaceId, loop: 'build' })))
     const agents: Readonly<Record<string, string>> = build?.agents ?? {}
 
-    const launched = async (role: 'implementer' | 'planned-implementer', teamId?: string) => {
-      const resolved = await run(
-        KitmanDb.use(db =>
-          resolveProgramAgent(db, {
-            workspaceId,
-            agent: agents[role] ?? '',
-            ...(teamId === undefined ? undefined : { teamId })
-          })
+    const resolved = async (role: 'implementer' | 'planned-implementer', teamId?: string) =>
+      (
+        await run(
+          KitmanDb.use(db =>
+            resolveProgramAgent(db, {
+              workspaceId,
+              agent: agents[role] ?? '',
+              ...(teamId === undefined ? undefined : { teamId })
+            })
+          )
         )
-      )
+      )?.agent
 
-      return offeredChoice({ harnesses: ['claude', 'pi'], defaultHarness: 'claude' }, agentChoices(resolved?.agent), [])
-        ?.choice
-    }
-
-    expect(await launched('planned-implementer')).toEqual({ harness: 'claude', effort: 'low' })
-    expect(await launched('implementer')).toEqual({ harness: 'claude', effort: 'medium' })
+    expect(await resolved('planned-implementer')).toMatchObject({ role: 'implementer', effort: 'low' })
+    expect(await resolved('implementer')).toMatchObject({ role: 'implementer', effort: 'medium' })
 
     await run(
       Effect.flatMap(KitStore, store =>
@@ -223,8 +211,8 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
       )
     )
 
-    expect(await launched('planned-implementer', teamId)).toEqual({ harness: 'claude', effort: 'medium' })
-    expect(await launched('planned-implementer')).toEqual({ harness: 'claude', effort: 'low' })
+    expect(await resolved('planned-implementer', teamId)).toMatchObject({ role: 'implementer', effort: 'medium' })
+    expect(await resolved('planned-implementer')).toMatchObject({ role: 'implementer', effort: 'low' })
   })
 
   it('serves a Loop with its Agents by role and what starts it', async () => {

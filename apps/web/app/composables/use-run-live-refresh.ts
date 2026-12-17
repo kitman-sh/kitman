@@ -68,6 +68,8 @@ export function useRunLiveRefresh(input: {
   readonly attached?: () => void
 }) {
   // Runners publish to the Workspace, which a Team's subscription does not hear.
+  // The live runtime multiplexes identical scopes onto one server subscription, so this
+  // reuses dashboard.vue's workspace stream instead of opening a duplicate subscription.
   useRunScopeLive({
     workspaceId: computed(() => (input.teamId.value === undefined ? '' : input.workspaceId.value)),
     teamId: computed(() => undefined),

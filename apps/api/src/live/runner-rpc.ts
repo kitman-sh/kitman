@@ -31,11 +31,14 @@ import { ApplicationError, servedProtocolVersions, type ProgramRunStoreValue } f
 import { hostSteps, serveHostSteps } from '@kitman-sh/sdk/program'
 import { currentDate, parseDate, toDate } from '@kitman/core/time'
 import * as Cause from 'effect/Cause'
+import * as Clock from 'effect/Clock'
+import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as Queue from 'effect/Queue'
 import * as Schema from 'effect/Schema'
+import type * as Scope from 'effect/Scope'
 import * as Stream from 'effect/Stream'
 import * as Headers from 'effect/http/Headers'
 import { RpcServer } from 'effect/rpc'
@@ -47,7 +50,7 @@ import { databaseFailureKind } from '../database-failure'
 import { errorStatus, isDeliberate } from '../error-status'
 import { HttpError } from '../http-error'
 import { loggedFailure } from '../logged-failure'
-import { resolveActor } from '../plugins/actor'
+import { invalidateAgentSessionCache, resolveActor } from '../plugins/actor'
 import { isRefused, presigned, runFileRecord, uploadRecord } from '../services/run-file-records'
 import { RunnerService, type ProgramCaller } from '../services/runner.service'
 import type { WorkSignalFanoutNotification } from '../services/live-event-fanout.service'
@@ -164,12 +167,30 @@ const RefusedCall = Schema.TaggedStruct('Exit', {
 const required = <A>(method: A | undefined) =>
   method === undefined ? Effect.fail(refused('Runner control is not available', 503)) : Effect.succeed(method)
 
+const DefaultRunnerStillHeldCacheTtlMs = 15_000
+
+/** How long a verified Runner identity check is cached per `(clientId, runnerId)` connection; tests may set 0. */
+export const RunnerStillHeldCacheTtlMs = Context.Reference<number>('RunnerStillHeldCacheTtlMs', {
+  defaultValue: () => DefaultRunnerStillHeldCacheTtlMs
+})
+
 /** The Runner RPC groups' handlers and authentication. */
 export const runnerRpcLayer = Effect.gen(function* () {
   const services = yield* Effect.context<AgentBindings | BetterAuthService | RunnerService>()
   const runners = yield* RunnerService
   const bindings = yield* AgentBindings
   const callers = new Map<number, Effect.Effect<RunnerCaller | ProgramProcess, RunnerRpcError>>()
+  const heldVerifiedUntil = new Map<string, number>()
+
+  const heldCacheKey = (clientId: number, runnerId: string) => `${clientId}:${runnerId}`
+
+  const clearHeldCacheForClient = (clientId: number) => {
+    const prefix = `${clientId}:`
+
+    for (const key of heldVerifiedUntil.keys()) {
+      if (key.startsWith(prefix)) heldVerifiedUntil.delete(key)
+    }
+  }
 
   const authenticate = (headers: Headers.Headers) =>
     Effect.gen(function* () {
@@ -207,12 +228,29 @@ export const runnerRpcLayer = Effect.gen(function* () {
   /** Refuses a Runner its identity no longer holds; the connection's next call signs in again. */
   const stillHeld = (clientId: number, runner: RunnerCaller) =>
     Effect.gen(function* () {
+      const ttlMs = yield* RunnerStillHeldCacheTtlMs
+      const cacheKey = heldCacheKey(clientId, runner.runnerId)
+
+      if (ttlMs > 0) {
+        const now = yield* Clock.currentTimeMillis
+        const validUntil = heldVerifiedUntil.get(cacheKey)
+
+        if (validUntil !== undefined && validUntil > now) return runner
+      }
+
       const held =
         runner.actor.actorType === 'agent' && (yield* call(bindings.holdsRunner(runner.actor.agentId, runner.runnerId)))
 
-      if (held) return runner
+      if (held) {
+        if (ttlMs > 0) heldVerifiedUntil.set(cacheKey, (yield* Clock.currentTimeMillis) + ttlMs)
 
+        return runner
+      }
+
+      heldVerifiedUntil.delete(cacheKey)
       callers.delete(clientId)
+
+      if (runner.actor.actorType === 'agent') invalidateAgentSessionCache(runner.actor.agentId)
 
       return yield* new RunnerRpcError({
         code: 'runner_identity_revoked',
@@ -906,12 +944,17 @@ export const runnerRpcLayer = Effect.gen(function* () {
     runFileHandlers,
     authentication,
     layer: Layer.mergeAll(replicaHandlers, journalHandlers, capabilityHandlers, runFileHandlers, authentication),
-    disconnect: (clientId: number) => Effect.sync(() => callers.delete(clientId))
+    disconnect: (clientId: number) =>
+      Effect.sync(() => {
+        callers.delete(clientId)
+        clearHeldCacheForClient(clientId)
+      })
   }
 })
 
 export function createRunnerWebSocketHandlers(
-  run: <A, E>(effect: Effect.Effect<A, E, AgentBindings | BetterAuthService | RunnerService>) => Promise<A>
+  run: <A, E>(effect: Effect.Effect<A, E, AgentBindings | BetterAuthService | RunnerService>) => Promise<A>,
+  options: { readonly scope?: Scope.Scope } = {}
 ) {
   let disconnect: (clientId: number) => Effect.Effect<void> = () => Effect.void
 
@@ -925,6 +968,7 @@ export function createRunnerWebSocketHandlers(
       }),
     run,
     onDisconnect: clientId => Effect.suspend(() => disconnect(clientId)),
+    ...(options.scope === undefined ? undefined : { scope: options.scope }),
     // Before dispatch, so an unserved version is refused even for a tag or payload this Kitman cannot decode.
     refuse: request =>
       Effect.flatMap(protocolRefusal(Headers.fromInput(request.headers)), refusal =>

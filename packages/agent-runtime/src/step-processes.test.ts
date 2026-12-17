@@ -89,6 +89,22 @@ const herdrCoreRuns =
   ))
 
 describe('Step processes', () => {
+  it.live('stops scanning immediately on round 0 when no matching processes are found', () =>
+    Effect.gen(function* () {
+      let scans = 0
+
+      const table: ProcessTable = {
+        marked: () => Effect.sync(() => ((scans += 1), [])),
+        markedAny: () => Effect.sync(() => ((scans += 1), [])),
+        signal: () => Effect.void,
+        alive: () => Effect.succeed(false)
+      }
+
+      expect(yield* makeStepProcesses(table, options).reapAttempt('runner-1', 'attempt-empty')).toEqual([])
+      expect(scans).toBe(1)
+    })
+  )
+
   it.live('stops what the checks of a Work Unit started when it is reaped', () =>
     Effect.gen(function* () {
       const { table, signals } = fakeTable(
@@ -399,7 +415,13 @@ describe('Step processes', () => {
         expect(found).toEqual([{ pid, command: expect.stringMatching(/sleep 300$/) }])
         expect(yield* makeStepProcesses(table).reapAttempt(runnerId, attemptId)).toEqual([])
         expect(yield* table.marked(marker)).toEqual([])
-        expect(processAlive(pid)).toBe(false)
+        expect(yield* table.alive(pid)).toBe(false)
+
+        const stillAlive = yield* Effect.sync(() => processAlive(pid)).pipe(
+          Effect.repeat({ until: alive => !alive, schedule: Schedule.spaced('10 millis'), times: 200 })
+        )
+
+        expect(stillAlive).toBe(false)
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
   })
@@ -407,9 +429,16 @@ describe('Step processes', () => {
   describe.skipIf(!systemdScopesRun)('with a systemd user manager', () => {
     it.live('kills a grandchild that detached and cleared its environment in an attempt’s scope', () =>
       Effect.gen(function* () {
-        const runnerId = `runner-scope-${process.pid}`
+        const runnerId = 'runner-scope-test'
+        const slice = runnerSliceName(runnerId)
         const attemptId = `attempt-scope-${process.pid}`
         const scopes = yield* systemdScopes
+
+        yield* Effect.addFinalizer(() =>
+          Effect.ignore(runCommand('systemctl', ['--user', 'stop', slice])).pipe(
+            Effect.andThen(Effect.ignore(runCommand('systemctl', ['--user', 'revert', slice])))
+          )
+        )
 
         expect(scopes).toBeDefined()
 
@@ -448,7 +477,8 @@ describe('Step processes', () => {
         'stops a herdr-core an agent started, with the programs it runs',
         () =>
           Effect.gen(function* () {
-            const runnerId = `runner-herdr-${process.pid}`
+            const runnerId = 'runner-herdr-test'
+            const slice = runnerSliceName(runnerId)
             const attemptId = `attempt-herdr-${process.pid}`
             const session = `kitman-test-reap-${process.pid}`
             const scopes = yield* systemdScopes
@@ -462,7 +492,9 @@ describe('Step processes', () => {
                   Effect.ignore(
                     runCommand('sh', ['-c', `rm -rf "\${XDG_STATE_HOME:-$HOME/.local/state}/herdr-core/${session}"`])
                   )
-                )
+                ),
+                Effect.andThen(Effect.ignore(runCommand('systemctl', ['--user', 'stop', slice]))),
+                Effect.andThen(Effect.ignore(runCommand('systemctl', ['--user', 'revert', slice])))
               )
             )
 

@@ -12,14 +12,14 @@ import {
   type TaggedJson
 } from '@kitman/db'
 import {
-  agentChoices,
   choiceLaunch,
   createId,
   firstChoice,
   mergeAgentInstructions,
   RunSteerInput,
   safeFailureSummary,
-  type BoundaryChange
+  type BoundaryChange,
+  type ResolvedAgent
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -58,6 +58,7 @@ import * as Schema from 'effect/Schema'
 import { KitmanDb } from './db'
 import { ApplicationError } from './errors'
 import { platformJudge } from './judge-agent'
+import { resolveRunStepRouting } from './program-run/model-routing'
 import { resolveProgramAgent, runManifest } from './loop-catalog'
 import { deliveryOwnerOf, notify } from './notifications'
 import { insertAgentStepUnit, settleWorkUnit, type Transaction } from './program-journal'
@@ -297,19 +298,28 @@ const judgeOf = (tx: Transaction, runId: string) =>
     }))?.agent
 
     // A Kit's `judge` layers over the platform's, as an Agent over the one it extends.
-    const agent =
+    const instructions =
+      own?.instructions === undefined
+        ? platformJudge.instructions
+        : mergeAgentInstructions(platformJudge.instructions ?? '', own.instructions)
+
+    const agent: ResolvedAgent =
       own === undefined
         ? platformJudge
         : {
             ...platformJudge,
             ...own,
-            instructions:
-              own.instructions === undefined
-                ? platformJudge.instructions
-                : mergeAgentInstructions(platformJudge.instructions ?? '', own.instructions)
+            ...(instructions === undefined ? undefined : { instructions })
           }
 
-    return { run, agent, choices: agentChoices(agent) }
+    const routed = yield* resolveRunStepRouting(tx, {
+      run,
+      agent,
+      agentId: 'judge',
+      role: 'judge'
+    })
+
+    return { run, agent, choices: routed.choices, provenance: routed.provenance }
   })
 
 /** Launches Judgements as background StepAttempts of the Workspace's `judge` Agent, with no checkout. */
@@ -323,7 +333,7 @@ export const judgeLauncherOn = (tx: Transaction) =>
       }),
     launch: input =>
       Effect.gen(function* () {
-        const { run, agent, choices } = yield* judgeOf(tx, input.runId)
+        const { run, agent, choices, provenance } = yield* judgeOf(tx, input.runId)
         const now = yield* currentDate
 
         const [judged] = yield* tx
@@ -355,6 +365,8 @@ export const judgeLauncherOn = (tx: Transaction) =>
             agentId: 'judge',
             ...choiceLaunch(firstChoice(choices)),
             choices,
+            domain: provenance.domain,
+            routing: provenance,
             prompt:
               agent.instructions === undefined ? input.instruction : `${agent.instructions}\n\n${input.instruction}`,
             outputSchema: input.outputSchema,

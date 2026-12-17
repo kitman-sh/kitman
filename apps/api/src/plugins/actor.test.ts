@@ -1,8 +1,9 @@
 import * as Effect from 'effect/Effect'
+import { TestClock } from 'effect/testing'
 import { describe, expect, it } from '@effect/vitest'
 import { AgentBindings } from '../auth/agent-actor'
 import { BetterAuthService } from '../auth/auth'
-import { resolveActor } from './actor'
+import { invalidateAgentSessionCache, resolveActor } from './actor'
 
 const runWithAuth = <AuthType>(auth: AuthType, headers: Headers) =>
   // SAFETY: test double; only the members this test exercises are provided.
@@ -114,6 +115,82 @@ describe('resolveActor', () => {
         activeWorkspaceId: 'workspace-1',
         credentialType: 'human_session'
       })
+    })
+  )
+
+  it.effect('skips getAgentSession when no authorization header is present and no human session exists', () =>
+    Effect.gen(function* () {
+      let agentCalls = 0
+
+      const auth = {
+        api: {
+          getAgentSession: () => {
+            agentCalls += 1
+
+            return Promise.resolve(null)
+          },
+          getSession: () => Promise.resolve(null)
+        }
+      }
+
+      const actor = yield* resolveActor(new Headers()).pipe(
+        // SAFETY: test double; only the members this test exercises are provided.
+        Effect.provideService(BetterAuthService, { auth } as never),
+        Effect.provideService(
+          AgentBindings,
+          AgentBindings.of({ holdsRunner: () => Effect.succeed(true), find: () => Effect.undefined })
+        )
+      )
+
+      expect(actor).toBeNull()
+      expect(agentCalls).toBe(0)
+    })
+  )
+
+  it.effect('caches verified agent sessions for 15 seconds and evicts immediately on invalidation', () =>
+    Effect.gen(function* () {
+      let agentCalls = 0
+
+      const auth = {
+        api: {
+          getAgentSession: () => {
+            agentCalls += 1
+
+            return Promise.resolve({
+              user: { id: 'user-1' },
+              agent: {
+                id: 'agent-cached',
+                name: 'OpenCode',
+                mode: 'delegated',
+                capabilityGrants: [{ capability: 'kitman_api', status: 'active' }]
+              }
+            })
+          },
+          getSession: () => Promise.resolve(null)
+        }
+      }
+
+      const resolve = () =>
+        resolveActor(new Headers({ authorization: 'Bearer cached-agent-token' })).pipe(
+          // SAFETY: test double; only the members this test exercises are provided.
+          Effect.provideService(BetterAuthService, { auth } as never),
+          Effect.provideService(
+            AgentBindings,
+            AgentBindings.of({ holdsRunner: () => Effect.succeed(true), find: () => Effect.undefined })
+          )
+        )
+
+      expect((yield* resolve())?.actorId).toBe('agent-cached')
+      expect((yield* resolve())?.actorId).toBe('agent-cached')
+      expect(agentCalls).toBe(1)
+
+      invalidateAgentSessionCache('agent-cached')
+      expect((yield* resolve())?.actorId).toBe('agent-cached')
+      expect(agentCalls).toBe(2)
+
+      yield* TestClock.adjust('15 seconds')
+      expect((yield* resolve())?.actorId).toBe('agent-cached')
+      expect(agentCalls).toBe(3)
     })
   )
 })

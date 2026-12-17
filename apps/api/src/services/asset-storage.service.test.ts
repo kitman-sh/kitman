@@ -111,7 +111,7 @@ describe('AssetStorageServiceLive', () => {
       const localDownload = yield* storage.getLocalObject({ token: tokenOf(download.url) })
 
       expect(localDownload.contentType).toBe('text/plain')
-      expect(localDownload.contentDisposition).toBe('attachment; filename="report.txt"')
+      expect(localDownload.contentDisposition).toBe('attachment; filename="report.txt"; filename*=UTF-8\'\'report.txt')
       expect(yield* Effect.promise(() => new Response(localDownload.body).text())).toBe('hello world')
 
       yield* storage.deleteObject({ objectKey })

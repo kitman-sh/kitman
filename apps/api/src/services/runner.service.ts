@@ -35,6 +35,7 @@ import {
   RunnerSettingsUpdate as RunnerSettingsUpdateSchema,
   defaultRunnerSettings,
   runnerSettingChanges,
+  sameRunnerSetting,
   legacyRunnerSettings,
   runnerCapacitySlots,
   copyRunnerSetting,
@@ -171,6 +172,7 @@ import type { ActorContext } from '../auth/actor-context'
 import { errorStatus, isDeliberate } from '../error-status'
 import { BadRequestError, ConflictError, ForbiddenError, InternalError, NotFoundError, toApiError } from '../http-error'
 import { loggedFailure } from '../logged-failure'
+import { invalidateAgentSessionCache } from '../plugins/actor'
 import { Db } from '../infra/db'
 import { readableTeam, TeamReader } from '@kitman/db/team-reader'
 import {
@@ -1070,7 +1072,7 @@ function toRunner(row: RunnerRow, teamGrantIds: readonly string[] = [], view: Ru
     status: row.status === 'disabled' ? 'disabled' : 'active',
     state: runnerState({ ...heartbeat, problems: row.problemsJson }, view.now),
     credentialStatus: view.credentialStatus,
-    capabilities: claimCapabilities(row.capabilitiesJson, row.preferredHarness),
+    capabilities: claimCapabilities(row.capabilitiesJson, row.preferredHarness, row.settingsJson?.disabledHarnesses),
     ...(preferredHarness === undefined ? undefined : { preferredHarness }),
     labels: row.labels,
     ...(row.reportedVersion === null ? undefined : { version: row.reportedVersion }),
@@ -2605,6 +2607,8 @@ export const RunnerServiceLive = Layer.effect(
             .update(agentHosts)
             .set({ status: 'revoked', updatedAt: now })
             .where(eq(agentHosts.id, runner.credentialHostId))
+
+        invalidateAgentSessionCache(runner.agentIdentityId)
       })
 
     /** A member registers their own personal Runner; a Workspace admin registers a shared one. */
@@ -3342,7 +3346,15 @@ export const RunnerServiceLive = Layer.effect(
                 setting => input[setting] === undefined || locked.settingsJson?.[setting] !== undefined
               )
 
-              if (changes.length === 0 && alreadySet) return locked
+              const optOutChanged =
+                (input.disabledHarnesses !== undefined &&
+                  (locked.settingsJson?.disabledHarnesses === undefined ||
+                    !sameRunnerSetting(locked.settingsJson.disabledHarnesses, input.disabledHarnesses))) ||
+                (input.disabledModels !== undefined &&
+                  (locked.settingsJson?.disabledModels === undefined ||
+                    !sameRunnerSetting(locked.settingsJson.disabledModels, input.disabledModels)))
+
+              if (changes.length === 0 && alreadySet && !optOutChanged) return locked
 
               const [row] = yield* transactionDb
                 .update(runners)

@@ -95,7 +95,7 @@ export * from './run-displays'
 
 export { agentWorkClaimable, attachedToWorkspace, attachedWork } from './runner-eligibility'
 
-export { drainWaits, runsHeldBy } from './runner-fit'
+export { drainWaits, onlineRunnersOf, runsHeldBy, type OnlineRunner } from './runner-fit'
 
 export { notifyRunnerPeople } from './runner-people'
 
@@ -166,6 +166,8 @@ export * from './run-file.store'
 export * from './run-file-uploads'
 
 export * from './push'
+
+export * from './retention'
 
 export * from './feedback-forwarding'
 

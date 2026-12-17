@@ -112,7 +112,7 @@ import { silentNotifications } from '../notifications.test-support'
 import type { ActorContext } from '../auth/actor-context'
 import { RunnerService, RunnerServiceLive, stepCredentialSecret } from '../services/runner.service'
 import { WorkspaceAccessService } from '../services/workspace-access.service'
-import { runnerRpcLayer } from './runner-rpc'
+import { runnerRpcLayer, RunnerStillHeldCacheTtlMs } from './runner-rpc'
 import { gzipSync } from 'node:zlib'
 
 const postgresUrl = testPostgresUrl
@@ -2072,7 +2072,7 @@ contract('Runner RPC group against Postgres', () => {
 
           for (const refused of [yield* Effect.flip(claim('after')), yield* Effect.flip(heartbeat)])
             expect(refused).toMatchObject({ code: 'runner_identity_revoked', status: 401 })
-        }).pipe(Effect.scoped),
+        }).pipe(Effect.provideService(RunnerStillHeldCacheTtlMs, 0), Effect.scoped),
       30_000
     )
 

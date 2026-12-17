@@ -17,7 +17,7 @@ const privateTo =
   (id: AnyPgColumn | SQL, reader: TeamReaderValue | undefined): SQL | undefined =>
     reader === undefined
       ? undefined
-      : sql`NOT EXISTS (SELECT 1 FROM ${table} AS readable WHERE readable.id = ${id} AND readable.visibility = 'private' AND NOT EXISTS (SELECT 1 FROM ${members} AS readable_member WHERE readable_member.${sql.raw(memberOf)} = readable.id AND readable_member.user_id = ${reader.person ?? ''}))`
+      : sql`((${id})::text IS NULL OR NOT ((${id})::text = ANY(ARRAY(SELECT readable.id FROM ${table} AS readable WHERE readable.visibility = 'private' AND NOT EXISTS (SELECT 1 FROM ${members} AS readable_member WHERE readable_member.${sql.raw(memberOf)} = readable.id AND readable_member.user_id = ${reader.person ?? ''})))))`
 
 export const readableTeam = privateTo(teams, teamMembers, 'team_id')
 

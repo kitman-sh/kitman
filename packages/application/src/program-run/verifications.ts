@@ -373,8 +373,8 @@ export const offeredVerification = (
     .where(and(eq(runVerifications.id, workUnits.id), isDeployCommand, isNotNull(runVerifications.deployScriptFoundAt)))
 
   return and(
-    eq(workUnits.kind, 'verification'),
-    eq(workUnits.status, 'active'),
+    sql`${workUnits.kind} = 'verification'`,
+    sql`${workUnits.status} = 'active'`,
     reachedWorkUnit(q, input, false),
     claimableRun(q, workUnits.runId, input),
     unpausedRun(workUnits.runId),
@@ -889,30 +889,25 @@ export const verificationsStore = ({
             command: verificationEvidence.command,
             workingDirectory: verificationEvidence.workingDirectory,
             status: verificationEvidence.status,
-            readsTarget: verificationEvidence.readsTarget,
-            testsJson: verificationEvidence.testsJson
+            environmentJudged: sql<boolean>`coalesce((${verificationEvidence.testsJson}->>'environmentJudged')::boolean, false)`
           })
           .from(verificationEvidence)
           .where(
             and(
               eq(verificationEvidence.repoBindingId, verification.repoBindingId),
-              inArray(verificationEvidence.treeFingerprint, [...trees])
+              inArray(verificationEvidence.treeFingerprint, [...trees]),
+              sql`${verificationEvidence.readsTarget} = false`
             )
           )
 
         // A pipeline can fail on its network or services, so its failure is run again rather than reused.
         // Evidence of a check of this name and command from another directory is not this check's.
-        return known.flatMap(({ status, readsTarget: ofTarget, testsJson, workingDirectory, ...entry }) =>
-          ofTarget ||
+        return known.flatMap(({ status, environmentJudged, workingDirectory, ...entry }) =>
           readsTarget(verification, entry) ||
           (status === 'failed' && reruns(verification, entry)) ||
           workingDirectory !== directoryOf(verification, entry)
             ? []
-            : [
-                status === 'failed' && testsJson?.environmentJudged !== true
-                  ? { ...entry, unjudgedFailure: true }
-                  : entry
-              ]
+            : [status === 'failed' && !environmentJudged ? { ...entry, unjudgedFailure: true } : entry]
         )
       })
     ),
@@ -1465,35 +1460,70 @@ const notStarted = (
   evidence: Pick<typeof verificationEvidence.$inferSelect, 'exitCode' | 'outputTail' | 'testsJson'>
 ) => couldNotStart(evidence) || ranNoTests({ outputTail: evidence.outputTail, tests: evidence.testsJson })
 
-/**
- * Each approved check's evidence at the head tree; a failure the baseline tree shares, where it started, is pre-existing,
- * and `notRun` names the tests the head skipped that the baseline ran or did not have.
- */
-export const verificationChecks = (
-  db: KitmanDbValue | Transaction,
+export type VerificationChecksOptions = {
+  /** Include the TOAST `output_tail` column; false avoids detoasting when only metadata/status is needed. */
+  readonly includeOutputTail?: boolean
+  /** Control how much of the TOAST `tests_json` column to read (`'full'` by default). */
+  readonly includeTests?: 'full' | 'failedOnly' | 'none'
+}
+
+type VerificationCheckBatchEntry = Pick<typeof runVerifications.$inferSelect, 'id' | 'repoBindingId' | 'checksJson'> & {
+  readonly headTree: string
+  readonly baselineTree: string | undefined
+}
+
+const testsJsonSelection = (includeTests: NonNullable<VerificationChecksOptions['includeTests']>) => {
+  switch (includeTests) {
+    case 'full':
+      return verificationEvidence.testsJson
+    case 'failedOnly':
+      return sql<
+        (typeof verificationEvidence.$inferSelect)['testsJson']
+      >`CASE WHEN ${verificationEvidence.status} = 'failed' AND ${verificationEvidence.testsJson} IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object('failedTests', ${verificationEvidence.testsJson}->'failedTests', 'environmentFailure', ${verificationEvidence.testsJson}->'environmentFailure')) ELSE NULL END`
+    case 'none':
+      return sql<(typeof verificationEvidence.$inferSelect)['testsJson']>`NULL`
+  }
+}
+
+const verificationEvidenceSelection = (options?: VerificationChecksOptions) => {
+  const includeOutputTail = options?.includeOutputTail ?? true
+  const includeTests = options?.includeTests ?? 'full'
+
+  return {
+    id: verificationEvidence.id,
+    workspaceId: verificationEvidence.workspaceId,
+    teamId: verificationEvidence.teamId,
+    repoBindingId: verificationEvidence.repoBindingId,
+    treeFingerprint: verificationEvidence.treeFingerprint,
+    revision: verificationEvidence.revision,
+    name: verificationEvidence.name,
+    command: verificationEvidence.command,
+    workingDirectory: verificationEvidence.workingDirectory,
+    status: verificationEvidence.status,
+    exitCode: verificationEvidence.exitCode,
+    durationMs: verificationEvidence.durationMs,
+    outputTail: includeOutputTail ? verificationEvidence.outputTail : sql<string>`''`,
+    verificationId: verificationEvidence.verificationId,
+    fileIds: verificationEvidence.fileIds,
+    testsJson: testsJsonSelection(includeTests),
+    readsTarget: verificationEvidence.readsTarget,
+    createdAt: verificationEvidence.createdAt
+  }
+}
+
+const matchVerificationChecks = (
   verification: Pick<typeof runVerifications.$inferSelect, 'id' | 'repoBindingId' | 'checksJson'>,
   headTree: string,
-  baselineTree: string | undefined
-) =>
-  Effect.gen(function* () {
-    const rows = yield* db
-      .select()
-      .from(verificationEvidence)
-      .where(
-        and(
-          eq(verificationEvidence.repoBindingId, verification.repoBindingId),
-          inArray(
-            verificationEvidence.treeFingerprint,
-            baselineTree === undefined ? [headTree] : [headTree, baselineTree]
-          )
-        )
-      )
-
-    // A check that reads the target shows only what this verification found.
-    const at = (tree: string, check: ApprovedCheck) =>
-      rows.find(
+  baselineTree: string | undefined,
+  rowsByTree: ReadonlyMap<string, readonly (typeof verificationEvidence.$inferSelect)[]>,
+  multiRepo: boolean
+) => {
+  // A check that reads the target shows only what this verification found.
+  const at = (tree: string, check: ApprovedCheck) =>
+    rowsByTree
+      .get(multiRepo ? `${verification.repoBindingId}\u0000${tree}` : tree)
+      ?.find(
         row =>
-          row.treeFingerprint === tree &&
           row.name === check.name &&
           row.command === check.command &&
           row.workingDirectory === (check.workingDirectory ?? '') &&
@@ -1502,23 +1532,94 @@ export const verificationChecks = (
             : !row.readsTarget)
       )
 
-    const heads = verification.checksJson.map(check => at(headTree, check))
-    // A test one check skipped ran at the head when another check ran it.
-    const ranAtHead = new Set(heads.flatMap(head => head?.testsJson?.ranDigests ?? []))
+  const heads = verification.checksJson.map(check => at(headTree, check))
+  // A test one check skipped ran at the head when another check ran it.
+  const ranAtHead = new Set(heads.flatMap(head => head?.testsJson?.ranDigests ?? []))
 
-    return verification.checksJson.map((check, index) => {
-      const head = heads[index]
-      const baseline = baselineTree === undefined ? undefined : at(baselineTree, check)
+  return verification.checksJson.map((check, index) => {
+    const head = heads[index]
+    const baseline = baselineTree === undefined ? undefined : at(baselineTree, check)
 
-      return {
-        check,
-        head,
-        preExisting: head?.status === 'failed' && baseline?.status === 'failed' && !couldNotStart(baseline),
-        ...(baseline === undefined ? undefined : { baseline: baseline.status }),
-        notRun: testsNotRun(head?.testsJson ?? undefined, baseline?.testsJson ?? undefined, ranAtHead)
-      }
-    })
+    return {
+      check,
+      head,
+      preExisting: head?.status === 'failed' && baseline?.status === 'failed' && !couldNotStart(baseline),
+      ...(baseline === undefined ? undefined : { baseline: baseline.status }),
+      notRun: testsNotRun(head?.testsJson ?? undefined, baseline?.testsJson ?? undefined, ranAtHead)
+    }
   })
+}
+
+/**
+ * Batched version of `verificationChecks`: loads evidence for many verifications in a single `IN (...)` query and
+ * optionally skips the large TOAST columns (`output_tail`, `tests_json`).
+ */
+export const verificationChecksBatch = (
+  db: KitmanDbValue | Transaction,
+  verifications: readonly VerificationCheckBatchEntry[],
+  options?: VerificationChecksOptions
+) =>
+  Effect.gen(function* () {
+    const results = new Map<string, ReturnType<typeof matchVerificationChecks>>()
+
+    if (verifications.length === 0) return results
+
+    const repoBindingIds = [...new Set(verifications.map(entry => entry.repoBindingId))]
+    const multiRepo = repoBindingIds.length > 1
+
+    const trees = [
+      ...new Set(
+        verifications.flatMap(entry =>
+          entry.baselineTree === undefined ? [entry.headTree] : [entry.headTree, entry.baselineTree]
+        )
+      )
+    ]
+
+    const [onlyRepoBindingId] = repoBindingIds
+
+    const rows = yield* db
+      .select(verificationEvidenceSelection(options))
+      .from(verificationEvidence)
+      .where(
+        and(
+          !multiRepo && onlyRepoBindingId !== undefined
+            ? eq(verificationEvidence.repoBindingId, onlyRepoBindingId)
+            : inArray(verificationEvidence.repoBindingId, repoBindingIds),
+          inArray(verificationEvidence.treeFingerprint, trees)
+        )
+      )
+
+    const rowsByTree = new Map<string, (typeof verificationEvidence.$inferSelect)[]>()
+
+    for (const row of rows) {
+      const key = multiRepo ? `${row.repoBindingId}\u0000${row.treeFingerprint}` : row.treeFingerprint
+      const bucket = rowsByTree.get(key)
+
+      if (bucket === undefined) rowsByTree.set(key, [row])
+      else bucket.push(row)
+    }
+
+    for (const entry of verifications)
+      results.set(entry.id, matchVerificationChecks(entry, entry.headTree, entry.baselineTree, rowsByTree, multiRepo))
+
+    return results
+  })
+
+/**
+ * Each approved check's evidence at the head tree; a failure the baseline tree shares, where it started, is pre-existing,
+ * and `notRun` names the tests the head skipped that the baseline ran or did not have.
+ */
+export const verificationChecks = (
+  db: KitmanDbValue | Transaction,
+  verification: Pick<typeof runVerifications.$inferSelect, 'id' | 'repoBindingId' | 'checksJson'>,
+  headTree: string,
+  baselineTree: string | undefined,
+  options?: VerificationChecksOptions
+) =>
+  Effect.map(
+    verificationChecksBatch(db, [{ ...verification, headTree, baselineTree }], options),
+    results => results.get(verification.id) ?? []
+  )
 
 /** The `verify` Step's result, as the program receives it. */
 const verifyResult = (

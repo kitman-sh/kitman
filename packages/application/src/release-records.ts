@@ -431,7 +431,7 @@ const readReleases = (which: (now: Date) => SQL | undefined) =>
       .select({ release: releases, binding: repoBindings })
       .from(releases)
       .innerJoin(repoBindings, eq(repoBindings.id, releases.repoBindingId))
-      .where(and(eq(releases.state, 'pending'), which(now)))
+      .where(and(sql`${releases.state} = 'pending'`, which(now)))
       .orderBy(sql`${releases.readAskedAt} asc nulls first`, asc(releases.id))
       .limit(25)
 
@@ -1469,8 +1469,21 @@ export const ReleaseRecordsLive = Layer.effect(
         })
       )
 
+    const milestoneCatchupIntervalMs = 15 * 60_000
+    let lastMilestoneScanMs = (yield* currentDate).getTime()
+
     return ReleaseRecords.of({
-      readPending: provided(Effect.tap(readPendingReleases, () => applyReleasedMilestones)),
+      readPending: provided(
+        Effect.tap(readPendingReleases, result =>
+          Effect.gen(function* () {
+            const nowMs = (yield* currentDate).getTime()
+
+            if (result.read === 0 && nowMs - lastMilestoneScanMs < milestoneCatchupIntervalMs) return
+            yield* applyReleasedMilestones
+            lastMilestoneScanMs = nowMs
+          })
+        )
+      ),
       record,
       recordPublished: (repository, facts) =>
         Effect.flatMap(repoBindingFor(db, repository), binding =>

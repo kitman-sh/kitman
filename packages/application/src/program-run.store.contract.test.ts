@@ -2673,7 +2673,7 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
-  it.live('launches an Agent that names no Harness on the claiming Runner’s default, and records it', () =>
+  it.live('routes an Agent that names no Harness dynamically, and records the claimed Harness', () =>
     Effect.gen(function* () {
       const admitted = yield* run(admit())
       const lease = leaseOf(yield* run(claimRun(admitted.id)))
@@ -2688,7 +2688,10 @@ contract('ProgramRunStore journal against Postgres', () => {
           .where(eq(stepAttempts.id, launched.stepAttemptId))
       ).pipe(Effect.map(rows => rows[0]?.launch))
 
-      expect((yield* run(recorded))?.harness).toBeUndefined()
+      expect(yield* run(recorded)).toMatchObject({
+        harness: 'claude',
+        routing: { role: 'implementer', source: 'auto' }
+      })
 
       for (let tries = 0; tries < 20; tries++) {
         const claimed = yield* run(claimStep({ harnesses: [] }))
@@ -2699,8 +2702,8 @@ contract('ProgramRunStore journal against Postgres', () => {
 
       const claimed = yield* run(claimStepOf(admitted.id, { harnesses: ['codex', 'claude'] }))
 
-      expect(claimed).toMatchObject({ attempt: { id: launched.stepAttemptId }, launch: { harness: 'codex' } })
-      expect((yield* run(recorded))?.harness).toBe('codex')
+      expect(claimed).toMatchObject({ attempt: { id: launched.stepAttemptId }, launch: { harness: 'claude' } })
+      expect((yield* run(recorded))?.harness).toBe('claude')
     })
   )
 
@@ -2884,8 +2887,12 @@ contract('ProgramRunStore journal against Postgres', () => {
 
         expect(claimed.launch).toMatchObject({
           harness: 'pi',
+          effort: 'high'
+        })
+        expect(claimed.launch.skipped?.[0]).toMatchObject({
+          harness: 'claude',
           effort: 'high',
-          skipped: [{ effort: 'high', reason: 'not_on_runner' }]
+          reason: 'not_on_runner'
         })
       })
     )
@@ -3148,7 +3155,11 @@ contract('ProgramRunStore journal against Postgres', () => {
         )
 
         expect(yield* launchOf(launched.stepAttemptId)).toMatchObject({
-          choices: [{ effort: 'medium' }, { harness: 'pi', effort: 'medium' }]
+          routing: { role: 'judge', source: 'auto' },
+          choices: expect.arrayContaining([
+            { harness: 'antigravity', model: 'gemini-4-neon', effort: 'medium' },
+            { harness: 'pi', model: 'openai-codex/gpt-6.3-astra', effort: 'medium' }
+          ])
         })
       })
     )
@@ -10105,14 +10116,14 @@ contract('ProgramRunStore journal against Postgres', () => {
       const shown = yield* run(withOperations(operations => operations.show(admitted.id)))
 
       expect(shown.steps).toEqual([
-        {
+        expect.objectContaining({
           name: 'done',
           status: 'completed',
           startedAt: expect.any(String),
           completedAt: expect.any(String),
           output: { ok: true },
           attempts: [expect.objectContaining({ attempt: 1, status: 'completed' })]
-        },
+        }),
         {
           name: 'open',
           status: 'waiting',

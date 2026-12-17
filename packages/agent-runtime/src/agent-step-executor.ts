@@ -54,6 +54,7 @@ import { workspaceRetention, type SettledRunInfo, type WorkspaceRetention } from
 import {
   findSession,
   packStampedSession,
+  pruneClaudeWorktreeProjectDir,
   restoreSession,
   sameSessionStamp,
   sessionStamp,
@@ -99,6 +100,9 @@ const transfer = { timeout: '30 minutes' } as const
  * Checked against a server that answers and stops: the clone fails at lowSpeedTime.
  */
 const stallLimit = ['-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=60'] as const
+
+/** Prevents repository- or agent-supplied git hooks from executing in the runner process (and seeing forge credentials). */
+const noHooks = ['-c', 'core.hooksPath=/dev/null'] as const
 
 /** A Step's work is gone if its last push fails, and a stalled one usually goes through; a rejected one never does. */
 const pushRetry = Schedule.exponential('2 seconds')
@@ -197,6 +201,22 @@ const inClone =
     return permit.withPermits(1)(effect)
   }
 
+/** Attempts whose worktrees are in use, by Run directory, shared by every `runCheckouts` of the process. */
+const liveAttempts = new Map<string, Set<string>>()
+
+const runPermits = new Map<string, Semaphore.Semaphore>()
+
+/** One at a time in a Run's directory: an attempt's start and the Run's drop must not interleave. */
+const inRunDirectory =
+  (directory: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+    const permit = runPermits.get(directory) ?? Semaphore.makeUnsafe(1)
+
+    runPermits.set(directory, permit)
+
+    return permit.withPermits(1)(effect)
+  }
+
 /** The replica's clone of a repository, which its Runs' checkouts are worktrees of. */
 export const repositoryClone = (rootDir: string, repoBindingId: string) => `${rootDir}/repos/${repoBindingId}`
 
@@ -207,10 +227,11 @@ export const repositoryClone = (rootDir: string, repoBindingId: string) => `${ro
 export const runCheckouts = (
   rootDir: string,
   credentials?: GitCredentials,
-  options?: { readonly warmBases?: WarmBases }
+  options?: { readonly warmBases?: WarmBases; readonly home?: string }
 ) => {
   const runsDir = `${rootDir}/runs`
   const reposDir = `${rootDir}/repos`
+  const home = options?.home ?? homedir()
   const bases = options?.warmBases ?? warmBases({ basesDir: `${rootDir}/bases`, runsDir })
   const seededByWorktree = new Map<string, SeedWorktreeResult>()
 
@@ -343,17 +364,65 @@ export const runCheckouts = (
         })
     })
 
-  /** Checks out the attempt's base revision, or the workspace a checkpoint holds. */
+  /** Marks the attempt's worktree in use until the scope closes, so its Run's drop leaves it. */
+  const inUse = (work: CheckoutWork) =>
+    Effect.acquireRelease(
+      inRunDirectory(`${runsDir}/${work.runId}`)(
+        Effect.sync(() => {
+          const runDir = `${runsDir}/${work.runId}`
+          const live = liveAttempts.get(runDir) ?? new Set<string>()
+
+          live.add(work.id)
+          liveAttempts.set(runDir, live)
+        })
+      ),
+      () =>
+        Effect.sync(() => {
+          const runDir = `${runsDir}/${work.runId}`
+          const live = liveAttempts.get(runDir)
+
+          live?.delete(work.id)
+
+          if (live?.size === 0) liveAttempts.delete(runDir)
+        })
+    )
+
+  /** Removes one worktree directory, its Claude session dir, and prunes git worktree metadata. */
+  const removeWorktree = (work: Pick<CheckoutWork, 'runId' | 'id'>, repoBinding: RepoBinding) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const worktree = path.join(runsDir, work.runId, work.id)
+      const realWorktree = yield* fs.realPath(worktree).pipe(Effect.orElseSucceed(() => undefined))
+
+      seededByWorktree.delete(worktree)
+      yield* Effect.ignore(fs.remove(worktree, { recursive: true, force: true }))
+      yield* pruneClaudeWorktreeProjectDir(worktree, home, realWorktree)
+
+      const repository = repositoryClone(rootDir, repoBinding.id)
+
+      if (yield* fs.exists(repository))
+        yield* Effect.ignore(runCommand('git', ['-C', repository, 'worktree', 'prune'])).pipe(inClone(repository))
+    })
+
+  /** Checks out the attempt's base revision, or the workspace a checkpoint holds, in use until the scope closes. */
   const checkout = (
     work: CheckoutWork,
     repoBinding: RepoBinding,
-    checkpoint?: { readonly ref: string; readonly revision: string }
+    checkpoint?: { readonly ref: string; readonly revision: string },
+    checkoutOptions?: { readonly seed?: boolean; readonly removeOnClose?: boolean }
   ) =>
     Effect.gen(function* () {
+      yield* inUse(work)
+
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
       const { directory: repository, env } = yield* cloned(repoBinding)
       const worktree = path.join(runsDir, work.runId, work.id)
+      const shouldSeed = checkoutOptions?.seed !== false
+
+      if (checkoutOptions?.removeOnClose === true)
+        yield* Effect.addFinalizer(() => Effect.ignore(removeWorktree(work, repoBinding)))
 
       // A checkpoint fetches its own ref below. Otherwise origin is fetched every time: the agent cannot reach the
       // forge itself, so the target branch a Step merges or compares against is as fresh as this fetch. A base commit
@@ -372,7 +441,12 @@ export const runCheckouts = (
       }
 
       // An attempt run again on this replica starts from a fresh worktree.
-      if (yield* fs.exists(worktree)) yield* fs.remove(worktree, { recursive: true })
+      if (yield* fs.exists(worktree)) {
+        const realWorktree = yield* fs.realPath(worktree).pipe(Effect.orElseSucceed(() => undefined))
+        yield* fs.remove(worktree, { recursive: true })
+        yield* pruneClaudeWorktreeProjectDir(worktree, home, realWorktree)
+      }
+
       seededByWorktree.delete(worktree)
       yield* runCommand('git', ['-C', repository, 'worktree', 'prune'])
 
@@ -383,47 +457,72 @@ export const runCheckouts = (
           work.baseRevision ?? `origin/${repoBinding.defaultTargetBranch}`
         )
 
-        const seeded = yield* bases.seedWorktree({
-          repository,
-          repoBindingId: repoBinding.id,
-          targetRevision,
-          worktree
-        })
+        if (shouldSeed) {
+          const seeded = yield* bases.seedWorktree({
+            repository,
+            repoBindingId: repoBinding.id,
+            targetRevision,
+            worktree
+          })
 
-        if (seeded.seeded) {
-          seededByWorktree.set(worktree, seeded)
+          if (seeded.seeded) {
+            seededByWorktree.set(worktree, seeded)
 
-          return worktree
+            return worktree
+          }
         }
 
-        yield* runCommand('git', ['-C', repository, 'worktree', 'add', '--detach', worktree, targetRevision])
+        yield* runCommand('git', [
+          '-C',
+          repository,
+          ...noHooks,
+          'worktree',
+          'add',
+          '--detach',
+          worktree,
+          targetRevision
+        ])
 
         return worktree
       }
 
       // The checkpoint commit's parent is the HEAD the agent had; its tree is the workspace, changes uncommitted.
       yield* throughForgeHiccups(
-        runCommand('git', ['-C', repository, ...stallLimit, 'fetch', 'origin', checkpoint.ref], { ...transfer, env })
+        runCommand('git', ['-C', repository, ...noHooks, ...stallLimit, 'fetch', 'origin', checkpoint.ref], {
+          ...transfer,
+          env
+        })
       )
       yield* refuseBehindBranch(repository, work, checkpoint, env)
 
-      const seededCheckpoint = yield* bases.seedWorktree({
-        repository,
-        repoBindingId: repoBinding.id,
-        targetRevision: `${checkpoint.revision}^`,
-        worktree,
-        checkpoint: { revision: checkpoint.revision }
-      })
+      if (shouldSeed) {
+        const seededCheckpoint = yield* bases.seedWorktree({
+          repository,
+          repoBindingId: repoBinding.id,
+          targetRevision: `${checkpoint.revision}^`,
+          worktree,
+          checkpoint: { revision: checkpoint.revision }
+        })
 
-      if (seededCheckpoint.seeded) {
-        seededByWorktree.set(worktree, seededCheckpoint)
+        if (seededCheckpoint.seeded) {
+          seededByWorktree.set(worktree, seededCheckpoint)
 
-        return worktree
+          return worktree
+        }
       }
 
-      yield* runCommand('git', ['-C', repository, 'worktree', 'add', '--detach', worktree, `${checkpoint.revision}^`])
-      yield* runCommand('git', ['-C', worktree, 'read-tree', '-u', '--reset', checkpoint.revision])
-      yield* runCommand('git', ['-C', worktree, 'reset', '--quiet'])
+      yield* runCommand('git', [
+        '-C',
+        repository,
+        ...noHooks,
+        'worktree',
+        'add',
+        '--detach',
+        worktree,
+        `${checkpoint.revision}^`
+      ])
+      yield* runCommand('git', ['-C', worktree, ...noHooks, 'read-tree', '-u', '--reset', checkpoint.revision])
+      yield* runCommand('git', ['-C', worktree, ...noHooks, 'reset', '--quiet'])
 
       return worktree
     }).pipe(inCloneOf(repoBinding))
@@ -435,7 +534,11 @@ export const runCheckouts = (
       const directory = `${rootDir}/scratch/${work.id}`
 
       return yield* Effect.acquireRelease(Effect.as(fs.makeDirectory(directory, { recursive: true }), directory), () =>
-        Effect.ignore(fs.remove(directory, { recursive: true, force: true }))
+        Effect.gen(function* () {
+          const realDir = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => undefined))
+          yield* Effect.ignore(fs.remove(directory, { recursive: true, force: true }))
+          yield* pruneClaudeWorktreeProjectDir(directory, home, realDir)
+        })
       )
     })
 
@@ -453,6 +556,7 @@ export const runCheckouts = (
     transferEnv,
     reaches,
     checkout,
+    removeWorktree,
     scratch,
     warmBases: bases,
     seededInfo: (worktree: string) => seededByWorktree.get(worktree),
@@ -471,16 +575,48 @@ export const runCheckouts = (
 
       if (!(yield* fs.exists(scratchDir))) return
 
-      for (const entry of yield* fs.readDirectory(scratchDir))
-        yield* Effect.ignore(fs.remove(`${scratchDir}/${entry}`, { recursive: true, force: true }))
+      for (const entry of yield* fs.readDirectory(scratchDir)) {
+        const dir = `${scratchDir}/${entry}`
+        const realDir = yield* fs.realPath(dir).pipe(Effect.orElseSucceed(() => undefined))
+        yield* Effect.ignore(fs.remove(dir, { recursive: true, force: true }))
+        yield* pruneClaudeWorktreeProjectDir(dir, home, realDir)
+      }
     }),
+    /** Removes a Run's checkouts, except the worktrees of its attempts still running here, such as a retry's. */
     drop: (runId: string) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
-        const prefix = `${runsDir}/${runId}/`
+        const runDir = `${runsDir}/${runId}`
 
-        for (const key of seededByWorktree.keys()) if (key.startsWith(prefix)) seededByWorktree.delete(key)
-        yield* fs.remove(`${runsDir}/${runId}`, { recursive: true, force: true })
+        yield* inRunDirectory(runDir)(
+          Effect.gen(function* () {
+            const live = liveAttempts.get(runDir)
+            const entries = (yield* fs.exists(runDir)) ? yield* fs.readDirectory(runDir) : []
+            const attempts = live === undefined ? undefined : entries.filter(attempt => !live.has(attempt))
+
+            for (const key of seededByWorktree.keys())
+              if (key.startsWith(`${runDir}/`) && live?.has(key.slice(runDir.length + 1)) !== true)
+                seededByWorktree.delete(key)
+
+            const removed = yield* Effect.forEach(attempts ?? entries, attempt => {
+              const worktree = `${runDir}/${attempt}`
+
+              return fs.realPath(worktree).pipe(
+                Effect.orElseSucceed(() => undefined),
+                Effect.map(realWorktree => ({ worktree, realWorktree }))
+              )
+            })
+
+            if (attempts === undefined) {
+              yield* fs.remove(runDir, { recursive: true, force: true })
+              runPermits.delete(runDir)
+            } else
+              for (const attempt of attempts) yield* fs.remove(`${runDir}/${attempt}`, { recursive: true, force: true })
+
+            for (const { worktree, realWorktree } of removed)
+              yield* pruneClaudeWorktreeProjectDir(worktree, home, realWorktree)
+          })
+        )
 
         for (const repo of (yield* fs.exists(reposDir)) ? yield* fs.readDirectory(reposDir) : [])
           yield* Effect.ignore(runCommand('git', ['-C', `${reposDir}/${repo}`, 'worktree', 'prune'])).pipe(
@@ -530,10 +666,14 @@ const deleteRef = (checkouts: RunCheckouts, repoBinding: RepoBinding, ref: strin
     )
 
     if (yield* onOrigin)
-      yield* runCommand('git', ['-C', repository, ...stallLimit, 'push', 'origin', '--delete', ref], {
-        ...transfer,
-        env
-      }).pipe(
+      yield* runCommand(
+        'git',
+        ['-C', repository, ...noHooks, ...stallLimit, 'push', '--no-verify', 'origin', '--delete', ref],
+        {
+          ...transfer,
+          env
+        }
+      ).pipe(
         // Another sweep, here or on another replica, may delete the ref between the check and the push.
         Effect.catch(failed =>
           Effect.flatMap(
@@ -740,16 +880,35 @@ const conflictOf = (
  */
 export const pushWork = (worktree: string, branch: string, step: string, shared: boolean, env: TransferEnv) =>
   Effect.gen(function* () {
-    const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...args])
+    const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...noHooks, ...args])
 
     yield* stageAll(worktree, git)
 
     if (Exit.isFailure(yield* Effect.exit(git('diff', '--cached', '--quiet'))))
-      yield* git('-c', 'user.name=Kitman', '-c', 'user.email=runner@kitman.invalid', 'commit', '-m', `Step ${step}`)
+      yield* git(
+        '-c',
+        'user.name=Kitman',
+        '-c',
+        'user.email=runner@kitman.invalid',
+        'commit',
+        '--no-verify',
+        '-m',
+        `Step ${step}`
+      )
 
     const push = runCommand(
       'git',
-      ['-C', worktree, ...stallLimit, 'push', ...(shared ? [] : ['--force']), 'origin', `HEAD:refs/heads/${branch}`],
+      [
+        '-C',
+        worktree,
+        ...noHooks,
+        ...stallLimit,
+        'push',
+        '--no-verify',
+        ...(shared ? [] : ['--force']),
+        'origin',
+        `HEAD:refs/heads/${branch}`
+      ],
       { ...transfer, env }
     ).pipe(Effect.retry({ schedule: pushRetry, times: 3, while: error => !error.message.includes('[rejected]') }))
 
@@ -757,7 +916,7 @@ export const pushWork = (worktree: string, branch: string, step: string, shared:
     if (!shared) yield* push
     else if (Exit.isFailure(yield* Effect.exit(push))) {
       // Someone pushed to the branch meanwhile: their commits are merged in, and a conflict fails the Step.
-      yield* runCommand('git', ['-C', worktree, ...stallLimit, 'fetch', 'origin', `refs/heads/${branch}`], {
+      yield* runCommand('git', ['-C', worktree, ...noHooks, ...stallLimit, 'fetch', 'origin', `refs/heads/${branch}`], {
         ...transfer,
         env
       })
@@ -769,6 +928,7 @@ export const pushWork = (worktree: string, branch: string, step: string, shared:
         '-c',
         'user.email=runner@kitman.invalid',
         'merge',
+        '--no-verify',
         '--no-edit',
         'FETCH_HEAD'
       ).pipe(Effect.catch(failed => conflictOf(git, failed, { branch, step, ours })))
@@ -1116,17 +1276,23 @@ const afterMergeAtTarget = (
     if (!(yield* describesItself(worktree, `origin/${target}`, repoBinding.pathPrefix)))
       return { command: approved, setup: undefined }
 
-    const base = yield* checkouts.checkout(
-      { runId: work.runId, id: `${work.id}-profile`, baseRevision: `origin/${target}` },
-      repoBinding
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        const base = yield* checkouts.checkout(
+          { runId: work.runId, id: `${work.id}-profile`, baseRevision: `origin/${target}` },
+          repoBinding,
+          undefined,
+          { seed: false, removeOnClose: true }
+        )
+
+        const read = yield* readRepositoryProfile(base, repoBinding.pathPrefix)
+
+        return {
+          command: yield* repositoryCommand(read, afterMergeCommandName, approved),
+          setup: yield* setupCommand(read)
+        }
+      })
     )
-
-    const read = yield* readRepositoryProfile(base, repoBinding.pathPrefix)
-
-    return {
-      command: yield* repositoryCommand(read, afterMergeCommandName, approved),
-      setup: yield* setupCommand(read)
-    }
   }).pipe(
     Effect.catchTags({
       RepositoryConfigInvalid: error => Effect.succeed({ failed: error.message }),
@@ -1266,13 +1432,13 @@ const afterMergeLine = (command: AfterMergeCommand, targetCommit: string) =>
  */
 const mergeTarget = (worktree: string, target: string, afterMerge: AfterMergeCommand | undefined) =>
   Effect.gen(function* () {
-    const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...gitIdentity, ...args])
+    const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...noHooks, ...gitIdentity, ...args])
     const before = yield* git('rev-parse', 'HEAD')
     const targetCommit = (yield* git('rev-parse', '--verify', `origin/${target}^{commit}`)).trim()
 
     // The captured commit, not the ref: another Step's fetch may move the ref, and the reported target must be what merged.
     const merged = yield* Effect.exit(
-      git('merge', '--no-edit', '-m', `Merge remote-tracking branch 'origin/${target}'`, targetCommit)
+      git('merge', '--no-verify', '--no-edit', '-m', `Merge remote-tracking branch 'origin/${target}'`, targetCommit)
     )
 
     const subject = `Kitman's merge of \`origin/${target}\``
@@ -1327,7 +1493,7 @@ const applyChange = <R>(
   fetchCommit: (commit: string) => Effect.Effect<void, never, R>
 ) =>
   Effect.gen(function* () {
-    const git: Git = (...args) => runCommand('git', ['-C', worktree, ...gitIdentity, ...args])
+    const git: Git = (...args) => runCommand('git', ['-C', worktree, ...noHooks, ...gitIdentity, ...args])
     const revert = change.revert === true
     const span = yield* changeSpan(git, change, fetchCommit)
 
@@ -1393,7 +1559,7 @@ const concludeApply = (
   answeredApplied: boolean
 ) =>
   Effect.gen(function* () {
-    const git: Git = (...args) => runCommand('git', ['-C', worktree, ...gitIdentity, ...args])
+    const git: Git = (...args) => runCommand('git', ['-C', worktree, ...noHooks, ...gitIdentity, ...args])
     const drop = backToHead(git)
 
     if (!answeredApplied) {
@@ -1432,7 +1598,7 @@ const concludeApply = (
  */
 const concludeMerge = (worktree: string, conflicted: readonly string[], answeredMerged: boolean) =>
   Effect.gen(function* () {
-    const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...gitIdentity, ...args])
+    const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...noHooks, ...gitIdentity, ...args])
 
     if (Exit.isFailure(yield* Effect.exit(git('rev-parse', '--quiet', '--verify', 'MERGE_HEAD')))) return undefined
 
@@ -1451,7 +1617,7 @@ const concludeMerge = (worktree: string, conflicted: readonly string[], answered
     const marked = yield* markedPaths(worktree, git, conflicted, '--cached')
 
     if (marked.length === 0) {
-      yield* git('commit', '--no-edit')
+      yield* git('commit', '--no-verify', '--no-edit')
 
       return undefined
     }
@@ -1540,20 +1706,39 @@ const pushCheckpoint = (worktree: string, ref: string, previousTree: string | un
     const scratchIndex = `${index}.kitman-checkpoint`
 
     const git = (...args: readonly string[]) =>
-      runCommand('git', ['-C', worktree, ...args], { env: { GIT_INDEX_FILE: scratchIndex } })
+      runCommand('git', ['-C', worktree, ...noHooks, ...args], { env: { GIT_INDEX_FILE: scratchIndex } })
 
-    yield* fs.copyFile(index, scratchIndex)
-    yield* stageAll(worktree, git)
-    const tree = (yield* git('write-tree')).trim()
+    return yield* Effect.ensuring(
+      Effect.gen(function* () {
+        yield* fs.copyFile(index, scratchIndex)
+        yield* stageAll(worktree, git)
+        const tree = (yield* git('write-tree')).trim()
 
-    if (tree === previousTree) return undefined
-    const revision = (yield* git(...gitIdentity, 'commit-tree', tree, '-p', 'HEAD', '-m', 'Kitman checkpoint')).trim()
-    yield* runCommand('git', ['-C', worktree, ...stallLimit, 'push', '--force', 'origin', `${revision}:${ref}`], {
-      ...checkpointTransfer,
-      env
-    })
+        if (tree === previousTree) return undefined
 
-    return { tree, ref, revision }
+        const revision = (yield* git(
+          ...gitIdentity,
+          'commit-tree',
+          tree,
+          '-p',
+          'HEAD',
+          '-m',
+          'Kitman checkpoint'
+        )).trim()
+
+        yield* runCommand(
+          'git',
+          ['-C', worktree, ...noHooks, ...stallLimit, 'push', '--no-verify', '--force', 'origin', `${revision}:${ref}`],
+          {
+            ...checkpointTransfer,
+            env
+          }
+        )
+
+        return { tree, ref, revision }
+      }),
+      Effect.ignore(fs.remove(scratchIndex, { force: true }))
+    )
   })
 
 /** Points `ref` back at the revision Kitman last recorded for it, or deletes it when Kitman recorded none. */
@@ -1561,8 +1746,18 @@ const restoreCheckpointRef = (worktree: string, ref: string, recorded: Checkpoin
   runCommand(
     'git',
     recorded.revision === undefined
-      ? ['-C', worktree, ...stallLimit, 'push', 'origin', '--delete', ref]
-      : ['-C', worktree, ...stallLimit, 'push', '--force', 'origin', `${recorded.revision}:${ref}`],
+      ? ['-C', worktree, ...noHooks, ...stallLimit, 'push', '--no-verify', 'origin', '--delete', ref]
+      : [
+          '-C',
+          worktree,
+          ...noHooks,
+          ...stallLimit,
+          'push',
+          '--no-verify',
+          '--force',
+          'origin',
+          `${recorded.revision}:${ref}`
+        ],
     { ...checkpointTransfer, env }
   )
 
@@ -1652,13 +1847,13 @@ const harnessSessionFiles: SessionFiles = { find: findSession, pack: packStamped
 const stepAttempt =
   (input: AgentStepExecutorInput, resending: Map<string, Fiber.Fiber<number>>) => (work: AgentStepWorkUnit) =>
     Effect.gen(function* () {
-      const checkouts = runCheckouts(input.rootDir, input.gitCredentials)
+      const home = input.home ?? homedir()
+      const checkouts = runCheckouts(input.rootDir, input.gitCredentials, { home })
       const repoBinding = work.checkout === 'none' ? undefined : work.repoBinding
       const writable = work.checkout === 'write' && repoBinding !== undefined
       const merging = writable ? work.mergeTarget : undefined
       const applying = writable ? work.applyChange : undefined
       const adapter = harnessAdapter(work.brief.harness)
-      const home = input.home ?? homedir()
 
       const point =
         input.checkpoints === undefined
@@ -1884,9 +2079,24 @@ const stepAttempt =
       const rolloutDirectories: RolloutDirectories = new Map()
       const sessionFiles = input.sessionFiles ?? harnessSessionFiles
       const checkpointTurn = Semaphore.makeUnsafe(1)
+      let checkpointsDone = false
 
       const takeCheckpoint = Effect.gen(function* () {
-        if (input.checkpoints === undefined) return
+        if (input.checkpoints === undefined || checkpointsDone) return
+
+        // Skip pushing a checkpoint ref or uploading a session once the Step has settled or submitted its Output.
+        const state = yield* input.heartbeat(work).pipe(
+          Effect.catchIf(
+            error => controlFailureKind(error) !== 'stale_lease',
+            () => Effect.undefined
+          )
+        )
+
+        if (state !== undefined && (state.settled || state.outputSubmitted === true)) {
+          checkpointsDone = true
+
+          return
+        }
 
         const workspace = writable
           ? yield* pushCheckpoint(worktree, checkpointRef(work), last.tree, yield* checkouts.transferEnv(repoBinding))
@@ -1986,7 +2196,13 @@ const stepAttempt =
                   // leaves a ref no sweep knows of.
                   Effect.uninterruptible(checkpoint)
                 )
-              ).pipe(Effect.catch(error => Effect.logWarning('runner_checkpoints_stopped', error.message)))
+              ).pipe(
+                Effect.catch(error =>
+                  controlFailureKind(error) === 'stale_lease'
+                    ? Effect.logDebug('runner_checkpoints_stopped', error.message)
+                    : Effect.logWarning('runner_checkpoints_stopped', error.message)
+                )
+              )
             )
 
       const transcripts = input.transcripts
@@ -2282,7 +2498,11 @@ const stepAttempt =
       if (ran.status !== 'finished' && !deliversOutput) {
         // The retry continues from a last checkpoint, which Kitman records only while this attempt holds its lease.
         yield* Effect.uninterruptible(checkpoint).pipe(
-          Effect.catch(error => Effect.logWarning('runner_last_checkpoint_failed', error.message))
+          Effect.catch(error =>
+            controlFailureKind(error) === 'stale_lease'
+              ? Effect.logDebug('runner_last_checkpoint_skipped', error.message)
+              : Effect.logWarning('runner_last_checkpoint_failed', error.message)
+          )
         )
 
         if (refused !== undefined)

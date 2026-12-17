@@ -1,7 +1,16 @@
 import type { RunGraphNode } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import { formatKitmanDate } from '~~/shared/types/date-format'
-import { briefView, firstAttempt, liveStep, skippedChoiceLines, stepFacts, stepSections } from './step-view'
+import {
+  briefView,
+  firstAttempt,
+  liveStep,
+  routingProvenanceBadges,
+  routingProvenanceView,
+  skippedChoiceLines,
+  stepFacts,
+  stepSections
+} from './step-view'
 
 const at = (minute: number, second = 0) => new Date(Date.UTC(2026, 9, 9, 14, minute, second)).toISOString()
 
@@ -186,5 +195,49 @@ describe('stepFacts', () => {
       { label: 'Started', at: at(2) },
       { label: 'Duration', value: '28m so far' }
     ])
+  })
+})
+
+describe('routingProvenanceView and routingProvenanceBadges', () => {
+  const provenance = {
+    role: 'reviewer',
+    domain: 'backend',
+    domainSource: 'paths',
+    posture: 'best',
+    source: 'auto',
+    crossVendorAvoided: 'anthropic'
+  } as const
+
+  test('reads routing provenance from direct attempt field or launchJson, and returns undefined for older attempts', () => {
+    const attempts = {
+      items: [
+        { id: 'attempt-1', routing: provenance },
+        { id: 'attempt-2', launchJson: { routing: { ...provenance, crossVendorAvoided: undefined } } },
+        { id: 'attempt-3' }
+      ]
+    }
+
+    expect(routingProvenanceView({ state: 'ready', value: attempts, refreshing: false }, 'attempt-1')).toEqual(
+      provenance
+    )
+    expect(routingProvenanceView({ state: 'ready', value: attempts, refreshing: false }, 'attempt-2')?.domain).toBe(
+      'backend'
+    )
+    expect(routingProvenanceView({ state: 'ready', value: attempts, refreshing: false }, 'attempt-3')).toBeUndefined()
+    expect(routingProvenanceView({ state: 'loading' }, 'attempt-1')).toBeUndefined()
+  })
+
+  test('formats subtle routing provenance badges including cross-vendor avoidance when present', () => {
+    expect(routingProvenanceBadges(provenance)).toEqual([
+      { label: 'Role: reviewer', color: 'neutral' },
+      { label: 'Domain: backend', color: 'neutral', title: 'Domain source: paths' },
+      { label: 'Posture: best', color: 'neutral' },
+      { label: 'Source: auto', color: 'neutral' },
+      { label: 'Cross-vendor (avoided anthropic)', color: 'info' }
+    ])
+
+    const { crossVendorAvoided: _avoided, ...withoutCrossVendor } = provenance
+
+    expect(routingProvenanceBadges(withoutCrossVendor)).toHaveLength(4)
   })
 })

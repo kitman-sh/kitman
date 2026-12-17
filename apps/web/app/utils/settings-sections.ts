@@ -38,6 +38,7 @@ export const settingsGroups: readonly { readonly label: string; readonly section
       section('claims', 'Claims', 'i-lucide-lock'),
       section('storage', 'Storage', 'i-lucide-hard-drive'),
       section('kits', 'Kits and deploys', 'i-lucide-package'),
+      section('model-routing', 'Model routing', 'i-lucide-cpu'),
       section('releases', 'Delivery and releases', 'i-lucide-rocket'),
       section('boundaries', 'Agent boundaries', 'i-lucide-shield'),
       section('transcripts', 'Transcripts and data', 'i-lucide-history'),

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { Runner, RunnerSettings } from '@kitman/core'
 import { shownRunnerSetting } from '@kitman/core/browser'
+import { harnessLabel } from '~/utils/model-routing'
 import { sandboxName } from '~~/shared/types/runner-access'
 import {
   runnerAppliesPriority,
@@ -61,6 +62,26 @@ const sandboxItems = computed(() => [
   { label: sandboxName('docker'), value: 'docker' as const },
   ...(personal.value ? [{ label: `${sandboxName('host')}, no sandbox`, value: 'host' as const }] : [])
 ])
+
+const runnerHarnesses = computed(() =>
+  [
+    ...new Set([
+      ...(props.runner.capabilities?.harnesses ?? []),
+      ...(props.settings.disabledHarnesses ?? []),
+      ...form.disabledHarnesses
+    ])
+  ].toSorted()
+)
+
+const isHarnessEnabled = (harness: string) => !form.disabledHarnesses.includes(harness)
+
+const setHarnessEnabled = (harness: string, enabled: boolean) => {
+  form.disabledHarnesses = enabled
+    ? form.disabledHarnesses.filter(item => item !== harness)
+    : form.disabledHarnesses.includes(harness)
+      ? form.disabledHarnesses
+      : [...form.disabledHarnesses, harness]
+}
 
 const refusals = computed(() => runnerSettingsFormRefusals(form))
 
@@ -189,6 +210,24 @@ async function save() {
           class="w-full"
         />
       </UFormField>
+      <div v-if="runnerHarnesses.length > 0" class="space-y-2 sm:col-span-2">
+        <div>
+          <p class="text-sm font-medium text-highlighted">Enabled harnesses</p>
+          <p class="text-xs text-muted">
+            Turn off a detected harness on this Runner to opt it out of claiming steps for that harness.
+          </p>
+        </div>
+        <div class="flex flex-wrap gap-4">
+          <USwitch
+            v-for="harness in runnerHarnesses"
+            :key="harness"
+            :model-value="isHarnessEnabled(harness)"
+            :label="harnessLabel(harness)"
+            :aria-label="`Enable ${harnessLabel(harness)} on this Runner`"
+            @update:model-value="enabled => setHarnessEnabled(harness, enabled)"
+          />
+        </div>
+      </div>
       <div class="sm:col-span-2">
         <UButton
           type="submit"
@@ -241,6 +280,10 @@ async function save() {
       <div>
         <dt>Failed workspace retention (hours)</dt>
         <dd>{{ settings.failedWorkspaceRetentionHours }}</dd>
+      </div>
+      <div v-if="(settings.disabledHarnesses ?? []).length > 0">
+        <dt>Disabled harnesses</dt>
+        <dd>{{ (settings.disabledHarnesses ?? []).map(harnessLabel).join(', ') }}</dd>
       </div>
     </dl>
 

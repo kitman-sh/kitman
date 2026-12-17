@@ -9,6 +9,7 @@ import * as Effect from 'effect/Effect'
 import { FetchHttpClient, HttpClient } from 'effect/http'
 import * as Layer from 'effect/Layer'
 import * as Logger from 'effect/Logger'
+import type * as LogLevel from 'effect/LogLevel'
 import * as Option from 'effect/Option'
 import * as References from 'effect/References'
 import * as Schedule from 'effect/Schedule'
@@ -115,8 +116,16 @@ const serve = Effect.gen(function* () {
 
   // Drained on shutdown, before the layers close the pool the requests in flight use.
   yield* Effect.acquireRelease(
-    Effect.sync(() => app.listen({ port: config.port, maxRequestBodySize: maxRequestBodySize(storage) }).server),
-    server => (server === null ? Effect.void : drainServer(server, drainTimeout))
+    Effect.sync(
+      () => app.listen({ port: config.port, maxRequestBodySize: maxRequestBodySize(storage), idleTimeout: 120 }).server
+    ),
+    server =>
+      server === null
+        ? Effect.void
+        : Effect.logInfo('api.shutting_down').pipe(
+            Effect.andThen(drainServer(server, drainTimeout)),
+            Effect.andThen(Effect.logInfo('api.stopped'))
+          )
   )
   yield* Effect.logInfo('api.listening').pipe(Effect.annotateLogs({ port: config.port }))
 
@@ -161,22 +170,51 @@ const serve = Effect.gen(function* () {
   return yield* Effect.never
 }).pipe(Effect.scoped)
 
-/** Production: errors only, as JSON lines. */
-const errorsOnly = Layer.mergeAll(
-  Logger.layer([Logger.consoleJson]),
-  Layer.succeed(References.MinimumLogLevel)('Error')
-)
+export function parseLogLevel(raw: string): LogLevel.LogLevel {
+  switch (raw.trim().toLowerCase()) {
+    case 'all':
+      return 'All'
+    case 'fatal':
+      return 'Fatal'
+    case 'error':
+      return 'Error'
+    case 'warn':
+    case 'warning':
+      return 'Warn'
+    case 'info':
+      return 'Info'
+    case 'debug':
+      return 'Debug'
+    case 'trace':
+      return 'Trace'
+    case 'none':
+      return 'None'
+    default:
+      return 'Info'
+  }
+}
+
+const configuredLogLevel = Config.String('KITMAN_LOG_LEVEL').pipe(Config.withDefault('Info'), Config.map(parseLogLevel))
+
+/** Production: structured JSON lines at the configured minimum log level (defaults to Info). */
+const productionLogger = (level: LogLevel.LogLevel) =>
+  Layer.mergeAll(Logger.layer([Logger.consoleJson]), Layer.succeed(References.MinimumLogLevel)(level))
 
 const program = Effect.gen(function* () {
   const telemetryEnabled = yield* apiTelemetryEnabled
+  const logLevel = yield* configuredLogLevel
   configureApiTelemetry(telemetryEnabled)
+
+  const loggingLayer = telemetryEnabled
+    ? Layer.mergeAll(layerProcessTelemetryExport('kitman-api'), Layer.succeed(References.MinimumLogLevel)(logLevel))
+    : productionLogger(logLevel)
 
   return yield* serve.pipe(
     Effect.tapCause(cause =>
       Effect.logError('api.startup_failed').pipe(Effect.annotateLogs({ error_type: errorType(cause) }))
     ),
     Effect.annotateLogs({ service: 'kitman-api' }),
-    Effect.provide(telemetryEnabled ? layerProcessTelemetryExport('kitman-api') : errorsOnly)
+    Effect.provide(loggingLayer)
   )
 })
 

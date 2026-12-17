@@ -227,7 +227,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         .where(
           and(
             inWorkspaces,
-            eq(workUnits.status, 'active'),
+            sql`${workUnits.status} = 'active'`,
             eq(runs.status, 'running'),
             unpausedRun(workUnits.runId),
             or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),

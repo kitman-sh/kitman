@@ -339,12 +339,14 @@ describe('harness adapters', () => {
 
     expect(launch).toMatchObject({
       binary: 'agy',
-      args: ['--dangerously-skip-permissions', '--model', 'gemini-4-neon', '--effort', 'medium'],
-      env: { HOME: '/run/kitman' },
+      // gemini-4-neon rejects --effort, so effortArgs are omitted for it.
+      args: ['--dangerously-skip-permissions', '--model', 'gemini-4-neon'],
+      env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: '300K', HOME: '/run/kitman' },
       ownHome: {
         path: '/run/kitman',
         source: '/home/r',
         own: ['.gemini', '.agents'],
+        directories: ['/run/kitman/.gemini/antigravity/conversations'],
         copies: [
           {
             path: '/run/kitman/.gemini/antigravity-cli/cache/onboarding.json',
@@ -357,6 +359,18 @@ describe('harness adapters', () => {
         ]
       }
     })
+
+    const withEffort = resolveHarnessLaunch({
+      adapter,
+      model: 'gemini-3-pro',
+      effort: 'medium',
+      mcp,
+      configDir: '/run/kitman',
+      home: '/home/r',
+      workspace: '/work/tree'
+    })
+
+    expect(withEffort.args).toEqual(['--dangerously-skip-permissions', '--model', 'gemini-3-pro', '--effort', 'medium'])
     // It starts a server with its own environment and expands no variable in this file.
     expect(launch.files).toEqual([
       {

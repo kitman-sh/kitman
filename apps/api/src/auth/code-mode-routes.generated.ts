@@ -130,6 +130,7 @@ export const generatedCodeModeRoutes: {
   "GET /v1/workspaces/{}/missions/{}/tasks": {"operation":"missions.tasks","readOnly":true},
   "GET /v1/workspaces/{}/missions/{}/updates": {"operation":"missions.updates.list","readOnly":true},
   "GET /v1/workspaces/{}/missions/{}/updates/autopost": {"operation":"missions.updates.autopostStatus","readOnly":true},
+  "GET /v1/workspaces/{}/model-routing": {"operation":"workspaces.modelRouting","readOnly":true},
   "GET /v1/workspaces/{}/my-tasks/assigned": {"operation":"myTasks.assigned","readOnly":true},
   "GET /v1/workspaces/{}/my-tasks/created": {"operation":"myTasks.created","readOnly":true},
   "GET /v1/workspaces/{}/my-tasks/subscribed": {"operation":"myTasks.subscribed","readOnly":true},

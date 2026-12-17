@@ -672,4 +672,43 @@ describe('the Runner updater, when Kitman refuses its client protocol', () => {
       })
     )
   )
+
+  it.effect('checks version against the manifest before downloading the binary', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const notNewer = yield* installed(home, runnerRelease(apiUrl, 'v1.2.0'))
+
+        const sameVersionUpdater = runnerUpdater({
+          apiUrl,
+          runnerId: 'runner-1',
+          platform,
+          inFlight: Effect.succeed(0),
+          version: 'v1.2.0'
+        })
+
+        yield* sameVersionUpdater.updateRequired.pipe(withFetch(notNewer.fetch))
+        expect(notNewer.fetched).toEqual([`${apiUrl}/v1/runner-release`])
+      })
+    )
+  )
+
+  it.effect('checks release channel against the manifest before downloading the binary', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const rcRelease = yield* installed(home, runnerRelease(apiUrl, 'v1.3.0-rc.1'))
+
+        const stableChannelUpdater = runnerUpdater({
+          apiUrl,
+          runnerId: 'runner-1',
+          platform,
+          inFlight: Effect.succeed(0),
+          version: 'v1.2.0',
+          releaseChannel: () => 'stable'
+        })
+
+        yield* stableChannelUpdater.updateRequired.pipe(withFetch(rcRelease.fetch))
+        expect(rcRelease.fetched).toEqual([`${apiUrl}/v1/runner-release`])
+      })
+    )
+  )
 })

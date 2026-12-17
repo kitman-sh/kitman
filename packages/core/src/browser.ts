@@ -104,3 +104,45 @@ export type {
   MissionReleaseResult,
   MissionRepository
 } from './mission-delivery'
+
+export {
+  buildRoutingPreview,
+  CatalogModel,
+  CuratedModelCatalogue,
+  CustomModelEntry,
+  defaultWorkspaceModelRoutingPolicy,
+  DomainSource,
+  DomainSources,
+  effectiveModelCatalogue,
+  inferWorkDomain,
+  ModelProvider,
+  ModelProviders,
+  ModelRoutingChoice,
+  ModelTier,
+  ModelTiers,
+  providerOfChoice,
+  resolveRoutingRole,
+  routeModelChoices,
+  RoutingAvailabilityStatus,
+  RoutingAvailabilityStatuses,
+  RoutingPosture,
+  RoutingPostures,
+  RoutingRole,
+  RoutingRoles,
+  StepRoutingProvenance,
+  StepRoutingSource,
+  StepRoutingSources,
+  WorkDomain,
+  WorkDomains,
+  WorkspaceModelRoutingPolicy
+} from './model-routing'
+
+export type {
+  BuildRoutingPreviewInput,
+  InferredWorkDomain,
+  InferWorkDomainInput,
+  RouteModelChoicesInput,
+  RouteModelChoicesResult,
+  RoutingPreviewCell,
+  RoutingPreviewMatrix
+} from './model-routing'

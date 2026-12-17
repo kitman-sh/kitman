@@ -158,19 +158,26 @@ type ProfileSource = {
  */
 export const profileAtBase = (source: ProfileSource, checkouts: RunCheckouts) =>
   Effect.gen(function* () {
-    const at = (baseRevision?: string) =>
-      checkouts.checkout(
-        {
-          runId: source.runId,
-          id: `${source.id}-profile`,
-          ...(baseRevision === undefined ? undefined : { baseRevision })
-        },
-        source.repoBinding
+    const readAt = (baseRevision?: string) =>
+      Effect.scoped(
+        Effect.flatMap(
+          checkouts.checkout(
+            {
+              runId: source.runId,
+              id: `${source.id}-profile`,
+              ...(baseRevision === undefined ? undefined : { baseRevision })
+            },
+            source.repoBinding,
+            undefined,
+            { seed: false, removeOnClose: true }
+          ),
+          worktree => readRepositoryProfile(worktree, source.repoBinding.pathPrefix)
+        )
       )
 
-    const atBase = yield* Effect.exit(at(source.baseline))
+    const atBase = yield* Effect.exit(readAt(source.baseline))
 
-    if (Exit.isSuccess(atBase)) return yield* readRepositoryProfile(atBase.value, source.repoBinding.pathPrefix)
+    if (Exit.isSuccess(atBase)) return atBase.value
 
     const { baseline } = source
 
@@ -191,7 +198,7 @@ export const profileAtBase = (source: ProfileSource, checkouts: RunCheckouts) =>
 
     if (!gone) return yield* Effect.failCause(atBase.cause)
 
-    return yield* readRepositoryProfile(yield* at(), source.repoBinding.pathPrefix)
+    return yield* readAt()
   })
 
 /** A check with the file it comes from. */

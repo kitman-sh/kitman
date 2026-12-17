@@ -20,7 +20,7 @@ import {
   stepAttempts,
   workUnits
 } from '@kitman/db'
-import { and, asc, eq, isNull, lte, sql } from 'drizzle-orm'
+import { and, asc, eq, isNotNull, isNull, lte, sql } from 'drizzle-orm'
 import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -141,7 +141,8 @@ const refusalReason = (exit: JsonValue) =>
     return Option.isSome(error) ? error.value.message : 'it did not decode'
   })
 
-const wakeWhere = (now: Date) => and(eq(workUnits.status, 'active'), lte(workUnits.wakeAt, now))
+const wakeWhere = (now: Date) =>
+  and(sql`${workUnits.status} = 'active'`, isNotNull(workUnits.wakeAt), lte(workUnits.wakeAt, now))
 
 /** Wakes the Runners of each Workspace where a quota reset gave an agent Step a choice back, and sets its next wake. */
 const wakeAtResets = (tx: Transaction, now: Date) =>

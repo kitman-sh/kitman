@@ -1068,6 +1068,13 @@ async function submitAction() {
                 />
               </section>
             </template>
+            <template v-if="section.id === 'model-routing'">
+              <SettingsWorkspaceModelRouting
+                v-if="selectedWorkspaceId"
+                :workspace-id="selectedWorkspaceId"
+                :can-change="workspaceAdmin"
+              />
+            </template>
             <template v-if="section.id === 'boundaries'">
               <SettingsAgentBoundaries
                 v-if="selectedWorkspaceId && !routeTeam.pending.value"

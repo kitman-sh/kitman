@@ -29,7 +29,11 @@ const providerOrder: readonly SignInProvider[] = ['gitlab', 'github']
 
 const orderedProviders = computed(() => providerOrder.filter(provider => providers.value?.includes(provider)))
 
-const lastProvider = useCookie<SignInProvider | null>('kitman:sign-in-provider', { default: () => null, sameSite: 'lax' })
+const lastProvider = useCookie<SignInProvider | null>('kitman:sign-in-provider', {
+  default: () => null,
+  sameSite: 'lax',
+  secure: requestUrl.protocol === 'https:'
+})
 
 const returnedError = computed(() => RuntimeType.isString(route.query.error))
 

@@ -19,7 +19,9 @@ import {
   HerdrCoreIncompatible,
   HerdrCoreMissing,
   HerdrCoreRpcError,
-  herdrCoreLayer
+  herdrCoreLayer,
+  type HerdrCoreConnection,
+  type HerdrCoreValue
 } from './herdr-core-connection'
 import { makeFakeHerdrCore } from './herdr-core-connection.test-support'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
@@ -102,12 +104,42 @@ beforeAll(() =>
   })
 )
 
+const runScopedTerminal = (
+  core: HerdrCoreValue,
+  connection: HerdrCoreConnection,
+  input: Parameters<HerdrCoreConnection['run']>[0]
+) =>
+  Effect.acquireRelease(connection.run(input), terminal =>
+    Effect.scoped(
+      core.connect.pipe(
+        Effect.flatMap(cleanup =>
+          Effect.ignore(cleanup.kill(terminal.address)).pipe(
+            Effect.andThen(Effect.ignore(cleanup.rm(terminal.address)))
+          )
+        ),
+        Effect.ignore
+      )
+    )
+  )
+
 // The last real-leg case stops the session's core; this catches a run that skipped or failed before it.
 afterAll(() =>
   Effect.runPromise(
     Effect.gen(function* () {
-      if (realCoreReachable && (yield* sessionSockets(suiteSession)).length > 0)
-        yield* runCommand('herdr-core', ['server', 'stop'], { env: { HC_SESSION: suiteSession } })
+      if (realCoreReachable && (yield* sessionSockets(suiteSession)).length > 0) {
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const connection = yield* (yield* HerdrCore).connect
+            const leftovers = yield* connection.list({ all: true })
+
+            for (const terminal of leftovers) {
+              yield* Effect.ignore(connection.kill(terminal.address))
+              yield* Effect.ignore(connection.rm(terminal.address))
+            }
+          }).pipe(Effect.provide(realLeg.layer), Effect.ignore)
+        )
+        yield* Effect.ignore(runCommand('herdr-core', ['server', 'stop'], { env: { HC_SESSION: suiteSession } }))
+      }
     }).pipe(Effect.provide(BunServices.layer))
   )
 )
@@ -115,11 +147,17 @@ afterAll(() =>
 describe.each(realCoreReachable ? [realLeg, fakeLeg] : [fakeLeg])('herdr-core connection against the $name', leg => {
   it.live('lists a terminal by label with its argv, cwd, env and labels until it is removed', () =>
     Effect.gen(function* () {
-      const connection = yield* (yield* HerdrCore).connect
+      const core = yield* HerdrCore
+      const connection = yield* core.connect
       const labels = caseLabels()
-      const other = yield* connection.run({ argv: stubArgv(), labels: caseLabels(), noParent: true })
 
-      const started = yield* connection.run({
+      const other = yield* runScopedTerminal(core, connection, {
+        argv: stubArgv(),
+        labels: caseLabels(),
+        noParent: true
+      })
+
+      const started = yield* runScopedTerminal(core, connection, {
         argv: stubArgv(),
         cwd: stubCwd,
         env: { STUB_TITLE: 'title-from-env' },
@@ -148,7 +186,7 @@ describe.each(realCoreReachable ? [realLeg, fakeLeg] : [fakeLeg])('herdr-core co
       const core = yield* HerdrCore
       const connection = yield* core.connect
       const labels = caseLabels()
-      const started = yield* connection.run({ argv: stubArgv(), labels, noParent: true })
+      const started = yield* runScopedTerminal(core, connection, { argv: stubArgv(), labels, noParent: true })
 
       yield* connection.wait(started.address, { timeoutSeconds: 10 })
 
@@ -186,7 +224,7 @@ describe.each(realCoreReachable ? [realLeg, fakeLeg] : [fakeLeg])('herdr-core co
       const main = yield* core.connect
       const waiting = yield* core.connect
       const labels = caseLabels()
-      const started = yield* main.run({ argv: stubArgv(), labels, noParent: true })
+      const started = yield* runScopedTerminal(core, main, { argv: stubArgv(), labels, noParent: true })
       let waitEnded = false
 
       yield* waiting
@@ -204,9 +242,20 @@ describe.each(realCoreReachable ? [realLeg, fakeLeg] : [fakeLeg])('herdr-core co
 
   it.live('ends a stub that ignores the stop key with interrupt then kill, and cannot remove it twice', () =>
     Effect.gen(function* () {
-      const connection = yield* (yield* HerdrCore).connect
-      const stopping = yield* connection.run({ argv: stubArgv(), labels: caseLabels(), noParent: true })
-      const ignoring = yield* connection.run({ argv: stubArgv('--ignore-stop'), labels: caseLabels(), noParent: true })
+      const core = yield* HerdrCore
+      const connection = yield* core.connect
+
+      const stopping = yield* runScopedTerminal(core, connection, {
+        argv: stubArgv(),
+        labels: caseLabels(),
+        noParent: true
+      })
+
+      const ignoring = yield* runScopedTerminal(core, connection, {
+        argv: stubArgv('--ignore-stop'),
+        labels: caseLabels(),
+        noParent: true
+      })
 
       for (const terminal of [stopping, ignoring]) {
         yield* connection.wait(terminal.address, { timeoutSeconds: 10 })
@@ -234,7 +283,7 @@ describe.each(realCoreReachable ? [realLeg, fakeLeg] : [fakeLeg])('herdr-core co
       const core = yield* HerdrCore
       const connection = yield* core.connect
       const labels = caseLabels()
-      const started = yield* connection.run({ argv: stubArgv(), labels, noParent: true })
+      const started = yield* runScopedTerminal(core, connection, { argv: stubArgv(), labels, noParent: true })
 
       yield* connection.wait(started.address, { timeoutSeconds: 10 })
 

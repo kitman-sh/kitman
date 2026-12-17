@@ -69,7 +69,7 @@ const browserAuthSession = {
   expiresAt: '2099-01-01T00:00:00.000Z'
 }
 
-const LiveSubscriptionWatchdogIntervalMsForTest = 5_000
+const LiveSubscriptionWatchdogIntervalMsForTest = 30_000
 
 type LiveTokenPayload = { readonly [claim: string]: JsonValue }
 
@@ -703,7 +703,7 @@ describe('KitmanLiveSession', () => {
         expect(calls.sessionLookups).toBe(2)
         browserAuthSessions.splice(0, browserAuthSessions.length)
 
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(4_999))
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(LiveSubscriptionWatchdogIntervalMsForTest - 1))
         expect(disposeCount).toBe(0)
         yield* Effect.promise(() => vi.advanceTimersByTimeAsync(1))
 

@@ -1,5 +1,6 @@
 import type { AgentSandboxNetwork } from './agent-sandbox-policy'
 import type { AgentFallback } from './loop'
+import type { RoutingRole, WorkDomain } from './model-routing'
 
 /** Where a Loop or Agent version lives, nearest first. */
 export const LoopLayers = ['team', 'workspace'] as const
@@ -46,6 +47,10 @@ export type AgentChoice = Partial<AgentFallback>
  */
 export type AgentFields = {
   readonly instructions?: string
+  /** Semantic routing role for dynamic model selection. */
+  readonly role?: RoutingRole
+  /** Inherent work domain for dynamic model selection. */
+  readonly domain?: WorkDomain
   readonly harness?: string
   readonly model?: string
   readonly effort?: AgentEffort

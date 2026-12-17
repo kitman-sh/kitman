@@ -110,7 +110,9 @@ export const offerResume = (tx: Transaction, runId: string, now: Date) =>
     const [active] = yield* tx
       .select()
       .from(workUnits)
-      .where(and(eq(workUnits.runId, runId), eq(workUnits.kind, 'orchestration'), eq(workUnits.status, 'active')))
+      .where(
+        and(eq(workUnits.runId, runId), sql`${workUnits.kind} = 'orchestration'`, sql`${workUnits.status} = 'active'`)
+      )
       .for('update')
       .limit(1)
 
