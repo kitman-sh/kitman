@@ -523,6 +523,17 @@
                     }
                   ]
                 },
+                "domain": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": ["frontend", "design", "backend", "devops", "performance", "general"]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "hold": {
                   "type": "boolean"
                 }
@@ -688,6 +699,10 @@
             "items": {
               "type": "string"
             }
+          },
+          "domain": {
+            "type": "string",
+            "enum": ["frontend", "design", "backend", "devops", "performance", "general"]
           },
           "outcome": {
             "type": "string",

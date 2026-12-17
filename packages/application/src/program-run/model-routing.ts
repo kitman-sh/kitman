@@ -1,4 +1,5 @@
 import {
+  extractTaskPaths,
   inferWorkDomain,
   providerOfChoice,
   resolveRoutingRole,
@@ -14,7 +15,16 @@ import {
   type WorkDomain,
   type WorkspaceModelRoutingPolicy
 } from '@kitman/core'
-import { kitVersions, organizations, repoBindings, runs, stepAttempts, type ProgramStepLaunch } from '@kitman/db'
+import {
+  kitVersions,
+  organizations,
+  repoBindings,
+  runs,
+  stepAttempts,
+  taskLabelNames,
+  tasks,
+  type ProgramStepLaunch
+} from '@kitman/db'
 import { and, desc, eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from '../program-journal'
@@ -149,30 +159,49 @@ const repoMarkersOf = (
   return markers.length === 0 ? undefined : markers
 }
 
+export interface StepRoutingTaskContext {
+  readonly domain?: WorkDomain | null
+  readonly title?: string | null
+  readonly description?: string | null
+  readonly acceptanceCriteria?: readonly string[] | null
+  readonly labels?: readonly string[] | null
+}
+
 export interface ResolveStepRoutingInput {
   readonly policy: WorkspaceModelRoutingPolicy
   readonly agent?: ResolvedAgent | undefined
   readonly agentId?: string | undefined
   readonly role?: string | undefined
   readonly explicitDomain?: WorkDomain | undefined
+  readonly task?: StepRoutingTaskContext | undefined
   readonly priorAttempts: readonly PriorStepAttempt[]
   readonly runId: string
   readonly repo?: { readonly name?: string | null; readonly pathPrefix?: string | null } | undefined
 }
 
 /**
- * Pure step routing resolution: infers work domain from explicit -> agent -> prior changedPaths -> repo markers ->
- * general, detects cross-vendor authoring provider for reviewer/judge roles, and invokes `routeModelChoices`.
+ * Pure step routing resolution: infers work domain from explicit (Step or Task domain) -> agent -> prior changedPaths ->
+ * task labels -> task text paths -> repo markers -> general, detects cross-vendor authoring provider for reviewer/judge
+ * roles, and invokes `routeModelChoices`.
  */
 export const resolveStepRouting = (input: ResolveStepRoutingInput): RouteModelChoicesResult => {
   const routingRole = resolveRoutingRole(input.agent?.id ?? input.agentId ?? input.role, input.agent?.role)
   const changedPaths = collectChangedPaths(input.priorAttempts, input.runId)
   const repoMarkers = repoMarkersOf(input.repo)
+  const explicit = input.explicitDomain ?? input.task?.domain ?? undefined
+  const taskLabels = input.task?.labels ?? undefined
+
+  const taskPaths =
+    input.task === undefined
+      ? undefined
+      : extractTaskPaths([input.task.title, input.task.description, ...(input.task.acceptanceCriteria ?? [])])
 
   const inferred = inferWorkDomain({
-    ...(input.explicitDomain === undefined ? undefined : { explicit: input.explicitDomain }),
+    ...(explicit === undefined ? undefined : { explicit }),
     ...(input.agent?.domain === undefined ? undefined : { agentDomain: input.agent.domain }),
     ...(changedPaths.length === 0 ? undefined : { changedPaths }),
+    ...(taskLabels === undefined || taskLabels.length === 0 ? undefined : { taskLabels }),
+    ...(taskPaths === undefined || taskPaths.length === 0 ? undefined : { taskPaths }),
     ...(repoMarkers === undefined ? undefined : { repoMarkers })
   })
 
@@ -196,7 +225,7 @@ export const resolveStepRouting = (input: ResolveStepRoutingInput): RouteModelCh
 export interface ResolveRunStepRoutingInput {
   readonly run: Pick<
     typeof runs.$inferSelect,
-    'id' | 'workspaceId' | 'repoBindingId' | 'parentRunId' | 'continuesRunId'
+    'id' | 'workspaceId' | 'taskId' | 'repoBindingId' | 'parentRunId' | 'continuesRunId'
   >
   readonly agent?: ResolvedAgent | undefined
   readonly agentId?: string | undefined
@@ -237,6 +266,21 @@ export const resolveRunStepRouting = (
       .where(and(inArray(stepAttempts.runId, relatedRunIds), eq(stepAttempts.status, 'completed')))
       .orderBy(desc(stepAttempts.completedAt), desc(stepAttempts.createdAt), desc(stepAttempts.id))
 
+    const [task] =
+      input.run.taskId === null
+        ? []
+        : yield* tx
+            .select({
+              domain: tasks.domain,
+              title: tasks.title,
+              description: tasks.description,
+              acceptanceCriteria: tasks.acceptanceCriteriaJson,
+              labels: taskLabelNames
+            })
+            .from(tasks)
+            .where(eq(tasks.id, input.run.taskId))
+            .limit(1)
+
     const [repo] =
       input.run.repoBindingId === null
         ? []
@@ -252,6 +296,7 @@ export const resolveRunStepRouting = (
       agentId: input.agentId,
       role: input.role,
       explicitDomain: input.explicitDomain,
+      task,
       priorAttempts,
       runId: input.run.id,
       repo

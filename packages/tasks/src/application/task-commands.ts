@@ -38,6 +38,7 @@ import {
   SnoozeTask,
   TaskBatchFailed,
   TaskChanged,
+  TaskDomain,
   TaskId,
   TaskNotFound,
   TaskRelation,
@@ -95,6 +96,8 @@ export const TaskCreate = Schema.Struct({
   promise: Schema.optionalKey(Schema.String),
   /** The cases the Task does not handle. */
   outOfScope: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Primary work domain for dynamic model selection. */
+  domain: Schema.optionalKey(TaskDomain),
   /** The Team's default state when left out. */
   stateId: Schema.optionalKey(WorkflowStateId),
   priority: Schema.optionalKey(Priority),
@@ -124,7 +127,9 @@ export const TaskEdit = Schema.Struct({
   expectedRevision: Schema.optionalKey(Schema.Int),
   acceptanceCriteria: Schema.optionalKey(Schema.Array(Schema.String)),
   promise: Schema.optionalKey(Schema.String),
-  outOfScope: Schema.optionalKey(Schema.Array(Schema.String))
+  outOfScope: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Null removes the domain. */
+  domain: Schema.optionalKey(Schema.NullOr(TaskDomain))
 }).check(
   Schema.makeFilter(
     edit =>
@@ -224,6 +229,7 @@ type NewTask = {
   readonly acceptanceCriteria?: readonly string[]
   readonly promise?: string
   readonly outOfScope?: readonly string[]
+  readonly domain?: TaskDomain
   /** The Team's default state when left out. */
   readonly stateId?: WorkflowStateId
   readonly priority?: Priority
@@ -834,7 +840,8 @@ export const TaskCommandsLive = Layer.effect(
                 ? undefined
                 : { acceptanceCriteria: input.acceptanceCriteria }),
               ...(input.promise === undefined ? undefined : { promise: input.promise }),
-              ...(input.outOfScope === undefined ? undefined : { outOfScope: input.outOfScope })
+              ...(input.outOfScope === undefined ? undefined : { outOfScope: input.outOfScope }),
+              ...(input.domain === undefined ? undefined : { domain: input.domain })
             })
         )
       }),

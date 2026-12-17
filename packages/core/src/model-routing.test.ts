@@ -5,6 +5,7 @@ import {
   CatalogModel,
   CuratedModelCatalogue,
   defaultWorkspaceModelRoutingPolicy,
+  extractTaskPaths,
   inferWorkDomain,
   providerOfChoice,
   resolveRoutingRole,
@@ -192,6 +193,83 @@ describe('inferWorkDomain', () => {
       domain: 'backend',
       source: 'repo'
     })
+  })
+
+  test('supports deterministic taskLabels and taskPaths in strict precedence order', () => {
+    // changedPaths outranks taskLabels and taskPaths
+    expect(
+      inferWorkDomain({
+        changedPaths: ['apps/api/src/index.ts'],
+        taskLabels: ['frontend'],
+        taskPaths: ['apps/web/src/App.vue'],
+        repoDomain: 'devops'
+      })
+    ).toEqual({ domain: 'backend', source: 'paths' })
+
+    // taskLabels outranks taskPaths and repo
+    expect(
+      inferWorkDomain({
+        taskLabels: ['bug', 'domain:frontend'],
+        taskPaths: ['apps/api/src/index.ts'],
+        repoDomain: 'devops'
+      })
+    ).toEqual({ domain: 'frontend', source: 'task-label' })
+
+    // Non-domain labels fall through to taskPaths
+    expect(
+      inferWorkDomain({
+        taskLabels: ['bug', 'p1', 'needs-review'],
+        taskPaths: ['packages/db/src/schema/kitman.ts', 'apps/api/src/routes/tasks.ts'],
+        repoDomain: 'devops'
+      })
+    ).toEqual({ domain: 'backend', source: 'task-paths' })
+
+    // Mixed domain labels yield general
+    expect(inferWorkDomain({ taskLabels: ['frontend', 'backend'] })).toEqual({
+      domain: 'general',
+      source: 'task-label'
+    })
+
+    // taskPaths outranks repoDomain/repoMarkers
+    expect(
+      inferWorkDomain({
+        taskPaths: ['deploy/helm/values.yaml'],
+        repoDomain: 'frontend',
+        repoMarkers: ['apps/web/App.vue']
+      })
+    ).toEqual({ domain: 'devops', source: 'task-paths' })
+
+    // Unclassified taskPaths fall through to repo
+    expect(
+      inferWorkDomain({
+        taskPaths: ['README.md'],
+        repoDomain: 'performance'
+      })
+    ).toEqual({ domain: 'performance', source: 'repo' })
+  })
+})
+
+describe('extractTaskPaths', () => {
+  test('extracts classified file/module paths from task text while ignoring URLs and prose', () => {
+    const paths = extractTaskPaths([
+      'Fix modal focus in `apps/web/app/components/TaskModal.vue`',
+      'See https://example.com/apps/api/v1 and update components/Button.tsx + styles/modal.css.',
+      'Ensure `Dockerfile` and packages/db/migrations/001.sql stay untouched? Wait: only mention what is relevant.'
+    ])
+
+    expect(paths).toEqual([
+      'apps/web/app/components/TaskModal.vue',
+      'components/Button.tsx',
+      'styles/modal.css',
+      'Dockerfile',
+      'packages/db/migrations/001.sql'
+    ])
+  })
+
+  test('returns empty array for prose with no recognizable domain paths', () => {
+    expect(extractTaskPaths(['Improve onboarding copy', 'Check https://kitman.sh/docs/api', null, undefined])).toEqual(
+      []
+    )
   })
 })
 

@@ -622,6 +622,10 @@
             "required": ["changeRequestId"],
             "additionalProperties": true
           },
+          "domain": {
+            "type": "string",
+            "enum": ["frontend", "design", "backend", "devops", "performance", "general"]
+          },
           "prompt": {
             "type": "string"
           },

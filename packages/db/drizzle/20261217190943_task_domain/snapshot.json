@@ -1,0 +1,76 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "3523dc1f-c569-4ed6-9557-e29c2b661d98",
+  "prevIds": [
+    "3d3b2bce-0aaf-44e8-957c-dee749404c65"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "tasks",
+        "domain"
+      ],
+      "writes": [
+        "s|col|public.tasks.domain",
+        "n|col|public.tasks.domain",
+        "e|col|public.tasks.domain"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "tasks"
+      ],
+      "writes": [
+        "s|ck|public.tasks.tasks_domain_check",
+        "n|ck|public.tasks.tasks_domain_check",
+        "e|ck|public.tasks.tasks_domain_check",
+        "n|con|public.tasks.tasks_domain_check"
+      ],
+      "reads": [
+        "n|tbl|public.tasks",
+        "n|sch|public",
+        "n|col|public.tasks.domain"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "domain",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "tasks",
+        "name": "tasks_domain_check",
+        "value": "\"domain\" IN ('frontend', 'design', 'backend', 'devops', 'performance', 'general')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

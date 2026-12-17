@@ -257,13 +257,15 @@ export type TaskChange =
 export const applyTaskChange = (task: TeamTask, change: TaskChange): TeamTask => {
   switch (change.kind) {
     case 'edit': {
-      const { expectedRevision: _, description, promise, ...edit } = change.edit
+      const { expectedRevision: _, description, promise, domain, ...edit } = change.edit
       const { description: __, ...undescribed } = task
       const described = description === undefined ? task : description === '' ? undescribed : { ...task, description }
       const { promise: ___, ...unpromised } = described
+      const promised = promise === undefined ? described : promise === '' ? unpromised : { ...described, promise }
+      const { domain: ____, ...undomained } = promised
 
       return {
-        ...(promise === undefined ? described : promise === '' ? unpromised : { ...described, promise }),
+        ...(domain === undefined ? promised : domain === null ? undomained : { ...promised, domain }),
         ...edit
       }
     }

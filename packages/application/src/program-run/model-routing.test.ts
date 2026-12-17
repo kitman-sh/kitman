@@ -196,6 +196,80 @@ describe('dynamic step routing and domain inference', () => {
     expect(fromRepo.provenance.domainSource).toBe('repo')
   })
 
+  test('routes Step 1 from Task domain, Task labels, and Task text paths without prior changedPaths', () => {
+    // Task explicit domain routes immediately on Step 1
+    const fromTaskDomain = resolveStepRouting({
+      policy: defaultWorkspaceModelRoutingPolicy,
+      agent: { id: 'implementer', role: 'implementer' },
+      task: {
+        domain: 'backend',
+        title: 'Add routing column',
+        labels: ['frontend']
+      },
+      runId: 'run-1',
+      priorAttempts: []
+    })
+
+    expect(fromTaskDomain.provenance).toMatchObject({
+      domain: 'backend',
+      domainSource: 'explicit'
+    })
+    expect(fromTaskDomain.choices[0]).toMatchObject({ harness: 'antigravity', model: 'gemini-4-neon' })
+
+    // Step explicitDomain overrides task.domain
+    const stepOverridesTask = resolveStepRouting({
+      policy: defaultWorkspaceModelRoutingPolicy,
+      agent: { id: 'implementer', role: 'implementer' },
+      explicitDomain: 'frontend',
+      task: { domain: 'backend' },
+      runId: 'run-1',
+      priorAttempts: []
+    })
+
+    expect(stepOverridesTask.provenance).toMatchObject({
+      domain: 'frontend',
+      domainSource: 'explicit'
+    })
+
+    // Existing Task without domain infers from labels
+    const fromTaskLabels = resolveStepRouting({
+      policy: defaultWorkspaceModelRoutingPolicy,
+      agent: { id: 'implementer', role: 'implementer' },
+      task: {
+        domain: null,
+        title: 'Fix button alignment',
+        labels: ['p1', 'frontend']
+      },
+      runId: 'run-1',
+      priorAttempts: []
+    })
+
+    expect(fromTaskLabels.provenance).toMatchObject({
+      domain: 'frontend',
+      domainSource: 'task-label'
+    })
+
+    // Existing Task without domain or domain labels infers from paths mentioned in title/description/criteria
+    const fromTaskPaths = resolveStepRouting({
+      policy: defaultWorkspaceModelRoutingPolicy,
+      agent: { id: 'implementer', role: 'implementer' },
+      task: {
+        domain: null,
+        title: 'Update migration in packages/db/src/schema/kitman.ts',
+        description: 'Expose field in apps/api/src/routes/tasks.ts',
+        acceptanceCriteria: ['Add SQL migration under packages/db/migrations/001.sql'],
+        labels: ['bug']
+      },
+      runId: 'run-1',
+      priorAttempts: []
+    })
+
+    expect(fromTaskPaths.provenance).toMatchObject({
+      domain: 'backend',
+      domainSource: 'task-paths'
+    })
+  })
+
   test('applies workspace policy posture, disabled harnesses, and role overrides', () => {
     const lowEffort = resolveStepRouting({
       policy: { ...defaultWorkspaceModelRoutingPolicy, posture: 'balanced' },

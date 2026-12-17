@@ -96,6 +96,8 @@ export { converse, type Conversation, ConversationSettled, type Ended, type Subm
 
 export { ConversationGrant, ConversationGrantSubject } from '@kitman/core/conversation'
 
+export { WorkDomain, WorkDomains } from '@kitman/core'
+
 export * from './green'
 
 export {

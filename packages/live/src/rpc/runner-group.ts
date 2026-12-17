@@ -25,6 +25,7 @@ import {
   HeldConstraints,
   ResolvedChecks,
   TranscriptAppendEntry,
+  WorkDomain,
   WorkUnitClaimInput,
   WorkUnitClaimResult,
   WorkUnitCompletion,
@@ -401,7 +402,9 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       /** The merged ChangeRequest whose change the Runner applies to the checkout, or reverts, before any agent starts. */
       applyChange: Schema.optionalKey(
         Schema.Struct({ changeRequestId: Schema.String, revert: Schema.optionalKey(Schema.Boolean) })
-      )
+      ),
+      /** Explicit work domain override for dynamic model routing. */
+      domain: Schema.optionalKey(WorkDomain)
     },
     success: Schema.Struct({ stepAttemptId: Schema.String }),
     error: RunnerRpcError

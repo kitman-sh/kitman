@@ -3,7 +3,8 @@ import {
   ChangeRequestResult,
   LoopOutcome,
   MergedFinding,
-  ResolvedDeliveryTarget
+  ResolvedDeliveryTarget,
+  WorkDomain
 } from '@kitman-sh/sdk/loop'
 import * as Schema from 'effect/Schema'
 import * as Struct from 'effect/Struct'
@@ -46,6 +47,10 @@ export const BuildInput = Schema.Struct({
   outcome: Schema.optional(LoopOutcome).annotate({
     description:
       'The Outcome the change must prove, such as feature or bug; read from the Task or the words when left out.'
+  }),
+  domain: Schema.optional(WorkDomain).annotate({
+    description:
+      'Primary work domain of the change (frontend, design, backend, devops, performance, general); overrides automatic inference when set.'
   }),
   maxRounds: Schema.optional(Schema.Int).annotate({
     description: 'Review rounds before the rally stops; 3 when left out.'

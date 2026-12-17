@@ -1,3 +1,4 @@
+import { WorkDomain } from '@kitman/core'
 import { DeployRef, DeployStatus, DeployTargetName, DeployTargetRunning, runsDeployedTag } from '@kitman/core/deploy'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { MergedChangeRequest, RecordedRevert } from '@kitman/core/revert'
@@ -217,6 +218,7 @@ export const FollowUpRequest = Schema.Struct({
   acceptanceCriteria: Schema.Array(Schema.String),
   promise: Schema.optionalKey(Schema.String),
   outOfScope: Schema.optionalKey(Schema.Array(Schema.String)),
+  domain: Schema.optionalKey(WorkDomain),
   outcome: Schema.optionalKey(LoopOutcome),
   /** What a call does with an open follow-up of its identity: `keep` it as it is, or `add_criteria` it lacks. */
   existing: Schema.optionalKey(Schema.Literals(['keep', 'add_criteria']))

@@ -43,8 +43,8 @@ const efforts = new Map([
   ['reviewer', 'high'],
   ['writer', 'medium'],
   ['pm', 'high'],
-  // These extend another of the Kit's Agents and take its effort, but for the planned-implementer's own.
-  ['planned-implementer', 'low'],
+  // These extend another of the Kit's Agents and take its effort.
+  ['planned-implementer', 'medium'],
   ['code-reviewer', 'high'],
   ['quality-reviewer', 'high'],
   ['plan-reviewer', 'high'],
@@ -172,7 +172,7 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
     }
   })
 
-  it('resolves the implement Step of a plan-reviewed Task at low effort and its other Steps at medium, until a Team replaces the Agent', async () => {
+  it('resolves the implement Step of a plan-reviewed Task and its other Steps at medium effort, until a Team replaces the Agent', async () => {
     const build = await run(KitmanDb.use(db => programLoopDetail(db, { workspaceId, loop: 'build' })))
     const agents: Readonly<Record<string, string>> = build?.agents ?? {}
 
@@ -189,7 +189,7 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
         )
       )?.agent
 
-    expect(await resolved('planned-implementer')).toMatchObject({ role: 'implementer', effort: 'low' })
+    expect(await resolved('planned-implementer')).toMatchObject({ role: 'implementer', effort: 'medium' })
     expect(await resolved('implementer')).toMatchObject({ role: 'implementer', effort: 'medium' })
 
     await run(
@@ -201,7 +201,7 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
           digest: built.digest,
           declarations: {
             loops: [],
-            agents: { 'planned-implementer': { extends: 'planned-implementer', effort: 'medium' } }
+            agents: { 'planned-implementer': { extends: 'planned-implementer', effort: 'high' } }
           },
           protocolVersion: built.protocolVersion,
           provenance: { clean: true },
@@ -211,8 +211,8 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
       )
     )
 
-    expect(await resolved('planned-implementer', teamId)).toMatchObject({ role: 'implementer', effort: 'medium' })
-    expect(await resolved('planned-implementer')).toMatchObject({ role: 'implementer', effort: 'low' })
+    expect(await resolved('planned-implementer', teamId)).toMatchObject({ role: 'implementer', effort: 'high' })
+    expect(await resolved('planned-implementer')).toMatchObject({ role: 'implementer', effort: 'medium' })
   })
 
   it('serves a Loop with its Agents by role and what starts it', async () => {

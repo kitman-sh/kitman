@@ -85,7 +85,7 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `tickets` | `({ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome? })[]` | yes |  |
+| `tickets` | `({ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain? })[]` | yes |  |
 | `missionId` | `string` | no | The Mission the Tasks are in. |
 
 | Outcome | Kind | Carries |
@@ -126,6 +126,7 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 | `words` | `string` | no | What to build; the Task when left out. |
 | `taskId` | `string` | no | The Task whose acceptance criteria the change answers. |
 | `outcome` | `'feature' \| 'bug' \| 'refactor' \| 'investigation' \| 'docs' \| 'migration' \| 'performance'` | no | The Outcome the change must prove. |
+| `domain` | `'frontend' \| 'design' \| 'backend' \| 'devops' \| 'performance' \| 'general'` | no | Primary work domain override for dynamic model routing. |
 | `continuing` | `{ changeRequestId, number, url, branch, targetBranch, defaultBranch?, revision?, lastRunId?, lastRunStatus?, lastRunSummary? }` | no | The earlier Run whose branch this one continues. |
 | `cases` | `string[]` | no | The Task's Out of scope list, which the implementer does not build. |
 | `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, whose name the implementer's checks may not take for another command. |
@@ -1034,6 +1035,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | --- | --- | --- | --- |
 | `words` | `string` | no | What to build; the Task when left out. |
 | `outcome` | `'feature' \| 'bug' \| 'refactor' \| 'investigation' \| 'docs' \| 'migration' \| 'performance'` | no | The Outcome the change must prove. |
+| `domain` | `'frontend' \| 'design' \| 'backend' \| 'devops' \| 'performance' \| 'general'` | no | Primary work domain override for dynamic model routing. |
 | `continuing` | `{ changeRequestId, number, url, branch, targetBranch, defaultBranch?, revision?, lastRunId?, lastRunStatus?, lastRunSummary? }` | no | The earlier Run whose branch this one continues. |
 
 | Outcome | Kind | Carries |
@@ -1427,11 +1429,11 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `tickets` | `({ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome? })[]` | yes |  |
+| `tickets` | `({ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain? })[]` | yes |  |
 | `revision` | `number` | yes |  |
 | `missionId` | `string` | no | The Mission the Tasks land in. |
 | `afterMerge` | `string[]` | no | Outcomes only visible once the work merges, which the Mission's gate Task gains as criteria. |
-| `planReviewed` | `boolean` | yes | Plan review passed the tickets, so each Task records it and its first Build runs at lower effort. |
+| `planReviewed` | `boolean` | yes | Plan review passed the tickets, so each Task records it and its first Build runs with the planned-implementer. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -1443,7 +1445,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome? }` | yes |  |
+| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain? }` | yes |  |
 | `head` | `{ repoBindingId, branch, revision, created? }` | yes | The integration branch and head it builds from. |
 | `taskId` | `string` | no | The ticket's Task; none when it got none. |
 | `steer` | `string` | no | A person's words for a retry of a failed ticket. |
@@ -1479,7 +1481,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome? }` | yes |  |
+| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain? }` | yes |  |
 | `head` | `{ repoBindingId, branch, revision, created? }` | yes | The integration branch and head it builds from. |
 | `taskId` | `string` | no | The ticket's Task; none when it got none. |
 | `steer` | `string` | no | A person's words for a retry of a failed ticket. |
@@ -1511,7 +1513,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome? }` | yes |  |
+| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain? }` | yes |  |
 | `failure` | `Failed` | yes |  |
 | `repoBindingId` | `string` | no | The ticket's RepoBinding; the Team's default when left out. |
 | `taskId` | `string` | no | The ticket's Task; none when it got none. |

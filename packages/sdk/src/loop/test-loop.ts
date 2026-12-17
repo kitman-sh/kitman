@@ -1,3 +1,4 @@
+import type { WorkDomain } from '@kitman/core'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Context from 'effect/Context'
 import * as Data from 'effect/Data'
@@ -449,6 +450,7 @@ type AgentLaunchRecord = {
   readonly mergeTarget?: string
   readonly applyChange?: ChangeToApply
   readonly questions?: 'refuse'
+  readonly domain?: WorkDomain
 }
 
 type ChildLaunchRecord = {
@@ -617,7 +619,8 @@ const scriptedHost = (
             ...(launch.secrets === undefined ? undefined : { secrets: launch.secrets }),
             ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
             ...(launch.applyChange === undefined ? undefined : { applyChange: launch.applyChange }),
-            ...(launch.questions === undefined ? undefined : { questions: launch.questions })
+            ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
+            ...(launch.domain === undefined ? undefined : { domain: launch.domain })
           })
         ),
         resolve(

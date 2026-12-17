@@ -48,7 +48,7 @@ export const StepRoutingSource = Schema.Literals(StepRoutingSources)
 
 export type StepRoutingSource = (typeof StepRoutingSource)['Type']
 
-export const DomainSources = ['explicit', 'agent', 'paths', 'repo', 'default'] as const
+export const DomainSources = ['explicit', 'agent', 'paths', 'task-label', 'task-paths', 'repo', 'default'] as const
 
 export const DomainSource = Schema.Literals(DomainSources)
 
@@ -434,10 +434,131 @@ const dominantDomainFromPaths = (paths: readonly string[]): WorkDomain | undefin
   return 'general'
 }
 
+const labelDomainAliases = new Map<string, Exclude<WorkDomain, 'general'>>([
+  ['frontend', 'frontend'],
+  ['front-end', 'frontend'],
+  ['ui', 'frontend'],
+  ['web', 'frontend'],
+  ['client', 'frontend'],
+  ['css', 'frontend'],
+  ['design', 'design'],
+  ['design-system', 'design'],
+  ['ux', 'design'],
+  ['brand', 'design'],
+  ['tokens', 'design'],
+  ['backend', 'backend'],
+  ['back-end', 'backend'],
+  ['api', 'backend'],
+  ['server', 'backend'],
+  ['db', 'backend'],
+  ['database', 'backend'],
+  ['sql', 'backend'],
+  ['migrations', 'backend'],
+  ['devops', 'devops'],
+  ['dev-ops', 'devops'],
+  ['infra', 'devops'],
+  ['infrastructure', 'devops'],
+  ['ci', 'devops'],
+  ['cd', 'devops'],
+  ['ci/cd', 'devops'],
+  ['deploy', 'devops'],
+  ['deployment', 'devops'],
+  ['k8s', 'devops'],
+  ['kubernetes', 'devops'],
+  ['terraform', 'devops'],
+  ['helm', 'devops'],
+  ['docker', 'devops'],
+  ['performance', 'performance'],
+  ['perf', 'performance'],
+  ['benchmark', 'performance'],
+  ['benchmarks', 'performance'],
+  ['profiling', 'performance'],
+  ['latency', 'performance']
+])
+
+const classifyLabelDomain = (rawLabel: string): Exclude<WorkDomain, 'general'> | undefined => {
+  const normalized = rawLabel
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:domain|area)\s*[:/]\s*/, '')
+
+  if (normalized.length === 0) return undefined
+
+  return labelDomainAliases.get(normalized)
+}
+
+const dominantDomainFromLabels = (labels: readonly string[]): WorkDomain | undefined => {
+  const counts = new Map<Exclude<WorkDomain, 'general'>, number>()
+  let total = 0
+
+  for (const label of labels) {
+    const classified = classifyLabelDomain(label)
+
+    if (classified === undefined) continue
+    total += 1
+    counts.set(classified, (counts.get(classified) ?? 0) + 1)
+  }
+
+  if (total === 0) return undefined
+
+  const sorted = [...counts.entries()].toSorted((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  const top = sorted[0]
+
+  if (top === undefined) return undefined
+
+  if (sorted.length === 1 || top[1] / total >= 0.75) return top[0]
+
+  return 'general'
+}
+
+const urlPrefixPattern = /^[a-z][a-z0-9+.-]*:\/\//i
+
+const pathTokenTrimLeading = /^[`'"([{<*]+/
+
+const pathTokenTrimTrailing = /[`'"\])}>*,;:!?]+$/
+
+const pathTokenCandidatePattern = /(?:\/|\.[a-z0-9]{1,10}$|^dockerfile(?:\.[^/]+)?$)/i
+
+/**
+ * Deterministically extracts file/module path candidates from free-form Task text (title, description,
+ * acceptance criteria) for Step-1 domain inference without invoking any LLM.
+ */
+export const extractTaskPaths = (texts: readonly (string | null | undefined)[]): readonly string[] => {
+  const seen = new Set<string>()
+  const paths: string[] = []
+
+  for (const text of texts) {
+    if (text === undefined || text === null || text.length === 0) continue
+
+    for (const rawToken of text.split(/[\s`'"()[\]{}<>,;|]+/)) {
+      const token = rawToken
+        .replace(pathTokenTrimLeading, '')
+        .replace(pathTokenTrimTrailing, '')
+        .replace(/\.+$/, '')
+        .trim()
+
+      if (token.length === 0 || urlPrefixPattern.test(token)) continue
+
+      if (!pathTokenCandidatePattern.test(token)) continue
+
+      if (classifyPathDomain(token) === undefined) continue
+
+      if (!seen.has(token)) {
+        seen.add(token)
+        paths.push(token)
+      }
+    }
+  }
+
+  return paths
+}
+
 export interface InferWorkDomainInput {
   readonly explicit?: WorkDomain | undefined
   readonly agentDomain?: WorkDomain | undefined
   readonly changedPaths?: readonly string[] | undefined
+  readonly taskLabels?: readonly string[] | undefined
+  readonly taskPaths?: readonly string[] | undefined
   readonly repoDomain?: WorkDomain | undefined
   readonly repoMarkers?: readonly string[] | undefined
 }
@@ -449,7 +570,7 @@ export interface InferredWorkDomain {
 
 /**
  * Resolves work domain deterministically in strict precedence order:
- * explicit -> agentDomain -> changedPaths heuristics -> repoDomain -> repoMarkers -> general.
+ * explicit -> agentDomain -> changedPaths -> taskLabels -> taskPaths -> repoDomain -> repoMarkers -> general.
  */
 export const inferWorkDomain = (input: InferWorkDomainInput): InferredWorkDomain => {
   if (input.explicit !== undefined) return { domain: input.explicit, source: 'explicit' }
@@ -460,6 +581,18 @@ export const inferWorkDomain = (input: InferWorkDomainInput): InferredWorkDomain
     const fromPaths = dominantDomainFromPaths(input.changedPaths)
 
     if (fromPaths !== undefined) return { domain: fromPaths, source: 'paths' }
+  }
+
+  if (input.taskLabels !== undefined && input.taskLabels.length > 0) {
+    const fromLabels = dominantDomainFromLabels(input.taskLabels)
+
+    if (fromLabels !== undefined) return { domain: fromLabels, source: 'task-label' }
+  }
+
+  if (input.taskPaths !== undefined && input.taskPaths.length > 0) {
+    const fromTaskPaths = dominantDomainFromPaths(input.taskPaths)
+
+    if (fromTaskPaths !== undefined) return { domain: fromTaskPaths, source: 'task-paths' }
   }
 
   if (input.repoDomain !== undefined) return { domain: input.repoDomain, source: 'repo' }

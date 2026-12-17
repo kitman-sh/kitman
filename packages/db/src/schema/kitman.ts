@@ -522,6 +522,8 @@ export const tasks = pgTable(
     acceptanceCriteriaJson: jsonb('acceptance_criteria_json').$type<readonly string[]>().default([]).notNull(),
     promise: text('promise'),
     outOfScopeJson: jsonb('out_of_scope_json').$type<readonly string[]>().default([]).notNull(),
+    /** Primary work domain for dynamic model selection. */
+    domain: text('domain').$type<WorkDomain>(),
     typeId: text('type_id')
       .notNull()
       .references(() => taskTypes.id),
@@ -595,6 +597,10 @@ export const tasks = pgTable(
     check(
       'tasks_triage_reason_check',
       sql`${table.triageReason} IN ('non_member', 'event', 'unattended_run', 'from_triage')`
+    ),
+    check(
+      'tasks_domain_check',
+      sql`${table.domain} IN ('frontend', 'design', 'backend', 'devops', 'performance', 'general')`
     ),
     foreignKey({
       name: 'tasks_state_team_fkey',

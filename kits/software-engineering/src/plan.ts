@@ -195,6 +195,7 @@ const onFailure = ['Retry with a steer', 'Skip it and its dependents', 'Stop her
 
 const ticketRules = [
   'Each ticket is one Build: a vertical slice an agent can implement, review and deliver as one ChangeRequest. Give it a short unique key, and list in blockedBy the keys of the tickets whose code it needs; tickets never block each other in a cycle. Set repoBindingId only when it changes another repository than the plan, keep one repository per ticket, and no cycle across repositories. Set outcome to the kind of change: feature, bug, refactor, docs, migration, investigation or performance.',
+  'Keep each ticket within one primary domain (`frontend`, `design`, `backend`, `devops`, or `performance`) and set `domain` accordingly. Split cross-domain work along clean contract seams with `blockedBy` instead of bundling full-stack changes into one ticket.',
   "Give each ticket its promise: one sentence that says what is true once it is done. List in its outOfScope the cases it does not handle. Two promises are two tickets. Each acceptance criterion serves its ticket's promise; a criterion for another outcome goes in another ticket.",
   "Each acceptance criterion is something a Build can show before its ChangeRequest: a behaviour a test or a check proves. A text search is never a criterion, nor is something the code already does. Outcomes only visible after merge go under afterMerge, not under a ticket's criteria."
 ].join('\n\n')
@@ -366,13 +367,14 @@ const storePlan = (
       kind: 'plan_tickets',
       title: `Tickets for ${plan.title}`,
       text: plan.tickets.map(ticketText).join('\n\n'),
-      data: plan.tickets.map(({ repoBindingId, outcome, ...ticket }) => ({
+      data: plan.tickets.map(({ repoBindingId, outcome, domain, ...ticket }) => ({
         ...ticket,
         acceptanceCriteria: [...ticket.acceptanceCriteria],
         blockedBy: [...ticket.blockedBy],
         outOfScope: [...ticket.outOfScope],
         ...(repoBindingId === undefined ? undefined : { repoBindingId }),
-        ...(outcome === undefined ? undefined : { outcome })
+        ...(outcome === undefined ? undefined : { outcome }),
+        ...(domain === undefined ? undefined : { domain })
       }))
     })
     yield* artifact('document', {
@@ -645,7 +647,8 @@ export const filed = step('filed', {
       description: "Outcomes only visible once the work merges, which the Mission's gate Task gains as criteria."
     }),
     planReviewed: Schema.Boolean.annotate({
-      description: 'Plan review passed the tickets, so each Task records it and its first Build runs at lower effort.'
+      description:
+        'Plan review passed the tickets, so each Task records it and its first Build runs with the planned-implementer.'
     })
   },
   success: Filed,
@@ -748,6 +751,7 @@ export const buildTried = step('buildTried', {
       const built = yield* call('build', build, {
         ...words,
         ...(taskId === undefined ? undefined : { taskId }),
+        ...(ticket.domain === undefined ? undefined : { domain: ticket.domain }),
         repoBindingId: head.repoBindingId,
         branch: head.branch,
         revision: head.revision,

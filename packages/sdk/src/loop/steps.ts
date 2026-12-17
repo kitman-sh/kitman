@@ -22,6 +22,7 @@ import {
 } from '@kitman/core/question-answer'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { decisionNeeded, type QuestionsPolicy } from '@kitman/core/needs-decision'
+import type { WorkDomain } from '@kitman/core'
 import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
 import type { MeasurePlan } from '@kitman/core/work-unit'
 import { VerifyResult } from './evidence'
@@ -217,6 +218,8 @@ export type AgentWorkLaunch = Launch & {
   readonly applyChange?: ChangeToApply
   /** The agent may ask nobody: Kitman refuses its every Question with NeedsDecision and fails the Step. */
   readonly questions?: QuestionsPolicy
+  /** Explicit work domain override for dynamic model routing. */
+  readonly domain?: WorkDomain
 }
 
 /** A merged ChangeRequest whose change an `applyChange` Step applies, or with `revert` takes back out. */
@@ -564,6 +567,8 @@ type AgentWork<Out> = {
   readonly timeout?: Duration.Input
   /** `refuse`: the agent may ask nobody, so Kitman refuses its every Question with NeedsDecision and fails the Step. */
   readonly questions?: QuestionsPolicy
+  /** Explicit work domain override for dynamic model routing. */
+  readonly domain?: WorkDomain
 }
 
 /** Set by `askingNobody`: every agent Step and Question inside refuses Questions. */
@@ -628,6 +633,7 @@ const submittedBy = <Out>(step: string, deferred: ReturnType<typeof agentDeferre
           ...(options.mergeTarget === undefined ? undefined : { mergeTarget: options.mergeTarget }),
           ...(options.applyChange === undefined ? undefined : { applyChange: options.applyChange }),
           ...(questions === undefined ? undefined : { questions }),
+          ...(options.domain === undefined ? undefined : { domain: options.domain }),
           token
         }),
       step

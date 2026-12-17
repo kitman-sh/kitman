@@ -1,4 +1,4 @@
-import { Continuing, LoopOutcome, step, verify, VerifyResult } from '@kitman-sh/sdk/loop'
+import { Continuing, LoopOutcome, step, verify, VerifyResult, WorkDomain } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { implementer } from './agents'
@@ -69,12 +69,15 @@ export const reproduced = step('reproduced', {
   payload: {
     words: Schema.optional(Schema.String).annotate({ description: 'What to build; the Task when left out.' }),
     outcome: Schema.optional(LoopOutcome).annotate({ description: 'The Outcome the change must prove.' }),
+    domain: Schema.optional(WorkDomain).annotate({
+      description: 'Primary work domain override for dynamic model routing.'
+    }),
     continuing: Schema.optional(Continuing).annotate({
       description: 'The earlier Run whose branch this one continues.'
     })
   },
   success: Schema.Union([Reproduced, BaseVerified, NotNeeded]),
-  run: ({ words, outcome, continuing }) =>
+  run: ({ words, outcome, domain, continuing }) =>
     Effect.gen(function* () {
       if (outcome === 'refactor') return new BaseVerified({ base: withoutOutput(yield* verify('verify', {})) })
 
@@ -84,7 +87,8 @@ export const reproduced = step('reproduced', {
 
       const { check, revision: named } = yield* implementer('reproduce', {
         prompt: continuing === undefined ? reproducePrompt(task) : reproducedOnBranchPrompt(task),
-        output: ReproducingTest
+        output: ReproducingTest,
+        ...(domain === undefined ? undefined : { domain })
       })
 
       // A reproducing check that did not start has not shown the bug, so it is refused rather than counted as failing.

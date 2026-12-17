@@ -607,12 +607,18 @@ const build = defineLoop({
 
       yield* writeBack('write-back:started', { milestone: 'started' })
 
-      const { words, taskId, outcome } = input
+      const { words, taskId, outcome, domain } = input
       const answeredOn = (yield* taskCriteria('criteria:start')).acceptanceCriteria
 
       const { continuing, target } = yield* startingFrom(input)
       const cases = listedCases(input.taskOutOfScope)
-      const before = yield* reproduced({ words, outcome, continuing })
+
+      const before = yield* reproduced({
+        words,
+        outcome,
+        continuing,
+        ...(domain === undefined ? undefined : { domain })
+      })
 
       const offersSplit =
         taskId !== undefined &&
@@ -629,6 +635,7 @@ const build = defineLoop({
         words,
         taskId,
         outcome,
+        ...(domain === undefined ? undefined : { domain }),
         continuing,
         ...(cases.length === 0 ? undefined : { cases }),
         ...(before._tag === 'Reproduced' ? { reproducing: before.check } : undefined),

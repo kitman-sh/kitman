@@ -1,4 +1,4 @@
-import { splitAnswer, substantiveCriteria, type LaunchOutcome } from '@kitman/core'
+import { splitAnswer, substantiveCriteria, type LaunchOutcome, type WorkDomain } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -43,6 +43,7 @@ export interface PlanTasksStore {
       readonly acceptanceCriteria: readonly string[]
       readonly promise?: string | undefined
       readonly outOfScope?: readonly string[] | undefined
+      readonly domain?: WorkDomain | undefined
       readonly blockedBy: readonly string[]
       /** Gives the Task the first Type with this Outcome, else the default. */
       readonly outcome?: LaunchOutcome
@@ -102,6 +103,7 @@ export interface PlanTasksStore {
       readonly acceptanceCriteria: readonly string[]
       readonly promise?: string | undefined
       readonly outOfScope?: readonly string[] | undefined
+      readonly domain?: WorkDomain | undefined
       readonly outcome?: LaunchOutcome | undefined
       readonly existing: 'keep' | 'add_criteria'
     }
@@ -591,6 +593,7 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
                     acceptanceCriteria: request.acceptanceCriteria,
                     ...(request.promise === undefined ? undefined : { promise: request.promise }),
                     ...(request.outOfScope === undefined ? undefined : { outOfScope: request.outOfScope }),
+                    ...(request.domain === undefined ? undefined : { domain: request.domain }),
                     ...(request.outcome === undefined ? undefined : { outcome: request.outcome }),
                     ...(repoBindingId === undefined ? undefined : { repoBindingId }),
                     origin: {
@@ -1062,6 +1065,7 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
                 acceptanceCriteria: ticket.acceptanceCriteria,
                 ...(ticket.promise === undefined ? undefined : { promise: ticket.promise }),
                 ...(ticket.outOfScope === undefined ? undefined : { outOfScope: ticket.outOfScope }),
+                ...(ticket.domain === undefined ? undefined : { domain: ticket.domain }),
                 ...(ticket.outcome === undefined ? undefined : { outcome: ticket.outcome }),
                 ...(project === undefined ? undefined : { projectId: MissionId.make(project) }),
                 ...(held(ticket) && holding !== undefined ? { stateId: WorkflowStateId.make(holding.id) } : undefined),

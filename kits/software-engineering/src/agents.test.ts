@@ -67,7 +67,7 @@ describe("the Kit's Agents", () => {
         skills: ['tdd', 'diagnosing-bugs'],
         opens: expect.stringMatching(/^You are an implementer\./)
       }),
-      extending('implementer', { id: 'planned-implementer', effort: 'low' }),
+      extending('implementer', { id: 'planned-implementer', effort: 'medium' }),
       own({
         id: 'reviewer',
         role: 'reviewer',
@@ -137,16 +137,19 @@ describe("the Kit's Agents", () => {
     ])
   })
 
-  it('tell the implementer to run scoped checks with kitman verify run --changed, the reviewer to rely on verify Step evidence, and the planner to group multi-domain slices', async () => {
+  it('tell the implementer to run scoped checks with kitman verify run --changed, the reviewer to rely on verify Step evidence, and the planner/plan-reviewer to enforce single-domain slices', async () => {
     const implementerInstructions = await Bun.file(new URL('../agents/implementer.md', import.meta.url)).text()
     const reviewerInstructions = await Bun.file(new URL('../agents/reviewer.md', import.meta.url)).text()
     const plannerInstructions = await Bun.file(new URL('../agents/planner.md', import.meta.url)).text()
+    const planReviewerInstructions = await Bun.file(new URL('../agents/plan-reviewer.md', import.meta.url)).text()
 
     expect(implementerInstructions).toMatch(/`kitman verify run --changed`/u)
     expect(implementerInstructions).toMatch(/`verify` Step is the authoritative full gate/u)
+    expect(implementerInstructions).toMatch(/long-term abstractions/u)
     expect(reviewerInstructions).toMatch(/Rely on Kitman's `verify` Step evidence/u)
     expect(reviewerInstructions).toMatch(/instead of re-running the repository's test suite/u)
     expect(plannerInstructions).toMatch(/primary domain boundaries/u)
+    expect(planReviewerInstructions).toMatch(/domain cohesion/u)
   })
 
   it('assume no stack in any instructions', async () => {
@@ -201,7 +204,7 @@ describe("the Kit's Agents", () => {
     const impl = resolve('implementer')
 
     expect(planned?.role).toBe('implementer')
-    expect(planned?.effort).toBe('low')
+    expect(planned?.effort).toBe('medium')
     expect(planned?.skills).toEqual(['tdd', 'diagnosing-bugs'])
     expect(impl?.role).toBe('implementer')
     expect(impl?.effort).toBe('medium')
@@ -225,18 +228,18 @@ describe("the Kit's Agents", () => {
       }).choices[0]
     ).toEqual({
       harness: 'claude',
-      model: 'sonnet',
-      effort: 'low'
+      model: 'opus',
+      effort: 'medium'
     })
 
-    // A Team override on implementer still flows through extends to planned-implementer at low effort.
+    // A Team override on implementer still flows through extends to planned-implementer at medium effort.
     const teamPinned = resolve('planned-implementer', [
       { id: 'implementer', extends: 'implementer', harness: 'pi', model: 'sol' }
     ])
 
     expect(
       offeredChoice({ harnesses: ['claude', 'pi'], defaultHarness: 'claude' }, agentChoices(teamPinned), [])?.choice
-    ).toEqual({ harness: 'pi', model: 'sol', effort: 'low' })
+    ).toEqual({ harness: 'pi', model: 'sol', effort: 'medium' })
   })
 
   it('route climber for performance, releaser for devops, and reviewers with cross-vendor avoidance', () => {

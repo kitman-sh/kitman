@@ -1,4 +1,12 @@
-import { Continuing, continuingBrief, LoopOutcome, step, verify, type VerifyResult } from '@kitman-sh/sdk/loop'
+import {
+  Continuing,
+  continuingBrief,
+  LoopOutcome,
+  step,
+  verify,
+  type VerifyResult,
+  WorkDomain
+} from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { implementer, plannedImplementer } from './agents'
@@ -240,6 +248,9 @@ export const implemented = step('implemented', {
       description: 'The Task whose acceptance criteria the change answers.'
     }),
     outcome: Schema.optional(LoopOutcome).annotate({ description: 'The Outcome the change must prove.' }),
+    domain: Schema.optional(WorkDomain).annotate({
+      description: 'Primary work domain override for dynamic model routing.'
+    }),
     continuing: Schema.optional(Continuing).annotate({
       description: 'The earlier Run whose branch this one continues.'
     }),
@@ -265,6 +276,7 @@ export const implemented = step('implemented', {
     words,
     taskId,
     outcome,
+    domain,
     continuing,
     cases = [],
     reproducing,
@@ -276,7 +288,8 @@ export const implemented = step('implemented', {
       const work = {
         skill: 'implement',
         prompt: implementPrompt(taskOf(words), outcome, continuing, cases, splitGuidance(offersSplit, taskSplit)),
-        output: Change
+        output: Change,
+        ...(domain === undefined ? undefined : { domain })
       }
 
       const change = yield* planReviewed === true
@@ -294,7 +307,11 @@ export const implemented = step('implemented', {
       const { criteria } =
         !unanswered && unmet.length === 0
           ? { criteria: change.criteria ?? [] }
-          : yield* implementer('criteria', { prompt: criteriaPrompt(unanswered, unmet, cases), output: Criteria })
+          : yield* implementer('criteria', {
+              prompt: criteriaPrompt(unanswered, unmet, cases),
+              output: Criteria,
+              ...(domain === undefined ? undefined : { domain })
+            })
 
       return new Implemented({
         ...change,

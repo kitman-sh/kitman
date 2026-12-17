@@ -15,6 +15,7 @@ export const taskRowFixture = (overrides: Partial<typeof tasks.$inferSelect> = {
   acceptanceCriteriaJson: [],
   promise: null,
   outOfScopeJson: [],
+  domain: null,
   typeId: 'type-feature',
   stateId: 'team-1:Backlog',
   stateCategory: 'backlog',

@@ -114,6 +114,7 @@ export {
   DomainSource,
   DomainSources,
   effectiveModelCatalogue,
+  extractTaskPaths,
   inferWorkDomain,
   ModelProvider,
   ModelProviders,

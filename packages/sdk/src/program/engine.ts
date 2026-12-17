@@ -10,7 +10,8 @@ import {
   type RunFilePartUrl,
   type RunFileRecord,
   type RunFileUpload,
-  type RunJournal
+  type RunJournal,
+  type WorkDomain
 } from '@kitman/core'
 import { sha256Hasher } from '@kitman/core/crypto'
 import { needsDecisionCode } from '@kitman/core/needs-decision'
@@ -149,6 +150,7 @@ export type ProgramCapabilities = {
     readonly mergeTarget?: string
     readonly applyChange?: ChangeToApply
     readonly questions?: 'refuse'
+    readonly domain?: WorkDomain
   }) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
   readonly awaitEvent: (wait: {
     readonly step: string
@@ -598,7 +600,8 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.timeoutMillis === undefined ? undefined : { timeoutMillis: launch.timeoutMillis }),
         ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
         ...(launch.applyChange === undefined ? undefined : { applyChange: launch.applyChange }),
-        ...(launch.questions === undefined ? undefined : { questions: launch.questions })
+        ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
+        ...(launch.domain === undefined ? undefined : { domain: launch.domain })
       })
     ).pipe(Effect.asVoid),
   admitChild: launch =>
