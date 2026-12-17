@@ -70,7 +70,7 @@ kitman validate
 kitman validate packages/api --json
 ```
 
-Run a repository's checks in its checkout as a verification runs them. `kitman verify list` names each check the nearest `kitman.config.ts` resolves, or without one the repository's task runner, and where it comes from: the file, a config it extends or a task runner file. `kitman verify run` runs every one, or only those named, on the host unless `--sandbox` asks for `srt`, and exits 1 when one fails. A pipeline check runs with this machine's own Docker, so it fails under `--sandbox`, saying so. Neither needs a login, and a check's Secrets are read from environment variables of the same names, so it works offline once what the config extends is cached. `--json` prints each check's result:
+Run a repository's checks in its checkout as a verification runs them. `kitman verify list` names each check the nearest `kitman.config.ts` resolves, or without one the repository's task runner, and where it comes from: the file, a config it extends or a task runner file. `kitman verify run` runs every one, or only those named, on the host unless `--sandbox` asks for `srt`, and exits 1 when one fails. A check whose test reports name only skipped tests, such as contract tests skipped for want of a database, shows as `skipped` and does not fail the run; each check lists the tests it skipped. A pipeline check runs with this machine's own Docker, so it fails under `--sandbox`, saying so. Neither needs a login, and a check's Secrets are read from environment variables of the same names, so it works offline once what the config extends is cached. `--json` prints each check's result, with `status` `passed`, `failed` or `skipped`:
 
 ```sh
 kitman verify list

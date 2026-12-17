@@ -3,6 +3,8 @@ import { dockerCheckPostgres } from '@kitman/agent-runtime/check-postgres'
 import type { RunnerStatePaths } from '@kitman/agent-runtime/herdr-executor'
 import {
   defaultVerifyWaitTimeoutMs,
+  localCheckStatus,
+  maxListedSkippedTests,
   localVerificationQueueClient,
   verifyQueueProxiedVariable,
   verifyQueueSocketVariable,
@@ -204,6 +206,37 @@ const resumeHandleMessage = (snapshot: LocalVerificationJobSnapshot) => {
   ].join('\n')
 }
 
+const checkResultLine = (result: {
+  readonly name: string
+  readonly status: 'passed' | 'failed' | 'skipped'
+  readonly exitCode?: number | undefined
+  readonly durationMs: number
+  readonly skippedTestCount: number
+}) => {
+  const took = seconds(result.durationMs)
+  const skippedTests = `${result.skippedTestCount} ${result.skippedTestCount === 1 ? 'test' : 'tests'} skipped`
+
+  if (result.status === 'skipped') return `skipped ${result.name} (all ${skippedTests}, ${took})`
+
+  const skipped = result.skippedTestCount === 0 ? '' : `, ${skippedTests}`
+
+  if (result.status === 'passed') return `passed ${result.name} (${took}${skipped})`
+
+  return `failed ${result.name} (${result.exitCode === undefined ? '' : `exit ${result.exitCode}, `}${took}${skipped})`
+}
+
+const printSkippedTests = (result: { readonly skippedTestCount: number; readonly skippedTests: readonly string[] }) =>
+  Effect.gen(function* () {
+    yield* Effect.forEach(
+      result.skippedTests.slice(0, maxListedSkippedTests),
+      test => Console.log(`  skipped test ${test}`),
+      { discard: true }
+    )
+
+    if (result.skippedTestCount > maxListedSkippedTests)
+      yield* Console.log(`  and ${result.skippedTestCount - maxListedSkippedTests} more`)
+  })
+
 const printTerminalJob = (snapshot: LocalVerificationJobSnapshot, json: boolean, streamed: boolean) =>
   Effect.gen(function* () {
     if (snapshot.status === 'canceled')
@@ -246,13 +279,10 @@ const printTerminalJob = (snapshot: LocalVerificationJobSnapshot, json: boolean,
       snapshot.results,
       result =>
         Effect.gen(function* () {
-          const exit = result.exitCode === undefined ? '' : `exit ${result.exitCode}, `
+          const skipped = { skippedTestCount: result.skippedTestCount ?? 0, skippedTests: result.skippedTests ?? [] }
 
-          yield* Console.log(
-            result.status === 'passed'
-              ? `passed ${result.name} (${seconds(result.durationMs)})`
-              : `failed ${result.name} (${exit}${seconds(result.durationMs)})`
-          )
+          yield* Console.log(checkResultLine({ ...result, ...skipped }))
+          yield* printSkippedTests({ ...result, ...skipped })
 
           if (result.status !== 'failed') return
 
@@ -471,6 +501,7 @@ export const verifyRunCommand = <
 
     const results = ran.map(evidence => ({
       ...evidence,
+      status: localCheckStatus(evidence),
       source: checks.find(check => check.name === evidence.name)?.source
     }))
 
@@ -488,13 +519,10 @@ export const verifyRunCommand = <
         results,
         result =>
           Effect.gen(function* () {
-            const exit = result.exitCode === undefined ? '' : `exit ${result.exitCode}, `
+            const skipped = { skippedTestCount: result.tests.skipped, skippedTests: result.tests.skippedTests }
 
-            yield* Console.log(
-              result.status === 'passed'
-                ? `passed ${result.name} (${seconds(result.durationMs)})`
-                : `failed ${result.name} (${exit}${seconds(result.durationMs)})`
-            )
+            yield* Console.log(checkResultLine({ ...result, ...skipped }))
+            yield* printSkippedTests({ ...result, ...skipped })
 
             if (result.status !== 'failed') return
 

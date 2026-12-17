@@ -63,12 +63,16 @@ export type LocalVerificationJobStatus = typeof LocalVerificationJobStatus.Type
 export const LocalVerificationCheckResult = Schema.Struct({
   name: Schema.String,
   command: Schema.String,
-  status: Schema.Literals(['passed', 'failed']),
+  status: Schema.Literals(['passed', 'failed', 'skipped']),
   exitCode: Schema.optionalKey(Schema.Finite),
   durationMs: Schema.Finite,
   outputTail: Schema.String,
   source: Schema.optionalKey(Schema.String),
-  failedTests: Schema.optionalKey(Schema.Array(Schema.String))
+  failedTests: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** How many tests its reports skipped. */
+  skippedTestCount: Schema.optionalKey(Schema.Finite),
+  /** The first `maxListedSkippedTests` of them, as `file > suite > name`. */
+  skippedTests: Schema.optionalKey(Schema.Array(Schema.String))
 })
 
 export type LocalVerificationCheckResult = typeof LocalVerificationCheckResult.Type
@@ -134,6 +138,17 @@ export type LocalVerificationQueue = {
   ) => Effect.Effect<LocalVerificationJobSnapshot | undefined>
   readonly cancel: (jobId: string) => Effect.Effect<LocalVerificationJobSnapshot | undefined>
 }
+
+export const maxListedSkippedTests = 50
+
+/** A check that exited 0 having run none of the tests its reports name, only skipped them, did not pass. */
+export const localCheckStatus = (evidence: {
+  readonly status: 'passed' | 'failed'
+  readonly tests: { readonly passed: number; readonly failed: number; readonly skipped: number }
+}): LocalVerificationCheckResult['status'] =>
+  evidence.status === 'passed' && evidence.tests.skipped > 0 && evidence.tests.passed + evidence.tests.failed === 0
+    ? 'skipped'
+    : evidence.status
 
 const isTerminal = (status: LocalVerificationJobStatus) =>
   status === 'passed' || status === 'failed' || status === 'canceled'
@@ -457,14 +472,20 @@ export const defaultLocalVerificationExecutor =
           return {
             name: evidence.name,
             command: evidence.command,
-            status: evidence.status,
+            status: localCheckStatus(evidence),
             ...(evidence.exitCode === undefined ? undefined : { exitCode: evidence.exitCode }),
             durationMs: evidence.durationMs,
             outputTail: evidence.outputTail,
             ...(source === undefined ? undefined : { source }),
             ...(evidence.tests.failedTests === undefined || evidence.tests.failedTests.length === 0
               ? undefined
-              : { failedTests: [...evidence.tests.failedTests] })
+              : { failedTests: [...evidence.tests.failedTests] }),
+            ...(evidence.tests.skipped === 0
+              ? undefined
+              : {
+                  skippedTestCount: evidence.tests.skipped,
+                  skippedTests: evidence.tests.skippedTests.slice(0, maxListedSkippedTests)
+                })
           }
         })
 

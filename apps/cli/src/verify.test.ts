@@ -128,6 +128,52 @@ describe('kitman verify run', () => {
     )
   )
 
+  it.live('says a check skipped its tests, naming them, when its report shows only skipped ones', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const report = '<testsuite><testcase classname="teams" name="creates a team"><skipped/></testcase></testsuite>'
+
+        const repo = yield* checkout(`${root}/repo`, {
+          'kitman.config.ts': repositoryConfig(
+            `{ checks: { contract: \`printf '%s' '${report}' > "$KITMAN_RUN_FILES_DIR/junit.xml"\` } }`
+          )
+        })
+
+        yield* kitmanIn(repo, ['verify', 'run'])
+
+        const output = yield* logged
+
+        expect(output).toMatch(/skipped contract \(all 1 test skipped/u)
+        expect(output).toContain('skipped test')
+        expect(output).toContain('creates a team')
+        expect(output).not.toMatch(/passed contract/u)
+      })
+    )
+  )
+
+  it.live('passes a check that ran some tests and skipped others, counting and naming the skipped ones', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const report =
+          '<testsuite><testcase classname="teams" name="lists teams"/><testcase classname="teams" name="creates a team"><skipped/></testcase><testcase classname="teams" name="renames a team"><skipped/></testcase></testsuite>'
+
+        const repo = yield* checkout(`${root}/repo`, {
+          'kitman.config.ts': repositoryConfig(
+            `{ checks: { contract: \`printf '%s' '${report}' > "$KITMAN_RUN_FILES_DIR/junit.xml"\` } }`
+          )
+        })
+
+        yield* kitmanIn(repo, ['verify', 'run'])
+
+        const output = yield* logged
+
+        expect(output).toMatch(/passed contract \(.*, 2 tests skipped\)/u)
+        expect(output).toContain('creates a team')
+        expect(output).toContain('renames a team')
+      })
+    )
+  )
+
   it.live('runs only the checks it names', () =>
     cliTest(root =>
       Effect.gen(function* () {
