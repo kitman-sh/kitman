@@ -426,6 +426,70 @@ contract("a PM's state, actions and spend, against Postgres", () => {
       })
   )
 
+  it.live('shows the Loop version each PM Run and Child Run is on, and flags one behind the latest', () =>
+    Effect.gen(function* () {
+      yield* seedOnce
+      const missionId = yield* missionOf('Versioned')
+      const subject = { kind: 'mission', id: missionId } as const
+      const pmRunId = yield* pmRunOf(subject, 300)
+      const child = yield* runLike(pmRunId, 'pm-mission', { parentRunId: pmRunId, missionId })
+
+      yield* db(kitman =>
+        kitman
+          .update(runs)
+          .set({ grantedCapabilities: ['ask'] })
+          .where(eq(runs.id, pmRunId))
+      )
+
+      const release = (version: string, capabilities: readonly string[] = ['ask']) =>
+        Effect.gen(function* () {
+          const digest = digestSha256(`${id}:pm-mission:${version}`, 'hex')
+
+          yield* run(
+            deployedLoop({
+              workspaceId,
+              digest,
+              loopSlug: 'pm-mission',
+              manifest: { id: 'pm-mission', version, capabilities: [...capabilities], checkout: 'none' },
+              bundle: `pm-mission ${version}`
+            })
+          )
+
+          return digest
+        })
+
+      const startedOn = yield* release('1.0.0')
+
+      yield* db(kitman =>
+        kitman.update(runs).set({ kitBundleDigest: startedOn, loopVersion: '1.0.0' }).where(eq(runs.id, child))
+      )
+
+      expect((yield* show(subject, owner)).runs).toEqual([
+        { runId: pmRunId, loop: 'pm', behind: false },
+        { runId: child, loop: 'pm-mission', missionId, version: '1.0.0', latestVersion: '1.0.0', behind: false }
+      ])
+
+      yield* release('1.1.0')
+
+      expect((yield* show(subject, owner)).runs).toEqual([
+        { runId: pmRunId, loop: 'pm', behind: false },
+        { runId: child, loop: 'pm-mission', missionId, version: '1.0.0', latestVersion: '1.1.0', behind: true }
+      ])
+
+      yield* release('1.2.0', ['agent_work', 'ask'])
+
+      expect((yield* show(subject, owner)).runs[1]).toEqual({
+        runId: child,
+        loop: 'pm-mission',
+        missionId,
+        version: '1.0.0',
+        latestVersion: '1.2.0',
+        behind: true,
+        heldBack: 'it needs `agent_work`, which the PM Run was not granted; it moves once that Run does'
+      })
+    })
+  )
+
   it.live(
     'counts a Task released into the Mission while its PM was on, but not one released before, nor one released in another Mission and moved in',
     () =>

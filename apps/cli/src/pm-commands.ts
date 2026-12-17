@@ -66,6 +66,17 @@ const failureLines = (failure: PmShow['actions']['items'][number]['failure']) =>
   return words === '' ? [] : [`    Original failure: ${words}`]
 }
 
+const versionWords = (version: string | undefined) => version ?? 'an unversioned build'
+
+const runVersionLine = (run: NonNullable<PmShow['runs']>[number]) =>
+  terminalText(
+    `  ${run.missionId === undefined ? 'PM Run' : `Child Run for Mission ${run.missionId}`} ${run.runId}: ${run.loop} ${versionWords(run.version)}${
+      run.behind
+        ? ` (behind: ${versionWords(run.latestVersion)} is released; ${run.heldBack === undefined ? 'it moves at its next turn' : `held back: ${run.heldBack}`})`
+        : ''
+    }`
+  )
+
 const ageWords = (seconds: number) => {
   const minutes = Math.floor(seconds / 60)
   const hours = Math.floor(minutes / 60)
@@ -85,8 +96,8 @@ const lapsedTurnLines = (turns: PmShow['lapsedTurns']) =>
       ]
 
 /**
- * What `kitman pm show` prints: the PM's state, its spend, its actions newest first and the Questions whose turn
- * lapsed.
+ * What `kitman pm show` prints: the PM's state, its Runs' Loop versions, its spend, its actions newest first and the
+ * Questions whose turn lapsed.
  */
 export const pmShowLines = (subject: { readonly kind: string; readonly name: string }, pm: PmShow) => {
   const { spend } = pm
@@ -94,6 +105,7 @@ export const pmShowLines = (subject: { readonly kind: string; readonly name: str
 
   return [
     `PM of ${subject.kind} ${subject.name}: ${pm.state}${pm.runId === null ? '' : ` (Run ${pm.runId})`}`,
+    ...(pm.runs === undefined || pm.runs.length === 0 ? [] : ['Loop versions:', ...pm.runs.map(runVersionLine)]),
     `Spend: ${tokenWords(spend.tokens)}${spend.unreportedAttempts > 0 ? `; incomplete: ${unreported} reported no tokens` : ''}`,
     `Tasks released while a PM was on: ${spend.releasedTasks}`,
     `Per released Task: ${

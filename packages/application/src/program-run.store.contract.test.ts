@@ -17071,6 +17071,160 @@ contract('ProgramRunStore journal against Postgres', () => {
               })
           )
 
+          /** A PM whose pm-mission Child Run waits on its Mission's Questions as `released` is deployed, then is asked one. */
+          const askedAfterRelease = (versions: {
+            readonly startedOn: JsonObject
+            readonly released: JsonObject
+            readonly pmGranted: readonly string[]
+          }) =>
+            Effect.gen(function* () {
+              yield* run(seedSubjects)
+              yield* run(seedPeople)
+              const pmMissionSlug = `${id}-pm-mission-${createId()}`
+              const startedOn = digestSha256(`${pmMissionSlug}:started-on`, 'hex')
+              const released = digestSha256(`${pmMissionSlug}:released`, 'hex')
+
+              yield* run(
+                deployedLoop({
+                  workspaceId,
+                  digest: startedOn,
+                  loopSlug: pmMissionSlug,
+                  manifest: { id: pmMissionSlug, ...versions.startedOn },
+                  bundle: 'v1'
+                })
+              )
+
+              const own = yield* run(pmOfOwn())
+
+              yield* run(
+                withDb(db =>
+                  Effect.gen(function* () {
+                    yield* db.update(visions).set({ pmRunId: own.pm.id }).where(eq(visions.id, own.visionId))
+                    yield* db
+                      .update(runs)
+                      .set({ grantedCapabilities: [...versions.pmGranted] })
+                      .where(eq(runs.id, own.pm.id))
+                  })
+                )
+              )
+
+              const child = yield* run(
+                withStore(store =>
+                  store.admit({
+                    workspaceId,
+                    teamId,
+                    loop: pmMissionSlug,
+                    input: { missionId: own.missionId },
+                    actor: { actorType: 'human', actorId: 'user-1' },
+                    requestedByUserId: 'user-1',
+                    missionId: own.missionId
+                  })
+                )
+              )
+
+              yield* run(
+                withDb(db =>
+                  Effect.gen(function* () {
+                    yield* db.update(runs).set({ parentRunId: own.pm.id }).where(eq(runs.id, child.id))
+                    yield* db.update(missions).set({ pmChildRunId: child.id }).where(eq(missions.id, own.missionId))
+                  })
+                )
+              )
+
+              const childLease = leaseOf(yield* run(claimRun(child.id)))
+              const [before] = yield* run(withDb(db => db.select().from(runs).where(eq(runs.id, child.id))))
+
+              // The Child Run waits on its Mission's next Questions, as pm-mission does between turns.
+              const readAsked = (after: number, wait?: true) =>
+                withStore(store =>
+                  store.readEvents(childLease, {
+                    step: 'events',
+                    types: [runQuestionAskedEvent],
+                    after,
+                    ...(wait === undefined
+                      ? undefined
+                      : { wait: { deferredName: 'next_events/events', until: toDate(wallClockMillis() + 600_000) } })
+                  })
+                )
+
+              let batch = yield* run(readAsked(0))
+
+              while (batch.more === true) batch = yield* run(readAsked(batch.cursor))
+
+              expect(yield* run(readAsked(batch.cursor, true))).toMatchObject({ waiting: true })
+              yield* run(withStore(store => store.suspend(childLease)))
+
+              // A Kit release that changes pm-mission, while the PM runs.
+              yield* run(
+                deployedLoop({
+                  workspaceId,
+                  digest: released,
+                  loopSlug: pmMissionSlug,
+                  manifest: { id: pmMissionSlug, ...versions.released },
+                  bundle: 'v2'
+                })
+              )
+
+              const { question } = yield* run(workQuestion(own.missionId))
+
+              expect(question.pmTurn).toBe('open')
+
+              const turnHolder = (yield* run(questionRow(question.id)))?.pmTurnRunId ?? ''
+              const turn = yield* run(claimRun(turnHolder))
+              const [after] = yield* run(withDb(db => db.select().from(runs).where(eq(runs.id, child.id))))
+
+              return { startedOn, released, childId: child.id, turnHolder, turn, after, inputBefore: before?.inputJson }
+            })
+
+          it.live(
+            'hands the next Question to the pm-mission version released while its PM runs, granted what it declares, with its Input kept',
+            () =>
+              Effect.gen(function* () {
+                const asked = yield* askedAfterRelease({
+                  startedOn: { capabilities: ['ask', 'call'], checkout: 'write' },
+                  released: { capabilities: ['agent_work', 'ask', 'call'], checkout: 'write', version: '2.0.0' },
+                  pmGranted: ['agent_work', 'ask', 'call']
+                })
+
+                expect(asked.turnHolder).toBe(asked.childId)
+                expect(asked.turn.loopDigest).toBe(asked.released)
+                expect(asked.after?.grantedCapabilities).toEqual(['agent_work', 'ask', 'call'])
+                expect(asked.after?.loopVersion).toBe('2.0.0')
+                expect(asked.after?.inputJson).toEqual(asked.inputBefore)
+              })
+          )
+
+          it.live(
+            'keeps a pm-mission Child Run on its version while its PM is not granted what the release needs',
+            () =>
+              Effect.gen(function* () {
+                const asked = yield* askedAfterRelease({
+                  startedOn: { capabilities: ['ask', 'call'], checkout: 'write' },
+                  released: { capabilities: ['agent_work', 'ask', 'call'], checkout: 'write' },
+                  pmGranted: ['ask', 'call']
+                })
+
+                expect(asked.turn.loopDigest).toBe(asked.startedOn)
+                expect(asked.after?.grantedCapabilities).toEqual(['ask', 'call'])
+              })
+          )
+
+          it.live('keeps a pm-mission Child Run on its version when this server cannot run the release', () =>
+            Effect.gen(function* () {
+              const asked = yield* askedAfterRelease({
+                startedOn: { capabilities: ['ask', 'call'], checkout: 'write' },
+                released: {
+                  capabilities: ['ask', 'call'],
+                  checkout: 'write',
+                  requires: { hostSteps: ['kitman_serves_no_such_step'] }
+                },
+                pmGranted: ['ask', 'call']
+              })
+
+              expect(asked.turn.loopDigest).toBe(asked.startedOn)
+            })
+          )
+
           it.live(
             'ends the turn and tells the addressee once as the pm-mission Child Run pauses or fails, or the PM is turned off',
             () =>

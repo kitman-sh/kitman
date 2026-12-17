@@ -345,6 +345,17 @@ const PmTokens = Schema.Struct({ input: Schema.String, output: Schema.String, ca
 const PmShowView = Schema.Struct({
   state: Schema.Literals(['off', 'running', 'paused']),
   runId: Schema.NullOr(Schema.String),
+  runs: Schema.Array(
+    Schema.Struct({
+      runId: Schema.String,
+      loop: Schema.String,
+      missionId: Schema.optionalKey(Schema.String),
+      version: Schema.optionalKey(Schema.String),
+      latestVersion: Schema.optionalKey(Schema.String),
+      behind: Schema.Boolean,
+      heldBack: Schema.optionalKey(Schema.String)
+    })
+  ),
   actions: Schema.Struct({
     items: Schema.Array(
       Schema.Struct({

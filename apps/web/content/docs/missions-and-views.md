@@ -57,6 +57,8 @@ A Mission's PM is for a Mission that serves no Vision: one PM Run that drives th
 
 Each Child Run follows its Mission's status: pausing the Mission pauses it, resuming the Mission resumes it, and canceling the Mission, or moving it out of the Vision, stops it. Pausing the Vision or Mission the PM was turned on for pauses the PM itself, and completing or canceling it ends the PM.
 
+A PM keeps up with its Kit without being turned off and on. When a release changes the `pm` or `pm-mission` Loop, the PM Run or Child Run running it moves to the new version at its next turn, the next time an Event wakes it, such as a Question asked in its Mission. It keeps its Run, the Steps it already took and its actions, and records a `loop_moved` action. A Run waits for its next turn while a Runner is in the middle of one, and one on a dev version stays on it.
+
 A Child Run keeps its Mission's work moving, as far as its Delivery Owner may: it retries a failed Build once, unless only a person can resolve why it failed, and records `handed_on` with the reason that a Task whose Build fails again needs diagnosis, without starting one; when a Build ends partial with its ChangeRequest open, it starts a Shepherd on that ChangeRequest, and it asks a person instead when the Build left no open ChangeRequest, when the same Task ends partial again after its action, or when the Shepherd it started fails or ends partial, recording the partial reason it acted on; it tries to move the Mission's gate Task to pickup once it is ready, and records the reason as `gate_not_started` when Kitman refuses; and it checks the Releases and Deploys of the Mission's work its Delivery Owner can see. A Release of a Task in a private Team they are not in stays hidden from it.
 
 #### Standing orders
@@ -87,10 +89,13 @@ Separately, `kitman mission updates <mission> auto` lets drafts from the Mission
 
 #### Reading what a PM did
 
-`kitman pm show` prints the PM's state, its spend and its actions:
+`kitman pm show` prints the PM's state, the Loop versions of its Runs, its spend and its actions:
 
 ```text
 PM of Vision Growth: running (Run run-pm-1)
+Loop versions:
+  PM Run run-pm-1: pm 1.0.0
+  Child Run for Mission mission-1 run-child-1: pm-mission 1.0.0 (behind: 1.1.0 is released; it moves at its next turn)
 Spend: 1,234,567 input, 2,000 output, 0 cached; incomplete: 1 Step attempt reported no tokens
 Tasks released while a PM was on: 2
 Per released Task: 617,283 input, 1,000 output, 0 cached (incomplete)
@@ -100,6 +105,7 @@ More: repeat this command with --cursor next-page
 ```
 
 - **State** is `off`, `running` or `paused`, with the PM Run when there is one.
+- **Loop versions** lists the PM Run and the Child Runs driving the Missions you can see, each with the version of its Loop it runs. One whose Loop has a newer release is marked behind, with that release's version, until its next turn moves it. One that cannot move yet says why: this server cannot run the release yet, or the release needs a capability its PM Run was not granted, so it moves once the PM Run does.
 - **Spend** is the tokens of its PM Runs and of the Child Runs driving the Missions you can see. It is incomplete when an agent Step attempt of those Runs ended without reporting its tokens, and says how many.
 - **Per released Task** divides that spend by the Tasks released into those Missions while a PM was on, or says `none yet`.
 - **Actions** are what it did, newest first, from every PM Run it has had and their Child Runs: when, what kind, such as `child_started`, `retried`, `handed_on` or `gate_started`, what it acted on, and the reason, in a sentence. An action about a Mission you cannot see is left out. `--limit` sets how many, 50 by default, and `--cursor` reads the next page.

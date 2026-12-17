@@ -220,6 +220,50 @@ describe('kitman pm', () => {
     ])
   })
 
+  it('shows the Loop version each PM Run and Child Run is on, and flags one behind the latest', () => {
+    const lines = pmShowLines(
+      { kind: 'Vision', name: 'Checkout' },
+      {
+        state: 'running',
+        runId: 'run-pm-1',
+        runs: [
+          { runId: 'run-pm-1', loop: 'pm', version: '1.0.0', latestVersion: '1.0.0', behind: false },
+          {
+            runId: 'run-child-1',
+            loop: 'pm-mission',
+            missionId: 'mission-1',
+            version: '1.0.0',
+            latestVersion: '1.1.0',
+            behind: true
+          },
+          {
+            runId: 'run-child-2',
+            loop: 'pm-mission',
+            missionId: 'mission-2',
+            version: '1.0.0',
+            latestVersion: '1.1.0',
+            behind: true,
+            heldBack: 'this server cannot run it yet'
+          }
+        ],
+        actions: { items: [] },
+        spend: {
+          tokens: { input: '0', output: '0', cached: '0' },
+          unreportedAttempts: 0,
+          releasedTasks: 0,
+          perTask: 'none yet'
+        }
+      }
+    )
+
+    expect(lines.slice(1, 5)).toEqual([
+      'Loop versions:',
+      '  PM Run run-pm-1: pm 1.0.0',
+      '  Child Run for Mission mission-1 run-child-1: pm-mission 1.0.0 (behind: 1.1.0 is released; it moves at its next turn)',
+      '  Child Run for Mission mission-2 run-child-2: pm-mission 1.0.0 (behind: 1.1.0 is released; held back: this server cannot run it yet)'
+    ])
+  })
+
   it('lists each Question whose PM turn lapsed unanswered with its age, and nothing when none did', () => {
     const spend = {
       tokens: { input: '0', output: '0', cached: '0' },

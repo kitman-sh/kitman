@@ -604,10 +604,25 @@ export type PmLapsedTurn = {
   readonly ageSeconds: number
 }
 
+/** A Run of the PM on now and the Loop version it runs: `behind` when its Loop resolves to another now. */
+export type PmRunVersion = {
+  readonly runId: string
+  readonly loop: string
+  /** The Mission a Child Run drives. */
+  readonly missionId?: string
+  readonly version?: string
+  readonly latestVersion?: string
+  readonly behind: boolean
+  /** Why one behind does not move at its next turn. */
+  readonly heldBack?: string
+}
+
 /** A Vision's or Mission's PM as you may see it: its state, its actions newest first, and its token spend. */
 export type PmShow = {
   readonly state: 'off' | 'running' | 'paused'
   readonly runId: string | null
+  /** The PM Run and its Child Runs driving Missions you can see, while a PM is on; left out by an older server. */
+  readonly runs?: readonly PmRunVersion[]
   readonly actions: { readonly items: readonly PmAction[]; readonly nextCursor?: string }
   /** Questions whose PM turn lapsed unanswered, newest first; absent from an older server. */
   readonly lapsedTurns?: readonly PmLapsedTurn[]
