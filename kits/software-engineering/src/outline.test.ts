@@ -78,7 +78,7 @@ describe('the shipped Loops read for their outlines', () => {
       research: 8,
       review: 18,
       revert: 10,
-      shepherd: 120,
+      shepherd: 121,
       sweep: 26,
       'talk-to-pm': 2,
       tidy: 18
@@ -644,6 +644,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
         'targetChecked',
         'waitedOut',
         'answered',
+        'forgeRechecked',
         'heldReady',
         'targetWatched',
         'mergedOnTurn'

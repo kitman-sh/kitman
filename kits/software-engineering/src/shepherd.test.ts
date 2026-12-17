@@ -2783,6 +2783,49 @@ describe('shepherd', () => {
         expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: after }])
       })
 
+      it('catches up within 5 minutes when the forge decides a ChangeRequest it was still checking conflicts', async () => {
+        const run = await Effect.runPromise(
+          shepherdOn([green(before), conflicting(green(before)), mergeable(green(after))], {
+            input: { merge: true, branch: 'main' },
+            outputs: Object.fromEntries(
+              looks.map(look => [`${look}/caughtUp/level/sync`, caughtUp({ conflicted: ['a.ts'] })])
+            ),
+            events: approvedEachLook,
+            children: Object.fromEntries(looks.map(look => [`${look}/filesReviewed/approved/review`, reviewed([])]))
+          })
+        )
+
+        const names = run.steps.map(step => step.name)
+        const sync = names.findIndex(name => name.endsWith('/caughtUp/level/sync'))
+
+        const waitedBeforeSync = run.waits
+          .filter(wait => names.indexOf(wait.step) < sync)
+          .reduce((total, wait) => total + (wait.timeoutMillis ?? 0), 0)
+
+        expect(sync).toBeGreaterThanOrEqual(0)
+        expect(waitedBeforeSync).toBeLessThan(5 * 60 * 1000)
+        expect(output(run.result)).toMatchObject({ status: 'merged', revision: 'merged-1' })
+      })
+
+      it('reads the forge again after each short wait until it decides, then catches up on need_rebase', async () => {
+        const needRebase = { ...green(before), needsRebase: true, behind: true }
+
+        const run = await Effect.runPromise(
+          shepherdOn([green(before), green(before), needRebase, mergeable(green(after))], {
+            input: { merge: true, branch: 'main' },
+            outputs: Object.fromEntries(looks.map(look => [`${look}/caughtUp/level/sync`, caughtUp({})])),
+            events: approvedEachLook
+          })
+        )
+
+        const names = run.steps.map(step => step.name)
+
+        expect(names).toContain('looked/forgeRechecked/mergeable-read')
+        expect(names.filter(name => name.endsWith('/caughtUp/level/sync'))).toHaveLength(1)
+        expect(output(run.result)).toMatchObject({ status: 'merged', revision: 'merged-1' })
+        expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: after }])
+      })
+
       it('catches up again at once when a sibling merges into the target after its first catch-up', async () => {
         const movedOn = { ...green(after), needsRebase: true }
 

@@ -812,6 +812,19 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 | `MergedElsewhere` | result | `at`, `reason` |
 | `HandedBack` | result | `at`, `reason`, `handBack` |
 
+### `forgeRechecked`
+
+`steps.forgeRechecked` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `ForgePolled` | result | `woke?`, `read?` |
+
 ### `heldReady`
 
 `steps.heldReady` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/shepherd.ts`](../../kits/software-engineering/src/shepherd.ts). Called by Shepherd.

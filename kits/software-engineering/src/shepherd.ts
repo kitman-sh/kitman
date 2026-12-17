@@ -2088,6 +2088,77 @@ const forgeMergeable = (read: PipelineStatus) => read.conflicts === false && rea
 /** The forge has worked out that the ChangeRequest conflicts or needs its target merged in. */
 const forgeBlocked = (read: PipelineStatus) => read.conflicts === true || read.needsRebase === true
 
+/** How long each wait for the forge's mergeability lasts before it reads the forge again. */
+const forgeDecisionPoll = '2 minutes'
+
+/** The waits, about an hour of them, before an undecided forge fails the wait. */
+const forgeDecisionPolls = 30
+
+/**
+ * One wait for the forge's mergeability, reading the forge when it times out, as GitLab sends no Event once it finds
+ * a conflict: the Event that woke it, `undefined` once mergeable, or the read once blocked or at another head. It
+ * fails with the time-out while the forge still checks.
+ */
+const forgePolled = (charge: Charge, pipeline: PipelineStatus) =>
+  waitFor('mergeable', {
+    event: 'change_request.mergeable',
+    filter: { changeRequestId: charge.changeRequestId },
+    timeout: forgeDecisionPoll,
+    or: [commentedSince(charge, pipeline)]
+  }).pipe(
+    Effect.catchTag('WaitTimedOut', timedOut =>
+      pipelineStatus('mergeable-read', { changeRequestId: charge.changeRequestId, ...readsBehind(charge) }).pipe(
+        Effect.flatMap(read =>
+          read.head !== pipeline.head || forgeBlocked(read)
+            ? Effect.succeed(read)
+            : forgeMergeable(read)
+              ? Effect.undefined
+              : Effect.fail(timedOut)
+        )
+      )
+    )
+  )
+
+/** What a later wait for the forge's mergeability found: the Event that woke it, or the read it ended on. */
+export class ForgePolled extends Schema.TaggedClass<ForgePolled>()('ForgePolled', {
+  woke: Schema.optional(LoopEvent),
+  read: Schema.optional(PipelineStatus)
+}) {}
+
+/** Waits for the forge's mergeability once more, after a wait the forge did not decide. */
+export const forgeRechecked = step('forgeRechecked', {
+  payload: { charge: Charge, pipeline: PipelineStatus },
+  success: ForgePolled,
+  run: ({ charge, pipeline }) =>
+    Effect.map(forgePolled(charge, pipeline), found =>
+      found === undefined
+        ? new ForgePolled({})
+        : 'head' in found
+          ? new ForgePolled({ read: found })
+          : new ForgePolled({ woke: found })
+    )
+})
+
+/** Polls the forge every 2 minutes, for about an hour, until it decides whether `pipeline`'s head merges. */
+const forgeDecided = (charge: Charge, pipeline: PipelineStatus) => {
+  const rechecked = (
+    poll: number,
+    timedOut: WaitTimedOut
+  ): Effect.Effect<
+    LoopEvent | PipelineStatus | undefined,
+    Effect.Error<ReturnType<typeof forgeRechecked>>,
+    Effect.Services<ReturnType<typeof forgeRechecked>>
+  > =>
+    poll > forgeDecisionPolls
+      ? Effect.fail(timedOut)
+      : forgeRechecked({ charge, pipeline }).pipe(
+          Effect.map(found => found.woke ?? found.read),
+          Effect.catchTag('WaitTimedOut', again => rechecked(poll + 1, again))
+        )
+
+  return forgePolled(charge, pipeline).pipe(Effect.catchTag('WaitTimedOut', timedOut => rechecked(2, timedOut)))
+}
+
 /** A review comment posted since `pipeline` was read, which goes round again to be read and answered. */
 const commentedSince = (charge: Charge, pipeline: PipelineStatus) => ({
   event: 'change_request.comment',
@@ -2402,23 +2473,12 @@ export const looked = step('looked', {
       const mergeable =
         forgeMergeable(pipeline) || forgeBlocked(pipeline) || replied.at.turn !== undefined
           ? undefined
-          : yield* waitFor('mergeable', {
-              event: 'change_request.mergeable',
-              filter: { changeRequestId },
-              timeout: '1 hour',
-              or: [commentedSince(charge, pipeline)]
-            }).pipe(
-              Effect.catchTag('WaitTimedOut', timedOut =>
-                pipelineStatus('mergeable-read', { changeRequestId }).pipe(
-                  Effect.flatMap(read =>
-                    read.head === head && forgeMergeable(read) ? Effect.undefined : Effect.fail(timedOut)
-                  )
-                )
-              ),
-              endedOn(charge, replied.at)
-            )
+          : yield* forgeDecided(charge, pipeline).pipe(endedOn(charge, replied.at))
 
       if (mergeable !== undefined && '_tag' in mergeable) return mergeable
+
+      // The forge decided it conflicts or needs its target merged in, or a new head came: the next look settles that read.
+      if (mergeable !== undefined && 'head' in mergeable) return new Again({ at: replied.at, read: mergeable })
 
       if (mergeable?.type === 'change_request.comment') return new Again({ at: replied.at })
 
