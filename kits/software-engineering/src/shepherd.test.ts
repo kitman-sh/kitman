@@ -22,6 +22,9 @@ import shepherd, { ciFixed } from './shepherd'
 
 const green = (head: string): PipelineStatus => ({ head, status: 'success', source: 'forge', jobs: [] })
 
+/** A read the forge worked out neither conflicts nor needs a rebase. */
+const mergeableAt = (head: string): PipelineStatus => ({ ...green(head), conflicts: false, needsRebase: false })
+
 const red = (head: string): PipelineStatus => ({
   head,
   status: 'failed',
@@ -1568,31 +1571,32 @@ describe('shepherd', () => {
     it('catches up, re-verifies and merges after GitLab refuses its merge as behind a target that gained a migration', async () => {
       const behind = { ...readsTarget(green(before)), needsRebase: true }
 
-      const needRebase = event('change_request.mergeable', {
-        changeRequestId: 'cr-1',
-        mergeable: false,
-        mergeState: 'need_rebase'
-      })
-
       const run = await Effect.runPromise(
-        shepherdOn([behind, behind, readsTarget(green(after)), { ...readsTarget(green(after)), approved: after }], {
-          input: { merge: true, branch: 'main' },
-          outputs: { 'looked#2/caughtUp/level/sync': caughtUp({ rewritten: [migration], changed: [migration] }) },
-          children: {
-            'looked#3/filesReviewed/approved/review': reviewed([]),
-            'released/release': { status: 'deployed', reason: 'v1.4.0 deployed' }
-          },
-          mergeResults: [
-            { status: 'conflict', reason: 'behind' },
-            { status: 'merged', revision: 'merged-1' }
+        // The target gained the migration after the forge read the ChangeRequest as mergeable.
+        shepherdOn(
+          [
+            { ...readsTarget(green(before)), conflicts: false, needsRebase: false },
+            behind,
+            readsTarget(green(after)),
+            { ...readsTarget(green(after)), approved: after }
           ],
-          events: {
-            'looked/mergeable': needRebase,
-            'looked/approved': kitmanApprovedAt(before),
-            'looked#2/mergeable': needRebase,
-            'looked#4/mergeable': landed['looked/mergeable']
+          {
+            input: { merge: true, branch: 'main' },
+            outputs: { 'looked#2/caughtUp/level/sync': caughtUp({ rewritten: [migration], changed: [migration] }) },
+            children: {
+              'looked#3/filesReviewed/approved/review': reviewed([]),
+              'released/release': { status: 'deployed', reason: 'v1.4.0 deployed' }
+            },
+            mergeResults: [
+              { status: 'conflict', reason: 'behind' },
+              { status: 'merged', revision: 'merged-1' }
+            ],
+            events: {
+              'looked/approved': kitmanApprovedAt(before),
+              'looked#4/mergeable': landed['looked/mergeable']
+            }
           }
-        })
+        )
       )
 
       const names = run.steps.map(step => step.name)
@@ -2664,34 +2668,18 @@ describe('shepherd', () => {
       ])
     })
 
-    it('leaves a branch that is only behind to catch up when its merge finds it behind, on its turn', async () => {
+    it('waits out the pipeline of a branch that is only behind, then catches up at once and merges on the turn it holds', async () => {
       const behind = (pipeline: PipelineStatus): PipelineStatus => ({ ...pipeline, needsRebase: true })
-
-      const needRebase = event('change_request.mergeable', {
-        changeRequestId: 'cr-1',
-        mergeable: false,
-        mergeState: 'need_rebase'
-      })
 
       const run = await Effect.runPromise(
         shepherdOn(
-          [
-            behind({ head: before, status: 'running', source: 'forge', jobs: [] }),
-            behind(green(before)),
-            behind(green(before)),
-            green(after)
-          ],
+          [behind({ head: before, status: 'running', source: 'forge', jobs: [] }), behind(green(before)), green(after)],
           {
             input: { merge: true, branch: 'main' },
-            outputs: { 'looked#3/caughtUp/level/sync': caughtUp({}) },
-            mergeResults: [{ status: 'conflict' }, { status: 'merged', revision: 'merged-1' }],
+            outputs: { 'looked#2/caughtUp/level/sync': caughtUp({}) },
             events: {
               'looked/green/moved:1': event('change_request.pipeline', { changeRequestId: 'cr-1', head: before }),
-              'looked#2/mergeable': needRebase,
-              'looked#2/approved': kitmanApprovedAt(before),
-              'looked#3/mergeable': needRebase,
-              'looked#4/mergeable': landed['looked/mergeable'],
-              'looked#4/approved': kitmanApprovedAt(after)
+              'looked#3/approved': kitmanApprovedAt(after)
             }
           }
         )
@@ -2700,45 +2688,114 @@ describe('shepherd', () => {
       const names = run.steps.map(step => step.name)
 
       expect(output(run.result)).toMatchObject({ status: 'merged' })
-      // Its pipeline and approval come first; the one catch-up follows the merge that found it behind.
+      // Its pipeline comes first; the catch-up needs no Event, and its head, unread by the forge, merges on the held turn.
       expect(names).toContain('looked/green/moved:1')
-      expect(run.agentLaunches.map(launch => launch.step)).toEqual(['looked#3/caughtUp/level/sync'])
-      expect(names.indexOf('looked#2/mergedOnTurn/landed/merge')).toBeLessThan(
-        names.indexOf('looked#3/caughtUp/level/sync')
-      )
-      expect(run.merges).toEqual([
-        { changeRequestId: 'cr-1', head: before },
-        { changeRequestId: 'cr-1', head: after }
-      ])
+      expect(names.filter(name => name.endsWith('/mergeable'))).toEqual([])
+      expect(run.agentLaunches.map(launch => launch.step)).toEqual(['looked#2/caughtUp/level/sync'])
+      expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: after }])
+    })
+
+    // KIT-950: a sibling's merge leaves the branch need_rebase, and nothing on the ChangeRequest changes after that.
+    describe('with no Event to come', () => {
+      const looks = ['looked', 'looked#2', 'looked#3', 'looked#4', 'looked#5']
+
+      const approvedEachLook = Object.fromEntries(looks.map(look => [`${look}/approved`, landed['looked/approved']]))
+
+      // The forge's read once it worked out the ChangeRequest neither conflicts nor needs a rebase.
+      const mergeable = (pipeline: PipelineStatus): PipelineStatus => ({
+        ...pipeline,
+        conflicts: false,
+        needsRebase: false
+      })
+
+      const waitedOnTheForge = (names: readonly string[]) =>
+        names.filter(name => name.endsWith('/mergeable') || name.endsWith('/mergeable-read'))
+
+      it('catches up and merges a ChangeRequest the forge already reads as need_rebase', async () => {
+        const needRebase = { ...green(before), needsRebase: true, behind: true }
+
+        const run = await Effect.runPromise(
+          shepherdOn([needRebase, needRebase, mergeable(green(after))], {
+            input: { merge: true, branch: 'main' },
+            outputs: Object.fromEntries(looks.map(look => [`${look}/caughtUp/level/sync`, caughtUp({})])),
+            events: approvedEachLook
+          })
+        )
+
+        expect(output(run.result)).toMatchObject({ status: 'merged', revision: 'merged-1' })
+        expect(waitedOnTheForge(run.steps.map(step => step.name))).toEqual([])
+        expect(run.agentLaunches.map(launch => launch.step)).toEqual([
+          expect.stringMatching(/\/caughtUp\/level\/sync$/)
+        ])
+        expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: after }])
+      })
+
+      it('settles a ChangeRequest the forge already reads as conflicting at once, then merges', async () => {
+        const run = await Effect.runPromise(
+          shepherdOn([conflicting(green(before)), mergeable(green(after))], {
+            input: { merge: true, branch: 'main' },
+            outputs: Object.fromEntries(
+              looks.map(look => [`${look}/caughtUp/level/sync`, caughtUp({ conflicted: ['a.ts'] })])
+            ),
+            events: approvedEachLook,
+            children: Object.fromEntries(looks.map(look => [`${look}/filesReviewed/approved/review`, reviewed([])]))
+          })
+        )
+
+        const names = run.steps.map(step => step.name)
+
+        expect(output(run.result)).toMatchObject({ status: 'merged', revision: 'merged-1' })
+        expect(names.slice(0, 3)).toEqual(['looked/pipeline', 'looked/caughtUp/turn', 'looked/caughtUp/level/sync'])
+        expect(waitedOnTheForge(names)).toEqual([])
+        expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: after }])
+      })
+
+      it('catches up again at once when a sibling merges into the target after its first catch-up', async () => {
+        const movedOn = { ...green(after), needsRebase: true }
+
+        const run = await Effect.runPromise(
+          shepherdOn([conflicting(green(before)), movedOn, movedOn, mergeable(green(fixed))], {
+            input: { merge: true, branch: 'main' },
+            outputs: Object.fromEntries(
+              looks.map(look => [
+                `${look}/caughtUp/level/sync`,
+                look === 'looked' ? caughtUp({ conflicted: ['a.ts'] }) : caughtUp({ from: after, head: fixed })
+              ])
+            ),
+            events: approvedEachLook,
+            children: Object.fromEntries(looks.map(look => [`${look}/filesReviewed/approved/review`, reviewed([])]))
+          })
+        )
+
+        expect(output(run.result)).toMatchObject({ status: 'merged', revision: 'merged-1' })
+        expect(waitedOnTheForge(run.steps.map(step => step.name))).toEqual([])
+        expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: fixed }])
+      })
     })
 
     // KIT-379: GitLab refuses a merge request that needs a rebase with a 422, which the merge returns as behind.
     it('catches up a merge GitLab refused as needing a rebase, carries its approval, checks the new head and merges', async () => {
       const behind = { ...green(before), needsRebase: true }
 
-      const needRebase = event('change_request.mergeable', {
-        changeRequestId: 'cr-1',
-        mergeable: false,
-        mergeState: 'need_rebase'
-      })
-
       const run = await Effect.runPromise(
-        shepherdOn([behind, behind, { head: after, status: 'running', source: 'forge', jobs: [] }, green(after)], {
-          input: { merge: true, branch: 'main' },
-          outputs: { 'looked#2/caughtUp/level/sync': caughtUp({}) },
-          mergeResults: [
-            { status: 'conflict', reason: 'behind' },
-            { status: 'merged', revision: 'merged-1' }
-          ],
-          events: {
-            'looked/mergeable': needRebase,
-            'looked/approved': kitmanApprovedAt(before),
-            'looked#2/mergeable': needRebase,
-            'looked#3/green/moved:1': event('change_request.pipeline', { changeRequestId: 'cr-1', head: after }),
-            'looked#4/mergeable': landed['looked/mergeable'],
-            'looked#4/approved': kitmanApprovedAt(after)
+        // The target moved after the forge read it as mergeable.
+        shepherdOn(
+          [mergeableAt(before), behind, { head: after, status: 'running', source: 'forge', jobs: [] }, green(after)],
+          {
+            input: { merge: true, branch: 'main' },
+            outputs: { 'looked#2/caughtUp/level/sync': caughtUp({}) },
+            mergeResults: [
+              { status: 'conflict', reason: 'behind' },
+              { status: 'merged', revision: 'merged-1' }
+            ],
+            events: {
+              'looked/approved': kitmanApprovedAt(before),
+              'looked#3/green/moved:1': event('change_request.pipeline', { changeRequestId: 'cr-1', head: after }),
+              'looked#4/mergeable': landed['looked/mergeable'],
+              'looked#4/approved': kitmanApprovedAt(after)
+            }
           }
-        })
+        )
       )
 
       const names = run.steps.map(step => step.name)

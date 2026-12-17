@@ -1914,6 +1914,9 @@ const failureWeighed = (charge: Charge, at: Shepherding, pipeline: PipelineStatu
 /** The forge has worked out that the ChangeRequest neither conflicts nor needs its target merged in. */
 const forgeMergeable = (read: PipelineStatus) => read.conflicts === false && read.needsRebase === false
 
+/** The forge has worked out that the ChangeRequest conflicts or needs its target merged in. */
+const forgeBlocked = (read: PipelineStatus) => read.conflicts === true || read.needsRebase === true
+
 /** A review comment posted since `pipeline` was read, which goes round again to be read and answered. */
 const commentedSince = (charge: Charge, pipeline: PipelineStatus) => ({
   event: 'change_request.comment',
@@ -2223,42 +2226,59 @@ export const looked = step('looked', {
 
       if (replied._tag !== 'Onward') return replied
 
-      // A ChangeRequest the forge already reads as mergeable emits no further Event to wait for.
-      const mergeable = forgeMergeable(pipeline)
-        ? undefined
-        : yield* waitFor('mergeable', {
-            event: 'change_request.mergeable',
-            filter: { changeRequestId },
-            timeout: '1 hour',
-            or: [commentedSince(charge, pipeline)]
-          }).pipe(
-            Effect.catchTag('WaitTimedOut', timedOut =>
-              pipelineStatus('mergeable-read', { changeRequestId }).pipe(
-                Effect.flatMap(read =>
-                  read.head === head && forgeMergeable(read) ? Effect.undefined : Effect.fail(timedOut)
+      // Only a read the forge has not worked out has an Event to come. A Run holding the turn waits on no Event while
+      // others queue for it: its merge finds whether it is behind.
+      const mergeable =
+        forgeMergeable(pipeline) || forgeBlocked(pipeline) || replied.at.turn !== undefined
+          ? undefined
+          : yield* waitFor('mergeable', {
+              event: 'change_request.mergeable',
+              filter: { changeRequestId },
+              timeout: '1 hour',
+              or: [commentedSince(charge, pipeline)]
+            }).pipe(
+              Effect.catchTag('WaitTimedOut', timedOut =>
+                pipelineStatus('mergeable-read', { changeRequestId }).pipe(
+                  Effect.flatMap(read =>
+                    read.head === head && forgeMergeable(read) ? Effect.undefined : Effect.fail(timedOut)
+                  )
                 )
-              )
-            ),
-            endedOn(charge, replied.at)
-          )
+              ),
+              endedOn(charge, replied.at)
+            )
 
       if (mergeable !== undefined && '_tag' in mergeable) return mergeable
 
       if (mergeable?.type === 'change_request.comment') return new Again({ at: replied.at })
 
-      // GitLab says `need_rebase` for a branch behind its target; the merge finds that and catches up on its turn, and
-      // a held Run catches up now.
+      // A read the forge says is behind or conflicts catches up now, as no Event will come, but not again with a target
+      // it already took in, or one the last catch-up found nothing to take in from.
+      const targetHead = pipeline.target?.head
+
+      const takenIn =
+        targetHead === undefined
+          ? replied.at.lastSync === 'up_to_date'
+          : replied.at.syncedFor.includes(syncedKey(head, targetHead))
+
+      // After an Event saying `need_rebase`, which GitLab says for a branch behind its target, the merge finds that and
+      // catches up on its turn, and a held Run catches up now.
       if (
+        (forgeBlocked(pipeline) && !takenIn) ||
         (mergeable !== undefined &&
           mergeable.payload.mergeable === false &&
           (hold || mergeable.payload.mergeState !== 'need_rebase')) ||
         replied.at.behind
       ) {
-        const catching = { ...replied.at, behind: false }
+        const catching = {
+          ...replied.at,
+          behind: false,
+          syncedFor:
+            targetHead === undefined
+              ? replied.at.syncedFor
+              : withAdded(replied.at.syncedFor, syncedKey(head, targetHead))
+        }
 
-        return yield* caughtUp({ charge, at: catching, head, targetHead: pipeline.target?.head }).pipe(
-          endedOn(charge, catching)
-        )
+        return yield* caughtUp({ charge, at: catching, head, targetHead }).pipe(endedOn(charge, catching))
       }
 
       // Its own review approved a head only while this read still shows the approval: a request for changes takes it
@@ -2414,8 +2434,9 @@ const headFixedAt = (wanted: Wanted, changed: boolean): Shepherding => {
  * fixes a pipeline the branch broke (after ruling out a flake and a target branch that fails the same check, which it
  * waits out), answers each new review thread on the thread, merges the target branch in when it is behind, and merges
  * once approved, green and mergeable when told to or when a person says so. A branch the forge says conflicts, or is
- * behind with a failing pipeline, merges its target in before any pipeline is run or fixed; one that is only behind
- * catches up when its merge finds it behind, on its turn. One whose merge Shepherd cannot settle goes back to Build. It
+ * behind with a failing pipeline, merges its target in before any pipeline is run or fixed; one the forge says is only
+ * behind catches up once its pipeline passes, with no Event to wait for, and one it does not catches up when its merge
+ * finds it behind, on its turn. One whose merge Shepherd cannot settle goes back to Build. It
  * merges the target in and merges only while it holds the target's turn, so ChangeRequests for one target land one at a
  * time, in order. A head with a passed Review of the whole change that any Run recorded, such as the Build that shipped
  * it, is approved with that Review instead of being reviewed again. A head nobody approved gets a review of what changed
