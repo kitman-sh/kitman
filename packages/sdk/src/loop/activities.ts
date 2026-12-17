@@ -1741,6 +1741,40 @@ export const MissionCatchUpStep = defineStep({
   double: () => Effect.succeed({ failedRuns: [], openQuestions: [] })
 })
 
+export const FailureStandingRequest = Schema.Struct({
+  runId: Schema.String,
+  attempt: Schema.Int,
+  /** When that attempt failed, as its `run.failed` says. */
+  failedAt: Schema.String,
+  missionId: Schema.String,
+  /** The Step the calling Run asks about it under: once it has asked, the failure stays needed, so the answer is carried out. */
+  askedAs: Schema.optionalKey(Schema.String)
+})
+
+/**
+ * Why a failure needs nothing of the PM: its Task is Done, or canceled; a later Run took its work on; or it failed
+ * before the calling Run moved to the Loop version it runs.
+ */
+export const FailureSettled = Schema.Literals(['task_done', 'task_canceled', 'superseded', 'before_version'])
+
+export const FailureStanding = Schema.Struct({
+  needed: Schema.Boolean,
+  why: Schema.optionalKey(FailureSettled),
+  /** The later Run that took its work on, when `why` is `superseded`. */
+  byRunId: Schema.optionalKey(Schema.String)
+})
+
+export type FailureStanding = typeof FailureStanding.Type
+
+export const FailureStandingStep = defineStep({
+  id: 'failureStanding',
+  kind: 'failure_standing',
+  capability: undefined,
+  request: FailureStandingRequest,
+  result: FailureStanding,
+  double: () => Effect.succeed({ needed: true })
+})
+
 export const TaskCriteriaStep = defineStep({
   id: 'taskCriteria',
   kind: 'task_criteria',
@@ -1801,6 +1835,7 @@ export const hostSteps = [
   PassTurnStep,
   PmQuestionGroundsStep,
   MissionCatchUpStep,
+  FailureStandingStep,
   ProposalGroundsStep,
   ProposeMissionStep,
   ReviseMissionProposalStep,
@@ -2114,6 +2149,15 @@ export const pmQuestionGrounds = (name: string, questionId: string) => PmQuestio
  * of one of its Tasks, the Delivery Owner may see. A Mission it may not see fails with `not_found`.
  */
 export const missionCatchUp = (name: string, missionId: string) => MissionCatchUpStep.step(name, { missionId })
+
+/**
+ * Whether a failed or partial Run of the Mission still needs its PM, read when the Step runs: always once the calling
+ * Run asked about it under `askedAs`; otherwise not when its Task is Done or canceled, a later Run of its Loop on its
+ * Task, or any on its ChangeRequest, is running or succeeded, or it failed before the calling Run moved to the Loop
+ * version it runs. A Mission, or a Run the Delivery Owner may not see or of another Mission, fails with `not_found`.
+ */
+export const failureStanding = (name: string, failure: typeof FailureStandingRequest.Type) =>
+  FailureStandingStep.step(name, failure)
 
 /**
  * Moves the Mission's ready gate Task from Backlog or Triage to its Team's pickup state as an agent of the Run, so the

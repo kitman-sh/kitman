@@ -994,6 +994,15 @@ describe('Runner RPC group', () => {
             answer: { failedRuns: [caughtUpFailure], openQuestions: [] },
             result: { failedRuns: [caughtUpFailure], openQuestions: [] }
           },
+          failureStanding: {
+            request: { runId: 'shepherd-1', attempt: 1, failedAt: '2026-12-16T09:00:00.000Z', missionId: 'mission-1' },
+            reaches: [
+              'failureStanding',
+              { runId: 'shepherd-1', attempt: 1, failedAt: '2026-12-16T09:00:00.000Z', missionId: 'mission-1' }
+            ],
+            answer: { needed: false, why: 'task_done' },
+            result: { needed: false, why: 'task_done' }
+          },
           proposalGrounds: {
             request: { visionId: 'vision-1' },
             reaches: ['proposalGrounds', { visionId: 'vision-1' }],

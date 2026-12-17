@@ -5315,5 +5315,56 @@
       },
       "definitions": {}
     }
+  },
+  "failureStanding": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          },
+          "attempt": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "failedAt": {
+            "type": "string"
+          },
+          "missionId": {
+            "type": "string"
+          },
+          "askedAs": {
+            "type": "string"
+          }
+        },
+        "required": ["runId", "attempt", "failedAt", "missionId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "needed": {
+            "type": "boolean"
+          },
+          "why": {
+            "type": "string",
+            "enum": ["task_done", "task_canceled", "superseded", "before_version"]
+          },
+          "byRunId": {
+            "type": "string"
+          }
+        },
+        "required": ["needed"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
   }
 }

@@ -4,6 +4,8 @@ import {
   defineLoop,
   type CaughtUpFailure,
   type CaughtUpQuestion,
+  failureStanding,
+  type FailureStanding,
   getMission,
   handOn,
   missionCatchUp,
@@ -161,6 +163,7 @@ const pmShepherdPurposes: ReadonlySet<string> = new Set([pmShepherdPurpose, pmSh
 type Stalled = {
   readonly missionId: string
   readonly runId: string
+  readonly attempt: number
   readonly key: string
   readonly taskId: string | undefined
   readonly changeRequestId: string | undefined
@@ -252,10 +255,27 @@ const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: str
         reason: clipped(`Left to its parent Run ${parentRunId}, which called it: ${why}`)
       })
 
+    const standing = yield* standingOf(`standing:${key}`, {
+      runId,
+      attempt,
+      failedAt: at,
+      missionId,
+      askedAs: `ask_failed:${key}`
+    })
+
+    if (!standing.needed)
+      return yield* action(`not_needed:${key}`, {
+        v: 1,
+        at,
+        kind: 'not_needed',
+        subject: run,
+        reason: clipped(`Nothing to do: ${settledWords(standing)}: ${why}`)
+      })
+
     const infraClass = [errorClass, childErrorClass].find(found => found !== undefined && infrastructure.has(found))
     const pmShepherd = loop === shepherdLoop.id && purpose !== undefined && pmShepherdPurposes.has(purpose)
     const what = loop === buildLoop ? 'Build' : loop === shepherdLoop.id ? 'Shepherd' : `${loop ?? 'unknown'} Run`
-    const stalled: Stalled = { missionId, runId, key, taskId, changeRequestId, what, ended: 'failed', why, at }
+    const stalled: Stalled = { missionId, runId, attempt, key, taskId, changeRequestId, what, ended: 'failed', why, at }
 
     const ask = (situation: string, recommendation?: string) =>
       askAboutStalled(stalled, situation, asked, recommendation)
@@ -307,6 +327,27 @@ const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: str
         )
       })
   })
+
+/** Whether stalled work still needs the PM; needed when Kitman cannot tell. */
+const standingOf = (name: string, failure: Parameters<typeof failureStanding>[1]) =>
+  failureStanding(name, failure).pipe(
+    Effect.catchTag('StepFailed', () => Effect.succeed<FailureStanding>({ needed: true }))
+  )
+
+const settledWords = ({ why, byRunId }: FailureStanding) => {
+  switch (why) {
+    case 'task_done':
+      return 'its Task is Done'
+    case 'task_canceled':
+      return 'its Task is canceled'
+    case 'superseded':
+      return `a later Run${byRunId === undefined ? '' : ` ${byRunId}`} took its work on`
+    case 'before_version':
+      return 'it failed before this PM moved to its Loop version, and the version before had read it'
+    case undefined:
+      return 'it needs nothing'
+  }
+}
 
 type FailedRun = {
   readonly stalled: Stalled
@@ -666,6 +707,7 @@ const followPartialBuild = (missionId: string, event: RecordedEvent, actedOn: Se
         {
           missionId,
           runId,
+          attempt,
           key,
           taskId,
           changeRequestId,
@@ -685,6 +727,23 @@ const followPartialBuild = (missionId: string, event: RecordedEvent, actedOn: Se
       (retriedBy !== undefined && (yield* pmRunOf(`pm_run_partial:${key}`, retriedBy, missionId)).pm)
 
     if (taskId !== undefined) actedOn.add(taskId)
+
+    const standing = yield* standingOf(`standing_partial:${key}`, {
+      runId,
+      attempt,
+      failedAt: at,
+      missionId,
+      askedAs: `ask_partial:${key}`
+    })
+
+    if (!standing.needed)
+      return yield* action(`not_needed_partial:${key}`, {
+        v: 1,
+        at,
+        kind: 'not_needed',
+        subject: { type: 'run', id: runId },
+        reason: clipped(`Nothing to do: ${settledWords(standing)}: ${partial}`)
+      })
 
     if (actedBefore) return yield* ask('It ended partial again after the PM acted on it')
 
@@ -768,6 +827,20 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
 
     const notCarriedOut = (why: string) =>
       Effect.gen(function* () {
+        const standing = yield* standingOf(`standing:${questionId}`, {
+          runId,
+          attempt: stalled.attempt,
+          failedAt: stalled.at,
+          missionId
+        })
+
+        // The person already took this failure up, so only a settled Task or later Run spares asking again.
+        if (!standing.needed && standing.why !== 'before_version')
+          return yield* journal(
+            'finding',
+            `Not carried out: ${why}, on ${answered}; nothing to ask again: ${settledWords(standing)}`
+          )
+
         yield* journal('finding', `Not carried out: ${why}, on ${answered}`)
         yield* askAboutStalled(
           { ...stalled, key: `${stalled.key}:again` },
@@ -796,11 +869,14 @@ const followAnswer = (event: RecordedEvent, asked: Asked) =>
         if (taskId === undefined) return yield* notCarriedOut(`${stalled.what} ${runId} works for no Task to park`)
 
         const parked = yield* parkTask(`park:${questionId}`, taskId, missionId).pipe(
-          Effect.as<string | undefined>(undefined),
-          Effect.catchTag('StepFailed', refused => Effect.succeed(`Kitman refused to park it: ${refused.reason}`))
+          Effect.as<StepFailed | undefined>(undefined),
+          Effect.catchTag('StepFailed', Effect.succeed)
         )
 
-        if (parked !== undefined) return yield* notCarriedOut(parked)
+        if (parked?.code === 'task_closed')
+          return yield* journal('finding', `Not parked: ${parked.reason}, so it needs nothing, on ${answered}`)
+
+        if (parked !== undefined) return yield* notCarriedOut(`Kitman refused to park it: ${parked.reason}`)
 
         yield* journal('parked', `Moved Task ${taskId} to Backlog on ${answered}`)
         yield* journal(

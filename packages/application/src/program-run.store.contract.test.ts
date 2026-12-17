@@ -62,6 +62,7 @@ import {
   proposals,
   pushOutbox,
   pushSubscriptions,
+  kitBundles,
   kitVersions,
   teamMembers,
   teams,
@@ -16837,6 +16838,157 @@ contract('ProgramRunStore journal against Postgres', () => {
             failureSummary: summary
           })
         })
+      )
+
+      it.live(
+        'failureStanding needs a failed Run until its Task is Done or canceled, a later Run takes its work on, or the PM moved past it',
+        () =>
+          Effect.gen(function* () {
+            yield* run(seedSubjects)
+            const doneTask = yield* run(seededTask(`${id}-team`, 'GRT', 86664))
+            const takenTask = yield* run(seededTask(`${id}-team`, 'GRT', 86665))
+            const openTask = yield* run(seededTask(`${id}-team`, 'GRT', 86666))
+
+            yield* run(
+              withDb(db =>
+                db
+                  .update(tasks)
+                  .set({ missionId })
+                  .where(inArray(tasks.id, [doneTask, takenTask, openTask]))
+              )
+            )
+
+            const shepherd = yield* run(admitWith({ taskId: doneTask, purpose: 'land' }))
+            const build = yield* run(admitWith({ taskId: takenTask }))
+            const stalled = yield* run(admitWith({ taskId: openTask }))
+
+            for (const failed of [shepherd, build, stalled]) yield* run(failAtImplement(failed.id))
+
+            const { child } = yield* run(earlierPm)
+            const lease = leaseOf(yield* run(claimRun(child.id)))
+            const failedAt = '2026-12-16T09:00:00.000Z'
+
+            const standing = (runId: string) =>
+              run(withStore(store => store.failureStanding(lease, { runId, attempt: 1, failedAt, missionId })))
+
+            expect(yield* standing(shepherd.id)).toEqual({ needed: true })
+
+            yield* run(withDb(db => db.update(tasks).set({ stateCategory: 'completed' }).where(eq(tasks.id, doneTask))))
+
+            expect(yield* standing(shepherd.id)).toEqual({ needed: false, why: 'task_done' })
+
+            yield* run(withDb(db => db.update(tasks).set({ stateCategory: 'canceled' }).where(eq(tasks.id, doneTask))))
+
+            expect(yield* standing(shepherd.id)).toEqual({ needed: false, why: 'task_canceled' })
+
+            const later = yield* run(admitWith({ taskId: takenTask }))
+
+            expect(yield* standing(build.id)).toEqual({ needed: false, why: 'superseded', byRunId: later.id })
+            expect(yield* standing(stalled.id)).toEqual({ needed: true })
+
+            const movedDigest = digestSha256(`${id}:pm-mission-moved`, 'hex')
+
+            yield* run(
+              withDb(db =>
+                Effect.gen(function* () {
+                  yield* db
+                    .insert(kitBundles)
+                    .values({ digest: movedDigest, bundle: Buffer.from('') })
+                    .onConflictDoNothing()
+                  yield* db.update(runs).set({ kitBundleDigest: movedDigest }).where(eq(runs.id, child.id))
+                  yield* db.insert(runJournalActivities).values({
+                    runId: child.id,
+                    name: `action/loop_moved:${movedDigest}`,
+                    attempt: 1,
+                    exitJson: journalSuccess({
+                      v: 1,
+                      at: '2026-12-17T09:30:00.000Z',
+                      kind: 'loop_moved',
+                      subject: { type: 'run', id: child.id },
+                      reason: 'Moved to pm-mission 1.0.1',
+                      readUntil: '2026-12-17T09:00:00.000Z'
+                    })
+                  })
+                })
+              )
+            )
+
+            expect(yield* standing(stalled.id)).toEqual({ needed: false, why: 'before_version' })
+
+            const askedAs = `ask_failed:${stalled.id}:1`
+
+            const askedOf = (failed: string) =>
+              run(
+                withStore(store =>
+                  store.failureStanding(lease, { runId: failed, attempt: 1, failedAt, missionId, askedAs })
+                )
+              )
+
+            expect(yield* askedOf(stalled.id)).toEqual({ needed: false, why: 'before_version' })
+
+            yield* run(
+              withDb(db =>
+                db.insert(questions).values({
+                  id: `${id}-standing-asked`,
+                  workspaceId,
+                  teamId,
+                  taskId: openTask,
+                  runId: child.id,
+                  stepKey: askedAs,
+                  waitId: `${child.id}-standing-asked`,
+                  prompt: 'How should its work go on?',
+                  responderPolicyJson: { eligibleMemberIds: [], allowWorkspaceAdmins: true },
+                  status: 'open'
+                })
+              )
+            )
+
+            expect(yield* askedOf(stalled.id)).toEqual({ needed: true })
+            expect(yield* standing(stalled.id)).toEqual({ needed: false, why: 'before_version' })
+            expect(
+              yield* run(
+                withStore(store =>
+                  store.failureStanding(lease, {
+                    runId: stalled.id,
+                    attempt: 1,
+                    failedAt: '2026-12-17T09:10:00.000Z',
+                    missionId
+                  })
+                )
+              )
+            ).toEqual({ needed: true })
+          })
+      )
+
+      it.live(
+        'failureStanding counts no unrelated later Run as taking on a failure with no Task or ChangeRequest, and refuses a Run of another Mission',
+        () =>
+          Effect.gen(function* () {
+            yield* run(seedSubjects)
+            const elsewhereTask = yield* run(seededTask(`${id}-team`, 'GRT', 86667))
+
+            yield* run(
+              withDb(db => db.update(tasks).set({ missionId: otherMissionId }).where(eq(tasks.id, elsewhereTask)))
+            )
+
+            const taskless = yield* run(admitWith({}))
+            const elsewhere = yield* run(admitWith({ taskId: elsewhereTask }))
+
+            for (const failed of [taskless, elsewhere]) yield* run(failAtImplement(failed.id))
+
+            yield* run(admitWith({}))
+
+            const { child } = yield* run(earlierPm)
+            const lease = leaseOf(yield* run(claimRun(child.id)))
+
+            const standing = (runId: string) =>
+              withStore(store =>
+                store.failureStanding(lease, { runId, attempt: 1, failedAt: '2026-12-16T09:00:00.000Z', missionId })
+              )
+
+            expect(yield* run(standing(taskless.id))).toEqual({ needed: true })
+            expect((yield* run(Effect.flip(standing(elsewhere.id)))).message).toContain('not found')
+          })
       )
 
       it.live('retryRun refuses a Run in a private Team its Delivery Owner cannot see', () =>

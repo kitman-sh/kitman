@@ -366,6 +366,12 @@
           "openQuestions": []
         }
       },
+      "failure_standing/standing/1": {
+        "_tag": "Success",
+        "value": {
+          "needed": true
+        }
+      },
       "start_gate/gate/1": {
         "_tag": "Success",
         "value": {
@@ -747,6 +753,9 @@
     "caughtUp": {
       "failedRuns": [],
       "openQuestions": []
+    },
+    "standing": {
+      "needed": true
     },
     "gate": {
       "_tag": "Started",
@@ -1313,6 +1322,14 @@
       "result": {
         "failedRuns": [],
         "openQuestions": []
+      }
+    },
+    {
+      "name": "standing",
+      "kind": "failure_standing",
+      "status": "succeeded",
+      "result": {
+        "needed": true
       }
     },
     {

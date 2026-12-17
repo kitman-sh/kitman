@@ -32,6 +32,7 @@ import {
   passTurn,
   pmQuestionGrounds,
   missionCatchUp,
+  failureStanding,
   proposeMission,
   reviseMissionProposal,
   proposalGrounds,
@@ -176,6 +177,12 @@ export const hostStepsLoop = defineLoop({
         passed: yield* passTurn('passed', 'question', 'Not mine to decide yet'),
         questionGrounds: yield* pmQuestionGrounds('question-grounds', 'question'),
         caughtUp: yield* missionCatchUp('caught-up', 'mission'),
+        standing: yield* failureStanding('standing', {
+          runId: 'build-run',
+          attempt: 1,
+          failedAt: '2026-01-01T00:00:00.000Z',
+          missionId: 'mission'
+        }),
         grounds: yield* proposalGrounds('shape-vision', 'vision'),
         conversation: yield* pmConversationGrounds('converse-grounds', { visionId: 'vision' }),
         missionProposed: yield* proposeMission('propose-mission', 'vision', missionDiff),
