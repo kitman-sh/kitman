@@ -905,7 +905,8 @@ export const agentStepsStore = ({
                 { attempt, unit: yield* requireLease(tx, lease, 'agent_step') },
                 clipped(plan.again.prefix, outcome.failureSummary),
                 now,
-                { ...next, ...plan.again.launch }
+                { ...next, ...plan.again.launch },
+                plan.again.waitMillis === undefined ? undefined : toDate(now.getTime() + plan.again.waitMillis)
               )
             }
           }
@@ -1237,6 +1238,7 @@ const freshLaunch = (launch: ProgramStepLaunch): ProgramStepLaunch => {
     cannotServe: _refused,
     loginRestarts: _restarts,
     setupPromptRestarts: _promptRestarts,
+    forgeRestarts: _forgeRestarts,
     harnessErrorRestarted: _errorRestarted,
     ...fresh
   } = withChoice(launch, firstChoice(launchChoices(launch)))
@@ -1253,6 +1255,7 @@ const recoveryState = (launch: ProgramStepLaunch | null) => ({
   ...(launch?.cannotServe === undefined ? undefined : { cannotServe: launch.cannotServe }),
   ...(launch?.loginRestarts === undefined ? undefined : { loginRestarts: launch.loginRestarts }),
   ...(launch?.setupPromptRestarts === undefined ? undefined : { setupPromptRestarts: launch.setupPromptRestarts }),
+  ...(launch?.forgeRestarts === undefined ? undefined : { forgeRestarts: launch.forgeRestarts }),
   ...(launch?.slowStarts === undefined ? undefined : { slowStarts: launch.slowStarts }),
   ...(launch?.harnessErrorRestarted === undefined ? undefined : { harnessErrorRestarted: launch.harnessErrorRestarted })
 })
@@ -1479,7 +1482,8 @@ const startNextAttempt = (
   { attempt, unit }: LeasedAgentStep,
   failureSummary: string,
   now: Date,
-  launchJson = nextLaunch(attempt.launchJson)
+  launchJson = nextLaunch(attempt.launchJson),
+  notBefore?: Date
 ) =>
   Effect.gen(function* () {
     yield* tx
@@ -1516,7 +1520,8 @@ const startNextAttempt = (
       .returning()
 
     if (retry === undefined) return undefined
-    const wakeAt = launchJson === null ? undefined : nextReset(launchJson, now)
+    const reset = launchJson === null ? undefined : nextReset(launchJson, now)
+    const wakeAt = reset === undefined || (notBefore !== undefined && notBefore > reset) ? notBefore : reset
     const [retryUnit] = yield* insertAgentStepUnit(tx, retry, { fencingToken: unit.fencingToken, wakeAt })
 
     return retryUnit === undefined ? undefined : { attempt: retry, unit: retryUnit }
@@ -1636,6 +1641,11 @@ const maxLoginRestarts = 3
 
 const maxSetupPromptRestarts = 2
 
+const maxForgeRestarts = 5
+
+/** The wait before the first fresh start after a forge outage; each one after waits twice as long. */
+const forgeRestartWaitMillis = 60_000
+
 /**
  * How Kitman starts a Step again for `restart`, and how its failure reads once those fresh starts are used up. What
  * fresh starts did not get past after an error or a lost login is the Step's own, which passes the choice over.
@@ -1645,6 +1655,7 @@ type RestartPlan = {
     readonly prefix: string
     readonly launch: Partial<ProgramStepLaunch>
     readonly forgetSessions: boolean
+    readonly waitMillis?: number
   }
   readonly exhausted: {
     readonly prefix: string
@@ -1694,6 +1705,27 @@ const restartPlan = (restart: StepRestart, launch: ProgramStepLaunch | null): Re
             }),
         exhausted: {
           prefix: `The Harness stopped at a prompt Kitman answers before launch again after ${restarts} fresh starts: `,
+          hold: undefined
+        }
+      }
+    }
+
+    case 'forge_unreachable': {
+      const restarts = launch?.forgeRestarts ?? 0
+
+      return {
+        ...(restarts >= maxForgeRestarts
+          ? undefined
+          : {
+              again: {
+                prefix: 'The Runner could not reach the forge, so Kitman started the Step again: ',
+                launch: { forgeRestarts: restarts + 1 },
+                forgetSessions: false,
+                waitMillis: forgeRestartWaitMillis * 2 ** restarts
+              }
+            }),
+        exhausted: {
+          prefix: `The Runner could not reach the forge again after ${restarts} fresh starts: `,
           hold: undefined
         }
       }

@@ -4758,6 +4758,78 @@ contract('ProgramRunStore journal against Postgres', () => {
         })
       )
 
+      it.live(
+        'starts a Step whose Runner could not fetch from the forge again, waiting longer each time, five times at most',
+        () =>
+          Effect.gen(function* () {
+            const model = ownModel()
+            const { runId, stepAttemptId } = yield* launchAs({ harness: 'claude', model })
+            const outage = 'The Runner could not fetch the repository from its forge: RPC failed; HTTP 502'
+
+            const waits: number[] = []
+
+            const unreachable = Effect.gen(function* () {
+              // The fresh start before this one waits out the outage; the test does not.
+              const waiting = yield* run(
+                withDb(db =>
+                  db
+                    .update(workUnits)
+                    .set({ wakeAt: null })
+                    .where(and(eq(workUnits.runId, runId), eq(workUnits.status, 'active')))
+                    .returning({ wakeAt: workUnits.wakeAt })
+                )
+              )
+
+              expect(waiting).toHaveLength(1)
+              const claimed = yield* run(claimStepOf(runId, { harnesses: ['claude'] }))
+              const before = (yield* currentDate).getTime()
+
+              yield* run(
+                withStore(store =>
+                  store.completeAgentStep(stepLease(claimed), {
+                    status: 'failed',
+                    failureSummary: outage,
+                    restart: { reason: 'forge_unreachable' },
+                    harnessStarted: false
+                  })
+                )
+              )
+
+              const [next] = yield* run(
+                withDb(db =>
+                  db
+                    .select({ wakeAt: workUnits.wakeAt })
+                    .from(workUnits)
+                    .where(and(eq(workUnits.runId, runId), eq(workUnits.status, 'active')))
+                )
+              )
+
+              if (next?.wakeAt instanceof Date) waits.push(Math.round((next.wakeAt.getTime() - before) / 60_000))
+            })
+
+            yield* unreachable
+            const [failed, retried] = yield* attemptsOf(runId)
+
+            expect(failed).toMatchObject({ id: stepAttemptId, status: 'failed' })
+            expect(failed?.failureSummary).toBe(
+              `The Runner could not reach the forge, so Kitman started the Step again: ${outage}`
+            )
+            expect(retried).toMatchObject({ attempt: 2, status: 'waiting', retryOfAttemptId: stepAttemptId })
+            expect(retried?.launchJson).toMatchObject({ harness: 'claude', forgeRestarts: 1 })
+
+            for (let restart = 1; restart <= 5; restart += 1) yield* unreachable
+
+            const attempts = yield* attemptsOf(runId)
+
+            expect(waits).toEqual([1, 2, 4, 8, 16])
+            expect(attempts.map(attempt => attempt.status)).toEqual(Array.from({ length: 6 }, () => 'failed'))
+            expect(attempts[5]?.failureSummary).toBe(
+              `The Runner could not reach the forge again after 5 fresh starts: ${outage}`
+            )
+            expect(yield* holdsOf(model)).toEqual([])
+          })
+      )
+
       it.live('starts a Step whose Harness stopped in its error state again once, then passes the choice over', () =>
         Effect.gen(function* () {
           const model = ownModel()

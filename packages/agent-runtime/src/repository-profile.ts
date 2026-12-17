@@ -7,6 +7,7 @@ import {
   RepositoryConfigInvalid,
   resolveRepositoryConfig
 } from '@kitman-sh/sdk/repository/evaluate'
+import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as FileSystem from 'effect/FileSystem'
@@ -172,6 +173,10 @@ export const profileAtBase = (source: ProfileSource, checkouts: RunCheckouts) =>
     if (Exit.isSuccess(atBase)) return yield* readRepositoryProfile(atBase.value, source.repoBinding.pathPrefix)
 
     const { baseline } = source
+
+    // An outage says nothing about whether the base still exists.
+    if (Option.exists(Cause.findErrorOption(atBase.cause), Predicate.isTagged('ForgeUnreachable')))
+      return yield* Effect.failCause(atBase.cause)
 
     // The fetch prunes a deleted branch, so a base the clone still holds failed for another reason.
     const gone =

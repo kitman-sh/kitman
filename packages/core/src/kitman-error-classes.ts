@@ -69,6 +69,7 @@ export const kitmanErrorClasses = [
   'FeedbackIntakeRefused',
   'FeedbackRefused',
   'ForgeProviderError',
+  'ForgeUnreachable',
   'FreeTextCompared',
   'GateAdoptionRefused',
   'GateCycle',

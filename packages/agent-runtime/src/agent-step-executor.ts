@@ -103,6 +103,35 @@ const stallLimit = ['-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=60
 /** A Step's work is gone if its last push fails, and a stalled one usually goes through; a rejected one never does. */
 const pushRetry = Schedule.exponential('2 seconds')
 
+/** What git says when the forge, or the way to it, failed for a moment: a 5xx, a dropped connection, a stall. */
+const forgeHiccup =
+  /HTTP 5\d\d|returned error: 5\d\d|Operation too slow|Connection reset|Connection timed out|Failed to connect|Could not resolve host|remote end hung up unexpectedly|early EOF|unexpected disconnect|was not closed cleanly|SSL_read|TLS connection was non-properly terminated/i
+
+const isForgeHiccup = (error: Error) => forgeHiccup.test(error.message)
+
+/** The Runner could not clone or fetch the repository through a forge outage; Kitman starts the Step again. */
+export class ForgeUnreachable extends Data.TaggedError('ForgeUnreachable')<{ readonly message: string }> {}
+
+/** Retries a clone or fetch through a forge outage, and fails with ForgeUnreachable once retrying is spent. */
+const throughForgeHiccups = <A, E extends Error, R>(transfer: Effect.Effect<A, E, R>) =>
+  transfer.pipe(
+    Effect.retry({
+      schedule: Schedule.exponential('2 seconds').pipe(Schedule.jittered),
+      times: 4,
+      while: isForgeHiccup
+    }),
+    Effect.mapError(error => (isForgeHiccup(error) ? new ForgeUnreachable({ message: error.message }) : error))
+  )
+
+const forgeUnreachableOutcome = (unreachable: ForgeUnreachable): WorkUnitOutcome => ({
+  status: 'failed',
+  failureSummary: redactCredentials(
+    `The Runner could not fetch the repository from its forge: ${unreachable.message}`
+  ).slice(0, 4_000),
+  restart: { reason: 'forge_unreachable' },
+  harnessStarted: false
+})
+
 /** A checkpoint push runs uninterruptibly, so a Runner stopping waits for it: it gets less than a transfer. */
 const checkpointTransfer = { timeout: '5 minutes' } as const
 
@@ -224,16 +253,20 @@ export const runCheckouts = (
 
         if (origin !== url) yield* runCommand('git', ['-C', directory, 'remote', 'set-url', 'origin', url])
       } else
-        yield* runCommand('git', [...stallLimit, 'clone', '--origin', 'origin', '--no-checkout', url, directory], {
-          ...transfer,
-          env
-        })
+        yield* throughForgeHiccups(
+          runCommand('git', [...stallLimit, 'clone', '--origin', 'origin', '--no-checkout', url, directory], {
+            ...transfer,
+            env
+          }).pipe(Effect.tapError(() => Effect.ignore(fs.remove(directory, { recursive: true, force: true }))))
+        )
 
       return { directory, env }
     })
 
   const fetch = (directory: string, env: TransferEnv) =>
-    runCommand('git', ['-C', directory, ...stallLimit, 'fetch', '--prune', 'origin'], { ...transfer, env })
+    throughForgeHiccups(
+      runCommand('git', ['-C', directory, ...stallLimit, 'fetch', '--prune', 'origin'], { ...transfer, env })
+    )
 
   const inCloneOf = (repoBinding: RepoBinding) => inClone(repositoryClone(rootDir, repoBinding.id))
 
@@ -369,10 +402,9 @@ export const runCheckouts = (
       }
 
       // The checkpoint commit's parent is the HEAD the agent had; its tree is the workspace, changes uncommitted.
-      yield* runCommand('git', ['-C', repository, ...stallLimit, 'fetch', 'origin', checkpoint.ref], {
-        ...transfer,
-        env
-      })
+      yield* throughForgeHiccups(
+        runCommand('git', ['-C', repository, ...stallLimit, 'fetch', 'origin', checkpoint.ref], { ...transfer, env })
+      )
       yield* refuseBehindBranch(repository, work, checkpoint, env)
 
       const seededCheckpoint = yield* bases.seedWorktree({
@@ -1096,7 +1128,10 @@ const afterMergeAtTarget = (
       setup: yield* setupCommand(read)
     }
   }).pipe(
-    Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })),
+    Effect.catchTags({
+      RepositoryConfigInvalid: error => Effect.succeed({ failed: error.message }),
+      ForgeUnreachable: unreachable => Effect.succeed({ unreachable })
+    }),
     Effect.catch(error =>
       Effect.succeed({
         failed: redactCredentials(`The Repository Profile of origin/${target} could not be read: ${error.message}`)
@@ -1133,7 +1168,10 @@ const profileOfStep = (checkouts: RunCheckouts, work: AgentStepWorkUnit, repoBin
       constraints: { file: config.file, constraints: profileConstraints(config.profile) }
     }
   }).pipe(
-    Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })),
+    Effect.catchTags({
+      RepositoryConfigInvalid: error => Effect.succeed({ failed: error.message }),
+      ForgeUnreachable: unreachable => Effect.succeed({ unreachable })
+    }),
     Effect.catch(error =>
       Effect.succeed({
         failed: redactCredentials(
@@ -1650,12 +1688,20 @@ const stepAttempt =
                 )
               )
 
-      const worktree =
+      const checkedOut =
         restored ??
-        (repoBinding === undefined ? yield* checkouts.scratch(work) : yield* checkouts.checkout(work, repoBinding))
+        (repoBinding === undefined
+          ? yield* checkouts.scratch(work)
+          : yield* checkouts.checkout(work, repoBinding).pipe(Effect.catchTag('ForgeUnreachable', Effect.succeed)))
+
+      if (checkedOut instanceof ForgeUnreachable) return forgeUnreachableOutcome(checkedOut)
+
+      const worktree = checkedOut
 
       // The Step's sandbox, and an after-merge command's, may reach the hosts the base branch's Profile names.
       const hosted = repoBinding === undefined ? { work } : yield* profileOfStep(checkouts, work, repoBinding, worktree)
+
+      if ('unreachable' in hosted) return forgeUnreachableOutcome(hosted.unreachable)
 
       if ('failed' in hosted) return { status: 'failed', failureSummary: hosted.failed } satisfies WorkUnitOutcome
 
@@ -1667,6 +1713,8 @@ const stepAttempt =
         merging === undefined || repoBinding === undefined
           ? { command: work.afterMerge, setup: undefined }
           : yield* afterMergeAtTarget(checkouts, work, repoBinding, worktree, merging, work.afterMerge)
+
+      if ('unreachable' in afterMerge) return forgeUnreachableOutcome(afterMerge.unreachable)
 
       if ('failed' in afterMerge)
         return { status: 'failed', failureSummary: afterMerge.failed } satisfies WorkUnitOutcome

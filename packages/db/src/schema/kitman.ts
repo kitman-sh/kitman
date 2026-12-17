@@ -185,6 +185,8 @@ export type ProgramStepLaunch = {
   readonly loginRestarts?: number
   /** How often earlier attempts of this Step started again because their Harness stopped at a setup prompt. */
   readonly setupPromptRestarts?: number
+  /** How often earlier attempts of this Step started again because their Runner could not fetch from the forge. */
+  readonly forgeRestarts?: number
   /**
    * The choices whose Harness stopped in its error state in an earlier attempt, so they had their one fresh start;
    * `model` is `''` for the Harness's own.

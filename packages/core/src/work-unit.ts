@@ -843,10 +843,11 @@ export type HarnessHold = (typeof HarnessHold)['Type']
 
 /**
  * Kitman starts the Step again: its Harness lost its login while it ran, such as to a revoked token, so it signs in
- * afresh; it stopped in its error state; or it stopped at a setup prompt the Runner answers before launch.
+ * afresh; it stopped in its error state; it stopped at a setup prompt the Runner answers before launch; or the Runner
+ * could not fetch the repository through a forge outage.
  */
 export const StepRestart = Schema.Struct({
-  reason: Schema.Literals(['login_revoked', 'harness_error', 'setup_prompt'])
+  reason: Schema.Literals(['login_revoked', 'harness_error', 'setup_prompt', 'forge_unreachable'])
 })
 
 export type StepRestart = (typeof StepRestart)['Type']

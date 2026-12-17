@@ -45,6 +45,11 @@ import { AfterMergeUnrun } from './verification-executor'
 import { repositoryUrl } from './repo-materializer'
 import { makeReplicaSignals, type HarnessSpend } from './runner-replica'
 import { gunzipSync, gzipSync } from 'node:zlib'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- git http-backend is a CGI program a plain HTTP server runs
+import { spawn } from 'node:child_process'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { findSession, packStampedSession } from './harness-sessions'
 
 /** Each fake agent here starts its Harness first, unless a test runs the executor through `stepExecutorOf` itself. */
@@ -70,6 +75,87 @@ const forge = Effect.gen(function* () {
 
   return origin
 })
+
+/**
+ * Serves a bare repository over smart HTTP through `git http-backend`, as a forge does, answering with a 502 as a
+ * forge's proxy does in an outage: its first upload-pack request, or each request `down` picks by the ref
+ * advertisements asked for so far.
+ */
+const flakyHttpForge = (origin: string, down?: (advertisements: number) => boolean) =>
+  Effect.acquireRelease(
+    Effect.callback<{ readonly url: string; readonly close: () => void; readonly failed: () => number }>(resume => {
+      let failures = 0
+      let advertisements = 0
+      const root = origin.slice(0, origin.lastIndexOf('/'))
+      const name = origin.slice(origin.lastIndexOf('/') + 1)
+
+      const server = createServer((request, response) => {
+        const [path = '', query = ''] = (request.url ?? '').split('?')
+
+        if (path.endsWith('/info/refs')) advertisements += 1
+
+        const failing =
+          down === undefined
+            ? request.method === 'POST' && path.endsWith('/git-upload-pack') && failures === 0
+            : down(advertisements)
+
+        if (failing) {
+          failures += 1
+          request.resume()
+          response.writeHead(502, { 'content-type': 'text/html' }).end('<html>502 Bad Gateway</html>')
+
+          return
+        }
+
+        const backend = spawn('git', ['http-backend'], {
+          env: {
+            ...process.env,
+            GIT_PROJECT_ROOT: root,
+            GIT_HTTP_EXPORT_ALL: '1',
+            PATH_INFO: path,
+            QUERY_STRING: query,
+            REQUEST_METHOD: request.method ?? 'GET',
+            CONTENT_TYPE: request.headers['content-type'] ?? '',
+            HTTP_CONTENT_ENCODING: request.headers['content-encoding'] ?? '',
+            GIT_PROTOCOL: String(request.headers['git-protocol'] ?? ''),
+            REMOTE_ADDR: '127.0.0.1'
+          }
+        })
+
+        const chunks: Buffer[] = []
+
+        request.pipe(backend.stdin)
+        backend.stdout.on('data', (chunk: Buffer) => chunks.push(chunk))
+        backend.on('close', () => {
+          const output = Buffer.concat(chunks)
+          const split = output.indexOf('\r\n\r\n')
+          const headers = output.subarray(0, split).toString().split('\r\n')
+          let status = 200
+
+          for (const header of headers) {
+            const [key = '', ...value] = header.split(':')
+
+            if (key.toLowerCase() === 'status') status = Number.parseInt(value.join(':').trim(), 10)
+            else response.setHeader(key, value.join(':').trim())
+          }
+
+          response.writeHead(status).end(output.subarray(split + 4))
+        })
+      })
+
+      // SAFETY: a server listening on a TCP port has an AddressInfo address.
+      server.listen(0, '127.0.0.1', () =>
+        resume(
+          Effect.succeed({
+            url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/${name}`,
+            close: () => server.close(),
+            failed: () => failures
+          })
+        )
+      )
+    }),
+    ({ close }) => Effect.sync(close)
+  )
 
 const work = (origin: string, overrides: Partial<AgentStepWorkUnit> = {}): AgentStepWorkUnit => ({
   kind: 'agent_step',
@@ -582,6 +668,39 @@ describe('agentStepExecutor', () => {
       })(work(origin, { id: 'attempt-2', stepKey: 'sync:1', checkout: 'read', baseRevision: first.revision }))
 
       expect(seen).toEqual([next])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('clones again after the forge answers a 502, and the Step goes on', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const httpForge = yield* flakyHttpForge(origin)
+      const { repoBinding } = work(origin)
+      const seen: string[] = []
+
+      if (repoBinding === undefined) return yield* new TestFailure({ message: 'The Step has no repository' })
+
+      const result = yield* agentStepExecutor({
+        rootDir,
+        heartbeat: () => Effect.succeed({ settled: true }),
+        runAgent: (_work, worktree) =>
+          fs.readFileString(`${worktree}/README.md`).pipe(
+            Effect.tap(readme => Effect.sync(() => seen.push(readme))),
+            Effect.as({ status: 'finished' as const })
+          )
+      })(
+        work(origin, {
+          stepKey: 'review',
+          checkout: 'read',
+          repoBinding: { ...repoBinding, repositoryUrl: httpForge.url }
+        })
+      )
+
+      expect(httpForge.failed()).toBe(1)
+      expect(result).toEqual({ status: 'settled' })
+      expect(seen).toEqual(['hello\n'])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -5838,6 +5957,40 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
 
       expect(started).toEqual([['team.example.test', 'registry.acme.test', 'mirror.acme.test:8443']])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live(
+    "starts the Step again, its agent not started, when the forge stays down as it reads the base branch's file",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const origin = yield* forge
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+
+        yield* committed(origin, 'main', {
+          'kitman.config.ts': repositoryConfig("{ network: ['registry.acme.test'] }")
+        })
+
+        // The Step's clone and its fetch go through; the base checkout's fetch and every retry of it get a 502.
+        const httpForge = yield* flakyHttpForge(origin, advertisements => advertisements > 2)
+        const { repoBinding } = work(origin)
+
+        if (repoBinding === undefined) return yield* new TestFailure({ message: 'The Step has no repository' })
+
+        const { outcome, started } = yield* hostsOfStep(
+          rootDir,
+          work(origin, { baseline: 'origin/main', repoBinding: { ...repoBinding, repositoryUrl: httpForge.url } })
+        )
+
+        expect(httpForge.failed()).toBeGreaterThan(1)
+        expect(outcome).toMatchObject({
+          status: 'failed',
+          restart: { reason: 'forge_unreachable' },
+          harnessStarted: false
+        })
+        expect(started).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    90_000
   )
 
   it.live("reads the base branch's file, not the one on the branch the Step works on", () =>
