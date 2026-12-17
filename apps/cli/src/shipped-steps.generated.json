@@ -496,6 +496,11 @@
       "exported": "landed"
     },
     {
+      "name": "failureRechecked",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.failureRechecked"
+    },
+    {
       "name": "roundAllowed",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.roundAllowed"
@@ -506,9 +511,19 @@
       "exported": "steps.headFixed"
     },
     {
+      "name": "ciFixAimed",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.ciFixAimed"
+    },
+    {
       "name": "ciFixed",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.ciFixed"
+    },
+    {
+      "name": "ciFixOverran",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.ciFixOverran"
     },
     {
       "name": "reran",

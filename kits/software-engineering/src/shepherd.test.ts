@@ -147,6 +147,8 @@ const shepherdOn = (
     readonly mergeResults?: readonly MergeResult[]
     readonly approve?: (request: ApprovalRequest) => typeof ApproveChangeRequestResult.Type
     readonly onMerge?: () => void
+    /** Fails each note, as on a Run with no Task. */
+    readonly noteRefused?: boolean
     /** Leaves `behind` out of each read that does not ask for it, as the forge does. */
     readonly behindWhenAsked?: boolean
     /** A fork of Shepherd to run instead. */
@@ -164,7 +166,7 @@ const shepherdOn = (
   let read = 0
   let threadRead = 0
 
-  const { loop = shepherd, ...scripted } = script
+  const { loop = shepherd, noteRefused: _, ...scripted } = script
 
   return testLoop(loop, {
     ...scripted,
@@ -222,12 +224,33 @@ const shepherdOn = (
           })
       },
       writeBack: { run: request => Effect.sync(() => void writeBacks.push(request.milestone ?? '')) },
-      note: { run: request => Effect.sync(() => void notes.push(request.text)) }
+      note: {
+        run: request =>
+          script.noteRefused === true
+            ? Effect.fail(new StepFailed({ step: 'note', reason: 'The Run has no Task' }))
+            : Effect.sync(() => void notes.push(request.text))
+      }
     }
   }).pipe(
     Effect.map(run => ({ ...run, comments, merges, writeBacks, reruns, approvals, reports, notes, pipelineReads }))
   )
 }
+
+/** Kitman's run of a pipeline's failing Runner checks at `head` before a ci-fix, which fails them again. */
+const failsAgainAt = (head: string, ...names: readonly string[]) => ({
+  revision: head,
+  tree: head,
+  passed: false,
+  checks: (names.length === 0 ? ['platform-quality'] : names).map(name => ({
+    name,
+    command: `bun run ${name}`,
+    status: 'failed' as const,
+    preExisting: false,
+    durationMs: 1,
+    evidenceId: `evidence-${name}`,
+    failedTests: ['a.test.ts > parses']
+  }))
+})
 
 const output = <A>(result: Exit.Exit<A, unknown>) => {
   if (!Exit.isSuccess(result)) throw new Error(`Shepherd failed: ${String(result.cause)}`)
@@ -2213,6 +2236,7 @@ describe('shepherd', () => {
       shepherdOn([failed, { ...green('h1'), source: 'reported', runnerChecks: ['platform-quality'] }], {
         input: { merge: true },
         outputs: { 'ciFixed/ci-fix': { verdict: 'flaky', summary: 'Passed here' } },
+        verifications: { 'failureRechecked/failing-again': failsAgainAt('h1') },
         events: { 'looked#2/mergeable': landed['looked/mergeable'], 'looked#2/approved': kitmanApprovedAt('h1') }
       })
     )
@@ -2241,6 +2265,9 @@ describe('shepherd', () => {
         outputs: {
           'ciFixed/ci-fix': { verdict: 'flaky', summary: 'Passed here' },
           'ciFixed#2/ci-fix': { verdict: 'flaky', summary: 'Passed here again' }
+        },
+        verifications: {
+          'failureRechecked/failing-again': failsAgainAt('h1')
         }
       })
     )
@@ -2419,8 +2446,13 @@ describe('shepherd', () => {
 
     expect(output(run.result)).toMatchObject({
       status: 'needs_you',
-      reason: 'Step "ciFixed/ci-fix" ran past its 45 minutes budget'
+      reason:
+        'Step "ciFixed/ci-fix" ran past its 45 minutes budget after an agent fixing it for 45 minutes, which pushed nothing; still failing at h1: test (a.test.ts)'
     })
+    expect(run.notes).toEqual([
+      "Shepherd's ci-fix at h1 fixes test (a.test.ts)",
+      "Shepherd's ci-fix at h1 ran past its 45 minutes budget. It tried an agent fixing it for 45 minutes, which pushed nothing. Still failing at h1: test (a.test.ts)"
+    ])
   })
 
   it('stops as needs you when two fixes push no new commit', async () => {
@@ -2440,6 +2472,7 @@ describe('shepherd', () => {
           'ciFixed#2/ci-fix': { verdict: 'fixed', summary: 'Tried again' }
         },
         verifications: {
+          'failureRechecked/failing-again': failsAgainAt('h1'),
           'looked#2/pushSeen/pipeline-fix': { revision: 'h1', tree: 'h1', passed: false, checks: [] },
           'looked#3/pushSeen/pipeline-fix': { revision: 'h1', tree: 'h1', passed: false, checks: [] }
         }
@@ -3632,6 +3665,7 @@ describe('shepherd', () => {
           answers: { 'released/ship': 'Not now' },
           outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Removed the unused imports' } },
           verifications: {
+            'failureRechecked/failing-again': failsAgainAt(before),
             'looked#2/pushSeen/pipeline-fix': { revision: fixed, tree: fixed, passed: true, checks: [] }
           },
           events: {
@@ -3831,6 +3865,7 @@ describe('shepherd', () => {
           fullAuto: true,
           outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Tried' } },
           verifications: {
+            'failureRechecked/failing-again': failsAgainAt(before),
             'looked#2/pushSeen/pipeline-fix': { revision: before, tree: before, passed: false, checks: [] }
           }
         })
@@ -4168,7 +4203,10 @@ describe('shepherd', () => {
       const run = await Effect.runPromise(
         shepherdOn([failedOnRunner(before), { ...green(fixed), source: 'reported' }], {
           input: { merge: true, branch: 'main' },
-          verifications: { 'looked/targetChecked/target-check': atTarget('passed') },
+          verifications: {
+            'looked/targetChecked/target-check': atTarget('passed'),
+            'failureRechecked/failing-again': failsAgainAt(before)
+          },
           outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Fixed it' } },
           events: { 'looked#2/mergeable': landed['looked/mergeable'], 'looked#2/approved': kitmanApprovedAt(fixed) }
         })
@@ -4179,6 +4217,14 @@ describe('shepherd', () => {
         'Kitman ran platform-quality at the head of `origin/main` and they passed there'
       )
       expect(run.agentLaunches[0]?.prompt).not.toContain('answer pre_existing')
+      expect(run.agentLaunches[0]?.prompt).toContain('failed again, so this is no flake')
+      expect(run.agentLaunches[0]?.prompt).not.toContain('Run each failing job once more')
+
+      const steps = run.steps.map(step => step.name)
+
+      expect(run.notes).toContain(`Shepherd's ci-fix at ${before} fixes platform-quality (a.test.ts > parses)`)
+      expect(steps.indexOf('ciFixAimed/ci-fix-target')).toBeGreaterThan(steps.indexOf('failureRechecked/failing-again'))
+      expect(steps.indexOf('ciFixAimed/ci-fix-target')).toBeLessThan(steps.indexOf('ciFixed/ci-fix'))
     })
 
     it('waits rather than stopping when a ci-fix finds a failure the forge runs is pre-existing', async () => {
@@ -4195,7 +4241,9 @@ describe('shepherd', () => {
 
       // It fixes nothing more while it waits, and merges the target in once something lands there.
       expect(run.agentLaunches.map(launch => launch.step)).toEqual(['ciFixed/ci-fix', 'looked#3/caughtUp/level/sync'])
-      expect(run.notes[0]).toContain('the failure is pre-existing on the target branch: also red on main')
+      expect(run.notes).toContainEqual(
+        expect.stringContaining('the failure is pre-existing on the target branch: also red on main')
+      )
       expect(output(run.result)).toMatchObject({
         status: 'handed_back',
         reason: 'Merging main in conflicts on a.ts: Both sides rewrote parse',
@@ -4494,7 +4542,8 @@ describe('shepherd', () => {
           verifications: {
             'looked/targetChecked/target-check': atTarget('failed'),
             'looked/waitedOut/targetReread/targetChecked/target-check': atTarget('passed'),
-            'looked#2/targetChecked/target-check': atTarget('passed')
+            'looked#2/targetChecked/target-check': atTarget('passed'),
+            'failureRechecked/failing-again': failsAgainAt(before)
           },
           outputs: { 'ciFixed/ci-fix': { verdict: 'flaky', summary: 'Passed when run again' } }
         })
@@ -4552,7 +4601,10 @@ describe('shepherd', () => {
       const run = await Effect.runPromise(
         shepherdOn([twoFailing, { ...green(fixed), source: 'reported' }], {
           input: { merge: true, branch: 'main' },
-          verifications: { 'looked/targetChecked/target-check': lintPassed },
+          verifications: {
+            'looked/targetChecked/target-check': lintPassed,
+            'failureRechecked/failing-again': failsAgainAt(before, 'platform-quality', 'lint')
+          },
           outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Fixed lint' } }
         })
       )
@@ -5247,6 +5299,132 @@ describe('shepherd', () => {
 
       expect(output(run.result)).toMatchObject({ status: 'merged' })
       expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: 'h1' }])
+    })
+
+    it('ends a ci-fix Onward without agent work when the failing check passes at the current head', async () => {
+      const staleFailure: PipelineStatus = {
+        head: 'h1',
+        status: 'failed',
+        source: 'reported',
+        jobs: [{ name: 'platform-quality', status: 'failed', logTail: 'FAIL a.test.ts' }],
+        runnerChecks: ['platform-quality']
+      }
+
+      const run = await Effect.runPromise(
+        shepherdOn([staleFailure, { ...green('h1'), source: 'reported', runnerChecks: ['platform-quality'] }], {
+          input: { merge: true },
+          events: {
+            'looked#2/mergeable': landed['looked/mergeable'],
+            'looked#2/approved': kitmanApprovedAt('h1'),
+            'looked#3/mergeable': landed['looked/mergeable'],
+            'looked#3/approved': kitmanApprovedAt('h1')
+          }
+        })
+      )
+
+      expect(run.agentLaunches.filter(launch => launch.step.endsWith('/ci-fix'))).toEqual([])
+      expect(run.verifyLaunches.some(launch => launch.step.startsWith('failureRechecked'))).toBe(true)
+      expect(run.verifyLaunches).toContainEqual({
+        step: 'failureRechecked/failing-again',
+        revision: 'h1',
+        checks: ['platform-quality'],
+        rerunFailed: true
+      })
+      expect(run.reports).toContainEqual({ changeRequestId: 'cr-1', verification: 'failureRechecked/failing-again' })
+      expect(run.notes).toEqual([
+        'Shepherd ran no ci-fix: platform-quality passed at h1 when Kitman ran them again there, so the failure was stale'
+      ])
+      expect(output(run.result)).toMatchObject({ status: 'merged', fixRounds: 0 })
+      expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: 'h1' }])
+    })
+
+    const failingOnRunnerAt = (head: string): PipelineStatus => ({
+      head,
+      status: 'failed',
+      source: 'reported',
+      jobs: [{ name: 'platform-quality', status: 'failed', logTail: 'FAIL a.test.ts' }],
+      runnerChecks: ['platform-quality']
+    })
+
+    it('checks a failure is stale before the round limit, so a spent ci-fix round hands nothing back', async () => {
+      const run = await Effect.runPromise(
+        shepherdOn(
+          [
+            failingOnRunnerAt(before),
+            failingOnRunnerAt(fixed),
+            { ...green(fixed), source: 'reported', runnerChecks: ['platform-quality'] }
+          ],
+          {
+            input: { merge: true },
+            outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Fixed a.test.ts' } },
+            verifications: { 'failureRechecked/failing-again': failsAgainAt(before) },
+            events: Object.fromEntries(
+              ['looked#2', 'looked#3', 'looked#4'].flatMap(look => [
+                [`${look}/mergeable`, landed['looked/mergeable']],
+                [`${look}/approved`, kitmanApprovedAt(fixed)]
+              ])
+            )
+          }
+        )
+      )
+
+      const steps = run.steps.map(step => step.name)
+
+      expect(output(run.result)).toMatchObject({ status: 'merged', fixRounds: 1 })
+      expect(steps).not.toContain('roundAllowed#2/rounds')
+      expect(run.agentLaunches.filter(launch => launch.step.endsWith('/ci-fix')).map(launch => launch.step)).toEqual([
+        'ciFixed/ci-fix'
+      ])
+      expect(run.reports).toContainEqual({ changeRequestId: 'cr-1', verification: 'failureRechecked#2/failing-again' })
+    })
+
+    it('records what it tried and what still fails when a ci-fix of a failure the Runner confirmed runs past its budget', async () => {
+      const run = await Effect.runPromise(
+        shepherdOn([failingOnRunnerAt('h1')], {
+          verifications: { 'failureRechecked/failing-again': failsAgainAt('h1') },
+          outputs: { 'ciFixed/ci-fix': scriptedFailure('The Step ran past its time budget') }
+        })
+      )
+
+      const tried =
+        'running platform-quality again on the Runner, which failed again, then an agent fixing it for 45 minutes, which pushed nothing'
+
+      expect(output(run.result)).toMatchObject({
+        status: 'needs_you',
+        reason: `Step "ciFixed/ci-fix" ran past its 45 minutes budget after ${tried}; still failing at h1: platform-quality (a.test.ts > parses)`
+      })
+      expect(run.notes).toEqual([
+        "Shepherd's ci-fix at h1 fixes platform-quality (a.test.ts > parses)",
+        `Shepherd's ci-fix at h1 ran past its 45 minutes budget. It tried ${tried}. Still failing at h1: platform-quality (a.test.ts > parses)`
+      ])
+    })
+
+    it("keeps the flake check in the ci-fix's prompt when the Runner's rerun fails none of the pipeline's failing checks", async () => {
+      const run = await Effect.runPromise(
+        shepherdOn([failingOnRunnerAt('h1')], {
+          verifications: { 'failureRechecked/failing-again': failsAgainAt('h1', 'lint') },
+          outputs: { 'ciFixed/ci-fix': scriptedFailure('The Step ran past its time budget') }
+        })
+      )
+
+      expect(run.agentLaunches[0]?.prompt).toContain('Run each failing job once more')
+      expect(run.agentLaunches[0]?.prompt).not.toContain('failed again, so this is no flake')
+      expect(run.notes[0]).toBe("Shepherd's ci-fix at h1 fixes platform-quality (a.test.ts)")
+    })
+
+    it('comments on the ChangeRequest what a ci-fix fixes and why it stopped when the Task note fails', async () => {
+      const run = await Effect.runPromise(
+        shepherdOn([red('h1')], {
+          noteRefused: true,
+          outputs: { 'ciFixed/ci-fix': scriptedFailure('The Step ran past its time budget') }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'needs_you' })
+      expect(run.comments.map(comment => comment.body)).toEqual([
+        "Shepherd's ci-fix at h1 fixes test (a.test.ts)",
+        "Shepherd's ci-fix at h1 ran past its 45 minutes budget. It tried an agent fixing it for 45 minutes, which pushed nothing. Still failing at h1: test (a.test.ts)"
+      ])
     })
 
     const reportedFailure = (jobs: readonly string[]): PipelineStatus => ({

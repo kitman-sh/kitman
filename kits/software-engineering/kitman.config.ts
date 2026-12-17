@@ -164,6 +164,9 @@ export {
 /** Build's Output: a ChangeRequest it made, or nothing to do. */
 export { ChangeBuilt, isNothingToDo, NothingToDo } from './src/index'
 
+/** What Shepherd's ci-fix agent answers, for a Layer that replaces `ciFixed`. */
+export { CiFix } from './src/index'
+
 /** What Release's Steps end in, for a Layer that replaces one or a Loop of your own that calls them. */
 export {
   Cut,
