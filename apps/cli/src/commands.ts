@@ -1,7 +1,7 @@
 import { homedir, hostname, tmpdir } from 'node:os'
 import { currentDate, toIso } from '@kitman/core/time'
 import { waitingOnWords } from '@kitman/core/waiting-on'
-import { queueWords } from '@kitman/core/run-queue'
+import { drainWaitRunLabel, otherRunsWords, queueWords } from '@kitman/core/run-queue'
 import { type JsonValue } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type {
@@ -2446,6 +2446,16 @@ function runnerCommand(args: readonly string[]) {
       const response = yield* client.listRunners(workspaceId)
 
       return yield* printRows(response.items.map(runnerRow), command.flags.json)
+    }
+
+    if (command.action === 'show') {
+      const runner = yield* resolveRunnerForCommand(
+        client,
+        workspaceId,
+        command.flags.runnerId ?? requiredArg(command, 'Runner')
+      )
+
+      return yield* printRows([runnerRow(yield* client.getRunner(runner.id))], command.flags.json)
     }
 
     if (command.action === 'settings') {
@@ -7730,7 +7740,23 @@ function runnerRow(runner: Runner) {
     version: runner.version,
     latestVersion: runner.latestVersion,
     releaseChannel: runner.releaseChannel,
-    lastHeartbeatAt: runner.lastHeartbeatAt
+    lastHeartbeatAt: runner.lastHeartbeatAt,
+    ...updateDrainRow(runner.updateDrain)
+  }
+}
+
+function updateDrainRow(drain: Runner['updateDrain']) {
+  if (drain === undefined) return undefined
+  const others = drain.othersWaitingFor ?? 0
+
+  return {
+    drainingTo: drain.version,
+    drainingSince: drain.since,
+    drainingUntil: drain.until,
+    drainWaitingOn: [
+      ...drain.waitingFor.map(drainWaitRunLabel),
+      ...(others === 0 ? [] : [otherRunsWords(others)])
+    ].join(', ')
   }
 }
 

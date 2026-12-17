@@ -3,6 +3,8 @@ import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as TestClock from 'effect/testing/TestClock'
+import { superviseReplica, type RunnerReplicaControl } from '@kitman/agent-runtime/runner-replica'
+import type { WorkUnit } from '@kitman/core'
 import { RunnerUpdated, runnerUpdater } from './runner-update'
 import { cliTest, fakeFetch, makeDir, runnerRelease, withFetch, writeText } from './test-support'
 
@@ -41,6 +43,23 @@ const installed = (home: string, release: ReturnType<typeof runnerRelease>) =>
 // Lets the download and the `--version` check, which run on the live clock, move on.
 const settle = TestClock.withLive(Effect.sleep('20 millis'))
 
+// SAFETY: a partial WorkUnit fixture; the replica loop reads only its id and lease.
+const queuedUnit = (id: string) =>
+  ({
+    id,
+    kind: 'agent_step',
+    lease: {
+      leaseOwnerId: 'runner-1',
+      runnerReplicaId: 'replica-1',
+      leaseId: `lease-${id}`,
+      attempt: 1,
+      fencingToken: `fence-${id}`,
+      capacitySlot: 'slot-1',
+      leaseExpiresAt: '2026-01-01T00:01:00.000Z',
+      lastHeartbeatAt: '2026-01-01T00:00:00.000Z'
+    }
+  }) as WorkUnit
+
 describe('the Runner updater', () => {
   it.effect('switches the link only after the work in flight finishes, then exits non-zero onto the new kitman', () =>
     cliTest(home =>
@@ -54,7 +73,7 @@ describe('the Runner updater', () => {
         for (let tries = 0; updater.claiming() && tries < 250; tries += 1) yield* settle
 
         expect(updater.claiming()).toBe(false)
-        yield* TestClock.adjust('10 minutes')
+        yield* TestClock.adjust('4 minutes')
         yield* settle
         expect(yield* machine.linked).toBe(machine.old)
         expect(updating.pollUnsafe()).toBeUndefined()
@@ -66,6 +85,86 @@ describe('the Runner updater', () => {
         expect(yield* Fiber.join(updating)).toEqual(new RunnerUpdated({ version: 'v1.3.0' }))
         expect(yield* machine.linked).toBe(machine.fresh)
         expect(updater.problems()).toEqual([])
+      })
+    )
+  )
+
+  it.effect('a Runner with a long Run and a queued Run updates without the queued Run waiting for the long one', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const machine = yield* installed(home, runnerRelease(apiUrl, 'v1.3.0'))
+        // Kitman's queue: a claim takes its first unit, and a released unit goes back to it.
+        const queue = [queuedUnit('long-run')]
+        const started: string[] = []
+        const running = new Set<string>()
+
+        const runner = () => {
+          const updater = runnerUpdater({
+            apiUrl,
+            runnerId: 'runner-1',
+            platform,
+            inFlight: Effect.sync(() => running.size)
+          })
+
+          const control = (): RunnerReplicaControl => ({
+            heartbeatReplica: () => Effect.void,
+            claim: () =>
+              Effect.sync(() => {
+                const next = updater.claiming() ? queue.shift() : undefined
+
+                return next === undefined ? {} : { workUnit: next }
+              }),
+            heartbeatWork: () => Effect.void,
+            complete: () => Effect.void,
+            release: workUnitId => Effect.sync(() => void queue.push(queuedUnit(workUnitId)))
+          })
+
+          // No unit ever finishes; the long Run runs on past the drain.
+          const execute = (unit: WorkUnit) =>
+            Effect.sync(() => (started.push(unit.id), running.add(unit.id))).pipe(
+              Effect.andThen(Effect.never),
+              Effect.ensuring(Effect.sync(() => running.delete(unit.id)))
+            )
+
+          return { updater, replica: superviseReplica({ slots: ['slot-1', 'slot-2'], control, executor: { execute } }) }
+        }
+
+        const before = runner()
+        const replica = yield* Effect.forkChild(before.replica)
+
+        for (let tries = 0; !running.has('long-run') && tries < 250; tries += 1) yield* settle
+
+        let longRunInFlightAtExit = false
+
+        const updating = yield* before.updater.update('v1.3.0').pipe(
+          withFetch(machine.fetch),
+          Effect.tapError(() => Effect.sync(() => (longRunInFlightAtExit = running.has('long-run')))),
+          Effect.flip,
+          Effect.forkChild
+        )
+
+        for (let tries = 0; before.updater.claiming() && tries < 250; tries += 1) yield* settle
+
+        queue.push(queuedUnit('queued-run'))
+        yield* TestClock.adjust('4 minutes')
+        yield* settle
+        expect(started).toEqual(['long-run'])
+
+        yield* TestClock.adjust('1 minute')
+        yield* settle
+
+        expect(yield* Fiber.join(updating)).toEqual(new RunnerUpdated({ version: 'v1.3.0' }))
+        expect(longRunInFlightAtExit).toBe(true)
+
+        // The Runner exits, and its service starts it again on the new kitman.
+        yield* Fiber.interrupt(replica)
+        const after = yield* Effect.forkChild(runner().replica)
+
+        for (let tries = 0; !running.has('queued-run') && tries < 250; tries += 1) yield* settle
+
+        expect(running.has('queued-run')).toBe(true)
+        expect(started).toEqual(['long-run', 'queued-run', 'long-run'])
+        yield* Fiber.interrupt(after)
       })
     )
   )
@@ -85,7 +184,7 @@ describe('the Runner updater', () => {
         expect(updater.updateDrain()).toEqual({
           version: 'v1.3.0',
           since: '1970-01-01T00:00:00.000Z',
-          until: '1970-01-01T00:30:00.000Z'
+          until: '1970-01-01T00:05:00.000Z'
         })
 
         inFlight = 0
@@ -121,6 +220,41 @@ describe('the Runner updater', () => {
     )
   )
 
+  it.effect('offered several releases while it drains, switches once, to the newest', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        let release = runnerRelease(apiUrl, 'v1.3.0')
+        const machine = yield* installed(home, { ...release, answer: path => release.answer(path) })
+        let inFlight = 1
+
+        const updater = runnerUpdater({ apiUrl, runnerId: 'runner-1', platform, inFlight: Effect.sync(() => inFlight) })
+        const updating = yield* updater.update('v1.3.0').pipe(withFetch(machine.fetch), Effect.flip, Effect.forkChild)
+
+        for (let tries = 0; updater.claiming() && tries < 250; tries += 1) yield* settle
+
+        release = runnerRelease(apiUrl, 'v1.4.0')
+        yield* updater.update('v1.4.0')
+        release = runnerRelease(apiUrl, 'v1.5.0')
+        yield* updater.update('v1.5.0')
+
+        yield* TestClock.adjust('1 second')
+
+        for (let tries = 0; updater.updateDrain()?.version !== 'v1.5.0' && tries < 250; tries += 1) yield* settle
+
+        expect(updater.updateDrain()?.version).toBe('v1.5.0')
+        expect(updating.pollUnsafe()).toBeUndefined()
+
+        inFlight = 0
+        yield* TestClock.adjust('1 second')
+
+        for (let tries = 0; updating.pollUnsafe() === undefined && tries < 250; tries += 1) yield* settle
+
+        expect(yield* Fiber.join(updating)).toEqual(new RunnerUpdated({ version: 'v1.5.0' }))
+        expect(yield* machine.linked).toMatch(/\/v1\.5\.0\/kitman$/u)
+      })
+    )
+  )
+
   it.effect('removes every version but the new one and the one it replaces once it switches', () =>
     cliTest(home =>
       Effect.gen(function* () {
@@ -143,28 +277,30 @@ describe('the Runner updater', () => {
     )
   )
 
-  it.effect('switches after the drain limit even with work in flight, so a busy Runner still gets the release', () =>
-    cliTest(home =>
-      Effect.gen(function* () {
-        const machine = yield* installed(home, runnerRelease(apiUrl, 'v1.3.0'))
-        const updater = runnerUpdater({ apiUrl, runnerId: 'runner-1', platform, inFlight: Effect.succeed(1) })
-        const updating = yield* updater.update('v1.3.0').pipe(withFetch(machine.fetch), Effect.flip, Effect.forkChild)
+  it.effect(
+    'switches after the 5-minute drain limit even with work in flight, so a busy Runner still gets the release',
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          const machine = yield* installed(home, runnerRelease(apiUrl, 'v1.3.0'))
+          const updater = runnerUpdater({ apiUrl, runnerId: 'runner-1', platform, inFlight: Effect.succeed(1) })
+          const updating = yield* updater.update('v1.3.0').pipe(withFetch(machine.fetch), Effect.flip, Effect.forkChild)
 
-        for (let tries = 0; updater.claiming() && tries < 250; tries += 1) yield* settle
+          for (let tries = 0; updater.claiming() && tries < 250; tries += 1) yield* settle
 
-        expect(updater.claiming()).toBe(false)
-        yield* TestClock.adjust('29 minutes')
-        yield* settle
-        expect(yield* machine.linked).toBe(machine.old)
+          expect(updater.claiming()).toBe(false)
+          yield* TestClock.adjust('4 minutes')
+          yield* settle
+          expect(yield* machine.linked).toBe(machine.old)
 
-        yield* TestClock.adjust('2 minutes')
-        yield* settle
+          yield* TestClock.adjust('1 minute')
+          yield* settle
 
-        expect(yield* Fiber.join(updating)).toEqual(new RunnerUpdated({ version: 'v1.3.0' }))
-        expect(yield* machine.linked).toBe(machine.fresh)
-        expect(updater.problems()).toEqual([])
-      })
-    )
+          expect(yield* Fiber.join(updating)).toEqual(new RunnerUpdated({ version: 'v1.3.0' }))
+          expect(yield* machine.linked).toBe(machine.fresh)
+          expect(updater.problems()).toEqual([])
+        })
+      )
   )
 
   it.effect.each(['v1.1.0', 'v1.2.0'])(
@@ -390,7 +526,7 @@ describe('the Runner updater, when Kitman refuses its client protocol', () => {
 
         for (let tries = 0; updater.claiming() && tries < 250; tries += 1) yield* settle
 
-        yield* TestClock.adjust('31 minutes')
+        yield* TestClock.adjust('5 minutes')
         yield* settle
 
         expect(yield* Fiber.join(updating)).toEqual(new RunnerUpdated({ version: 'v2.0.0' }))

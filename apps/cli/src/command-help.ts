@@ -190,6 +190,7 @@ const moreUsage: readonly (readonly [heading: string, lines: readonly string[]])
     'Runners:',
     [
       '  kitman runner list',
+      '  kitman runner show <runner>   (its state, and while it drains to update: since when, until when, and the Runs it waits on)',
       '  kitman runner status|logs|restart|remove <runner> [--follow]   (--follow keeps printing logs)',
       "  kitman runner install [<runner>]   (moves this machine's service for the Runner into its slice, keeping the rest of it, and restarts it)",
       '  kitman runner doctor [<runner>] [--team <team>] [--backend <backend>]',
@@ -291,6 +292,7 @@ const examples: readonly string[] = [
   'kitman runner settings my-runner --concurrency 2 --sandbox srt',
   'kitman runner settings history my-runner',
   'kitman runner list',
+  'kitman runner show my-runner',
   'kitman runner logs my-runner --follow',
   'kitman runner install my-runner',
   'kitman runner doctor my-runner',

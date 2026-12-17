@@ -14,6 +14,7 @@ import * as Data from 'effect/Data'
 import * as Deferred from 'effect/Deferred'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as Result from 'effect/Result'
 import { downloadManagedKitman, linkManagedKitman, servedKitmanRelease } from './managed-install'
 
@@ -37,7 +38,8 @@ const step =
 /** The control plane serves no release newer than this Runner's, as an API task mid-deploy can. */
 class NothingNewer extends Data.TaggedError('NothingNewer')<{ readonly reason: string }> {}
 
-const DrainLimit = '30 minutes'
+/** Steps still running then resume elsewhere from their last checkpoint; those without one start again. */
+const DrainLimit = '5 minutes'
 
 /** How long a Runner that Kitman refuses for its client protocol waits after a failed update before trying again. */
 export const RequiredRetryAfter = Duration.minutes(10)
@@ -67,13 +69,14 @@ export const runnerUpdater = (input: {
   let draining: { readonly report: RunnerUpdateDrainReport; readonly switchNow: Deferred.Deferred<void> } | undefined
   const failed = new Set<string>()
   let requiredFailedAt: number | undefined
+  /** The newest release offered while an update is under way, which it switches to instead. */
+  let newestOffered: string | undefined
 
   /**
-   * Stops claiming and waits for the work in flight, reporting the drain for `version` when it knows it. A slot can stay
-   * busy for days, such as a Step waiting on a person, so it stops waiting after DrainLimit, or once told to switch now:
-   * the Runner's exit then releases what still runs for another Runner to take.
+   * Stops claiming and waits for the work in flight, reporting the drain for `version` when it knows it, and runs
+   * `meanwhile` every second and once more at the end. It stops waiting after DrainLimit, or once told to switch now.
    */
-  const drain = (version: string | undefined) =>
+  const drain = <R = never>(version: string | undefined, meanwhile: Effect.Effect<void, never, R> = Effect.void) =>
     Effect.gen(function* () {
       claiming = false
       const since = yield* Clock.currentTimeMillis
@@ -93,10 +96,17 @@ export const runnerUpdater = (input: {
         while ((yield* input.inFlight) > 0) yield* Effect.sleep('1 second')
       })
 
+      // Interrupting it waits for a run of `meanwhile` under way.
+      const following = yield* Effect.forkChild(
+        Effect.forever(Effect.andThen(Effect.uninterruptible(meanwhile), Effect.sleep('1 second')))
+      )
+
       yield* Effect.raceFirst(
         idle.pipe(Effect.timeoutOrElse({ duration: DrainLimit, orElse: () => Effect.void })),
         Deferred.await(switchNow)
       )
+      yield* Fiber.interrupt(following)
+      yield* meanwhile
     }).pipe(Effect.ensuring(Effect.sync(() => (draining = undefined))))
 
   const channel = () => input.releaseChannel?.() ?? DefaultReleaseChannel
@@ -104,43 +114,82 @@ export const runnerUpdater = (input: {
   /** Whether this Runner may run `version`, whatever the control plane serves: a release candidate only on `next`, never a dev build. */
   const onChannel = (version: string) => releaseChannelOffers(channel(), version)
 
+  /** Downloads the served kitman newer than `than`, and checks that it starts. */
+  const prepare = (than: string | undefined) =>
+    Effect.gen(function* () {
+      const downloaded = yield* downloadManagedKitman(input.apiUrl, input.platform).pipe(
+        Effect.filterOrFail(
+          (found): found is NonNullable<typeof found> => found !== undefined,
+          () => new UpdateStepFailed({ step: 'download', reason: `${input.apiUrl} serves no kitman` })
+        ),
+        step('download')
+      )
+
+      // Mid-deploy the old API task still serves the current release.
+      if (than !== undefined && !newerKitmanVersion(downloaded.version, than))
+        return yield* new NothingNewer({
+          reason: `${input.apiUrl} serves kitman ${downloaded.version}, not newer than ${than}`
+        })
+
+      if (!onChannel(downloaded.version))
+        return yield* new NothingNewer({
+          reason: `${input.apiUrl} serves kitman ${downloaded.version}, which the ${channel()} channel this Runner follows does not offer`
+        })
+
+      const reported = (yield* runCommand(downloaded.kitman, ['--version'], { timeout: '30 seconds' }).pipe(
+        step('start')
+      )).trim()
+
+      if (reported !== downloaded.version)
+        return yield* new UpdateStepFailed({ step: 'start', reason: `it reported version ${reported || 'none'}` })
+
+      return downloaded
+    })
+
   const attempt = Effect.gen(function* () {
-    const downloaded = yield* downloadManagedKitman(input.apiUrl, input.platform).pipe(
-      Effect.filterOrFail(
-        (found): found is NonNullable<typeof found> => found !== undefined,
-        () => new UpdateStepFailed({ step: 'download', reason: `${input.apiUrl} serves no kitman` })
-      ),
-      step('download')
-    )
+    let ready = yield* prepare(input.version)
+    const tried = new Set<string>()
 
-    // Mid-deploy the old API task still serves the current release.
-    if (input.version !== undefined && !newerKitmanVersion(downloaded.version, input.version))
-      return yield* new NothingNewer({
-        reason: `${input.apiUrl} serves kitman ${downloaded.version}, not newer than this Runner's ${input.version}`
-      })
+    /** Gets a newer release offered during the drain, which it then reports; failing to get it keeps the one it has. */
+    const getNewest = Effect.suspend(() => {
+      const offered = newestOffered
+      const current = ready
 
-    if (!onChannel(downloaded.version))
-      return yield* new NothingNewer({
-        reason: `${input.apiUrl} serves kitman ${downloaded.version}, which the ${channel()} channel this Runner follows does not offer`
-      })
+      if (offered === undefined || tried.has(offered) || !newerKitmanVersion(offered, current.version))
+        return Effect.void
+      tried.add(offered)
 
-    const reported = (yield* runCommand(downloaded.kitman, ['--version'], { timeout: '30 seconds' }).pipe(
-      step('start')
-    )).trim()
+      return prepare(current.version).pipe(
+        Effect.flatMap(newer =>
+          Effect.sync(() => {
+            ready = newer
 
-    if (reported !== downloaded.version)
-      return yield* new UpdateStepFailed({ step: 'start', reason: `it reported version ${reported || 'none'}` })
+            if (draining !== undefined)
+              draining = { ...draining, report: { ...draining.report, version: newer.version } }
+          })
+        ),
+        Effect.catch(error =>
+          Console.error(`Not switching to kitman ${offered}: ${error.reason}. Switching to ${current.version}.`)
+        )
+      )
+    })
 
-    yield* drain(downloaded.version)
+    yield* drain(ready.version, getNewest)
 
-    yield* linkManagedKitman(downloaded.kitman).pipe(step('switch'))
+    yield* linkManagedKitman(ready.kitman).pipe(step('switch'))
 
-    return yield* new RunnerUpdated({ version: downloaded.version })
-  })
+    return yield* new RunnerUpdated({ version: ready.version })
+  }).pipe(Effect.ensuring(Effect.sync(() => (newestOffered = undefined))))
 
-  /** Updates to `version` once the work in flight finishes; `now` ends a drain already under way without waiting. */
+  /**
+   * Updates to `version` once the work in flight finishes; `now` ends a drain already under way without waiting. A
+   * release offered while an update is under way joins it, which switches to the newest.
+   */
   const update = (version: string, options?: { readonly now?: boolean }) =>
     Effect.suspend(() => {
+      if (updating && (newestOffered === undefined || newerKitmanVersion(version, newestOffered)))
+        newestOffered = version
+
       if (options?.now === true && draining !== undefined) return Deferred.succeed(draining.switchNow, undefined)
 
       if (updating || failed.has(version)) return Effect.void

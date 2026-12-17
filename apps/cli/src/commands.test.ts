@@ -2581,6 +2581,47 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('runner show reports when a Runner started draining to update, and the Runs it waits on', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const updateDrain = {
+          version: '0.126.12',
+          since: '2026-12-17T09:20:00.000Z',
+          until: '2026-12-17T09:25:00.000Z',
+          waitingFor: [{ runId: 'run-1', loopId: 'build', taskKey: 'KIT-756' }],
+          othersWaitingFor: 1
+        }
+
+        const fetch = fakeFetch(input => {
+          const pathname = new URL(input.toString()).pathname
+
+          if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          return pathname === '/v1/runners/runner-1/state'
+            ? Response.json(runner({ updateDrain }))
+            : new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['runner', 'show', 'Kitman Loop runner', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+          items: [
+            {
+              id: 'runner-1',
+              drainingTo: '0.126.12',
+              drainingSince: '2026-12-17T09:20:00.000Z',
+              drainingUntil: '2026-12-17T09:25:00.000Z',
+              drainWaitingOn: 'KIT-756 build, 1 other Run'
+            }
+          ]
+        })
+      })
+    )
+  )
+
   it.live('runner settings shows, changes and lists the history of a Runner’s settings', () =>
     cliTest(() =>
       Effect.gen(function* () {
