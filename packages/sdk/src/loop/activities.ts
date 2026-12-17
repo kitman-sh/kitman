@@ -1,6 +1,7 @@
 import { WorkDomain } from '@kitman/core'
 import { DeployRef, DeployStatus, DeployTargetName, DeployTargetRunning, runsDeployedTag } from '@kitman/core/deploy'
 import { encodeJsonStringSync } from '@kitman/core/json'
+import { ReleaseTrigger } from '@kitman/core/release-trigger'
 import { MergedChangeRequest, RecordedRevert } from '@kitman/core/revert'
 import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
@@ -1622,7 +1623,23 @@ export const PmQuestionGrounds = Schema.Struct({
       acceptanceCriteria: Schema.Array(Schema.String)
     })
   ),
-  mission: Schema.Struct({ id: Schema.String, name: Schema.String, promise: Schema.optionalKey(Schema.String) })
+  /** The ChangeRequest the asking Run works on, as its Input names it. */
+  changeRequest: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      sourceBranch: Schema.String,
+      targetBranch: Schema.String,
+      defaultBranch: Schema.String
+    })
+  ),
+  mission: Schema.Struct({
+    id: Schema.String,
+    name: Schema.String,
+    promise: Schema.optionalKey(Schema.String),
+    releaseTrigger: Schema.optionalKey(ReleaseTrigger),
+    /** The integration branch its Tasks merge into; left out when they merge into the default branch. */
+    targetBranch: Schema.optionalKey(Schema.String)
+  })
 })
 
 export type PmQuestionGrounds = typeof PmQuestionGrounds.Type

@@ -12,21 +12,35 @@ import {
   storableNeedsDecision,
   type Question,
   type QuestionAdvice,
-  type QuestionEvidence
+  type QuestionEvidence,
+  type ReleaseTrigger
 } from '@kitman/core'
 import { needsDecisionCode, type QuestionsPolicy } from '@kitman/core/needs-decision'
 import { redactCredentials } from '@kitman/core/redaction'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate, toDate } from '@kitman/core/time'
-import { missions, questions, runs, stepAttempts, tasks, visions, workUnits } from '@kitman/db'
+import {
+  changeRequests,
+  missions,
+  questions,
+  repoBindings,
+  runs,
+  stepAttempts,
+  tasks,
+  visions,
+  workUnits
+} from '@kitman/db'
 import { teamReadByEveryReaderOfRun } from '@kitman/db/team-reader'
-import { and, asc, eq, inArray, isNotNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
+import * as Schema from 'effect/Schema'
 import { ApplicationError, ApplicationNotFoundError, refuseClosed } from '../errors'
 import { visibleEvents } from '../event-visibility'
 import { lockEventWaits, lockLeasedEventWaits } from '../event-waits'
 import { deliveryOwnerOf, notify, resolveRun } from '../notifications'
 import { offerResume, resolveDeferred, type Transaction } from '../program-journal'
+import { resolveReleaseTriggerIn } from '../release-trigger'
 import { questionFromRow, questionRow } from '../run.service'
 import { isPmRunIn, pmQuestionRecipientIn, runHiddenFromIn } from '../pm-questions'
 import { questionSettledIn, runQuestionAskedIn, runSubjectsIn } from '../run-events'
@@ -158,8 +172,23 @@ export type PmQuestionGrounds = {
     readonly description?: string
     readonly acceptanceCriteria: readonly string[]
   }
-  readonly mission: { readonly id: string; readonly name: string; readonly promise?: string }
+  readonly changeRequest?: {
+    readonly id: string
+    readonly sourceBranch: string
+    readonly targetBranch: string
+    readonly defaultBranch: string
+  }
+  readonly mission: {
+    readonly id: string
+    readonly name: string
+    readonly promise?: string
+    readonly releaseTrigger?: ReleaseTrigger
+    readonly targetBranch?: string
+  }
 }
+
+/** The ChangeRequest a Run's Input names, as a Shepherd's does. */
+const changeRequestInput = Schema.decodeUnknownOption(Schema.Struct({ changeRequestId: Schema.String }))
 
 /** The most of a Step's failure the PM's grounds carry. */
 const groundsFailureChars = 500
@@ -825,12 +854,48 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
           missionId === undefined
             ? []
             : yield* tx
-                .select({ id: missions.id, name: missions.name, promise: missions.promise })
+                .select({
+                  id: missions.id,
+                  name: missions.name,
+                  promise: missions.promise,
+                  workspaceId: missions.workspaceId,
+                  targetBranch: missions.targetBranch
+                })
                 .from(missions)
                 .where(eq(missions.id, missionId))
                 .limit(1)
 
         if (mission === undefined) return yield* new ApplicationNotFoundError('Mission not found')
+
+        const { trigger: releaseTrigger } = yield* resolveReleaseTriggerIn(tx, {
+          workspaceId: mission.workspaceId,
+          teamId: asking.teamId ?? undefined,
+          projectId: mission.id
+        })
+
+        const changeRequestId = Option.getOrUndefined(changeRequestInput(asking.inputJson))?.changeRequestId
+
+        const [changeRequest] =
+          changeRequestId !== undefined
+            ? yield* tx
+                .select({
+                  id: changeRequests.id,
+                  sourceBranch: changeRequests.sourceBranch,
+                  targetBranch: changeRequests.targetBranch,
+                  defaultBranch: repoBindings.defaultTargetBranch
+                })
+                .from(changeRequests)
+                .innerJoin(repoBindings, eq(repoBindings.id, changeRequests.repoBindingId))
+                .where(
+                  and(
+                    eq(changeRequests.id, changeRequestId),
+                    eq(changeRequests.workspaceId, asking.workspaceId),
+                    asking.teamId === null ? isNull(changeRequests.teamId) : eq(changeRequests.teamId, asking.teamId),
+                    asking.repoBindingId === null ? undefined : eq(changeRequests.repoBindingId, asking.repoBindingId)
+                  )
+                )
+                .limit(1)
+            : []
 
         const taskId = question.taskId ?? asking.taskId
         const [task] = taskId === null ? [] : yield* tx.select().from(tasks).where(eq(tasks.id, taskId)).limit(1)
@@ -882,10 +947,13 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
                   acceptanceCriteria: task.acceptanceCriteriaJson
                 }
               }),
+          ...(changeRequest === undefined ? undefined : { changeRequest }),
           mission: {
             id: mission.id,
             name: mission.name,
-            ...(mission.promise === null ? undefined : { promise: mission.promise })
+            ...(mission.promise === null ? undefined : { promise: mission.promise }),
+            releaseTrigger,
+            ...(mission.targetBranch === null ? undefined : { targetBranch: mission.targetBranch })
           }
         }
       })

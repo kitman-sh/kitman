@@ -639,12 +639,69 @@ describe('pm-mission and a partial Build', () => {
     expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['not_needed'])
   })
 
-  it("leaves a partial Shepherd the PM did not start, such as a Build's land Shepherd, to its Build", async () => {
+  it("leaves a partial Child Run, such as a Build's land Shepherd, to the Run that called it", async () => {
     const ran = await run({
-      recordedEvents: [buildPartial({ runId: 'land-1', loop: 'shepherd', purpose: 'land' }), completed()]
+      recordedEvents: [buildPartial({ runId: 'land-1', loop: 'shepherd', parentRunId: 'build-1' }), completed()]
     })
 
     expect(pmActions(ran)).toEqual([])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['left_to_parent'])
+  })
+
+  it('follows a partial Build after its partial land Shepherd with the one Shepherd it starts per Task', async () => {
+    const ran = await run({
+      recordedEvents: [
+        buildPartial({ runId: 'land-1', loop: 'shepherd', parentRunId: 'build-1' }),
+        buildPartial(),
+        completed()
+      ]
+    })
+
+    expect(pmActions(ran)).toEqual(['start_run'])
+  })
+
+  it('asks a person when a Run of another Loop ends partial', async () => {
+    const ran = await run({
+      recordedEvents: [buildPartial({ runId: 'land-run-1', loop: 'land' }), completed()]
+    })
+
+    expect(pmActions(ran)).toEqual(['open_question'])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['asked'])
+  })
+
+  it('acts on a top-level Shepherd a person started with a purpose of their own', async () => {
+    const ran = await run({
+      recordedEvents: [buildPartial({ runId: 'shepherd-1', loop: 'shepherd', purpose: 'land' }), completed()]
+    })
+
+    expect(pmActions(ran)).toEqual(['start_run'])
+  })
+
+  it('acts or asks when a Shepherd a person started for the Task ends partial after earlier PM partials', async () => {
+    const ran = await run({
+      recordedEvents: [
+        buildPartial({
+          runId: 'person-shepherd-1',
+          loop: 'shepherd',
+          taskRunPurposes: ['build', 'pm:shepherd'],
+          reason: 'The pipeline at 5dd1d266 still fails after 1 ci-fix rounds'
+        }),
+        completed()
+      ]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(pmActions(ran).length).toBeGreaterThan(0)
+    expect(actions(ran.journal.activities).at(-1)?.reason).toContain('The pipeline at 5dd1d266 still fails')
+  })
+
+  it('starts one Shepherd when a Shepherd a person started for the Task ends partial before the PM acted', async () => {
+    const ran = await run({
+      recordedEvents: [buildPartial({ runId: 'person-shepherd-1', loop: 'shepherd' }), completed()]
+    })
+
+    expect(pmActions(ran)).toEqual(['start_run'])
+    expect(actions(ran.journal.activities).at(-1)?.reason).toContain(partialReason)
   })
 
   it('asks a person when the partial Build left no open ChangeRequest', async () => {
@@ -863,6 +920,144 @@ describe("pm-mission and a work Run's Question", () => {
         reason: 'Passed: its answer Step failed: The agent ran out of time'
       }
     ])
+  })
+
+  it("hands on a Land's Shepherd's Merge Question in a manual-release Mission, though its answer Step answers Merge", async () => {
+    const { task: _, ...withoutTask } = grounds('merge-1')
+
+    const ran = await run({
+      recordedEvents: [
+        questionAsked({ questionId: 'merge-1', runId: 'shepherd-1', loop: 'shepherd', name: 'looked/merge' }),
+        completed()
+      ],
+      hostSteps: {
+        'grounds:merge-1': {
+          ...withoutTask,
+          question: {
+            id: 'merge-1',
+            prompt: 'The ChangeRequest is approved, green and mergeable. Merge now?',
+            options: ['Merge', 'Wait'],
+            recommended: 'Merge',
+            recommendationReason: 'It is approved, green and mergeable, which is everything a merge waits for.'
+          },
+          run: { id: 'shepherd-1', loop: 'shepherd', steps: [{ name: 'looked/merge', status: 'running' }] },
+          changeRequest: {
+            id: 'cr-879',
+            sourceBranch: 'integration/courier-web',
+            targetBranch: 'master',
+            defaultBranch: 'master'
+          },
+          mission: {
+            id: missionId,
+            name: 'Courier web',
+            promise: 'The whole Mission lands in master only when its lead says so; its release is manual.',
+            releaseTrigger: 'manual',
+            targetBranch: 'integration/courier-web'
+          }
+        }
+      },
+      outputs: {
+        'answer:merge-1': answered(
+          'Merge',
+          'A person already chose to land the courier ChangeRequests through Shepherds, so this merge is the step they approved.'
+        )
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(ran.agentLaunches).toEqual([])
+    expect(kinds(ran, 'pm_answer')).toEqual([])
+    expect(kinds(ran, 'hand_on')).toEqual(['hand_on:merge-1'])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'handed_on',
+        subject: { type: 'question', id: 'merge-1' },
+        reason:
+          "Handed on: a merge is a person's to make when it merges into master, the repository's default branch; no earlier answer approves it."
+      }
+    ])
+  })
+
+  const mergeGrounds = (
+    changeRequest: PmQuestionGrounds['changeRequest'],
+    releaseTrigger: 'merge' | 'manual'
+  ): PmQuestionGrounds => {
+    const { task: _, ...withoutTask } = grounds('merge-1')
+
+    return {
+      ...withoutTask,
+      question: {
+        id: 'merge-1',
+        prompt: 'The ChangeRequest is approved, green and mergeable. Merge now?',
+        options: ['Merge', 'Wait'],
+        recommended: 'Merge'
+      },
+      run: { id: 'shepherd-1', loop: 'shepherd', steps: [{ name: 'looked/merge', status: 'running' }] },
+      ...(changeRequest === undefined ? undefined : { changeRequest }),
+      mission: { id: missionId, name: 'Courier web', releaseTrigger, targetBranch: 'integration/courier-web' }
+    }
+  }
+
+  const askedToMerge = (mergeGround: PmQuestionGrounds) =>
+    run({
+      recordedEvents: [
+        questionAsked({ questionId: 'merge-1', runId: 'shepherd-1', loop: 'shepherd', name: 'looked#2/merge' }),
+        completed()
+      ],
+      hostSteps: { 'grounds:merge-1': mergeGround },
+      outputs: { 'answer:merge-1': answered('Merge', 'A person already chose to land these through Shepherds.') }
+    })
+
+  const intoMaster = {
+    id: 'cr-879',
+    sourceBranch: 'integration/courier-web',
+    targetBranch: 'master',
+    defaultBranch: 'master'
+  }
+
+  const intoIntegration = {
+    id: 'cr-12',
+    sourceBranch: 'feature/DOO-79',
+    targetBranch: 'integration/courier-web',
+    defaultBranch: 'master'
+  }
+
+  it.each([
+    ['into the default branch, though its release is on merge', intoMaster, 'merge' as const],
+    ['into the default branch under a manual release', intoMaster, 'manual' as const],
+    [
+      'into a branch other than its integration branch under a manual release',
+      { ...intoIntegration, targetBranch: 'release/1' },
+      'manual' as const
+    ],
+    ['into a branch Kitman could not name', undefined, 'merge' as const]
+  ])('hands on, asking no agent, a Merge Question %s', async (_, changeRequest, releaseTrigger) => {
+    const ran = await askedToMerge(mergeGrounds(changeRequest, releaseTrigger))
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(ran.agentLaunches).toEqual([])
+    expect(kinds(ran, 'pm_answer')).toEqual([])
+    expect(kinds(ran, 'hand_on')).toEqual(['hand_on:merge-1'])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['handed_on'])
+  })
+
+  it("lets its answer Step decide a Merge Question into the Mission's integration branch, even under a manual release", async () => {
+    const ran = await askedToMerge(mergeGrounds(intoIntegration, 'manual'))
+
+    expect(ran.agentLaunches.map(launch => launch.step)).toEqual(['answer:merge-1'])
+    expect(kinds(ran, 'pm_answer')).toEqual(['decide:merge-1'])
+    expect(kinds(ran, 'hand_on')).toEqual([])
+  })
+
+  it('tells the answer Step where a merge goes, and that an earlier answer approves only the same Question', () => {
+    const prompt = answerPrompt(mergeGrounds(intoIntegration, 'manual'))
+
+    expect(prompt).toContain(
+      "It works on ChangeRequest cr-12, from feature/DOO-79 into integration/courier-web, the Mission's integration branch; the repository's default branch is master."
+    )
+    expect(prompt).toContain(
+      "A person's earlier answer approves only the same kind of Question on the same ChangeRequest or target branch"
+    )
   })
 
   it("hands a plan's review on to a person with its reasons, asking no agent, and approves no plan", async () => {

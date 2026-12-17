@@ -491,6 +491,41 @@ export const PmDecision = Schema.Struct({ decision: Schema.Union([PmAnswer, PmHa
 
 export type PmDecision = typeof PmDecision.Type
 
+/** A Question whose answer merges a ChangeRequest, as a Shepherd's `merge`. */
+const mergeQuestionName = /(^|\/)merge$/
+
+/**
+ * Why a merge is a person's to decide, or undefined when the PM may decide it: a merge into the default branch, into a
+ * branch Kitman could not name, or, under a manual release, into any branch but the Mission's integration branch.
+ */
+export const mergeReservedBecause = ({ changeRequest, mission }: PmQuestionGrounds) => {
+  if (changeRequest === undefined) return 'Kitman could not say which branch it merges into'
+
+  const { targetBranch, defaultBranch } = changeRequest
+
+  if (targetBranch === defaultBranch) return `it merges into ${defaultBranch}, the repository's default branch`
+
+  if (targetBranch === mission.targetBranch) return undefined
+
+  if (mission.releaseTrigger === 'manual')
+    return `it merges into ${targetBranch}, outside the Mission's integration branch, and the Mission's release is manual`
+
+  return undefined
+}
+
+const mergeHandOff = (grounds: PmQuestionGrounds, because: string) => ({
+  kind: 'irreversible' as const,
+  recommendation: grounds.question.recommended ?? 'Wait',
+  reason: `Handed on: a merge is a person's to make when ${because}; no earlier answer approves it.`
+})
+
+const changeRequestLine = ({ changeRequest, mission }: PmQuestionGrounds) =>
+  changeRequest === undefined
+    ? undefined
+    : `It works on ChangeRequest ${changeRequest.id}, from ${changeRequest.sourceBranch} into ${changeRequest.targetBranch}${
+        changeRequest.targetBranch === mission.targetBranch ? ", the Mission's integration branch" : ''
+      }; the repository's default branch is ${changeRequest.defaultBranch}.`
+
 /** The answer Step's prompt: the Question, the Run that asked it and its Task, and the Mission's Promise. */
 export const answerPrompt = (grounds: PmQuestionGrounds) => {
   const { question, run, task, mission } = grounds
@@ -532,17 +567,21 @@ export const answerPrompt = (grounds: PmQuestionGrounds) => {
           .join('\n\n'),
     '## Run',
     [
+      changeRequestLine(grounds),
       `${run.loop} Run ${run.id}, its Steps so far:`,
       ...(run.steps.length === 0
         ? ['- none']
         : run.steps.map(
             step => `- ${step.name}: ${step.status}${step.failure === undefined ? '' : ` (${step.failure})`}`
           ))
-    ].join('\n'),
+    ]
+      .filter(line => line !== undefined)
+      .join('\n'),
     '## Decide',
     [
       'Follow the standing orders in your brief.',
       "Hand it on, with its kind, the answer you recommend and why, when the decision changes the Mission's scope (mission_scope), cannot be undone (irreversible), needs a person's approval (person_approval) or moves a deadline (deadline). Never answer one of those yourself.",
+      "A person's earlier answer approves only the same kind of Question on the same ChangeRequest or target branch; never read it as approval of another merge or decision.",
       'Otherwise answer it, with one of its options when it has them, and say why in one sentence a person can check against the record.'
     ].join('\n')
   ].join('\n\n')
@@ -623,6 +662,21 @@ export const decideWorkQuestion = (event: RecordedEvent) =>
 
     if (Option.isNone(grounds)) return
 
+    const mergeBecause = mergeQuestionName.test(text(event.data.name) ?? '')
+      ? mergeReservedBecause(grounds.value)
+      : undefined
+
+    if (mergeBecause !== undefined) {
+      const handOff = mergeHandOff(grounds.value, mergeBecause)
+
+      yield* handOn(`hand_on:${questionId}`, questionId, handOff).pipe(
+        Effect.andThen(journal('handed_on', handOff.reason)),
+        Effect.catchTag('StepFailed', refusedWith('its hand-on'))
+      )
+
+      return
+    }
+
     const decided = yield* pm(`answer:${questionId}`, { prompt: answerPrompt(grounds.value), output: PmDecision }).pipe(
       Effect.asSome,
       Effect.catchTags({
@@ -680,27 +734,41 @@ const catchUpQuestion = (question: CaughtUpQuestion) =>
     reason: `Caught up on run.question_asked from before it started: Question ${question.questionId} is open`
   })
 
-/** Shepherds a partial Build's open ChangeRequest once per Task, and otherwise asks a person. */
-const followPartialBuild = (missionId: string, event: RecordedEvent, actedOn: Set<string>, asked: Asked) =>
+/**
+ * Follows a partial Run of the Mission, which the PM never leaves unhandled: a Child Run it leaves to its parent; a
+ * Build's or Shepherd's open ChangeRequest it Shepherds once per Task; about anything else, it asks a person.
+ */
+const followPartialRun = (missionId: string, event: RecordedEvent, actedOn: Set<string>, asked: Asked) =>
   Effect.gen(function* () {
     const data = event.data
     const runId = text(data.runId)
+    const at = event.occurredAt
+
+    if (runId === undefined)
+      return yield* action(`not_followed:${event.sequence}`, {
+        v: 1,
+        at,
+        kind: 'not_followed',
+        subject: { type: 'mission', id: missionId },
+        reason: 'Not followed: its run.partial names no Run'
+      })
 
     const loop = text(data.loop)
     const purpose = text(data.purpose)
-    const pmShepherd = loop === shepherdLoop.id && purpose !== undefined && pmShepherdPurposes.has(purpose)
-
-    if ((loop !== buildLoop && !pmShepherd) || runId === undefined) return
+    const isShepherd = loop === shepherdLoop.id
+    const isBuild = loop === buildLoop
+    const pmShepherd = isShepherd && purpose !== undefined && pmShepherdPurposes.has(purpose)
 
     const taskId = text(data.taskId)
     const attempt = integer(data.attempt) ?? 1
     const partial = text(data.reason) ?? 'it left work unfinished'
     const changeRequestId = text(data.changeRequestId)
+    const parentRunId = text(data.parentRunId)
     const retriedBy = text(data.retriedByRunId)
     const taskRunPurposes = Array.isArray(data.taskRunPurposes) ? data.taskRunPurposes : []
-    const at = event.occurredAt
     const key = `${runId}:${attempt}`
     const subject = taskId === undefined ? { type: 'run' as const, id: runId } : { type: 'task' as const, id: taskId }
+    const what = isBuild ? 'Build' : isShepherd ? 'Shepherd' : `${loop ?? 'unknown'} Run`
 
     const ask = (situation: string) =>
       askAboutStalled(
@@ -711,7 +779,7 @@ const followPartialBuild = (missionId: string, event: RecordedEvent, actedOn: Se
           key,
           taskId,
           changeRequestId,
-          what: pmShepherd ? 'Shepherd' : 'Build',
+          what,
           ended: 'partial',
           why: partial,
           at
@@ -719,6 +787,17 @@ const followPartialBuild = (missionId: string, event: RecordedEvent, actedOn: Se
         situation,
         asked
       )
+
+    if (parentRunId !== undefined)
+      return yield* action(`left_to_parent:${key}`, {
+        v: 1,
+        at,
+        kind: 'left_to_parent',
+        subject,
+        reason: clipped(`Left to its parent Run ${parentRunId}, which called it: ${partial}`)
+      })
+
+    if (!isBuild && !isShepherd) return yield* ask(`The PM starts nothing of its own after a partial ${what}`)
 
     const actedBefore =
       pmShepherd ||
@@ -771,7 +850,7 @@ const followPartialBuild = (missionId: string, event: RecordedEvent, actedOn: Se
         at,
         kind: 'shepherd_started',
         subject,
-        reason: `Started Shepherd ${started} on ChangeRequest ${changeRequestId} after the Build ended partial: ${partial}`
+        reason: `Started Shepherd ${started} on ChangeRequest ${changeRequestId} after the ${what} ended partial: ${partial}`
       })
   })
 
@@ -1240,7 +1319,7 @@ export default defineLoop({
             yield* followFailedRun(missionId, event.data, event.occurredAt, asked)
           }
 
-          if (event.type === 'run.partial') yield* followPartialBuild(missionId, event, actedOnPartial, asked)
+          if (event.type === 'run.partial') yield* followPartialRun(missionId, event, actedOnPartial, asked)
 
           if (event.type === 'run.question_asked') yield* decideWorkQuestion(event)
 

@@ -337,7 +337,7 @@ const taskRunPurposesOf = (tx: Transaction, run: RunRow) =>
       )
 
 /**
- * Records `run.partial` for a Run, or Child Run, that just completed partial, with why, the ChangeRequest it left open
+ * Records `run.partial` for a Run, or Child Run with its parent, that just completed partial, with why, the ChangeRequest it left open
  * and the purposes of its Task's other Runs.
  */
 export const runPartialIn = (tx: Transaction, run: RunRow) =>
@@ -363,6 +363,7 @@ export const runPartialIn = (tx: Transaction, run: RunRow) =>
                 loop: run.loopId,
                 ...(run.taskId === null ? undefined : { taskId: run.taskId }),
                 ...(run.purpose === null ? undefined : { purpose: run.purpose }),
+                ...(run.parentRunId === null ? undefined : { parentRunId: run.parentRunId }),
                 attempt: run.attempt,
                 ...(run.retriedByRunId === null ? undefined : { retriedByRunId: run.retriedByRunId }),
                 ...(changeRequestId === undefined ? undefined : { changeRequestId }),

@@ -16474,6 +16474,37 @@ contract('ProgramRunStore journal against Postgres', () => {
           })
       )
 
+      it.live('records run.partial with the parentRunId of a Child Run that completed partial', () =>
+        Effect.gen(function* () {
+          yield* run(seedSubjects)
+          const reader = yield* run(readerAt)
+          const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86654))
+
+          yield* run(withDb(db => db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId))))
+
+          const build = yield* run(admitWith({ taskId }))
+          const land = yield* run(admitWith({ taskId }))
+
+          yield* run(withDb(db => db.update(runs).set({ parentRunId: build.id }).where(eq(runs.id, land.id))))
+
+          const lease = leaseOf(yield* run(claimRun(land.id)))
+
+          yield* run(
+            withStore(store =>
+              store.finish(lease, { status: 'completed', output: { unsettled: ['ci-fix budget spent'] } })
+            )
+          )
+
+          const batch = yield* run(
+            readAfter(reader.lease, reader.cursor, { types: [runPartialEvent], correlate: { missionId } })
+          )
+
+          expect(
+            batch.events.filter(event => event.data.runId === land.id).map(event => event.data.parentRunId)
+          ).toEqual([build.id])
+        })
+      )
+
       it.live(
         "records run.partial with what a completed Child Run below left unsettled, and the purposes of its Task's other Runs",
         () =>

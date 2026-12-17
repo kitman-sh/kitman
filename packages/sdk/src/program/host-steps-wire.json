@@ -5205,6 +5205,25 @@
             "required": ["id", "key", "title", "acceptanceCriteria"],
             "additionalProperties": true
           },
+          "changeRequest": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "sourceBranch": {
+                "type": "string"
+              },
+              "targetBranch": {
+                "type": "string"
+              },
+              "defaultBranch": {
+                "type": "string"
+              }
+            },
+            "required": ["id", "sourceBranch", "targetBranch", "defaultBranch"],
+            "additionalProperties": true
+          },
           "mission": {
             "type": "object",
             "properties": {
@@ -5215,6 +5234,13 @@
                 "type": "string"
               },
               "promise": {
+                "type": "string"
+              },
+              "releaseTrigger": {
+                "type": "string",
+                "enum": ["merge", "milestone", "mission", "manual"]
+              },
+              "targetBranch": {
                 "type": "string"
               }
             },
