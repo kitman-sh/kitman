@@ -27,6 +27,7 @@ import { catchUpStore, type CatchUpStore } from './program-run/catch-up'
 import { pmProposalsStore, type PmProposalsStore } from './program-run/pm-proposals'
 import { pmConversationStore, type PmConversationStore } from './program-run/pm-conversation'
 import { gateStartStore, type GateStartStore } from './program-run/gate-start'
+import { parkTaskStore, type ParkTaskStore } from './program-run/park-task'
 import { pmStore, type PmStore } from './pm'
 import { startedRunsStore, type StartedRunsStore } from './program-run/started-runs'
 import { conversationsStore, type ConversationsStore } from './program-run/conversations'
@@ -64,6 +65,8 @@ export type { CaughtUpFailure, CaughtUpQuestion, MissionCatchUp } from './progra
 export { NotYourProposal, type ProposedMission, type ProposalGrounds } from './program-run/pm-proposals'
 
 export type { GateStart } from './program-run/gate-start'
+
+export type { TaskParked } from './program-run/park-task'
 
 export type { RunResult, StartedRun, StartRunRequest } from './program-run/started-runs'
 
@@ -115,6 +118,7 @@ export type ProgramRunStoreValue = AdmissionStore &
   PmProposalsStore &
   PmConversationStore &
   GateStartStore &
+  ParkTaskStore &
   PmStore &
   StartedRunsStore &
   ConversationsStore
@@ -151,6 +155,7 @@ export const ProgramRunStoreLive = Layer.effect(
       ...pmProposalsStore(context),
       ...pmConversationStore(context),
       ...gateStartStore(context),
+      ...parkTaskStore(context),
       ...pmStore(context),
       ...startedRunsStore(context),
       ...conversationsStore(context)

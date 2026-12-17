@@ -1659,6 +1659,23 @@ export const StartGateStep = defineStep({
   double: request => Effect.succeed(GateStarted.make({ taskId: `gate:${request.missionId}`, stateId: 'pickup' }))
 })
 
+/** A Task of the Mission to park in Backlog. */
+export const ParkTaskRequest = Schema.Struct({ taskId: Schema.String, missionId: Schema.String })
+
+/** The Task parked, and the Backlog state it is in now. */
+export const TaskParked = Schema.Struct({ taskId: Schema.String, stateId: Schema.String })
+
+export type TaskParked = typeof TaskParked.Type
+
+export const ParkTaskStep = defineStep({
+  id: 'parkTask',
+  kind: 'park_task',
+  capability: undefined,
+  request: ParkTaskRequest,
+  result: TaskParked,
+  double: request => Effect.succeed({ taskId: request.taskId, stateId: 'backlog' })
+})
+
 export const MissionCatchUpRequest = Schema.Struct({ missionId: Schema.String })
 
 /** A Run of the Mission that is failed now, its Task's latest, with what its `run.failed` carried. */
@@ -1771,6 +1788,7 @@ export const hostSteps = [
   RecordProposalRoundStep,
   PmConversationGroundsStep,
   StartGateStep,
+  ParkTaskStep,
   OpenQuestionStep,
   StartChildStep,
   StopChildStep,
@@ -2083,6 +2101,15 @@ export const missionCatchUp = (name: string, missionId: string) => MissionCatchU
  * left as it is: `{ _tag: 'Left' }`.
  */
 export const startGate = (name: string, missionId: string) => StartGateStep.step(name, { missionId })
+
+/**
+ * Moves a Task of the Mission to its Team's first Backlog state as an agent of the Run; only the Mission's
+ * PM Run or pm-mission Child Run may. Fails with `not_the_pm` from any other Run, `not_found` for a Task outside the
+ * Mission or one its Delivery Owner cannot see, `task_closed` for a completed, canceled or duplicate Task, and
+ * `no_backlog_state` when its Team has none.
+ */
+export const parkTask = (name: string, taskId: string, missionId: string) =>
+  ParkTaskStep.step(name, { taskId, missionId })
 
 /** Stops `childRunId` driving the Mission, when it does; the same authority as `claimMissionPm`. */
 export const releaseMissionPm = (name: string, missionId: string, childRunId: string) =>

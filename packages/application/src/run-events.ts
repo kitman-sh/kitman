@@ -387,7 +387,10 @@ export type QuestionSettlement =
     }
   | { readonly status: 'canceled' }
 
-/** Records `question.settled` for a Question `openQuestion` opened, correlated by its Run. */
+/**
+ * Records `question.settled` for a Question `openQuestion` opened, correlated by its Run, and by the Mission it drives
+ * when that Run is a Mission's pm-mission Child Run, so the reads that wake it for its Mission's Events see it.
+ */
 export const questionSettledIn = (
   tx: Transaction,
   run: RunRow,
@@ -403,7 +406,19 @@ export const questionSettledIn = (
       data: { questionId: question.id, runId: run.id, name: question.name, ...settlement }
     })
 
-    yield* intakeIn(tx, yield* storeEventIn(tx, { ...event, correlation: { runId: run.id } }))
+    const [driven] = yield* tx
+      .select({ missionId: missions.id })
+      .from(missions)
+      .where(and(eq(missions.pmChildRunId, run.id), eq(missions.workspaceId, run.workspaceId)))
+      .limit(1)
+
+    yield* intakeIn(
+      tx,
+      yield* storeEventIn(tx, {
+        ...event,
+        correlation: { runId: run.id, ...(driven === undefined ? undefined : { missionId: driven.missionId }) }
+      })
+    )
   })
 
 const terminalStatuses: readonly string[] = ['completed', 'failed', 'canceled', 'expired']

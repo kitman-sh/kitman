@@ -133,6 +133,8 @@ const ApplicationBadRequestCodes = new Set([
   'gate_not_ready',
   'gate_start_not_allowed',
   'no_pickup_state',
+  'no_backlog_state',
+  'task_closed',
   'follow_up_needs_task',
   'follow_up_no_parked_state',
   'follow_up_kind_reserved',

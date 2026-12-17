@@ -39,6 +39,7 @@ import {
   recordProposalRound,
   withdrawMissionProposal,
   startGate,
+  parkTask,
   openQuestion,
   releaseMissionPm,
   runResult,
@@ -181,6 +182,7 @@ export const hostStepsLoop = defineLoop({
         withdrawn: yield* withdrawMissionProposal('withdraw-proposal', 'vision', 'proposal-1', 'No longer ranked'),
         roundRecorded: yield* recordProposalRound('record-shape', 'vision', '2026-01-01T00:00:00.000Z'),
         gate: yield* startGate('gate', 'mission'),
+        parked: yield* parkTask('parked', 'task', 'mission'),
         asked: yield* openQuestion('asked', {
           prompt: 'Ship it?',
           options: ['Yes', 'No'],

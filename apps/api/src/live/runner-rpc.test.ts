@@ -1050,6 +1050,12 @@ describe('Runner RPC group', () => {
             answer: GateStarted.make({ taskId: 'gate-1', stateId: 'pickup' }),
             result: GateStarted.make({ taskId: 'gate-1', stateId: 'pickup' })
           },
+          parkTask: {
+            request: { taskId: 'task-1', missionId: 'mission-1' },
+            reaches: ['parkTask', { taskId: 'task-1', missionId: 'mission-1' }],
+            answer: { taskId: 'task-1', stateId: 'backlog' },
+            result: { taskId: 'task-1', stateId: 'backlog' }
+          },
           openQuestion: {
             request: {
               prompt: 'Ship it?',
@@ -1203,6 +1209,10 @@ describe('Runner RPC group', () => {
     { hostStep: 'startGate', code: 'gate_not_ready', status: 400 },
     { hostStep: 'startGate', code: 'no_pickup_state', status: 400 },
     { hostStep: 'startGate', code: 'not_found', status: 404 },
+    { hostStep: 'parkTask', code: 'not_the_pm', status: 403 },
+    { hostStep: 'parkTask', code: 'no_backlog_state', status: 400 },
+    { hostStep: 'parkTask', code: 'task_closed', status: 400 },
+    { hostStep: 'parkTask', code: 'not_found', status: 404 },
     { hostStep: 'pmAnswer', code: 'pm_turn_not_open', status: 400 },
     { hostStep: 'pmAnswer', code: 'question_not_open', status: 409 },
     { hostStep: 'pmAnswer', code: 'HumanOnly', status: 403 },
@@ -1219,18 +1229,19 @@ describe('Runner RPC group', () => {
 
         const store: Pick<
           ProgramRunStoreValue,
-          'claimMissionPm' | 'releaseMissionPm' | 'startGate' | 'pmAnswer' | 'handOn' | 'passTurn'
+          'claimMissionPm' | 'releaseMissionPm' | 'startGate' | 'parkTask' | 'pmAnswer' | 'handOn' | 'passTurn'
         > = {
           claimMissionPm: () => Effect.fail(refusal),
           releaseMissionPm: () => Effect.fail(refusal),
           startGate: () => Effect.fail(refusal),
+          parkTask: () => Effect.fail(refusal),
           pmAnswer: () => Effect.fail(refusal),
           handOn: () => Effect.fail(refusal),
           passTurn: () => Effect.fail(refusal)
         }
 
         const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
-          // SAFETY: a store double; this call reaches only the Mission PM methods, the PM's turn and startGate.
+          // SAFETY: a store double; this call reaches only the Mission PM methods, the PM's turn, startGate and parkTask.
           authorizeProgramLease: () => Effect.succeed(store as ProgramRunStoreValue)
         })
 
@@ -1244,6 +1255,7 @@ describe('Runner RPC group', () => {
               hostStep,
               request: {
                 missionId: 'mission-1',
+                taskId: 'task-1',
                 childRunId: 'run-2',
                 questionId: 'question-1',
                 answer: 'Yes',

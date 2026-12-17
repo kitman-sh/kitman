@@ -374,6 +374,13 @@
           "stateId": "pickup"
         }
       },
+      "park_task/parked/1": {
+        "_tag": "Success",
+        "value": {
+          "taskId": "task",
+          "stateId": "backlog"
+        }
+      },
       "open_question/asked/1": {
         "_tag": "Success",
         "value": {
@@ -739,6 +746,10 @@
       "_tag": "Started",
       "taskId": "gate:mission",
       "stateId": "pickup"
+    },
+    "parked": {
+      "taskId": "task",
+      "stateId": "backlog"
     },
     "asked": {
       "questionId": "test-question/asked",
@@ -1376,6 +1387,15 @@
         "_tag": "Started",
         "taskId": "gate:mission",
         "stateId": "pickup"
+      }
+    },
+    {
+      "name": "parked",
+      "kind": "park_task",
+      "status": "succeeded",
+      "result": {
+        "taskId": "task",
+        "stateId": "backlog"
       }
     },
     {

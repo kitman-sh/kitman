@@ -13,6 +13,9 @@ import {
   type PmQuestionGrounds,
   pmQuestionGrounds,
   pmRunOf,
+  parkTask,
+  QuestionSettled,
+  questionSettledEvent,
   type RecordedEvent,
   retryRun,
   startGate,
@@ -41,7 +44,8 @@ export const missionEventTypes = [
   'feedback.fixed',
   'run.failed',
   'run.partial',
-  'run.question_asked'
+  'run.question_asked',
+  questionSettledEvent
 ] as const
 
 /** A Task whose Build failed again after the PM retried it, for pm-nonconvergence to diagnose. */
@@ -126,24 +130,34 @@ type Stalled = {
   readonly at: string
 }
 
-/** Asks a person how a Run's stalled work goes on, and journals `asked`, or `not_asked` when Kitman refuses. */
-const askAboutStalled = (stalled: Stalled, situation: string) =>
+/** The PM's Questions about stalled work, by Question id, whose answers it carries out on its next turn. */
+type Asked = Map<string, Stalled>
+
+const stalledSubject = ({ runId, taskId }: Stalled) =>
+  taskId === undefined ? { type: 'run' as const, id: runId } : { type: 'task' as const, id: taskId }
+
+/**
+ * Asks a person how a Run's stalled work goes on, remembering the Question in `asked`, and journals `asked`, or
+ * `not_asked` when Kitman refuses.
+ */
+const askAboutStalled = (stalled: Stalled, situation: string, asked: Asked) =>
   Effect.gen(function* () {
     const { runId, taskId, changeRequestId, why, at } = stalled
-    const subject = taskId === undefined ? { type: 'run' as const, id: runId } : { type: 'task' as const, id: taskId }
+    const subject = stalledSubject(stalled)
     const reason = `Asked a person: ${situation}: ${why}`
 
     const refused = yield* pmAsk(`ask_${stalled.ended}:${stalled.key}`, {
       kind: 'person_approval',
-      prompt: `${stalled.what} ${runId}${taskId === undefined ? '' : ` for Task ${taskId}`} ended ${stalled.ended}: ${why}. ${situation}. How should its work go on?`,
+      prompt: `${stalled.what} ${runId}${taskId === undefined ? '' : ` for Task ${taskId}`} ended ${stalled.ended}: ${why}. ${situation}. How should its work go on? Answer "park it", "shepherd it", "start it again" or "hand it on", or say what to do.`,
       recommendation:
-        changeRequestId === undefined
-          ? `Look at ${stalled.what} ${runId} and start it again or close its Task`
-          : `Look at ChangeRequest ${changeRequestId} and land it by hand, or hand it back to Build`,
+        taskId === undefined
+          ? `Hand it on to diagnosis`
+          : `Park it: move its Task to Backlog with a finding${changeRequestId === undefined ? '' : `, leaving ChangeRequest ${changeRequestId} open`}`,
       reason: `${situation}, so a person decides how its work goes on`,
       subject,
       missionId: stalled.missionId
     }).pipe(
+      Effect.tap(opened => Effect.sync(() => asked.set(opened.questionId, stalled))),
       Effect.as<string | undefined>(undefined),
       Effect.catchTags({
         StepFailed: failed => Effect.succeed(failed.reason),
@@ -163,7 +177,7 @@ const askAboutStalled = (stalled: Stalled, situation: string) =>
  * A failed Build of the Mission: retried once, unless only a person can resolve why it failed; handed on to diagnosis
  * when a PM Run of the Mission, this one or one before a restart, retried the attempt that failed.
  */
-const followFailedBuild = (missionId: string, data: RecordedEvent['data'], at: string) =>
+const followFailedBuild = (missionId: string, data: RecordedEvent['data'], at: string, asked: Asked) =>
   Effect.gen(function* () {
     const runId = text(data.runId)
     const taskId = text(data.taskId)
@@ -185,7 +199,8 @@ const followFailedBuild = (missionId: string, data: RecordedEvent['data'], at: s
           why: `${errorClass} in ${where}`,
           at
         },
-        'The Shepherd the PM started for it failed'
+        'The Shepherd the PM started for it failed',
+        asked
       )
 
     if (loop !== buildLoop || runId === undefined) return
@@ -450,7 +465,7 @@ export const decideWorkQuestion = (event: RecordedEvent) =>
 const failureKey = (data: RecordedEvent['data']) => `${text(data.runId) ?? ''}:${integer(data.attempt) ?? 1}`
 
 /** A failed Run from before the Child Run started, followed as its `run.failed` would be. */
-const catchUpFailure = (missionId: string, failed: CaughtUpFailure) =>
+const catchUpFailure = (missionId: string, failed: CaughtUpFailure, asked: Asked) =>
   Effect.gen(function* () {
     const { occurredAt, ...data } = failed
 
@@ -461,7 +476,7 @@ const catchUpFailure = (missionId: string, failed: CaughtUpFailure) =>
       subject: { type: 'run', id: failed.runId },
       reason: `Caught up on run.failed from before it started: ${failed.errorClass}`
     })
-    yield* followFailedBuild(missionId, data, occurredAt)
+    yield* followFailedBuild(missionId, data, occurredAt, asked)
   })
 
 /** An open Question from before the Child Run started, read as its `run.question_asked` would be. */
@@ -475,7 +490,7 @@ const catchUpQuestion = (question: CaughtUpQuestion) =>
   })
 
 /** Shepherds a partial Build's open ChangeRequest once per Task, and otherwise asks a person. */
-const followPartialBuild = (missionId: string, event: RecordedEvent, actedOn: Set<string>) =>
+const followPartialBuild = (missionId: string, event: RecordedEvent, actedOn: Set<string>, asked: Asked) =>
   Effect.gen(function* () {
     const data = event.data
     const runId = text(data.runId)
@@ -508,7 +523,8 @@ const followPartialBuild = (missionId: string, event: RecordedEvent, actedOn: Se
           why: partial,
           at
         },
-        situation
+        situation,
+        asked
       )
 
     const actedBefore =
@@ -547,6 +563,145 @@ const followPartialBuild = (missionId: string, event: RecordedEvent, actedOn: Se
         subject,
         reason: `Started Shepherd ${started} on ChangeRequest ${changeRequestId} after the Build ended partial: ${partial}`
       })
+  })
+
+/** What the PM does on a person's answer about stalled work. */
+export const AnswerAction = Schema.Literals(['park', 'shepherd', 'again', 'hand_on'])
+
+export type AnswerAction = typeof AnswerAction.Type
+
+/** The pm agent's reading of a person's free-text answer: one action, or none when the answer asks for no such action. */
+export const PmAnswerReading = Schema.Struct({
+  action: Schema.Union([AnswerAction, Schema.Literal('none')]),
+  reason: Reason
+})
+
+const readAnswerPrompt = (stalled: Stalled, answer: string) =>
+  [
+    `You asked a person how the work of ${stalled.what} ${stalled.runId}${stalled.taskId === undefined ? '' : ` for Task ${stalled.taskId}`} goes on, after it ended ${stalled.ended}: ${stalled.why}.`,
+    '## Their answer',
+    answer,
+    '## Decide',
+    [
+      'Read the one action their answer asks for:',
+      '- park: move its Task to Backlog and write a finding',
+      `- shepherd: start a Shepherd on its ChangeRequest${stalled.changeRequestId === undefined ? ' (it has none)' : ` ${stalled.changeRequestId}`}`,
+      `- again: start ${stalled.what} ${stalled.runId} again`,
+      '- hand_on: hand its Task on to diagnosis',
+      '- none: it asks for none of these, or you cannot tell which; say why in one sentence.'
+    ].join('\n')
+  ].join('\n\n')
+
+/**
+ * Carries out a person's answer to the PM's Question about stalled work, on the turn its `question.settled` is read:
+ * parks the Task in Backlog with a finding, starts a Shepherd, starts the Run again, or hands the Task on to diagnosis,
+ * journaling each. The pm agent reads which one the answer asks for; one the PM cannot carry out is journaled as a
+ * finding with why, and asked again. A Question of another Run, or one canceled, is left alone.
+ */
+const followAnswer = (event: RecordedEvent, asked: Asked) =>
+  Effect.gen(function* () {
+    const settled = Option.getOrUndefined(Schema.decodeUnknownOption(QuestionSettled)(event.data))
+    const stalled = settled === undefined ? undefined : asked.get(settled.questionId)
+
+    if (settled === undefined || stalled === undefined || settled.status === 'canceled') return
+    asked.delete(settled.questionId)
+
+    const { questionId, answer } = settled
+    const { runId, taskId, changeRequestId, missionId } = stalled
+    const at = event.occurredAt
+    const subject = stalledSubject(stalled)
+    const answered = `a person's answer to Question ${questionId}: "${firstSentence(answer)}"`
+
+    const journal = (kind: string, reason: string) =>
+      action(`${kind}:${questionId}`, { v: 1, at, kind, subject, reason: clipped(reason) })
+
+    const notCarriedOut = (why: string) =>
+      Effect.gen(function* () {
+        yield* journal('finding', `Not carried out: ${why}, on ${answered}`)
+        yield* askAboutStalled(
+          { ...stalled, key: `${stalled.key}:again` },
+          `The PM could not carry out the answer "${firstSentence(answer)}": ${why}`,
+          asked
+        )
+      })
+
+    const reading: typeof PmAnswerReading.Type = yield* pm(`read_answer:${questionId}`, {
+      prompt: readAnswerPrompt(stalled, answer),
+      output: PmAnswerReading
+    }).pipe(
+      Effect.catchTags({
+        StepFailed: failed =>
+          Effect.succeed({ action: 'none' as const, reason: `its reading of the answer failed: ${failed.reason}` }),
+        OutputInvalid: invalid =>
+          Effect.succeed({ action: 'none' as const, reason: `its reading of the answer gave none: ${invalid.message}` })
+      })
+    )
+
+    switch (reading.action) {
+      case 'none':
+        return yield* notCarriedOut(reading.reason)
+
+      case 'park': {
+        if (taskId === undefined) return yield* notCarriedOut(`${stalled.what} ${runId} works for no Task to park`)
+
+        const parked = yield* parkTask(`park:${questionId}`, taskId, missionId).pipe(
+          Effect.as<string | undefined>(undefined),
+          Effect.catchTag('StepFailed', refused => Effect.succeed(`Kitman refused to park it: ${refused.reason}`))
+        )
+
+        if (parked !== undefined) return yield* notCarriedOut(parked)
+
+        yield* journal('parked', `Moved Task ${taskId} to Backlog on ${answered}`)
+        yield* journal(
+          'finding',
+          `Parked: ${stalled.what} ${runId} ended ${stalled.ended}: ${stalled.why}${changeRequestId === undefined ? '' : `; ChangeRequest ${changeRequestId} is left open`}`
+        )
+
+        return
+      }
+
+      case 'shepherd': {
+        if (changeRequestId === undefined)
+          return yield* notCarriedOut(`${stalled.what} ${runId} left no open ChangeRequest for a Shepherd`)
+
+        const started = yield* startRun(
+          `shepherd_answer:${questionId}`,
+          shepherdLoop,
+          { changeRequestId, ...(taskId === undefined ? undefined : { taskId }) },
+          {
+            purpose: pmShepherdPurpose,
+            idempotencyKey: `pm-answer:${questionId}`,
+            ...(taskId === undefined ? { missionId } : { taskId })
+          }
+        ).pipe(
+          Effect.map(run => ({ runId: run.runId })),
+          Effect.catchTag('StepFailed', refused => Effect.succeed({ refused: refused.reason }))
+        )
+
+        if ('refused' in started) return yield* notCarriedOut(`Kitman refused its Shepherd: ${started.refused}`)
+
+        return yield* journal(
+          'shepherd_started',
+          `Started Shepherd ${started.runId} on ChangeRequest ${changeRequestId} on ${answered}`
+        )
+      }
+
+      case 'again': {
+        const reason = clipped(`Started again on ${answered}`)
+
+        const refused = yield* retryRun(`retry_answer:${questionId}`, runId, reason).pipe(
+          Effect.as<string | undefined>(undefined),
+          Effect.catchTag('StepFailed', failed => Effect.succeed(failed.reason))
+        )
+
+        if (refused !== undefined) return yield* notCarriedOut(`Kitman refused its retry: ${refused}`)
+
+        return yield* journal('retried', reason)
+      }
+
+      case 'hand_on':
+        return yield* journal('handed_on', `Handed on to diagnosis on ${answered}`)
+    }
   })
 
 /** `refused`: the gate was ready, but not started; a change of lead may let it be. */
@@ -736,13 +891,14 @@ export default defineLoop({
       const waiting = new Map<string, ReleaseState>()
       let gate: GateState = 'unchecked'
       const actedOnPartial = new Set<string>()
+      const asked: Asked = new Map()
 
       if ((yield* getMission('mission', missionId)).gateReady) gate = yield* startReadyGate('gate:start', missionId)
 
       const caughtUp = yield* missionCatchUp('catch_up', missionId)
       const followed = new Set(caughtUp.failedRuns.map(failureKey))
 
-      for (const failed of caughtUp.failedRuns) yield* catchUpFailure(missionId, failed)
+      for (const failed of caughtUp.failedRuns) yield* catchUpFailure(missionId, failed, asked)
 
       for (const question of caughtUp.openQuestions) yield* catchUpQuestion(question)
 
@@ -806,15 +962,21 @@ export default defineLoop({
         after = read.cursor
 
         for (const event of read.events) {
+          // Its own Question's answer is journaled by what the PM does on it.
+          if (event.type === questionSettledEvent) {
+            yield* followAnswer(event, asked)
+            continue
+          }
+
           yield* observed(missionId, event)
           yield* classifyEvent(event)
 
           if (event.type === 'run.failed' && !followed.has(failureKey(event.data))) {
             followed.add(failureKey(event.data))
-            yield* followFailedBuild(missionId, event.data, event.occurredAt)
+            yield* followFailedBuild(missionId, event.data, event.occurredAt, asked)
           }
 
-          if (event.type === 'run.partial') yield* followPartialBuild(missionId, event, actedOnPartial)
+          if (event.type === 'run.partial') yield* followPartialBuild(missionId, event, actedOnPartial, asked)
 
           if (event.type === 'run.question_asked') yield* decideWorkQuestion(event)
 

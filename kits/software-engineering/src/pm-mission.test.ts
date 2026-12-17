@@ -972,3 +972,143 @@ describe('pm-mission turned on mid-Mission', () => {
     expect(retries(replayed)).toEqual(['retry:build-1:1'])
   })
 })
+
+describe("pm-mission and a person's answer to its own Question", () => {
+  it("parks the Task on the answer 'park it' at its next turn: moves it to Backlog and journals a finding", async () => {
+    const stalled = buildPartial({
+      runId: 'shepherd-1',
+      loop: 'shepherd',
+      purpose: 'pm:shepherd',
+      changeRequestId: 'cr-1091'
+    })
+
+    const done = completed()
+
+    const ran = await run({
+      recordedEvents: [stalled],
+      answers: { 'ask_partial:shepherd-1:1': 'park it' },
+      outputs: {
+        'read_answer:test-question/ask_partial:shepherd-1:1': { action: 'park', reason: 'It asks to park the Task' }
+      },
+      // Its Mission completes only after the turn the answer is recorded in.
+      hostSteps: { 'events:3': { events: [done], cursor: done.sequence } }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(ran.openedQuestions.map(question => [question.step, question.settled])).toEqual([
+      ['ask_partial:shepherd-1:1', true]
+    ])
+
+    const journaled = actions(ran.journal.activities)
+    const asked = journaled.findIndex(action => action.kind === 'asked')
+    const onTheAnswer = journaled.slice(asked + 1)
+    const onTask = onTheAnswer.filter(action => action.subject.type === 'task' && action.subject.id === 'task-1')
+
+    expect(asked).toBeGreaterThanOrEqual(0)
+    expect(onTask.some(action => action.reason.includes('Backlog'))).toBe(true)
+    expect(onTask.some(action => action.kind.includes('finding'))).toBe(true)
+  })
+
+  const stalledShepherd = () =>
+    buildPartial({ runId: 'shepherd-1', loop: 'shepherd', purpose: 'pm:shepherd', changeRequestId: 'cr-1091' })
+
+  const answered = async (answer: string, script: Omit<Parameters<typeof testLoop>[1], 'input'> = {}) => {
+    const stalled = stalledShepherd()
+    const done = completed()
+
+    const ran = await run({
+      recordedEvents: [stalled],
+      answers: { 'ask_partial:shepherd-1:1': answer },
+      ...script,
+      hostSteps: { 'events:3': { events: [done], cursor: done.sequence }, ...script.hostSteps }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+
+    return ran
+  }
+
+  const onTheAnswer = (ran: Awaited<ReturnType<typeof answered>>) => {
+    const journaled = actions(ran.journal.activities)
+
+    return journaled.slice(journaled.findIndex(action => action.kind === 'asked') + 1)
+  }
+
+  const readAs = (action: string) => ({
+    outputs: { 'read_answer:test-question/ask_partial:shepherd-1:1': { action, reason: 'It asks for it' } }
+  })
+
+  it("has the pm agent read every answer, and matches none of the answer's words itself", async () => {
+    const ran = await answered("Again, I'd park it", readAs('park'))
+
+    expect(ran.steps.map(step => step.name)).toContain('read_answer:test-question/ask_partial:shepherd-1:1')
+    expect(retries(ran)).toEqual([])
+    expect(onTheAnswer(ran).map(action => action.kind)).toEqual(['parked', 'finding'])
+  })
+
+  it('starts a Shepherd on its ChangeRequest on the answer "shepherd it"', async () => {
+    const ran = await answered('shepherd it', readAs('shepherd'))
+
+    expect(ran.steps.filter(step => step.kind === 'start_run').map(step => step.name)).toEqual([
+      'shepherd_answer:test-question/ask_partial:shepherd-1:1'
+    ])
+    expect(onTheAnswer(ran).map(action => action.kind)).toEqual(['shepherd_started'])
+  })
+
+  it('starts the stalled Run again on the answer "start it again"', async () => {
+    const ran = await answered('start it again', readAs('again'))
+
+    expect(retries(ran)).toEqual(['retry_answer:test-question/ask_partial:shepherd-1:1'])
+    expect(onTheAnswer(ran).map(action => action.kind)).toEqual(['retried'])
+  })
+
+  it('has the pm agent read an answer in other words, and carries out what it reads', async () => {
+    const ran = await answered('Leave the MR alone and stop working on it for now', {
+      outputs: {
+        'read_answer:test-question/ask_partial:shepherd-1:1': { action: 'park', reason: 'It asks to stop the work' }
+      }
+    })
+
+    expect(onTheAnswer(ran).map(action => action.kind)).toEqual(['parked', 'finding'])
+  })
+
+  it('journals a finding with why, and asks again, on an answer it cannot carry out', async () => {
+    const ran = await answered('land it by hand', {
+      outputs: {
+        'read_answer:test-question/ask_partial:shepherd-1:1': {
+          action: 'none',
+          reason: 'Landing by hand is for a person, not the PM'
+        }
+      }
+    })
+
+    expect(onTheAnswer(ran)).toEqual([
+      {
+        kind: 'finding',
+        subject: { type: 'task', id: 'task-1' },
+        reason:
+          'Not carried out: Landing by hand is for a person, not the PM, on a person\'s answer to Question test-question/ask_partial:shepherd-1:1: "land it by hand"'
+      },
+      expect.objectContaining({ kind: 'asked', subject: { type: 'task', id: 'task-1' } })
+    ])
+    expect(ran.openedQuestions.map(question => question.step)).toEqual([
+      'ask_partial:shepherd-1:1',
+      'ask_partial:shepherd-1:1:again'
+    ])
+  })
+
+  it('journals a finding with the refusal, and asks again, when Kitman refuses to park the Task', async () => {
+    const ran = await answered('park it', {
+      ...readAs('park'),
+      hostSteps: {
+        'park:test-question/ask_partial:shepherd-1:1': scriptedFailure('no Backlog state', 'no_backlog_state')
+      }
+    })
+
+    const [finding, again] = onTheAnswer(ran)
+
+    expect(finding?.kind).toBe('finding')
+    expect(finding?.reason).toContain('Kitman refused to park it: no Backlog state')
+    expect(again?.kind).toBe('asked')
+  })
+})

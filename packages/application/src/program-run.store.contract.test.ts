@@ -16020,6 +16020,91 @@ contract('ProgramRunStore journal against Postgres', () => {
               expect(yield* run(stateOf(hidden.gateTaskId))).toBe(hiddenState)
             })
         )
+
+        it.live(
+          "parks a Task of the Mission in its Team's Backlog for the Mission's own PM Run or Child, and refuses another PM, a closed Task and one outside the Mission",
+          () =>
+            Effect.gen(function* () {
+              const pm = yield* run(admit())
+              const child = yield* run(admit())
+              const otherPm = yield* run(admit())
+              const lease = leaseOf(yield* run(claimRun(pm.id)))
+              const childLease = leaseOf(yield* run(claimRun(child.id)))
+              const otherLease = leaseOf(yield* run(claimRun(otherPm.id)))
+              const visionId = yield* run(visionOf('Parked'))
+              const otherVisionId = yield* run(visionOf('Parked elsewhere'))
+              const missionId = yield* run(missionOf('Parked', { visionId }))
+              const taskId = yield* run(taskOf(missionId))
+              const done = yield* run(taskOf(missionId))
+              const outside = yield* run(taskOf(undefined))
+              const inReview = seededStateId(`${id}-team`, 'In Review')
+              const backlog = seededStateId(`${id}-team`, 'Backlog')
+
+              const parkTask = (of: string, by = lease) =>
+                withStore(store => store.parkTask(by, { taskId: of, missionId }))
+
+              const stateOf = (of: string) =>
+                withDb(db => db.select({ stateId: tasks.stateId }).from(tasks).where(eq(tasks.id, of))).pipe(
+                  Effect.map(([task]) => task?.stateId)
+                )
+
+              const pmOf = (runId: string, ofVision: string) =>
+                withDb(db =>
+                  Effect.gen(function* () {
+                    yield* db.insert(pmRuns).values({
+                      runId,
+                      workspaceId,
+                      visionId: ofVision,
+                      startedBy: 'user-1',
+                      idempotencyKey: `${runId}-key`
+                    })
+                    yield* db.update(visions).set({ pmRunId: runId }).where(eq(visions.id, ofVision))
+                  })
+                )
+
+              yield* run(
+                withDb(db =>
+                  db.update(tasks).set({ stateId: inReview, stateCategory: 'started' }).where(eq(tasks.id, taskId))
+                )
+              )
+
+              expect(yield* failure(parkTask(taskId))).toBe('not_the_pm')
+              expect(yield* run(stateOf(taskId))).toBe(inReview)
+
+              yield* run(pmOf(pm.id, visionId))
+              yield* run(pmOf(otherPm.id, otherVisionId))
+
+              // Another Vision's PM, its Delivery Owner able to read the Mission, is not this Mission's PM.
+              expect(yield* failure(parkTask(taskId, otherLease))).toBe('not_the_pm')
+              expect(yield* run(stateOf(taskId))).toBe(inReview)
+
+              expect(yield* run(parkTask(taskId))).toEqual({ taskId, stateId: backlog })
+              expect(yield* run(stateOf(taskId))).toBe(backlog)
+              expect(yield* failure(parkTask(outside))).toBe('not_found')
+
+              yield* run(
+                withDb(db => db.update(missions).set({ pmChildRunId: child.id }).where(eq(missions.id, missionId)))
+              )
+              yield* run(
+                withDb(db =>
+                  db.update(tasks).set({ stateId: inReview, stateCategory: 'started' }).where(eq(tasks.id, taskId))
+                )
+              )
+
+              expect(yield* run(parkTask(taskId, childLease))).toEqual({ taskId, stateId: backlog })
+
+              const doneState = seededStateId(`${id}-team`, 'Done')
+
+              yield* run(
+                withDb(db =>
+                  db.update(tasks).set({ stateId: doneState, stateCategory: 'completed' }).where(eq(tasks.id, done))
+                )
+              )
+
+              expect(yield* failure(parkTask(done))).toBe('task_closed')
+              expect(yield* run(stateOf(done))).toBe(doneState)
+            })
+        )
       })
     })
 
@@ -17014,6 +17099,38 @@ contract('ProgramRunStore journal against Postgres', () => {
             ).pipe(Effect.map(rows => rows.map(row => row.payload.reason)))
 
           const pmLease = (runId: string) => run(claimRun(runId)).pipe(Effect.map(leaseOf))
+
+          it.live(
+            "records question.settled for a pm-mission Child Run's own Question correlated by the Mission it drives",
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const opened = yield* run(openPm(driven.childLease, driven.missionId))
+
+                yield* run(
+                  withStore(store =>
+                    store.answerQuestion({
+                      questionId: opened.questionId,
+                      value: 'Narrow',
+                      answeredByUserId: lead,
+                      idempotencyKey: createId()
+                    })
+                  )
+                )
+
+                const settled = yield* run(
+                  readAfter(driven.childLease, 0, {
+                    types: [questionSettledEvent],
+                    correlate: { missionId: driven.missionId }
+                  })
+                )
+
+                expect(settled.events.map(event => event.data)).toEqual([
+                  expect.objectContaining({ questionId: opened.questionId, runId: driven.child.id, answer: 'Narrow' })
+                ])
+              })
+          )
 
           it.live(
             "lets the Mission's pm-mission Child Run answer with a reason, and refuses another Mission's PM, a work Run and a human-only Question",
