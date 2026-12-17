@@ -1700,12 +1700,15 @@ export const CaughtUpFailure = Schema.Struct({
   runId: Schema.String,
   loop: Schema.String,
   taskId: Schema.optionalKey(Schema.String),
+  purpose: Schema.optionalKey(Schema.String),
+  changeRequestId: Schema.optionalKey(Schema.String),
   attempt: Schema.Int,
   step: Schema.optionalKey(Schema.String),
   stepKind: Schema.String,
   errorClass: Schema.String,
   retriedByRunId: Schema.optionalKey(Schema.String),
   failedChildRunId: Schema.optionalKey(Schema.String),
+  failedChildErrorClass: Schema.optionalKey(Schema.String),
   failureSummary: Schema.optionalKey(Schema.String),
   occurredAt: Schema.String
 })

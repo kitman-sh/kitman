@@ -4,6 +4,7 @@ import { readableRun } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationNotFoundError } from '../errors'
+import { openChangeRequestOf } from '../notifications'
 import { runFailureCauseIn } from '../run-events'
 import { readRunFailure } from '../run-failure'
 import { readerOf, visibleMissions } from './missions'
@@ -13,12 +14,15 @@ export type CaughtUpFailure = {
   readonly runId: string
   readonly loop: string
   readonly taskId?: string
+  readonly purpose?: string
+  readonly changeRequestId?: string
   readonly attempt: number
   readonly step?: string
   readonly stepKind: string
   readonly errorClass: string
   readonly retriedByRunId?: string
   readonly failedChildRunId?: string
+  readonly failedChildErrorClass?: string
   readonly failureSummary?: string
   readonly occurredAt: string
 }
@@ -82,11 +86,14 @@ export const catchUpStore = ({ db }: StoreContext): CatchUpStore => ({
 
           const record = yield* readRunFailure(tx, failed.id)
           const step = record === undefined ? { stepKind: 'none', errorClass: 'unknown' } : runFailureStep(record)
+          const changeRequestId = yield* openChangeRequestOf(tx, failed)
 
           failedRuns.push({
             runId: failed.id,
             loop: failed.loopId,
             ...(failed.taskId === null ? undefined : { taskId: failed.taskId }),
+            ...(failed.purpose === null ? undefined : { purpose: failed.purpose }),
+            ...(changeRequestId === undefined ? undefined : { changeRequestId }),
             attempt: failed.attempt,
             ...step,
             ...(failed.retriedByRunId === null ? undefined : { retriedByRunId: failed.retriedByRunId }),

@@ -117,7 +117,46 @@ export const retryRunReason = (reason: string, data: RecordedEvent['data']) => {
 
 const shepherdLoop = { id: shepherd.id }
 
+/** Failures of the infrastructure a Run ran on, not of its work: one more attempt may well succeed. */
+const infrastructure: ReadonlySet<string> = new Set([
+  'ForgeProviderError',
+  'ForgeUnreachable',
+  'GitLabDeliveryError',
+  'GitHubDeliveryError',
+  'RepoMaterializationError',
+  'SourceFetchFailed',
+  'RunnerStopped',
+  'RunnerUpdated',
+  'RunnerRpcError',
+  'RunnerReplicaError',
+  'RunnerReplicaCancellation',
+  'RunnerStorageError',
+  'HerdrCoreConnectionLost',
+  'HerdrCoreRpcError',
+  'LiveRpcError',
+  'LiveCallError',
+  'McpHttpError',
+  'KitmanMcpUnreachable',
+  'SecretProxyUnavailable',
+  'SecretProxyUnreachable',
+  'ServicesUnavailable',
+  'LoopbackTunnelUnavailable',
+  'CheckDockerUnavailable',
+  'CheckPostgresUnavailable',
+  'ContainerError',
+  'NpmRegistryError',
+  'WorkspaceGone'
+])
+
+/** The Loops whose failed Run the PM replaces with a new Shepherd on its ChangeRequest. */
+const landingLoops: ReadonlySet<string> = new Set([shepherd.id, 'land'])
+
 const pmShepherdPurpose = 'pm:shepherd'
+
+/** A Shepherd the PM started once after a Shepherd or Land failed on its infrastructure. */
+const pmShepherdAgainPurpose = 'pm:shepherd-again'
+
+const pmShepherdPurposes: ReadonlySet<string> = new Set([pmShepherdPurpose, pmShepherdAgainPurpose])
 
 type Stalled = {
   readonly missionId: string
@@ -125,7 +164,7 @@ type Stalled = {
   readonly key: string
   readonly taskId: string | undefined
   readonly changeRequestId: string | undefined
-  readonly what: 'Build' | 'Shepherd'
+  readonly what: string
   readonly ended: 'partial' | 'failed'
   readonly why: string
   readonly at: string
@@ -141,7 +180,7 @@ const stalledSubject = ({ runId, taskId }: Stalled) =>
  * Asks a person how a Run's stalled work goes on, remembering the Question in `asked`, and journals `asked`, or
  * `not_asked` when Kitman refuses.
  */
-const askAboutStalled = (stalled: Stalled, situation: string, asked: Asked) =>
+const askAboutStalled = (stalled: Stalled, situation: string, asked: Asked, recommendation?: string) =>
   Effect.gen(function* () {
     const { runId, taskId, changeRequestId, why, at } = stalled
     const subject = stalledSubject(stalled)
@@ -151,9 +190,10 @@ const askAboutStalled = (stalled: Stalled, situation: string, asked: Asked) =>
       kind: 'person_approval',
       prompt: `${stalled.what} ${runId}${taskId === undefined ? '' : ` for Task ${taskId}`} ended ${stalled.ended}: ${why}. ${situation}. How should its work go on? Answer "park it", "shepherd it", "start it again" or "hand it on", or say what to do.`,
       recommendation:
-        taskId === undefined
+        recommendation ??
+        (taskId === undefined
           ? `Hand it on to diagnosis`
-          : `Park it: move its Task to Backlog with a finding${changeRequestId === undefined ? '' : `, leaving ChangeRequest ${changeRequestId} open`}`,
+          : `Park it: move its Task to Backlog with a finding${changeRequestId === undefined ? '' : `, leaving ChangeRequest ${changeRequestId} open`}`),
       reason: `${situation}, so a person decides how its work goes on`,
       subject,
       missionId: stalled.missionId
@@ -175,47 +215,157 @@ const askAboutStalled = (stalled: Stalled, situation: string, asked: Asked) =>
   })
 
 /**
- * A failed Build of the Mission: retried once, unless only a person can resolve why it failed; handed on to diagnosis
- * when a PM Run of the Mission, this one or one before a restart, retried the attempt that failed.
+ * A failed Run of the Mission, which the PM never leaves unhandled: a Child Run it leaves to its parent; a Build it
+ * retries once; a Shepherd or Land that failed on its infrastructure it replaces, once, with a new Shepherd; any other
+ * Run that failed on its infrastructure it retries once; about anything else, it asks a person.
  */
-const followFailedBuild = (missionId: string, data: RecordedEvent['data'], at: string, asked: Asked) =>
+const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: string, asked: Asked) =>
   Effect.gen(function* () {
     const runId = text(data.runId)
-    const taskId = text(data.taskId)
     const loop = text(data.loop)
+
+    if (runId === undefined || pmLoops.has(loop ?? '')) return
+
+    const taskId = text(data.taskId)
     const attempt = integer(data.attempt) ?? 1
     const errorClass = text(data.errorClass) ?? 'unknown'
+    const childErrorClass = text(data.failedChildErrorClass)
     const where = text(data.step) ?? text(data.stepKind) ?? 'the Run'
+    const failure = failureOf(data)
 
-    if (runId !== undefined && loop === shepherdLoop.id && text(data.purpose) === pmShepherdPurpose)
-      return yield* askAboutStalled(
-        {
-          missionId,
-          runId,
-          key: `${runId}:${attempt}`,
-          taskId,
-          changeRequestId: undefined,
-          what: 'Shepherd',
-          ended: 'failed',
-          why: `${errorClass} in ${where}`,
-          at
-        },
-        'The Shepherd the PM started for it failed',
-        asked
+    const why = clipped(
+      `${errorClass} in ${where}${childErrorClass === undefined ? '' : ` (its Child Run failed with ${childErrorClass})`}${failure === undefined ? '' : `. ${failureWords(failure)}`}`
+    )
+
+    const key = `${runId}:${attempt}`
+    const parentRunId = text(data.parentRunId)
+    const changeRequestId = text(data.changeRequestId)
+    const purpose = text(data.purpose)
+    const run = { type: 'run' as const, id: runId }
+
+    if (parentRunId !== undefined)
+      return yield* action(`left_to_parent:${key}`, {
+        v: 1,
+        at,
+        kind: 'left_to_parent',
+        subject: run,
+        reason: clipped(`Left to its parent Run ${parentRunId}, which called it: ${why}`)
+      })
+
+    const infraClass = [errorClass, childErrorClass].find(found => found !== undefined && infrastructure.has(found))
+    const pmShepherd = loop === shepherdLoop.id && purpose !== undefined && pmShepherdPurposes.has(purpose)
+    const what = loop === buildLoop ? 'Build' : loop === shepherdLoop.id ? 'Shepherd' : `${loop ?? 'unknown'} Run`
+    const stalled: Stalled = { missionId, runId, key, taskId, changeRequestId, what, ended: 'failed', why, at }
+
+    const ask = (situation: string, recommendation?: string) =>
+      askAboutStalled(stalled, situation, asked, recommendation)
+
+    if (loop === buildLoop) return yield* followFailedBuild(data, { stalled, errorClass, where, ask })
+
+    if (purpose === pmShepherdAgainPurpose)
+      return yield* ask('The Shepherd the PM started after its infrastructure failed has failed too')
+
+    if (infraClass === undefined)
+      return yield* ask(
+        pmShepherd ? 'The Shepherd the PM started for it failed' : `The PM does not retry ${errorClass} on its own`
       )
 
-    if (loop !== buildLoop || runId === undefined) return
+    const again = `Start it again: ${infraClass} is a failure of its infrastructure, which may well pass on another attempt`
+
+    if (!pmShepherd && !landingLoops.has(loop ?? '')) return yield* retryOnce(data, stalled, infraClass, ask)
+
+    if (changeRequestId === undefined)
+      return yield* ask(
+        'It failed on its infrastructure, and left no open ChangeRequest for a new Shepherd to land',
+        again
+      )
+
+    const started = yield* startRun(
+      `shepherd_failed:${key}`,
+      shepherdLoop,
+      { changeRequestId, ...(taskId === undefined ? undefined : { taskId }) },
+      {
+        purpose: pmShepherdAgainPurpose,
+        idempotencyKey: `pm-failed:${key}`,
+        ...(taskId === undefined ? { missionId } : { taskId })
+      }
+    ).pipe(
+      Effect.map(started => started.runId),
+      Effect.catchTag('StepFailed', refused =>
+        ask(`Kitman refused a new Shepherd for it: ${refused.reason}`, again).pipe(Effect.as(undefined))
+      )
+    )
+
+    if (started !== undefined)
+      yield* action(`shepherd_started:${key}`, {
+        v: 1,
+        at,
+        kind: 'shepherd_started',
+        subject: stalledSubject(stalled),
+        reason: clipped(
+          `Started Shepherd ${started} on ChangeRequest ${changeRequestId}, once, after ${what} ${runId} failed on its infrastructure: ${why}`
+        )
+      })
+  })
+
+type FailedRun = {
+  readonly stalled: Stalled
+  readonly errorClass: string
+  readonly where: string
+  readonly ask: (situation: string, recommendation?: string) => ReturnType<typeof askAboutStalled>
+}
+
+/** Retries a Run once, journaling `retried`; asks a person when a PM Run retried it before or Kitman refuses. */
+const retryOnce = (data: RecordedEvent['data'], stalled: Stalled, cause: string, ask: FailedRun['ask']) =>
+  Effect.gen(function* () {
+    const { runId, key, missionId, at } = stalled
+    const retriedBy = text(data.retriedByRunId)
+
+    if (retriedBy !== undefined && (yield* pmRunOf(`pm_run:${key}`, retriedBy, missionId)).pm)
+      return yield* ask(`It failed again after the PM retried it`)
+
+    const reason = `Retried once after ${cause} in ${text(data.step) ?? text(data.stepKind) ?? 'the Run'}`
+    const failure = failureOf(data)
+
+    const retried = yield* retryRun(`retry:${key}`, runId, retryRunReason(reason, data)).pipe(
+      Effect.as(true),
+      Effect.catchTag('StepFailed', refused =>
+        ask(
+          `Kitman refused its retry: ${refused.reason}`,
+          `Start it again: ${cause} is a failure of its infrastructure, which may well pass on another attempt`
+        ).pipe(Effect.as(false))
+      )
+    )
+
+    if (retried)
+      yield* action(`retried:${key}`, {
+        v: 1,
+        at,
+        kind: 'retried',
+        subject: { type: 'run', id: runId },
+        reason,
+        ...(failure === undefined ? undefined : { failure })
+      })
+  })
+
+/**
+ * A failed Build of the Mission: retried once, unless only a person can resolve why it failed, when it asks one;
+ * handed on to diagnosis when a PM Run of the Mission, this one or one before a restart, retried the attempt that
+ * failed.
+ */
+const followFailedBuild = (data: RecordedEvent['data'], { stalled, errorClass, where, ask }: FailedRun) =>
+  Effect.gen(function* () {
+    const { runId, taskId, key, missionId, at } = stalled
     const retriedBy = text(data.retriedByRunId)
     const run = { type: 'run' as const, id: runId }
 
-    const retriedByPm =
-      retriedBy !== undefined && (yield* pmRunOf(`pm_run:${runId}:${attempt}`, retriedBy, missionId)).pm
+    const retriedByPm = retriedBy !== undefined && (yield* pmRunOf(`pm_run:${key}`, retriedBy, missionId)).pm
 
     if (retriedByPm) {
-      if (taskId === undefined) return
+      if (taskId === undefined) return yield* ask('It failed again after the PM retried it')
       const needed = diagnosisNeededOf({ taskId, runId })
 
-      yield* action(`handed_on:${runId}:${attempt}`, {
+      yield* action(`handed_on:${key}`, {
         v: 1,
         at,
         kind: 'handed_on',
@@ -229,7 +379,7 @@ const followFailedBuild = (missionId: string, data: RecordedEvent['data'], at: s
     const forPerson = personOnly.get(errorClass)
 
     if (forPerson !== undefined) {
-      yield* action(`not_retried:${runId}:${attempt}`, {
+      yield* action(`not_retried:${key}`, {
         v: 1,
         at,
         kind: 'not_retried',
@@ -237,28 +387,27 @@ const followFailedBuild = (missionId: string, data: RecordedEvent['data'], at: s
         reason: `Not retried: ${errorClass} in ${where}${forPerson}`
       })
 
-      return
+      return yield* ask(`The PM does not retry it: ${errorClass}${forPerson}`)
     }
 
     const reason = `Retried once after ${errorClass} in ${where}`
     const failure = failureOf(data)
-    const retryReason = retryRunReason(reason, data)
 
-    const retried = yield* retryRun(`retry:${runId}:${attempt}`, runId, retryReason).pipe(
+    const retried = yield* retryRun(`retry:${key}`, runId, retryRunReason(reason, data)).pipe(
       Effect.as(true),
       Effect.catchTag('StepFailed', refused =>
-        action(`not_retried:${runId}:${attempt}`, {
+        action(`not_retried:${key}`, {
           v: 1,
           at,
           kind: 'not_retried',
           subject: run,
           reason: `Not retried: Kitman refused its retry: ${refused.reason}`
-        }).pipe(Effect.as(false))
+        }).pipe(Effect.andThen(ask(`Kitman refused its retry: ${refused.reason}`)), Effect.as(false))
       )
     )
 
     if (retried)
-      yield* action(`retried:${runId}:${attempt}`, {
+      yield* action(`retried:${key}`, {
         v: 1,
         at,
         kind: 'retried',
@@ -477,7 +626,7 @@ const catchUpFailure = (missionId: string, failed: CaughtUpFailure, asked: Asked
       subject: { type: 'run', id: failed.runId },
       reason: `Caught up on run.failed from before it started: ${failed.errorClass}`
     })
-    yield* followFailedBuild(missionId, data, occurredAt, asked)
+    yield* followFailedRun(missionId, data, occurredAt, asked)
   })
 
 /** An open Question from before the Child Run started, read as its `run.question_asked` would be. */
@@ -497,7 +646,8 @@ const followPartialBuild = (missionId: string, event: RecordedEvent, actedOn: Se
     const runId = text(data.runId)
 
     const loop = text(data.loop)
-    const pmShepherd = loop === shepherdLoop.id && text(data.purpose) === pmShepherdPurpose
+    const purpose = text(data.purpose)
+    const pmShepherd = loop === shepherdLoop.id && purpose !== undefined && pmShepherdPurposes.has(purpose)
 
     if ((loop !== buildLoop && !pmShepherd) || runId === undefined) return
 
@@ -530,7 +680,7 @@ const followPartialBuild = (missionId: string, event: RecordedEvent, actedOn: Se
 
     const actedBefore =
       pmShepherd ||
-      taskRunPurposes.includes(pmShepherdPurpose) ||
+      taskRunPurposes.some(purpose => pmShepherdPurposes.has(String(purpose))) ||
       (taskId !== undefined && actedOn.has(taskId)) ||
       (retriedBy !== undefined && (yield* pmRunOf(`pm_run_partial:${key}`, retriedBy, missionId)).pm)
 
@@ -908,7 +1058,7 @@ export default defineLoop({
   version: '1.0.0',
   title: 'PM Mission',
   description:
-    "Drives one Mission for its PM until it completes, retrying each failed Build once and starting a Shepherd on each partial Build's open ChangeRequest.",
+    'Drives one Mission for its PM until it completes: retries a failed Build once, shepherds stalled ChangeRequests and asks a person about other failed Runs.',
   intent: {
     goal: "Follow one Mission's Events for its PM until it completes.",
     doneWhen: ["The Output's `status` is `completed`, and its `reason` says it handled its Mission's completion."]
@@ -1011,7 +1161,7 @@ export default defineLoop({
 
           if (event.type === 'run.failed' && !followed.has(failureKey(event.data))) {
             followed.add(failureKey(event.data))
-            yield* followFailedBuild(missionId, event.data, event.occurredAt, asked)
+            yield* followFailedRun(missionId, event.data, event.occurredAt, asked)
           }
 
           if (event.type === 'run.partial') yield* followPartialBuild(missionId, event, actedOnPartial, asked)

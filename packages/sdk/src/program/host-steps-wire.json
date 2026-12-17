@@ -5247,6 +5247,12 @@
                 "taskId": {
                   "type": "string"
                 },
+                "purpose": {
+                  "type": "string"
+                },
+                "changeRequestId": {
+                  "type": "string"
+                },
                 "attempt": {
                   "type": "integer",
                   "minimum": -9007199254740991,
@@ -5265,6 +5271,9 @@
                   "type": "string"
                 },
                 "failedChildRunId": {
+                  "type": "string"
+                },
+                "failedChildErrorClass": {
                   "type": "string"
                 },
                 "failureSummary": {

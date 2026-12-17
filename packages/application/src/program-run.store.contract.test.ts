@@ -4828,6 +4828,18 @@ contract('ProgramRunStore journal against Postgres', () => {
               `The Runner could not reach the forge again after 5 fresh starts: ${outage}`
             )
             expect(yield* holdsOf(model)).toEqual([])
+
+            const { deferreds } = yield* run(withStore(store => store.journal(runId)))
+
+            expect(Object.values(deferreds)).toEqual([
+              journalFailure(
+                JournalStepFailed.make({
+                  step: 'build',
+                  reason: `The Runner could not reach the forge again after 5 fresh starts: ${outage}`,
+                  code: 'ForgeUnreachable'
+                })
+              )
+            ])
           })
       )
 
@@ -16602,7 +16614,11 @@ contract('ProgramRunStore journal against Postgres', () => {
               stepKind: 'call',
               errorClass: 'ChildFailed',
               failedChildRunId: review.runId,
+              failedChildErrorClass: 'unknown',
               failureSummary: summary
+            })
+            expect(failures.events.find(event => event.data.runId === review.runId)?.data).toMatchObject({
+              parentRunId: build.id
             })
 
             const { child: pm } = yield* run(earlierPm)
@@ -16750,6 +16766,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                 runId: build.id,
                 loop: build.loopId,
                 taskId: failedTask,
+                purpose: 'pm:build',
                 attempt: 1,
                 step: 'implement',
                 stepKind: 'agent',

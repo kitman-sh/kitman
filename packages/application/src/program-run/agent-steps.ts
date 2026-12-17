@@ -1016,17 +1016,20 @@ export const agentStepsStore = ({
             }
           }
 
-          if (outcome.status !== 'completed')
+          if (outcome.status !== 'completed') {
+            const code = outcome.failureClass ?? plan?.exhausted.code
+
             return yield* settleAgentStep(
               tx,
               attempt,
               {
                 status: outcome.status,
                 reason: failureSummary ?? outcome.failureSummary,
-                ...(outcome.failureClass === undefined ? undefined : { code: outcome.failureClass })
+                ...(code === undefined ? undefined : { code })
               },
               now
             )
+          }
 
           const baseSync = isBaseSync(attempt)
           const changeApply = isChangeApply(attempt)
@@ -1660,6 +1663,8 @@ type RestartPlan = {
   readonly exhausted: {
     readonly prefix: string
     readonly hold: { readonly reason: 'harness_error' | 'login_refused'; readonly scope: 'step' } | undefined
+    /** The error class the Step's failure carries as its code once restarting is spent. */
+    readonly code?: 'ForgeUnreachable'
   }
 }
 
@@ -1726,7 +1731,8 @@ const restartPlan = (restart: StepRestart, launch: ProgramStepLaunch | null): Re
             }),
         exhausted: {
           prefix: `The Runner could not reach the forge again after ${restarts} fresh starts: `,
-          hold: undefined
+          hold: undefined,
+          code: 'ForgeUnreachable'
         }
       }
     }

@@ -163,19 +163,23 @@ const recordFor = (tx: Transaction, run: RunRow, event: (subjects: Subjects) => 
 const unsettledChild = ['failed', 'canceled', 'expired'] as const
 
 /**
- * What a failed Run's Event says failed it: the Child Run of the call Step that failed it, when a call did, and that
- * Child Run's failure summary, or else the Run's own.
+ * What a failed Run's Event says failed it: the Child Run of the call Step that failed it, when a call did, with the
+ * error class that failed it, followed down through Child Runs that failed on their own Child, and that Child Run's
+ * failure summary, or else the Run's own.
  */
 export const runFailureCauseIn = (
   tx: Transaction,
   run: RunRow,
   failed: { readonly stepKind: string; readonly step?: string }
-) =>
+): Effect.Effect<
+  { readonly failedChildRunId?: string; readonly failedChildErrorClass?: string; readonly failureSummary?: string },
+  Error
+> =>
   Effect.gen(function* () {
     const [child] =
       failed.stepKind === 'call' && failed.step !== undefined
         ? yield* tx
-            .select({ id: runs.id, failureSummary: runs.failureSummary })
+            .select()
             .from(runs)
             .where(
               and(
@@ -189,11 +193,26 @@ export const runFailureCauseIn = (
         : []
 
     const summary = child?.failureSummary ?? run.failureSummary
+    const childErrorClass = child === undefined ? undefined : yield* failedChildErrorClassIn(tx, child)
 
     return {
       ...(child === undefined ? undefined : { failedChildRunId: child.id }),
+      ...(childErrorClass === undefined ? undefined : { failedChildErrorClass: childErrorClass }),
       ...(summary === null ? undefined : { failureSummary: safeFailureSummary(summary) })
     }
+  })
+
+/** The error class that failed a Child Run, or the one below it when it failed on its own Child. */
+const failedChildErrorClassIn = (tx: Transaction, child: RunRow) =>
+  Effect.gen(function* () {
+    const record = yield* readRunFailure(tx, child.id)
+
+    if (record === undefined) return undefined
+    const failed = runFailureStep(record)
+
+    if (failed.errorClass !== 'ChildFailed') return failed.errorClass
+
+    return (yield* runFailureCauseIn(tx, child, failed)).failedChildErrorClass ?? failed.errorClass
   })
 
 /** Records `run.failed` for a Run, or Child Run, that just ended failed. */
@@ -205,6 +224,7 @@ export const runFailedIn = (tx: Transaction, run: RunRow) =>
           const record = yield* readRunFailure(tx, run.id)
           const failed = record === undefined ? { stepKind: 'none', errorClass: 'unknown' } : runFailureStep(record)
           const at = run.completedAt ?? run.updatedAt
+          const changeRequestId = yield* openChangeRequestOf(tx, run)
 
           return runEvent(run, {
             eventType: runFailedEvent,
@@ -217,6 +237,8 @@ export const runFailedIn = (tx: Transaction, run: RunRow) =>
               loop: run.loopId,
               ...(run.taskId === null ? undefined : { taskId: run.taskId }),
               ...(run.purpose === null ? undefined : { purpose: run.purpose }),
+              ...(run.parentRunId === null ? undefined : { parentRunId: run.parentRunId }),
+              ...(changeRequestId === undefined ? undefined : { changeRequestId }),
               attempt: run.attempt,
               ...(run.retriedByRunId === null ? undefined : { retriedByRunId: run.retriedByRunId }),
               ...failed,

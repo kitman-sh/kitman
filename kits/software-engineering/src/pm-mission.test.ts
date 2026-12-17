@@ -206,6 +206,12 @@ describe('pm-mission and a failed Build', () => {
         kind: 'not_retried',
         subject: { type: 'run', id: 'build-1' },
         reason: 'Not retried: Kitman refused its retry: run_not_resumable: A running Run cannot be resumed'
+      },
+      {
+        kind: 'asked',
+        subject: { type: 'task', id: 'task-1' },
+        reason:
+          'Asked a person: Kitman refused its retry: run_not_resumable: A running Run cannot be resumed: AgentBackendRefusal in implement'
       }
     ])
   })
@@ -219,7 +225,7 @@ describe('pm-mission and a failed Build', () => {
     expect(retries(ran)).toEqual(['retry:build-1:2'])
   })
 
-  it('does not retry a Build that failed on a refused approval', async () => {
+  it('does not retry, and asks a person about, a Build that failed on a refused approval', async () => {
     const ran = await run({
       recordedEvents: [buildFailed({ errorClass: 'ApprovalRefused', step: 'approve' }), completed()]
     })
@@ -230,6 +236,12 @@ describe('pm-mission and a failed Build', () => {
         kind: 'not_retried',
         subject: { type: 'run', id: 'build-1' },
         reason: 'Not retried: ApprovalRefused in approve is for a person to resolve'
+      },
+      {
+        kind: 'asked',
+        subject: { type: 'task', id: 'task-1' },
+        reason:
+          'Asked a person: The PM does not retry it: ApprovalRefused is for a person to resolve: ApprovalRefused in approve'
       }
     ])
   })
@@ -246,15 +258,151 @@ describe('pm-mission and a failed Build', () => {
         subject: { type: 'run', id: 'build-1' },
         reason:
           'Not retried: BranchConflict in implement: its work conflicts with its branch, for a person to settle or rebase'
+      },
+      {
+        kind: 'asked',
+        subject: { type: 'task', id: 'task-1' },
+        reason:
+          'Asked a person: The PM does not retry it: BranchConflict: its work conflicts with its branch, for a person to settle or rebase: BranchConflict in implement'
       }
     ])
   })
 
-  it('leaves a failed Run of another Loop alone', async () => {
-    const ran = await run({ recordedEvents: [buildFailed({ loop: 'review' }), completed()] })
+  it('leaves a failed Child Run to the parent Run that called it', async () => {
+    const ran = await run({
+      recordedEvents: [buildFailed({ runId: 'review-1', loop: 'review', parentRunId: 'shepherd-1' }), completed()]
+    })
 
     expect(retries(ran)).toEqual([])
-    expect(actions(ran.journal.activities)).toEqual([])
+    expect(pmActions(ran)).toEqual([])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'left_to_parent',
+        subject: { type: 'run', id: 'review-1' },
+        reason: 'Left to its parent Run shepherd-1, which called it: AgentBackendRefusal in implement'
+      }
+    ])
+  })
+
+  const startedRuns = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }) =>
+    ran.steps.filter(step => step.kind === 'start_run').map(step => step.name)
+
+  /** A Shepherd whose review Child Run could not fetch from the forge, as run.failed carries it. */
+  const shepherdForgeFailed = (fields: RecordedEvent['data'] = {}) =>
+    buildFailed({
+      runId: 'shepherd-1',
+      loop: 'shepherd',
+      purpose: 'land',
+      changeRequestId: 'cr-1',
+      step: 'rallied/reviewed/review',
+      stepKind: 'call',
+      errorClass: 'ChildFailed',
+      failedChildRunId: 'review-1',
+      failedChildErrorClass: 'ForgeUnreachable',
+      failureSummary: 'The Runner could not reach the forge again after 5 fresh starts: HTTP 502',
+      ...fields
+    })
+
+  it('starts a new Shepherd, once, for a Shepherd whose Child Run could not reach the forge, and records it', async () => {
+    const ran = await run({
+      recordedEvents: [
+        shepherdForgeFailed(),
+        buildFailed({
+          runId: 'shepherd-2',
+          loop: 'shepherd',
+          purpose: 'pm:shepherd-again',
+          changeRequestId: 'cr-1',
+          errorClass: 'ForgeUnreachable'
+        }),
+        completed()
+      ]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(startedRuns(ran)).toEqual(['shepherd_failed:shepherd-1:1'])
+    expect(pmActions(ran)).toEqual(['start_run', 'open_question'])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['shepherd_started', 'asked'])
+    expect(actions(ran.journal.activities)[0]?.reason).toContain('on ChangeRequest cr-1, once')
+    expect(actions(ran.journal.activities)[0]?.reason).toContain('ForgeUnreachable')
+  })
+
+  it('starts a new Shepherd for a Land whose agent Step could not reach the forge', async () => {
+    const ran = await run({
+      recordedEvents: [
+        buildFailed({ runId: 'land-1', loop: 'land', changeRequestId: 'cr-1', errorClass: 'ForgeUnreachable' }),
+        completed()
+      ]
+    })
+
+    expect(startedRuns(ran)).toEqual(['shepherd_failed:land-1:1'])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['shepherd_started'])
+  })
+
+  it("starts a new Shepherd when the PM's own Shepherd from a partial Build fails on its infrastructure", async () => {
+    const ran = await run({
+      recordedEvents: [shepherdForgeFailed({ purpose: 'pm:shepherd' }), completed()]
+    })
+
+    expect(startedRuns(ran)).toEqual(['shepherd_failed:shepherd-1:1'])
+  })
+
+  it('asks, recommending to start it again, about a Shepherd that failed on its infrastructure with no open ChangeRequest', async () => {
+    const { changeRequestId: _, ...noChangeRequest } = shepherdForgeFailed().data
+    const ran = await run({ recordedEvents: [event('run.failed', noChangeRequest), completed()] })
+
+    expect(pmActions(ran)).toEqual(['open_question'])
+    expect(ran.openedQuestions[0]?.request.recommended).toContain('Start it again: ForgeUnreachable')
+  })
+
+  it('retries once any other Run that failed on its infrastructure, and asks when it fails again', async () => {
+    const ran = await run({
+      recordedEvents: [
+        buildFailed({ runId: 'review-1', loop: 'review', step: 'review', errorClass: 'RunnerStopped' }),
+        buildFailed({
+          runId: 'review-1',
+          loop: 'review',
+          step: 'review',
+          errorClass: 'RunnerStopped',
+          attempt: 2,
+          retriedByRunId: 'pm-child-1'
+        }),
+        completed()
+      ],
+      hostSteps: { 'pm_run:review-1:2': { pm: true } }
+    })
+
+    expect(retries(ran)).toEqual(['retry:review-1:1'])
+    expect(pmActions(ran)).toEqual(['retry_run', 'open_question'])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'retried',
+        subject: { type: 'run', id: 'review-1' },
+        reason: 'Retried once after RunnerStopped in review'
+      },
+      {
+        kind: 'asked',
+        subject: { type: 'task', id: 'task-1' },
+        reason: 'Asked a person: It failed again after the PM retried it: RunnerStopped in review'
+      }
+    ])
+  })
+
+  it('asks a person, with the cause and a recommendation, about a failed Run it does not retry', async () => {
+    const ran = await run({
+      recordedEvents: [
+        buildFailed({ runId: 'review-1', loop: 'review', step: 'review', errorClass: 'unknown' }),
+        completed()
+      ]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(pmActions(ran)).toEqual(['open_question'])
+
+    const asked = ran.openedQuestions[0]?.request
+
+    expect(asked?.prompt).toContain('unknown')
+    expect(asked?.recommended?.trim()).toBeTruthy()
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['asked'])
   })
 
   it('names the Task and its Build Runs in DiagnosisNeeded', () => {
@@ -930,6 +1078,34 @@ describe('pm-mission turned on mid-Mission', () => {
     ])
   })
 
+  it('starts a new Shepherd for a Shepherd it caught up on that failed on its infrastructure', async () => {
+    const ran = await turnedOn({
+      hostSteps: {
+        catch_up: {
+          failedRuns: [
+            caughtUpFailure({
+              runId: 'shepherd-1',
+              loop: 'shepherd',
+              purpose: 'land',
+              changeRequestId: 'cr-1',
+              step: 'rallied/reviewed/review',
+              stepKind: 'call',
+              errorClass: 'ChildFailed',
+              failedChildRunId: 'review-1',
+              failedChildErrorClass: 'ForgeUnreachable'
+            })
+          ],
+          openQuestions: []
+        }
+      }
+    })
+
+    expect(ran.steps.filter(step => step.kind === 'start_run').map(step => step.name)).toEqual([
+      'shepherd_failed:shepherd-1:1'
+    ])
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['shepherd_started'])
+  })
+
   it('journals each Run it caught up on, a failed one and one with an open Question', async () => {
     const ran = await turnedOn({
       hostSteps: {
@@ -949,6 +1125,7 @@ describe('pm-mission turned on mid-Mission', () => {
         .map(({ entry }) => [entry.kind, entry.subject])
     ).toEqual([
       ['run.failed', { type: 'run', id: 'land-1' }],
+      ['asked', { type: 'task', id: 'task-1' }],
       ['run.question_asked', { type: 'run', id: 'build-2' }]
     ])
   })
