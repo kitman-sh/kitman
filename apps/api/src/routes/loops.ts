@@ -67,10 +67,11 @@ import {
   type IntentRecord,
   type JudgementRecord
 } from '@kitman/oversight'
+import { TeamReader } from '@kitman/db/team-reader'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import { Elysia } from 'elysia'
-import type { ActorContext } from '../auth/actor-context'
+import { teamReaderOf, type ActorContext } from '../auth/actor-context'
 import type { RunEffect } from '../plugins/effect'
 import {
   ApplicationError,
@@ -134,13 +135,22 @@ class LoopRouteConfigurationError extends Data.TaggedError('LoopRouteConfigurati
   readonly message: string
 }> {}
 
-/** Starting or acting on a Run needs Workspace membership, and a private Team's membership for its Runs. */
-export function requireRunAccess(actor: ActorContext, run: { readonly workspaceId: string; readonly teamId?: string }) {
+/**
+ * Starting or acting on a Run needs Workspace membership, and a private Team's membership for its Runs. A Run with no
+ * Task also needs its private Mission's and Vision's, which only the Run's row tells.
+ */
+export function requireRunAccess(
+  actor: ActorContext,
+  run: { readonly id: string; readonly workspaceId: string; readonly teamId?: string; readonly taskId?: string }
+) {
   return Effect.gen(function* () {
     yield* requireTeamContentAccessForActor(yield* WorkspaceAccessService, actor, {
       workspaceId: run.workspaceId,
       teamId: run.teamId
     })
+
+    if (run.taskId === undefined)
+      yield* RunService.use(runs => runs.get(run.id)).pipe(Effect.provideService(TeamReader, teamReaderOf(actor)))
 
     return {
       actor: actorRef(actor),
@@ -1422,10 +1432,9 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
           const runService = yield* RunService
           const run = yield* runService.get(params.runId)
 
-          const access = Effect.provideService(
-            Effect.asVoid(requireRunAccess(actor, run)),
-            WorkspaceAccessService,
-            yield* WorkspaceAccessService
+          const access = Effect.asVoid(requireRunAccess(actor, run)).pipe(
+            Effect.provideService(WorkspaceAccessService, yield* WorkspaceAccessService),
+            Effect.provideService(RunService, runService)
           )
 
           // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.

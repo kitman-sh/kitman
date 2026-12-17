@@ -25,6 +25,7 @@ import {
   workspaceTranscriptSettings
 } from '@kitman/db'
 import { beforeCommit } from '@kitman/db/pg'
+import { readableRun, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -48,7 +49,7 @@ export interface TranscriptStoreValue {
     readonly before?: number
     readonly limit?: number
   }) => Effect.Effect<TranscriptPage, Error>
-  /** The Workspace's Transcripts that mention `query`, among the Runs whose repositories `readable` admits. */
+  /** The Workspace's Transcripts that mention `query`, among the Runs the TeamReader reads whose repositories `readable` admits. */
   readonly search: (input: {
     readonly workspaceId: string
     readonly query: string
@@ -301,6 +302,8 @@ export const TranscriptStoreLive = Layer.effect(
 
           if (readableRuns === undefined) return { items: [], total: 0 }
 
+          const readableByReader = readableRun(yield* TeamReader)
+
           const hits = yield* db
             .select({
               stepAttemptId: transcriptEntries.stepAttemptId,
@@ -310,7 +313,7 @@ export const TranscriptStoreLive = Layer.effect(
             })
             .from(transcriptEntries)
             .innerJoin(runs, eq(runs.id, transcriptEntries.runId))
-            .where(and(matching, readableRuns))
+            .where(and(matching, readableRuns, readableByReader))
             .groupBy(transcriptEntries.stepAttemptId)
             .orderBy(desc(sql`max(${transcriptEntries.createdAt})`), transcriptEntries.stepAttemptId)
             .limit(input.limit ?? 20)
@@ -340,11 +343,14 @@ export const TranscriptStoreLive = Layer.effect(
             .innerJoin(stepAttempts, eq(stepAttempts.id, transcriptEntries.stepAttemptId))
             .leftJoin(tasks, eq(tasks.id, runs.taskId))
             .where(
-              or(
-                ...hits.map(hit =>
-                  and(
-                    eq(transcriptEntries.stepAttemptId, hit.stepAttemptId),
-                    eq(transcriptEntries.sequence, hit.sequence)
+              and(
+                readableByReader,
+                or(
+                  ...hits.map(hit =>
+                    and(
+                      eq(transcriptEntries.stepAttemptId, hit.stepAttemptId),
+                      eq(transcriptEntries.sequence, hit.sequence)
+                    )
                   )
                 )
               )

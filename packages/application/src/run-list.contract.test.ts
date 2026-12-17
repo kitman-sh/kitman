@@ -18,10 +18,14 @@ import {
   changeRequestTasks,
   kitBundles,
   kitVersions,
+  missionMembers,
+  missions,
   organizations,
   teamMembers,
   teams,
   users,
+  visionMembers,
+  visions,
   questions,
   repoBindings,
   runArtifacts,
@@ -1760,5 +1764,189 @@ contract('The Workspace Runs read against Postgres', () => {
 
       expect(visited).toEqual(newestFirst)
     })
+  )
+  it.live(
+    'shows a teamless Run with no Task of a private Mission or Vision only to who may see it, and keeps a Task’s and a Team’s Runs as they were',
+    () =>
+      Effect.gen(function* () {
+        const loopId = `${id}-pm`
+        const missionId = nestedId('private-mission')
+        const visionId = nestedId('private-vision')
+        const pmTeamId = nestedId('pm-team')
+        const pmTaskId = nestedId('pm-task')
+
+        const teamless = (
+          name: string,
+          fields: {
+            readonly context?: JsonValue
+            readonly parent?: string
+            readonly taskId?: string
+            readonly teamId?: string
+          }
+        ) => ({
+          ...runRow({
+            id: nestedId(name),
+            workspaceId: nestedWorkspaceId,
+            status: 'running',
+            loopId,
+            teamId: fields.teamId,
+            taskId: fields.taskId,
+            ...(fields.parent === undefined
+              ? undefined
+              : { parentRunId: nestedId(fields.parent), parentDeferredName: `call/${name}` }),
+            createdAt: createdAtOf(400)
+          }),
+          // SAFETY: readers look only at the Run Context's Mission and Vision ids.
+          contextJson: (fields.context ?? null) as never
+        })
+
+        const asking = (name: string, prompt: string) => ({
+          id: nestedId(`${name}-question`),
+          workspaceId: nestedWorkspaceId,
+          runId: nestedId(name),
+          stepKey: 'scope',
+          deferredName: `ask/${name}`,
+          waitId: nestedId(`${name}-wait`),
+          prompt,
+          responderPolicyJson: { eligibleMemberIds: [], allowWorkspaceAdmins: true }
+        })
+
+        const ofMission = { mission: { id: missionId } }
+        const ofVision = { vision: { id: visionId } }
+
+        yield* Effect.promise(() =>
+          runtime.runPromise(
+            Effect.gen(function* () {
+              const db = yield* KitmanDb
+              const now = toDate(wallClockMillis())
+
+              yield* joinPrivateTeam
+              yield* db.insert(visions).values({
+                id: visionId,
+                workspaceId: nestedWorkspaceId,
+                name: 'Private',
+                status: 'active',
+                visibility: 'private'
+              })
+              yield* db.insert(missions).values({
+                id: missionId,
+                workspaceId: nestedWorkspaceId,
+                name: 'Private',
+                status: 'active',
+                visibility: 'private'
+              })
+              yield* db.insert(visionMembers).values({ visionId, userId: memberId, createdAt: now })
+              yield* db.insert(missionMembers).values({ missionId, userId: memberId, createdAt: now })
+              yield* seedTeam(db, { workspaceId: nestedWorkspaceId, teamId: pmTeamId, key: 'PMV' })
+              yield* seedTask(db, {
+                id: pmTaskId,
+                workspaceId: nestedWorkspaceId,
+                teamId: pmTeamId,
+                key: 'PMV',
+                number: 1
+              })
+              yield* db
+                .insert(runs)
+                .values([
+                  teamless('pm-of-mission', { context: ofMission }),
+                  teamless('pm-of-vision', { context: ofVision }),
+                  teamless('pm-host', {}),
+                  teamless('task-of-mission', { context: ofMission, taskId: pmTaskId }),
+                  teamless('team-run', { teamId: nestedTeamId })
+                ])
+              yield* db.insert(runs).values(teamless('pm-host:child', { context: ofMission, parent: 'pm-host' }))
+              yield* db.insert(runJournalActivities).values({
+                runId: nestedId('pm-host'),
+                name: 'call/pm-host:child',
+                attempt: 1,
+                exitJson: journalSuccess(null)
+              })
+              yield* db
+                .insert(questions)
+                .values([asking('pm-of-vision', 'Narrow the Vision?'), asking('pm-host:child', 'Narrow the Mission?')])
+            })
+          )
+        )
+
+        const ours = ['pm-of-mission', 'pm-of-vision', 'pm-host', 'pm-host:child', 'task-of-mission', 'team-run'].map(
+          nestedId
+        )
+
+        const readsAs = (person: string) =>
+          Effect.gen(function* () {
+            const reads = <A>(read: (operations: RunOperationsValue) => Effect.Effect<A, Error>) =>
+              Effect.promise(() =>
+                runtime.runPromise(
+                  Effect.flatMap(RunOperations, read).pipe(Effect.provideService(TeamReader, { person }))
+                )
+              )
+
+            const host = yield* showAs(nestedId('pm-host'), person)
+
+            const shown = yield* Effect.forEach(ours, runId =>
+              Effect.promise(() =>
+                runtime.runPromise(
+                  Effect.flatMap(RunOperations, operations => operations.show(runId)).pipe(
+                    Effect.provideService(TeamReader, { person }),
+                    Effect.exit
+                  )
+                )
+              ).pipe(Effect.map(exit => (Exit.isSuccess(exit) ? [runId] : [])))
+            )
+
+            const listed = yield* reads(operations => operations.list({ workspaceId: nestedWorkspaceId, loop: loopId }))
+
+            const queue = yield* reads(operations =>
+              operations.reviewQueue({
+                workspaceId: nestedWorkspaceId,
+                userId: person,
+                workspaceAdmin: true,
+                memories: []
+              })
+            )
+
+            const board = yield* reads(operations =>
+              operations.myTeams({ workspaceId: nestedWorkspaceId, userId: person })
+            )
+
+            const cards = [...board.needsYou, ...board.waitingOnYou, ...board.working, ...board.finished]
+
+            return {
+              shown: shown.flat(),
+              listed: listed.items.map(item => item.run.id).toSorted(),
+              graph: host.graph.columns.flat().map(node => [node.name, node.child?.runId]),
+              children: host.children.map(child => child.name),
+              display: host.display.summary,
+              queue: queue.items
+                .flatMap(item => item.question?.prompt ?? [])
+                .filter(prompt => prompt.startsWith('Narrow')),
+              board: cards
+                .flatMap(card => card.runs.map(run => run.id))
+                .filter(runId => ours.includes(runId))
+                .toSorted()
+            }
+          })
+
+        const visibleToAll = ['pm-host', 'task-of-mission', 'team-run'].map(nestedId)
+
+        expect(yield* readsAs(memberId)).toEqual({
+          shown: ours,
+          listed: ['pm-host', 'pm-of-mission', 'pm-of-vision', 'task-of-mission', 'team-run'].map(nestedId).toSorted(),
+          graph: [['pm-host:child', nestedId('pm-host:child')]],
+          children: ['pm-host:child'],
+          display: 'pm-host:child asks: Narrow the Mission?',
+          queue: ['Narrow the Mission?', 'Narrow the Vision?'],
+          board: ['pm-host', 'pm-of-mission', 'pm-of-vision'].map(nestedId).toSorted()
+        })
+        expect(yield* readsAs(outsiderId)).toEqual({
+          shown: visibleToAll,
+          listed: visibleToAll.toSorted(),
+          graph: [['pm-host:child', undefined]],
+          children: [],
+          display: expect.not.stringContaining('Narrow'),
+          queue: [],
+          board: [nestedId('pm-host')]
+        })
+      })
   )
 })
