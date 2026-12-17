@@ -40,6 +40,7 @@ import {
   withdrawMissionProposal,
   startGate,
   parkTask,
+  releaseBacklog,
   openQuestion,
   releaseMissionPm,
   runResult,
@@ -183,6 +184,7 @@ export const hostStepsLoop = defineLoop({
         roundRecorded: yield* recordProposalRound('record-shape', 'vision', '2026-01-01T00:00:00.000Z'),
         gate: yield* startGate('gate', 'mission'),
         parked: yield* parkTask('parked', 'task', 'mission'),
+        backlogReleased: yield* releaseBacklog('backlog-released', 'mission'),
         asked: yield* openQuestion('asked', {
           prompt: 'Ship it?',
           options: ['Yes', 'No'],

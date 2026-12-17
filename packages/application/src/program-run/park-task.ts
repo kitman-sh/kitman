@@ -4,6 +4,7 @@ import { and, asc, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { readerOf, visibleMissions } from './missions'
+import type { Transaction } from '../program-journal'
 import { type ProgramLease, type StoreContext, requireRunLease } from './shared'
 
 const closedCategories: readonly string[] = ['completed', 'canceled', 'duplicate']
@@ -23,6 +24,20 @@ export interface ParkTaskStore {
   ) => Effect.Effect<TaskParked, Error>
 }
 
+/** Refuses with not_the_pm unless `runId` is the Mission's PM Run or pm-mission Child Run. */
+export const requireMissionPm = (tx: Transaction, runId: string, missionId: string, what: string) =>
+  Effect.gen(function* () {
+    const [pm] = yield* tx
+      .select({ pmRunId: missions.pmRunId, pmChildRunId: missions.pmChildRunId, visionPmRunId: visions.pmRunId })
+      .from(missions)
+      .leftJoin(visions, eq(visions.id, missions.visionId))
+      .where(eq(missions.id, missionId))
+      .limit(1)
+
+    if (pm === undefined || ![pm.pmChildRunId, pm.visionPmRunId ?? pm.pmRunId].includes(runId))
+      return yield* new ApplicationError('not_the_pm', `Only the Mission's PM ${what}`)
+  })
+
 export const parkTaskStore = ({ db, taskCommands }: StoreContext): ParkTaskStore => ({
   parkTask: (lease, { taskId, missionId }) =>
     db.transaction(tx =>
@@ -37,15 +52,7 @@ export const parkTaskStore = ({ db, taskCommands }: StoreContext): ParkTaskStore
 
         if (mission === undefined) return yield* new ApplicationNotFoundError(`Mission ${missionId} not found`)
 
-        const [pm] = yield* tx
-          .select({ pmRunId: missions.pmRunId, pmChildRunId: missions.pmChildRunId, visionPmRunId: visions.pmRunId })
-          .from(missions)
-          .leftJoin(visions, eq(visions.id, missions.visionId))
-          .where(eq(missions.id, missionId))
-          .limit(1)
-
-        if (pm === undefined || ![pm.pmChildRunId, pm.visionPmRunId ?? pm.pmRunId].includes(run.id))
-          return yield* new ApplicationError('not_the_pm', "Only the Mission's PM parks one of its Tasks")
+        yield* requireMissionPm(tx, run.id, missionId, 'parks one of its Tasks')
 
         const [task] = yield* tx
           .select({ id: tasks.id, teamId: tasks.teamId, stateCategory: tasks.stateCategory })

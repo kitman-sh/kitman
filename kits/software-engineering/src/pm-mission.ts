@@ -17,6 +17,7 @@ import {
   QuestionSettled,
   questionSettledEvent,
   type RecordedEvent,
+  releaseBacklog,
   retryRun,
   startGate,
   startRun,
@@ -736,6 +737,40 @@ export const startReadyGate = (name: string, missionId: string, at?: string) =>
     )
   )
 
+/** The reason Kitman last refused to release the Mission's Backlog, until a release succeeds. */
+type Refusal = { reason?: string }
+
+/**
+ * Moves the Mission's unblocked Backlog Tasks to pickup, journaling released for each, or not_released with Kitman's
+ * refusal when it differs from the last one.
+ */
+const releaseUnblocked = (missionId: string, round: number, refusal: Refusal) =>
+  releaseBacklog(`release:${round}`, missionId).pipe(
+    Effect.tap(() => Effect.sync(() => delete refusal.reason)),
+    Effect.flatMap(({ released }) =>
+      Effect.forEach(released, ({ taskId, stateId }) =>
+        action(`released:${round}:${taskId}`, {
+          v: 1,
+          kind: 'released',
+          subject: { type: 'task', id: taskId },
+          reason: `Released from Backlog to pickup state ${stateId}: nothing blocks it`
+        })
+      )
+    ),
+    Effect.catchTag('StepFailed', refused => {
+      if (refused.reason === refusal.reason) return Effect.void
+
+      refusal.reason = refused.reason
+
+      return action(`not_released:${round}`, {
+        v: 1,
+        kind: 'not_released',
+        subject: { type: 'mission', id: missionId },
+        reason: `Not released: ${refused.reason}`
+      })
+    })
+  )
+
 const Input = Schema.Struct({
   missionId: Schema.String.annotate({ description: 'The Mission this Child Run drives.' }),
   after: Schema.optional(Schema.Int).annotate({
@@ -892,6 +927,7 @@ export default defineLoop({
       let gate: GateState = 'unchecked'
       const actedOnPartial = new Set<string>()
       const asked: Asked = new Map()
+      const refusal: Refusal = {}
 
       if ((yield* getMission('mission', missionId)).gateReady) gate = yield* startReadyGate('gate:start', missionId)
 
@@ -953,6 +989,8 @@ export default defineLoop({
       }
 
       for (let round = 1; ; round++) {
+        yield* releaseUnblocked(missionId, round, refusal)
+
         const read = yield* nextEvents(`events:${round}`, {
           types: missionEventTypes,
           correlate: { missionId },

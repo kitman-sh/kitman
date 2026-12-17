@@ -381,6 +381,12 @@
           "stateId": "backlog"
         }
       },
+      "release_backlog/backlog-released/1": {
+        "_tag": "Success",
+        "value": {
+          "released": []
+        }
+      },
       "open_question/asked/1": {
         "_tag": "Success",
         "value": {
@@ -750,6 +756,9 @@
     "parked": {
       "taskId": "task",
       "stateId": "backlog"
+    },
+    "backlogReleased": {
+      "released": []
     },
     "asked": {
       "questionId": "test-question/asked",
@@ -1396,6 +1405,14 @@
       "result": {
         "taskId": "task",
         "stateId": "backlog"
+      }
+    },
+    {
+      "name": "backlog-released",
+      "kind": "release_backlog",
+      "status": "succeeded",
+      "result": {
+        "released": []
       }
     },
     {

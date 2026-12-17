@@ -4307,6 +4307,49 @@
       "definitions": {}
     }
   },
+  "releaseBacklog": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "missionId": {
+            "type": "string"
+          }
+        },
+        "required": ["missionId"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "released": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "taskId": {
+                  "type": "string"
+                },
+                "stateId": {
+                  "type": "string"
+                }
+              },
+              "required": ["taskId", "stateId"],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": ["released"],
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
   "proposalGrounds": {
     "request": {
       "dialect": "draft-2020-12",

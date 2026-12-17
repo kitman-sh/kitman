@@ -1112,3 +1112,87 @@ describe("pm-mission and a person's answer to its own Question", () => {
     expect(again?.kind).toBe('asked')
   })
 })
+
+describe("pm-mission and its Mission's Backlog", () => {
+  it('releases both of its unblocked Backlog Tasks into the pickup state on its first turn', async () => {
+    const ran = await run({
+      recordedEvents: [completed()],
+      hostSteps: {
+        'release:1': {
+          released: [
+            { taskId: 'task-1', stateId: 'ready-for-agents' },
+            { taskId: 'task-2', stateId: 'ready-for-agents' }
+          ]
+        }
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(
+      actions(ran.journal.activities)
+        .filter(action => action.kind === 'released')
+        .map(action => action.subject)
+    ).toEqual([
+      { type: 'task', id: 'task-1' },
+      { type: 'task', id: 'task-2' }
+    ])
+  })
+})
+
+describe("pm-mission releasing its Mission's Backlog", () => {
+  const releases = (ran: { readonly steps: readonly { readonly name: string; readonly kind: string }[] }) =>
+    ran.steps.filter(step => step.kind === 'release_backlog').map(step => step.name)
+
+  it('releases both of its unblocked Backlog Tasks on its first turn, journaling released for each', async () => {
+    const ran = await run({
+      recordedEvents: [completed()],
+      hostSteps: {
+        'release:1': {
+          released: [
+            { taskId: 'task-a', stateId: 'ready-for-agents' },
+            { taskId: 'task-b', stateId: 'ready-for-agents' }
+          ]
+        }
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(releases(ran)).toEqual(['release:1'])
+    expect(actions(ran.journal.activities).filter(action => action.kind === 'released')).toEqual([
+      {
+        kind: 'released',
+        subject: { type: 'task', id: 'task-a' },
+        reason: 'Released from Backlog to pickup state ready-for-agents: nothing blocks it'
+      },
+      {
+        kind: 'released',
+        subject: { type: 'task', id: 'task-b' },
+        reason: 'Released from Backlog to pickup state ready-for-agents: nothing blocks it'
+      }
+    ])
+  })
+
+  it('journals not_released once while Kitman refuses for the same reason, and again when the reason changes', async () => {
+    const notFound = scriptedFailure('Mission mission-1 not found', 'not_found')
+    const done = completed()
+
+    const ran = await run({
+      hostSteps: {
+        'release:1': notFound,
+        'events:1': { events: [], cursor: 0 },
+        'release:2': notFound,
+        'events:2': { events: [], cursor: 0 },
+        'release:3': scriptedFailure("Only the Mission's PM releases its Backlog", 'not_the_pm'),
+        'events:3': { events: [done], cursor: done.sequence }
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(releases(ran)).toEqual(['release:1', 'release:2', 'release:3'])
+    expect(
+      actions(ran.journal.activities)
+        .filter(action => action.kind === 'not_released')
+        .map(action => action.reason)
+    ).toEqual(['Not released: Mission mission-1 not found', "Not released: Only the Mission's PM releases its Backlog"])
+  })
+})

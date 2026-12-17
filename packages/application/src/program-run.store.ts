@@ -28,6 +28,7 @@ import { pmProposalsStore, type PmProposalsStore } from './program-run/pm-propos
 import { pmConversationStore, type PmConversationStore } from './program-run/pm-conversation'
 import { gateStartStore, type GateStartStore } from './program-run/gate-start'
 import { parkTaskStore, type ParkTaskStore } from './program-run/park-task'
+import { releaseBacklogStore, type ReleaseBacklogStore } from './program-run/release-backlog'
 import { pmStore, type PmStore } from './pm'
 import { startedRunsStore, type StartedRunsStore } from './program-run/started-runs'
 import { conversationsStore, type ConversationsStore } from './program-run/conversations'
@@ -67,6 +68,8 @@ export { NotYourProposal, type ProposedMission, type ProposalGrounds } from './p
 export type { GateStart } from './program-run/gate-start'
 
 export type { TaskParked } from './program-run/park-task'
+
+export type { BacklogReleased } from './program-run/release-backlog'
 
 export type { RunResult, StartedRun, StartRunRequest } from './program-run/started-runs'
 
@@ -119,6 +122,7 @@ export type ProgramRunStoreValue = AdmissionStore &
   PmConversationStore &
   GateStartStore &
   ParkTaskStore &
+  ReleaseBacklogStore &
   PmStore &
   StartedRunsStore &
   ConversationsStore
@@ -156,6 +160,7 @@ export const ProgramRunStoreLive = Layer.effect(
       ...pmConversationStore(context),
       ...gateStartStore(context),
       ...parkTaskStore(context),
+      ...releaseBacklogStore(context),
       ...pmStore(context),
       ...startedRunsStore(context),
       ...conversationsStore(context)

@@ -43,6 +43,7 @@ import {
   auditEvents,
   changeRequests,
   changeRequestTasks,
+  decisions,
   driftReports,
   events,
   missions,
@@ -16175,6 +16176,114 @@ contract('ProgramRunStore journal against Postgres', () => {
 
               expect(yield* failure(parkTask(done))).toBe('task_closed')
               expect(yield* run(stateOf(done))).toBe(doneState)
+            })
+        )
+
+        it.live(
+          "releases the Mission's unblocked Backlog Tasks to pickup for its PM, leaving a blocked Task, the gate, one a person parked with a Decision and one the PM parked",
+          () =>
+            Effect.gen(function* () {
+              const pm = yield* run(admit())
+              const lease = leaseOf(yield* run(claimRun(pm.id)))
+              const visionId = yield* run(visionOf('Released'))
+              const missionId = yield* run(missionOf('Released', { visionId }))
+              const free = yield* run(taskOf(missionId))
+              const blocked = yield* run(taskOf(missionId))
+              const blocker = yield* run(taskOf(missionId))
+              const parked = yield* run(taskOf(missionId))
+              const gate = yield* run(taskOf(missionId))
+              const outside = yield* run(taskOf(undefined))
+              const backlog = seededStateId(`${id}-team`, 'Backlog')
+              const pickup = seededStateId(`${id}-team`, 'Ready for agents')
+              const done = seededStateId(`${id}-team`, 'Done')
+
+              const releaseBacklog = () => withStore(store => store.releaseBacklog(lease, { missionId }))
+
+              const stateOf = (of: string) =>
+                withDb(db => db.select({ stateId: tasks.stateId }).from(tasks).where(eq(tasks.id, of))).pipe(
+                  Effect.map(([task]) => task?.stateId)
+                )
+
+              expect(yield* failure(releaseBacklog())).toBe('not_the_pm')
+
+              yield* run(
+                withDb(db =>
+                  Effect.gen(function* () {
+                    yield* db.insert(pmRuns).values({
+                      runId: pm.id,
+                      workspaceId,
+                      visionId,
+                      startedBy: 'user-1',
+                      idempotencyKey: `${pm.id}-key`
+                    })
+                    yield* db.update(visions).set({ pmRunId: pm.id }).where(eq(visions.id, visionId))
+                    yield* db.update(missions).set({ gateTaskId: gate }).where(eq(missions.id, missionId))
+                    yield* db
+                      .update(tasks)
+                      .set({ stateId: seededStateId(`${id}-team`, 'In Progress'), stateCategory: 'started' })
+                      .where(eq(tasks.id, blocker))
+                    yield* db.insert(taskRelations).values({
+                      id: `${blocker}-blocks-${blocked}`,
+                      workspaceId,
+                      kind: 'blocks',
+                      taskId: blocker,
+                      relatedTaskId: blocked,
+                      createdByActorType: 'human',
+                      createdByActorId: 'user-1',
+                      createdAt: toDate(wallClockMillis())
+                    })
+                    yield* db.insert(decisions).values({
+                      id: `${parked}-parked`,
+                      workspaceId,
+                      scopeType: 'task',
+                      scopeId: parked,
+                      title: 'Parked',
+                      decision: 'Wait for the launch',
+                      rationale: 'A person parked it',
+                      approvedByActorType: 'human',
+                      approvedByActorId: 'user-1'
+                    })
+                  })
+                )
+              )
+
+              expect(yield* run(releaseBacklog())).toEqual({ released: [{ taskId: free, stateId: pickup }] })
+              expect(yield* run(stateOf(free))).toBe(pickup)
+              expect(yield* run(stateOf(blocked))).toBe(backlog)
+              expect(yield* run(stateOf(parked))).toBe(backlog)
+              expect(yield* run(stateOf(gate))).toBe(backlog)
+              expect(yield* run(stateOf(outside))).toBe(backlog)
+
+              expect(yield* run(withStore(store => store.parkTask(lease, { taskId: free, missionId })))).toEqual({
+                taskId: free,
+                stateId: backlog
+              })
+
+              yield* run(
+                withDb(db =>
+                  Effect.gen(function* () {
+                    yield* db
+                      .update(tasks)
+                      .set({ stateId: done, stateCategory: 'completed' })
+                      .where(eq(tasks.id, blocker))
+                    yield* db.insert(decisions).values({
+                      id: `${blocked}-designed`,
+                      workspaceId,
+                      scopeType: 'task',
+                      scopeId: blocked,
+                      title: 'Designed',
+                      decision: 'Use the existing screen',
+                      rationale: 'An agent chose it',
+                      approvedByActorType: 'agent',
+                      approvedByActorId: 'run:designer'
+                    })
+                  })
+                )
+              )
+
+              expect(yield* run(releaseBacklog())).toEqual({ released: [{ taskId: blocked, stateId: pickup }] })
+              expect(yield* run(releaseBacklog())).toEqual({ released: [] })
+              expect(yield* run(stateOf(free))).toBe(backlog)
             })
         )
       })

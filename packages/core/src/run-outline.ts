@@ -1623,6 +1623,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     record_proposal_round: ['recordProposalRound'],
     start_gate: ['startGate'],
     park_task: ['parkTask'],
+    release_backlog: ['releaseBacklog'],
     open_question: ['openQuestion'],
     proposal: ['proposal'],
     next_events: ['nextEvents'],

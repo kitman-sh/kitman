@@ -1676,6 +1676,23 @@ export const ParkTaskStep = defineStep({
   double: request => Effect.succeed({ taskId: request.taskId, stateId: 'backlog' })
 })
 
+/** The Mission whose unblocked Backlog Tasks to release. */
+export const ReleaseBacklogRequest = Schema.Struct({ missionId: Schema.String })
+
+/** The Tasks released, each with the pickup state it is in now. */
+export const BacklogReleased = Schema.Struct({ released: Schema.Array(TaskParked) })
+
+export type BacklogReleased = typeof BacklogReleased.Type
+
+export const ReleaseBacklogStep = defineStep({
+  id: 'releaseBacklog',
+  kind: 'release_backlog',
+  capability: undefined,
+  request: ReleaseBacklogRequest,
+  result: BacklogReleased,
+  double: () => Effect.succeed({ released: [] })
+})
+
 export const MissionCatchUpRequest = Schema.Struct({ missionId: Schema.String })
 
 /** A Run of the Mission that is failed now, its Task's latest, with what its `run.failed` carried. */
@@ -1789,6 +1806,7 @@ export const hostSteps = [
   PmConversationGroundsStep,
   StartGateStep,
   ParkTaskStep,
+  ReleaseBacklogStep,
   OpenQuestionStep,
   StartChildStep,
   StopChildStep,
@@ -2110,6 +2128,15 @@ export const startGate = (name: string, missionId: string) => StartGateStep.step
  */
 export const parkTask = (name: string, taskId: string, missionId: string) =>
   ParkTaskStep.step(name, { taskId, missionId })
+
+/**
+ * Moves each Backlog Task of the Mission whose blockers are all completed to its Team's pickup state as an agent of
+ * the Run, leaving the gate Task, a Task with an active Decision a person approved scoped to it, and a Task moved
+ * back to Backlog from a later state; only the Mission's PM Run or
+ * pm-mission Child Run may. Fails with `not_the_pm` from any other Run, and `not_found` for a Mission its Delivery
+ * Owner cannot see. A Task whose Team has no pickup state stays where it is.
+ */
+export const releaseBacklog = (name: string, missionId: string) => ReleaseBacklogStep.step(name, { missionId })
 
 /** Stops `childRunId` driving the Mission, when it does; the same authority as `claimMissionPm`. */
 export const releaseMissionPm = (name: string, missionId: string, childRunId: string) =>

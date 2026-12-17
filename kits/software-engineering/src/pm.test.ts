@@ -361,7 +361,9 @@ describe('pm-mission classifying a finished Release', () => {
       .map(({ entry }) => [entry.kind, entry.subject.id, entry.reason])
 
   const agentSteps = (ran: Awaited<ReturnType<typeof classify>>) =>
-    ran.steps.filter(step => !['next_events', 'action', 'get_mission', 'mission_catch_up'].includes(step.kind))
+    ran.steps.filter(
+      step => !['next_events', 'action', 'get_mission', 'mission_catch_up', 'release_backlog'].includes(step.kind)
+    )
 
   it('hands on a failed Release with no tag, and a completed one whose Output is gate_failed, as ReleaseFailed', async () => {
     const ran = await classify(
