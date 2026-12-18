@@ -8,6 +8,7 @@ import {
   testLoop,
   unansweredQuestionReason,
   type CommentRequest,
+  type followUp,
   type LiveBranches,
   type MergeResult,
   type PipelineStatus,
@@ -33,6 +34,8 @@ const red = (head: string): PipelineStatus => ({
 })
 
 type ApprovalRequest = typeof ApproveChangeRequestRequest.Type
+
+type FollowUpRequest = Parameters<typeof followUp>[1]
 
 const passedAgainAt = (revision: string, passed: readonly string[]) => ({
   verdict: 'flaky',
@@ -149,6 +152,8 @@ const shepherdOn = (
     readonly onMerge?: () => void
     /** Fails each note, as on a Run with no Task. */
     readonly noteRefused?: boolean
+    /** Fails each followUp, as on a Run with no Task above it. */
+    readonly followUpRefused?: boolean
     /** Leaves `behind` out of each read that does not ask for it, as the forge does. */
     readonly behindWhenAsked?: boolean
     /** A fork of Shepherd to run instead. */
@@ -162,11 +167,12 @@ const shepherdOn = (
   const reruns: string[] = []
   const reports: { readonly changeRequestId: string; readonly verification: string }[] = []
   const notes: string[] = []
+  const followUps: FollowUpRequest[] = []
   const pipelineReads: { readonly changeRequestId: string; readonly behind?: true }[] = []
   let read = 0
   let threadRead = 0
 
-  const { loop = shepherd, noteRefused: _, ...scripted } = script
+  const { loop = shepherd, noteRefused: _, followUpRefused: __, ...scripted } = script
 
   return testLoop(loop, {
     ...scripted,
@@ -229,10 +235,36 @@ const shepherdOn = (
           script.noteRefused === true
             ? Effect.fail(new StepFailed({ step: 'note', reason: 'The Run has no Task' }))
             : Effect.sync(() => void notes.push(request.text))
+      },
+      followUp: {
+        run: request =>
+          script.followUpRefused === true
+            ? Effect.fail(new StepFailed({ step: 'red-target', reason: 'No Task', code: 'follow_up_needs_task' }))
+            : Effect.sync(() => {
+                followUps.push(request)
+
+                return {
+                  taskId: `task-${followUps.length}`,
+                  taskKey: `KIT-${followUps.length}`,
+                  created: true,
+                  added: 0
+                }
+              })
       }
     }
   }).pipe(
-    Effect.map(run => ({ ...run, comments, merges, writeBacks, reruns, approvals, reports, notes, pipelineReads }))
+    Effect.map(run => ({
+      ...run,
+      comments,
+      merges,
+      writeBacks,
+      reruns,
+      approvals,
+      reports,
+      notes,
+      followUps,
+      pipelineReads
+    }))
   )
 }
 
@@ -1751,7 +1783,7 @@ describe('shepherd', () => {
           events: { 'looked#2/mergeable': landed['looked/mergeable'] },
           verifications: {
             'looked#2/headReviewed/approved/verify': scriptedFailure(
-              "The repository's approved verifications are all pipeline checks, which a verify that names no checks leaves out; name them, or approve other checks with kitman verify add"
+              'The repository has no approved verifications; approve some with kitman verify add'
             )
           },
           children: { 'looked#2/headReviewed/approved/review': reviewed([]), 'released/release': released }
@@ -4187,7 +4219,10 @@ describe('shepherd', () => {
       const run = await Effect.runPromise(
         shepherdOn([failedOnRunner(before), failedOnRunner(before), green(after)], {
           input: { merge: true, branch: 'main' },
-          verifications: { 'looked/targetChecked/target-check': atTarget('failed') },
+          verifications: {
+            'looked/targetChecked/target-check': atTarget('failed'),
+            'looked/waitedOut/redTargetRaised/redTargetTraced/belowChecked/below': atTarget('failed')
+          },
           outputs: { 'looked#2/caughtUp/level/sync': caughtUp({}) },
           events: {
             'looked/waitedOut/target-moved': otherMerged,
@@ -4204,7 +4239,9 @@ describe('shepherd', () => {
       })
       expect(run.agentLaunches.map(launch => launch.step)).toEqual(['looked#2/caughtUp/level/sync'])
       expect(run.notes).toEqual([
-        `Shepherd is waiting for main to change instead of fixing ${before}: main fails platform-quality at its own head too, so no fix here can mend it`
+        expect.stringMatching(
+          /: main fails platform-quality at its own head too, so no fix here can mend it\. platform-quality fails at [0-9a-f]{40}; Kitman could not run it below that to find the commit that turned main red\. Raised as KIT-1\.$/u
+        )
       ])
       // Only a merge into this target wakes it.
       expect(run.waits.find(wait => wait.step === 'looked/waitedOut/target-moved')).toMatchObject({
@@ -4234,6 +4271,7 @@ describe('shepherd', () => {
       expect(run.waits.find(wait => wait.step === 'looked/waitedOut/target-moved')?.timeoutMillis).toBe(10 * 60_000)
       expect(run.verifyLaunches.map(launch => launch.step)).toEqual([
         'looked/targetChecked/target-check',
+        'looked/waitedOut/redTargetRaised/redTargetTraced/belowChecked/below',
         'looked/waitedOut/targetReread/targetChecked/target-check',
         'looked/waitedOut/targetReread#2/targetChecked/target-check',
         'looked/waitedOut/targetReread#4/targetChecked/target-check',
@@ -4337,10 +4375,12 @@ describe('shepherd', () => {
       // No model time and no Runner proves it is the target's: the forge's own checks on the target say so.
       expect(run.agentLaunches.map(launch => launch.step)).toEqual(['looked#3/caughtUp/level/sync'])
       expect(run.steps.filter(step => step.kind === 'verify')).toEqual([])
+      // The forge reads its checks at the target's head alone, so it raises the failure as seen there, once while open.
       expect(run.notes).toEqual([
-        `Shepherd is waiting for main to change instead of fixing ${before}: main fails test at its own head too, so no fix here can mend it`,
+        `Shepherd is waiting for main to change instead of fixing ${before}: main fails test at its own head too, so no fix here can mend it. test fails at ${first}, where the forge ran it; Kitman runs the forge's checks at the target's head alone, so it names no earlier commit. Raised as KIT-1.`,
         `Shepherd is waiting for main to change instead of fixing ${before}: main fails test at its own head too, so no fix here can mend it`
       ])
+      expect(run.followUps).toMatchObject([{ kind: 'red-target', subject: ['main', 'test'], outcome: 'bug' }])
       expect(run.waits.find(wait => wait.step === 'looked/waitedOut/target-moved')).toMatchObject({
         filter: { merged: true, targetBranch: 'main', repository: 'repo-1' }
       })
@@ -4462,6 +4502,10 @@ describe('shepherd', () => {
         ['looked#2/green/runner:1', synced],
         ['looked#4/green/runner:1', fixed],
         ['looked#5/targetChecked/target-check', 'origin/main'],
+        [
+          'looked#5/waitedOut/redTargetRaised/redTargetTraced/belowChecked/below',
+          expect.stringMatching(/^[0-9a-f]{40}$/u)
+        ],
         // The read before its first check again finds the target pushed to, so it merges that in instead.
         ['looked#7/green/runner:1', landing]
       ])
@@ -4556,6 +4600,8 @@ describe('shepherd', () => {
       // rather than reusing the failure its tree already has.
       expect(run.verifyLaunches.map(launch => [launch.step, launch.rerunFailed])).toEqual([
         ['looked/targetChecked/target-check', true],
+        // It traces the red target once, not again on the next look at the same heads.
+        ['looked/waitedOut/redTargetRaised/redTargetTraced/belowChecked/below', undefined],
         ['looked/waitedOut/targetReread/targetChecked/target-check', true],
         ['looked/waitedOut/targetReread#2/targetChecked/target-check', true],
         ['looked/waitedOut/targetReread#4/targetChecked/target-check', true],
@@ -4624,8 +4670,133 @@ describe('shepherd', () => {
         })
       )
 
+      expect(run.notes[0]).toMatch(
+        /^Shepherd is waiting for main to change instead of fixing a{40}: main fails platform-quality at its own head too, so no fix here can mend it\. /u
+      )
+    })
+
+    it('traces a red target down its first-parent line to the commit that turned it red, and raises it as a Task (KIT-942)', async () => {
+      const [targetHead, introducing] = ['7'.repeat(40), '8'.repeat(40)]
+      const traced = 'looked/waitedOut/redTargetRaised/redTargetTraced'
+      const url = 'https://code.example/acme/app/-/merge_requests/864'
+
+      const run = await Effect.runPromise(
+        shepherdOn([failedOnRunner(before), failedOnRunner(before), green(after)], {
+          input: { merge: true, branch: 'main' },
+          commits: { 'origin/main': targetHead },
+          verifications: {
+            'looked/targetChecked/target-check': atTarget('failed'),
+            [`${traced}/belowChecked/below`]: atTarget('failed'),
+            [`${traced}/belowChecked#2/below`]: atTarget('failed'),
+            [`${traced}/belowChecked#3/below`]: atTarget('passed')
+          },
+          comparisons: {
+            [`${traced}/introduced`]: {
+              base: '6'.repeat(40),
+              head: introducing,
+              mergeBase: '6'.repeat(40),
+              ahead: {
+                commits: 2,
+                changeRequests: [
+                  { id: 'cr-864', number: '864', title: 'View entry', url, mergedAt: '2026-12-16T04:30:00Z', tasks: [] }
+                ],
+                unlinked: 0,
+                messages: ["Merge branch 'view-entry' into 'main'\n\nSee merge request !864"]
+              },
+              behind: { commits: 0, changeRequests: [], unlinked: 0 }
+            }
+          },
+          outputs: { 'looked#2/caughtUp/level/sync': caughtUp({}) },
+          events: {
+            'looked/waitedOut/target-moved': otherMerged,
+            'looked#3/mergeable': landed['looked/mergeable'],
+            'looked#3/approved': kitmanApprovedAt(after)
+          }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'merged', fixRounds: 0 })
+      // Pinned to the head it resolved, it confirms the failure there, then runs it one commit further down until it passes.
+      expect(run.verifyLaunches.map(launch => [launch.step, launch.revision, launch.checks])).toEqual([
+        ['looked/targetChecked/target-check', 'origin/main', ['platform-quality']],
+        [`${traced}/belowChecked/below`, targetHead, ['platform-quality']],
+        [`${traced}/belowChecked#2/below`, `${targetHead}~1`, ['platform-quality']],
+        [`${traced}/belowChecked#3/below`, `${targetHead}~2`, ['platform-quality']]
+      ])
+      expect(run.compareLaunches).toEqual([
+        { step: `${traced}/introduced`, base: `${targetHead}~2`, head: `${targetHead}~1` }
+      ])
+      // Where the PM and people see it: a Task filed for the failing check and the commit, and the Task's note.
+      expect(run.followUps).toEqual([
+        expect.objectContaining({
+          kind: 'red-target',
+          subject: ['main', introducing, 'platform-quality'],
+          title: 'main fails platform-quality since 888888888888',
+          acceptanceCriteria: ['platform-quality passes at the head of main'],
+          outcome: 'bug',
+          existing: 'keep'
+        })
+      ])
+      expect(run.followUps[0]?.body).toContain(
+        `platform-quality first fails on main at ${introducing} (View entry, ${url})`
+      )
+      expect(run.notes).toEqual([
+        `Shepherd is waiting for main to change instead of fixing ${before}: main fails platform-quality at its own head too, so no fix here can mend it. platform-quality first fails on main at ${introducing} (View entry, ${url}); its parent passes. Raised as KIT-1.`
+      ])
+    })
+
+    it('blames no commit, and files no Task, for a failure its pinned head of the target does not show (KIT-942)', async () => {
+      const targetHead = '7'.repeat(40)
+      const traced = 'looked/waitedOut/redTargetRaised/redTargetTraced'
+
+      // The target moved on since it was checked, or a ci-fix called the failure pre-existing: its head passes now.
+      const run = await Effect.runPromise(
+        shepherdOn([redAtTarget], {
+          input: { merge: true, branch: 'main', maxCycles: 1 },
+          commits: { 'origin/main': targetHead },
+          verifications: {
+            'looked/targetChecked/target-check': atTarget('failed'),
+            [`${traced}/belowChecked/below`]: atTarget('passed')
+          }
+        })
+      )
+
+      expect(run.verifyLaunches.map(launch => [launch.step, launch.revision])).toContainEqual([
+        `${traced}/belowChecked/below`,
+        targetHead
+      ])
+      expect(run.verifyLaunches.map(launch => launch.step)).not.toContain(`${traced}/belowChecked#2/below`)
+      expect(run.compareLaunches).toEqual([])
+      expect(run.followUps).toEqual([])
       expect(run.notes[0]).toBe(
-        `Shepherd is waiting for main to change instead of fixing ${before}: main fails platform-quality at its own head too, so no fix here can mend it`
+        `Shepherd is waiting for main to change instead of fixing ${before}: main fails platform-quality at its own head too, so no fix here can mend it. platform-quality was not seen failing at ${targetHead}, so Shepherd names no commit that turned main red.`
+      )
+    })
+
+    it('says how far down a red target still fails, and still notes it where no Task can be filed', async () => {
+      const targetHead = '7'.repeat(40)
+      const traced = 'looked/waitedOut/redTargetRaised/redTargetTraced'
+
+      const run = await Effect.runPromise(
+        shepherdOn([redAtTarget], {
+          input: { merge: true, branch: 'main', maxCycles: 1 },
+          commits: { 'origin/main': targetHead },
+          followUpRefused: true,
+          verifications: {
+            'looked/targetChecked/target-check': atTarget('failed'),
+            [`${traced}/belowChecked/below`]: atTarget('failed'),
+            [`${traced}/belowChecked#2/below`]: atTarget('failed'),
+            [`${traced}/belowChecked#3/below`]: atTarget('failed'),
+            [`${traced}/belowChecked#4/below`]: atTarget('failed')
+          }
+        })
+      )
+
+      expect(run.verifyLaunches.map(launch => launch.step)).toContain(`${traced}/belowChecked#4/below`)
+      expect(run.verifyLaunches.map(launch => launch.step)).not.toContain(`${traced}/belowChecked#5/below`)
+      expect(run.compareLaunches).toEqual([])
+      expect(run.notes[0]).toBe(
+        `Shepherd is waiting for main to change instead of fixing ${before}: main fails platform-quality at its own head too, so no fix here can mend it. platform-quality fails at ${targetHead} and the 3 commits below it, so what turned main red is older.`
       )
     })
 

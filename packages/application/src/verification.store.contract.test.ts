@@ -1576,12 +1576,15 @@ contract('Evidence against Postgres', () => {
           )
         )
 
-        // With the agent's suggestions in place of approved checks, an exact pipeline proof keeps its pipeline.
+        // The approved pipeline runs in place of the agent's suggestions, and an exact pipeline proof is that check.
         expect(
           yield* run(
             launch('pipeline', { suggested: [suggested], extra: [{ name: pipeline.name, command: pipeline.command }] })
           )
-        ).toEqual([{ ...suggested, suggested: true }, pipeline])
+        ).toEqual([pipeline])
+        expect(
+          yield* run(launch('proof', { checks: [], extra: [{ name: pipeline.name, command: pipeline.command }] }))
+        ).toEqual([pipeline])
 
         const refused = yield* run(
           launch('clashes', {
@@ -1815,7 +1818,7 @@ contract('Evidence against Postgres', () => {
     })
   )
 
-  it.live("leaves the repository's pipeline out of a verify Step that names no checks, and runs it when named", () =>
+  it.live("runs the repository's pipeline in a verify Step that names no checks, and when named (KIT-942)", () =>
     Effect.gen(function* () {
       const pipeline = { name: 'platform-quality', command: 'scripts/check.sh', pipeline: true }
 
@@ -1853,13 +1856,37 @@ contract('Evidence against Postgres', () => {
           return launched?.checksJson
         })
 
-      // A Build's checks: the pipeline is not one, so the repository reads as having none approved.
-      expect(yield* run(launch('verify', {}))).toEqual([{ name: 'test', command: 'bun test', suggested: true }])
+      // A Build's checks cover what the ChangeRequest's pipeline runs, so the agent's suggestions give way to it.
+      expect(yield* run(launch('verify', {}))).toEqual([pipeline])
       expect(yield* run(launch('pipeline', { checks: ['platform-quality'] }))).toEqual([pipeline])
 
+      // Beside a plain check and one Shepherd runs at the target, they cover every check Shepherd runs.
+      const plain = { name: 'integration', command: 'bun run test:integration' }
+      const atTarget = { name: 'migrations', command: 'bun run test:migrations', readsTarget: true }
+
+      for (const check of [plain, atTarget])
+        yield* run(
+          Effect.flatMap(VerificationStore, store =>
+            store.approve({ workspaceId, teamId, repoBindingId: bareRepoBindingId, check, actor: human })
+          )
+        )
+
+      const shepherdRuns = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          Effect.all([store.runnerPipeline(bareRepoBindingId), store.targetChecks(bareRepoBindingId)])
+        )
+      )
+
+      expect(shepherdRuns.flat()).toEqual(['platform-quality', 'migrations'])
+      expect((yield* run(launch('covering', {})))?.map(check => check.name)).toEqual(
+        expect.arrayContaining(shepherdRuns.flat())
+      )
+
       yield* run(
-        Effect.flatMap(VerificationStore, store =>
-          store.remove({ repoBindingId: bareRepoBindingId, name: pipeline.name, actor: human })
+        Effect.forEach([pipeline, plain, atTarget], check =>
+          Effect.flatMap(VerificationStore, store =>
+            store.remove({ repoBindingId: bareRepoBindingId, name: check.name, actor: human })
+          )
         )
       )
     })
@@ -2252,10 +2279,10 @@ contract('Evidence against Postgres', () => {
             return { resolved, stored: stored?.checksJson }
           })
 
-        // The Profile's command, not the approved one, and every check but its pipeline when none is named.
+        // The Profile's command, not the approved one, and every check, its pipeline too, when none is named.
         const all = yield* resolving('profile', {}, profile)
-        expect(all.resolved).toEqual({ checks: profile.checks.slice(0, 2) })
-        expect(all.stored).toEqual(profile.checks.slice(0, 2))
+        expect(all.resolved).toEqual({ checks: profile.checks })
+        expect(all.stored).toEqual(profile.checks)
 
         expect((yield* resolving('named', { checks: ['pipeline'] }, profile)).resolved).toEqual({
           checks: [profile.checks[2]]

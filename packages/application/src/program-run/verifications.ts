@@ -251,17 +251,18 @@ const namedTwice = (request: VerifyRequest) => {
 const mostChecksPerVerify = 50
 
 /**
- * The checks a `verify` runs of the repository's `checks`: those it names, or every one but its pipeline checks, then
- * its extra checks, each an available check of its name or labelled as suggested. Its suggested checks run in place of
- * them when the repository has none to run. Refused, with why, when it names one the repository does not have.
+ * The checks a `verify` runs of the repository's `checks`: those it names, or every one, its pipeline checks included,
+ * so what a verify passes covers what a ChangeRequest's pipeline and its target run. Then its extra checks, each an
+ * available check of its name or labelled as suggested. Its suggested checks run in place of them when the repository
+ * has none to run. Refused, with why, when it names one the repository does not have.
  */
-const selectChecks = (
+export const selectChecks = (
   checks: readonly RepositoryCheck[],
   request: VerifyRequest,
   source: CheckSource
 ): { readonly checks: readonly RepositoryCheck[] } | { readonly refused: string } => {
   const suggested =
-    checks.every(check => check.pipeline) && request.checks === undefined
+    checks.length === 0 && request.checks === undefined
       ? distinct(request.suggested ?? []).map(check => ({ ...check, suggested: true }))
       : []
 
@@ -297,7 +298,7 @@ const selectChecks = (
       ].join('. ')
     }
 
-  const named = [...new Set(request.checks ?? runnable.flatMap(check => (check.pipeline === true ? [] : [check.name])))]
+  const named = [...new Set(request.checks ?? runnable.map(check => check.name))]
 
   const runsAnyway = (name: string) => named.includes(name) && runnable.some(check => check.name === name)
 
@@ -318,12 +319,8 @@ const selectChecks = (
             ? `Not approved for this repository: ${missing.join(', ')}`
             : `Not a check of ${source.profile}: ${missing.join(', ')}`
           : source.profile !== undefined
-            ? checks.length === 0
-              ? `${source.profile} declares no checks; add some to its checks`
-              : `${source.profile}'s checks are all pipeline checks, which a verify that names no checks leaves out; name them`
-            : checks.length === 0
-              ? 'The repository has no approved verifications; approve some with kitman verify add'
-              : "The repository's approved verifications are all pipeline checks, which a verify that names no checks leaves out; name them, or approve other checks with kitman verify add"
+            ? `${source.profile} declares no checks; add some to its checks`
+            : 'The repository has no approved verifications; approve some with kitman verify add'
     }
 
   const selected = [

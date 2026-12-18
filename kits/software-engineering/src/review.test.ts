@@ -1501,7 +1501,7 @@ describe('review', () => {
       Effect.runPromise(
         Effect.gen(function* () {
           for (const reason of [
-            "The repository's approved verifications are all pipeline checks, which a verify that names no checks leaves out; name them, or approve other checks with kitman verify add",
+            'The repository has no approved verifications; approve some with kitman verify add',
             'The repository has no approved verifications; approve some with kitman verify add'
           ]) {
             const unverifiable = approvals({ approved: true, reviewId: 'review-1' })

@@ -469,7 +469,7 @@ describe('sweep', () => {
           input: {},
           verifications: {
             'listed/earlier-verify': scriptedFailure(
-              "The repository's approved verifications are all pipeline checks, which a verify that names no checks leaves out; name them, or approve other checks with kitman verify add"
+              'The repository has no approved verifications; approve some with kitman verify add'
             )
           },
           children: { land: merged },

@@ -1889,7 +1889,40 @@ describe('verificationExecutor', () => {
       )
     })
 
-    it.effect('runs on the head alone beside other checks, which the baseline runs without it', () =>
+    it.effect(
+      'runs at the baseline too where it failed at the head, so a failure the baseline shares is told (KIT-942)',
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const host = yield* forge
+          const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+          const fake = fakeDaemon()
+
+          const outcome = yield* verificationExecutor({
+            rootDir,
+            known: () => Effect.succeed([]),
+            docker: fake.docker
+          })({
+            ...work(host.origin, host.revision),
+            checks: [
+              { name: 'test', command: 'test -f feature.txt' },
+              { ...pipelineCheck, command: 'test -f missing.txt' }
+            ]
+          })
+
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { name: 'test', status: 'passed' },
+            { name: 'platform-quality', status: 'failed' }
+          ])
+          expect(outcome.evidence?.baseline?.checks).toMatchObject([
+            { name: 'test', status: 'failed' },
+            { name: 'platform-quality', status: 'failed' }
+          ])
+          expect(fake.started.map(started => started.id)).toEqual(['verification-1', 'verification-1-baseline'])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('runs on the head alone beside other checks when it passes there, and the baseline runs without it', () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
         const host = yield* forge

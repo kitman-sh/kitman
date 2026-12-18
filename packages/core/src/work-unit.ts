@@ -242,7 +242,7 @@ export const RepositoryCheck = Schema.Struct({
   ),
   /**
    * The repository's pipeline, for a forge that runs none: Shepherd runs it on a ChangeRequest's head and reports the
-   * result. A `verify` that names no checks leaves it out.
+   * result. A `verify` that names no checks runs it too.
    */
   pipeline: Schema.optionalKey(Schema.Boolean),
   /**

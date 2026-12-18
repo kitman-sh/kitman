@@ -1,7 +1,8 @@
 import { describe, expect, it } from '@effect/vitest'
+import type { RepositoryCheck } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from '../db'
-import { verificationChecks } from './verifications'
+import { selectChecks, verificationChecks } from './verifications'
 
 const check = { name: 'unit-tests', command: 'bun test' }
 
@@ -61,4 +62,32 @@ describe("a verify Step's check at the baseline tree", () => {
       })
     })
   )
+})
+
+describe('the checks a verify that names none runs (KIT-942)', () => {
+  // A repository whose backend tests are a check and whose pre-push set, the frontends' unit tests among them, is its
+  // pipeline: the pipeline a Shepherd runs on the ChangeRequest and, when it fails, at the target.
+  const integration = { name: 'integration', command: 'bun run test:integration' }
+  const prePush = { name: 'pre-push', command: 'bun scripts/checks.ts pre-push', pipeline: true }
+  const targetRead = { name: 'migrations', command: 'bun run test:migrations', pipeline: true, readsTarget: true }
+  const repository: readonly RepositoryCheck[] = [integration, prePush, targetRead]
+
+  const verified = (request: Parameters<typeof selectChecks>[1]) => {
+    const selected = selectChecks(repository, request, {})
+
+    return 'checks' in selected ? selected.checks.map(check => check.name) : selected.refused
+  }
+
+  it("runs the pipeline's checks too, so a frontend-only Build runs that frontend's unit tests", () => {
+    expect(verified({ suggested: [{ name: 'frontoffice', command: 'bun --cwd frontends/frontoffice test' }] })).toEqual(
+      ['integration', 'pre-push', 'migrations']
+    )
+  })
+
+  it("runs the agent's suggested checks only where the repository has none", () => {
+    const suggested = [{ name: 'frontoffice', command: 'bun --cwd frontends/frontoffice test' }]
+    const selected = selectChecks([], { suggested }, {})
+
+    expect(selected).toEqual({ checks: [{ ...suggested[0], suggested: true }] })
+  })
 })

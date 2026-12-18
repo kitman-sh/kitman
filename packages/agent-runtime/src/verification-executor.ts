@@ -2780,10 +2780,24 @@ export const verificationExecutor =
       const rejudged = (entry: KnownEvidence) =>
         entry.tree === baselineTree && failedOnPostgres.some(ran => sameCheck(ran.evidence)(entry))
 
+      // A pipeline check runs at the baseline only where it failed at the head, to tell a failure the baseline shares.
+      const atBaselineToo = checks.filter(
+        check =>
+          check.pipeline !== true ||
+          firstHead.some(ran => ran.evidence.status === 'failed' && sameCheck(ran.evidence)(check))
+      )
+
+      if (comparable && atBaselineToo.some(check => check.pipeline === true))
+        yield* ownRepository(
+          baseline,
+          repositoryClone(input.rootDir, work.repoBinding.id),
+          work.repoBinding.defaultTargetBranch
+        )
+
       const baselineRan = comparable
         ? yield* runChecks(
             baseline,
-            checks.filter(check => check.pipeline !== true),
+            atBaselineToo,
             baselineTree,
             known.filter(entry => !rejudged(entry)),
             runChecksIn(baseline),

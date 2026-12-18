@@ -40,6 +40,9 @@ import {
   waitFor,
   writeBack,
   ChangeRequestClosed,
+  compare,
+  followUp,
+  resolveRevisions,
   StepFailed,
   WaitTimedOut,
   type LoopServices,
@@ -449,7 +452,9 @@ export const Shepherding = Schema.Struct({
    */
   redTarget: Schema.optional(
     Schema.Struct({ head: Schema.String, targetHead: Schema.optional(Schema.String), moved: Schema.Boolean })
-  )
+  ),
+  /** Each red target Shepherd traced and raised, by `redTargetKey`, so a wait that goes round raises it once. */
+  redRaised: Schema.optionalKey(Schema.Array(Schema.String))
 })
 
 type Shepherding = typeof Shepherding.Type
@@ -1111,16 +1116,243 @@ export const targetReread = step('targetReread', {
     })
 })
 
+/** How many commits down the target's first-parent line Shepherd runs a red target's failing checks. */
+const redTraceDepth = 3
+
+/** Runs the red target's failing checks at `revision`, its head or a commit below it; none when they could not run. */
+export const belowChecked = step('belowChecked', {
+  payload: { revision: Schema.String, checks: Schema.Array(Schema.String) },
+  success: Schema.Array(Schema.Struct({ name: Schema.String, status: Schema.Literals(['passed', 'failed']) })),
+  run: ({ revision, checks }) =>
+    verify('below', { revision, checks }).pipe(
+      Effect.map(checked =>
+        checked.checks.flatMap(check =>
+          checks.includes(check.name) ? [{ name: check.name, status: check.status }] : []
+        )
+      ),
+      Effect.catchTag('StepFailed', () => Effect.succeed([]))
+    )
+})
+
+/** What turned the target red, as far as Shepherd traced it down the target's first-parent line. */
+export const RedTarget = Schema.Struct({
+  /** The failing checks seen failing at the target's head: run there by Shepherd, or read there from the forge. */
+  checks: Schema.Array(Schema.String),
+  /** The failing checks not seen failing at the target's head: they passed there, or could not be run or read. */
+  unconfirmed: Schema.optional(Schema.Array(Schema.String)),
+  /** The target's head the checks fail at, where Kitman resolved or the forge read it. */
+  targetHead: Schema.optional(Schema.String),
+  /** The first commit at which the checks fail while its first parent passes them. */
+  introduced: Schema.optional(
+    Schema.Struct({
+      commit: Schema.String,
+      subject: Schema.optional(Schema.String),
+      changeRequest: Schema.optional(Schema.Struct({ number: Schema.String, title: Schema.String, url: Schema.String }))
+    })
+  ),
+  /** How many commits below the head the checks were seen failing at too. */
+  failingBelow: Schema.Int,
+  /** The forge ran the checks, which it reads at the target's head alone. */
+  onForge: Schema.optional(Schema.Boolean)
+})
+
+type RedTarget = typeof RedTarget.Type
+
+const unconfirmedOf = (failing: readonly string[], confirmed: readonly string[]) => {
+  const unconfirmed = failing.filter(name => !confirmed.includes(name))
+
+  return unconfirmed.length === 0 ? undefined : { unconfirmed }
+}
+
+/**
+ * Runs the target's failing Runner checks at its pinned head, then down its first-parent line, up to `redTraceDepth`
+ * commits, for the commit that turned them red. The forge's checks run at the target's head alone, so they are read
+ * there and trace no further.
+ */
+export const redTargetTraced = step('redTargetTraced', {
+  payload: { charge: Charge, pipeline: PipelineStatus },
+  success: RedTarget,
+  run: ({ charge, pipeline }) =>
+    Effect.gen(function* () {
+      const failing = failingJobs(pipeline)
+      const forgeJobs = pipeline.target?.jobs ?? []
+
+      const onRunner = failing.filter(
+        name => !forgeJobs.some(job => job.name === name) && (pipeline.runnerChecks ?? []).includes(name)
+      )
+
+      if (onRunner.length === 0) {
+        const seenHead = pipeline.target?.head
+        const failed = failing.filter(name => forgeJobs.some(job => job.name === name && job.status === 'failed'))
+
+        return {
+          checks: failed,
+          ...unconfirmedOf(failing, failed),
+          failingBelow: 0,
+          onForge: true,
+          ...(seenHead === undefined ? undefined : { targetHead: seenHead })
+        }
+      }
+
+      // Pinned, so a merge into the target while it traces does not move the commits it runs.
+      const [targetHead] = yield* resolveRevisions('target-head', [`origin/${charge.target}`]).pipe(
+        Effect.catchTag('StepFailed', () => Effect.succeed([]))
+      )
+
+      if (targetHead === undefined) return { checks: [], unconfirmed: onRunner, failingBelow: 0 }
+
+      // Only a failure seen at the pinned head is the target's to trace: the wait may follow no run there, or an older one.
+      const atHead = yield* belowChecked({ revision: targetHead, checks: onRunner })
+      const red = atHead.flatMap(check => (check.status === 'failed' ? [check.name] : []))
+      const confirmed = { checks: red, ...unconfirmedOf(onRunner, red), targetHead }
+
+      if (red.length === 0) return { ...confirmed, failingBelow: 0 }
+
+      for (let below = 1; below <= redTraceDepth; below++) {
+        const ran = yield* belowChecked({ revision: `${targetHead}~${below}`, checks: red })
+
+        // The line ends there, or the checks could not run: what turned it red is out of reach.
+        if (ran.length < red.length) return { ...confirmed, failingBelow: below - 1 }
+
+        if (ran.some(check => check.status === 'failed')) continue
+
+        const introduced = below === 1 ? targetHead : `${targetHead}~${below - 1}`
+
+        const found = yield* compare('introduced', { base: `${targetHead}~${below}`, head: introduced }).pipe(
+          Effect.catchTag('StepFailed', () => Effect.undefined)
+        )
+
+        const change = found?.ahead.changeRequests[0]
+        const subject = found?.ahead.messages?.[0]?.split('\n')[0]
+
+        return {
+          ...confirmed,
+          failingBelow: below - 1,
+          introduced: {
+            commit: found?.head ?? introduced,
+            ...(subject === undefined || subject === '' ? undefined : { subject }),
+            ...(change === undefined
+              ? undefined
+              : { changeRequest: { number: change.number, title: change.title, url: change.url } })
+          }
+        }
+      }
+
+      return { ...confirmed, failingBelow: redTraceDepth }
+    })
+})
+
+const failVerb = (checks: readonly string[]) => (checks.length === 1 ? 'fails' : 'fail')
+
+const wasVerb = (checks: readonly string[]) => (checks.length === 1 ? 'was' : 'were')
+
+/** Where a red target's failure came from, in a sentence. */
+const redTargetTold = (target: string, red: RedTarget) => {
+  const at = red.targetHead ?? `the head of ${target}`
+  const unconfirmed = red.unconfirmed ?? []
+
+  if (red.checks.length === 0)
+    return red.targetHead === undefined && red.onForge !== true
+      ? `Kitman could not resolve the head of ${target} to run ${listed(unconfirmed)} there, so it names no commit that turned it red.`
+      : `${listed(unconfirmed)} ${wasVerb(unconfirmed)} not seen failing at ${at}, so Shepherd names no commit that turned ${target} red.`
+
+  const besides =
+    unconfirmed.length === 0 ? '' : ` ${listed(unconfirmed)} ${wasVerb(unconfirmed)} not seen failing at ${at}.`
+
+  return `${redTargetFound(target, red, at)}${besides}`
+}
+
+const redTargetFound = (target: string, red: RedTarget, at: string) => {
+  const checks = listed(red.checks)
+  const { introduced } = red
+
+  if (introduced !== undefined) {
+    const by =
+      introduced.changeRequest !== undefined
+        ? ` (${introduced.changeRequest.title}, ${introduced.changeRequest.url})`
+        : introduced.subject === undefined
+          ? ''
+          : ` (${introduced.subject})`
+
+    return `${checks} first ${failVerb(red.checks)} on ${target} at ${introduced.commit}${by}; its parent passes.`
+  }
+
+  if (red.failingBelow > 0)
+    return `${checks} ${failVerb(red.checks)} at ${at} and the ${red.failingBelow} commits below it, so what turned ${target} red is older.`
+
+  const them = red.checks.length === 1 ? 'it' : 'them'
+
+  if (red.onForge === true)
+    return `${checks} ${failVerb(red.checks)} at ${at}, where the forge ran ${them}; Kitman runs the forge's checks at the target's head alone, so it names no earlier commit.`
+
+  return `${checks} ${failVerb(red.checks)} at ${at}; Kitman could not run ${them} below that to find the commit that turned ${target} red.`
+}
+
+/** Names a red target Shepherd raised: the head that failed, the checks and the target's head it read. */
+const redTargetKey = (pipeline: PipelineStatus) =>
+  [pipeline.head, listed(failingJobs(pipeline)), pipeline.target?.head ?? ''].join(' ')
+
+/**
+ * Traces what turned the target red and raises it as a Task for the checks seen failing at the target's head, filed
+ * once per target, introducing commit and checks while open, so the PM and people see what holds every ChangeRequest
+ * into the target. What it found, in a sentence, with the Task's key when filed.
+ */
+export const redTargetRaised = step('redTargetRaised', {
+  payload: { charge: Charge, pipeline: PipelineStatus },
+  success: Schema.Struct({ told: Schema.String, taskKey: Schema.optional(Schema.String) }),
+  run: ({ charge, pipeline }) =>
+    Effect.gen(function* () {
+      const { target } = charge
+      const red = yield* redTargetTraced({ charge, pipeline })
+      const told = redTargetTold(target, red)
+
+      // Nothing seen failing at the target's head is the target's to raise.
+      if (red.checks.length === 0) return { told }
+
+      const checks = listed(red.checks)
+      const commit = red.introduced?.commit
+
+      const filed = yield* followUp('red-target', {
+        kind: 'red-target',
+        // An untraced failure keeps one Task however often the target moves while it stays red.
+        subject: [target, ...(commit === undefined ? [] : [commit]), ...red.checks],
+        title: `${target} ${failVerb(red.checks)} ${checks}${commit === undefined ? '' : ` since ${commit.slice(0, 12)}`}`,
+        body: [
+          `Shepherd found ${target} red: ${told}`,
+          `It waits for ${target} to change rather than fix ${pipeline.head}, since no fix on a ChangeRequest can mend the target. Every ChangeRequest into ${target} waits on it.`
+        ].join('\n\n'),
+        acceptanceCriteria: [`${checks} ${red.checks.length === 1 ? 'passes' : 'pass'} at the head of ${target}`],
+        promise: `${target} passes ${checks} again, so the ChangeRequests into it can land.`,
+        outcome: 'bug',
+        existing: 'keep'
+      }).pipe(
+        Effect.map(result => result.taskKey),
+        // A Run with no Task above it, or one not lent `create_tasks`, still says so in its note.
+        Effect.catchTags({ StepFailed: () => Effect.undefined, CapabilityDenied: () => Effect.undefined })
+      )
+
+      return { told, ...(filed === undefined ? undefined : { taskKey: filed }) }
+    })
+})
+
 /** Records why it waits rather than fixing, then waits for something to merge into the target. */
 export const waitedOut = step('waitedOut', {
   payload: { charge: Charge, at: Shepherding, pipeline: PipelineStatus, why: Schema.String },
   success: Schema.Union([Again, ...Ended]),
   run: ({ charge, at: before, pipeline, why }) =>
     Effect.gen(function* () {
-      const at = yield* passTurn(before)
+      const passed = yield* passTurn(before)
+      const key = redTargetKey(pipeline)
+      const raised = (passed.redRaised ?? []).includes(key) ? undefined : yield* redTargetRaised({ charge, pipeline })
+      const at = raised === undefined ? passed : { ...passed, redRaised: withAdded(passed.redRaised ?? [], key) }
+
+      const told =
+        raised === undefined
+          ? ''
+          : `. ${raised.told}${raised.taskKey === undefined ? '' : ` Raised as ${raised.taskKey}.`}`
 
       yield* note('target-red', {
-        text: `Shepherd is waiting for ${charge.target} to change instead of fixing ${pipeline.head}: ${why}`
+        text: `Shepherd is waiting for ${charge.target} to change instead of fixing ${pipeline.head}: ${why}${told}`
       }).pipe(Effect.catchTag('StepFailed', () => Effect.void))
 
       // Only a read that names the target's head can tell a push straight to it, which makes no Event.
@@ -2718,7 +2950,8 @@ export default defineLoop({
     'write_back',
     'ask',
     'verify',
-    'claim'
+    'claim',
+    'create_tasks'
   ],
   calls: (): readonly CalledLoop[] => [review, release, landEpic, backport],
   offers: [

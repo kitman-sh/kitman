@@ -111,7 +111,7 @@ function remove(name: string) {
           None approved yet; a verify Step has nothing to run.
         </li>
         <li v-else-if="pipelineOnly" class="text-sm text-muted">
-          Only pipeline checks are approved; a verify Step that names no checks leaves them out.
+          Only pipeline checks are approved; a verify Step that names no checks runs them.
         </li>
       </ul>
       <form class="mt-4 grid gap-3 sm:grid-cols-[10rem_1fr_10rem_auto] sm:items-end" @submit.prevent="approve">
@@ -130,7 +130,7 @@ function remove(name: string) {
           v-model="draft.pipeline"
           class="sm:col-span-4"
           label="The repository's pipeline"
-          description="Its forge runs no pipeline, so Shepherd runs this on a ChangeRequest's head and reports it. A verify Step that names no checks leaves it out."
+          description="Its forge runs no pipeline, so Shepherd runs this on a ChangeRequest's head and reports it. A verify Step that names no checks runs it too."
         />
         <UCheckbox
           v-if="!draft.asCommand"

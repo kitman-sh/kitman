@@ -451,6 +451,18 @@
       "exported": "steps.waitedOut"
     },
     {
+      "name": "redTargetRaised",
+      "from": "@kitman-sh/software-engineering"
+    },
+    {
+      "name": "redTargetTraced",
+      "from": "@kitman-sh/software-engineering"
+    },
+    {
+      "name": "belowChecked",
+      "from": "@kitman-sh/software-engineering"
+    },
+    {
       "name": "targetReread",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.targetReread"
