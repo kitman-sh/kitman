@@ -14,7 +14,24 @@ import {
   type RunFilePurpose,
   type StoragePurpose
 } from '@kitman/db'
-import { and, asc, count, eq, gt, inArray, isNotNull, lt, lte, ne, notExists, or, sql, type SQL } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  count,
+  eq,
+  exists,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  ne,
+  notExists,
+  or,
+  sql,
+  type SQL
+} from 'drizzle-orm'
 import { currentDate, toDate } from '@kitman/core/time'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -71,19 +88,31 @@ const changeLedger = (
     .set({ ...set, updatedAt: sql`now()` })
     .where(eq(workspaceStorage.workspaceId, workspaceId))
 
-/** Holds bytes for an upload, refused when the Workspace's used and reserved bytes would pass its quota. */
-export const reserveStorage = (tx: Transaction, input: LedgerChange & { readonly quotaBytes: number }) =>
+/**
+ * Holds bytes for an upload, refused when the Workspace's used and reserved bytes would pass its quota. It frees
+ * `freedRunFileBytes` of used Run File bytes with the hold, and only with it.
+ */
+export const reserveStorage = (
+  tx: Transaction,
+  input: LedgerChange & { readonly quotaBytes: number },
+  freedRunFileBytes = 0
+) =>
   Effect.gen(function* () {
     const column = columns[input.purpose].reserved
+    const freedColumn = columns.run_file.used
     yield* ensureLedger(tx, input.workspaceId)
 
     const [reserved] = yield* tx
       .update(workspaceStorage)
-      .set({ [column]: sql`${workspaceStorage[column]} + ${input.bytes}`, updatedAt: sql`now()` })
+      .set({
+        [freedColumn]: atLeastZero(sql`${workspaceStorage[freedColumn]} - ${freedRunFileBytes}`),
+        [column]: sql`${workspaceStorage[column]} + ${input.bytes}`,
+        updatedAt: sql`now()`
+      })
       .where(
         and(
           eq(workspaceStorage.workspaceId, input.workspaceId),
-          sql`${heldBytes} + ${input.bytes} <= ${input.quotaBytes}`
+          sql`${heldBytes} - ${freedRunFileBytes} + ${input.bytes} <= ${input.quotaBytes}`
         )
       )
       .returning({ workspaceId: workspaceStorage.workspaceId })
@@ -97,7 +126,7 @@ export const reserveStorage = (tx: Transaction, input: LedgerChange & { readonly
 
     return yield* new StorageQuotaExceeded({
       quotaBytes: input.quotaBytes,
-      usedBytes: held?.bytes ?? 0,
+      usedBytes: Math.max((held?.bytes ?? 0) - freedRunFileBytes, 0),
       requestedBytes: input.bytes
     })
   })
@@ -171,9 +200,15 @@ export const setRunFileRetention = (tx: Transaction, workspaceId: string, days: 
       set: { runFileRetentionDays: days, updatedAt: sql`now()` }
     })
 
-const expiredReason = 'retention'
+/** Why a file was expired by the Workspace's retention. */
+export const expiredReason = 'retention'
+
+/** Why a file was expired early, to make room under the quota for a newer one. */
+export const prunedReason = 'pruned'
 
 const day = 24 * 60 * 60 * 1000
+
+const settledRunStatuses = ['completed', 'failed', 'canceled', 'expired'] as const
 
 /** A Workspace's available evidence files whose Run settled more than `days` before `now`. */
 const pastRetention = (workspaceId: string, days: number, now: Date) =>
@@ -185,7 +220,7 @@ const pastRetention = (workspaceId: string, days: number, now: Date) =>
       runFiles.runId,
       sql`(SELECT ${runs.id} FROM ${runs} WHERE ${and(
         eq(runs.workspaceId, workspaceId),
-        inArray(runs.status, ['completed', 'failed', 'canceled', 'expired']),
+        inArray(runs.status, settledRunStatuses),
         lt(runs.completedAt, toDate(now.getTime() - days * day))
       )})`
     )
@@ -201,6 +236,228 @@ export const countPastRetention = (db: Transaction, workspaceId: string, days: n
           .where(pastRetention(workspaceId, days, now)),
         ([counted]) => counted?.files ?? 0
       )
+
+/** A Workspace's files of settled Runs that expired with its retention, their bytes still held until their objects go. */
+const retainedDisposals = (tx: Transaction, workspaceId: string) =>
+  and(
+    eq(storageDisposals.workspaceId, workspaceId),
+    eq(storageDisposals.purpose, 'run_file'),
+    gt(storageDisposals.bytes, 0),
+    exists(
+      tx
+        .select({ id: runFiles.id })
+        .from(runFiles)
+        .where(
+          and(
+            eq(runFiles.workspaceId, workspaceId),
+            eq(runFiles.objectKey, storageDisposals.objectKey),
+            eq(runFiles.status, 'removing'),
+            eq(runFiles.reason, expiredReason),
+            isNull(runFiles.removedBy)
+          )
+        )
+    )
+  )
+
+/** Zeroes the disposals of files retention already expired, answering the bytes the worker would have freed. */
+const reclaimRetained = (tx: Transaction, workspaceId: string) =>
+  Effect.gen(function* () {
+    const locked = yield* tx
+      .select({ id: storageDisposals.id, bytes: storageDisposals.bytes })
+      .from(storageDisposals)
+      .where(retainedDisposals(tx, workspaceId))
+      .orderBy(asc(storageDisposals.id))
+      .for('update')
+
+    if (locked.length > 0)
+      yield* tx
+        .update(storageDisposals)
+        .set({ bytes: 0 })
+        .where(
+          inArray(
+            storageDisposals.id,
+            locked.map(entry => entry.id)
+          )
+        )
+
+    return locked.reduce((sum, entry) => sum + entry.bytes, 0)
+  })
+
+type Room = LedgerChange & { readonly quotaBytes: number }
+
+const sumBytes = (files: ReadonlyArray<{ readonly byteSize: number }>) =>
+  files.reduce((sum, file) => sum + Number(file.byteSize), 0)
+
+/** Serializes the prunings of one Workspace, so two never expire the same files for room. */
+const lockPruning = (tx: Transaction, workspaceId: string) =>
+  tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`workspace-storage-pruning:${workspaceId}`}, 0))`)
+
+/** The Workspace's available evidence files of settled Runs, those of the Run that settled first first, covering `bytes`. */
+const oldestSettledFiles = (tx: Transaction, workspaceId: string, bytes: number) => {
+  const ordered = tx
+    .select({
+      id: runFiles.id,
+      byteSize: runFiles.byteSize,
+      position:
+        sql<number>`row_number() over (order by ${runs.completedAt} asc nulls first, ${runFiles.createdAt}, ${runFiles.id})`
+          .mapWith(Number)
+          .as('position'),
+      before:
+        sql<number>`coalesce(sum(${runFiles.byteSize}) over (order by ${runs.completedAt} asc nulls first, ${runFiles.createdAt}, ${runFiles.id} rows between unbounded preceding and 1 preceding), 0)`
+          .mapWith(Number)
+          .as('before')
+    })
+    .from(runFiles)
+    .innerJoin(runs, eq(runs.id, runFiles.runId))
+    .where(
+      and(
+        eq(runFiles.workspaceId, workspaceId),
+        eq(runFiles.status, 'available'),
+        eq(runFiles.purpose, 'evidence'),
+        eq(runs.workspaceId, workspaceId),
+        inArray(runs.status, settledRunStatuses)
+      )
+    )
+    .as('ordered')
+
+  return tx
+    .select({ id: ordered.id, byteSize: ordered.byteSize })
+    .from(ordered)
+    .where(lt(ordered.before, bytes))
+    .orderBy(asc(ordered.position))
+}
+
+/** Locks the Workspace's ledger, last, and answers the bytes it holds. */
+const lockLedger = (tx: Transaction, workspaceId: string) =>
+  Effect.gen(function* () {
+    yield* ensureLedger(tx, workspaceId)
+
+    const [held] = yield* tx
+      .select({ bytes: heldBytes.mapWith(Number) })
+      .from(workspaceStorage)
+      .where(eq(workspaceStorage.workspaceId, workspaceId))
+      .for('update')
+
+    return held?.bytes ?? 0
+  })
+
+/** Another transaction took the room or the files a pruning chose before it locked the ledger. */
+const contended = Symbol('contended')
+
+/**
+ * Reserves `input` past the quota by freeing the bytes of files retention already expired, then expiring the
+ * Workspace's evidence files of settled Runs, those of the Run that settled first first. It locks the disposals, then
+ * the files, then the ledger, which it changes once to free what it found and hold the reservation. Run it in a
+ * savepoint: it fails with `refused` when all of them would not make room and `contended` when the Workspace changed
+ * under it, leaving what it did to be rolled back.
+ */
+const pruneForRoom = (tx: Transaction, input: Room, refused: StorageQuotaExceeded) =>
+  Effect.gen(function* () {
+    const reclaimed = yield* reclaimRetained(tx, input.workspaceId)
+
+    const [read] = yield* tx
+      .select({ bytes: heldBytes.mapWith(Number) })
+      .from(workspaceStorage)
+      .where(eq(workspaceStorage.workspaceId, input.workspaceId))
+
+    const neededAt = (held: number) => held - reclaimed + input.bytes - input.quotaBytes
+    const estimate = neededAt(read?.bytes ?? 0)
+    const chosen = estimate > 0 ? yield* oldestSettledFiles(tx, input.workspaceId, estimate) : []
+
+    if (sumBytes(chosen) < estimate) return yield* refused
+
+    const locked = new Set(
+      chosen.length === 0
+        ? []
+        : (yield* tx
+            .select({ id: runFiles.id })
+            .from(runFiles)
+            .where(
+              and(
+                inArray(
+                  runFiles.id,
+                  chosen.map(file => file.id)
+                ),
+                eq(runFiles.status, 'available')
+              )
+            )
+            .orderBy(asc(runFiles.id))
+            .for('update')).map(file => file.id)
+    )
+
+    const needed = neededAt(yield* lockLedger(tx, input.workspaceId))
+    const expiring: Array<(typeof chosen)[number]> = []
+
+    for (const file of chosen) {
+      if (sumBytes(expiring) >= needed) break
+
+      if (locked.has(file.id)) expiring.push(file)
+    }
+
+    if (sumBytes(expiring) < needed) return yield* Effect.fail(contended)
+
+    if (expiring.length > 0) {
+      const pruned = yield* tx
+        .update(runFiles)
+        .set({ status: 'removing', reason: prunedReason, updatedAt: sql`now()` })
+        .where(
+          inArray(
+            runFiles.id,
+            expiring.map(file => file.id)
+          )
+        )
+        .returning({ objectKey: runFiles.objectKey })
+
+      // Their bytes are freed with the reservation, not when their objects are deleted.
+      yield* markForDisposal(
+        tx,
+        pruned.map(file => ({
+          workspaceId: input.workspaceId,
+          objectKey: file.objectKey,
+          bytes: 0,
+          purpose: 'run_file'
+        }))
+      )
+    }
+
+    yield* reserveStorage(tx, input, reclaimed + sumBytes(expiring)).pipe(
+      Effect.catchIf(Schema.is(StorageQuotaExceeded), () => Effect.fail(contended))
+    )
+  })
+
+/** Attempts a pruning this many times when the Workspace changes under it, as uploads that need no pruning can. */
+const pruningAttempts = 5
+
+/**
+ * Reserves an evidence file's bytes, pruning for room past the quota. Each attempt runs in a savepoint, so a reservation
+ * refused, or one that took a lock re-checking a ledger another transaction changed, leaves nothing expired or locked.
+ */
+export const reserveMakingRoom = (tx: Transaction, input: Room) =>
+  Effect.gen(function* () {
+    const refused = yield* tx
+      .transaction(() => reserveStorage(tx, input))
+      .pipe(Effect.as(undefined), Effect.catchIf(Schema.is(StorageQuotaExceeded), Effect.succeed))
+
+    if (refused === undefined) return
+
+    yield* lockPruning(tx, input.workspaceId)
+
+    for (let attempt = 1; ; attempt++) {
+      const outcome = yield* tx
+        .transaction(() => pruneForRoom(tx, input, refused))
+        .pipe(
+          Effect.as('kept' as const),
+          Effect.catchIf(
+            (error): error is typeof contended => error === contended,
+            () => Effect.succeed('contended' as const)
+          )
+        )
+
+      if (outcome === 'kept') return
+
+      if (attempt === pruningAttempts) return yield* refused
+    }
+  })
 
 /**
  * Marks every Workspace's Run Files past its retention for disposal, which makes them `expired`. Checkpoint files are
@@ -534,7 +791,7 @@ const settleDisposal = (tx: Transaction, entry: typeof storageDisposals.$inferSe
     const [removed] = yield* tx
       .delete(storageDisposals)
       .where(eq(storageDisposals.id, entry.id))
-      .returning({ id: storageDisposals.id })
+      .returning({ id: storageDisposals.id, bytes: storageDisposals.bytes })
 
     if (removed === undefined) return
 
@@ -543,7 +800,7 @@ const settleDisposal = (tx: Transaction, entry: typeof storageDisposals.$inferSe
     const settled = yield* tx
       .update(runFiles)
       .set({
-        status: sql`CASE WHEN ${runFiles.removedBy} IS NULL AND ${runFiles.reason} = ${expiredReason} THEN 'expired' ELSE 'removed' END`,
+        status: sql`CASE WHEN ${runFiles.removedBy} IS NULL AND ${runFiles.reason} IN (${expiredReason}, ${prunedReason}) THEN 'expired' ELSE 'removed' END`,
         removedAt: sql`coalesce(${runFiles.removedAt}, ${now})`,
         updatedAt: now
       })
@@ -558,8 +815,9 @@ const settleDisposal = (tx: Transaction, entry: typeof storageDisposals.$inferSe
 
     yield* Effect.forEach(settled, file => announceRunFile(tx, file), { discard: true })
 
-    if (entry.purpose !== null && entry.bytes > 0)
-      yield* freeStorage(tx, { workspaceId: entry.workspaceId, purpose: entry.purpose, bytes: entry.bytes })
+    // Pruning may have freed them since the entry was read.
+    if (entry.purpose !== null && removed.bytes > 0)
+      yield* freeStorage(tx, { workspaceId: entry.workspaceId, purpose: entry.purpose, bytes: removed.bytes })
   })
 
 /**
@@ -722,7 +980,8 @@ export const StorageDisposerLive = Layer.effect(
 
 /** Task assets' quota on the Workspace storage ledger. */
 export interface WorkspaceStorageValue {
-  readonly quotaBytes: number
+  /** Null when no quota is set. */
+  readonly quotaBytes: number | null
   readonly reserve: (tx: Transaction, input: LedgerChange) => Effect.Effect<void, StorageQuotaExceeded | Error>
   readonly convert: (tx: Transaction, input: LedgerChange) => Effect.Effect<void, Error>
   readonly release: (tx: Transaction, input: LedgerChange) => Effect.Effect<void, Error>
@@ -731,11 +990,12 @@ export interface WorkspaceStorageValue {
 
 export class WorkspaceStorage extends Context.Service<WorkspaceStorage, WorkspaceStorageValue>()('WorkspaceStorage') {}
 
-export const defaultStorageQuotaBytes = 10 * 1024 ** 3
+/** What a reservation is held to when no quota is set. */
+export const unlimitedBytes = Number.MAX_SAFE_INTEGER
 
-export const makeWorkspaceStorage = (quotaBytes: number): WorkspaceStorageValue => ({
+export const makeWorkspaceStorage = (quotaBytes: number | null): WorkspaceStorageValue => ({
   quotaBytes,
-  reserve: (tx, input) => reserveStorage(tx, { ...input, quotaBytes }),
+  reserve: (tx, input) => reserveStorage(tx, { ...input, quotaBytes: quotaBytes ?? unlimitedBytes }),
   convert: (tx, input) => Effect.asVoid(convertStorage(tx, input)),
   release: (tx, input) => Effect.asVoid(releaseStorage(tx, input)),
   markForDisposal

@@ -566,7 +566,13 @@ const failedCheck = {
 
 const logUrl = 'https://storage.kitman.test/log?signature=presigned'
 
-const checkTools = (tmp: string, log: Response | undefined, checks = [failedCheck], logDir?: string) =>
+const checkTools = (
+  tmp: string,
+  log: Response | undefined,
+  checks = [failedCheck],
+  logDir?: string,
+  output: { readonly outputTail?: string; readonly logMissing?: string } = {}
+) =>
   tools(
     request => {
       if (request.url === logUrl) return log ?? new Response(null, { status: 500 })
@@ -576,6 +582,7 @@ const checkTools = (tmp: string, log: Response | undefined, checks = [failedChec
       return Response.json({
         check: failedCheck,
         outputTail: 'error: script "test:suites" exited with code 1',
+        ...output,
         ...(log === undefined
           ? undefined
           : { log: { url: logUrl, byteSize: 1, expiresAt: '2026-11-25T12:00:00.000Z' } })
@@ -735,6 +742,33 @@ describe('check_output', () => {
         expect(shown).toContain('only the end of its output is left')
         expect(shown).toContain('error: script "test:suites" exited with code 1')
       }
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('says why Kitman did not keep the log, and when it holds none of the output', () =>
+    Effect.gen(function* () {
+      const logMissing = "Kitman did not keep its log: Over the Workspace's 10 GiB in all: it would hold 10 GiB."
+      const tmp = yield* tempRoot
+
+      expect(
+        textOf(
+          yield* checkTools(tmp, undefined, [failedCheck], undefined, { logMissing }).call('check_output', {
+            check: 'test'
+          })
+        )
+      ).toContain(
+        `${logMissing} So only the end of its output is left:\nerror: script "test:suites" exited with code 1`
+      )
+      expect(
+        textOf(
+          yield* checkTools(tmp, undefined, [failedCheck], undefined, { logMissing, outputTail: '' }).call(
+            'check_output',
+            {
+              check: 'test'
+            }
+          )
+        )
+      ).toContain(`${logMissing} Kitman holds none of its output.`)
     }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
   )
 

@@ -1,7 +1,6 @@
 import {
   ApplicationError,
   defaultRunFileLimits,
-  defaultStorageQuotaBytes,
   makeLocalObjectStorage,
   makeS3ObjectStorage,
   makeWorkspaceStorage,
@@ -98,7 +97,7 @@ export const ObjectStorageLive = Layer.effect(
 
 export const WorkspaceStorageLive = Layer.effect(
   WorkspaceStorage,
-  Effect.map(AppConfig, config => makeWorkspaceStorage(config.storageQuotaBytes ?? defaultStorageQuotaBytes))
+  Effect.map(AppConfig, config => makeWorkspaceStorage(config.storageQuotaBytes ?? null))
 )
 
 export const RunFileStoreAppLive = Layer.unwrap(

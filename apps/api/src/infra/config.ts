@@ -1,4 +1,4 @@
-import { defaultRunFileLimits, defaultStorageQuotaBytes, feedbackIntakeUrlConfig } from '@kitman/application'
+import { defaultRunFileLimits, feedbackIntakeUrlConfig } from '@kitman/application'
 import { DefaultKitmanHosting, KitmanHosting } from '@kitman/core'
 import { InternalError } from '../http-error'
 import * as Config from 'effect/Config'
@@ -42,7 +42,7 @@ export interface AppConfigValue {
   readonly assetMaxBytes?: number
   readonly assetPresignSeconds?: number
   readonly assetLocalDir?: string
-  /** Bytes each Workspace may store: Run Files, Task assets and checkpoint sessions together. */
+  /** Bytes each Workspace may store: Run Files, Task assets and checkpoint sessions together. Unset, no quota. */
   readonly storageQuotaBytes?: number
   readonly runFileMaxBytes?: number
   readonly runFileMaxPerRun?: number
@@ -94,9 +94,7 @@ export const AppConfigLive = Layer.effect(AppConfig)(
     const buildVersion = yield* Config.String('KITMAN_VERSION').pipe(Config.withDefault(''))
     const buildCommit = yield* Config.String('KITMAN_COMMIT').pipe(Config.withDefault(''))
 
-    const storageQuotaBytes = yield* Config.Int('KITMAN_STORAGE_QUOTA_BYTES').pipe(
-      Config.withDefault(defaultStorageQuotaBytes)
-    )
+    const storageQuotaBytes = Option.getOrUndefined(yield* Config.Int('KITMAN_STORAGE_QUOTA_BYTES').pipe(Config.option))
 
     const runFileMaxBytes = yield* Config.Int('KITMAN_RUN_FILE_MAX_BYTES').pipe(
       Config.withDefault(defaultRunFileLimits.maxFileBytes)
@@ -281,7 +279,7 @@ export const AppConfigLive = Layer.effect(AppConfig)(
     if (assetPresignSeconds < 1)
       return yield* new InternalError({ message: 'KITMAN_ASSET_PRESIGN_SECONDS must be at least 1' })
 
-    if (storageQuotaBytes < 0)
+    if (storageQuotaBytes !== undefined && storageQuotaBytes < 0)
       return yield* new InternalError({ message: 'KITMAN_STORAGE_QUOTA_BYTES must not be negative' })
 
     if (runFileMaxBytes < 1)
@@ -360,7 +358,7 @@ export const AppConfigLive = Layer.effect(AppConfig)(
       ...(githubApp ? { githubApp } : undefined),
       assetMaxBytes,
       assetPresignSeconds,
-      storageQuotaBytes,
+      ...(storageQuotaBytes === undefined ? undefined : { storageQuotaBytes }),
       runFileMaxBytes,
       runFileMaxPerRun
     }

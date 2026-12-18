@@ -76,7 +76,7 @@ const refusal = (file: RunFileView, storage: WorkspaceStorageSettings | undefine
 
   switch (file.reason) {
     case 'quota':
-      return storage === undefined
+      return storage?.quotaBytes == null
         ? `Workspace storage is full. ${freeSpace}`
         : `Workspace storage is full: ${formatBytes(storage.usedBytes)} of ${formatBytes(storage.quotaBytes)} used. ${freeSpace}`
     case 'too_large':
@@ -93,6 +93,12 @@ const refusal = (file: RunFileView, storage: WorkspaceStorageSettings | undefine
       return 'Kitman keeps images, videos, HTML, text, logs, PDFs and archives as Run Files; structured data belongs in an Output or an artifact.'
   }
 }
+
+/** Why a file expired early: the Workspace's storage was full, and a newer file needed its room. */
+const prunedReason = 'pruned'
+
+const prunedWhy =
+  'Removed to make room for a newer file once the Workspace’s storage was full. The oldest files of settled Runs go first.'
 
 /** What a file's tile and viewer say about its status; a kept file says nothing. */
 export const fileState = (file: RunFileView, context: StateContext): FileState => {
@@ -120,6 +126,9 @@ export const fileState = (file: RunFileView, context: StateContext): FileState =
       }
     case 'removing':
     case 'removed': {
+      if (file.reason === prunedReason && file.removedBy === undefined)
+        return { tone: 'gone', line: 'Expiring', why: prunedWhy }
+
       const removed = kitmanTimestamp(file.removedAt)
 
       return {
@@ -137,7 +146,7 @@ export const fileState = (file: RunFileView, context: StateContext): FileState =
         tone: 'gone',
         line: `Expired ${expired.label}`,
         ...(expired.exact === undefined ? undefined : { exact: expired.exact }),
-        why: 'Removed with the Workspace’s retention for Run files.'
+        why: file.reason === prunedReason ? prunedWhy : 'Removed with the Workspace’s retention for Run files.'
       }
     }
   }
@@ -251,7 +260,7 @@ export const runFilesView = (
           quota: {
             title: `${plural(overQuota, 'file')} wasn’t kept: Workspace storage is full`,
             detail: `The Workspace uses ${
-              options.storage === undefined
+              options.storage?.quotaBytes == null
                 ? 'all its storage'
                 : `${formatBytes(options.storage.usedBytes)} of ${formatBytes(options.storage.quotaBytes)}`
             }. Free space by shortening how long Run files are kept, or ask your Workspace admin.`

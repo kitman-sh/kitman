@@ -4,7 +4,7 @@ import { useAtomValue } from '@effect/atom-vue'
 import { formatBytes, storageLimitWords } from '@kitman/core/browser'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { runFileRetentionChangeAtom, workspaceStorageAtom } from '~/utils/settings-atoms'
-import { meterLabel, meterParts, parseRetention, retentionEffect, savedMessage, usedPercent } from '~/utils/storage-settings'
+import { isFull, meterLabel, meterParts, parseRetention, retentionEffect, savedMessage, usedPercent } from '~/utils/storage-settings'
 
 const props = defineProps<{
   readonly workspaceId: string
@@ -16,7 +16,7 @@ const storage = useAtomValue(() => workspaceStorageAtom(props.workspaceId))
 
 const read = computed(() => readValue(readView(storage.value)))
 
-const full = computed(() => read.value !== undefined && read.value.usedBytes >= read.value.quotaBytes)
+const full = computed(() => read.value !== undefined && isFull(read.value))
 
 const days = ref('')
 
@@ -64,10 +64,11 @@ const fieldError = computed(() => {
     <section v-else class="kitman-storage-card" aria-labelledby="storage-usage-heading">
       <div class="kitman-storage-card-title">
         <h3 id="storage-usage-heading">
-          {{ workspaceName }} uses {{ formatBytes(read.usedBytes) }} of {{ formatBytes(read.quotaBytes) }}
+          {{ workspaceName }} uses {{ formatBytes(read.usedBytes)
+          }}<template v-if="read.quotaBytes !== null"> of {{ formatBytes(read.quotaBytes) }}</template>
         </h3>
         <UBadge v-if="full" color="error" variant="soft" label="Full" />
-        <UBadge v-else color="neutral" variant="soft" :label="`${usedPercent(read)}%`" />
+        <UBadge v-else-if="usedPercent(read) !== undefined" color="neutral" variant="soft" :label="`${usedPercent(read)}%`" />
       </div>
       <div class="kitman-storage-meter" role="img" :aria-label="meterLabel(read)">
         <span
@@ -89,8 +90,8 @@ const fieldError = computed(() => {
         color="warning"
         variant="soft"
         icon="i-lucide-triangle-alert"
-        title="New files aren't kept until there is room"
-        description="Runs keep going. Each file that isn't kept shows on its Run with this reason. Shortening retention frees space within an hour."
+        title="Storage is full"
+        description="New Run files take the room of the oldest files of settled Runs. Once none are left, new files aren't kept: Runs keep going, and each file that isn't kept shows on its Run with this reason. Shortening retention frees space within an hour."
         role="status"
       />
     </section>
@@ -125,7 +126,7 @@ const fieldError = computed(() => {
       <h3 id="storage-limits-heading">Limits</h3>
       <dl class="kitman-storage-limits">
         <dt>Workspace</dt>
-        <dd>{{ storageLimitWords.quota(read.quotaBytes) }}</dd>
+        <dd>{{ read.quotaBytes === null ? 'No limit' : storageLimitWords.quota(read.quotaBytes) }}</dd>
         <dt>Files</dt>
         <dd>{{ storageLimitWords.file(read.limits.fileBytes) }}</dd>
         <dt>Runs</dt>

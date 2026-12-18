@@ -660,17 +660,23 @@ export function registerStepTools(
 
   const checkOutput = (evidenceId: string) =>
     Effect.gen(function* () {
-      const { check, outputTail, log } = yield* request<StepCheckOutput>(
+      const { check, outputTail, log, logMissing } = yield* request<StepCheckOutput>(
         `/checks/${encodeURIComponent(evidenceId)}/output`
       )
 
       const kept =
         log === undefined
-          ? Effect.fail(new StepToolRequestError({ message: 'The Run no longer keeps its log.' }))
+          ? Effect.fail(new StepToolRequestError({ message: logMissing ?? 'The Run no longer keeps its log.' }))
           : Effect.flatMap(saveLog(log.url), logEnd)
 
       const output = yield* kept.pipe(
-        Effect.catch(error => Effect.succeed(`${error.message} So only the end of its output is left:\n${outputTail}`))
+        Effect.catch(error =>
+          Effect.succeed(
+            outputTail === ''
+              ? `${error.message} Kitman holds none of its output.`
+              : `${error.message} So only the end of its output is left:\n${outputTail}`
+          )
+        )
       )
 
       return text(`${checkLines(check)}\n${output}`)

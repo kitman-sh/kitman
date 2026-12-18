@@ -24,7 +24,8 @@ export const RunFileRetentionDays = Schema.NullOr(
 /** What a Workspace stores against its quota, in used and reserved bytes, and how long it keeps Run Files. */
 export const WorkspaceStorageSettings = Schema.Struct({
   usedBytes: Schema.Int,
-  quotaBytes: Schema.Int,
+  /** Null when the deployment sets no quota. */
+  quotaBytes: Schema.NullOr(Schema.Int),
   byPurpose: Schema.Struct({ runFile: Schema.Int, taskAsset: Schema.Int, checkpoint: Schema.Int }),
   limits: Schema.Struct({ fileBytes: Schema.Int, filesPerRun: Schema.Int }),
   /** Null keeps Run Files as long as their Run. */

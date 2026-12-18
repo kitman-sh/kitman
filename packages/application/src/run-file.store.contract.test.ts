@@ -188,10 +188,18 @@ contract('RunFileStore against Postgres', () => {
   const keeping = `${id}-keeping`
   const unset = `${id}-unset`
   const removing = `${id}-removing`
+  const full = `${id}-full`
+  const racing = `${id}-racing`
+  const lapsed = `${id}-lapsed`
+  const crowded = `${id}-crowded`
   const remover = { id: `${id}-remover`, name: 'Ana Ruiz' }
 
   let a: Seeded
   let b: Seeded
+  let fullWorkspace: Seeded
+  let racingWorkspace: Seeded
+  let lapsedWorkspace: Seeded
+  let crowdedWorkspace: Seeded
 
   const scope = (seeded: Seeded, runId: string) => ({
     workspaceId: seeded.workspaceId,
@@ -255,6 +263,14 @@ contract('RunFileStore against Postgres', () => {
         for (const workspaceId of [expiring, keeping, unset, removing])
           yield* seedWorkspace(workspaceId, [`${workspaceId}-8-days`, `${workspaceId}-6-days`])
 
+        fullWorkspace = yield* seedWorkspace(full, [`${full}-finished`, `${full}-checking`])
+        racingWorkspace = yield* seedWorkspace(racing, [`${racing}-finished`, `${racing}-later`, `${racing}-checking`])
+        lapsedWorkspace = yield* seedWorkspace(lapsed, [`${lapsed}-finished`, `${lapsed}-checking`])
+        crowdedWorkspace = yield* seedWorkspace(crowded, [
+          `${crowded}-finished`,
+          ...Array.from({ length: 8 }, (_, index) => `${crowded}-checking-${index}`)
+        ])
+
         yield* KitmanDb.use(kitman => kitman.insert(users).values({ ...remover, email: `${remover.id}@example.test` }))
       })
     )
@@ -265,7 +281,18 @@ contract('RunFileStore against Postgres', () => {
       .runPromise(
         KitmanDb.use(kitman =>
           Effect.gen(function* () {
-            const workspaces = [workspaceA, workspaceB, expiring, keeping, unset, removing]
+            const workspaces = [
+              workspaceA,
+              workspaceB,
+              expiring,
+              keeping,
+              unset,
+              removing,
+              full,
+              racing,
+              lapsed,
+              crowded
+            ]
 
             yield* kitman.delete(runFiles).where(inArray(runFiles.workspaceId, workspaces))
             yield* kitman.delete(storageDisposals).where(inArray(storageDisposals.workspaceId, workspaces))
@@ -881,6 +908,282 @@ contract('RunFileStore against Postgres', () => {
         'available',
         'available'
       ])
+    })
+  )
+
+  it.live('keeps a new check log past the quota by pruning the older check log of a finished Run', () =>
+    Effect.gen(function* () {
+      const finishedRun = `${full}-finished`
+      const oldLog = `${finishedRun}-test-log`
+
+      yield* run(
+        KitmanDb.use(kitman =>
+          Effect.gen(function* () {
+            const now = wallClockMillis()
+
+            yield* kitman
+              .update(runs)
+              .set({ status: 'failed', completedAt: toDate(now - day) })
+              .where(eq(runs.id, finishedRun))
+            yield* kitman.insert(runFiles).values({
+              id: oldLog,
+              workspaceId: full,
+              runId: finishedRun,
+              step: 'verify',
+              madeBy: 'check',
+              name: 'test.log',
+              contentType: 'text/x-log',
+              kind: 'text',
+              byteSize: quotaBytes - 4,
+              sha256: sha256(text('old log')),
+              status: 'available',
+              objectKey: `workspaces/${full}/runs/${finishedRun}/files/test-log`,
+              slotExpiresAt: toDate(now - day)
+            })
+            yield* kitman.transaction(tx =>
+              useStorage(tx, { workspaceId: full, purpose: 'run_file', bytes: quotaBytes - 4 })
+            )
+          })
+        )
+      )
+
+      const kept = yield* run(
+        Effect.exit(
+          slot(
+            scope(fullWorkspace, `${full}-checking`),
+            { name: 'test.log', bytes: text('FAIL sum.test.ts') },
+            { step: 'verify', madeBy: 'check', contentType: 'text/x-log' }
+          )
+        )
+      )
+
+      expect(Exit.isSuccess(kept) ? kept.value.file.status : kept.cause).toBe('uploading')
+      expect((yield* stored(oldLog))?.status).not.toBe('available')
+    })
+  )
+
+  it.live('expires a pruned check log once its object is deleted, freeing its bytes only once', () =>
+    Effect.gen(function* () {
+      const oldLog = `${full}-finished-test-log`
+      const before = yield* usage(full)
+
+      yield* run(
+        KitmanDb.use(kitman =>
+          ObjectStorage.use(objects =>
+            disposeStorage(kitman, objects, { now: toDate(wallClockMillis()), workspaceId: full })
+          )
+        )
+      )
+
+      expect(yield* stored(oldLog)).toMatchObject({ status: 'expired', reason: 'pruned' })
+      expect(yield* usage(full)).toEqual(before)
+    })
+  )
+
+  it.live('prunes nothing when the files of finished Runs would not make room', () =>
+    Effect.gen(function* () {
+      const finishedRun = `${full}-finished`
+      const smallLog = `${finishedRun}-lint-log`
+      const held = yield* usage(full)
+
+      const room =
+        quotaBytes -
+        Object.values(held).reduce((sum, { usedBytes, reservedBytes }) => sum + usedBytes + reservedBytes, 0)
+
+      yield* run(
+        KitmanDb.use(kitman =>
+          Effect.gen(function* () {
+            yield* kitman.insert(runFiles).values({
+              id: smallLog,
+              workspaceId: full,
+              runId: finishedRun,
+              step: 'verify',
+              madeBy: 'check',
+              name: 'lint.log',
+              contentType: 'text/x-log',
+              kind: 'text',
+              byteSize: 4,
+              sha256: sha256(text('lint')),
+              status: 'available',
+              objectKey: `workspaces/${full}/runs/${finishedRun}/files/lint-log`,
+              slotExpiresAt: toDate(wallClockMillis() - day)
+            })
+            yield* kitman.transaction(tx => useStorage(tx, { workspaceId: full, purpose: 'task_asset', bytes: room }))
+          })
+        )
+      )
+
+      const refused = yield* failure(
+        slot(
+          scope(fullWorkspace, `${full}-checking`),
+          { name: 'big.log', bytes: new Uint8Array(0) },
+          { step: 'verify', madeBy: 'check', contentType: 'text/x-log', byteSize: 8, sha256: sha256(text('big')) }
+        )
+      )
+
+      expect(refused).toMatchObject({ reason: 'quota' })
+      expect((yield* stored(smallLog))?.status).toBe('available')
+    })
+  )
+
+  /** Settles `runId` `daysAgo` and keeps on it, as a check would, an available log of `byteSize` bytes. */
+  const finishedLog = (
+    workspaceId: string,
+    runId: string,
+    log: { readonly id: string; readonly byteSize: number; readonly daysAgo: number }
+  ) =>
+    run(
+      KitmanDb.use(kitman =>
+        Effect.gen(function* () {
+          const now = wallClockMillis()
+
+          yield* kitman
+            .update(runs)
+            .set({ status: 'failed', completedAt: toDate(now - log.daysAgo * day) })
+            .where(eq(runs.id, runId))
+          yield* kitman.insert(runFiles).values({
+            id: log.id,
+            workspaceId,
+            runId,
+            step: 'verify',
+            madeBy: 'check',
+            name: `${log.id}.log`,
+            contentType: 'text/x-log',
+            kind: 'text',
+            byteSize: log.byteSize,
+            sha256: sha256(text(log.id)),
+            status: 'available',
+            objectKey: `workspaces/${workspaceId}/runs/${runId}/files/${log.id}`,
+            slotExpiresAt: toDate(now - log.daysAgo * day)
+          })
+          yield* kitman.transaction(tx => useStorage(tx, { workspaceId, purpose: 'run_file', bytes: log.byteSize }))
+        })
+      )
+    )
+
+  const checkLog = (seeded: Seeded, runId: string) =>
+    slot(
+      scope(seeded, runId),
+      { name: 'test.log', bytes: text('FAIL sum.test.ts') },
+      { step: 'verify', madeBy: 'check', contentType: 'text/x-log' }
+    ).pipe(
+      Effect.map(kept => kept.file.status),
+      Effect.catch(refused => Effect.succeed(refused))
+    )
+
+  it.live('keeps a check log when another pruning takes the file it chose, pruning the next oldest instead', () =>
+    Effect.gen(function* () {
+      const older = `${racing}-older`
+      const newer = `${racing}-newer`
+
+      yield* finishedLog(racing, `${racing}-finished`, { id: older, byteSize: quotaBytes / 2, daysAgo: 2 })
+      yield* finishedLog(racing, `${racing}-later`, { id: newer, byteSize: quotaBytes / 2, daysAgo: 1 })
+
+      // Another slot's pruning holds the oldest log, then commits taking it and the room it freed.
+      const { racingSlot } = yield* run(
+        KitmanDb.use(kitman =>
+          kitman.transaction(tx =>
+            Effect.gen(function* () {
+              yield* tx.select({ id: runFiles.id }).from(runFiles).where(eq(runFiles.id, older)).for('update')
+
+              const racingSlot = runtime.runPromise(checkLog(racingWorkspace, `${racing}-checking`))
+
+              yield* Effect.sleep('500 millis')
+              yield* tx.update(runFiles).set({ status: 'removing', reason: 'pruned' }).where(eq(runFiles.id, older))
+
+              return { racingSlot }
+            })
+          )
+        )
+      )
+
+      expect(yield* Effect.promise(() => racingSlot)).toBe('uploading')
+      expect(yield* stored(newer)).toMatchObject({ status: 'removing', reason: 'pruned' })
+    })
+  )
+
+  it.live('keeps every check log of many uploads at once on a full Workspace, each pruning a log of its own', () =>
+    Effect.gen(function* () {
+      const uploads = 8
+      const logBytes = quotaBytes / uploads
+      const oldLogs = Array.from({ length: uploads }, (_, index) => `${crowded}-old-${index}`)
+
+      for (const [index, log] of oldLogs.entries())
+        yield* finishedLog(crowded, `${crowded}-finished`, { id: log, byteSize: logBytes, daysAgo: 1 + index })
+
+      const uploading = () =>
+        Effect.all(
+          Array.from({ length: uploads }, (_, index) =>
+            Effect.promise(() =>
+              runtime.runPromise(
+                slot(
+                  scope(crowdedWorkspace, `${crowded}-checking-${index}`),
+                  { name: `check-${index}.log`, bytes: new Uint8Array(0) },
+                  {
+                    step: 'verify',
+                    madeBy: 'check',
+                    contentType: 'text/x-log',
+                    byteSize: logBytes,
+                    sha256: sha256(text(`check ${index}`))
+                  }
+                ).pipe(
+                  Effect.map(slotted => slotted.file.status),
+                  Effect.catch(refused => Effect.succeed(refused))
+                )
+              )
+            )
+          ),
+          { concurrency: 'unbounded' }
+        )
+
+      // The oldest log held until every upload, finding the Workspace full, waits to prune it.
+      const { kept } = yield* run(
+        KitmanDb.use(kitman =>
+          kitman.transaction(tx =>
+            Effect.gen(function* () {
+              yield* tx
+                .select({ id: runFiles.id })
+                .from(runFiles)
+                .where(eq(runFiles.id, `${crowded}-old-0`))
+                .for('update')
+
+              const kept = runtime.runPromise(uploading())
+
+              yield* Effect.sleep('500 millis')
+
+              return { kept }
+            })
+          )
+        )
+      ).pipe(Effect.flatMap(({ kept }) => Effect.promise(() => kept).pipe(Effect.map(kept => ({ kept })))))
+
+      expect(kept).toEqual(Array.from({ length: uploads }, () => 'uploading'))
+
+      for (const log of oldLogs) expect(yield* stored(log)).toMatchObject({ status: 'removing', reason: 'pruned' })
+
+      expect((yield* usage(crowded)).run_file).toEqual({ usedBytes: 0, reservedBytes: quotaBytes })
+    })
+  )
+
+  it.live('keeps a new check log past the quota by freeing the bytes of a log retention expired, once', () =>
+    Effect.gen(function* () {
+      const lapsedLog = `${lapsed}-lapsed`
+
+      yield* finishedLog(lapsed, `${lapsed}-finished`, { id: lapsedLog, byteSize: quotaBytes, daysAgo: 8 })
+      yield* run(RunFileStore.use(store => store.retain(lapsed, 7)))
+      yield* run(RunFileStore.use(store => store.expire))
+
+      expect(yield* stored(lapsedLog)).toMatchObject({ status: 'removing', reason: 'retention' })
+      expect(yield* run(checkLog(lapsedWorkspace, `${lapsed}-checking`))).toBe('uploading')
+
+      const held = yield* usage(lapsed)
+
+      expect(held.run_file).toEqual({ usedBytes: 0, reservedBytes: text('FAIL sum.test.ts').byteLength })
+
+      yield* disposeOf(lapsed)
+
+      expect(yield* stored(lapsedLog)).toMatchObject({ status: 'expired', reason: 'retention' })
+      expect(yield* usage(lapsed)).toEqual(held)
     })
   )
 

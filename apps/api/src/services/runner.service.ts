@@ -5288,7 +5288,7 @@ export const RunnerServiceLive = Layer.effect(
 
           const [presigned] = yield* runFileStore.urls({ workspaceId, runId: log.runId }, [log.id])
 
-          if (presigned === undefined) return output
+          if (presigned === undefined) return { ...output, logMissing: 'Its log was removed.' }
 
           const { lease } = yield* runs.getStepAttempt(stepAttemptId)
 

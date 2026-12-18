@@ -37,10 +37,12 @@ import {
   expireRunFiles,
   ledgerPurpose,
   markForDisposal,
+  reserveMakingRoom,
   reserveStorage,
   runFileRetention,
   setRunFileRetention,
   StorageQuotaExceeded,
+  unlimitedBytes,
   WorkspaceStorage,
   workspaceStorageUsage
 } from './workspace-storage'
@@ -556,7 +558,7 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
               workspaceId: scope.workspaceId,
               purpose: 'checkpoint',
               bytes: input.byteSize,
-              quotaBytes: Number.MAX_SAFE_INTEGER
+              quotaBytes: unlimitedBytes
             })
 
             return { row: yield* record('uploading') }
@@ -581,12 +583,17 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
               new RunFileRefused({ reason: 'too_many', limit: limits.maxFilesPerRun, actual: files })
             )
 
-          const overQuota = yield* reserveStorage(tx, {
+          const reservation = {
             workspaceId: scope.workspaceId,
-            purpose: 'run_file',
+            purpose: 'run_file' as const,
             bytes: input.byteSize,
-            quotaBytes
-          }).pipe(Effect.as(undefined), Effect.catchIf(Schema.is(StorageQuotaExceeded), Effect.succeed))
+            quotaBytes: quotaBytes ?? unlimitedBytes
+          }
+
+          const overQuota = yield* reserveMakingRoom(tx, reservation).pipe(
+            Effect.as(undefined),
+            Effect.catchIf(Schema.is(StorageQuotaExceeded), Effect.succeed)
+          )
 
           if (overQuota !== undefined)
             return yield* refuse(
