@@ -378,10 +378,22 @@ const runner = (
   const measures = overrides.measures ?? true
 
   /** The claim a Runner's slot makes: the kinds in order, each until one gives a Work Unit. */
-  const claim = (idempotencyKey: string = createId(), heldOnly?: boolean) =>
+  const claim = (
+    idempotencyKey: string = createId(),
+    heldOnly?: boolean,
+    takes: { readonly takesAgentSteps?: boolean; readonly takesVerifications?: boolean } = {}
+  ) =>
     Effect.gen(function* () {
       const store = yield* ProgramRunStore
-      const order = yield* store.claimOrder({ ...claimant, ...capabilities, measures, idempotencyKey, heldOnly })
+
+      const order = yield* store.claimOrder({
+        ...claimant,
+        ...capabilities,
+        measures,
+        idempotencyKey,
+        heldOnly,
+        ...takes
+      })
 
       const claims = {
         orchestration: store.claimOrchestration({ ...claimant, idempotencyKey, sandboxBackends: ['host'] }),
@@ -1260,6 +1272,33 @@ contract('Claiming the oldest Run first', () => {
       yield* run(orchestrate(space, older))
 
       expect((yield* run(claim(key)))?.id).toBe(step)
+    })
+  )
+
+  it.live('hands a claim that takes no agent Steps the queued verification behind an older agent Step', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const step = yield* run(agentStep(space, yield* run(openRun(space, hoursAgo(3)))))
+      yield* run(verifying(space, hoursAgo(1)))
+      const { claim } = runner(space)
+
+      expect((yield* run(claim(createId(), undefined, { takesAgentSteps: false })))?.kind).toBe('verification')
+      expect((yield* run(claim()))?.id).toBe(step)
+    })
+  )
+
+  it.live('hands a retried claim the agent Step it already holds, though the retry takes no agent Steps', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const step = yield* run(agentStep(space, yield* run(openRun(space, hoursAgo(3)))))
+      yield* run(verifying(space, hoursAgo(1)))
+      const { claim } = runner(space)
+      const key = createId()
+
+      expect((yield* run(claim(key)))?.id).toBe(step)
+      expect((yield* run(claim(key, undefined, { takesAgentSteps: false })))?.id).toBe(step)
+      expect((yield* run(claim(key, true, { takesAgentSteps: false, takesVerifications: false })))?.id).toBe(step)
+      expect(yield* run(leasesOn(space))).toHaveLength(1)
     })
   )
 

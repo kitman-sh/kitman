@@ -644,6 +644,8 @@ export const WorkUnitClaimInput = Schema.Struct({
   ),
   /** `false` while the Runner process runs as many Verifications as its verification concurrency allows: this claim is offered none. */
   takesVerifications: Schema.optionalKey(Schema.Boolean),
+  /** `false` while the Runner's host CPU is overloaded: this claim is offered no agent Step, so checks keep moving. */
+  takesAgentSteps: Schema.optionalKey(Schema.Boolean),
   /** `true` to take back only a lease this idempotency key already holds, and no new work. */
   heldOnly: Schema.optionalKey(Schema.Boolean)
 })
@@ -979,11 +981,18 @@ export type WorkUnitClaimResult = (typeof WorkUnitClaimResult)['Type']
 
 export type WorkUnitClaimInput = (typeof WorkUnitClaimInput)['Type']
 
-/** The kinds a claim tries, in the claim order: all of them, or all but Verifications for a claim that takes none. */
+const agentStepKinds: ReadonlySet<string> = new Set(['agent_step', 'finished_judgement'])
+
+/** The kinds a claim tries, in the claim order, less Verifications or agent Steps for a claim that takes none. */
 export const claimedKinds = <Kind extends string>(
   order: readonly Kind[],
-  input: Pick<WorkUnitClaimInput, 'takesVerifications'>
-) => (input.takesVerifications === false ? order.filter(kind => kind !== 'verification') : order)
+  input: Pick<WorkUnitClaimInput, 'takesVerifications' | 'takesAgentSteps'>
+) =>
+  order.filter(
+    kind =>
+      !(input.takesVerifications === false && kind === 'verification') &&
+      !(input.takesAgentSteps === false && agentStepKinds.has(kind))
+  )
 
 export type WorkUnitHeartbeatInput = (typeof WorkUnitHeartbeatInput)['Type']
 

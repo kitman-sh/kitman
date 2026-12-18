@@ -249,12 +249,19 @@ describe('which online Runners hold work back under host pressure', () => {
   const check = { kind: 'verification' } as const
   const work = { ...teamless, heldIn: null }
   const cpu = ['host_overloaded'] as const
-  const overloaded = { ...personal('ada'), takesVerifications: false, hostPressure: cpu }
+  const overloaded = { ...personal('ada'), hostPressure: cpu }
   const draining = { ...overloaded, takesWork: false }
 
-  test('under CPU pressure it holds back checks but still takes agent Steps', () => {
-    expect(heldBackByHostPressure([overloaded], { ...work, teamId: 'team-1' }, check)).toEqual([overloaded])
-    expect(heldBackByHostPressure([overloaded], work, step)).toEqual([])
+  test('under CPU pressure it holds back new agent Steps but still takes checks and orchestration', () => {
+    expect(heldBackByHostPressure([overloaded], work, step)).toEqual([overloaded])
+    expect(heldBackByHostPressure([overloaded], { ...work, teamId: 'team-1' }, check)).toEqual([])
+    expect(heldBackByHostPressure([overloaded], work, { kind: 'orchestration', openNetwork: false })).toEqual([])
+  })
+
+  test('a Runner of an earlier version, degraded under CPU pressure, holds back checks', () => {
+    const degraded = { ...overloaded, takesVerifications: false }
+
+    expect(heldBackByHostPressure([degraded], { ...work, teamId: 'team-1' }, check)).toEqual([degraded])
   })
 
   test('draining under pressure it holds back every kind of work', () => {

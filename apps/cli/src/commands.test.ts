@@ -2622,6 +2622,43 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('runner show reports what host pressure makes the Runner hold back, and the throttle it applies', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const message =
+          'The host CPU is saturated (load 46.00 / 40.00 on 24 cores); the Runner holds new agent Steps until load subsides and runs checks 1 at a time instead of 2; a check held 10 minutes runs next.'
+
+        const state = {
+          kind: 'needs_attention',
+          problems: [
+            { code: 'host_overloaded', message, fix: 'Wait.', startedAt: '2026-12-17T18:00:00.000Z' },
+            { code: 'disk_low', message: 'The disk is low.', fix: 'Free space.', startedAt: '2026-12-17T18:00:00.000Z' }
+          ],
+          online: true
+        }
+
+        const fetch = fakeFetch(input => {
+          const pathname = new URL(input.toString()).pathname
+
+          if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [runner()] })
+
+          return pathname === '/v1/runners/runner-1/state'
+            ? Response.json(runner({ state }))
+            : new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        yield* run(['runner', 'show', 'Kitman Loop runner', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(decodeJsonStringSync((yield* loggedLines)[0] ?? '{}')).toMatchObject({
+          items: [{ id: 'runner-1', state: 'needs_attention', hostThrottle: message }]
+        })
+      })
+    )
+  )
+
   it.live('runner settings shows, changes and lists the history of a Runner’s settings', () =>
     cliTest(() =>
       Effect.gen(function* () {

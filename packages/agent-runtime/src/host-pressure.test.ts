@@ -4,7 +4,9 @@ import * as Effect from 'effect/Effect'
 import {
   evaluateHostPressure,
   hostPressureProblems,
+  hostThrottle,
   makeHostPressureMonitor,
+  throttleEased,
   parseMeminfo,
   parseMemoryPsi,
   type HostPressureSample
@@ -164,6 +166,14 @@ describe('host-pressure', () => {
     expect(saturated.cpuSaturated).toBe(true)
     expect(saturated.reasons).toEqual(['host_overloaded'])
     expect(hostPressureProblems(saturated).map(p => p.code)).toEqual(['host_overloaded'])
+    expect(hostThrottle(saturated, 2)).toEqual({
+      holdsAgentSteps: true,
+      holdsVerifications: false,
+      verificationConcurrency: 1
+    })
+    expect(hostPressureProblems(saturated, 2)[0]?.message).toBe(
+      'The host CPU is saturated (load 13.00 / 11.00 on 8 cores); the Runner holds new agent Steps until load subsides and runs checks 1 at a time instead of 2; a check held 10 minutes runs next.'
+    )
 
     // Load eases slightly into hysteresis band (1.1x / 1.0x): stays paused
     const band = evaluateHostPressure(sample({ cores: 8, load1m: 8.8, load5m: 8.0 }), saturated)
@@ -175,6 +185,34 @@ describe('host-pressure', () => {
 
     expect(recovered.paused).toBe(false)
     expect(recovered.cpuSaturated).toBe(false)
+  })
+
+  it('under memory and CPU pressure together holds every check, and says so without contradiction', () => {
+    const memory = { totalBytes: 100 * gib, availableBytes: 3 * gib, swapTotalBytes: 0, swapFreeBytes: 0 }
+    const cpu = evaluateHostPressure(sample({ cores: 8, load1m: 13, load5m: 11 }), evaluateHostPressure(sample()))
+    const both = evaluateHostPressure(sample({ cores: 8, load1m: 13, load5m: 11, memory }), cpu)
+
+    expect(both.memorySaturated && both.cpuSaturated).toBe(true)
+    expect(hostThrottle(both, 2)).toEqual({
+      holdsAgentSteps: true,
+      holdsVerifications: true,
+      verificationConcurrency: 0
+    })
+    expect(hostPressureProblems(both, 2).map(problem => problem.message)).toEqual([
+      expect.stringContaining('paused claiming new Steps and starting queued verifications'),
+      'The host CPU is saturated (load 13.00 / 11.00 on 8 cores); the Runner holds new agent Steps until load subsides.'
+    ])
+  })
+
+  it('eases the throttle when memory recovers while the CPU stays overloaded, and when the CPU recovers', () => {
+    const memoryAndCpu = { holdsAgentSteps: true, holdsVerifications: true, verificationConcurrency: 0 }
+    const cpuOnly = { holdsAgentSteps: true, holdsVerifications: false, verificationConcurrency: 1 }
+    const healthy = { holdsAgentSteps: false, holdsVerifications: false, verificationConcurrency: 2 }
+
+    expect(throttleEased(memoryAndCpu, cpuOnly)).toBe(true)
+    expect(throttleEased(cpuOnly, healthy)).toBe(true)
+    expect(throttleEased(cpuOnly, cpuOnly)).toBe(false)
+    expect(throttleEased(healthy, cpuOnly)).toBe(false)
   })
 
   it.effect('reports resumed=true exactly when monitor transitions from paused to normal', () =>

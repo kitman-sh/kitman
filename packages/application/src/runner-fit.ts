@@ -463,9 +463,17 @@ export const heldBackByHostPressure = (
       )
 }
 
-/** Whether a claim of the Runner takes work that needs `need` now. */
-export const takesNeed = (runner: OnlineRunner, need: WorkNeed) =>
-  need.kind === 'verification' ? runner.takesVerifications : runner.takesWork
+/** Whether a claim of the Runner takes work that needs `need` now; an overloaded CPU holds new agent Steps. */
+export const takesNeed = (runner: OnlineRunner, need: WorkNeed) => {
+  switch (need.kind) {
+    case 'verification':
+      return runner.takesVerifications
+    case 'agent_step':
+      return runner.takesWork && runner.hostPressure?.includes('host_overloaded') !== true
+    case 'orchestration':
+      return runner.takesWork
+  }
+}
 
 /**
  * The `online` Runners that reach work that needs `need` and can run it, whether or not they take work now; `heldIn` is

@@ -586,7 +586,11 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
           ? {
               hostPressure: hostPressureWords(
                 pressuredRunners.map(runner => ({ name: runner.name, pressure: runner.hostPressure })),
-                need.kind === 'verification' && pressuredRunners.every(runner => runner.takesWork)
+                !pressuredRunners.every(runner => runner.takesWork)
+                  ? 'new work'
+                  : need.kind === 'verification'
+                    ? 'checks'
+                    : 'new agent Steps'
               )
             }
           : undefined)

@@ -402,14 +402,22 @@ describe('work waiting while its Runners hold it back under host pressure', () =
       queueWords({
         position: 1,
         reason: 'next to claim',
-        hostPressure: hostPressureWords([{ name: 'mk-desktop', pressure: ['host_overloaded'] }], false)
+        hostPressure: hostPressureWords([{ name: 'mk-desktop', pressure: ['host_overloaded'] }], 'new work')
       })
     ).toBe('Runner "mk-desktop" is online but holds back new work because its host CPU is overloaded')
   })
 
   test('says only checks are held back when the Runner still takes other work', () => {
-    expect(hostPressureWords([{ name: 'mk-desktop', pressure: ['host_overloaded', 'memory_pressure'] }], true)).toBe(
+    expect(
+      hostPressureWords([{ name: 'mk-desktop', pressure: ['host_overloaded', 'memory_pressure'] }], 'checks')
+    ).toBe(
       'Runner "mk-desktop" is online but holds back checks because its host CPU is overloaded and its host is under memory pressure'
+    )
+  })
+
+  test('says only new agent Steps are held back when the Runner still runs checks', () => {
+    expect(hostPressureWords([{ name: 'mk-desktop', pressure: ['host_overloaded'] }], 'new agent Steps')).toBe(
+      'Runner "mk-desktop" is online but holds back new agent Steps because its host CPU is overloaded'
     )
   })
 })

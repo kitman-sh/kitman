@@ -11,7 +11,6 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import {
   claimCapabilities,
-  claimedKinds,
   RunnerCapabilitiesUpdate as RunnerCapabilitiesUpdateSchema,
   DefaultRunnerHeartbeatStaleAfterSeconds,
   mergeContainersOutsideSlice,
@@ -4553,11 +4552,15 @@ export const RunnerServiceLive = Layer.effect(
               readsVersions,
               compares,
               runsCommands,
-              readsProfiles
+              readsProfiles,
+              ...(asked.takesVerifications === undefined
+                ? undefined
+                : { takesVerifications: asked.takesVerifications }),
+              ...(asked.takesAgentSteps === undefined ? undefined : { takesAgentSteps: asked.takesAgentSteps })
             })
 
             // A kind whose head another slot took a moment ago falls through to the next.
-            for (const kind of claimedKinds(order, asked)) {
+            for (const kind of order) {
               if (kind !== 'orchestration' && kind !== 'verification' && !runnerTakesAgentSteps(runner.capabilities))
                 continue
               const workUnit = yield* claims[kind]

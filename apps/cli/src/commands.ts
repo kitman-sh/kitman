@@ -3066,7 +3066,10 @@ function startCanonicalHerdrRunnerCommand(input: {
       effectiveCores,
       effectiveMemoryBytes,
       hostPressureProblems,
+      hostThrottle,
       makeHostPressureMonitor,
+      throttleEased,
+      verificationHoldLimit,
       runnerVerificationCap,
       stepContainerBudget,
       verificationBudget,
@@ -3609,14 +3612,23 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           const signals = yield* makeReplicaSignals
 
+          const throttle = () => hostThrottle(pressureMonitor.current(), currentVerificationCap())
+
           const verifications = verificationPermits(Effect.sync(currentVerificationCap), {
-            paused: Effect.sync(() => pressureMonitor.paused())
+            paused: Effect.sync(() => throttle().holdsVerifications),
+            throttle: Effect.sync(() => throttle().verificationConcurrency),
+            holdLimit: verificationHoldLimit
           })
 
           yield* Effect.sleep('5 seconds').pipe(
             Effect.andThen(pressureMonitor.refresh),
-            Effect.flatMap(({ resumed }) =>
-              resumed ? Effect.andThen(verifications.notify, signals.push(WorkAvailable.make({}))) : Effect.void
+            Effect.flatMap(({ previous, current }) =>
+              throttleEased(
+                hostThrottle(previous, currentVerificationCap()),
+                hostThrottle(current, currentVerificationCap())
+              )
+                ? Effect.andThen(verifications.notify, signals.push(WorkAvailable.make({})))
+                : Effect.void
             ),
             Effect.forever,
             Effect.forkScoped
@@ -4115,7 +4127,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             return {
               claim: (idempotencyKey, options) =>
                 Effect.suspend(() => {
-                  // Under CPU pressure the verification permits keep checks back; agent Steps still claim.
+                  // Memory pressure holds every new claim; an overloaded CPU holds only new agent Steps.
                   if (!updater.claiming() || diskLow || pressureMonitor.current().memorySaturated)
                     return Effect.succeed({})
                   claimsInFlight += 1
@@ -4148,7 +4160,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                       ...updater.problems(),
                       ...unreaped,
                       ...disk,
-                      ...hostPressureProblems(pressureMonitor.current())
+                      ...hostPressureProblems(pressureMonitor.current(), currentVerificationCap())
                     ],
                     capabilities: capabilitiesNow(),
                     labels: runner.labels,
@@ -4160,11 +4172,12 @@ function startCanonicalHerdrRunnerCommand(input: {
                   Effect.flatMap(heartbeat => applySettings(heartbeat.settings, heartbeat.explicitSettings)),
                   Effect.flatMap(() => {
                     const capacity = live.settings.concurrency
-                    const underPressure = pressureMonitor.paused()
+                    // Kitman offers a degraded replica no Verification, so an overloaded CPU alone leaves it healthy.
+                    const degraded = pressureMonitor.current().memorySaturated
 
                     return controlPlane.client
                       .heartbeatRunnerReplica(input.runnerId, replica.id, {
-                        healthStatus: underPressure ? 'degraded' : 'healthy',
+                        healthStatus: degraded ? 'degraded' : 'healthy',
                         drainState:
                           updater.claiming() && !diskLow && !pressureMonitor.current().memorySaturated
                             ? 'accepting'
@@ -4216,6 +4229,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           const supervised = superviseReplica({
             concurrency: Effect.sync(() => appliedRunnerSettings().concurrency),
             verifications,
+            holdsAgentSteps: Effect.sync(() => throttle().holdsAgentSteps),
             control,
             executor: {
               execute: work =>
@@ -7789,8 +7803,20 @@ function runnerRow(runner: Runner) {
     latestVersion: runner.latestVersion,
     releaseChannel: runner.releaseChannel,
     lastHeartbeatAt: runner.lastHeartbeatAt,
-    ...updateDrainRow(runner.updateDrain)
+    ...updateDrainRow(runner.updateDrain),
+    ...hostThrottleRow(runner.state)
   }
+}
+
+/** What the Runner holds back under host pressure, in its own words, which name the throttle it applies. */
+function hostThrottleRow(state: Runner['state']) {
+  if (state.kind !== 'needs_attention') return undefined
+
+  const throttle = state.problems.filter(
+    problem => problem.code === 'host_overloaded' || problem.code === 'memory_pressure'
+  )
+
+  return throttle.length === 0 ? undefined : { hostThrottle: throttle.map(problem => problem.message).join(' ') }
 }
 
 function updateDrainRow(drain: Runner['updateDrain']) {

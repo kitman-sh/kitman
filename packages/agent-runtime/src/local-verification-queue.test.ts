@@ -57,7 +57,9 @@ describe('localVerificationQueue', () => {
       const permits = verificationPermits(Effect.succeed(1))
 
       // Simulate a Loop verify Step holding the sole verification permit.
-      expect(yield* permits.take).toBe(true)
+      const loopStep = yield* permits.take
+
+      if (loopStep === undefined) return yield* Effect.die('the sole permit was not free')
 
       const started = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
@@ -97,7 +99,7 @@ describe('localVerificationQueue', () => {
       expect(stillQueued?.status).toBe('queued')
 
       // Loop verify Step releases its permit -> queued job starts and holds the permit.
-      yield* permits.give
+      yield* loopStep.give
       yield* Deferred.await(started)
       expect(yield* permits.full).toBe(true)
 

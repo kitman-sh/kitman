@@ -11,7 +11,7 @@ import {
 } from '@kitman/agent-runtime/herdr-core-connection'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
 import { makeRealWork } from '@kitman/agent-runtime/real-work.test-support'
-import type { AgentStepWorkUnit, RunnerPriority } from '@kitman/core'
+import { claimedKinds, type AgentStepWorkUnit, type RunnerPriority } from '@kitman/core'
 import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import * as ConfigProvider from 'effect/ConfigProvider'
@@ -29,6 +29,7 @@ import {
   ContainerMarkers,
   OpenRunnerRpc,
   RunnerDockerDaemon,
+  RunnerHostPressureReader,
   RunnerProcCgroupFile,
   RunnerMachine,
   type RunnerMachineValue,
@@ -2297,6 +2298,75 @@ describe('kitman runner start updates herdr-core', () => {
           }
         ])
         expect(problems).not.toMatchObject([{ fix: expect.stringContaining('releases.herdr.dev') }])
+      })
+    )
+  )
+})
+
+const replicaHeartbeatRoute = 'POST /v1/runners/runner-1/replicas/replica-1/heartbeat'
+
+/** mk-desktop on 2026-12-17: agent Steps running whole test suites hold 24 cores at load 46. */
+const cpuOverloadedByAgentSteps = () => ({
+  cores: 24,
+  load1m: 46,
+  load5m: 40,
+  memory: {
+    totalBytes: 64 * 1024 * 1024 * 1024,
+    availableBytes: 40 * 1024 * 1024 * 1024,
+    swapTotalBytes: 0,
+    swapFreeBytes: 0
+  }
+})
+
+describe('kitman runner start under host CPU pressure', () => {
+  it.effect('claims the queued verification before a new agent Step while agent Steps overload the host CPU', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* storeRunnerCredential
+        const kitman = fakeKitman()
+        const rpc = yield* fakeRunnerRpc(undefined)
+        let claim: Parameters<RunnerRpcClient['claim']>[0] | undefined
+
+        const open: (typeof OpenRunnerRpc)['Service'] = () =>
+          Effect.map(rpc.open(), client => ({
+            ...client,
+            claim: input =>
+              Effect.andThen(
+                Effect.sync(() => (claim ??= input)),
+                Effect.never
+              )
+          }))
+
+        const runner = yield* Effect.forkChild(
+          start(kitman.fetch, open).pipe(Effect.provideService(RunnerHostPressureReader, cpuOverloadedByAgentSteps))
+        )
+
+        // The replica's heartbeats after the one it starts with, which reports it healthy before it reads the host.
+        const replicaHeartbeats = () =>
+          kitman.calls.filter(call => call.route === replicaHeartbeatRoute && call.body).slice(1)
+
+        for (let seconds = 0; seconds < 30 && (claim === undefined || replicaHeartbeats().length === 0); seconds += 1) {
+          yield* settle
+          yield* TestClock.adjust('1 second')
+        }
+
+        yield* Fiber.interrupt(runner)
+
+        // Kitman, holding an older agent Step and a queued verification, hands this claim the kinds it takes in order.
+        expect(claim === undefined ? undefined : claimedKinds(['agent_step', 'verification'], claim)[0]).toBe(
+          'verification'
+        )
+        expect(claim?.takesAgentSteps).toBe(false)
+
+        // Kitman offers a degraded or draining replica no Verification: an overloaded CPU leaves it healthy and accepting.
+        expect(replicaHeartbeats()[0]?.body).toMatchObject({ healthStatus: 'healthy', drainState: 'accepting' })
+        expect(kitman.calls.filter(call => call.route === 'POST /v1/runners/runner-1/heartbeat')).toContainEqual(
+          expect.objectContaining({
+            body: expect.objectContaining({
+              problems: expect.arrayContaining([expect.objectContaining({ code: 'host_overloaded' })])
+            })
+          })
+        )
       })
     )
   )

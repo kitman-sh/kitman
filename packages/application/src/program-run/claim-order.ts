@@ -1,5 +1,6 @@
 import { claimRankOf, compareClaimOrder, type RunnerCapability } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
+import { claimedKinds, type WorkUnitClaimInput } from '@kitman/core'
 import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
 import { and, eq, isNotNull, like, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
@@ -107,10 +108,14 @@ export interface ClaimOrderStore {
    * What to claim, in turn, for this Runner: the kind of the first work in the claim order (`compareClaimOrder`)
    * comes first, whatever the kind, and a completed Run's Judgement after all that moves a Run forward. A lease the
    * claim already holds, from a retry, is the only kind: claiming anything else would take a second Work Unit for the
-   * slot. With `heldOnly` there is no other.
+   * slot, and it comes back whatever kinds the claim takes. With `heldOnly` there is no other.
    */
   readonly claimOrder: (
-    input: Claimant & { readonly idempotencyKey: string; readonly heldOnly?: boolean | undefined }
+    input: Claimant &
+      Pick<WorkUnitClaimInput, 'takesVerifications' | 'takesAgentSteps'> & {
+        readonly idempotencyKey: string
+        readonly heldOnly?: boolean | undefined
+      }
   ) => Effect.Effect<readonly ClaimKind[], Error>
   /**
    * The work this Runner would be offered if it had every capability, that needs one it lacks and that no online Runner
@@ -178,7 +183,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
       if (input.heldOnly === true) return []
 
       const [[orchestration, step, verification], judgement] = yield* Effect.all([
-        liveHeads(db, input, now),
+        liveHeads(db, input, now, input),
         oldestStep(db, now, offeredFinishedJudgement(db, input, now))
       ])
 
@@ -188,7 +193,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
 
       const kinds: readonly ClaimKind[] = heads.map(head => head.kind)
 
-      return judgement.length > 0 ? [...kinds, 'finished_judgement'] : kinds
+      return claimedKinds(judgement.length > 0 ? [...kinds, 'finished_judgement'] : kinds, input)
     }),
   workWaitingOnRunner: claimant =>
     Effect.gen(function* () {

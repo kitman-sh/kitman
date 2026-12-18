@@ -368,15 +368,18 @@ const pressureWords: Record<HostPressure, string> = {
   memory_pressure: 'its host is under memory pressure'
 }
 
-/** Why work waits on Runners that hold it back under host pressure; `verification` when only checks are held back. */
+/** What a Runner under host pressure holds back: one kind of work while it takes the rest, or all new work. */
+export type HeldUnderPressure = 'checks' | 'new agent Steps' | 'new work'
+
+/** Why work waits on Runners that hold it back under host pressure. */
 export const hostPressureWords = (
   held: readonly { readonly name: string; readonly pressure: readonly HostPressure[] }[],
-  verification: boolean
+  holds: HeldUnderPressure
 ) =>
   held
     .map(
       runner =>
-        `Runner "${runner.name}" is online but holds back ${verification ? 'checks' : 'new work'} because ${listed(runner.pressure.map(pressure => pressureWords[pressure]))}`
+        `Runner "${runner.name}" is online but holds back ${holds} because ${listed(runner.pressure.map(pressure => pressureWords[pressure]))}`
     )
     .join('; ')
 

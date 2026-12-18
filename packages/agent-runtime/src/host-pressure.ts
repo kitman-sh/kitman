@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { freemem, loadavg, totalmem } from 'node:os'
 
 import type { RunnerProblemReport } from '@kitman/core'
+import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import { effectiveCores } from './thread-budget'
 
@@ -253,8 +254,48 @@ export const evaluateHostPressure = (
   }
 }
 
+const verificationHoldMinutes = 10
+
+const checksAtOnce = (now: number, configured: number) =>
+  now === configured
+    ? `checks ${now} at a time`
+    : `checks ${now} at a time instead of ${configured}; a check held ${verificationHoldMinutes} minutes runs next`
+
+/** How long host pressure may hold back a check before it runs anyway, ahead of new agent Steps. */
+export const verificationHoldLimit = Duration.minutes(verificationHoldMinutes)
+
+/**
+ * What the Runner holds back under host pressure. An overloaded CPU holds new agent Steps first, since they add the
+ * load, and runs checks one at a time so the Runs they end keep finishing. Memory pressure holds every new claim.
+ */
+export type HostThrottle = {
+  readonly holdsAgentSteps: boolean
+  readonly holdsVerifications: boolean
+  /** The Verifications it starts at once now; at most its verification concurrency. */
+  readonly verificationConcurrency: number
+}
+
+export const hostThrottle = (state: HostPressureState, verificationConcurrency: number): HostThrottle => ({
+  holdsAgentSteps: state.cpuSaturated || state.memorySaturated,
+  holdsVerifications: state.memorySaturated,
+  verificationConcurrency: state.memorySaturated
+    ? 0
+    : state.cpuSaturated
+      ? Math.min(1, verificationConcurrency)
+      : verificationConcurrency
+})
+
+/** The throttle lets more work start than it did: held work and idle slots should look again now. */
+export const throttleEased = (previous: HostThrottle, current: HostThrottle) =>
+  (previous.holdsAgentSteps && !current.holdsAgentSteps) ||
+  (previous.holdsVerifications && !current.holdsVerifications) ||
+  current.verificationConcurrency > previous.verificationConcurrency
+
 /** Runner Problems surfaced in heartbeats while the host is paused due to memory or CPU pressure. */
-export const hostPressureProblems = (snapshot: HostPressureSnapshot): readonly RunnerProblemReport[] => {
+export const hostPressureProblems = (
+  snapshot: HostPressureSnapshot,
+  verificationConcurrency = 1
+): readonly RunnerProblemReport[] => {
   const problems: RunnerProblemReport[] = []
 
   if (snapshot.memorySaturated) {
@@ -270,8 +311,8 @@ export const hostPressureProblems = (snapshot: HostPressureSnapshot): readonly R
   if (snapshot.cpuSaturated) {
     problems.push({
       code: 'host_overloaded',
-      message: `The host CPU is saturated (load ${snapshot.sample.load1m.toFixed(2)} / ${snapshot.sample.load5m.toFixed(2)} on ${snapshot.sample.cores} cores); the Runner holds back checks until load subsides, and keeps taking agent Steps.`,
-      fix: 'Wait for in-flight work to finish, lower the Runner concurrency or verification concurrency, or stop competing workloads on the host.'
+      message: `The host CPU is saturated (load ${snapshot.sample.load1m.toFixed(2)} / ${snapshot.sample.load5m.toFixed(2)} on ${snapshot.sample.cores} cores); the Runner holds new agent Steps until load subsides${snapshot.memorySaturated ? '' : ` and runs ${checksAtOnce(hostThrottle(snapshot, verificationConcurrency).verificationConcurrency, verificationConcurrency)}`}.`,
+      fix: 'Wait for in-flight agent Steps to finish, lower the Runner concurrency, or stop competing workloads on the host.'
     })
   }
 
