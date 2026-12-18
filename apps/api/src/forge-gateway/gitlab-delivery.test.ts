@@ -841,6 +841,67 @@ describe('DeliveryForge on GitLab', () => {
       })
     )
 
+    it.live('reads a ChangeRequest GitLab answered incompletely again, and merges it', () =>
+      Effect.gen(function* () {
+        let looks = 0
+        let merged = false
+
+        const { forge, sent } = gitlab(request => {
+          if (at(request, '/merge_requests/7/merge')) {
+            merged = true
+
+            return mergeRequest({ ...unmarked, state: 'merged', merge_commit_sha: C })
+          }
+
+          if (at(request, ''))
+            return { id: 42, path_with_namespace: 'group/kitman', merge_method: 'merge', squash_option: 'never' }
+
+          if (at(request, '/merge_requests/7') && !merged && looks++ < 2)
+            return mergeRequest({ ...unmarked, diff_refs: null })
+
+          return (
+            branches({ main: merged ? C : A })(request) ??
+            (at(request, '/merge_requests/7')
+              ? mergeRequest({ ...unmarked, detailed_merge_status: 'mergeable' })
+              : undefined)
+          )
+        })
+
+        expect(yield* mergeOn(forge, '7', B, true, { pause: 0 })).toEqual({ status: 'merged', revision: C })
+        expect(sent.filter(request => at(request, '/merge_requests/7/merge'))).toHaveLength(1)
+      })
+    )
+
+    it.live('reports a refusal GitLab gives once it answers a ChangeRequest completely', () =>
+      Effect.gen(function* () {
+        let looks = 0
+        const conflicting = behind({ ...unmarked, main: A, conflicts: true })
+
+        const { forge } = gitlab(request =>
+          at(request, '/merge_requests/7') && looks++ < 2
+            ? mergeRequest({ ...unmarked, diff_refs: null })
+            : conflicting(request)
+        )
+
+        expect(yield* mergeOn(forge, '7', B, true, { pause: 0 })).toEqual({ status: 'conflict', reason: 'conflicts' })
+      })
+    )
+
+    it.live('fails a merge GitLab never answers completely, without merging it', () =>
+      Effect.gen(function* () {
+        const { forge, sent } = gitlab(request =>
+          at(request, '/merge_requests/7')
+            ? mergeRequest({ ...unmarked, diff_refs: null })
+            : branches({ main: A })(request)
+        )
+
+        expect(yield* Effect.flip(mergeOn(forge, '7', B, true, { pause: 0 }))).toMatchObject({
+          code: 'MALFORMED_PROVIDER_RESPONSE'
+        })
+        expect(sent.filter(request => at(request, '/merge_requests/7/merge'))).toHaveLength(0)
+      })
+    )
+
     it.live('hands a rebased head that is not the checked one back as moved', () =>
       Effect.gen(function* () {
         expect(

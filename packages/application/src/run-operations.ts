@@ -462,13 +462,10 @@ const familyOf = (tx: Transaction, run: typeof runs.$inferSelect) =>
     return family
   })
 
-/**
- * Refuses to resume a Run onto a branch another Run now owns: one working on it, or one that took it over since. Its
- * retried write Steps would otherwise push over the newer Run's commits.
- */
-const refuseTakenBranch = (tx: Transaction, run: typeof runs.$inferSelect) =>
+/** The Run outside its family that owns the Run's branch now: one working on it, or one that took it over since. */
+const branchTakenBy = (tx: Transaction, run: typeof runs.$inferSelect) =>
   Effect.gen(function* () {
-    if (run.branch === null) return
+    if (run.branch === null) return undefined
 
     // Admission locks the same ChangeRequest row, so a resume and a continuing admission take turns.
     yield* tx
@@ -497,6 +494,17 @@ const refuseTakenBranch = (tx: Transaction, run: typeof runs.$inferSelect) =>
       )
       .orderBy(desc(runs.createdAt))
       .limit(1)
+
+    return owner
+  })
+
+/**
+ * Refuses to resume a Run onto a branch another Run now owns. Its retried write Steps would otherwise push over the
+ * newer Run's commits.
+ */
+const refuseTakenBranch = (tx: Transaction, run: typeof runs.$inferSelect) =>
+  Effect.gen(function* () {
+    const owner = yield* branchTakenBy(tx, run)
 
     if (owner !== undefined)
       return yield* new ApplicationError(
@@ -832,15 +840,21 @@ export const resumeIn = (
     retried.push(...reopened.flatMap(question => (question.deferredName === null ? [] : [question.deferredName])))
 
     const children = yield* tx
-      .select({ id: runs.id, deferredName: runs.parentDeferredName, status: runs.status })
+      .select()
       .from(runs)
       .where(and(eq(runs.parentRunId, runId), inArray(runs.status, resumable)))
 
     for (const child of children) {
+      const deferredName = child.parentDeferredName
+
       // A started child that settled told its parent so with `run.settled`; the parent starts another if it wants one.
-      if (!unfinished(child.deferredName) || child.deferredName.startsWith(startedChildPrefix)) continue
+      if (!unfinished(deferredName) || deferredName.startsWith(startedChildPrefix)) continue
+
+      // A child whose branch another Run took over, such as a retry of a failed Build, stays as it ended: the parent
+      // replays its outcome rather than refusing to resume.
+      if ((yield* branchTakenBy(tx, child)) !== undefined) continue
       yield* resumeIn(tx, child.id)
-      retried.push(child.deferredName)
+      retried.push(deferredName)
     }
 
     if (retried.length > 0)

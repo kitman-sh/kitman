@@ -14,6 +14,7 @@ import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Match from 'effect/Match'
 import * as Layer from 'effect/Layer'
+import * as Schedule from 'effect/Schedule'
 import { ForbiddenError } from '../http-error'
 import { Db, type DbValue } from '../infra/db'
 import { ForgeClient, type ChangeRequestRecord } from '../forge-gateway/client'
@@ -37,6 +38,14 @@ const mergeRefusals: ReadonlyMap<string, MergeRefusal> = new Map([
 ])
 
 const mergeRefusal = (error: Error) => (error instanceof ForgeProviderError ? mergeRefusals.get(error.code) : undefined)
+
+/** A forge answer missing what Kitman reads, or lost after a write: the forge is asked again, not believed. */
+const isUnreadableAnswer = (error: Error) =>
+  error instanceof ForgeProviderError &&
+  (error.code === 'MALFORMED_PROVIDER_RESPONSE' || error.code === 'EXTERNAL_EFFECT_UNKNOWN')
+
+/** How many more times a merge reads its ChangeRequest after an answer it could not read. */
+const unreadableAnswerRetries = 4
 
 /** What a configuration merge request needs of a forge. */
 const configurationVerbs = ['contents.getFile', 'contents.commitFiles', 'threads.create', 'threads.get'] as const
@@ -134,14 +143,15 @@ export const findMergeOn = (forge: DeliveryForge, number: string) =>
 /**
  * Merges the ChangeRequest at `head`, rebased onto its target first where `rebase` allows; a refusal that leaves the
  * target as it was is a `conflict` with its reason, even once the source is rebased, and a head that is neither `head`
- * nor `head` rebased by then is `moved`.
+ * nor `head` rebased by then is `moved`. An answer it cannot read, such as GitLab's while it computes a merge request's
+ * diff, has it read the ChangeRequest and try again.
  */
 export const mergeOn = (
   forge: DeliveryForge,
   number: string,
   head: string | undefined,
   rebase: boolean,
-  retries: Omit<Parameters<DeliveryForge['mergeWhenReady']>[1], 'rebase'> = {}
+  retries: Omit<NonNullable<Parameters<DeliveryForge['mergeWhenReady']>[1]>, 'rebase'> = {}
 ) =>
   Effect.gen(function* () {
     const request = yield* readWithTarget(forge, number)
@@ -191,6 +201,11 @@ export const mergeOn = (
       ...(merged.head.toLowerCase() === pinned.toLowerCase() ? undefined : { rebasedTo: merged.head })
     }
   }).pipe(
+    Effect.retry({
+      while: isUnreadableAnswer,
+      times: unreadableAnswerRetries,
+      schedule: Schedule.spaced(retries.pause ?? '2 seconds')
+    }),
     Effect.catch(error => {
       const reason = mergeRefusal(error)
 

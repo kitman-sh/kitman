@@ -12358,6 +12358,71 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
+  // KIT-941: a plan's resume is not refused because a Build it called failed and a retry of that Build took its branch.
+  it.live(
+    'resumes a Run from its failed merge while a Run outside it works the branch of a Child Run that failed',
+    () =>
+      Effect.gen(function* () {
+        const parent = yield* run(admit())
+        const lease = leaseOf(yield* run(claimRun(parent.id)))
+        const merge = 'merge_change_request/merge'
+
+        const child = yield* run(
+          withStore(store =>
+            store.admitChild(lease, { step: 'built', loop: loopSlug, input: {}, deferredName: 'call/built' })
+          )
+        )
+
+        const failRun = (runId: string) =>
+          Effect.flatMap(run(claimRun(runId)), claimed =>
+            run(withStore(store => store.finish(leaseOf(claimed), { status: 'failed', failureSummary: 'boom' })))
+          )
+
+        yield* failRun(child.runId)
+        yield* run(
+          withStore(store =>
+            store.recordActivity(lease, {
+              name: merge,
+              attempt: 1,
+              exit: journalFailure(
+                JournalStepFailed.make({ step: 'merge', reason: 'MALFORMED_PROVIDER_RESPONSE: incomplete' })
+              )
+            })
+          )
+        )
+        yield* run(withStore(store => store.finish(lease, { status: 'failed', failureSummary: 'merge failed' })))
+
+        const retry = yield* run(admit())
+        const branch = `ticket-${createId()}`
+
+        yield* run(
+          withDb(db =>
+            db
+              .update(runs)
+              .set({ branch })
+              .where(inArray(runs.id, [child.runId, retry.id]))
+          )
+        )
+
+        expect((yield* run(withOperations(operations => operations.resume(parent.id)))).status).toBe('running')
+
+        const statuses = yield* run(
+          withDb(db =>
+            db
+              .select({ id: runs.id, status: runs.status })
+              .from(runs)
+              .where(inArray(runs.id, [child.runId, retry.id]))
+          )
+        )
+
+        expect(Object.fromEntries(statuses.map(row => [row.id, row.status]))).toEqual({
+          [child.runId]: 'failed',
+          [retry.id]: 'running'
+        })
+        expect((yield* run(withStore(store => store.journal(parent.id)))).activities).not.toHaveProperty(`${merge}/1`)
+      })
+  )
+
   it.live('a retry with a steer queues the note for the Step it retries', () =>
     Effect.gen(function* () {
       const admitted = yield* run(admit())
