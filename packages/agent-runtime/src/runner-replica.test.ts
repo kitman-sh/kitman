@@ -23,6 +23,7 @@ import {
   type VerificationPermit,
   type VerificationPermits
 } from './runner-replica'
+import { checksRunningOf, makeChecksUnderWay } from './checks-under-way'
 
 /** A control-plane response failure, shaped like the SDK's client error. */
 class ControlFault extends Data.TaggedError('ControlFault')<{
@@ -1638,6 +1639,236 @@ describe('superviseReplica', () => {
           // The agent Step holds no permit, so the next claim still takes the Verification.
           expect(asked.slice(0, 2)).toEqual([undefined, undefined])
           expect(queued).toEqual([])
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+    })
+  )
+
+  it.effect(
+    'frees the Verification slots of checks that ended while the API connection dropped, and starts a queued check',
+    () =>
+      Effect.gen(function* () {
+        const claimed: string[] = []
+        const checks = makeChecksUnderWay({ idleLimit: '5 minutes' })
+        const processes = new Set<string>()
+        const checksEnd = yield* Deferred.make<void>()
+        const signals = yield* makeReplicaSignals
+        // The renewal of each check's lease sent while the connection is down fails once, then goes through on a retry.
+        let failedRenewals = 0
+
+        // SAFETY: partial WorkUnit fixtures, as above.
+        const queued = ['check-1', 'check-2', 'check-3', 'check-4'].map(
+          id => ({ ...work, id, kind: 'verification' }) as WorkUnit
+        )
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* Effect.forkScoped(
+              superviseReplica({
+                concurrency: Effect.succeed(6),
+                verifications: verificationPermits(Effect.succeed(3)),
+                control: slot => ({
+                  ...idleControl([])(slot),
+                  claim: (_idempotencyKey, options) =>
+                    Effect.sync(() => {
+                      const workUnit = options?.takesVerifications === false ? undefined : queued.shift()
+
+                      if (workUnit !== undefined) claimed.push(workUnit.id)
+
+                      return workUnit === undefined ? {} : { workUnit }
+                    }),
+                  heartbeatWork: () =>
+                    failedRenewals > 0
+                      ? Effect.fail(new ControlFault({ message: 'socket closed' })).pipe(
+                          Effect.ensuring(Effect.sync(() => (failedRenewals -= 1)))
+                        )
+                      : Effect.void
+                }),
+                executor: {
+                  // Each check ends; what its Work Unit sent after it went out on the dropped socket and is never answered.
+                  execute: unit =>
+                    checks.watching(unit.id)(
+                      Effect.andThen(
+                        checks.running(
+                          Effect.acquireUseRelease(
+                            Effect.sync(() => processes.add(unit.id)),
+                            () => Deferred.await(checksEnd),
+                            () => Effect.sync(() => processes.delete(unit.id))
+                          )
+                        ),
+                        Effect.never
+                      )
+                    ),
+                  checksRunning: unit =>
+                    checksRunningOf(checks, workUnitId => Effect.succeed(processes.has(workUnitId)))(unit.id)
+                },
+                signals
+              })
+            )
+            yield* TestClock.testClockWith(clock => clock.adjust(1_000))
+
+            expect(claimed).toEqual(['check-1', 'check-2', 'check-3'])
+
+            // The connection drops while the checks run, and the Runner reconnects at the next renewals.
+            failedRenewals = 3
+            yield* TestClock.testClockWith(clock => clock.adjust(30_000))
+            yield* signals.reconnected
+            yield* TestClock.testClockWith(clock => clock.adjust(10_000))
+            // The checks end later; what each Work Unit sends then is never answered.
+            yield* Deferred.succeed(checksEnd, undefined)
+            yield* TestClock.testClockWith(clock => clock.adjust(240_000))
+            yield* signals.push(WorkAvailable.make({}))
+            yield* TestClock.testClockWith(clock => clock.adjust(5_000))
+
+            expect(processes.size).toBe(0)
+            expect(claimed).not.toContain('check-4')
+
+            // Past the idle limit and the grace, with no restart.
+            yield* TestClock.testClockWith(clock => clock.adjust(120_000))
+            yield* signals.push(WorkAvailable.make({}))
+            yield* TestClock.testClockWith(clock => clock.adjust(5_000))
+
+            expect(claimed).toContain('check-4')
+          })
+        ).pipe(Effect.provide(TestClock.layer()))
+      })
+  )
+
+  /** One verification slot over `queued`, whose Work Units never return and run checks while `checking` says so. */
+  const hangingChecksReplica = (input: {
+    readonly queued: string[]
+    readonly claimed: string[]
+    readonly released: string[]
+    readonly checking: () => boolean
+    readonly failRenewal: () => boolean
+    readonly signals: ReplicaSignals
+  }) =>
+    superviseReplica({
+      slots: ['slot-1'],
+      control: slot => ({
+        ...idleControl([])(slot),
+        claim: () =>
+          Effect.sync(() => {
+            const id = input.queued.shift()
+
+            if (id === undefined) return {}
+            input.claimed.push(id)
+
+            // SAFETY: partial WorkUnit fixtures, as above.
+            return { workUnit: { ...work, id, kind: 'verification' } as WorkUnit }
+          }),
+        heartbeatWork: () =>
+          input.failRenewal() ? Effect.fail(new ControlFault({ message: 'socket closed' })) : Effect.void,
+        release: workUnitId => Effect.sync(() => input.released.push(workUnitId))
+      }),
+      // Read when called, so the replica must ask again at each probe.
+      executor: { execute: () => Effect.never, checksRunning: () => Effect.succeed(input.checking()) },
+      signals: input.signals
+    })
+
+  it.effect('keeps the slot of work whose checks still run, or run again soon, after a reconnection', () =>
+    Effect.gen(function* () {
+      const claimed: string[] = []
+      const released: string[] = []
+      const signals = yield* makeReplicaSignals
+      let checking = true
+      let failures = 0
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            hangingChecksReplica({
+              queued: ['check-1', 'check-2'],
+              claimed,
+              released,
+              checking: () => checking,
+              failRenewal: () => failures-- > 0,
+              signals
+            })
+          )
+          yield* TestClock.testClockWith(clock => clock.adjust(1_000))
+
+          // Its checks still run when the renewal goes through again.
+          failures = 1
+          yield* TestClock.testClockWith(clock => clock.adjust(30_000))
+          // Gone between two checks at the next reconnection, then back within the grace.
+          checking = false
+          yield* signals.reconnected
+          yield* TestClock.testClockWith(clock => clock.adjust(10_000))
+          checking = true
+          yield* TestClock.testClockWith(clock => clock.adjust(300_000))
+
+          expect(released).toEqual([])
+          expect(claimed).toEqual(['check-1'])
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+    })
+  )
+
+  it.effect('gives back work whose checks are gone though the Runner never lost the API, and claims the next', () =>
+    Effect.gen(function* () {
+      const claimed: string[] = []
+      const released: string[] = []
+      const signals = yield* makeReplicaSignals
+      let checking = true
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            hangingChecksReplica({
+              queued: ['check-1', 'check-2'],
+              claimed,
+              released,
+              checking: () => checking,
+              failRenewal: () => false,
+              signals
+            })
+          )
+          yield* TestClock.testClockWith(clock => clock.adjust(120_000))
+          expect(released).toEqual([])
+
+          checking = false
+          yield* TestClock.testClockWith(clock => clock.adjust(65_000))
+          yield* signals.push(WorkAvailable.make({}))
+          yield* TestClock.testClockWith(clock => clock.adjust(5_000))
+
+          expect(released).toEqual(['check-1'])
+          expect(claimed).toEqual(['check-1', 'check-2'])
+        })
+      ).pipe(Effect.provide(TestClock.layer()))
+    })
+  )
+
+  it.effect('gives back work whose checks are gone once the signal socket reconnects, and claims the next', () =>
+    Effect.gen(function* () {
+      const claimed: string[] = []
+      const released: string[] = []
+      const signals = yield* makeReplicaSignals
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            hangingChecksReplica({
+              queued: ['check-1', 'check-2'],
+              claimed,
+              released,
+              checking: () => false,
+              failRenewal: () => false,
+              signals
+            })
+          )
+          yield* TestClock.testClockWith(clock => clock.adjust(1_000))
+          yield* signals.reconnected
+          yield* TestClock.testClockWith(clock => clock.adjust(29_000))
+
+          expect(released).toEqual([])
+
+          yield* TestClock.testClockWith(clock => clock.adjust(2_000))
+          yield* signals.push(WorkAvailable.make({}))
+          yield* TestClock.testClockWith(clock => clock.adjust(5_000))
+
+          expect(released).toEqual(['check-1'])
+          expect(claimed).toEqual(['check-1', 'check-2'])
         })
       ).pipe(Effect.provide(TestClock.layer()))
     })

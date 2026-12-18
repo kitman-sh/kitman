@@ -371,6 +371,8 @@ export type StepProcessesValue = {
    * the processes left.
    */
   readonly reapAttempt: (runnerId: string, attemptId: string) => Effect.Effect<readonly StepProcess[]>
+  /** Whether a process the attempt, or the Work Unit of that id, started still runs. */
+  readonly attemptRunning: (runnerId: string, attemptId: string) => Effect.Effect<boolean>
   /** Stops every process any attempt of `runnerId` started, and removes what they created through Docker, as after a crash. */
   readonly reapRunner: (runnerId: string) => Effect.Effect<readonly StepProcess[]>
   /**
@@ -536,6 +538,15 @@ export const makeStepProcesses = (
 
   const none = Effect.succeed<readonly StepProcess[]>([])
 
+  const attemptProcesses = (runnerId: string, attemptId: string) =>
+    finding(
+      [
+        { name: stepAttemptVariable, value: attemptId },
+        { name: workUnitVariable, value: attemptId }
+      ],
+      scopes === undefined ? none : scopes.processes(runnerId, attemptId)
+    )
+
   return {
     scoped: scopes !== undefined,
     contain: (runnerId, attemptId, argv) =>
@@ -549,20 +560,13 @@ export const makeStepProcesses = (
             })
           ),
     reapAttempt: (runnerId, attemptId) =>
-      reap(
-        `attempt ${attemptId}`,
-        finding(
-          [
-            { name: stepAttemptVariable, value: attemptId },
-            { name: workUnitVariable, value: attemptId }
-          ],
-          scopes === undefined ? none : scopes.processes(runnerId, attemptId)
-        )
-      ).pipe(
+      reap(`attempt ${attemptId}`, attemptProcesses(runnerId, attemptId)).pipe(
         Effect.tap(() =>
           labelling.delete(attemptId) ? removeLabelled(stepAttemptDockerLabel(attemptId)) : Effect.void
         )
       ),
+    attemptRunning: (runnerId, attemptId) =>
+      Effect.map(Effect.flatMap(attemptProcesses(runnerId, attemptId), running), alive => alive.length > 0),
     reapRunner: runnerId =>
       reap(
         `runner ${runnerId}`,

@@ -63,20 +63,24 @@ export class RunnerReplicaCancellation extends Data.TaggedError('RunnerReplicaCa
 /** What a Harness spent in a run of a Work Unit, and the model its session named. */
 export type HarnessSpend = { readonly tokens: AttemptTokens; readonly ranModel?: string }
 
+type DeferredWork = {
+  readonly status: 'deferred'
+  readonly crashed?: ProgramCrash
+  readonly tokens?: AttemptTokens
+  readonly ranModel?: string
+}
+
 export type WorkExecutor = {
   /**
    * Deferred means this runner gives the claimed unit back for now, such as a Step parked on a Question; release it
    * unchanged, saying it `crashed` when its program did. Settled means the control plane already recorded the outcome
    * (the agent submitted its Output); report only what its Harness spent.
    */
-  readonly execute: (work: WorkUnit) => Effect.Effect<
+  readonly execute: (
+    work: WorkUnit
+  ) => Effect.Effect<
     | WorkUnitOutcome
-    | {
-        readonly status: 'deferred'
-        readonly crashed?: ProgramCrash
-        readonly tokens?: AttemptTokens
-        readonly ranModel?: string
-      }
+    | DeferredWork
     | { readonly status: 'settled'; readonly tokens?: AttemptTokens; readonly ranModel?: string },
     Error
   >
@@ -84,6 +88,12 @@ export type WorkExecutor = {
   readonly spent?: (workUnitId: string) => Effect.Effect<HarnessSpend | undefined>
   /** Stops every process the Work Unit started; runs once its slot is done with it, however it ended. */
   readonly reap?: (work: WorkUnit) => Effect.Effect<void>
+  /**
+   * False while the Work Unit runs no check process it should, or has run none for too long. Asked afresh periodically
+   * and as the Runner reaches the API again: an execution that has not returned while it stays false is taken as hung,
+   * and its slot freed.
+   */
+  readonly checksRunning?: (work: WorkUnit) => Effect.Effect<boolean>
 }
 
 /**
@@ -151,6 +161,10 @@ export type ReplicaSignals = {
   /** Waits for the Work Unit's agent to record a SessionUpdate after the last wait ended. */
   readonly sessionUpdated: (workUnitId: string) => Effect.Effect<void>
   readonly forget: (workUnitId: string) => Effect.Effect<void>
+  /** Records that the Runner listens to the API again after its connection dropped. */
+  readonly reconnected: Effect.Effect<void>
+  /** Waits for the next reconnection recorded after the wait began. */
+  readonly nextReconnect: Effect.Effect<void>
 }
 
 type SteerNote = { readonly messageId: string; readonly text: string }
@@ -165,6 +179,7 @@ type Mailbox = {
 export const makeReplicaSignals: Effect.Effect<ReplicaSignals> = Effect.sync(() => {
   let generation = 0
   let nextWork = Deferred.makeUnsafe<void>()
+  let reconnect = Deferred.makeUnsafe<void>()
   const stops = new Map<string, Deferred.Deferred<WorkStop>>()
   const mailboxes = new Map<string, Mailbox>()
 
@@ -263,7 +278,13 @@ export const makeReplicaSignals: Effect.Effect<ReplicaSignals> = Effect.sync(() 
       Effect.sync(() => {
         stops.delete(workUnitId)
         mailboxes.delete(workUnitId)
-      })
+      }),
+    reconnected: Effect.sync(() => {
+      const recorded = reconnect
+      reconnect = Deferred.makeUnsafe<void>()
+      Deferred.doneUnsafe(recorded, Exit.void)
+    }),
+    nextReconnect: Effect.suspend(() => Deferred.await(reconnect))
   }
 })
 
@@ -296,6 +317,12 @@ const releaseTimeout = '5 seconds'
  * itself anyway: work that never stops must not hold the slot.
  */
 const leaseEndedStopGrace = Duration.seconds(30)
+
+/** How often a Work Unit is asked whether its checks still run, besides at each reconnection. */
+const checksProbeInterval = Duration.seconds(30)
+
+/** How long a Work Unit's checks may stay gone before it is taken as hung. */
+const checksGoneGrace = Duration.seconds(30)
 
 const retryTransient = <Value, E extends RunnerReplicaError | RunnerReplicaCancellation>(
   effect: Effect.Effect<Value, E>
@@ -335,13 +362,77 @@ export function runReplica(
 
       const lease = leaseInput(work)
 
+      // A renewal that goes through after one failed to reach the API is a reconnection.
+      let renewalFailed = false
+      let renewedAfterFailure = Deferred.makeUnsafe<void>()
+
+      const renew = call('heartbeatWork', () =>
+        control.heartbeatWork(work.id, lease).pipe(
+          Effect.tapError(error =>
+            Effect.sync(() => {
+              if (controlFailureKind(error) === 'transient') renewalFailed = true
+            })
+          )
+        )
+      ).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            if (!renewalFailed) return
+            renewalFailed = false
+            Deferred.doneUnsafe(renewedAfterFailure, Exit.void)
+          })
+        )
+      )
+
+      const nextReconnect = Effect.raceFirst(
+        Effect.suspend(() => {
+          const awaited = renewedAfterFailure
+
+          return Effect.andThen(
+            Deferred.await(awaited),
+            Effect.sync(() => {
+              if (renewedAfterFailure === awaited) renewedAfterFailure = Deferred.makeUnsafe<void>()
+            })
+          )
+        }),
+        signals?.nextReconnect ?? Effect.never
+      )
+
       // Effect's Clock keeps this deterministic under TestClock. The interval
       // is derived from the server-issued lease rather than a local timeout.
       const workHeartbeat = Effect.sleep(heartbeatInterval(work)).pipe(
-        Effect.flatMap(() => call('heartbeatWork', () => control.heartbeatWork(work.id, lease))),
+        Effect.andThen(renew),
         Effect.repeat({ until: heartbeat => heartbeat?.settled === true }),
         Effect.as({ status: 'settled' as const })
       )
+
+      const checksRunning = executor.checksRunning
+
+      const checksGone =
+        checksRunning === undefined
+          ? Effect.succeed(false)
+          : Effect.suspend(() => Effect.map(checksRunning(work), running => !running))
+
+      const hungWithoutChecks =
+        checksRunning === undefined
+          ? Effect.never
+          : Effect.gen(function* () {
+              while (true) {
+                yield* nextReconnect.pipe(
+                  Effect.timeoutOrElse({ duration: checksProbeInterval, orElse: () => Effect.void })
+                )
+
+                if (!(yield* checksGone)) continue
+                yield* Effect.sleep(checksGoneGrace)
+
+                if (!(yield* checksGone)) continue
+                yield* Effect.logWarning('runner_work_checks_gone', { workUnitId: work.id })
+
+                const givenBack: DeferredWork = { status: 'deferred' }
+
+                return givenBack
+              }
+            })
 
       // A pushed stop ends the work at once: a lost lease reports nothing, a cancellation is reported.
       const pushedStop =
@@ -390,7 +481,12 @@ export function runReplica(
               Effect.forkDetach({ startImmediately: true })
             ),
             execution =>
-              restore(Effect.raceFirst(Fiber.join(execution), Effect.raceFirst(workHeartbeat, pushedStop))).pipe(
+              restore(
+                Effect.raceFirst(
+                  Fiber.join(execution),
+                  Effect.raceFirst(workHeartbeat, Effect.raceFirst(pushedStop, hungWithoutChecks))
+                )
+              ).pipe(
                 // A stopping Runner waits for its work to stop.
                 Effect.onInterrupt(() => Fiber.interrupt(execution)),
                 Effect.ensuring(endWork(execution))

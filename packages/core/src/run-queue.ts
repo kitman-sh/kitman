@@ -401,18 +401,20 @@ export interface FullRunner {
   readonly slots: number
   /** The Runs whose Work Units hold its slots. */
   readonly runs: number
+  /** Those of the `runs` the reader may see, named; the rest stay unnamed. */
+  readonly heldBy?: readonly DrainWaitRun[]
   /** Its Verification slots are what is held: the work is a Verification and it runs as many as it may. */
   readonly verifications?: true
 }
+
+/** A full Runner's held slots, with the ids of the Runs that hold them. */
+export type HeldSlots = Omit<FullRunner, 'name' | 'heldBy'> & { readonly runIds: readonly string[] }
 
 /**
  * The slots work could take on a Runner's accepting `replicas` and how many Runs hold them, while every one of them is
  * full as its claim counts it, or undefined while one has room.
  */
-export const slotsHeld = (
-  replicas: readonly ReplicaHolding[],
-  verification: boolean
-): Omit<FullRunner, 'name'> | undefined => {
+export const slotsHeld = (replicas: readonly ReplicaHolding[], verification: boolean): HeldSlots | undefined => {
   const slotsFull = (replica: ReplicaHolding) => replica.slots !== undefined && replica.runs.length >= replica.slots
 
   const verificationsFull = (replica: ReplicaHolding) =>
@@ -429,14 +431,27 @@ export const slotsHeld = (
       : { slots: replica.verificationSlots ?? 0, runs: replica.verificationRuns }
   )
 
+  const runIds = [...new Set(held.flatMap(replica => replica.runs))]
+
   return {
     slots: held.reduce((sum, replica) => sum + replica.slots, 0),
-    runs: new Set(held.flatMap(replica => replica.runs)).size,
+    runs: runIds.length,
+    runIds,
     ...(replicas.some(slotsFull) ? undefined : { verifications: true as const })
   }
 }
 
 const runsWords = (count: number) => `${count} Run${count === 1 ? '' : 's'}`
+
+const holdersWords = (runner: FullRunner) => {
+  const named = runner.heldBy ?? []
+
+  if (named.length === 0) return runsWords(runner.runs)
+
+  const others = runner.runs - named.length
+
+  return `${runsWords(runner.runs)}: ${listed([...named.map(drainWaitRunLabel), ...(others > 0 ? [otherRunsWords(others)] : [])])}`
+}
 
 const slotWords = (runner: FullRunner) =>
   `${runner.slots} ${runner.verifications === true ? 'Verification ' : ''}slot${runner.slots === 1 ? '' : 's'}`
@@ -446,7 +461,7 @@ export const slotsHeldWords = (full: readonly FullRunner[]) =>
   listed(
     full.map(
       runner =>
-        `the ${slotWords(runner)} of Runner "${runner.name}" ${runner.slots === 1 ? 'is' : 'are'} held by ${runsWords(runner.runs)}`
+        `the ${slotWords(runner)} of Runner "${runner.name}" ${runner.slots === 1 ? 'is' : 'are'} held by ${holdersWords(runner)}`
     )
   )
 

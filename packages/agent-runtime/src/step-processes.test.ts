@@ -125,6 +125,25 @@ describe('Step processes', () => {
     })
   )
 
+  it.live('says whether the checks of a Work Unit still run', () =>
+    Effect.gen(function* () {
+      const { table, exit } = fakeTable(
+        [
+          { pid: 21, command: 'bun run test', env: workUnitProcessEnvironment('work-1', {}) },
+          { pid: 23, command: 'bun run test', env: workUnitProcessEnvironment('work-2', {}) }
+        ],
+        []
+      )
+
+      const processes = makeStepProcesses(table, options)
+
+      expect(yield* processes.attemptRunning('runner-1', 'work-1')).toBe(true)
+      exit(21)
+      expect(yield* processes.attemptRunning('runner-1', 'work-1')).toBe(false)
+      expect(yield* processes.attemptRunning('runner-1', 'work-2')).toBe(true)
+    })
+  )
+
   it.live(
     'removes what an attempt created through Docker when it ends, and what a crashed Runner’s attempts left',
     () =>

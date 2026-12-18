@@ -2188,7 +2188,7 @@ contract('Claiming the oldest Run first', () => {
       expect(yield* run(queuedOf(waiting))).toMatchObject([
         {
           position: 1,
-          reason: 'next in line for a free Runner slot; the 1 slot of Runner "One-slot runner" is held by 1 Run'
+          reason: `next in line for a free Runner slot; the 1 slot of Runner "One-slot runner" is held by 1 Run: ${loop}`
         }
       ])
 
@@ -2247,7 +2247,7 @@ contract('Claiming the oldest Run first', () => {
       expect(yield* run(queuedOf(waiting))).toMatchObject([
         {
           position: 1,
-          reason: 'next in line for a free Runner slot; the 1 slot of Runner "One-slot runner" is held by 1 Run'
+          reason: `next in line for a free Runner slot; the 1 slot of Runner "One-slot runner" is held by 1 Run: ${loop}`
         }
       ])
 
@@ -2260,7 +2260,7 @@ contract('Claiming the oldest Run first', () => {
     })
   )
 
-  it.live('counts the Runs holding the Verification slots a queued Verification waits for', () =>
+  it.live('names the Runs holding the Verification slots a queued Verification waits for', () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)
       yield* run(limitReplica(space, 8))
@@ -2283,7 +2283,9 @@ contract('Claiming the oldest Run first', () => {
 
       expect(yield* run(queuedOf(second))).toMatchObject([
         {
-          reason: expect.stringMatching(/; the 1 Verification slot of Runner "One-slot runner" is held by 1 Run$/u)
+          reason: expect.stringMatching(
+            new RegExp(`; the 1 Verification slot of Runner "One-slot runner" is held by 1 Run: ${loop}$`, 'u')
+          )
         }
       ])
     })
@@ -2314,7 +2316,7 @@ contract('Claiming the oldest Run first', () => {
       expect(yield* run(queuedOf(waiting))).toMatchObject([
         {
           position: 1,
-          reason: 'next in line for a free Runner slot; the 1 slot of Runner "One-slot runner" is held by 1 Run'
+          reason: `next in line for a free Runner slot; the 1 slot of Runner "One-slot runner" is held by 1 Run: ${loop}`
         }
       ])
     })
@@ -2346,6 +2348,33 @@ contract('Claiming the oldest Run first', () => {
         {
           updating:
             'Runner "One-slot runner" is draining to update to kitman 0.14.2: it takes no work until 1 other Run finishes, or until 2026-11-28 15:43 UTC'
+        }
+      ])
+    })
+  )
+
+  it.live('counts the Runs holding the slots a queued Run waits for in a private Team it is not in, unnamed', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const elsewhere = yield* run(otherTeam(space))
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, space.teamId))
+        )
+      )
+
+      yield* run(limitReplica(space, 1))
+      const held = yield* run(openRun(space, hoursAgo(2)))
+      yield* run(orchestrate(space, held))
+      yield* run(runner(space).claim())
+      const waiting = yield* run(openRun(space, hoursAgo(1), { teamId: elsewhere }))
+      yield* run(orchestrate(space, waiting, elsewhere))
+
+      expect(yield* run(queuedOf(waiting))).toMatchObject([
+        {
+          position: 1,
+          reason: 'next in line for a free Runner slot; the 1 slot of Runner "One-slot runner" is held by 1 Run'
         }
       ])
     })

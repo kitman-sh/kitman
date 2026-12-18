@@ -68,6 +68,7 @@ import {
   type RunCheckouts
 } from './agent-step-executor'
 import { requireSecretHosts, secretReferences, stepSecretRegistry, type StepSecretRegistry } from './step-secrets'
+import { preparing, type ChecksUnderWay } from './checks-under-way'
 import { deployTag } from './deploy-script'
 import { readTagVersions } from './tag-versions'
 import { readCommitHistory } from './commit-history'
@@ -385,7 +386,8 @@ const checkRunner =
     hostDocker: HostDocker | undefined,
     budget?: VerificationBudget,
     systemdScope?: VerificationSystemdOptions,
-    packageCacheDir?: string
+    packageCacheDir?: string,
+    checksUnderWay?: ChecksUnderWay
   ) =>
   (checkout: string) =>
   ({
@@ -429,27 +431,30 @@ const checkRunner =
         }
 
         const output = onOutput === undefined ? undefined : { onOutput }
+        const asCheck = checksUnderWay?.running ?? (process => process)
 
         if (onHost) {
           const placedDocker = docker === undefined && hostDocker !== undefined ? yield* hostDocker(work.id) : {}
           const argv = wrapArgvWithSystemdBudget(['sh', '-c', command], budget, systemdScope)
 
-          return yield* runProcess(argv, {
-            cwd,
-            extendEnv: false,
-            env: {
-              ...hostEnv,
-              ...(packageCacheDir === undefined ? undefined : runnerPackageCacheEnvironment(packageCacheDir)),
-              ...placedDocker,
-              ...env,
-              TMPDIR: checkTmp,
-              ...(postgres === undefined
-                ? undefined
-                : { POSTGRES_URL: checkPostgresUrl(postgres, '127.0.0.1', postgres.hostPort) })
-            },
-            timeout,
-            ...output
-          })
+          return yield* asCheck(
+            runProcess(argv, {
+              cwd,
+              extendEnv: false,
+              env: {
+                ...hostEnv,
+                ...(packageCacheDir === undefined ? undefined : runnerPackageCacheEnvironment(packageCacheDir)),
+                ...placedDocker,
+                ...env,
+                TMPDIR: checkTmp,
+                ...(postgres === undefined
+                  ? undefined
+                  : { POSTGRES_URL: checkPostgresUrl(postgres, '127.0.0.1', postgres.hostPort) })
+              },
+              timeout,
+              ...output
+            })
+          )
         }
 
         const route = postgresRoute(sandbox.backend, postgres)
@@ -507,6 +512,7 @@ const checkRunner =
                 env: { ...inherited, ...sandboxCommand.env, KITMAN_CHECK_TMPDIR: checkTmp },
                 extendEnv: false
               },
+              process: asCheck,
               unixSockets: [...route.unixSockets, ...daemon.unixSockets],
               ...(sandbox.srtCommand === undefined ? undefined : { srtCommand: sandbox.srtCommand }),
               ...(sandbox.srtStepCommand === undefined ? undefined : { srtStepCommand: sandbox.srtStepCommand }),
@@ -521,6 +527,7 @@ const checkRunner =
               readOnlyPaths: [repositoryClone(sandbox.runner.workRoot, work.repoBinding.id)],
               policy,
               command: { ...sandboxCommand, env: { ...sandboxCommand.env, TMPDIR: checkTmp } },
+              process: asCheck,
               services: [...route.services, ...daemon.services],
               ...(secretRegistry === undefined ? undefined : { secretRegistry })
             })
@@ -724,9 +731,9 @@ export const pipelineDaemon = (services: CheckServices, check: string) =>
 
     const fs = yield* FileSystem.FileSystem
 
-    const started = yield* services
-      .docker({ id: services.id, network: services.network })
-      .pipe(Effect.mapError(error => new ServicesUnavailable({ reason: error.message })))
+    const started = yield* preparing(services.docker({ id: services.id, network: services.network })).pipe(
+      Effect.mapError(error => new ServicesUnavailable({ reason: error.message }))
+    )
 
     const clientDir = yield* tempDirectoryScoped(fs, { prefix: 'kitman-check-docker-' })
 
@@ -1049,7 +1056,7 @@ const startedCheckPostgres = <E, R>(
 
     if (postgresChecks !== undefined && !checks.some(check => postgresChecks.includes(check.name))) return undefined
 
-    const started = yield* checkoutPostgres(worktree, services)
+    const started = yield* preparing(checkoutPostgres(worktree, services))
 
     return started === undefined ? undefined : yield* reachCheckPostgres(started, services, worktree, run)
   })
@@ -1253,7 +1260,7 @@ const runChecks = <E, R>(
               revision,
               setupKey
             })
-        }).pipe(Effect.ignore)
+        }).pipe(preparing, Effect.ignore)
       }
     }
 
@@ -2468,6 +2475,8 @@ export const verificationExecutor =
     readonly hostDocker?: HostDocker
     /** Runner-scoped package manager cache directory shared across checks on the same filesystem. */
     readonly packageCacheDir?: string
+    /** Watches a Verification that runs checks, and each check process it runs while that runs. */
+    readonly checksUnderWay?: ChecksUnderWay
   }) =>
   (work: VerificationWorkUnit) =>
     Effect.gen(function* () {
@@ -2494,7 +2503,8 @@ export const verificationExecutor =
           input.hostDocker,
           input.budget,
           input.systemdScope,
-          input.packageCacheDir
+          input.packageCacheDir,
+          input.checksUnderWay
         )
 
       const checkouts = runCheckouts(input.rootDir, input.gitCredentials)
@@ -2533,368 +2543,397 @@ export const verificationExecutor =
         } satisfies WorkUnitOutcome
       }
 
-      if (work.command !== undefined) {
-        const atBase = yield* commandAtBase(work, work.command, checkouts).pipe(
-          Effect.catch(notStarted(work.command.run))
-        )
+      // Only a Verification that runs a command, a measure or checks is watched: the modes above run no check process.
+      const watched = input.checksUnderWay?.watching(work.id) ?? (execution => execution)
 
-        if ('failed' in atBase) return { status: 'failed', failureSummary: atBase.failed } satisfies WorkUnitOutcome
-
-        const holding = yield* holdProfileConstraints(input.holdConstraints, work, atBase.constraints)
-
-        if ('failed' in holding) return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
-
-        const checkedOut = yield* checkouts
-          .checkout({ runId: work.runId, id: work.id, baseRevision: work.revision }, work.repoBinding)
-          .pipe(
-            Effect.flatMap(head =>
-              Effect.map(
-                Effect.all([runCommand('git', ['-C', head, 'rev-parse', 'HEAD']), treeOf(head)]),
-                ([revision, tree]) => ({ head, ranAt: { revision: revision.trim(), tree, checks: [] } })
-              )
-            ),
-            Effect.map(checkout => ({ checkout })),
-            Effect.catch(notStarted(work.command.run))
-          )
-
-        if ('failed' in checkedOut)
-          return { status: 'failed', failureSummary: checkedOut.failed } satisfies WorkUnitOutcome
-
-        const { head, ranAt } = checkedOut.checkout
-
-        if ('missing' in atBase)
-          return {
-            status: 'completed',
-            evidence: { head: ranAt, commanded: { status: 'missing' } }
-          } satisfies WorkUnitOutcome
-
-        const command = atBase.resolved
-
-        if (command.findsOnly === true)
-          return {
-            status: 'completed',
-            evidence: (yield* commandFileFound(command, head))
-              ? { head: ranAt, deployScriptFound: true }
-              : { head: ranAt, commanded: { status: 'missing' } }
-          } satisfies WorkUnitOutcome
-
-        const sandboxed = input.sandbox?.backend !== undefined
-
-        const revocations =
-          input.revokedSecrets === undefined
-            ? undefined
-            : { revoked: input.revokedSecrets, every: input.revocationEvery ?? '30 seconds' }
-
-        // The API hands a full deploy command only to the Run owner's personal Runner, which deploys as its owner.
-        const deploysAsOwner = input.runsDeployScripts === true && command.run === defaultDeployCommand.name
-        const run = hostedRunner(atBase.network)(head)
-
-        const commanded = yield* runApprovedCommand(
-          work,
-          command,
-          head,
-          sandboxed,
-          deploysAsOwner ? (call: CheckCall) => run({ ...call, runnerGitConfig: true }) : run,
-          input.runFiles,
-          revocations
-        )
-
-        if ('failed' in commanded)
-          return { status: 'failed', failureSummary: commanded.failed } satisfies WorkUnitOutcome
-
-        // A command that failed leaves the Run's branch as it was.
-        const pushed =
-          command.branch === undefined || commanded.result.status !== 'exited' || commanded.result.exitCode !== 0
-            ? undefined
-            : yield* Effect.result(pushCommandChange(checkouts, work, head, command.branch))
-
-        if (pushed !== undefined && Result.isFailure(pushed))
-          return {
-            status: 'failed',
-            failureSummary: redactCredentials(
-              `What ${command.run} changed could not be pushed to ${command.branch}: ${pushed.failure.message}${pushed.failure instanceof BranchConflict ? ` ${unfetchable(pushed.failure)} The command starts again from the same base, so it conflicts again until the branch is settled.` : ''}`
-            ),
-            ...(pushed.failure instanceof BranchConflict ? { failureClass: 'BranchConflict' as const } : undefined)
-          } satisfies WorkUnitOutcome
-
-        // Without it Kitman records the boundary's rules as unchecked, never as passing.
-        const boundary =
-          pushed?.success === undefined || command.runBase === undefined
-            ? undefined
-            : yield* runChange(head, command.runBase).pipe(
-                Effect.catch(error => Effect.as(Effect.logWarning('runner_boundary_unread', error.message), undefined))
+      return yield* watched(
+        Effect.scoped(
+          Effect.gen(function* () {
+            if (work.command !== undefined) {
+              const atBase = yield* commandAtBase(work, work.command, checkouts).pipe(
+                Effect.catch(notStarted(work.command.run))
               )
 
-        return {
-          status: 'completed',
-          evidence: {
-            head: ranAt,
-            commanded: commanded.result,
-            ...(pushed?.success === undefined ? undefined : { pushed: pushed.success }),
-            ...(boundary === undefined ? undefined : { boundary })
-          }
-        } satisfies WorkUnitOutcome
-      }
+              if ('failed' in atBase)
+                return { status: 'failed', failureSummary: atBase.failed } satisfies WorkUnitOutcome
 
-      if (work.measure !== undefined) {
-        const atBase = yield* measureProfileAtBase(work, checkouts)
+              const holding = yield* holdProfileConstraints(input.holdConstraints, work, atBase.constraints)
 
-        if ('failed' in atBase) return { status: 'failed', failureSummary: atBase.failed } satisfies WorkUnitOutcome
+              if ('failed' in holding)
+                return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
 
-        const holding = yield* holdProfileConstraints(input.holdConstraints, work, atBase.constraints)
+              const checkedOut = yield* checkouts
+                .checkout({ runId: work.runId, id: work.id, baseRevision: work.revision }, work.repoBinding)
+                .pipe(
+                  Effect.flatMap(head =>
+                    Effect.map(
+                      Effect.all([runCommand('git', ['-C', head, 'rev-parse', 'HEAD']), treeOf(head)]),
+                      ([revision, tree]) => ({ head, ranAt: { revision: revision.trim(), tree, checks: [] } })
+                    )
+                  ),
+                  Effect.map(checkout => ({ checkout })),
+                  Effect.catch(notStarted(work.command.run))
+                )
 
-        if ('failed' in holding) return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
+              if ('failed' in checkedOut)
+                return { status: 'failed', failureSummary: checkedOut.failed } satisfies WorkUnitOutcome
 
-        const measured = yield* measureRevisions(work, work.measure, checkouts, hostedRunner(atBase.network))
+              const { head, ranAt } = checkedOut.checkout
 
-        const outcome: WorkUnitOutcome =
-          'failed' in measured
-            ? { status: 'failed', failureSummary: measured.failed }
-            : { status: 'completed', evidence: measured.measured }
+              if ('missing' in atBase)
+                return {
+                  status: 'completed',
+                  evidence: { head: ranAt, commanded: { status: 'missing' } }
+                } satisfies WorkUnitOutcome
 
-        return outcome
-      }
+              const command = atBase.resolved
 
-      const atBase = yield* checksAtBase(work, checkouts)
+              if (command.findsOnly === true)
+                return {
+                  status: 'completed',
+                  evidence: (yield* commandFileFound(command, head))
+                    ? { head: ranAt, deployScriptFound: true }
+                    : { head: ranAt, commanded: { status: 'missing' } }
+                } satisfies WorkUnitOutcome
 
-      if ('failed' in atBase) return { status: 'failed', failureSummary: atBase.failed } satisfies WorkUnitOutcome
+              const sandboxed = input.sandbox?.backend !== undefined
 
-      const holding = yield* holdProfileConstraints(input.holdConstraints, work, atBase.constraints)
+              const revocations =
+                input.revokedSecrets === undefined
+                  ? undefined
+                  : { revoked: input.revokedSecrets, every: input.revocationEvery ?? '30 seconds' }
 
-      if ('failed' in holding) return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
+              // The API hands a full deploy command only to the Run owner's personal Runner, which deploys as its owner.
+              const deploysAsOwner = input.runsDeployScripts === true && command.run === defaultDeployCommand.name
+              const run = hostedRunner(atBase.network)(head)
 
-      const resolved = yield* (input.resolveChecks ?? unresolvedChecks)(work, atBase.profile)
+              const commanded = yield* runApprovedCommand(
+                work,
+                command,
+                head,
+                sandboxed,
+                deploysAsOwner ? (call: CheckCall) => run({ ...call, runnerGitConfig: true }) : run,
+                input.runFiles,
+                revocations
+              )
 
-      if ('refused' in resolved) return { status: 'failed', failureSummary: resolved.refused } satisfies WorkUnitOutcome
+              if ('failed' in commanded)
+                return { status: 'failed', failureSummary: commanded.failed } satisfies WorkUnitOutcome
 
-      const { checks } = resolved
-      const checkedWork = withHosts(work, atBase.network ?? [])
-      const runChecksIn = hostedRunner(atBase.network ?? [])
+              // A command that failed leaves the Run's branch as it was.
+              const pushed =
+                command.branch === undefined || commanded.result.status !== 'exited' || commanded.result.exitCode !== 0
+                  ? undefined
+                  : yield* Effect.result(pushCommandChange(checkouts, work, head, command.branch))
 
-      const checkSecrets: CheckSecrets = {
-        values: resolved.secretValues ?? {},
-        destinations: resolved.secretDestinations ?? {},
-        sandboxed: input.sandbox?.backend !== undefined
-      }
+              if (pushed !== undefined && Result.isFailure(pushed))
+                return {
+                  status: 'failed',
+                  failureSummary: redactCredentials(
+                    `What ${command.run} changed could not be pushed to ${command.branch}: ${pushed.failure.message}${pushed.failure instanceof BranchConflict ? ` ${unfetchable(pushed.failure)} The command starts again from the same base, so it conflicts again until the branch is settled.` : ''}`
+                  ),
+                  ...(pushed.failure instanceof BranchConflict
+                    ? { failureClass: 'BranchConflict' as const }
+                    : undefined)
+                } satisfies WorkUnitOutcome
 
-      const keep =
-        input.runFiles === undefined ? undefined : checkFileKeeper(work, input.runFiles.client, input.runFiles.storage)
+              // Without it Kitman records the boundary's rules as unchecked, never as passing.
+              const boundary =
+                pushed?.success === undefined || command.runBase === undefined
+                  ? undefined
+                  : yield* runChange(head, command.runBase).pipe(
+                      Effect.catch(error =>
+                        Effect.as(Effect.logWarning('runner_boundary_unread', error.message), undefined)
+                      )
+                    )
 
-      const keeper = (prefix: string) => (keep === undefined ? undefined : { keep, prefix })
+              return {
+                status: 'completed',
+                evidence: {
+                  head: ranAt,
+                  commanded: commanded.result,
+                  ...(pushed?.success === undefined ? undefined : { pushed: pushed.success }),
+                  ...(boundary === undefined ? undefined : { boundary })
+                }
+              } satisfies WorkUnitOutcome
+            }
 
-      const head = yield* checkouts.checkout(
-        { runId: work.runId, id: work.id, baseRevision: work.revision },
-        work.repoBinding
-      )
+            if (work.measure !== undefined) {
+              const atBase = yield* measureProfileAtBase(work, checkouts)
 
-      const baselineAt = (baseRevision?: string) =>
-        checkouts.checkout(
-          {
-            runId: work.runId,
-            id: `${work.id}-baseline`,
-            ...(baseRevision === undefined ? undefined : { baseRevision })
-          },
-          work.repoBinding,
-          undefined,
-          { removeOnClose: true }
-        )
+              if ('failed' in atBase)
+                return { status: 'failed', failureSummary: atBase.failed } satisfies WorkUnitOutcome
 
-      // A pipeline reports its head alone; the agent that fixes a failure compares it with the target itself.
-      const pipelineOnly = checks.every(check => check.pipeline === true)
+              const holding = yield* holdProfileConstraints(input.holdConstraints, work, atBase.constraints)
 
-      // A branch merged and deleted since the Run began leaves the default branch to compare with.
-      const baseline = pipelineOnly ? head : yield* baselineAt(work.baseline).pipe(Effect.catch(() => baselineAt()))
+              if ('failed' in holding)
+                return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
 
-      if (checks.some(check => check.pipeline === true))
-        yield* ownRepository(
-          head,
-          repositoryClone(input.rootDir, work.repoBinding.id),
-          work.repoBinding.defaultTargetBranch
-        )
+              const measured = yield* measureRevisions(work, work.measure, checkouts, hostedRunner(atBase.network))
 
-      const headTree = yield* treeOf(head)
-      const baselineTree = yield* treeOf(baseline)
-      const trees = headTree === baselineTree ? [headTree] : [headTree, baselineTree]
-      const known = yield* input.known(work, trees)
+              const outcome: WorkUnitOutcome =
+                'failed' in measured
+                  ? { status: 'failed', failureSummary: measured.failed }
+                  : { status: 'completed', evidence: measured.measured }
 
-      const sandbox = input.sandbox
+              return outcome
+            }
 
-      const checkNetwork =
-        sandbox === undefined || sandbox.backend === undefined
-          ? 'open'
-          : checkSandboxPolicy(checkedWork, sandbox, head, cache, [cache], []).network
+            const atBase = yield* checksAtBase(work, checkouts)
 
-      const daemonNetwork = checkNetwork === 'open' ? 'open' : { hosts: checkNetwork.hosts }
+            if ('failed' in atBase) return { status: 'failed', failureSummary: atBase.failed } satisfies WorkUnitOutcome
 
-      const services = (id: string): CheckServices => ({
-        id,
-        backend: input.sandbox?.backend,
-        platform: (input.sandbox?.backend === 'srt' ? input.sandbox.platform : undefined) ?? process.platform,
-        postgres: input.postgres,
-        docker: input.docker,
-        network: daemonNetwork,
-        secrets: checkSecrets,
-        ...(atBase.postgresChecks === undefined ? undefined : { postgresChecks: atBase.postgresChecks })
-      })
+            const holding = yield* holdProfileConstraints(input.holdConstraints, work, atBase.constraints)
 
-      const onServices = atBase.postgresChecks ?? (yield* checksOnServices(head))
+            if ('failed' in holding)
+              return { status: 'failed', failureSummary: holding.failed } satisfies WorkUnitOutcome
 
-      const usesServices = (check: { readonly name: string; readonly command: string }) =>
-        checks.some(
-          entry =>
-            entry.name === check.name &&
-            entry.command === check.command &&
-            entry.pipeline !== true &&
-            onServices.includes(entry.name)
-        )
+            const resolved = yield* (input.resolveChecks ?? unresolvedChecks)(work, atBase.profile)
 
-      const comparable = headTree !== baselineTree
+            if ('refused' in resolved)
+              return { status: 'failed', failureSummary: resolved.refused } satisfies WorkUnitOutcome
 
-      // A failure stored before a fresh service could judge it, as a baseline's is, runs again at the head.
-      const headKnown = known.filter(
-        entry => !(comparable && entry.tree === headTree && entry.unjudgedFailure === true && usesServices(entry))
-      )
+            const { checks } = resolved
+            const checkedWork = withHosts(work, atBase.network ?? [])
+            const runChecksIn = hostedRunner(atBase.network ?? [])
 
-      const warmBaseContext = { repoBindingId: work.repoBinding.id, checkouts }
+            const checkSecrets: CheckSecrets = {
+              values: resolved.secretValues ?? {},
+              destinations: resolved.secretDestinations ?? {},
+              sandboxed: input.sandbox?.backend !== undefined
+            }
 
-      const firstHead = yield* runChecks(
-        head,
-        checks,
-        headTree,
-        headKnown,
-        runChecksIn(head),
-        keeper(''),
-        services(work.id),
-        atBase.setup,
-        warmBaseContext
-      ).pipe(Effect.scoped)
+            const keep =
+              input.runFiles === undefined
+                ? undefined
+                : checkFileKeeper(work, input.runFiles.client, input.runFiles.storage)
 
-      const failedOnPostgres = firstHead.filter(
-        ran => ran.evidence.status === 'failed' && ran.onPostgres && usesServices(ran.evidence)
-      )
+            const keeper = (prefix: string) => (keep === undefined ? undefined : { keep, prefix })
 
-      const sameCheck = (a: { readonly name: string; readonly command: string }) => (b: typeof a) =>
-        a.name === b.name && a.command === b.command
+            const head = yield* checkouts.checkout(
+              { runId: work.runId, id: work.id, baseRevision: work.revision },
+              work.repoBinding
+            )
 
-      // The baseline's evidence of such a failure is run again, for the outcome of each of its tests.
-      const rejudged = (entry: KnownEvidence) =>
-        entry.tree === baselineTree && failedOnPostgres.some(ran => sameCheck(ran.evidence)(entry))
+            const baselineAt = (baseRevision?: string) =>
+              checkouts.checkout(
+                {
+                  runId: work.runId,
+                  id: `${work.id}-baseline`,
+                  ...(baseRevision === undefined ? undefined : { baseRevision })
+                },
+                work.repoBinding,
+                undefined,
+                { removeOnClose: true }
+              )
 
-      // A pipeline check runs at the baseline only where it failed at the head, to tell a failure the baseline shares.
-      const atBaselineToo = checks.filter(
-        check =>
-          check.pipeline !== true ||
-          firstHead.some(ran => ran.evidence.status === 'failed' && sameCheck(ran.evidence)(check))
-      )
+            // A pipeline reports its head alone; the agent that fixes a failure compares it with the target itself.
+            const pipelineOnly = checks.every(check => check.pipeline === true)
 
-      if (comparable && atBaselineToo.some(check => check.pipeline === true))
-        yield* ownRepository(
-          baseline,
-          repositoryClone(input.rootDir, work.repoBinding.id),
-          work.repoBinding.defaultTargetBranch
-        )
+            // A branch merged and deleted since the Run began leaves the default branch to compare with.
+            const baseline = pipelineOnly
+              ? head
+              : yield* baselineAt(work.baseline).pipe(Effect.catch(() => baselineAt()))
 
-      const baselineRan = comparable
-        ? yield* runChecks(
-            baseline,
-            atBaselineToo,
-            baselineTree,
-            known.filter(entry => !rejudged(entry)),
-            runChecksIn(baseline),
-            keeper('baseline-'),
-            services(`${work.id}-baseline`),
-            atBase.setup,
-            warmBaseContext
-          ).pipe(Effect.scoped)
-        : []
+            if (checks.some(check => check.pipeline === true))
+              yield* ownRepository(
+                head,
+                repositoryClone(input.rootDir, work.repoBinding.id),
+                work.repoBinding.defaultTargetBranch
+              )
 
-      const baselineRevision =
-        headTree === baselineTree ? undefined : (yield* runCommand('git', ['-C', baseline, 'rev-parse', 'HEAD'])).trim()
+            const headTree = yield* treeOf(head)
+            const baselineTree = yield* treeOf(baseline)
+            const trees = headTree === baselineTree ? [headTree] : [headTree, baselineTree]
+            const known = yield* input.known(work, trees)
 
-      if (!pipelineOnly)
-        yield* Effect.ignore(
-          checkouts.removeWorktree({ runId: work.runId, id: `${work.id}-baseline` }, work.repoBinding)
-        )
+            const sandbox = input.sandbox
 
-      const headRevision = (yield* runCommand('git', ['-C', head, 'rev-parse', 'HEAD'])).trim()
+            const checkNetwork =
+              sandbox === undefined || sandbox.backend === undefined
+                ? 'open'
+                : checkSandboxPolicy(checkedWork, sandbox, head, cache, [cache], []).network
 
-      /** The check run once more at the head's revision, in a clean checkout with a fresh install and service. */
-      const onFreshService = (check: VerificationWorkUnit['checks'][number], attempt: number, onPostgres: boolean) =>
-        Effect.gen(function* () {
-          const worktree = yield* checkouts.checkout(
-            { runId: work.runId, id: `${work.id}-rerun`, baseRevision: headRevision },
-            work.repoBinding,
-            undefined,
-            { removeOnClose: true }
-          )
+            const daemonNetwork = checkNetwork === 'open' ? 'open' : { hosts: checkNetwork.hosts }
 
-          const run = runChecksIn(worktree)
-          const fresh = services(`${work.id}-rerun-${attempt}`)
+            const services = (id: string): CheckServices => ({
+              id,
+              backend: input.sandbox?.backend,
+              platform: (input.sandbox?.backend === 'srt' ? input.sandbox.platform : undefined) ?? process.platform,
+              postgres: input.postgres,
+              docker: input.docker,
+              network: daemonNetwork,
+              secrets: checkSecrets,
+              ...(atBase.postgresChecks === undefined ? undefined : { postgresChecks: atBase.postgresChecks })
+            })
 
-          yield* installIn(worktree, run, atBase.setup)
-          const postgres = yield* startedCheckPostgres(worktree, fresh, run, [check])
+            const onServices = atBase.postgresChecks ?? (yield* checksOnServices(head))
 
-          return postgres === undefined && onPostgres
-            ? undefined
-            : yield* runCheck(worktree, check, run, keeper('rerun-'), fresh, postgres)
-        }).pipe(Effect.scoped)
+            const usesServices = (check: { readonly name: string; readonly command: string }) =>
+              checks.some(
+                entry =>
+                  entry.name === check.name &&
+                  entry.command === check.command &&
+                  entry.pipeline !== true &&
+                  onServices.includes(entry.name)
+              )
 
-      const headChecks = yield* Effect.forEach(firstHead, (ran, index) =>
-        Effect.gen(function* () {
-          const check = checks.find(sameCheck(ran.evidence))
-          const atBaseline = baselineRan.find(other => sameCheck(other.evidence)(ran.evidence))
+            const comparable = headTree !== baselineTree
 
-          if (check === undefined) return ran.evidence
+            // A failure stored before a fresh service could judge it, as a baseline's is, runs again at the head.
+            const headKnown = known.filter(
+              entry => !(comparable && entry.tree === headTree && entry.unjudgedFailure === true && usesServices(entry))
+            )
 
-          const judgesFailure =
-            atBaseline !== undefined && failedOnPostgres.includes(ran) && passedAtBaseline(ran, atBaseline)
+            const warmBaseContext = { repoBindingId: work.repoBinding.id, checkouts }
 
-          // A suite whose setup failed at the baseline too, or whose tests it skipped all, leaves the gate as it is.
-          const setupFailed =
-            comparable && check.pipeline !== true && ran.evidence.status === 'failed'
-              ? failedInSetup(ran).filter(suite => {
-                  const before = atBaseline === undefined ? undefined : outcomeIn(atBaseline.statuses, suite)
+            const firstHead = yield* runChecks(
+              head,
+              checks,
+              headTree,
+              headKnown,
+              runChecksIn(head),
+              keeper(''),
+              services(work.id),
+              atBase.setup,
+              warmBaseContext
+            ).pipe(Effect.scoped)
 
-                  return before !== 'failed' && before !== 'skipped'
-                })
+            const failedOnPostgres = firstHead.filter(
+              ran => ran.evidence.status === 'failed' && ran.onPostgres && usesServices(ran.evidence)
+            )
+
+            const sameCheck = (a: { readonly name: string; readonly command: string }) => (b: typeof a) =>
+              a.name === b.name && a.command === b.command
+
+            // The baseline's evidence of such a failure is run again, for the outcome of each of its tests.
+            const rejudged = (entry: KnownEvidence) =>
+              entry.tree === baselineTree && failedOnPostgres.some(ran => sameCheck(ran.evidence)(entry))
+
+            // A pipeline check runs at the baseline only where it failed at the head, to tell a failure the baseline shares.
+            const atBaselineToo = checks.filter(
+              check =>
+                check.pipeline !== true ||
+                firstHead.some(ran => ran.evidence.status === 'failed' && sameCheck(ran.evidence)(check))
+            )
+
+            if (comparable && atBaselineToo.some(check => check.pipeline === true))
+              yield* ownRepository(
+                baseline,
+                repositoryClone(input.rootDir, work.repoBinding.id),
+                work.repoBinding.defaultTargetBranch
+              )
+
+            const baselineRan = comparable
+              ? yield* runChecks(
+                  baseline,
+                  atBaselineToo,
+                  baselineTree,
+                  known.filter(entry => !rejudged(entry)),
+                  runChecksIn(baseline),
+                  keeper('baseline-'),
+                  services(`${work.id}-baseline`),
+                  atBase.setup,
+                  warmBaseContext
+                ).pipe(Effect.scoped)
               : []
 
-          if (!judgesFailure && setupFailed.length === 0) return ran.evidence
+            const baselineRevision =
+              headTree === baselineTree
+                ? undefined
+                : (yield* runCommand('git', ['-C', baseline, 'rev-parse', 'HEAD'])).trim()
 
-          const again = yield* onFreshService(check, index + 1, ran.onPostgres)
+            if (!pipelineOnly)
+              yield* Effect.ignore(
+                checkouts.removeWorktree({ runId: work.runId, id: `${work.id}-baseline` }, work.repoBinding)
+              )
 
-          if (again === undefined) return ran.evidence
+            const headRevision = (yield* runCommand('git', ['-C', head, 'rev-parse', 'HEAD'])).trim()
 
-          return judgesFailure
-            ? afterFreshService(ran, again)
-            : afterFreshService(ran, again, { reported: setupFailed, printed: [] })
-        })
-      )
+            /** The check run once more at the head's revision, in a clean checkout with a fresh install and service. */
+            const onFreshService = (
+              check: VerificationWorkUnit['checks'][number],
+              attempt: number,
+              onPostgres: boolean
+            ) =>
+              Effect.gen(function* () {
+                const worktree = yield* checkouts.checkout(
+                  { runId: work.runId, id: `${work.id}-rerun`, baseRevision: headRevision },
+                  work.repoBinding,
+                  undefined,
+                  { removeOnClose: true }
+                )
 
-      const baselineChecks = baselineRan
-        .filter(ran => !known.some(entry => entry.tree === baselineTree && sameCheck(ran.evidence)(entry)))
-        .map(ran => ran.evidence)
+                const run = runChecksIn(worktree)
+                const fresh = services(`${work.id}-rerun-${attempt}`)
 
-      return {
-        status: 'completed',
-        evidence: {
-          // The commit checked, which a branch name asked for would no longer name once the branch moves.
-          head: {
-            revision: headRevision,
-            tree: headTree,
-            checks: headChecks
-          },
-          ...(baselineRevision === undefined
-            ? undefined
-            : {
-                baseline: {
-                  revision: baselineRevision,
-                  tree: baselineTree,
-                  checks: baselineChecks
-                }
+                yield* installIn(worktree, run, atBase.setup)
+                const postgres = yield* startedCheckPostgres(worktree, fresh, run, [check])
+
+                return postgres === undefined && onPostgres
+                  ? undefined
+                  : yield* runCheck(worktree, check, run, keeper('rerun-'), fresh, postgres)
+              }).pipe(Effect.scoped)
+
+            const headChecks = yield* Effect.forEach(firstHead, (ran, index) =>
+              Effect.gen(function* () {
+                const check = checks.find(sameCheck(ran.evidence))
+                const atBaseline = baselineRan.find(other => sameCheck(other.evidence)(ran.evidence))
+
+                if (check === undefined) return ran.evidence
+
+                const judgesFailure =
+                  atBaseline !== undefined && failedOnPostgres.includes(ran) && passedAtBaseline(ran, atBaseline)
+
+                // A suite whose setup failed at the baseline too, or whose tests it skipped all, leaves the gate as it is.
+                const setupFailed =
+                  comparable && check.pipeline !== true && ran.evidence.status === 'failed'
+                    ? failedInSetup(ran).filter(suite => {
+                        const before = atBaseline === undefined ? undefined : outcomeIn(atBaseline.statuses, suite)
+
+                        return before !== 'failed' && before !== 'skipped'
+                      })
+                    : []
+
+                if (!judgesFailure && setupFailed.length === 0) return ran.evidence
+
+                const again = yield* onFreshService(check, index + 1, ran.onPostgres)
+
+                if (again === undefined) return ran.evidence
+
+                return judgesFailure
+                  ? afterFreshService(ran, again)
+                  : afterFreshService(ran, again, { reported: setupFailed, printed: [] })
               })
-        }
-      } satisfies WorkUnitOutcome
+            )
+
+            const baselineChecks = baselineRan
+              .filter(ran => !known.some(entry => entry.tree === baselineTree && sameCheck(ran.evidence)(entry)))
+              .map(ran => ran.evidence)
+
+            return {
+              status: 'completed',
+              evidence: {
+                // The commit checked, which a branch name asked for would no longer name once the branch moves.
+                head: {
+                  revision: headRevision,
+                  tree: headTree,
+                  checks: headChecks
+                },
+                ...(baselineRevision === undefined
+                  ? undefined
+                  : {
+                      baseline: {
+                        revision: baselineRevision,
+                        tree: baselineTree,
+                        checks: baselineChecks
+                      }
+                    })
+              }
+            } satisfies WorkUnitOutcome
+          })
+        )
+      )
     }).pipe(
       Effect.catchTags({
         InstallFailed: error => Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: error.message }),

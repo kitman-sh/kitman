@@ -469,6 +469,30 @@ describe('work waiting for a slot every Runner able to run it holds', () => {
       ])
     ).toBe('next in line for a free Runner slot; the 2 Verification slots of Runner "mk-desktop" are held by 2 Runs')
   })
+
+  test('names the Runs holding the slots that the reader may see, and counts the rest', () => {
+    expect(
+      reasonWithSlotsHeld('next in line for a free Runner slot', [
+        {
+          name: 'mk-desktop',
+          slots: 3,
+          runs: 3,
+          heldBy: [
+            { runId: 'run-1', loopId: 'build', taskKey: 'KIT-974' },
+            { runId: 'run-2', loopId: 'land' }
+          ],
+          verifications: true
+        }
+      ])
+    ).toBe(
+      'next in line for a free Runner slot; the 3 Verification slots of Runner "mk-desktop" are held by 3 Runs: KIT-974 build, land and 1 other Run'
+    )
+    expect(
+      reasonWithSlotsHeld('next in line for a free Runner slot', [
+        { name: 'laptop', slots: 1, runs: 1, heldBy: [{ runId: 'run-1', loopId: 'build', taskKey: 'KIT-981' }] }
+      ])
+    ).toBe('next in line for a free Runner slot; the 1 slot of Runner "laptop" is held by 1 Run: KIT-981 build')
+  })
 })
 
 describe('the slots of a Runner that work could take, while its accepting replicas have none free', () => {
@@ -484,7 +508,11 @@ describe('the slots of a Runner that work could take, while its accepting replic
   })
 
   test('counts each replica as full on its own, and the distinct Runs across them', () => {
-    expect(slotsHeld([replica(2, ['a', 'b']), replica(1, ['a'])], false)).toEqual({ slots: 3, runs: 2 })
+    expect(slotsHeld([replica(2, ['a', 'b']), replica(1, ['a'])], false)).toEqual({
+      slots: 3,
+      runs: 2,
+      runIds: ['a', 'b']
+    })
   })
 
   test('is undefined while one replica has room, though another holds more than a lowered limit', () => {
@@ -499,12 +527,13 @@ describe('the slots of a Runner that work could take, while its accepting replic
   test('counts a Verification held back by the Verifications its replicas run, but not other work', () => {
     const verifying = replica(8, ['a', 'b', 'c'], { verificationSlots: 2, verificationRuns: ['a', 'b'] })
 
-    expect(slotsHeld([verifying], true)).toEqual({ slots: 2, runs: 2, verifications: true })
+    expect(slotsHeld([verifying], true)).toEqual({ slots: 2, runs: 2, runIds: ['a', 'b'], verifications: true })
     expect(slotsHeld([verifying], false)).toBeUndefined()
     expect(slotsHeld([{ ...verifying, verificationRuns: ['a'] }], true)).toBeUndefined()
     expect(slotsHeld([replica(3, ['a', 'b', 'c'], { verificationSlots: 2, verificationRuns: ['a'] })], true)).toEqual({
       slots: 3,
-      runs: 3
+      runs: 3,
+      runIds: ['a', 'b', 'c']
     })
   })
 })

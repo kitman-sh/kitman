@@ -34,6 +34,7 @@ import { runCommand } from './command'
 import { dockerContainerRunner, type ContainerRun, type ContainerRunner } from './docker-sandbox'
 import { dockerCheckDaemon, type StartCheckDocker } from './check-docker'
 import { CheckPostgresUnavailable, type StartCheckPostgres } from './check-postgres'
+import { makeChecksUnderWay } from './checks-under-way'
 import { freePort, lateDockerDaemon, portOf } from './half-close.test-support'
 import { commandHostProbe, probeSandboxHost } from './sandbox-host'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
@@ -918,6 +919,40 @@ describe('verificationExecutor', () => {
 
       expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'installed', status: 'passed' }])
       expect(outcome.evidence?.baseline?.checks).toMatchObject([{ name: 'installed', status: 'passed' }])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('watches a Verification while it runs, with a check under way only while a check process runs', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const host = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const checks = makeChecksUnderWay()
+      const unit = work(host.origin, host.revision)
+      const whileChecking: string[] = []
+      const whileLookingUp: string[] = []
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.map(checks.state(unit.id), state => (whileLookingUp.push(state), [])),
+        checksUnderWay: {
+          ...checks,
+          running: process =>
+            checks.running(
+              Effect.andThen(
+                Effect.flatMap(checks.state(unit.id), state => Effect.sync(() => whileChecking.push(state))),
+                process
+              )
+            )
+        }
+      })(unit)
+
+      expect(outcome.evidence?.head.checks).toHaveLength(3)
+      expect(whileChecking.length).toBeGreaterThanOrEqual(3)
+      expect(new Set(whileChecking)).toEqual(new Set(['running']))
+      expect(whileLookingUp.length).toBeGreaterThan(0)
+      expect(new Set(whileLookingUp)).toEqual(new Set(['idle']))
+      expect(yield* checks.state(unit.id)).toBe('unwatched')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 

@@ -1,5 +1,5 @@
 import { toIso } from '@kitman/core/time'
-import { type RunnerSignal, RunSettled, UpdateAvailable } from '@kitman/live/rpc/runner'
+import { type RunnerSignal, RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import type { AgentStepWorkUnit, RunFileRecord, TranscriptAppendEntry, WorkUnitHeartbeatResult } from '@kitman/core'
@@ -3035,6 +3035,64 @@ describe('agentStepExecutor', () => {
 
       yield* Deferred.await(reconnected).pipe(Effect.timeout('5 seconds'))
       expect(listens).toBe(2)
+      yield* Fiber.interrupt(listening)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('tells the replica it reconnected once the API answers a stream opened again, not while it is offline', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const signals = yield* makeReplicaSignals
+      const dropped = yield* Deferred.make<void>()
+      const firstListen = yield* Deferred.make<void>()
+      const offlineTries = yield* Deferred.make<void>()
+      const online = yield* Deferred.make<void>()
+      let listens = 0
+
+      // SAFETY: a test double; listening reads only these.
+      const rpc = {
+        settledCheckpoints: Effect.succeed([]),
+        forgetCheckpoints: () => Effect.void,
+        listen: (_replicaId: string, onSignal: (signal: RunnerSignal) => Effect.Effect<void>) => {
+          listens += 1
+
+          if (listens === 1)
+            return Effect.andThen(
+              Effect.andThen(onSignal(WorkAvailable.make({})), Deferred.succeed(firstListen, undefined)),
+              Effect.andThen(Deferred.await(dropped), Effect.fail(new TestFailure({ message: 'socket closed' })))
+            )
+
+          if (listens <= 4)
+            return Effect.andThen(
+              listens === 4 ? Deferred.succeed(offlineTries, undefined) : Effect.void,
+              Effect.fail(new TestFailure({ message: 'connection refused' }))
+            )
+
+          return Effect.andThen(Deferred.await(online), Effect.andThen(onSignal(WorkAvailable.make({})), Effect.never))
+        }
+      } as never
+
+      const reconnect = yield* Effect.forkChild(signals.nextReconnect)
+
+      const listening = yield* Effect.forkChild(
+        listenForSignals({
+          rpc,
+          runnerReplicaId: 'replica-1',
+          signals,
+          checkouts: runCheckouts(yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })),
+          reconnectAfter: '1 millis'
+        })
+      )
+
+      yield* Deferred.await(firstListen).pipe(Effect.timeout('5 seconds'))
+      expect(reconnect.pollUnsafe()).toBeUndefined()
+
+      yield* Deferred.succeed(dropped, undefined)
+      yield* Deferred.await(offlineTries).pipe(Effect.timeout('5 seconds'))
+      expect(reconnect.pollUnsafe()).toBeUndefined()
+
+      yield* Deferred.succeed(online, undefined)
+      yield* Fiber.join(reconnect).pipe(Effect.timeout('5 seconds'))
       yield* Fiber.interrupt(listening)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )

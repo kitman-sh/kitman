@@ -3083,6 +3083,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       listenForSignals,
       failedWhenUnrun,
       makeReplicaSignals,
+      makeChecksUnderWay,
+      checksRunningOf,
       probeSandboxHost,
       programProcessExecutor,
       removeRunnerTerminals,
@@ -4088,6 +4090,12 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           const machine = hostMachine()
 
+          const checksUnderWay = makeChecksUnderWay()
+
+          const checksRunning = checksRunningOf(checksUnderWay, workUnitId =>
+            stepProcessesBase.attemptRunning(input.runnerId, workUnitId)
+          )
+
           const runVerification = (work: VerificationWorkUnit) => {
             const sandbox = checkSandbox()
             const permitted = work.isolated === true ? verifications.isolated : verifications.shared
@@ -4111,6 +4119,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               budget: currentVerificationBudget(),
               systemdScope: verificationSystemdScope,
               hostDocker,
+              checksUnderWay,
               revokedSecrets: (unit, secrets) =>
                 rpc
                   .heartbeat({ workUnitId: unit.id, lease: leaseOf(unit), secrets: [...secrets] })
@@ -4284,7 +4293,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                       reapedAttempts.delete(work.id)
                         ? Effect.void
                         : Effect.asVoid(stepProcessesBase.reapAttempt(input.runnerId, work.id))
-                    )
+                    ),
+              checksRunning: work => checksRunning(work.id)
             },
             signals
           })

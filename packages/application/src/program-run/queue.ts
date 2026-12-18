@@ -8,7 +8,8 @@ import {
   hostPressureWords,
   updateDrainWords,
   unseenWorkWords,
-  type FullRunner
+  type FullRunner,
+  type HeldSlots
 } from '@kitman/core/run-queue'
 import {
   kitVersions,
@@ -524,7 +525,9 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
 
     const acceptingReplicas = yield* acceptingReplicasOf(db, onlineIds, now)
 
-    const fullRunnersOf = (row: Queued): readonly FullRunner[] => {
+    const fullRunnersOf = (
+      row: Queued
+    ): readonly { readonly id: string; readonly name: string; readonly held: HeldSlots }[] => {
       const need = workNeed(row)
 
       const taking = ableRunners(onlineIn.get(row.workspaceId) ?? [], row, need).filter(runner =>
@@ -534,11 +537,35 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       const full = taking.flatMap(runner => {
         const held = slotsHeld(acceptingReplicas.get(runner.id) ?? [], need.kind === 'verification')
 
-        return held === undefined ? [] : [{ name: runner.name, ...held }]
+        return held === undefined ? [] : [{ id: runner.id, name: runner.name, held }]
       })
 
       return full.length > 0 && full.length === taking.length ? full : []
     }
+
+    // As a claim names its holder: only in the waiting Run's Workspace, and in a private Team only its own.
+    const seenFrom = (work: Queued) => (run: HeldRun) =>
+      run.workspaceId === work.workspaceId && (run.teamId === null || run.teamId === work.teamId || !run.privateTeam)
+
+    const fullOfRow = new Map(
+      queued.flatMap(row => (wanted.has(row.runId) ? [[row.id, fullRunnersOf(row)] as const] : []))
+    )
+
+    const slotHolders = yield* runsHeldBy(
+      db,
+      [...new Set([...fullOfRow.values()].flat().map(runner => runner.id))],
+      now
+    )
+
+    const namedFullRunnersOf = (row: Queued): readonly FullRunner[] =>
+      (fullOfRow.get(row.id) ?? []).map(({ id, name, held: { runIds, ...held } }) => ({
+        name,
+        ...held,
+        heldBy: drainWaits(
+          (slotHolders.get(id) ?? []).filter(run => runIds.includes(run.runId)),
+          seenFrom(row)
+        ).waitingFor
+      }))
 
     for (const row of queued) {
       if (!wanted.has(row.runId)) continue
@@ -567,7 +594,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         workUnitId: row.id,
         rank: row.rank,
         ...placed,
-        reason: withUnseenWork(reasonWithSlotsHeld(placed.reason, fullRunnersOf(row)), unseenBy(row)),
+        reason: withUnseenWork(reasonWithSlotsHeld(placed.reason, namedFullRunnersOf(row)), unseenBy(row)),
         ...(movesUpAt === undefined ? undefined : { movesUpAt: movesUpAt.toISOString() }),
         ...unrunnableOf(row),
         ...(quotaUntil === undefined ? undefined : { quotaUntil })
@@ -618,9 +645,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
 
       const { work } = draining
 
-      // As a claim names its holder: only in the waiting Run's Workspace, and in a private Team only its own.
-      const seen = (run: HeldRun) =>
-        run.workspaceId === work.workspaceId && (run.teamId === null || run.teamId === work.teamId || !run.privateTeam)
+      const seen = seenFrom(work)
 
       return {
         ...entry,

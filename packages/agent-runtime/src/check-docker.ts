@@ -5,6 +5,7 @@ import * as Effect from 'effect/Effect'
 import * as Schedule from 'effect/Schedule'
 import type * as Scope from 'effect/Scope'
 import type { ChildProcessSpawner } from 'effect/process'
+import { preparing } from './checks-under-way'
 import { runCommand } from './command'
 import { publishedPort } from './check-postgres'
 import { EgressProxyImage } from './docker-sandbox'
@@ -407,7 +408,8 @@ export const dockerCheckDaemon =
         Effect.ignore(removeContainers).pipe(
           Effect.andThen(Effect.validate([network, outside], removeNetwork, { discard: true })),
           Effect.retry(Schedule.spaced('2 seconds').pipe(Schedule.upTo({ duration: '3 minutes' }))),
-          Effect.ignore
+          Effect.ignore,
+          preparing
         )
       )
 

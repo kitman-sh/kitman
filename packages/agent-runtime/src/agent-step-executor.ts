@@ -47,6 +47,7 @@ import * as Semaphore from 'effect/Semaphore'
 import { homedir } from 'node:os'
 import { catchUpReport } from './catch-up'
 import { runCommand } from './command'
+import { preparing } from './checks-under-way'
 import { appliedMessage, authorOf, changeSpan, needsNothing, type Git } from './merged-change'
 import { harnessAdapter } from './harness-adapters'
 import { dockerHome } from './docker-sandbox'
@@ -95,6 +96,10 @@ const newSessionId = SecureRandom.SecureRandom.pipe(
  * clone needs about 70 Mbit/s to fit), and one cut short is started again from nothing, so it would never finish.
  */
 const transfer = { timeout: '30 minutes' } as const
+
+/** A git command that reaches the remote, preparing the watched Verification's checks if one runs it. */
+const gitTransfer = (args: readonly string[], env: TransferEnv) =>
+  preparing(runCommand('git', args, { ...transfer, env }))
 
 /**
  * Git's own stall check for an HTTPS remote: a transfer below 1 KB/s for 60 s fails then, not at the 30-minute cap.
@@ -276,21 +281,22 @@ export const runCheckouts = (
         if (origin !== url) yield* runCommand('git', ['-C', directory, 'remote', 'set-url', 'origin', url])
       } else
         yield* throughForgeHiccups(
-          runCommand('git', [...stallLimit, 'clone', '--origin', 'origin', '--no-checkout', url, directory], {
-            ...transfer,
-            env
-          }).pipe(Effect.tapError(() => Effect.ignore(fs.remove(directory, { recursive: true, force: true }))))
+          gitTransfer([...stallLimit, 'clone', '--origin', 'origin', '--no-checkout', url, directory], env).pipe(
+            Effect.tapError(() => Effect.ignore(fs.remove(directory, { recursive: true, force: true })))
+          )
         )
 
       return { directory, env }
     })
 
   const fetch = (directory: string, env: TransferEnv) =>
-    throughForgeHiccups(
-      runCommand('git', ['-C', directory, ...stallLimit, 'fetch', '--prune', 'origin'], { ...transfer, env })
-    )
+    throughForgeHiccups(gitTransfer(['-C', directory, ...stallLimit, 'fetch', '--prune', 'origin'], env))
 
-  const inCloneOf = (repoBinding: RepoBinding) => inClone(repositoryClone(rootDir, repoBinding.id))
+  /** Waiting for the clone counts as preparing too: another attempt may hold it through a long fetch. */
+  const inCloneOf =
+    (repoBinding: RepoBinding) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      preparing(inClone(repositoryClone(rootDir, repoBinding.id))(effect))
 
   /** The replica's clone of the repository, for commands that ask its origin, so not fetched. */
   const clone = (repoBinding: RepoBinding) =>
@@ -403,7 +409,7 @@ export const runCheckouts = (
       const repository = repositoryClone(rootDir, repoBinding.id)
 
       if (yield* fs.exists(repository))
-        yield* Effect.ignore(runCommand('git', ['-C', repository, 'worktree', 'prune'])).pipe(inClone(repository))
+        yield* Effect.ignore(runCommand('git', ['-C', repository, 'worktree', 'prune'])).pipe(inCloneOf(repoBinding))
     })
 
   /** Checks out the attempt's base revision, or the workspace a checkpoint holds, in use until the scope closes. */
@@ -489,10 +495,7 @@ export const runCheckouts = (
 
       // The checkpoint commit's parent is the HEAD the agent had; its tree is the workspace, changes uncommitted.
       yield* throughForgeHiccups(
-        runCommand('git', ['-C', repository, ...noHooks, ...stallLimit, 'fetch', 'origin', checkpoint.ref], {
-          ...transfer,
-          env
-        })
+        gitTransfer(['-C', repository, ...noHooks, ...stallLimit, 'fetch', 'origin', checkpoint.ref], env)
       )
       yield* refuseBehindBranch(repository, work, checkpoint, env)
 
@@ -667,13 +670,9 @@ const deleteRef = (checkouts: RunCheckouts, repoBinding: RepoBinding, ref: strin
     )
 
     if (yield* onOrigin)
-      yield* runCommand(
-        'git',
+      yield* gitTransfer(
         ['-C', repository, ...noHooks, ...stallLimit, 'push', '--no-verify', 'origin', '--delete', ref],
-        {
-          ...transfer,
-          env
-        }
+        env
       ).pipe(
         // Another sweep, here or on another replica, may delete the ref between the check and the push.
         Effect.catch(failed =>
@@ -706,8 +705,18 @@ export const listenForSignals = (input: {
   readonly sweepEvery?: Duration.Input
   /** Called on UpdateAvailable; it must not wait for the update, which waits for the replica's work. */
   readonly update?: (version: string, options: { readonly now: boolean }) => Effect.Effect<void>
-}) =>
-  Effect.gen(function* () {
+}) => {
+  // A stream that opens again after one dropped has reconnected once the API sends it a signal; it sends one at once.
+  let dropped = false
+
+  const reconnected = Effect.suspend(() => {
+    if (!dropped) return Effect.void
+    dropped = false
+
+    return input.signals.reconnected
+  })
+
+  return Effect.gen(function* () {
     const services = yield* Effect.context<
       FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
     >()
@@ -783,14 +792,18 @@ export const listenForSignals = (input: {
     )
 
     yield* input.rpc.listen(input.runnerReplicaId, signal =>
-      isUpdateAvailable(signal)
-        ? (input.update?.(signal.version, { now: signal.now === true }) ?? Effect.void)
-        : isRunSettled(signal)
-          ? reconcileSettled([signal.runId])
-          : input.signals.push(signal)
+      Effect.andThen(
+        reconnected,
+        isUpdateAvailable(signal)
+          ? (input.update?.(signal.version, { now: signal.now === true }) ?? Effect.void)
+          : isRunSettled(signal)
+            ? reconcileSettled([signal.runId])
+            : input.signals.push(signal)
+      )
     )
   }).pipe(
     Effect.scoped,
+    Effect.ensuring(Effect.sync(() => (dropped = true))),
     Effect.catch(error => Effect.logWarning('runner_signals_disconnected', error.message)),
     // A defect reconnects too: this loop is forked, and pushed signals replace polling, so its end would leave the
     // replica deaf to new work, revocations and cancels. A server's Defect frame ends every call on the socket so.
@@ -798,6 +811,7 @@ export const listenForSignals = (input: {
     Effect.andThen(Effect.sleep(input.reconnectAfter)),
     Effect.forever
   )
+}
 
 /** Unmerged porcelain statuses, by what conflicted. */
 const conflictKinds = new Map([
@@ -897,8 +911,7 @@ export const pushWork = (worktree: string, branch: string, step: string, shared:
         `Step ${step}`
       )
 
-    const push = runCommand(
-      'git',
+    const push = gitTransfer(
       [
         '-C',
         worktree,
@@ -910,17 +923,14 @@ export const pushWork = (worktree: string, branch: string, step: string, shared:
         'origin',
         `HEAD:refs/heads/${branch}`
       ],
-      { ...transfer, env }
+      env
     ).pipe(Effect.retry({ schedule: pushRetry, times: 3, while: error => !error.message.includes('[rejected]') }))
 
     // The Run's own branch belongs to the Run, and a retried Step starts again from the Step's base.
     if (!shared) yield* push
     else if (Exit.isFailure(yield* Effect.exit(push))) {
       // Someone pushed to the branch meanwhile: their commits are merged in, and a conflict fails the Step.
-      yield* runCommand('git', ['-C', worktree, ...noHooks, ...stallLimit, 'fetch', 'origin', `refs/heads/${branch}`], {
-        ...transfer,
-        env
-      })
+      yield* gitTransfer(['-C', worktree, ...noHooks, ...stallLimit, 'fetch', 'origin', `refs/heads/${branch}`], env)
       const ours = (yield* git('rev-parse', 'HEAD')).trim()
 
       yield* git(
@@ -1920,7 +1930,7 @@ const stepAttempt =
 
       const fetchCommit = (commit: string) =>
         Effect.flatMap(checkouts.transferEnv(repoBinding), env =>
-          runCommand('git', ['-C', worktree, ...stallLimit, 'fetch', '--quiet', 'origin', commit], { ...transfer, env })
+          gitTransfer(['-C', worktree, ...stallLimit, 'fetch', '--quiet', 'origin', commit], env)
         ).pipe(Effect.ignore)
 
       const applied = applying === undefined ? undefined : yield* applyChange(worktree, applying, fetchCommit)

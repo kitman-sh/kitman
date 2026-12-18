@@ -3,6 +3,7 @@ import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import { runProcess, type OutputSink } from './command'
+import { preparing } from './checks-under-way'
 import { startDockerSandbox, type DockerSandbox, type DockerService } from './docker-sandbox'
 import { dockerSecretProxySocket, startDockerSecretProxy } from './docker-secret-proxy'
 import {
@@ -39,6 +40,8 @@ export type SandboxCommandInput = {
   readonly policy: AgentSandboxPolicy
   readonly command: SandboxCommand
   readonly secretRegistry?: SandboxSecretRegistry
+  /** Wraps the command's own process, once its sandbox is ready. */
+  readonly process?: <A, E, R>(process: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
 } & (
   | {
       readonly backend: 'srt'
@@ -65,6 +68,7 @@ export const runSandboxCommand = (input: SandboxCommandInput) =>
     Effect.gen(function* () {
       const { command, secretRegistry } = input
       const env = { ...input.policy.environment, ...command.env }
+      const asProcess = input.process ?? (process => process)
 
       if (input.backend === 'srt') {
         const { settingsFile } = yield* writeSrtSettings(
@@ -84,14 +88,16 @@ export const runSandboxCommand = (input: SandboxCommandInput) =>
                 command.argv
               )
 
-        return yield* runProcess(argv, {
-          cwd: command.cwd,
-          env,
-          timeout: command.timeout,
-          ...(command.extendEnv === undefined ? undefined : { extendEnv: command.extendEnv }),
-          ...(command.stdin === undefined ? undefined : { stdin: command.stdin }),
-          ...(command.onOutput === undefined ? undefined : { onOutput: command.onOutput })
-        })
+        return yield* asProcess(
+          runProcess(argv, {
+            cwd: command.cwd,
+            env,
+            timeout: command.timeout,
+            ...(command.extendEnv === undefined ? undefined : { extendEnv: command.extendEnv }),
+            ...(command.stdin === undefined ? undefined : { stdin: command.stdin }),
+            ...(command.onOutput === undefined ? undefined : { onOutput: command.onOutput })
+          })
+        )
       }
 
       const configDir = yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-sandbox-' })
@@ -105,26 +111,30 @@ export const runSandboxCommand = (input: SandboxCommandInput) =>
               network: input.policy.network
             })
 
-      const { container } = yield* startDockerSandbox({
-        docker: input.docker,
-        runnerId: input.runnerId,
-        attemptId: input.id,
-        policy: { ...input.policy, writablePaths: [...input.policy.writablePaths, configDir] },
-        workspace: command.cwd,
-        configDir,
-        ...(input.readOnlyPaths === undefined ? undefined : { readOnlyPaths: input.readOnlyPaths }),
-        ...(input.services === undefined ? undefined : { services: input.services }),
-        ...(secretProxy === undefined ? undefined : { secretProxy })
-      })
+      const { container } = yield* preparing(
+        startDockerSandbox({
+          docker: input.docker,
+          runnerId: input.runnerId,
+          attemptId: input.id,
+          policy: { ...input.policy, writablePaths: [...input.policy.writablePaths, configDir] },
+          workspace: command.cwd,
+          configDir,
+          ...(input.readOnlyPaths === undefined ? undefined : { readOnlyPaths: input.readOnlyPaths }),
+          ...(input.services === undefined ? undefined : { services: input.services }),
+          ...(secretProxy === undefined ? undefined : { secretProxy })
+        })
+      )
 
-      return yield* input.docker.containers.exec({
-        container,
-        workdir: command.cwd,
-        env,
-        command: command.argv,
-        timeout: command.timeout,
-        ...(command.stdin === undefined ? undefined : { stdin: command.stdin }),
-        ...(command.onOutput === undefined ? undefined : { onOutput: command.onOutput })
-      })
+      return yield* asProcess(
+        input.docker.containers.exec({
+          container,
+          workdir: command.cwd,
+          env,
+          command: command.argv,
+          timeout: command.timeout,
+          ...(command.stdin === undefined ? undefined : { stdin: command.stdin }),
+          ...(command.onOutput === undefined ? undefined : { onOutput: command.onOutput })
+        })
+      )
     })
   )
