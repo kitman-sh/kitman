@@ -24,6 +24,7 @@ import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { decisionNeeded, type QuestionsPolicy } from '@kitman/core/needs-decision'
 import type { WorkDomain } from '@kitman/core'
 import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
+import { retriedChildStep, retriesFollowed } from '@kitman/core/run-journal'
 import type { MeasurePlan } from '@kitman/core/work-unit'
 import { VerifyResult } from './evidence'
 import { LoopCapabilities } from '@kitman/core/kit-declarations'
@@ -86,7 +87,9 @@ export class ChangeRequestClosed extends Schema.TaggedError<ChangeRequestClosed>
 export class ChildFailed extends Schema.TaggedError<ChildFailed>()('ChildFailed', {
   step: Schema.String,
   loop: Schema.String,
-  reason: Schema.String
+  reason: Schema.String,
+  /** The Child Run that failed, which a person may retry; none when Kitman admitted none. */
+  runId: Schema.optionalKey(Schema.String)
 }) {
   override get message() {
     return `Child Run of "${this.loop}" for Step "${this.step}" failed: ${this.reason}`
@@ -1028,7 +1031,14 @@ export function ask(
   )
 }
 
-export type CallOptions = { readonly constraints?: readonly string[] }
+export type CallOptions = {
+  readonly constraints?: readonly string[]
+  /**
+   * Kitman admits a retry a person starts of this Child Run, once it failed, as this Run's Child Run, which the Run then
+   * awaits with `childRetried` or lets go with `childRetryDropped`.
+   */
+  readonly followsRetries?: boolean
+}
 
 /** A Loop as a caller names it in code, with the schemas its Input and Output encode and decode by. */
 export type TypedLoop<In, Out> = Pick<LoopDefinition<In, Out, unknown>, 'id' | 'input' | 'output'>
@@ -1036,7 +1046,18 @@ export type TypedLoop<In, Out> = Pick<LoopDefinition<In, Out, unknown>, 'id' | '
 /** A Loop named by its id alone, as one read from data. */
 export type LoopById = { readonly id: string; readonly input?: never; readonly output?: never }
 
-const admitChild = (name: string, loop: string, input: Schema.Json, byId: boolean, options?: CallOptions) => {
+const followedRetries = (name: string) =>
+  namedActivity(Activity.make({ name: retriesFollowed(name), error: StepFailed, execute: Effect.void }))
+
+const admitChild = (name: string, loop: string, input: Schema.Json, byId: boolean, options?: CallOptions) =>
+  Effect.gen(function* () {
+    // Journaled before the Child Run starts, so a retry of it is this Run's whenever it fails.
+    if (options?.followsRetries === true) yield* followedRetries(name)
+
+    return yield* launchedChild(name, loop, input, byId, options)
+  })
+
+const launchedChild = (name: string, loop: string, input: Schema.Json, byId: boolean, options?: CallOptions) => {
   const constraints = options?.constraints ?? []
 
   return launch(childDeferred(name), (host, token) =>
@@ -1109,6 +1130,47 @@ export function call<In, Out>(
     })
   )
 }
+
+const retryDeferred = (failed: { readonly step: string; readonly runId: string }) =>
+  childDeferred(retriedChildStep(failed.step, failed.runId))
+
+/**
+ * Awaits the Output of the Run a person starts by retrying `failed`'s Child Run, which Kitman admits as this Run's Child
+ * Run from when this Step awaits it, or from the `call` with `followsRetries` that started it, until this Run settles
+ * or `childRetryDropped` lets it go; a retry started otherwise runs on its own. Starts nothing, so it waits until
+ * someone retries; a retry that fails fails it with ChildFailed naming that retry, which a person may retry in turn.
+ */
+export const childRetried = (name: string, failed: { readonly step: string; readonly runId: string }) =>
+  takeStep(name, 'call', 'call', () =>
+    Effect.gen(function* () {
+      const deferred = retryDeferred(failed)
+
+      // Journals that this Run awaits the retry, which is how Kitman knows to admit one under it.
+      yield* launch(deferred, () => Effect.void)
+
+      return yield* DurableDeferred.await(deferred)
+    })
+  )
+
+/**
+ * Stops awaiting a retry of `failed`'s Child Run that a `first` kept `childRetried` for: a retry Kitman admitted under
+ * this Run is canceled, and a later one runs on its own.
+ */
+export const childRetryDropped = (name: string, failed: { readonly step: string; readonly runId: string }) =>
+  takeStep(name, 'call', 'call', step =>
+    namedActivity(
+      Activity.make({
+        name: `stop/${step}`,
+        error: StepFailed,
+        execute: Effect.flatMap(LoopHost, host =>
+          host.stopLaunches({
+            step,
+            launches: [{ step: retriedChildStep(failed.step, failed.runId), deferredName: retryDeferred(failed).name }]
+          })
+        )
+      })
+    )
+  )
 
 /**
  * Waits for an Event matching `filter`, which is data the control plane matches. A wait on a ChangeRequest's Event

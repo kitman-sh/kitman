@@ -8,7 +8,9 @@ import {
   createId,
   journalEntryBytes,
   journalEntryMaxBytes,
+  JournalChildFailed,
   journalFailure,
+  retriesFollowed,
   JournalOutputInvalid,
   JournalStepFailed,
   journalSuccess,
@@ -37,6 +39,7 @@ import { Answer } from '@kitman/core/question-answer'
 import { currentDate, toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import { decodeJsonStringOption, encodeJsonStringSync } from '@kitman/core/json'
 import {
+  admissionHolds,
   agentHosts,
   approvedVerifications,
   agents,
@@ -52,6 +55,7 @@ import {
   runBoundaries,
   runIntents,
   runJournalActivities,
+  runJournalDeferreds,
   runJudgements,
   runMessages,
   members,
@@ -118,6 +122,7 @@ import { JudgeLauncher } from '@kitman/oversight'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import { PmNotAllowed } from '@kitman/tasks/domain'
 import type { Notifications, TaskProgress } from '@kitman/tasks/application'
+import { AdmissionsHeld } from './admission-hold'
 import { ApplicationError } from './errors'
 import {
   ProgramRunStore,
@@ -151,6 +156,7 @@ import { launchedColumns } from './run-displays'
 import { offerResume } from './program-journal'
 import { pauseIn } from './run-pause'
 import { failedRunner, lossesLimit, recordLoss } from './program-run/lost-runners'
+import { pmTurnLimitMillis } from './program-run/pm-turn'
 import { RunService, RunServiceLive } from './run.service'
 import { makeLocalObjectStorage, ObjectStorage } from './object-storage'
 import { RunFileStore, runFileStoreLayer } from './run-file.store'
@@ -258,6 +264,7 @@ const greeterManifest = {
   input: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
   offers: [
     { id: 'follow-up', title: 'Follow up', loop: followUpSlug },
+    { id: 'retry', title: 'Retry', loop: greeterSlug },
     { id: 'greet-next', title: 'Greet the next one', loop: followUpSlug, from: 'next' }
   ]
 }
@@ -10207,7 +10214,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
       expect(
         (yield* run(withOperations(operations => operations.actions(started.run.id)))).map(action => action.id)
-      ).toEqual(['follow-up'])
+      ).toEqual(['follow-up', 'retry'])
 
       const followed = yield* run(
         withOperations(operations =>
@@ -10422,7 +10429,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
       expect(
         (yield* run(withOperations(operations => operations.actions(started.run.id)))).map(action => action.id)
-      ).toEqual(['follow-up', 'greet-next'])
+      ).toEqual(['follow-up', 'retry', 'greet-next'])
 
       const greeted = yield* run(
         withOperations(operations =>
@@ -10435,6 +10442,194 @@ contract('ProgramRunStore journal against Postgres', () => {
       // The Output's fields the offered Loop declares win over the Run's own Input and branch; the rest are left out.
       expect(next?.inputJson).toMatchObject({ name: 'Ada', branch: 'main' })
       expect(next?.inputJson).not.toHaveProperty('mood')
+    })
+  )
+
+  it.live('admits a retry of a failed Child Run under its parent only while that parent awaits it', () =>
+    Effect.gen(function* () {
+      const claimedLease = (runId: string) =>
+        Effect.gen(function* () {
+          for (let tries = 0; tries < 20; tries++) {
+            const claimed = yield* claim(replicaA)
+
+            if (claimed?.runId === runId) return leaseOf(claimed)
+
+            if (claimed !== undefined) yield* withStore(store => store.suspend(leaseOf(claimed)))
+          }
+
+          return yield* Effect.die(`${runId} not claimed`)
+        })
+
+      const parent = yield* run(start('Ada', { teamId }))
+      const parentLease = yield* run(claimedLease(parent.run.id))
+
+      const failedChild = (name: string, step: string) =>
+        Effect.gen(function* () {
+          const child = yield* run(start(name, { teamId }))
+
+          yield* run(
+            withDb(db =>
+              db
+                .update(runs)
+                .set({ parentRunId: parent.run.id, parentDeferredName: step })
+                .where(eq(runs.id, child.run.id))
+            )
+          )
+          yield* run(
+            Effect.flatMap(claimedLease(child.run.id), lease =>
+              withStore(store =>
+                store.finish(lease, { status: 'failed', failureSummary: 'the Runner lost its workspace' })
+              )
+            )
+          )
+
+          return child.run.id
+        })
+
+      const retry = (from: string) =>
+        withOperations(operations =>
+          operations.action({ runId: from, actionId: 'retry', actor, requestedByUserId: 'user-1' })
+        )
+
+      const placed = (runId: string) =>
+        run(
+          withDb(db =>
+            db
+              .select({ parentRunId: runs.parentRunId, parentDeferredName: runs.parentDeferredName })
+              .from(runs)
+              .where(eq(runs.id, runId))
+          )
+        ).pipe(Effect.map(([row]) => row))
+
+      // What `childRetried` journals when the parent starts awaiting a retry.
+      const awaits = (name: string) =>
+        run(withStore(store => store.recordActivity(parentLease, { name, attempt: 1, exit: journalSuccess(null) })))
+
+      const awaited = (name: string) =>
+        run(
+          withDb(db =>
+            db
+              .select()
+              .from(runJournalDeferreds)
+              .where(and(eq(runJournalDeferreds.runId, parent.run.id), eq(runJournalDeferreds.name, name)))
+          )
+        ).pipe(Effect.map(([row]) => row))
+
+      const stopped = (runId: string) => run(withStore(store => store.stop(runId)))
+      const greeted = yield* failedChild('Grace', 'call/greet')
+      const awaitedAs = `call/greet/retry:${greeted}`
+
+      // A parent that does not await a retry, such as one no Loop of it races, leaves it a Run of its own.
+      const unawaited = yield* run(retry(greeted))
+
+      expect(yield* placed(unawaited.run.id)).toEqual({ parentRunId: null, parentDeferredName: null })
+      yield* stopped(unawaited.run.id)
+
+      yield* awaits(awaitedAs)
+      yield* run(withDb(db => db.insert(admissionHolds).values({ reason: 'cutover', heldBy: 'operator' })))
+
+      const held = yield* run(Effect.flip(retry(greeted)))
+
+      yield* run(withDb(db => db.delete(admissionHolds)))
+      expect(held).toBeInstanceOf(AdmissionsHeld)
+
+      const retried = yield* run(retry(greeted))
+
+      expect(yield* placed(retried.run.id)).toEqual({ parentRunId: parent.run.id, parentDeferredName: awaitedAs })
+
+      yield* run(
+        Effect.flatMap(claimedLease(retried.run.id), lease =>
+          withStore(store => store.finish(lease, { status: 'completed', output: { greeting: 'hi again' } }))
+        )
+      )
+
+      expect((yield* awaited(awaitedAs))?.exitJson).toEqual(journalSuccess({ greeting: 'hi again' }))
+
+      // The parent has its retry, so another one runs on its own.
+      const again = yield* run(retry(greeted))
+
+      expect(yield* placed(again.run.id)).toEqual({ parentRunId: null, parentDeferredName: null })
+      yield* stopped(again.run.id)
+
+      // A parent whose `call` follows retries has one before it awaits it, as a plan does while the rest of a wave builds.
+      const waved = yield* failedChild('Barbara', 'call/greet-wave')
+
+      yield* awaits(retriesFollowed('greet-wave'))
+
+      const early = yield* run(retry(waved))
+
+      expect(yield* placed(early.run.id)).toEqual({
+        parentRunId: parent.run.id,
+        parentDeferredName: `call/greet-wave/retry:${waved}`
+      })
+
+      yield* run(
+        Effect.flatMap(claimedLease(early.run.id), lease =>
+          withStore(store => store.finish(lease, { status: 'failed', failureSummary: 'the tests never passed' }))
+        )
+      )
+
+      // So is a retry of that retry, as the parent asks again with the retry that failed.
+      const retriedAgain = yield* run(retry(early.run.id))
+
+      expect(yield* placed(retriedAgain.run.id)).toEqual({
+        parentRunId: parent.run.id,
+        parentDeferredName: `call/greet-wave/retry:${early.run.id}`
+      })
+      yield* stopped(retriedAgain.run.id)
+
+      // Once the parent stops awaiting a retry, a later one runs on its own.
+      const next = yield* failedChild('Linus', 'call/greet-next')
+      const dropped = `call/greet-next/retry:${next}`
+
+      yield* awaits(dropped)
+      yield* run(withStore(store => store.stopLaunches(parentLease, { step: 'dropped', deferredNames: [dropped] })))
+
+      expect((yield* awaited(dropped))?.exitJson).toEqual(
+        journalFailure(
+          JournalChildFailed.make({
+            step: `greet-next/retry:${next}`,
+            loop: greeterSlug,
+            reason: 'Its "dropped" stopped awaiting a retry'
+          })
+        )
+      )
+
+      // A Run lets go only of retries of its own Child Runs, so it learns nothing of another Run.
+      const other = yield* run(start('Mallory', { teamId }))
+
+      yield* run(withDb(db => db.update(runs).set({ loopId: 'private-loop' }).where(eq(runs.id, other.run.id))))
+
+      const foreign = `call/greet-other/retry:${other.run.id}`
+
+      yield* run(withStore(store => store.stopLaunches(parentLease, { step: 'dropped', deferredNames: [foreign] })))
+
+      expect((yield* awaited(foreign))?.exitJson).toEqual(
+        journalFailure(
+          JournalChildFailed.make({
+            step: `greet-other/retry:${other.run.id}`,
+            loop: parent.run.loopId,
+            reason: 'Its "dropped" stopped awaiting a retry'
+          })
+        )
+      )
+      yield* stopped(other.run.id)
+
+      const late = yield* run(retry(next))
+
+      expect(yield* placed(late.run.id)).toEqual({ parentRunId: null, parentDeferredName: null })
+      yield* stopped(late.run.id)
+
+      // Once its parent settled, nothing awaits a retry, so it starts on its own.
+      const settledNext = yield* failedChild('Ken', 'call/greet-last')
+
+      yield* awaits(`call/greet-last/retry:${settledNext}`)
+      yield* stopped(parent.run.id)
+
+      const detached = yield* run(retry(settledNext))
+
+      expect(yield* placed(detached.run.id)).toEqual({ parentRunId: null, parentDeferredName: null })
+      yield* stopped(detached.run.id)
     })
   )
 
@@ -10472,6 +10667,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
       expect(yield* run(withOperations(operations => operations.actions(started.run.id)))).toEqual([
         { id: 'follow-up', title: 'Follow up', kind: 'offer', loop: followUpSlug },
+        { id: 'retry', title: 'Retry', kind: 'offer', loop: greeterSlug },
         { id: 'greet-next:1', title: 'Greet Ada', kind: 'offer', loop: followUpSlug },
         { id: 'greet-next:3', title: 'Greet the next one', kind: 'offer', loop: followUpSlug }
       ])
@@ -17816,7 +18012,13 @@ contract('ProgramRunStore journal against Postgres', () => {
                 )
 
                 expect((yield* run(questionRow(onPause.question.id)))?.pmTurn).toBe('ended')
+                expect((yield* run(questionRow(onPause.question.id)))?.pmReason).toBe('The PM was paused')
+                expect(yield* run(RunService.use(service => service.getQuestion(onPause.question.id)))).toMatchObject({
+                  pmTurn: 'ended',
+                  pmPassed: { reason: 'The PM was paused' }
+                })
                 expect(yield* waiting(onPause.work.id)).toEqual([['user-1', 'question_waiting', false]])
+                expect(yield* waitingReasons(onPause.work.id)).toEqual(['The PM was paused'])
 
                 const failed = yield* run(drivenMission())
                 const onFail = yield* run(workQuestion(failed.missionId))
@@ -17827,7 +18029,13 @@ contract('ProgramRunStore journal against Postgres', () => {
                 )
 
                 expect((yield* run(questionRow(onFail.question.id)))?.pmTurn).toBe('ended')
+                expect((yield* run(questionRow(onFail.question.id)))?.pmReason).toBe('The PM stopped (failed)')
+                expect(yield* run(RunService.use(service => service.getQuestion(onFail.question.id)))).toMatchObject({
+                  pmTurn: 'ended',
+                  pmPassed: { reason: 'The PM stopped (failed)' }
+                })
                 expect(yield* waiting(onFail.work.id)).toEqual([['user-1', 'question_waiting', false]])
+                expect(yield* waitingReasons(onFail.work.id)).toEqual(['The PM stopped (failed)'])
 
                 const turnedOff = yield* run(drivenMission())
                 const onOff = yield* run(workQuestion(turnedOff.missionId))
@@ -17837,7 +18045,13 @@ contract('ProgramRunStore journal against Postgres', () => {
                 )
 
                 expect((yield* run(questionRow(onOff.question.id)))?.pmTurn).toBe('ended')
+                expect((yield* run(questionRow(onOff.question.id)))?.pmReason).toBe('The PM stopped (canceled)')
+                expect(yield* run(RunService.use(service => service.getQuestion(onOff.question.id)))).toMatchObject({
+                  pmTurn: 'ended',
+                  pmPassed: { reason: 'The PM stopped (canceled)' }
+                })
                 expect(yield* waiting(onOff.work.id)).toEqual([['user-1', 'question_waiting', false]])
+                expect(yield* waitingReasons(onOff.work.id)).toEqual(['The PM stopped (canceled)'])
               })
           )
 
@@ -18228,10 +18442,14 @@ contract('ProgramRunStore journal against Postgres', () => {
 
                 const refusal = 'Passed: Kitman refused its answer: answer_not_accepted: Expected a number'
 
-                yield* run(
+                const passedQuestion = yield* run(
                   withStore(store => store.passTurn(lease, { questionId: passed.question.id, reason: refusal }))
                 )
 
+                expect(passedQuestion).toMatchObject({
+                  pmTurn: 'ended',
+                  pmPassed: { reason: refusal }
+                })
                 expect(yield* run(questionRow(passed.question.id))).toMatchObject({
                   pmTurn: 'ended',
                   pmKind: null,
@@ -18239,11 +18457,17 @@ contract('ProgramRunStore journal against Postgres', () => {
                 })
                 expect(yield* waiting(passed.work.id)).toEqual([['user-1', 'question_waiting', false]])
                 expect(yield* waitingReasons(passed.work.id)).toEqual([refusal])
-                expect(
-                  yield* failure(
+
+                const passAgainError = yield* run(
+                  Effect.flip(
                     withStore(store => store.passTurn(lease, { questionId: passed.question.id, reason: 'Again.' }))
                   )
-                ).toBe('pm_turn_not_open')
+                )
+
+                expect(passAgainError).toMatchObject({
+                  code: 'pm_turn_not_open',
+                  message: expect.stringContaining(refusal)
+                })
                 expect(
                   yield* failure(
                     withStore(store =>
@@ -18359,13 +18583,28 @@ contract('ProgramRunStore journal against Postgres', () => {
                 expect(question.pmTurn).toBe('open')
                 expect(yield* waiting(work.id)).toEqual([])
 
+                yield* run(readAfter(driven.childLease, 0, { types: [runQuestionAskedEvent] }))
+                const readAt = (yield* run(questionRow(question.id)))?.pmTurnReadAt
+
+                expect(readAt).toBeInstanceOf(Date)
+
                 // The shortest of the turns found open in production, with the PM still running.
-                const tenHoursLater = toDate(Date.parse(question.createdAt) + 10 * 60 * 60_000)
+                const tenHoursLater = toDate((readAt?.getTime() ?? 0) + 10 * 60 * 60_000)
 
                 yield* run(withStore(store => store.answerDueDefaults(tenHoursLater)))
 
-                expect((yield* run(questionRow(question.id)))?.pmTurn).toBe('ended')
+                const lapseReason = `The PM did not decide it within ${pmTurnLimitMillis / 60_000} minutes of reading it`
+
+                expect(yield* run(questionRow(question.id))).toMatchObject({
+                  pmTurn: 'ended',
+                  pmReason: lapseReason
+                })
+                expect(yield* run(RunService.use(service => service.getQuestion(question.id)))).toMatchObject({
+                  pmTurn: 'ended',
+                  pmPassed: { reason: lapseReason, lapsedAt: tenHoursLater.toISOString() }
+                })
                 expect(yield* waiting(work.id)).toEqual([['user-1', 'question_waiting', false]])
+                expect(yield* waitingReasons(work.id)).toEqual([lapseReason])
 
                 const answered = yield* run(
                   withStore(store =>
@@ -18379,6 +18618,41 @@ contract('ProgramRunStore journal against Postgres', () => {
                 )
 
                 expect(answered).toMatchObject({ status: 'answered', answer: { value: 'Keep' } })
+              })
+          )
+
+          it.live(
+            'keeps the turn on a Question asked while the PM was busy past its limit, so the PM answers it once it reads run.question_asked',
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const { work, question } = yield* run(workQuestion(driven.missionId))
+
+                expect(question.pmTurn).toBe('open')
+
+                // The PM is busy on another decision longer than a turn's limit, and has not read the Question's Event.
+                const busyUntil = toDate(Date.parse(question.createdAt) + pmTurnLimitMillis + 5 * 60_000)
+
+                yield* run(withStore(store => store.answerDueDefaults(busyUntil)))
+
+                const asked = yield* run(readAfter(driven.childLease, 0, { types: [runQuestionAskedEvent] }))
+
+                expect(asked.events.map(event => event.data.questionId)).toContain(question.id)
+
+                const answered = yield* run(
+                  withStore(store =>
+                    store.pmAnswer(driven.childLease, {
+                      questionId: question.id,
+                      value: 'Narrow',
+                      reason: 'Two weeks saved.'
+                    })
+                  )
+                )
+
+                expect(answered).toMatchObject({ status: 'answered', answer: { value: 'Narrow' } })
+                expect(yield* waiting(work.id)).toEqual([])
               })
           )
 
@@ -18405,7 +18679,296 @@ contract('ProgramRunStore journal against Postgres', () => {
                   )
                 ).toEqual({ released: true })
                 expect((yield* run(questionRow(question.id)))?.pmTurn).toBe('ended')
+                expect((yield* run(questionRow(question.id)))?.pmReason).toBe('The PM released the Mission')
+                expect(yield* run(RunService.use(service => service.getQuestion(question.id)))).toMatchObject({
+                  pmTurn: 'ended',
+                  pmPassed: { reason: 'The PM released the Mission' }
+                })
                 expect(yield* waiting(work.id)).toEqual([['user-1', 'question_waiting', false]])
+                expect(yield* waitingReasons(work.id)).toEqual(['The PM released the Mission'])
+              })
+          )
+
+          it.live(
+            "opens a PM turn on an agent's mid-Step Question (askFromStep), keeps it unread while the PM is busy past its limit, and lets the PM answer once it reads run.question_asked",
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const secret = `${id}-pm-step-secret`
+                const work = yield* run(admitWith({ missionId: driven.missionId }))
+                const workLease = leaseOf(yield* run(claimRun(work.id)))
+
+                yield* run(launchStep(workLease, 'implement'))
+                yield* run(withStore(store => store.suspend(workLease)))
+                const claimed = yield* run(claimStepOf(work.id))
+
+                const credential = mintStepCredential(secret, {
+                  stepAttemptId: claimed.attempt.id,
+                  leaseId: claimed.unit.leaseId ?? '',
+                  fencingToken: claimed.unit.fencingToken ?? ''
+                })
+
+                const asked = yield* run(
+                  RunService.use(service =>
+                    service.askFromStep === undefined
+                      ? Effect.die('askFromStep is not available')
+                      : service.askFromStep({
+                          attemptId: claimed.attempt.id,
+                          credential,
+                          secret,
+                          prompt: 'Which retry rule should the handler use?',
+                          options: ['Exponential backoff', 'Fixed delay'],
+                          recommended: 'Exponential backoff',
+                          recommendationReason: 'Avoids thundering herds.'
+                        })
+                  )
+                )
+
+                expect(asked.pmTurn).toBe('open')
+                expect(yield* run(questionRow(asked.id))).toMatchObject({
+                  pmTurn: 'open',
+                  pmTurnRunId: driven.child.id,
+                  pmTurnReadAt: null
+                })
+                expect(yield* waiting(work.id)).toEqual([])
+
+                // The PM is busy longer than a turn's limit before reading run.question_asked.
+                const busyUntil = toDate(Date.parse(asked.createdAt) + pmTurnLimitMillis + 5 * 60_000)
+
+                yield* run(withStore(store => store.answerDueDefaults(busyUntil)))
+                expect((yield* run(questionRow(asked.id)))?.pmTurn).toBe('open')
+
+                const eventsBatch = yield* run(readAfter(driven.childLease, 0, { types: [runQuestionAskedEvent] }))
+
+                expect(eventsBatch.events.map(event => event.data.questionId)).toContain(asked.id)
+                expect((yield* run(questionRow(asked.id)))?.pmTurnReadAt).toBeInstanceOf(Date)
+
+                const answered = yield* run(
+                  withStore(store =>
+                    store.pmAnswer(driven.childLease, {
+                      questionId: asked.id,
+                      value: 'Exponential backoff',
+                      reason: 'Matches our retry policy.'
+                    })
+                  )
+                )
+
+                expect(answered).toMatchObject({
+                  status: 'answered',
+                  pmTurn: 'ended',
+                  pmAnswer: { answeredByRunId: driven.child.id, reason: 'Matches our retry policy.' },
+                  answer: { value: 'Exponential backoff', answeredByAgent: 'pm' }
+                })
+                expect(yield* waiting(work.id)).toEqual([])
+
+                // A human-only agent Question opens no PM turn and notifies the addressee immediately.
+                const humanOnly = yield* run(
+                  RunService.use(service =>
+                    service.askFromStep === undefined
+                      ? Effect.die('askFromStep is not available')
+                      : service.askFromStep({
+                          attemptId: claimed.attempt.id,
+                          credential,
+                          secret,
+                          prompt: 'Approve production cutover?',
+                          options: ['Approve', 'Hold'],
+                          recommended: 'Hold',
+                          recommendationReason: 'Human sign-off required.',
+                          humanOnly: true
+                        })
+                  )
+                )
+
+                expect(humanOnly.pmTurn).toBeUndefined()
+                expect(yield* waiting(work.id)).toEqual([['user-1', 'question_waiting', false]])
+              })
+          )
+
+          it.live(
+            'opens a PM turn on a Step Question parked by submitStepOutput after two refused Outputs in a driven Mission',
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const secret = `${id}-pm-output-secret`
+                const work = yield* run(admitWith({ missionId: driven.missionId }))
+                const workLease = leaseOf(yield* run(claimRun(work.id)))
+
+                yield* run(launchStep(workLease, 'implement'))
+                yield* run(withStore(store => store.suspend(workLease)))
+                const claimed = yield* run(claimStepOf(work.id))
+
+                const credential = mintStepCredential(secret, {
+                  stepAttemptId: claimed.attempt.id,
+                  leaseId: claimed.unit.leaseId ?? '',
+                  fencingToken: claimed.unit.fencingToken ?? ''
+                })
+
+                yield* run(
+                  RunService.use(
+                    service =>
+                      service.recordStepBrief?.({
+                        attemptId: claimed.attempt.id,
+                        brief: {
+                          stepAttemptId: claimed.attempt.id,
+                          harness: 'pi',
+                          prompt: 'Implement',
+                          outputSchema: {
+                            type: 'object',
+                            required: ['summary'],
+                            properties: { summary: { type: 'string' } }
+                          }
+                        }
+                      }) ?? Effect.die('recordStepBrief is not available')
+                  )
+                )
+
+                const submitInvalid = () =>
+                  run(
+                    RunService.use(service =>
+                      service.submitStepOutput === undefined
+                        ? Effect.die('submitStepOutput is not available')
+                        : service.submitStepOutput({
+                            attemptId: claimed.attempt.id,
+                            credential,
+                            secret,
+                            output: {}
+                          })
+                    )
+                  )
+
+                expect(yield* submitInvalid()).toMatchObject({ status: 'rejected' })
+                const parked = yield* submitInvalid()
+
+                expect(parked).toMatchObject({ status: 'parked', question: { pmTurn: 'open' } })
+
+                if (parked.status !== 'parked') return
+
+                expect(yield* run(questionRow(parked.question.id))).toMatchObject({
+                  pmTurn: 'open',
+                  pmTurnRunId: driven.child.id,
+                  pmTurnReadAt: null
+                })
+                expect(yield* waiting(work.id)).toEqual([])
+
+                yield* run(readAfter(driven.childLease, 0, { types: [runQuestionAskedEvent] }))
+                expect((yield* run(questionRow(parked.question.id)))?.pmTurnReadAt).toBeInstanceOf(Date)
+
+                const answered = yield* run(
+                  withStore(store =>
+                    store.pmAnswer(driven.childLease, {
+                      questionId: parked.question.id,
+                      value: 'Include the required summary field and resubmit.',
+                      reason: 'Standard schema repair.'
+                    })
+                  )
+                )
+
+                expect(answered).toMatchObject({ status: 'answered', pmTurn: 'ended' })
+              })
+          )
+
+          it.live(
+            'marks read PM turns in its own transaction ordered by Question id without holding Event waits, and orders askFromStep and answerQuestion locks',
+            () =>
+              Effect.gen(function* () {
+                yield* run(seedSubjects)
+                yield* run(seedPeople)
+                const driven = yield* run(drivenMission())
+                const first = yield* run(workQuestion(driven.missionId))
+                const second = yield* run(workQuestion(driven.missionId))
+
+                const [lowId, highId] =
+                  first.question.id < second.question.id
+                    ? [first.question.id, second.question.id]
+                    : [second.question.id, first.question.id]
+
+                const questionLock = (questionId: string) => (tx: Transaction) =>
+                  tx.select({ id: questions.id }).from(questions).where(eq(questions.id, questionId)).for('update')
+
+                const readWithWait = withStore(store =>
+                  store.readEvents(driven.childLease, {
+                    step: 'events',
+                    types: [runQuestionAskedEvent],
+                    after: 0,
+                    wait: {
+                      deferredName: 'next_events/events',
+                      until: toDate(wallClockMillis() + 600_000)
+                    }
+                  })
+                )
+
+                // startReadPmTurnsIn locks questions in ascending id order, matching endPmTurnsHeldByIn / endLapsedPmTurnsIn.
+                yield* heldWhile(questionLock(lowId), questionLock(highId), run(readWithWait))
+
+                expect((yield* run(questionRow(lowId)))?.pmTurnReadAt).toBeInstanceOf(Date)
+                expect((yield* run(questionRow(highId)))?.pmTurnReadAt).toBeInstanceOf(Date)
+
+                // readEvents marks read PM turns after releasing Event waits, so holding a Question then taking Event waits never deadlocks.
+                const third = yield* run(workQuestion(driven.missionId))
+
+                yield* heldWhile(questionLock(third.question.id), eventWaitsLock, run(readWithWait))
+                expect((yield* run(questionRow(third.question.id)))?.pmTurnReadAt).toBeInstanceOf(Date)
+
+                // answerQuestion on an openQuestion takes Event waits before the asking Run and Question.
+                const openWork = yield* run(admitWith({ missionId: driven.missionId }))
+                const openLease = leaseOf(yield* run(claimRun(openWork.id)))
+                const opened = yield* run(withStore(store => store.openQuestion(openLease, 'scope', scopeQuestion)))
+
+                yield* heldWhile(
+                  eventWaitsLock,
+                  runLock(openWork.id),
+                  run(
+                    withStore(store =>
+                      store.answerQuestion({
+                        questionId: opened.questionId,
+                        value: 'Narrow',
+                        answeredByUserId: 'user-1',
+                        idempotencyKey: `lock-order:${opened.questionId}`
+                      })
+                    )
+                  )
+                )
+
+                // askFromStep in a driven Mission takes Event waits before locking the pm-mission Child Run.
+                const secret = `${id}-pm-lock-secret`
+                const stepWork = yield* run(admitWith({ missionId: driven.missionId }))
+                const stepWorkLease = leaseOf(yield* run(claimRun(stepWork.id)))
+
+                yield* run(launchStep(stepWorkLease, 'implement'))
+                yield* run(withStore(store => store.suspend(stepWorkLease)))
+                const claimed = yield* run(claimStepOf(stepWork.id))
+
+                const credential = mintStepCredential(secret, {
+                  stepAttemptId: claimed.attempt.id,
+                  leaseId: claimed.unit.leaseId ?? '',
+                  fencingToken: claimed.unit.fencingToken ?? ''
+                })
+
+                const stepAsked = yield* heldWhile(
+                  eventWaitsLock,
+                  runLock(driven.child.id),
+                  run(
+                    RunService.use(service =>
+                      service.askFromStep === undefined
+                        ? Effect.die('askFromStep is not available')
+                        : service.askFromStep({
+                            attemptId: claimed.attempt.id,
+                            credential,
+                            secret,
+                            prompt: 'Which scope for step?',
+                            options: ['Narrow', 'Keep'],
+                            recommended: 'Narrow',
+                            recommendationReason: 'Faster.'
+                          })
+                    )
+                  )
+                )
+
+                expect(stepAsked.pmTurn).toBe('open')
               })
           )
         })

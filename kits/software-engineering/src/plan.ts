@@ -9,11 +9,15 @@ import {
   changeRequest,
   ChangeRequestResult,
   ChildFailed,
+  childRetried,
+  childRetryDropped,
+  childRuns,
   createTasks,
   CreateTasksResult,
   gateTicketKey,
   withHeldGate,
   defineLoop,
+  first,
   integrated,
   leftForPickup,
   mergeChangeRequest,
@@ -26,6 +30,7 @@ import {
   planWaves,
   IntegrationBranch,
   PlanTicket,
+  retriedChildStep,
   step
 } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
@@ -678,8 +683,14 @@ export class Merged extends Schema.TaggedClass<Merged>()('Merged', {
   reason: Schema.optionalKey(Schema.String)
 }) {}
 
+/** A failed Build's Child Run, which a person may retry for the plan to follow. */
+const FailedBuild = Schema.Struct({ step: Schema.String, runId: Schema.String })
+
 /** Its Build failed, or a person gave up on its merge. */
-export class Failed extends Schema.TaggedClass<Failed>()('Failed', unmerged) {}
+export class Failed extends Schema.TaggedClass<Failed>()('Failed', {
+  ...unmerged,
+  retries: Schema.optionalKey(FailedBuild)
+}) {}
 
 export class Skipped extends Schema.TaggedClass<Skipped>()('Skipped', {
   ...unmerged,
@@ -733,13 +744,16 @@ const buildOf = {
   ticket: PlanTicket,
   head: IntegrationBranch.annotate({ description: 'The integration branch and head it builds from.' }),
   taskId: Schema.optional(Schema.String).annotate({ description: "The ticket's Task; none when it got none." }),
-  steer: Schema.optional(Schema.String).annotate({ description: "A person's words for a retry of a failed ticket." })
+  steer: Schema.optional(Schema.String).annotate({ description: "A person's words for a retry of a failed ticket." }),
+  retried: Schema.optional(Schema.Json).annotate({
+    description: 'The Output of a retry a person started of its failed Build, which this Build is then.'
+  })
 }
 
 export const buildTried = step('buildTried', {
   payload: buildOf,
   success: Schema.Union([Built, Merged, Failed, Skipped]),
-  run: ({ ticket, head, taskId, steer }) =>
+  run: ({ ticket, head, taskId, steer, retried }) =>
     Effect.gen(function* () {
       const words =
         steer === undefined
@@ -748,27 +762,46 @@ export const buildTried = step('buildTried', {
             : undefined
           : { words: `${buildWords(ticket)}\n\nAn earlier Build of this failed. ${steer}` }
 
-      const built = yield* call('build', build, {
-        ...words,
-        ...(taskId === undefined ? undefined : { taskId }),
-        ...(ticket.domain === undefined ? undefined : { domain: ticket.domain }),
-        repoBindingId: head.repoBindingId,
-        branch: head.branch,
-        revision: head.revision,
-        // Plan merges each Build's ChangeRequest into its integration branch itself.
-        land: false
-      }).pipe(
-        Effect.catchTags({
-          ChildFailed: (failure: ChildFailed) => Effect.succeed(failure),
-          // Kitman refuses a Build on a Task that already has a Run, such as one pickup started.
-          StepFailed: refused =>
-            refused.code === 'task_run_unsettled'
-              ? Effect.succeed(new ChildFailed({ step: refused.step, loop: build.id, reason: refused.reason }))
-              : Effect.fail(refused)
-        })
-      )
+      const built =
+        retried === undefined
+          ? yield* call(
+              'build',
+              build,
+              {
+                ...words,
+                ...(taskId === undefined ? undefined : { taskId }),
+                ...(ticket.domain === undefined ? undefined : { domain: ticket.domain }),
+                repoBindingId: head.repoBindingId,
+                branch: head.branch,
+                revision: head.revision,
+                // Plan merges each Build's ChangeRequest into its integration branch itself.
+                land: false
+              },
+              { followsRetries: true }
+            ).pipe(
+              Effect.catchTags({
+                ChildFailed: (failure: ChildFailed) => Effect.succeed(failure),
+                // Kitman refuses a Build on a Task that already has a Run, such as one pickup started.
+                StepFailed: refused =>
+                  refused.code === 'task_run_unsettled'
+                    ? Effect.succeed(new ChildFailed({ step: refused.step, loop: build.id, reason: refused.reason }))
+                    : Effect.fail(refused)
+              })
+            )
+          : yield* Schema.decodeEffect(Schema.toCodecJson(build.output))(retried).pipe(
+              Effect.catchTag('SchemaError', error =>
+                Effect.succeed(
+                  new ChildFailed({ step: 'build', loop: build.id, reason: `Its retry's Output: ${error.message}` })
+                )
+              )
+            )
 
-      if (built instanceof ChildFailed) return new Failed({ repoBindingId: head.repoBindingId, reason: built.reason })
+      if (built instanceof ChildFailed)
+        return new Failed({
+          repoBindingId: head.repoBindingId,
+          reason: built.reason,
+          ...(built.runId === undefined ? undefined : { retries: { step: built.step, runId: built.runId } })
+        })
 
       if (isNothingToDo(built))
         return new Merged({ repoBindingId: head.repoBindingId, reason: `Nothing needed changing: ${built.summary}` })
@@ -878,12 +911,15 @@ export const ticketBuilt = step('ticketBuilt', {
   payload: buildOf,
   success: Schema.Union([Merged, Failed, Skipped]),
   key: ({ ticket }) => ticket.key,
-  run: ({ ticket, head: start, taskId, steer }) =>
+  run: ({ ticket, head: start, taskId, steer, retried: retriedOutput }) =>
     Effect.gen(function* () {
       let head = start
+      let retried = retriedOutput
 
       for (;;) {
-        const built = yield* buildTried({ ticket, head, taskId, steer })
+        const built = yield* buildTried({ ticket, head, taskId, steer, retried })
+
+        retried = undefined
 
         if (built._tag !== 'Built') return built
         const { changeRequest: open, revision } = built
@@ -905,34 +941,87 @@ export class SkipIt extends Schema.TaggedClass<SkipIt>()('SkipIt', {}) {}
 
 export class StopHere extends Schema.TaggedClass<StopHere>()('StopHere', {}) {}
 
+/** A retry a person started of the failed Build succeeded with this Output. */
+export class RetryBuilt extends Schema.TaggedClass<RetryBuilt>()('RetryBuilt', { output: Schema.Json }) {}
+
+/** A retry a person started of the failed Build failed too. */
+export class RetryFailed extends Schema.TaggedClass<RetryFailed>()('RetryFailed', {
+  reason: Schema.String,
+  retries: Schema.optionalKey(FailedBuild)
+}) {}
+
+/** A person's answer to a failed Build: retry it with a steer, skip it and its dependents, or stop. */
+const answered = (ticketKey: string, reason: string) =>
+  Effect.gen(function* () {
+    const choice = yield* ask('failed', {
+      prompt: `The Build of ${ticketKey} failed: ${reason}. Retry it with a steer, skip it and the tickets it blocks, or stop here?`,
+      options: onFailure,
+      recommended: 'Retry with a steer',
+      recommendationReason:
+        'The reason it failed is above, so a steer can aim the retry at it; skipping also drops the tickets it blocks.',
+      default: 'Skip it and its dependents',
+      timeout: '1 hour'
+    })
+
+    if (choice === 'Skip it and its dependents') return new SkipIt({})
+
+    if (choice === 'Stop here') return new StopHere({})
+
+    const words = yield* ask('steer', {
+      prompt: `What should the retry of ${ticketKey} do differently?`,
+      freeText: true,
+      recommended: `Address the failure: ${reason}`,
+      recommendationReason: 'Pointing the retry at the reason it failed is the least a steer should do.',
+      default: null
+    })
+
+    return new Steer({ words: words.text })
+  })
+
+const settledRetry = (name: string, failed: typeof FailedBuild.Type) =>
+  childRetried(name, failed).pipe(
+    Effect.map(output => new RetryBuilt({ output })),
+    Effect.catchTag('ChildFailed', failure =>
+      Effect.succeed(
+        new RetryFailed({
+          reason: failure.reason,
+          ...(failure.runId === undefined ? undefined : { retries: { step: failure.step, runId: failure.runId } })
+        })
+      )
+    )
+  )
+
+const followedChild = ['pending', 'running', 'blocked', 'completed']
+
 export const failureAnswered = step('failureAnswered', {
-  payload: { ticketKey: Schema.String, reason: Schema.String },
-  success: Schema.Union([Steer, SkipIt, StopHere]),
-  run: ({ ticketKey, reason }) =>
+  payload: { ticketKey: Schema.String, reason: Schema.String, retries: Schema.optional(FailedBuild) },
+  success: Schema.Union([Steer, SkipIt, StopHere, RetryBuilt, RetryFailed]),
+  run: ({ ticketKey, reason, retries }) =>
     Effect.gen(function* () {
-      const choice = yield* ask('failed', {
-        prompt: `The Build of ${ticketKey} failed: ${reason}. Retry it with a steer, skip it and the tickets it blocks, or stop here?`,
-        options: onFailure,
-        recommended: 'Retry with a steer',
-        recommendationReason:
-          'The reason it failed is above, so a steer can aim the retry at it; skipping also drops the tickets it blocks.',
-        default: 'Skip it and its dependents',
-        timeout: '1 hour'
-      })
+      if (retries === undefined) return yield* answered(ticketKey, reason)
 
-      if (choice === 'Skip it and its dependents') return new SkipIt({})
+      // A person may retry the failed Build itself rather than answer; the plan follows that retry.
+      const settled = yield* first(
+        'answeredOrRetried',
+        { answered: answered(ticketKey, reason), retried: settledRetry('retried', retries) },
+        { keep: ['retried'] }
+      )
 
-      if (choice === 'Stop here') return new StopHere({})
+      if (settled._tag === 'retried') return settled.value
 
-      const words = yield* ask('steer', {
-        prompt: `What should the retry of ${ticketKey} do differently?`,
-        freeText: true,
-        recommended: `Address the failure: ${reason}`,
-        recommendationReason: 'Pointing the retry at the reason it failed is the least a steer should do.',
-        default: null
-      })
+      if (settled.value._tag === 'SkipIt') {
+        // The Question's default skips after an hour, while a retry a person started may still be building.
+        const { children } = yield* childRuns('children')
+        const retry = retriedChildStep(retries.step, retries.runId)
 
-      return new Steer({ words: words.text })
+        if (children.some(child => child.step === retry && followedChild.includes(child.status)))
+          return yield* settledRetry('retried', retries)
+      }
+
+      // Cancels a retry the answer overtakes, so a Build steered afresh may take the ticket's Task.
+      yield* childRetryDropped('dropped', retries)
+
+      return settled.value
     })
 })
 
@@ -947,19 +1036,38 @@ export const retried = step('retried', {
   },
   success: Schema.Union([Merged, Skipped, Stopped]),
   key: ({ ticket }) => ticket.key,
-  run: ({ ticket, failure: first, repoBindingId, taskId }) =>
+  run: ({ ticket, failure: failed, repoBindingId, taskId }) =>
     Effect.gen(function* () {
-      let failure = first
+      let failure = failed
 
       for (;;) {
-        const answer = yield* failureAnswered({ ticketKey: ticket.key, reason: failure.reason })
+        const answer = yield* failureAnswered({
+          ticketKey: ticket.key,
+          reason: failure.reason,
+          ...(failure.retries === undefined ? undefined : { retries: failure.retries })
+        })
 
         if (answer._tag === 'SkipIt') return new Skipped({ ...unmergedOf(failure), failed: true })
 
         if (answer._tag === 'StopHere') return new Stopped(unmergedOf(failure))
 
+        if (answer._tag === 'RetryFailed') {
+          failure = new Failed({
+            repoBindingId: failure.repoBindingId,
+            reason: answer.reason,
+            ...(answer.retries === undefined ? undefined : { retries: answer.retries })
+          })
+          continue
+        }
+
         const head = yield* integrated({ repoBindingId })
-        const again = yield* ticketBuilt({ ticket, head, taskId, steer: answer.words })
+
+        const again = yield* ticketBuilt({
+          ticket,
+          head,
+          taskId,
+          ...(answer._tag === 'Steer' ? { steer: answer.words } : { retried: answer.output })
+        })
 
         if (again._tag !== 'Failed') return again
         failure = again
@@ -1058,7 +1166,7 @@ const approvedDraft = (first: Drafted, implement: boolean) =>
 /**
  * Builds the tickets in waves on an integration branch per repository: a wave starts from the integration heads once
  * its blockers' ChangeRequests are merged, so each Build contains its blockers' code. A failed ticket is retried,
- * skipped with its dependents, or stops the rest, as a person says.
+ * skipped with its dependents, or stops the rest, as a person says; a retry a person starts of its Build is its Build.
  */
 const builtInWaves = (input: typeof Input.Type, plan: Plan, tasks: Filed['tasks']) =>
   Effect.gen(function* () {
@@ -1294,7 +1402,7 @@ const filedUnattended = (input: typeof Input.Type) =>
  */
 export default defineLoop({
   id: 'plan',
-  version: '5.4.0',
+  version: '5.5.0',
   intent: {
     goal: 'Plan the goal it was given into reviewed tickets, then build them, file them as Tasks or leave them, as the person chose.',
     doneWhen: [

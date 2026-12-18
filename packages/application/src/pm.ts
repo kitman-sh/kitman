@@ -297,11 +297,11 @@ export const pmStore = ({ db, noticed }: StoreContext): PmStore => ({
  * Lets go of what a PM Run, or a PM's Child Run, held once it settled, in the transaction that settled it: its subject
  * has no PM until someone turns one on again, and a Mission it drove is driven by none.
  */
-export const pmRunEndedIn = (tx: Transaction, run: { readonly id: string }) =>
+export const pmRunEndedIn = (tx: Transaction, run: { readonly id: string; readonly status: string }) =>
   Effect.gen(function* () {
     const now = yield* currentDate
 
-    yield* endPmTurnsHeldByIn(tx, run.id)
+    yield* endPmTurnsHeldByIn(tx, run.id, `The PM stopped (${run.status})`)
     yield* tx.update(visions).set({ pmRunId: null }).where(eq(visions.pmRunId, run.id))
     yield* tx.update(missions).set({ pmRunId: null }).where(eq(missions.pmRunId, run.id))
     yield* tx.update(missions).set({ pmChildRunId: null }).where(eq(missions.pmChildRunId, run.id))

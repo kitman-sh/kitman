@@ -20,8 +20,11 @@ import {
   PlanApproval,
   planDecisionAnswer,
   planReviewAnswer,
+  retriedChildStep,
+  testCalledRunId,
   type TestLoopScript
 } from '@kitman-sh/sdk/loop'
+import { JournalChildFailed, journalFailure, journalSuccess, retriesFollowed } from '@kitman/core/run-journal'
 import { planQuotePlace } from '@kitman/core/plan-review'
 import { runGraph } from '@kitman/core/run-graph'
 import { isRunTicketsPart, runTickets, RunVisitRecord, withRunTickets } from '@kitman/core/run-tickets'
@@ -1168,8 +1171,162 @@ describe('plan', () => {
           words: expect.stringContaining('An earlier Build of this failed. Use the v2 endpoint'),
           taskId: 'task-api'
         })
+        // A retry a person started is canceled, so the steered Build may take the ticket's Task.
+        expect(run.stopped.map(stopped => stopped.deferredName)).toContain(
+          `call/${retriedChildStep('ticketBuilt[api]/buildTried/build', testCalledRunId('build', 'ticketBuilt[api]/buildTried/build'))}`
+        )
       })
     ))
+
+  describe('a retry a person starts of a failed ticket Build', () => {
+    const apiBuild = 'ticketBuilt[api]/buildTried/build'
+    const workspaceDeleted = 'the Runner deleted its workspace'
+
+    /** The journal entry Kitman writes when the retry it admitted under the Plan Run settles. */
+    const retrySettled = (failed: { readonly step: string; readonly runId: string }, exit: Schema.Json) => ({
+      activities: {},
+      deferreds: { [`call/${retriedChildStep(failed.step, failed.runId)}`]: exit }
+    })
+
+    const firstBuild = { step: apiBuild, runId: testCalledRunId('build', apiBuild) }
+
+    it('lands a retry of a Build that failed on an infrastructure error, then builds its dependents', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { merging, activities } = host()
+
+          const run = yield* planLoop({
+            input: { words: 'add SSO' },
+            outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('docs'), ticket('web', ['api'])]) },
+            answers: { 'chosen/next': 'Implement now' },
+            children: {
+              [apiBuild]: scriptedFailure(workspaceDeleted),
+              'ticketBuilt[docs]/buildTried/build': buildOutput('docs'),
+              'ticketBuilt[web]/buildTried/build': buildOutput('web')
+            },
+            first: { 'retried[api]/failureAnswered/answeredOrRetried': 'retried' },
+            journal: retrySettled(firstBuild, journalSuccess(buildOutput('api'))),
+            activities
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets).toMatchObject([
+            { key: 'api', status: 'merged', changeRequest: built('api') },
+            { key: 'docs', status: 'merged', changeRequest: built('docs') },
+            { key: 'web', status: 'merged', changeRequest: built('web') }
+          ])
+          expect(merging.map(merge => [merge.changeRequestId, merge.head])).toEqual([
+            ['cr-docs', 'r-docs'],
+            ['cr-api', 'r-api'],
+            ['cr-web', 'r-web']
+          ])
+          expect(builds(run).map(([step]) => step)).toEqual([
+            apiBuild,
+            'ticketBuilt[docs]/buildTried/build',
+            'ticketBuilt[web]/buildTried/build'
+          ])
+          // Each ticket's Build follows retries from its start, so one a person starts while its wave builds is the plan's.
+          expect(run.activities).toEqual(
+            expect.arrayContaining([retriesFollowed(apiBuild), retriesFollowed('ticketBuilt[docs]/buildTried/build')])
+          )
+          expect(run.stopped).toContainEqual({
+            step: 'retried[api]/failureAnswered/failed',
+            deferredName: 'ask/retried[api]/failureAnswered/failed'
+          })
+        })
+      ))
+
+    it('asks again when the retry fails too, naming why', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { activities } = host()
+          const retry = { step: retriedChildStep(apiBuild, firstBuild.runId), runId: 'retry-1' }
+
+          const run = yield* planLoop({
+            input: { words: 'add SSO' },
+            outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
+            answers: {
+              'chosen/next': 'Implement now',
+              'retried[api]/failureAnswered#2/failed': 'Skip it and its dependents'
+            },
+            children: { [apiBuild]: scriptedFailure(workspaceDeleted) },
+            first: {
+              'retried[api]/failureAnswered/answeredOrRetried': 'retried',
+              'retried[api]/failureAnswered#2/answeredOrRetried': 'answered'
+            },
+            journal: retrySettled(
+              firstBuild,
+              journalFailure(JournalChildFailed.make({ ...retry, loop: 'build', reason: 'the tests never passed' }))
+            ),
+            activities
+          })
+
+          expect(
+            run.questions.find(question => question.step === 'retried[api]/failureAnswered#2/failed')?.prompt
+          ).toContain('the tests never passed')
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets).toMatchObject([
+            { key: 'api', status: 'failed', reason: 'the tests never passed' }
+          ])
+        })
+      ))
+
+    it('follows a retry still building when its Question skips the ticket by default', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { activities } = host()
+
+          const run = yield* planLoop({
+            input: { words: 'add SSO' },
+            outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
+            answers: { 'chosen/next': 'Implement now' },
+            children: { [apiBuild]: scriptedFailure(workspaceDeleted) },
+            first: { 'retried[api]/failureAnswered/answeredOrRetried': 'answered' },
+            hostSteps: {
+              'retried[api]/failureAnswered/children': {
+                children: [
+                  {
+                    runId: 'retry-1',
+                    loop: 'build',
+                    step: retriedChildStep(apiBuild, firstBuild.runId),
+                    status: 'running',
+                    paused: false
+                  }
+                ]
+              }
+            },
+            journal: retrySettled(firstBuild, journalSuccess(buildOutput('api'))),
+            activities
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets).toMatchObject([
+            { key: 'api', status: 'merged', changeRequest: built('api') }
+          ])
+        })
+      ))
+
+    it('skips the ticket when told to and nobody retried it', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { activities } = host()
+
+          const run = yield* planLoop({
+            input: { words: 'add SSO' },
+            outputs: { ...planned, 'drafted/plan': drafted([ticket('api')]) },
+            answers: { 'chosen/next': 'Implement now' },
+            children: { [apiBuild]: scriptedFailure(workspaceDeleted) },
+            first: { 'retried[api]/failureAnswered/answeredOrRetried': 'answered' },
+            activities
+          })
+
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets).toMatchObject([
+            { key: 'api', status: 'failed', reason: workspaceDeleted }
+          ])
+          expect(run.stopped).toContainEqual({
+            step: retriedChildStep(apiBuild, firstBuild.runId),
+            deferredName: `call/${retriedChildStep(apiBuild, firstBuild.runId)}`
+          })
+        })
+      ))
+  })
 
   it('stops building when told to after a failed ticket, and says so for the rest', () =>
     Effect.runPromise(

@@ -1081,7 +1081,7 @@ const statusColor = (status: string) => {
                         </template>
                         <template v-else-if="entry.kind === 'question'">
                           <h3 class="kitman-resource-title">{{ entry.name }} asks</h3>
-                          <p v-if="entry.pm" data-question-pm-decision class="kitman-resource-description">{{ entry.pm }}</p>
+                          <p v-if="entry.pm && !question?.pmHandedToPerson" data-question-pm-decision class="kitman-resource-description">{{ entry.pm }}</p>
                           <QuestionsQuestionForm
                             v-if="question"
                             :view="question"

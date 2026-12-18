@@ -288,7 +288,8 @@ export const settleChild = (tx: Transaction, child: typeof runs.$inferSelect, no
         JournalChildFailed.make({
           step: child.parentDeferredName.replace(/^call\//, ''),
           loop: child.loopId,
-          reason: child.failureSummary ?? `Child Run ${child.status}`
+          reason: child.failureSummary ?? `Child Run ${child.status}`,
+          runId: child.id
         })
       ),
       now

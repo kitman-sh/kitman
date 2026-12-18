@@ -138,6 +138,9 @@ const askedOrScripted = (scripted: ScriptedRound | undefined, launch: Pick<Agent
       })
     : scripted
 
+/** The id a test Run gives the Child Run a `call` Step started, which names its Loop and the Step. */
+export const testCalledRunId = (loop: string, step: string) => `test-call:${loop}:${encodeURIComponent(step)}`
+
 /** Scripts a failed agent Step or Child Run, or a verify or host Step Kitman refused with its `code`. */
 export const scriptedFailure = (reason: string, code?: string) =>
   new ScriptedFailure(code === undefined ? { reason } : { reason, code })
@@ -720,7 +723,13 @@ const scriptedHost = (
               launch.token,
               scriptedExit(
                 script.children?.[launch.step],
-                reason => new ChildFailed({ step: launch.step, loop: launch.loop, reason })
+                reason =>
+                  new ChildFailed({
+                    step: launch.step,
+                    loop: launch.loop,
+                    reason,
+                    runId: testCalledRunId(launch.loop, launch.step)
+                  })
               )
             )
           )

@@ -1574,6 +1574,7 @@ export const RunOperationsLive = Layer.effect(
       readonly subject?: RunResourceRef
       readonly fresh?: boolean
       readonly overrideBlockers?: boolean | undefined
+      readonly retries?: string
     }) =>
       store.admit({
         workspaceId: input.workspaceId,
@@ -1592,7 +1593,8 @@ export const RunOperationsLive = Layer.effect(
         ...(input.constraints === undefined ? undefined : { constraints: input.constraints }),
         ...(input.subject === undefined ? undefined : { subject: input.subject }),
         ...(input.fresh === true ? { fresh: true } : undefined),
-        ...(input.overrideBlockers === true ? { overrideBlockers: true } : undefined)
+        ...(input.overrideBlockers === true ? { overrideBlockers: true } : undefined),
+        ...(input.retries === undefined ? undefined : { retries: input.retries })
       })
 
     /** The Task an id, or any key it has had, names in the Workspace, with its Type's Outcome and default Loop. */
@@ -2634,7 +2636,9 @@ export const RunOperationsLive = Layer.effect(
                   ...(from.taskId === null ? undefined : { taskId: from.taskId }),
                   actor: input.actor,
                   requestedByUserId: input.requestedByUserId,
-                  overrideBlockers: input.overrideBlockers
+                  overrideBlockers: input.overrideBlockers,
+                  // A rerun of a failed Child Run is its parent's Child Run when that parent awaits it with `childRetried`.
+                  ...(loop === from.loopId ? { retries: from.id } : undefined)
                 })
               }
             }

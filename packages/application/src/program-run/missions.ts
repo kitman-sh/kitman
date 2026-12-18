@@ -284,7 +284,7 @@ export const missionReadsStore = ({ db, noticed }: StoreContext): MissionReadsSt
             .where(and(eq(missions.id, missionId), eq(missions.pmChildRunId, childRunId)))
             .returning({ id: missions.id })
 
-          if (released.length > 0) yield* endPmTurnsHeldByIn(tx, childRunId)
+          if (released.length > 0) yield* endPmTurnsHeldByIn(tx, childRunId, 'The PM released the Mission')
 
           return { released: released.length > 0 }
         })

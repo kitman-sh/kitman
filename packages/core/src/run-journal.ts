@@ -33,8 +33,28 @@ export const JournalOutputInvalid = Schema.TaggedStruct('OutputInvalid', {
 export const JournalChildFailed = Schema.TaggedStruct('ChildFailed', {
   step: Schema.String,
   loop: Schema.String,
-  reason: Schema.String
+  reason: Schema.String,
+  /** The Child Run that failed, when one was admitted. */
+  runId: Schema.optionalKey(Schema.String)
 })
+
+const retriedSuffix = /\/retry:[^/]+$/
+
+/**
+ * The Step of the Run a person starts by retrying `runId`, a failed Child Run of `step`: its parent awaits it as
+ * `call/<step>/retry:<runId>`, where a retry of a retry keeps the first Child Run's Step.
+ */
+export const retriedChildStep = (step: string, runId: string) => `${step.replace(retriedSuffix, '')}/retry:${runId}`
+
+/**
+ * The Activity a `call` made with `followsRetries` journals before it starts its Child Run of `step`: from then on Kitman
+ * admits a retry a person starts of that Child Run, or of a retry of it, as the Run's Child Run.
+ */
+export const retriesFollowed = (step: string) => `retries/${step.replace(retriedSuffix, '')}`
+
+/** Whether `deferredName` is where a Run awaits a retry with `childRetried`. */
+export const awaitsRetry = (deferredName: string) =>
+  deferredName.startsWith('call/') && retriedSuffix.test(deferredName)
 
 /** The SDK's `waitFor` timeout as the journal holds it. */
 export const JournalWaitTimedOut = Schema.TaggedStruct('WaitTimedOut', { step: Schema.String, event: Schema.String })

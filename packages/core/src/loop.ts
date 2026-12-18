@@ -1368,7 +1368,16 @@ export const PmQuestion = Schema.Struct({
 /** The PM Run that answered a work Run's Question, and why. */
 export const PmAnswer = Schema.Struct({ answeredByRunId: Id, reason: QuestionText })
 
+/** Why the Mission's PM's turn ended unanswered, handing the Question to a person. */
+export const PmTurnPassed = Schema.Struct({
+  reason: QuestionText,
+  /** When the turn lapsed past its limit unanswered, if it ended by lapsing. */
+  lapsedAt: Schema.optionalKey(Timestamp)
+})
+
 export type PmQuestion = (typeof PmQuestion)['Type']
+
+export type PmTurnPassed = (typeof PmTurnPassed)['Type']
 
 export const Question = Schema.Struct({
   id: Id,
@@ -1409,6 +1418,8 @@ export const Question = Schema.Struct({
   /** `open` while its Mission's PM has the first turn on it, and nobody has been told; `ended` once that turn ended. */
   pmTurn: Schema.optionalKey(Schema.Literals(['open', 'ended'])),
   pmAnswer: Schema.optionalKey(PmAnswer),
+  /** Set when the PM's turn ended unanswered (passed, lapsed, or stopped), handing the Question to a person. */
+  pmPassed: Schema.optionalKey(PmTurnPassed),
   /** The ChangeRequest answering `Approve` approves, or `Request changes` requests changes on, as the person who answers. */
   changeRequestId: Schema.optionalKey(Id),
   status: QuestionStatus,

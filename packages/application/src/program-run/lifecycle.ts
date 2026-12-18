@@ -10,6 +10,7 @@ import {
   type RunWaiting
 } from '@kitman/core'
 import { storableText } from '@kitman/core/json'
+import { awaitsRetry, JournalChildFailed, journalFailure } from '@kitman/core/run-journal'
 import { currentDate } from '@kitman/core/time'
 import {
   kitVersions,
@@ -41,7 +42,7 @@ import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { notifySettled, resolveRun } from '../notifications'
 import { resolveAskedApproval, waitedChangeRequest } from '../event-waits'
 import { declaredNetwork, runManifest } from '../loop-catalog'
-import { settleChild, type Transaction } from '../program-journal'
+import { resolveDeferred, settleChild, type Transaction } from '../program-journal'
 import { occupationEnded } from '../run-idle'
 import { runFromRow } from '../run.service'
 import { runSettledIn } from '../oversight'
@@ -885,6 +886,39 @@ const stopLaunchesIn = (
       )
 
     yield* Effect.forEach(children, child => stopIn(tx, child.id, childReason), { discard: true })
+    // A retry nobody admitted yet is no longer awaited, so a later one runs on its own.
+    yield* Effect.forEach(
+      deferredNames.filter(awaitsRetry),
+      name =>
+        Effect.gen(function* () {
+          const [failed] = yield* tx
+            .select({ loopId: runs.loopId })
+            .from(runs)
+            .where(
+              and(eq(runs.id, name.slice(name.lastIndexOf('/retry:') + '/retry:'.length)), eq(runs.parentRunId, run.id))
+            )
+            .limit(1)
+
+          yield* resolveDeferred(
+            tx,
+            run.id,
+            name,
+            journalFailure(
+              JournalChildFailed.make({
+                step: name.slice('call/'.length),
+                loop: failed?.loopId ?? run.loopId,
+                reason: `Its "${stop.step}" stopped awaiting a retry`
+              })
+            )
+          )
+        }).pipe(
+          Effect.catchIf(
+            error => error instanceof ApplicationError && error.code === 'deferred_already_resolved',
+            () => Effect.void
+          )
+        ),
+      { discard: true }
+    )
   })
 
 const closeIn = (

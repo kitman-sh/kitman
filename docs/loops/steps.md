@@ -1452,12 +1452,13 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 | `head` | `{ repoBindingId, branch, revision, created? }` | yes | The integration branch and head it builds from. |
 | `taskId` | `string` | no | The ticket's Task; none when it got none. |
 | `steer` | `string` | no | A person's words for a retry of a failed ticket. |
+| `retried` | `Json` | no | The Output of a retry a person started of its failed Build, which this Build is then. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | `Built` | result | `changeRequest`, `revision` |
 | `Merged` | result | `repoBindingId`, `changeRequest?`, `reason?` |
-| `Failed` | result | `repoBindingId`, `changeRequest?`, `reason` |
+| `Failed` | result | `repoBindingId`, `changeRequest?`, `reason`, `retries?` |
 | `Skipped` | result | `repoBindingId`, `changeRequest?`, `reason`, `failed?` |
 
 ### `mergeTried`
@@ -1476,7 +1477,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 | `Merged` | result | `repoBindingId`, `changeRequest?`, `reason?` |
 | `MergeAgain` | result |  |
 | `Rebuild` | result |  |
-| `Failed` | result | `repoBindingId`, `changeRequest?`, `reason` |
+| `Failed` | result | `repoBindingId`, `changeRequest?`, `reason`, `retries?` |
 
 ### `ticketBuilt`
 
@@ -1488,11 +1489,12 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 | `head` | `{ repoBindingId, branch, revision, created? }` | yes | The integration branch and head it builds from. |
 | `taskId` | `string` | no | The ticket's Task; none when it got none. |
 | `steer` | `string` | no | A person's words for a retry of a failed ticket. |
+| `retried` | `Json` | no | The Output of a retry a person started of its failed Build, which this Build is then. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | `Merged` | result | `repoBindingId`, `changeRequest?`, `reason?` |
-| `Failed` | result | `repoBindingId`, `changeRequest?`, `reason` |
+| `Failed` | result | `repoBindingId`, `changeRequest?`, `reason`, `retries?` |
 | `Skipped` | result | `repoBindingId`, `changeRequest?`, `reason`, `failed?` |
 
 ### `failureAnswered`
@@ -1503,12 +1505,15 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 | --- | --- | --- | --- |
 | `ticketKey` | `string` | yes |  |
 | `reason` | `string` | yes |  |
+| `retries` | `{ step, runId }` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | `Steer` | result | `words` |
 | `SkipIt` | result |  |
 | `StopHere` | result |  |
+| `RetryBuilt` | result | `output` |
+| `RetryFailed` | result | `reason`, `retries?` |
 
 ### `retried`
 

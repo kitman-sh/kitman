@@ -14,6 +14,8 @@ const pmDecisionOf = (question: RunShow['questions'][number]) => {
   if (question.pm?.handedOnByRunId !== undefined)
     return { pm: `Handed on by the PM, recommending ${question.pm.recommendation}: ${question.pm.reason}` }
 
+  if (question.pmPassed !== undefined) return { pm: `Handed to a person: ${question.pmPassed.reason}` }
+
   return undefined
 }
 

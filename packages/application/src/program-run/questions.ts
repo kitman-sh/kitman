@@ -48,7 +48,7 @@ import { teamDelivery } from '../team-delivery'
 import { approveVerificationIn, refuseSuggestedCommandIn } from '../verification.store'
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { humanOnlyClass } from './human-only'
-import { endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnIn } from './pm-turn'
+import { endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnIn, pmTurnLimitMillis } from './pm-turn'
 import {
   type ProgramLease,
   type StoreContext,
@@ -250,10 +250,11 @@ const addresseeOf = (
   })
 
 /**
- * Takes the Workspace's Event waits lock before the lease's Run when that Run's Questions record `run.question_asked`,
- * in delivery's order, so the PM's Runs it then locks come after it, as they do when an Event wakes them.
+ * Takes the Workspace's Event waits lock before the lease's Run when that Run's Questions record `run.question_asked`
+ * or `question.settled`, in delivery's order, so the PM's Runs it then locks come after it, as they do when an Event
+ * wakes them.
  */
-const lockMissionEventWaitsIn = (tx: Transaction, lease: ProgramLease) =>
+const lockMissionEventWaitsIn = (tx: Transaction, lease: ProgramLease, settlesAsEvent = false) =>
   Effect.gen(function* () {
     const [leased] = yield* tx
       .select({ run: runs })
@@ -263,6 +264,13 @@ const lockMissionEventWaitsIn = (tx: Transaction, lease: ProgramLease) =>
       .limit(1)
 
     if (leased === undefined) return
+
+    if (settlesAsEvent) {
+      yield* lockEventWaits(tx, leased.run.workspaceId)
+
+      return
+    }
+
     const subjects = yield* runSubjectsIn(tx, leased.run)
 
     if (subjects.missionId !== undefined || subjects.visionId !== undefined)
@@ -340,6 +348,48 @@ const pmTurnHolderIn = (
   })
 
 /**
+ * Announces a newly stored open Question: records `run.question_asked`, opens the Mission PM's first turn on it when
+ * eligible (locking the PM Run FOR SHARE before the Event and its pm-mission Child Run FOR SHARE after), and notifies
+ * the addressee immediately only when no PM turn opened.
+ */
+export const announceQuestionWithPmTurnIn = (
+  tx: Transaction,
+  run: typeof runs.$inferSelect,
+  stored: typeof questions.$inferSelect,
+  now: Date,
+  addressee?: string
+) =>
+  Effect.gen(function* () {
+    const pm = yield* pmOfQuestionIn(tx, run, stored)
+
+    yield* runQuestionAskedIn(tx, run, {
+      id: stored.id,
+      name: stored.stepKey,
+      humanOnly: stored.humanOnly,
+      at: now
+    })
+
+    const turnHolder = pm === undefined ? undefined : yield* pmTurnHolderIn(tx, run, stored, pm)
+
+    const asked = turnHolder === undefined ? stored : { ...stored, pmTurn: 'open' as const, pmTurnRunId: turnHolder }
+
+    if (turnHolder !== undefined)
+      yield* tx.update(questions).set({ pmTurn: 'open', pmTurnRunId: turnHolder }).where(eq(questions.id, stored.id))
+
+    // While the PM has the first turn, nobody is told: the turn's end tells them.
+    if (asked.pmTurn !== 'open')
+      yield* notify(tx, {
+        run,
+        kind: 'question_waiting',
+        cause: stored.waitId,
+        shown: stored.stepKey,
+        ...(addressee === undefined ? undefined : { addressee })
+      })
+
+    return asked
+  })
+
+/**
  * The open Question a PM decides on its turn, locked unless `lock` is false, refused unless the lease's Run is the current PM Run or pm-mission
  * Child Run of the Mission its Run works for, and unless it is not human-only and the PM's turn on it is open.
  */
@@ -399,7 +449,10 @@ const requirePmTurnIn = (tx: Transaction, lease: ProgramLease, questionId: strin
       )
 
     if (question.status !== 'open')
-      return yield* new ApplicationError('question_not_open', 'Question is already settled, so this changes nothing')
+      return yield* new ApplicationError(
+        'question_not_open',
+        `Question is already settled (${question.status}), so this changes nothing`
+      )
 
     if (question.humanOnly)
       return yield* new ApplicationError(humanOnlyCode, 'Only a person may answer this Question: no agent can')
@@ -407,11 +460,28 @@ const requirePmTurnIn = (tx: Transaction, lease: ProgramLease, questionId: strin
     if (question.pmTurn !== 'open')
       return yield* new ApplicationError(
         'pm_turn_not_open',
-        "The PM's turn on this Question has ended, so it is a person's to answer"
+        `${pmTurnEndedBecause(question)}, so it is a person's to answer`
       )
 
     return { caller, asking, question, missionId }
   })
+
+/** Why the PM no longer has, or never had, its turn on a Question. */
+const pmTurnEndedBecause = (question: typeof questions.$inferSelect) => {
+  if (question.pmTurn === null) return 'The PM had no turn on this Question: it went to a person when it was asked'
+
+  if (question.pmTurnLapsedAt !== null)
+    return `The PM's turn on this Question lapsed at ${question.pmTurnLapsedAt.toISOString()}, ${pmTurnLimitMillis / 60_000} minutes after the PM read it`
+
+  if (question.handedOnByRunId !== null)
+    return question.pmReason === null
+      ? "The PM's turn on this Question ended as the PM handed it on"
+      : `The PM's turn on this Question ended as the PM handed it on: ${redactCredentials(question.pmReason)}`
+
+  if (question.pmReason !== null) return `The PM's turn on this Question ended: ${redactCredentials(question.pmReason)}`
+
+  return "The PM's turn on this Question has ended"
+}
 
 const refuseBlankReason = (reason: string) =>
   reason.trim() === ''
@@ -571,7 +641,7 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
     db
       .transaction(tx =>
         Effect.gen(function* () {
-          yield* lockMissionEventWaitsIn(tx, lease)
+          yield* lockMissionEventWaitsIn(tx, lease, question.settlesAsEvent === true)
           const run = yield* requireGranted(tx, lease, 'ask')
 
           if (question.questions === 'refuse') return yield* needsDecision(question.prompt)
@@ -685,29 +755,11 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
 
           if (taken !== undefined) return taken
 
-          const pm = opened.length > 0 ? yield* pmOfQuestionIn(tx, run, stored) : undefined
-
           if (opened.length > 0)
-            yield* runQuestionAskedIn(tx, run, {
-              id: stored.id,
-              name: stored.stepKey,
-              humanOnly: stored.humanOnly,
-              at: now
-            })
-
-          const turnHolder = pm === undefined ? undefined : yield* pmTurnHolderIn(tx, run, stored, pm)
-
-          const asked =
-            turnHolder === undefined ? stored : { ...stored, pmTurn: 'open' as const, pmTurnRunId: turnHolder }
-
-          if (turnHolder !== undefined)
-            yield* tx
-              .update(questions)
-              .set({ pmTurn: 'open', pmTurnRunId: turnHolder })
-              .where(eq(questions.id, stored.id))
+            return questionFromRow(yield* announceQuestionWithPmTurnIn(tx, run, stored, now, addressee))
 
           // While the PM has the first turn, nobody is told: the turn's end tells them.
-          if (asked.pmTurn !== 'open')
+          if (stored.pmTurn !== 'open')
             yield* notify(tx, {
               run,
               kind: 'question_waiting',
@@ -716,7 +768,7 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
               ...(addressee === undefined ? undefined : { addressee })
             })
 
-          return questionFromRow(asked)
+          return questionFromRow(stored)
         })
       )
       .pipe(noticed),
@@ -1068,6 +1120,15 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
  */
 export const cancelOpenQuestionsIn = (tx: Transaction, run: typeof runs.$inferSelect, now: Date) =>
   Effect.gen(function* () {
+    const locked = yield* tx
+      .select({ id: questions.id })
+      .from(questions)
+      .where(and(eq(questions.runId, run.id), eq(questions.status, 'open')))
+      .orderBy(asc(questions.id))
+      .for('update')
+
+    if (locked.length === 0) return
+
     const canceled = yield* tx
       .update(questions)
       .set({
@@ -1076,7 +1137,15 @@ export const cancelOpenQuestionsIn = (tx: Transaction, run: typeof runs.$inferSe
         resolvedAt: now,
         updatedAt: now
       })
-      .where(and(eq(questions.runId, run.id), eq(questions.status, 'open')))
+      .where(
+        and(
+          inArray(
+            questions.id,
+            locked.map(row => row.id)
+          ),
+          eq(questions.status, 'open')
+        )
+      )
       .returning({ id: questions.id, stepKey: questions.stepKey, settlesAsEvent: questions.settlesAsEvent })
 
     for (const question of canceled)
@@ -1101,10 +1170,17 @@ const takenBy = (answer: Answer) =>
 const answerIn = (tx: Transaction, questionId: string, answer: Answer) =>
   Effect.gen(function* () {
     const [asked] = yield* tx
-      .select({ runId: questions.runId })
+      .select({
+        runId: questions.runId,
+        workspaceId: questions.workspaceId,
+        settlesAsEvent: questions.settlesAsEvent
+      })
       .from(questions)
       .where(eq(questions.id, questionId))
       .limit(1)
+
+    // Settling an openQuestion Question records question.settled, which takes Event waits before the Run.
+    if (asked?.settlesAsEvent === true) yield* lockEventWaits(tx, asked.workspaceId)
 
     // The Run before its Question, the order stopping the Run takes them in.
     const [run] =

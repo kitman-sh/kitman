@@ -19,6 +19,7 @@ import {
 import { type LoopRole, LoopRoles } from '@kitman/core/kit-declarations'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
+import { retriedChildStep, retriesFollowed } from '@kitman/core/run-journal'
 import { currentDate } from '@kitman/core/time'
 import { waitingOnFrom, waitingOnWords } from '@kitman/core/waiting-on'
 import {
@@ -28,6 +29,8 @@ import {
   members,
   kitBundles,
   repoBindings,
+  runJournalActivities,
+  runJournalDeferreds,
   runs,
   taskKeys,
   tasks,
@@ -102,6 +105,11 @@ export interface AdmissionStore {
     readonly fresh?: boolean
     /** Starts this one Run though the Task's blockers are open; the caller has checked the actor may ask. */
     readonly overrideBlockers?: boolean
+    /**
+     * The failed Child Run this one retries: while its parent awaits a retry of it with `childRetried`, this one is
+     * that parent's Child Run too.
+     */
+    readonly retries?: string
   }) => Effect.Effect<Run, Error>
   /** Admits a Child Run whose result resolves `deferredName`; a replay gets back the child it already admitted. */
   readonly admitChild: (
@@ -126,6 +134,68 @@ export interface AdmissionStore {
     request: { readonly taskId?: string }
   ) => Effect.Effect<readonly CallableLoop[], Error>
 }
+
+const callPrefix = 'call/'
+
+/**
+ * The parent a retry of the failed Child Run `runId` is admitted under, awaiting it as `call/<step>/retry:<runId>`:
+ * none unless that parent, unsettled and in the child's Team, follows retries of its `call` or awaits this one with
+ * `childRetried`, and has neither let it go nor a retry of that Run under it yet.
+ */
+const retryParentIn = (tx: Transaction, runId: string) =>
+  Effect.gen(function* () {
+    const [failed] = yield* tx.select().from(runs).where(eq(runs.id, runId)).limit(1)
+
+    if (
+      failed?.parentRunId == null ||
+      failed.parentDeferredName?.startsWith(callPrefix) !== true ||
+      failed.status === 'completed' ||
+      unsettledStatuses.includes(failed.status)
+    )
+      return undefined
+
+    const [parent] = yield* tx.select().from(runs).where(eq(runs.id, failed.parentRunId)).for('no key update').limit(1)
+
+    if (parent === undefined || !unsettledStatuses.includes(parent.status) || parent.teamId !== failed.teamId)
+      return undefined
+    const step = failed.parentDeferredName.slice(callPrefix.length)
+    const deferredName = `${callPrefix}${retriedChildStep(step, failed.id)}`
+
+    // The parent awaits it from its `call` with `followsRetries`, or from `childRetried`'s launch, until a stop resolves it.
+    const [awaiting] = yield* tx
+      .select({ name: runJournalActivities.name })
+      .from(runJournalActivities)
+      .where(
+        and(
+          eq(runJournalActivities.runId, parent.id),
+          inArray(runJournalActivities.name, [retriesFollowed(step), deferredName])
+        )
+      )
+      .limit(1)
+
+    const [resolved] = yield* tx
+      .select({ name: runJournalDeferreds.name })
+      .from(runJournalDeferreds)
+      .where(and(eq(runJournalDeferreds.runId, parent.id), eq(runJournalDeferreds.name, deferredName)))
+      .limit(1)
+
+    if (awaiting === undefined || resolved !== undefined) return undefined
+
+    const [retried] = yield* tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(and(eq(runs.parentRunId, parent.id), eq(runs.parentDeferredName, deferredName)))
+      .limit(1)
+
+    if (retried !== undefined) return undefined
+
+    return {
+      runId: parent.id,
+      deferredName,
+      granted: parent.grantedCapabilities ?? [],
+      ...(parent.repoBindingId === null ? undefined : { repoBindingId: parent.repoBindingId })
+    }
+  })
 
 export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore => ({
   bundle: input => {
@@ -160,7 +230,21 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
       return byPin === undefined ? undefined : new TextDecoder().decode(byPin.bundle)
     })
   },
-  admit: input => db.transaction(tx => admitIn(tx, input)).pipe(noticed),
+  admit: input =>
+    db
+      .transaction(tx =>
+        Effect.gen(function* () {
+          const parent = input.retries === undefined ? undefined : yield* retryParentIn(tx, input.retries)
+
+          if (parent === undefined) return yield* admitIn(tx, input)
+
+          // A person starts it, so admissions held refuse it as they refuse any new Run.
+          yield* refuseNewRunIn(tx)
+
+          return yield* admitIn(tx, { ...input, parent })
+        })
+      )
+      .pipe(noticed),
   admitChild: (lease, child) =>
     db
       .transaction(tx =>

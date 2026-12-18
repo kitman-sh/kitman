@@ -1578,7 +1578,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     agent_work: ['agentWorkAs', ...launchedAgent],
     ask: ['ask', 'suggestVerification'],
     action: ['action'],
-    call: ['call'],
+    call: ['call', 'childRetried'],
     converse: ['converse'],
     open_conversation: ['converse'],
     callable_loops: ['callableLoops'],
@@ -1658,7 +1658,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     sync: ['syncBase'],
     apply: ['applyChange'],
     step: [],
-    stop: []
+    stop: ['childRetryDropped']
   })
 )
 

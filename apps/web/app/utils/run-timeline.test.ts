@@ -140,6 +140,38 @@ describe('runTimeline', () => {
     expect(runTimeline(shown).find(entry => entry.key === 'question-1')).not.toHaveProperty('pm')
   })
 
+  test('says a Question was handed to a person with why when the PM passed, lapsed or stopped', () => {
+    const passed = {
+      ...question,
+      id: 'question-passed',
+      status: 'open' as const,
+      answer: undefined,
+      pmTurn: 'ended' as const,
+      pmPassed: { reason: 'Passed: its answer Step failed: timeout' }
+    }
+
+    const lapsed = {
+      ...question,
+      id: 'question-lapsed',
+      status: 'open' as const,
+      answer: undefined,
+      pmTurn: 'ended' as const,
+      pmPassed: {
+        reason: 'The PM did not decide it within 15 minutes of reading it',
+        lapsedAt: at(15)
+      }
+    }
+
+    const entries = runTimeline({ ...shown, questions: [passed, lapsed] })
+
+    expect(entries.find(entry => entry.key === 'question-passed')).toMatchObject({
+      pm: 'Handed to a person: Passed: its answer Step failed: timeout'
+    })
+    expect(entries.find(entry => entry.key === 'question-lapsed')).toMatchObject({
+      pm: 'Handed to a person: The PM did not decide it within 15 minutes of reading it'
+    })
+  })
+
   test('shows a Child Run’s open Question under the Child Run’s name', () => {
     const below = { ...question, id: 'question-2', runId: 'run-2', status: 'open' as const, answer: undefined }
     const asking = { ...shown, questionsBelow: [{ name: 'review', question: below }] }

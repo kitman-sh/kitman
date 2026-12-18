@@ -13,6 +13,8 @@ export {
   ChangeRequestClosed,
   type ChangeToApply,
   ChildFailed,
+  childRetried,
+  childRetryDropped,
   DuplicateStep,
   type FirstBranch,
   InputInvalid,
@@ -46,6 +48,8 @@ export {
 } from './step'
 
 export { first, type FirstEntries, type FirstSettled } from './first'
+
+export { retriedChildStep } from '@kitman/core/run-journal'
 
 export { action, ActionEntry, type ActionRequest, actionsOfJournal, ActionSubjectType } from './action'
 
@@ -352,6 +356,7 @@ export {
   ScriptedFailure,
   scriptedAsk,
   scriptedFailure,
+  testCalledRunId,
   testLoop,
   type HostActivities,
   type HostStepImplementations,
