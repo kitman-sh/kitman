@@ -164,6 +164,7 @@ const kinds = new Map<string, RunFileKind>([
   ['application/pdf', 'other'],
   ['application/zip', 'other'],
   ['application/gzip', 'other'],
+  ['application/zstd', 'other'],
   ['application/x-tar', 'other']
 ])
 
@@ -183,6 +184,7 @@ const signatures = new Map<string, (head: Uint8Array) => boolean>([
   ['application/pdf', head => startsWith(head, bytesOf('%PDF-'))],
   ['application/zip', head => startsWith(head, [0x50, 0x4b, 0x03, 0x04]) || startsWith(head, [0x50, 0x4b, 0x05, 0x06])],
   ['application/gzip', head => startsWith(head, [0x1f, 0x8b])],
+  ['application/zstd', head => startsWith(head, [0x28, 0xb5, 0x2f, 0xfd])],
   ['application/x-tar', head => startsWith(head, bytesOf('ustar'), 257)]
 ])
 
@@ -472,11 +474,14 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
         Effect.gen(function* () {
           const run = yield* requireScope(tx, scope)
           const purpose = run.maker?.purpose ?? 'evidence'
-          // Each session is a new file, so a later checkpoint never meets an earlier one's name.
-          const named = purpose === 'checkpoint' ? { name: `session-${requested.sha256}.gz` } : undefined
-          const input = { ...requested, ...run.maker, ...named }
+          const asked = { ...requested, ...run.maker }
+          const contentType = essence(asked.contentType)
+          const extension = contentType === 'application/zstd' ? 'zst' : 'gz'
+          // Each session is a new file, so a later checkpoint never meets an earlier one's name; its extension names its format.
+          const named = purpose === 'checkpoint' ? { name: `session-${requested.sha256}.${extension}` } : undefined
+
+          const input = { ...asked, ...named }
           const now = yield* currentDate
-          const contentType = essence(input.contentType)
           const kind = kinds.get(contentType)
           const id = createId()
 

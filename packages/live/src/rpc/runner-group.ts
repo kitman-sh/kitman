@@ -205,9 +205,14 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     success: Schema.Void,
     error: RunnerRpcError
   }),
-  /** A slot to upload the StepAttempt's gzipped Harness session as its checkpoint file, under its lease. */
+  /** A slot to upload the StepAttempt's compressed Harness session as its checkpoint file, under its lease; gzip unless it says zstd. */
   Rpc.make('CreateCheckpointFile', {
-    payload: { lease: ProgramLease, byteSize: Schema.Int, sha256: Schema.String },
+    payload: {
+      lease: ProgramLease,
+      byteSize: Schema.Int,
+      sha256: Schema.String,
+      format: Schema.optional(Schema.Literals(['zstd', 'gzip']))
+    },
     success: Schema.Struct({ file: RunFileRecord, upload: Schema.optional(RunFileUpload) }),
     error: Schema.Union([RunnerRpcError, RunFileRefused])
   }),

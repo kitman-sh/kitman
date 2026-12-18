@@ -1,4 +1,5 @@
 import { type AgentStepWorkUnit, type VerificationWorkUnit, type WorkUnit, type WorkUnitOutcome } from '@kitman/core'
+import { Compression } from '@kitman/core/compression'
 import { agentStepExecutor } from '@kitman/agent-runtime/agent-step-executor'
 import { dockerCheckPostgres } from '@kitman/agent-runtime/check-postgres'
 import { harnessAdapter } from '@kitman/agent-runtime/harness-adapters'
@@ -610,7 +611,9 @@ const measure = (scope: string) =>
         slots: Array.from({ length: Math.min(slotCount, unitCount) }, (_, index) => `slot-${index + 1}`),
         control,
         signals: yield* Effect.tap(makeReplicaSignals, signals => signals.push(WorkAvailable.make({}))),
-        executor: { execute: unit => execute(unit).pipe(Effect.provideContext(platform)) },
+        executor: {
+          execute: unit => execute(unit).pipe(Effect.provide(Compression.layer), Effect.provideContext(platform))
+        },
         verifications: verificationPermits(Effect.succeed(verificationLimit))
       })
     )

@@ -5,6 +5,7 @@ import {
   type WorkUnit,
   type WorkUnitLeaseInput
 } from '@kitman/core'
+import { checkpointSessionFile } from '@kitman/core/run-file'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import {
   Canceled,
@@ -512,7 +513,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         return yield* call(append(runner.actor, runner.runnerId, input), entryRefused)
       }),
-    CreateCheckpointFile: ({ lease, ...file }, { client }) =>
+    CreateCheckpointFile: ({ lease, format, ...file }, { client }) =>
       Effect.gen(function* () {
         const { store, scope } = yield* checkpointFilesOf(client.id, lease)
 
@@ -523,8 +524,7 @@ export const runnerRpcLayer = Effect.gen(function* () {
               ...file,
               step: 'session',
               madeBy: 'agent',
-              name: 'session.gz',
-              contentType: 'application/gzip'
+              ...checkpointSessionFile(format)
             })
             .pipe(Effect.catchIf(isRefused, Effect.succeed))
         )

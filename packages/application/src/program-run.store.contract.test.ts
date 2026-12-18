@@ -34,6 +34,8 @@ import {
   type PushMessage,
   type RunDisplayState
 } from '@kitman/core'
+import { Compression } from '@kitman/core/compression'
+import { checkpointSessionFile } from '@kitman/core/run-file'
 import { digestSha256 } from '@kitman/core/crypto'
 import { Answer } from '@kitman/core/question-answer'
 import { currentDate, toDate, toIso, wallClockMillis } from '@kitman/core/time'
@@ -167,7 +169,6 @@ import {
   WorkspaceStorage,
   workspaceStorageUsage
 } from './workspace-storage'
-import { gzipSync } from 'node:zlib'
 import pg from 'pg'
 
 const withStore = <A, E>(use: (store: ProgramRunStoreValue) => Effect.Effect<A, E>) =>
@@ -3779,7 +3780,7 @@ contract('ProgramRunStore journal against Postgres', () => {
           yield* report(first, { reason: 'out_of_quota', until: inMillis(hour).toISOString() }, 'Out of quota')
 
           const restoring = yield* run(claimStepOf(runId, { harnesses }))
-          const file = yield* run(keepSession(restoring, session('restored')))
+          const file = yield* run(keepSession(restoring, yield* session('restored')))
 
           yield* run(
             withStore(store =>
@@ -5693,8 +5694,7 @@ contract('ProgramRunStore journal against Postgres', () => {
       const { file, upload } = yield* store.slot(scope, {
         step: 'session',
         madeBy: 'agent',
-        name: 'session.gz',
-        contentType: 'application/gzip',
+        ...checkpointSessionFile('zstd'),
         byteSize: bytes.byteLength,
         sha256: digestSha256(bytes, 'hex')
       })
@@ -5702,7 +5702,7 @@ contract('ProgramRunStore journal against Postgres', () => {
       if (upload?.kind === 'single' && objectStorage.local !== undefined)
         yield* objectStorage.local.put({
           token: new URL(upload.url).pathname.split('/').at(-1) ?? '',
-          contentType: 'application/gzip',
+          contentType: checkpointSessionFile('zstd').contentType,
           body: new Blob([bytes])
         })
 
@@ -5735,7 +5735,11 @@ contract('ProgramRunStore journal against Postgres', () => {
         .where(eq(runFiles.id, fileId))
     ).pipe(Effect.map(([row]) => row))
 
-  const session = (text: string) => new Uint8Array(gzipSync(text))
+  /** A session as a Runner packs it. */
+  const session = (text: string) =>
+    Effect.gen(function* () {
+      return yield* (yield* Compression).zstd.compress(new TextEncoder().encode(text))
+    }).pipe(Effect.provide(Compression.layer))
 
   const expireAndRetry = (claimed: ClaimedAgentStep) =>
     Effect.gen(function* () {
@@ -5763,7 +5767,7 @@ contract('ProgramRunStore journal against Postgres', () => {
   it.live('resumes a retried attempt from a presigned GET of the session its last checkpoint kept through a slot', () =>
     Effect.gen(function* () {
       const first = yield* run(claimedBuild)
-      const bytes = session('the transcript')
+      const bytes = yield* session('the transcript')
       const file = yield* run(keepSession(first, bytes))
       const ref = `refs/kitman/checkpoints/${first.run.id}/${first.attempt.id}`
 
@@ -5811,7 +5815,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         )
       )
 
-      expect(yield* failure(keepSession(first, session('stale'), held))).toBe('stale_lease')
+      expect(yield* failure(keepSession(first, yield* session('stale'), held))).toBe('stale_lease')
       expect(
         yield* run(withDb(db => db.select().from(runFiles).where(eq(runFiles.stepAttemptId, first.attempt.id))))
       ).toEqual([])
@@ -5826,7 +5830,7 @@ contract('ProgramRunStore journal against Postgres', () => {
       yield* run(withDb(db => db.transaction(tx => useStorage(tx, full))))
 
       const file = yield* run(
-        keepSession(first, session('over quota')).pipe(
+        keepSession(first, yield* session('over quota')).pipe(
           Effect.ensuring(
             Effect.orDie(withDb(db => db.transaction(tx => useStorage(tx, { ...full, bytes: -quotaBytes }))))
           ),
@@ -5850,7 +5854,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
       const checkpoint = (revision: string) =>
         Effect.gen(function* () {
-          const file = yield* keepSession(first, session(revision))
+          const file = yield* keepSession(first, yield* session(revision))
 
           yield* withStore(store =>
             store.recordCheckpoint(stepLease(first), {
@@ -5916,7 +5920,7 @@ contract('ProgramRunStore journal against Postgres', () => {
   /** Checkpoints the attempt's workspace and a session under `ref`, as the Runner does. */
   const checkpointWithSession = (claimed: ClaimedAgentStep, revision: string) =>
     Effect.gen(function* () {
-      const file = yield* keepSession(claimed, session(revision))
+      const file = yield* keepSession(claimed, yield* session(revision))
       const ref = `refs/kitman/checkpoints/${claimed.run.id}/${claimed.attempt.id}`
 
       yield* withStore(store =>
@@ -6067,7 +6071,7 @@ contract('ProgramRunStore journal against Postgres', () => {
     () =>
       Effect.gen(function* () {
         const judge = yield* run(claimedBuild)
-        const file = yield* run(keepSession(judge, session('judging')))
+        const file = yield* run(keepSession(judge, yield* session('judging')))
         const sessionKey = (yield* run(fileRow(file.id)))?.objectKey ?? ''
 
         yield* run(

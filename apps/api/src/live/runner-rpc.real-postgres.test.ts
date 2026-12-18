@@ -27,6 +27,7 @@ import {
   mintStepCredential,
   type RunnerCapabilities
 } from '@kitman/core'
+import { Compression } from '@kitman/core/compression'
 import { digestSha256 } from '@kitman/core/crypto'
 import { isUnansweredQuestion, StepOutputSubmissionResult } from '@kitman/core/loop'
 import { standardResponse } from '@kitman/core/schema'
@@ -113,7 +114,6 @@ import type { ActorContext } from '../auth/actor-context'
 import { RunnerService, RunnerServiceLive, stepCredentialSecret } from '../services/runner.service'
 import { WorkspaceAccessService } from '../services/workspace-access.service'
 import { runnerRpcLayer, RunnerStillHeldCacheTtlMs } from './runner-rpc'
-import { gzipSync } from 'node:zlib'
 
 const postgresUrl = testPostgresUrl
 
@@ -3211,8 +3211,15 @@ contract('Runner RPC group against Postgres', () => {
           capacitySlot: claimed.unit.capacitySlot ?? ''
         }
 
-        const bytes = new Uint8Array(gzipSync('the transcript'))
-        const session = { lease, byteSize: bytes.byteLength, sha256: digestSha256(bytes, 'hex') }
+        const bytes = yield* (yield* Compression).zstd.compress(new TextEncoder().encode('the transcript'))
+
+        const session = {
+          lease,
+          byteSize: bytes.byteLength,
+          sha256: digestSha256(bytes, 'hex'),
+          format: 'zstd' as const
+        }
+
         const { file } = yield* mine.as(mine.rpc.CreateCheckpointFile(session))
 
         const [row] = yield* inRuntime(
@@ -3225,7 +3232,8 @@ contract('Runner RPC group against Postgres', () => {
           stepAttemptId: claimed.attempt.id,
           madeBy: 'agent',
           purpose: 'checkpoint',
-          contentType: 'application/gzip'
+          name: `session-${session.sha256}.zst`,
+          contentType: 'application/zstd'
         })
 
         const program = mintProgramCredential(yield* inRuntime(stepCredentialSecret), lease)
@@ -3243,7 +3251,7 @@ contract('Runner RPC group against Postgres', () => {
         ]
 
         expect(refusals.map(refusal => (isRunnerRpcError(refusal) ? refusal.status : refusal._tag))).toEqual([403, 404])
-      }).pipe(Effect.scoped),
+      }).pipe(Effect.scoped, Effect.provide(Compression.layer)),
     30_000
   )
 

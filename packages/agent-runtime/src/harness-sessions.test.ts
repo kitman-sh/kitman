@@ -1,7 +1,9 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
+import { Compression, sniffCompression } from '@kitman/core/compression'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as Option from 'effect/Option'
@@ -9,7 +11,6 @@ import * as Result from 'effect/Result'
 import { runCommand } from './command'
 import { harnessAdapter, type HarnessAdapter } from './harness-adapters'
 import { DatabaseSync } from 'node:sqlite'
-import { gunzipSync, gzipSync } from 'node:zlib'
 import {
   findSession,
   packSession,
@@ -20,6 +21,8 @@ import {
   transcriptSource
 } from './harness-sessions'
 import { lookAtOpencode, readOpencode } from './opencode-store'
+
+const services = Layer.merge(BunServices.layer, Compression.layer)
 
 const incompressible = (bytes: number) => {
   const words = new Uint32Array(bytes / 4)
@@ -77,7 +80,7 @@ describe('harness sessions', () => {
       )
       expect(yield* fs.readFileString(restored.path)).toBe('{"type":"user"}\n')
       expect(yield* findSession(claude, { ...second, id: 's-1' })).toEqual(restored)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect('finds the codex rollout its working directory started, and the restored one by its id', () =>
@@ -109,7 +112,7 @@ describe('harness sessions', () => {
       expect(restored.path).toMatch(new RegExp(`^${second.home}/\\.codex/sessions/\\d{4}/\\d{2}/\\d{2}/${name}$`))
       expect(yield* findSession(codex, { ...second, id: found.id })).toEqual(restored)
       expect(yield* findSession(codex, second)).toBeUndefined()
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   describe('in a home the agent can write', () => {
@@ -132,7 +135,7 @@ describe('harness sessions', () => {
           path: `${codexDay(place.home)}/${rolloutName}`,
           confinedTo: place.home
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('finds a claude session it knows by id, in any project, and confines it to the home', () =>
@@ -149,21 +152,39 @@ describe('harness sessions', () => {
           path: `${project}/s-1.jsonl`,
           confinedTo: place.home
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('restores a session confined to the home', () =>
       Effect.gen(function* () {
         const place = yield* machine
+        const content = yield* (yield* Compression).zstd.compress(new TextEncoder().encode('{}\n'))
 
         const restored = yield* restoreSession(adapter('claude'), {
           ...place,
           confinedTo: place.home,
-          session: { id: 's-1', name: 's-1.jsonl', content: new Uint8Array(gzipSync('{}\n')) }
+          session: { id: 's-1', name: 's-1.jsonl', content }
         })
 
         expect(restored.confinedTo).toBe(place.home)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('restores a session stored as gzip, one member a slice, before sessions were zstd', () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const compression = yield* Compression
+        const place = yield* machine
+        const first = yield* compression.gzip.compress(new TextEncoder().encode('{"turn":1}\n'))
+        const second = yield* compression.gzip.compress(new TextEncoder().encode('{"turn":2}\n'))
+
+        const restored = yield* restoreSession(adapter('claude'), {
+          ...place,
+          session: { id: 's-1', name: 's-1.jsonl', content: new Uint8Array([...first, ...second]) }
+        })
+
+        expect(yield* fs.readFileString(restored.path)).toBe('{"turn":1}\n{"turn":2}\n')
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('passes over a rollout linked out of the home, and still finds the real one', () =>
@@ -180,7 +201,7 @@ describe('harness sessions', () => {
         expect(yield* findSession(adapter('codex'), { ...place, confinedTo: place.home })).toMatchObject({
           name: rolloutName
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.live('does not wait on a FIFO left in a rollout’s place', () =>
@@ -195,7 +216,7 @@ describe('harness sessions', () => {
         )
 
         expect(found).toEqual(Option.some(undefined))
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.live('does not walk through links, however many the agent left', () =>
@@ -214,7 +235,7 @@ describe('harness sessions', () => {
         )
 
         expect(found).toEqual(Option.some(undefined))
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('stops a walk at its limit of entries', () =>
@@ -233,7 +254,7 @@ describe('harness sessions', () => {
         )
 
         expect(yield* findSession(adapter('codex'), { ...place, confinedTo: place.home })).toBeUndefined()
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('does not walk a session root linked out of the home', () =>
@@ -247,7 +268,7 @@ describe('harness sessions', () => {
         yield* fs.symlink(outside, `${place.home}/.codex/sessions`)
 
         expect(yield* findSession(adapter('codex'), { ...place, confinedTo: place.home })).toBeUndefined()
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('counts no subagents linked out of the home', () =>
@@ -261,7 +282,7 @@ describe('harness sessions', () => {
         yield* fs.symlink(outside, `${place.home}/subagents`)
 
         expect(yield* sessionExtent({ path, confinedTo: place.home, subagents: `${place.home}/subagents` })).toBe(3)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('does not follow a home the agent replaced with a link', () =>
@@ -276,7 +297,7 @@ describe('harness sessions', () => {
         expect(
           yield* findSession(adapter('codex'), { ...place, home: `${configDir}/home`, confinedTo: configDir })
         ).toBeUndefined()
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
   })
 
@@ -309,7 +330,7 @@ describe('harness sessions', () => {
 
       expect(restored.path).toBe(`${project(second)}/${name}`)
       expect(yield* findSession(pi, { ...second, id })).toEqual(restored)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect("finds the newest Antigravity conversation in the attempt's home, by its transcript", () =>
@@ -340,7 +361,7 @@ describe('harness sessions', () => {
         confinedTo: place.home
       })
       expect((yield* findSession(adapter('antigravity'), { ...place, id: older }))?.id).toBe(older)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   describe('opencode 2.2', () => {
@@ -407,7 +428,7 @@ describe('harness sessions', () => {
             worktree: place.worktree,
             startedAt: 0
           })
-        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('refuses a link the agent left in place of its database', () =>
@@ -434,7 +455,7 @@ describe('harness sessions', () => {
         ).pipe(Effect.flip)
 
         expect(read.reason).toContain('exited')
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.live('reads no database from a home the agent can write', () =>
@@ -461,7 +482,7 @@ describe('harness sessions', () => {
         const sandboxed = yield* sandboxedDatabase(configDir)
         sandboxedSession(sandboxed, place.worktree)
         expect(yield* transcriptSource(opencode, attempt)).toMatchObject({ database: sandboxed, confinedTo: configDir })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('refuses a FIFO the agent left in place of its database', () =>
@@ -474,7 +495,7 @@ describe('harness sessions', () => {
         const read = yield* readOpencode({ database, confinedTo: configDir }, 'extent', {}).pipe(Effect.result)
 
         expect(Result.isFailure(read)).toBe(true)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('refuses a FIFO the agent left in place of the database’s journal, without waiting on it', () =>
@@ -488,7 +509,7 @@ describe('harness sessions', () => {
         const read = yield* readOpencode({ database, confinedTo: configDir }, 'extent', {}).pipe(Effect.flip)
 
         expect(read.reason).toContain('exited')
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.live(
@@ -522,7 +543,7 @@ describe('harness sessions', () => {
           yield* Fiber.interrupt(ticking)
           expect(Result.isFailure(read)).toBe(true)
           expect(turns).toBeGreaterThan(20)
-        }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+        }).pipe(Effect.scoped, Effect.provide(services)),
       { timeout: 10_000 }
     )
 
@@ -543,7 +564,7 @@ describe('harness sessions', () => {
           database,
           sessionId: 'ses_own'
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('finds a session on a database 2.2 created, which has no V1 tables', () =>
@@ -561,7 +582,7 @@ describe('harness sessions', () => {
           database,
           sessionId: 'ses_ours'
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('reads a session copied to session_v2 there, on a database holding both', () =>
@@ -577,7 +598,7 @@ describe('harness sessions', () => {
           database,
           sessionId: 'ses_copied'
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('takes whichever table holds the newest session, on a database holding both', () =>
@@ -593,7 +614,7 @@ describe('harness sessions', () => {
           database,
           sessionId: 'ses_newer'
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('finds nothing when no session started in the worktree', () =>
@@ -604,7 +625,7 @@ describe('harness sessions', () => {
         started('session_v2', 'ses_elsewhere', `${place.worktree}-other`, 1)
 
         expect(yield* transcriptSource(adapter('opencode'), place)).toBeUndefined()
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
   })
 
@@ -632,7 +653,7 @@ describe('harness sessions', () => {
 
       expect(yield* transcriptSource(opencode, place)).toEqual({ kind: 'opencode', database, sessionId: 'ses_ours' })
       expect(yield* findSession(opencode, place)).toBeUndefined()
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   describe('a session in a directory the agent can write', () => {
@@ -668,10 +689,11 @@ describe('harness sessions', () => {
 
         if (found === undefined) return expect.unreachable()
 
-        const unpacked = gunzipSync(yield* packSession(found))
+        const packed = yield* packSession(found)
 
-        expect(new TextDecoder().decode(unpacked)).toBe('{"type":"session"}\n')
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        expect(sniffCompression(packed)).toBe('zstd')
+        expect(new TextDecoder().decode(yield* (yield* Compression).decompress(packed))).toBe('{"type":"session"}\n')
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('is refused when it is too large to read, however little disk it uses', () =>
@@ -681,7 +703,7 @@ describe('harness sessions', () => {
         yield* fs.truncate(`${sessions}/${name}`, 1024 ** 3)
 
         yield* refused(place)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('is refused when it packs to more than a Step should hold', () =>
@@ -690,7 +712,7 @@ describe('harness sessions', () => {
         yield* fs.writeFile(`${sessions}/${name}`, incompressible(33 * 1024 ** 2))
 
         yield* refused(place)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('packs an empty session and restores it', () =>
@@ -701,8 +723,8 @@ describe('harness sessions', () => {
 
         if (found === undefined) return expect.unreachable()
 
-        expect(gunzipSync(yield* packSession(found))).toHaveLength(0)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        expect(yield* (yield* Compression).decompress(yield* packSession(found))).toHaveLength(0)
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('packs a session larger than one slice whole', () =>
@@ -714,8 +736,10 @@ describe('harness sessions', () => {
 
         if (found === undefined) return expect.unreachable()
 
-        expect(new TextDecoder().decode(gunzipSync(yield* packSession(found)))).toBe(content)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        const unpacked = yield* (yield* Compression).decompress(yield* packSession(found))
+
+        expect(new TextDecoder().decode(unpacked)).toBe(content)
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('gives a range of itself, however large, and nothing past its end', () =>
@@ -729,7 +753,7 @@ describe('harness sessions', () => {
         expect(new TextDecoder().decode(yield* readSessionRange(file, 1024 ** 3, 1024))).toBe('tail')
         expect((yield* readSessionRange(file, 0, 1024)).length).toBe(1024)
         expect((yield* readSessionRange(file, 1024 ** 3 + 4, 1024)).length).toBe(0)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('gives no range of a host file it links to', () =>
@@ -739,7 +763,7 @@ describe('harness sessions', () => {
         const read = readSessionRange({ path: `${sessions}/${name}`, confinedTo: place.home }, 0, 1024)
 
         expect((yield* Effect.exit(read))._tag).toBe('Failure')
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('is still found when the agent leaves a link loop beside it', () =>
@@ -765,7 +789,7 @@ describe('harness sessions', () => {
         )
 
         expect(found?.path).toBe(`${sessions}/${name}`)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('is refused when it links to a host file', () =>
@@ -774,7 +798,7 @@ describe('harness sessions', () => {
         yield* fs.symlink(`${outside}/${name}`, `${sessions}/${name}`)
 
         yield* refused(place)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('is refused when a directory on its way links out of the config directory', () =>
@@ -785,7 +809,7 @@ describe('harness sessions', () => {
         const packed = yield* Effect.exit(packSession({ path: `${sessions}/linked/${name}`, confinedTo: place.home }))
 
         expect(packed._tag).toBe('Failure')
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('is refused when the session root itself is moved out of the config directory', () =>
@@ -797,7 +821,7 @@ describe('harness sessions', () => {
         const packed = yield* Effect.exit(packSession({ path: `${sessions}/${name}`, confinedTo: place.home }))
 
         expect(packed._tag).toBe('Failure')
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('is refused when it is a second name for a file', () =>
@@ -807,7 +831,7 @@ describe('harness sessions', () => {
         yield* fs.link(`${place.home}/elsewhere`, `${sessions}/${name}`)
 
         yield* refused(place)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('is refused, without waiting, when it is a FIFO', () =>
@@ -816,7 +840,7 @@ describe('harness sessions', () => {
         yield* runCommand('mkfifo', [`${sessions}/${name}`])
 
         yield* refused(place)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
   })
 
@@ -833,7 +857,7 @@ describe('harness sessions', () => {
         path: `${project}/s-2.jsonl`,
         subagents: `${project}/s-2/subagents`
       })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect('does not walk all host ~/.claude/projects subdirectories when own session file does not exist yet', () =>
@@ -845,7 +869,7 @@ describe('harness sessions', () => {
       yield* fs.writeFileString(`${other}/s-missing.jsonl`, '{"type":"user"}\n')
 
       expect(yield* findSession(adapter('claude'), { ...place, id: 's-missing' })).toBeUndefined()
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect('prunes Claude project directory for a removed worktree without failing when missing', () =>
@@ -861,6 +885,6 @@ describe('harness sessions', () => {
 
       // Best-effort when already missing.
       yield* pruneClaudeWorktreeProjectDir(place.worktree, place.home)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 })

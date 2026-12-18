@@ -339,6 +339,32 @@ export const MetricDefinitions: readonly MetricDefinition[] = [
     help: 'Certification evidence or contract digest validation failures.',
     type: 'counter',
     labelNames: ['service', 'reason_code']
+  },
+  {
+    name: 'compression_bytes_in_total',
+    help: 'Bytes given to compress or decompress.',
+    type: 'counter',
+    labelNames: ['service', 'format', 'operation']
+  },
+  {
+    name: 'compression_bytes_out_total',
+    help: 'Bytes compress or decompress produced.',
+    type: 'counter',
+    labelNames: ['service', 'format', 'operation']
+  },
+  {
+    name: 'compression_duration_seconds',
+    help: 'Time one compress or decompress call took, in seconds.',
+    type: 'histogram',
+    labelNames: ['service', 'format', 'operation'],
+    buckets: [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10]
+  },
+  {
+    name: 'compression_ratio',
+    help: 'Uncompressed bytes per compressed byte of one compress or decompress call.',
+    type: 'histogram',
+    labelNames: ['service', 'format', 'operation'],
+    buckets: [1, 1.5, 2, 3, 5, 10, 20, 50, 100]
   }
 ] as const
 
@@ -468,6 +494,7 @@ export function safeOperation(value: string, fallback = 'unknown'): string {
 
 const knownTelemetryServices = new Set([
   'kitman-api',
+  'kitman-compression',
   'kitman-provider',
   'kitman-runner',
   'kitman-sdk',
@@ -538,6 +565,7 @@ const boundedMetricLabelValues: BoundedMetricLabelDomains = {
     'unknown'
   ]),
   provider_path: new Set(['gitlab', 'github', 'git', 'verification', 'unknown']),
+  format: new Set(['zstd', 'gzip', 'unknown']),
   category: new Set([
     'claim',
     'certification',
@@ -614,6 +642,8 @@ const knownMetricOperations = new Set([
   'reconcile',
   'team_create',
   'repair',
+  'compress',
+  'decompress',
   'unknown'
 ])
 

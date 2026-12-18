@@ -1,5 +1,6 @@
 import { homedir, hostname, tmpdir } from 'node:os'
 import { currentDate, toIso } from '@kitman/core/time'
+import { Compression } from '@kitman/core/compression'
 import { waitingOnWords } from '@kitman/core/waiting-on'
 import { drainWaitRunLabel, otherRunsWords, queueWords } from '@kitman/core/run-queue'
 import { type JsonValue } from '@kitman/core/runtime-type'
@@ -4237,6 +4238,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                   )
                   .pipe(
                     Effect.ensuring(Effect.sync(() => stepSandboxes.delete(work.id))),
+                    Effect.provide(Compression.layer),
                     Effect.provideContext(platform),
                     failedWhenUnrun('agent Step')
                   )

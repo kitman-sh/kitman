@@ -1,7 +1,7 @@
 import { describe, expect, it } from '@effect/vitest'
+import { Compression } from '@kitman/core/compression'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import * as Effect from 'effect/Effect'
-import { gunzipSync } from 'node:zlib'
 import { afterEach, vi } from 'vitest'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -44,7 +44,7 @@ describe('server-rendered page compression', () => {
         'content-encoding': 'gzip',
         vary: 'origin, accept-encoding'
       })
-      expect(gunzipText(response.body)).toBe(page)
+      expect(yield* gunzipText(response.body)).toBe(page)
     })
   )
 
@@ -88,5 +88,9 @@ describe('server-rendered page compression', () => {
 })
 
 function gunzipText(body: string | Uint8Array) {
-  return new TextDecoder().decode(gunzipSync(body))
+  return Effect.gen(function* () {
+    const bytes = RuntimeType.isString(body) ? new TextEncoder().encode(body) : body
+
+    return new TextDecoder().decode(yield* (yield* Compression).gzip.decompress(bytes))
+  }).pipe(Effect.provide(Compression.layer))
 }

@@ -1,6 +1,7 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { PgClient } from '@effect/sql-pg'
 import { afterAll, describe, expect, it } from '@effect/vitest'
+import { Compression } from '@kitman/core/compression'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -13,7 +14,6 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Path from 'effect/Path'
-import { gzipSync } from 'node:zlib'
 import { KitmanDb, KitmanDbLive } from './db'
 import { makeLocalObjectStorage, ObjectStorage } from './object-storage'
 import { ProgramRunStore, ProgramRunStoreLive } from './program-run.store'
@@ -30,7 +30,12 @@ const sessionKey = 'step-checkpoints/workspace/attempt-1/session.gz'
 
 const countedSessionKey = 'step-checkpoints/workspace/review-1/session.gz'
 
-const session = new Uint8Array(gzipSync('the transcript'))
+/** Sessions stored before zstd are gzip. */
+const session = await Effect.runPromise(
+  Effect.gen(function* () {
+    return yield* (yield* Compression).gzip.compress(new TextEncoder().encode('the transcript'))
+  }).pipe(Effect.provide(Compression.layer))
+)
 
 const objects = Layer.effect(ObjectStorage)(
   Effect.gen(function* () {

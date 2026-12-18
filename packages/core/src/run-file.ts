@@ -58,9 +58,16 @@ const contentTypes = new Map([
   ['zip', 'application/zip'],
   ['gz', 'application/gzip'],
   ['tgz', 'application/gzip'],
+  ['zst', 'application/zstd'],
   ['tar', 'application/x-tar'],
   ['json', 'application/json']
 ])
+
+/** A Harness session's checkpoint file, named for the format its Runner packed it in; an older Runner packs gzip. */
+export const checkpointSessionFile = (format: 'zstd' | 'gzip' = 'gzip') =>
+  format === 'zstd'
+    ? ({ name: 'session.zst', contentType: 'application/zstd' } as const)
+    : ({ name: 'session.gz', contentType: 'application/gzip' } as const)
 
 export const runFileContentType = (name: string) =>
   contentTypes.get(name.split('.').at(-1)?.toLowerCase() ?? '') ?? 'application/octet-stream'

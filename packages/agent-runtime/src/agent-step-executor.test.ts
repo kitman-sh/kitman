@@ -5,6 +5,7 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import type { AgentStepWorkUnit, RunFileRecord, TranscriptAppendEntry, WorkUnitHeartbeatResult } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { describe, expect, it } from '@effect/vitest'
+import { Compression } from '@kitman/core/compression'
 import { TestFailure } from '@kitman/core/test-failure'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import * as Clock from 'effect/Clock'
@@ -12,6 +13,7 @@ import * as Data from 'effect/Data'
 import * as Deferred from 'effect/Deferred'
 import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
 import * as Exit from 'effect/Exit'
 import type { PlatformError } from 'effect/PlatformError'
 import * as Fiber from 'effect/Fiber'
@@ -45,7 +47,6 @@ import { runCommand } from './command'
 import { AfterMergeUnrun } from './verification-executor'
 import { repositoryUrl } from './repo-materializer'
 import { makeReplicaSignals, type HarnessSpend } from './runner-replica'
-import { gunzipSync, gzipSync } from 'node:zlib'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- git http-backend is a CGI program a plain HTTP server runs
 import { spawn } from 'node:child_process'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
@@ -53,6 +54,8 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { findSession, packStampedSession } from './harness-sessions'
 import { workspaceRetention } from './workspace-retention'
+
+const services = Layer.merge(BunServices.layer, Compression.layer)
 
 /** Each fake agent here starts its Harness first, unless a test runs the executor through `stepExecutorOf` itself. */
 const agentStepExecutor = (input: Parameters<typeof stepExecutorOf>[0]) =>
@@ -238,7 +241,7 @@ describe('agentStepExecutor', () => {
 
       expect(second).toEqual({ status: 'settled' })
       expect(seen).toEqual(['the plan\n'])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect('leaves out the empty files srt leaves at the worktree root for its masks', () =>
@@ -263,7 +266,7 @@ describe('agentStepExecutor', () => {
       const files = yield* runCommand('git', ['-C', origin, 'ls-tree', '--name-only', result.revision])
 
       expect(files.trim().split('\n').sort()).toEqual(['.mcp.json', 'PLAN.md', 'README.md'])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect("merges someone's commits pushed meanwhile into a branch the Run took over, never force-pushing it", () =>
@@ -329,7 +332,7 @@ describe('agentStepExecutor', () => {
         heartbeat: () => Effect.succeed(submitted),
         runAgent: (_work, worktree) =>
           Effect.andThen(
-            git('update-ref', 'refs/heads/fix/theirs', theirs).pipe(Effect.provide(BunServices.layer)),
+            git('update-ref', 'refs/heads/fix/theirs', theirs).pipe(Effect.provide(services)),
             fs.writeFileString(`${worktree}/MORE.md`, 'more\n').pipe(Effect.as({ status: 'finished' as const }))
           )
       })(taken('attempt-2'))
@@ -347,7 +350,7 @@ describe('agentStepExecutor', () => {
         heartbeat: () => Effect.succeed(submitted),
         runAgent: (_work, worktree) =>
           Effect.andThen(
-            git('update-ref', 'refs/heads/fix/theirs', conflicting).pipe(Effect.provide(BunServices.layer)),
+            git('update-ref', 'refs/heads/fix/theirs', conflicting).pipe(Effect.provide(services)),
             fs.writeFileString(`${worktree}/FIX.md`, 'our fix\n').pipe(Effect.as({ status: 'finished' as const }))
           )
       })(taken('attempt-3')).pipe(Effect.exit)
@@ -357,7 +360,7 @@ describe('agentStepExecutor', () => {
         failureClass: 'BranchConflict'
       })
       expect(yield* git('rev-parse', 'refs/heads/fix/theirs')).toBe(conflicting)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect(
@@ -400,7 +403,7 @@ describe('agentStepExecutor', () => {
           heartbeat: () => Effect.succeed(submitted),
           runAgent: (_work, worktree) =>
             Effect.andThen(
-              git('update-ref', 'refs/heads/fix/theirs', theirHead).pipe(Effect.provide(BunServices.layer)),
+              git('update-ref', 'refs/heads/fix/theirs', theirHead).pipe(Effect.provide(services)),
               fs.writeFileString(`${worktree}/ADDED.md`, 'ours\n').pipe(Effect.as({ status: 'finished' as const }))
             )
         })(
@@ -430,7 +433,7 @@ describe('agentStepExecutor', () => {
         )
 
         expect(ourCommits).not.toEqual([])
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect(
@@ -470,7 +473,7 @@ describe('agentStepExecutor', () => {
         expect(yield* Effect.map(runCommand('git', ['-C', origin, 'rev-parse', 'fix/theirs']), out => out.trim())).toBe(
           theirHead
         )
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect.each([
@@ -524,7 +527,7 @@ describe('agentStepExecutor', () => {
         harness: 'claude',
         id: 'session-1',
         name: 'session-1.jsonl',
-        content: new Uint8Array(gzipSync('{"turn":1}\n'))
+        content: yield* (yield* Compression).gzip.compress(new TextEncoder().encode('{"turn":1}\n'))
       }
 
       let files: string[] = []
@@ -561,7 +564,7 @@ describe('agentStepExecutor', () => {
       // The agent is told its work is restored only when it is.
       expect(resumed?.workspaceRestored).toBe(!moved)
       expect(resumed?.transcript !== undefined).toBe(!moved)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('pushes a finished Step again when its push fails, rather than lose its work', () =>
@@ -603,7 +606,7 @@ describe('agentStepExecutor', () => {
 
       expect(result).toMatchObject({ status: 'completed' })
       expect(pushAttempts).toBe(2)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect('starts a later Step from a commit its replica already holds when the forge cannot be reached', () =>
@@ -639,7 +642,7 @@ describe('agentStepExecutor', () => {
 
       expect(second).toEqual({ status: 'settled' })
       expect(seen).toEqual(['the plan\n'])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect('fetches origin before a Step whose base it holds, so the branch it merges in is the forge head', () =>
@@ -684,13 +687,13 @@ describe('agentStepExecutor', () => {
           runCommand('git', ['-C', worktree, 'rev-parse', 'origin/main']).pipe(
             Effect.tap(head => Effect.sync(() => seen.push(head.trim()))),
             Effect.as({ status: 'finished' as const }),
-            Effect.provide(BunServices.layer),
+            Effect.provide(services),
             Effect.orDie
           )
       })(work(origin, { id: 'attempt-2', stepKey: 'sync:1', checkout: 'read', baseRevision: first.revision }))
 
       expect(seen).toEqual([next])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('clones again after the forge answers a 502, and the Step goes on', () =>
@@ -723,7 +726,7 @@ describe('agentStepExecutor', () => {
       expect(httpForge.failed()).toBe(1)
       expect(result).toEqual({ status: 'settled' })
       expect(seen).toEqual(['hello\n'])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   describe('a merge Step', () => {
@@ -814,7 +817,7 @@ describe('agentStepExecutor', () => {
           changed: ['README.md'],
           truncated: false
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect("reports the target's commit it merged, which a review diffs the pushed branch against", () =>
@@ -838,7 +841,7 @@ describe('agentStepExecutor', () => {
         expect(yield* runCommand('git', ['-C', origin, 'diff', '--name-only', `${main}...${synced.revision}`])).toBe(
           'README.md\n'
         )
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('reports what the agent changed besides the conflict while the merge was open as rewritten', () =>
@@ -869,7 +872,7 @@ describe('agentStepExecutor', () => {
           changed: ['MIGRATION.sql', 'README.md', 'TARGET.md'],
           truncated: false
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     const branchAt = (origin: string) =>
@@ -893,7 +896,7 @@ describe('agentStepExecutor', () => {
         expect(result).not.toHaveProperty('catchUp')
         expect(result).not.toHaveProperty('cleanSync')
         expect(yield* branchAt(origin)).toBe(branchHead)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect.each([
@@ -913,7 +916,7 @@ describe('agentStepExecutor', () => {
 
         expect(result).toMatchObject({ status: 'completed', revision: branchHead })
         expect(yield* branchAt(origin)).toBe(branchHead)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('fails the attempt and aborts the merge when the agent answers merged but leaves a marker', () =>
@@ -932,7 +935,7 @@ describe('agentStepExecutor', () => {
             'The agent answered merged but left conflict markers in README.md, so Kitman aborted the merge'
         })
         expect(yield* branchAt(origin)).toBe(branchHead)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     /** `movedOn`, with `main` deleting README.md and changing a binary file the Run's branch changed too. */
@@ -998,7 +1001,7 @@ describe('agentStepExecutor', () => {
           ])
           expect(result).toMatchObject({ status: 'completed', revision: branchHead })
           expect(yield* branchAt(origin)).toBe(branchHead)
-        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect("commits a deleted file's and a binary file's conflict as the agent settled them on merged", () =>
@@ -1025,7 +1028,7 @@ describe('agentStepExecutor', () => {
         expect(yield* runCommand('git', ['-C', origin, 'rev-parse', `${merged.revision}:logo.bin`])).toBe(
           yield* runCommand('git', ['-C', origin, 'rev-parse', `${main}:logo.bin`])
         )
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('answers a clean merge and one already up to date without starting the agent', () =>
@@ -1054,7 +1057,7 @@ describe('agentStepExecutor', () => {
         })
         expect(upToDate).not.toHaveProperty('catchUp')
         expect(yield* branchAt(origin)).toBe(merged.revision)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     const afterMerge = { command: 'bun run db:rebase -- --target' }
@@ -1100,7 +1103,7 @@ describe('agentStepExecutor', () => {
           changed: ['MIGRATION.sql'],
           truncated: false
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     const repositoryConfig = (body: string) =>
@@ -1130,7 +1133,7 @@ describe('agentStepExecutor', () => {
 
         expect(ran).toEqual([{ command: 'make regenerate', workingDirectory: 'db', args: [main] }])
         expect(synced).toMatchObject({ status: 'completed', cleanSync: 'merged', syncedTarget: main })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.live("runs the target's conventional after-merge task after its setup task, without a kitman.config.ts", () =>
@@ -1156,7 +1159,7 @@ describe('agentStepExecutor', () => {
 
         expect(ran).toEqual([{ command: 'npm run after-merge', args: [main], setup: { command: 'make setup' } }])
         expect(synced).toMatchObject({ status: 'completed', cleanSync: 'merged', syncedTarget: main })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.live(
@@ -1180,7 +1183,7 @@ describe('agentStepExecutor', () => {
               /^kitman\.config\.ts does not evaluate to a Repository Profile: commands\["after-merge"\]/u
             )
           })
-        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('starts the agent with the output of a failing after-merge, having put back what it changed', () =>
@@ -1226,7 +1229,7 @@ describe('agentStepExecutor', () => {
         ])
         expect(synced).toMatchObject({ cleanSync: 'merged' })
         expect(synced.catchUp?.rewritten).toEqual(['MIGRATION.sql'])
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     /** The note the agent starts with when a clean merge's after-merge comes to `runAfterMerge`. */
@@ -1268,7 +1271,7 @@ describe('agentStepExecutor', () => {
 
         expect(note).toContain(`, and ${ended}, so Kitman put back what it changed. Its output ended:`)
         expect(note).toContain(`\`\`\`\n${output}\n\`\`\``)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect("gives the agent the last 4,000 characters of a failed after-merge's output, credentials redacted", () =>
@@ -1284,7 +1287,7 @@ describe('agentStepExecutor', () => {
 
         expect(output).toHaveLength(4000)
         expect(output).toMatch(/^x+\nused\[REDACTED:credential\]\nfailed$/)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('gives after-merge the commit it merged when another fetch has moved the target since', () =>
@@ -1305,7 +1308,7 @@ describe('agentStepExecutor', () => {
 
         expect(given).toEqual([[main]])
         expect(synced).toMatchObject({ status: 'completed', syncedTarget: main })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('starts an agent only for a conflict or a failing after-merge', () =>
@@ -1362,7 +1365,7 @@ describe('agentStepExecutor', () => {
           failing: 1,
           conflict: 1
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
   })
 
@@ -1630,7 +1633,7 @@ describe('agentStepExecutor', () => {
           expect(yield* runCommand('git', ['-C', origin, 'log', '-1', '--format=%an <%ae>', applied.revision])).toBe(
             'Else <else@example.test>\n'
           )
-        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('names each commit a rebase replayed in the one commit that applies them', () =>
@@ -1649,7 +1652,7 @@ describe('agentStepExecutor', () => {
 
         expect(message).toContain(`Apply 2 commits up to ${revision}`)
         expect(message).toContain('- feature one\n- feature two')
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('fetches a head no branch holds any more, as when the merged branch was deleted', () =>
@@ -1666,7 +1669,7 @@ describe('agentStepExecutor', () => {
         })(applyStep(origin, { revision, head }))
 
         expect(applied).toMatchObject({ status: 'completed', appliedChange: { status: 'applied', clean: true } })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('fetches a merge revision no branch holds any more, as when its target was deleted', () =>
@@ -1683,7 +1686,7 @@ describe('agentStepExecutor', () => {
         })(applyStep(origin, { revision, head }))
 
         expect(applied).toMatchObject({ status: 'completed', appliedChange: { status: 'applied', clean: true } })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect.each([['fast-forward'], ['fast-forward of a synced head']] as const)(
@@ -1702,7 +1705,7 @@ describe('agentStepExecutor', () => {
             status: 'failed',
             failureSummary: expect.stringContaining('merged by fast-forward')
           })
-        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect.each([
@@ -1727,7 +1730,7 @@ describe('agentStepExecutor', () => {
         expect(applied.appliedChange).toMatchObject({ status: 'applied', clean: true })
         expect(yield* fileAt(origin, applied.revision, 'FEATURE.md')).toEqual(Exit.succeed('one\ntwo\n'))
         expect(Exit.isFailure(yield* fileAt(origin, applied.revision, 'FIX.md'))).toBe(true)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('fails a fast-forward whose recorded head is older than the merge revision', () =>
@@ -1744,7 +1747,7 @@ describe('agentStepExecutor', () => {
           status: 'failed',
           failureSummary: expect.stringContaining('merged by fast-forward')
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('fails a rebase whose recorded head is older than the commits it replayed, applying none of them', () =>
@@ -1761,7 +1764,7 @@ describe('agentStepExecutor', () => {
           status: 'failed',
           failureSummary: expect.stringContaining('cannot tell which commits are the change')
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     const notInOrder = "not all of the head's own commits in order"
@@ -1794,7 +1797,7 @@ describe('agentStepExecutor', () => {
           failureSummary: expect.stringContaining(reason)
         })
         expect(Exit.isFailure(yield* Effect.exit(runBranch(origin)))).toBe(true)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect.each([['merge commit'], ['squash'], ['rebase']] as const)(
@@ -1811,7 +1814,7 @@ describe('agentStepExecutor', () => {
 
           expect(result).toMatchObject({ status: 'completed', revision, appliedChange: { status: 'already' } })
           expect(yield* runBranch(origin)).toBe(revision)
-        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect(
@@ -1844,7 +1847,7 @@ describe('agentStepExecutor', () => {
           )
 
           expect(never).toMatchObject({ status: 'completed', appliedChange: { status: 'already' } })
-        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect.each([[true], [false]] as const)(
@@ -1882,7 +1885,7 @@ describe('agentStepExecutor', () => {
           expect(yield* runCommand('git', ['-C', origin, 'log', '-1', '--format=%s', result.revision])).toBe(
             'Revert "Feature, squashed"\n'
           )
-        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('has the agent settle a conflict in its files, and commits them as it left them', () =>
@@ -1920,7 +1923,7 @@ describe('agentStepExecutor', () => {
         expect(yield* runCommand('git', ['-C', origin, 'log', '-1', '--format=%s', applied.revision])).toBe(
           'Feature, squashed\n'
         )
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('leaves the branch as it was when the agent cannot settle the conflict', () =>
@@ -1941,7 +1944,7 @@ describe('agentStepExecutor', () => {
         expect(result).toMatchObject({ status: 'completed', revision: release })
         expect(result).not.toHaveProperty('appliedChange')
         expect(yield* runBranch(origin)).toBe(release)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('fails the attempt and leaves the branch as it was when the agent answers applied over a marker', () =>
@@ -1960,7 +1963,7 @@ describe('agentStepExecutor', () => {
         })
         // A failed attempt pushes nothing to the Run's branch.
         expect(Exit.isFailure(yield* Effect.exit(runBranch(origin)))).toBe(true)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     const noon = '2026-01-01T12:00:00Z'
@@ -2025,7 +2028,7 @@ describe('agentStepExecutor', () => {
         ])
 
         expect(changed).toBe('one.md\ntwo.md\n')
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect.each([
@@ -2073,7 +2076,7 @@ describe('agentStepExecutor', () => {
             status: 'failed',
             failureSummary: expect.stringContaining('cannot tell which commits are the change')
           })
-        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect(
@@ -2098,7 +2101,7 @@ describe('agentStepExecutor', () => {
             status: 'failed',
             failureSummary: expect.stringContaining(copiesBelow)
           })
-        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('applies every commit of a rebase whose messages hold control characters', () =>
@@ -2121,7 +2124,7 @@ describe('agentStepExecutor', () => {
 
         expect(yield* fileAt(forged.origin, applied.revision, 'one.md')).toEqual(Exit.succeed('one\n'))
         expect(yield* fileAt(forged.origin, applied.revision, 'two.md')).toEqual(Exit.succeed('two\n'))
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect.each([
@@ -2155,7 +2158,7 @@ describe('agentStepExecutor', () => {
         const again = yield* applyOnto(forged, { revision, head }, 'main')
 
         expect(again).toMatchObject({ status: 'completed', appliedChange: { status: 'already' } })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect.each([
@@ -2196,7 +2199,7 @@ describe('agentStepExecutor', () => {
           revision: main,
           appliedChange: { status: 'already' }
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect.each([
@@ -2237,7 +2240,7 @@ describe('agentStepExecutor', () => {
 
         expect(started).toBe(true)
         expect(result).not.toMatchObject({ appliedChange: { status: 'already' } })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('finds a rebase already on a branch that picked each of its commits and built on them', () =>
@@ -2256,7 +2259,7 @@ describe('agentStepExecutor', () => {
           status: 'completed',
           appliedChange: { status: 'already' }
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('has the agent settle a change whose place was rewritten after its revert', () =>
@@ -2273,7 +2276,7 @@ describe('agentStepExecutor', () => {
         })(applyStep(forged.origin, { revision: forged.revision, head: forged.head }, 'main'))
 
         expect(started).toBe(true)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('applies a change again after the branch moved its file and cut a line of it', () =>
@@ -2287,7 +2290,7 @@ describe('agentStepExecutor', () => {
           status: 'completed',
           appliedChange: { status: 'applied' }
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     /** The blank line main takes out reads the same as one the change adds. */
@@ -2321,7 +2324,7 @@ describe('agentStepExecutor', () => {
             status: 'completed',
             appliedChange: { status: 'already' }
           })
-        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('has the agent settle a revert in a file whose path has a space, after the branch built on it', () =>
@@ -2336,7 +2339,7 @@ describe('agentStepExecutor', () => {
         })(applyStep(forged.origin, { revision: forged.revision, head: forged.head, revert: true }, 'main'))
 
         expect(started).toBe(true)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect.each([['my file'], ['naïve.md']] as const)(
@@ -2356,7 +2359,7 @@ describe('agentStepExecutor', () => {
           })(applyStep(forged.origin, { revision: forged.revision, head: forged.head }, 'main'))
 
           expect(started).toBe(true)
-        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     /** A squash on `main` that adds the file named by `name`'s bytes, which main then replaces with another. */
@@ -2433,7 +2436,7 @@ describe('agentStepExecutor', () => {
           })(applyStep(forged.origin, { revision: forged.revision, head: forged.head, revert }, 'main'))
 
           expect(started).toBe(true)
-        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect(
@@ -2452,7 +2455,7 @@ describe('agentStepExecutor', () => {
             status: 'completed',
             appliedChange: { status: 'already' }
           })
-        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('finds a change already there after the branch merged a side branch that removed it, keeping it', () =>
@@ -2473,7 +2476,7 @@ describe('agentStepExecutor', () => {
           status: 'completed',
           appliedChange: { status: 'already' }
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     /**
@@ -2528,7 +2531,7 @@ describe('agentStepExecutor', () => {
         })(applyStep(forged.origin, { revision: forged.revision, head: forged.head }))
 
         expect(started).toBe(true)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect.each([
@@ -2543,7 +2546,7 @@ describe('agentStepExecutor', () => {
           status: 'completed',
           appliedChange: { status: 'already' }
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('finds a change already there that a branch merged in one commit at a time, then built on', () =>
@@ -2569,7 +2572,7 @@ describe('agentStepExecutor', () => {
           status: 'completed',
           appliedChange: { status: 'already' }
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     /**
@@ -2631,7 +2634,7 @@ describe('agentStepExecutor', () => {
           })(applyStep(forged.origin, { revision: forged.revision, head: forged.head }))
 
           expect(started).toBe(true)
-        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect.each([
@@ -2647,7 +2650,7 @@ describe('agentStepExecutor', () => {
           status: 'completed',
           appliedChange: { status: 'already' }
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('finds a change already there that a branch merged in over a conflict, taking the change', () =>
@@ -2664,7 +2667,7 @@ describe('agentStepExecutor', () => {
           status: 'completed',
           appliedChange: { status: 'already' }
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('applies a submodule again after the branch removed it, with no agent', () =>
@@ -2688,7 +2691,7 @@ describe('agentStepExecutor', () => {
         const result = yield* applyOnto(forged, { revision, head: yield* git('rev-parse', 'feature') }, 'main')
 
         expect(result).toMatchObject({ status: 'completed', appliedChange: { status: 'applied' } })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     /** A squash on `main` that removed a file main added after `release` forked. */
@@ -2719,7 +2722,7 @@ describe('agentStepExecutor', () => {
         const result = yield* applyOnto(forged, { revision: forged.revision, head: forged.head, revert: true })
 
         expect(result).toMatchObject({ status: 'completed', revision: release, appliedChange: { status: 'already' } })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect.each([
@@ -2761,7 +2764,7 @@ describe('agentStepExecutor', () => {
 
         expect(reverted.appliedChange).toMatchObject({ status: 'applied', clean: true })
         expect(yield* fileAt(forged.origin, reverted.revision, 'OLD.md')).toEqual(Exit.succeed('old\n'))
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('reverts the files of a change that the branch got by hand, with nothing that names it', () =>
@@ -2780,7 +2783,7 @@ describe('agentStepExecutor', () => {
 
         expect(Exit.isFailure(yield* fileAt(origin, reverted.revision, 'FEATURE.md'))).toBe(true)
         expect(yield* fileAt(origin, reverted.revision, 'OTHER.md')).toEqual(Exit.succeed('only on main\n'))
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('reverts a change Kitman itself backported, and finds it reverted the second time', () =>
@@ -2818,7 +2821,7 @@ describe('agentStepExecutor', () => {
         expect(Exit.isFailure(yield* fileAt(origin, reverted.revision ?? '', 'FEATURE.md'))).toBe(true)
         expect((yield* onRelease('again', true)).appliedChange).toEqual({ status: 'already' })
         expect((yield* onRelease('backport-again', false)).appliedChange).toMatchObject({ status: 'applied' })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect('reverts nothing of a change the branch never had, though its own files conflict with it', () =>
@@ -2832,7 +2835,7 @@ describe('agentStepExecutor', () => {
         expect(yield* fileAt(forged.origin, yield* runBranch(forged.origin), 'FEATURE.md')).toEqual(
           Exit.succeed('release\n')
         )
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.effect.each([[undefined], ['FEATURE.md conflict-marker-size=9\n']] as const)(
@@ -2870,7 +2873,7 @@ describe('agentStepExecutor', () => {
             failureSummary: expect.stringContaining('left conflict markers in FEATURE.md')
           })
           expect(Exit.isFailure(yield* Effect.exit(runBranch(forged.origin)))).toBe(true)
-        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        }).pipe(Effect.scoped, Effect.provide(services))
     )
   })
 
@@ -2928,7 +2931,7 @@ describe('agentStepExecutor', () => {
       )
 
       expect(second).toMatchObject({ status: 'completed', boundary: { changedPaths: ['.env'] } })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect('fails a Step whose agent finished without submitting its Output', () =>
@@ -2944,7 +2947,7 @@ describe('agentStepExecutor', () => {
       })(work(origin))
 
       expect(outcome).toEqual({ status: 'failed', failureSummary: 'The agent finished without submitting its Output' })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect('reports a Harness that cannot run, so Kitman holds it', () =>
@@ -2969,7 +2972,7 @@ describe('agentStepExecutor', () => {
         failureSummary: 'The Harness did not start.',
         harnessHold: { reason: 'failed_to_start' }
       })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect('checks out Steps of one repository at once on a replica that has not cloned it', () =>
@@ -2989,7 +2992,7 @@ describe('agentStepExecutor', () => {
       )
 
       for (const worktree of worktrees) expect(yield* fs.readFileString(`${worktree}/README.md`)).toBe('hello\n')
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect('reaches a repository its clone would reach, and not one that is not there', () =>
@@ -3004,7 +3007,7 @@ describe('agentStepExecutor', () => {
 
       expect(yield* checkouts.reaches(repoBinding)).toBe(true)
       expect(yield* checkouts.reaches({ ...repoBinding, repositoryUrl: `${origin}-missing` })).toBe(false)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('reconnects for signals after the connection ends in a defect', () =>
@@ -3036,7 +3039,7 @@ describe('agentStepExecutor', () => {
       yield* Deferred.await(reconnected).pipe(Effect.timeout('5 seconds'))
       expect(listens).toBe(2)
       yield* Fiber.interrupt(listening)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('tells the replica it reconnected once the API answers a stream opened again, not while it is offline', () =>
@@ -3094,7 +3097,7 @@ describe('agentStepExecutor', () => {
       yield* Deferred.succeed(online, undefined)
       yield* Fiber.join(reconnect).pipe(Effect.timeout('5 seconds'))
       yield* Fiber.interrupt(listening)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live("hears an update while a settled Run's checkouts are still being dropped", () =>
@@ -3135,7 +3138,7 @@ describe('agentStepExecutor', () => {
 
       expect(yield* Deferred.await(offered).pipe(Effect.timeout('5 seconds'))).toBe('2.0.0')
       yield* Fiber.interrupt(listening)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('sweeps orphaned terminal workspaces periodically and retains failed workspaces within TTL', () =>
@@ -3190,7 +3193,7 @@ describe('agentStepExecutor', () => {
       yield* Deferred.await(done).pipe(Effect.timeout('5 seconds'))
       expect(dropped).toEqual(['run-orphan'])
       yield* Fiber.interrupt(listening)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect("reuses its clone where git config rewrites the repository's URL", () =>
@@ -3214,7 +3217,7 @@ describe('agentStepExecutor', () => {
       const worktree = yield* runCheckouts(rootDir).checkout({ ...step, id: 'attempt-1' }, repoBinding)
 
       expect(yield* fs.readFileString(`${worktree}/README.md`)).toBe('hello\n')
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect('removes a settled Run’s checkouts', () =>
@@ -3234,7 +3237,7 @@ describe('agentStepExecutor', () => {
       expect(yield* checkouts.held).toEqual(['run-1'])
       yield* checkouts.drop('run-1')
       expect(yield* checkouts.held).toEqual([])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect('keeps a no-checkout Step’s directory while it runs past its Run settling, and removes it after', () =>
@@ -3255,12 +3258,12 @@ describe('agentStepExecutor', () => {
             expect(yield* fs.exists(directory)).toBe(true)
 
             return { status: 'finished' as const }
-          }).pipe(Effect.provide(BunServices.layer))
+          }).pipe(Effect.provide(services))
       })(work(origin, { checkout: 'none' }))
 
       expect(outcome).toEqual({ status: 'completed' })
       expect(yield* fs.exists(workedIn)).toBe(false)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect("keeps a live attempt's worktree when cleanup with no retention drops its Run's failed attempt", () =>
@@ -3271,7 +3274,7 @@ describe('agentStepExecutor', () => {
       const checkouts = runCheckouts(rootDir)
 
       const retention = workspaceRetention({
-        drop: runId => checkouts.drop(runId).pipe(Effect.provide(BunServices.layer))
+        drop: runId => checkouts.drop(runId).pipe(Effect.provide(services))
       })
 
       const secondRunning = yield* Deferred.make<string>()
@@ -3289,7 +3292,7 @@ describe('agentStepExecutor', () => {
                 expect(yield* fs.readFileString(`${worktree}/README.md`)).toBe('hello\n')
 
                 return { status: 'finished' as const }
-              }).pipe(Effect.provide(BunServices.layer))
+              }).pipe(Effect.provide(services))
       })
 
       const first = work(origin, { checkout: 'read' })
@@ -3318,7 +3321,7 @@ describe('agentStepExecutor', () => {
       expect(yield* fs.exists(yield* Deferred.await(secondRunning))).toBe(true)
       yield* Deferred.succeed(firstCleanedUp, undefined)
       expect(yield* Fiber.join(running)).toEqual({ status: 'completed' })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   /** Checkpoints kept as Kitman keeps them, with the agent's SessionUpdates as a queue. */
@@ -3464,7 +3467,7 @@ describe('agentStepExecutor', () => {
       expect(yield* runCommand('git', ['-C', origin, 'show', 'refs/heads/kitman/run/run-1:PLAN.md'])).toBe(
         'part 1\npart 2\n'
       )
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('keeps what a failed write Step left for its retry, never on the Run branch', () =>
@@ -3507,7 +3510,7 @@ describe('agentStepExecutor', () => {
       })(work(origin, { id: 'attempt-2', attempt: 2 }))
 
       expect(resumed).toEqual(['half done\n'])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('leaves no checkpoint ref on the forge that Kitman did not record', () =>
@@ -3569,7 +3572,7 @@ describe('agentStepExecutor', () => {
           Effect.gen(function* () {
             for (const [index, path] of ['ONE.md', 'TWO.md', 'THREE.md'].entries()) {
               yield* fs.writeFileString(`${worktree}/${path}`, `${path}\n`)
-              seen.push(yield* checkpointAfter(path, index + 1).pipe(Effect.provide(BunServices.layer)))
+              seen.push(yield* checkpointAfter(path, index + 1).pipe(Effect.provide(services)))
             }
 
             done = true
@@ -3584,7 +3587,7 @@ describe('agentStepExecutor', () => {
         { path: 'TWO.md', atOrigin: saved[0]?.revision },
         { path: 'THREE.md', atOrigin: saved[0]?.revision }
       ])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('records the checkpoint under way when the agent finishes, so its ref is one Kitman knows of', () =>
@@ -3634,7 +3637,7 @@ describe('agentStepExecutor', () => {
       ])
 
       expect(saved.map(checkpoint => checkpoint.revision)).toEqual([atOrigin.trim()])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('stops checkpointing once Kitman refuses a checkpoint for a lease the replica lost', () =>
@@ -3676,7 +3679,7 @@ describe('agentStepExecutor', () => {
       })(work(origin))
 
       expect(saves).toBe(1)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('continues from the workspace checkpoint alone with a Harness that has no resume form', () =>
@@ -3715,7 +3718,7 @@ describe('agentStepExecutor', () => {
       })(work(origin, { id: 'attempt-2', attempt: 2 }))
 
       expect(started).toEqual([{ plan: 'part 1\n', transcript: undefined, restored: true }])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('keeps a pi session from its agent directory for the retry, once the failed Harness has stopped', () =>
@@ -3758,7 +3761,7 @@ describe('agentStepExecutor', () => {
       })(work(origin, { id: 'attempt-2', attempt: 2 }))
 
       expect(resumed).toEqual([expect.stringMatching(/^\/agent\/sessions\/--.+--\/.+\.jsonl$/u)])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('keeps a host file out of the checkpoint when a pi agent links it as its session', () =>
@@ -3787,7 +3790,7 @@ describe('agentStepExecutor', () => {
 
       expect(saved.at(-1)).toMatchObject({ ref: 'refs/kitman/checkpoints/run-1/attempt-1' })
       expect(saved.at(-1)?.session).toBeUndefined()
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('sends the last session it read with a checkpoint whose session it could not read', () =>
@@ -3825,8 +3828,10 @@ describe('agentStepExecutor', () => {
       expect(saved.length).toBeGreaterThan(1)
       expect(last?.revision).not.toBe(first?.revision)
       expect(last?.session?.content).toEqual(first?.session?.content)
-      expect(new TextDecoder().decode(gunzipSync(last?.session?.content ?? new Uint8Array()))).toBe('{"turn":1}\n')
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      const unpacked = yield* (yield* Compression).decompress(last?.session?.content ?? new Uint8Array())
+
+      expect(new TextDecoder().decode(unpacked)).toBe('{"turn":1}\n')
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('reads and packs a session file again only once its size, mtime or inode changed', () =>
@@ -3894,14 +3899,18 @@ describe('agentStepExecutor', () => {
           })
       })(work(origin, { brief: { ...work(origin).brief, harness: 'claude' } }))
 
-      const sessions = saved.map(checkpoint =>
-        new TextDecoder().decode(gunzipSync(checkpoint.session?.content ?? new Uint8Array()))
+      const compression = yield* Compression
+
+      const sessions = yield* Effect.forEach(saved, checkpoint =>
+        Effect.map(compression.decompress(checkpoint.session?.content ?? new Uint8Array()), unpacked =>
+          new TextDecoder().decode(unpacked)
+        )
       )
 
       expect(packs).toEqual([1, 1, 2, 2, 3, 3, 4, 4])
 
       expect(sessions.slice(0, 4)).toEqual(['{"turn":1}\n', '{"turn":1}\n', '{"turn":2}\n', '{"turn":2}\n{"turn":3}\n'])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('finds a fresh Codex rollout by its worktree, reading an unchanged one again for neither', () =>
@@ -3963,7 +3972,7 @@ describe('agentStepExecutor', () => {
 
       expect(found.slice(0, 4)).toEqual([first, first, first, newer])
       expect(seen).toEqual([1, 1, 1, 2])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live(
@@ -3999,7 +4008,7 @@ describe('agentStepExecutor', () => {
         expect(stopped).toBe(true)
         expect(saved.at(-1)?.session?.harness).toBe('claude')
         expect(lines.at(-1)).toContain('parked')
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   const quietAgent =
@@ -4083,7 +4092,7 @@ describe('agentStepExecutor', () => {
 
       yield* Deferred.succeed(finish, undefined)
       yield* Fiber.join(running)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live(
@@ -4106,7 +4115,7 @@ describe('agentStepExecutor', () => {
         })(work('unused', claudeBrief))
 
         expect(outcome).toEqual({ status: 'deferred', tokens: 'none' })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      }).pipe(Effect.scoped, Effect.provide(services)),
     { timeout: 15_000 }
   )
 
@@ -4142,7 +4151,7 @@ describe('agentStepExecutor', () => {
         })(work('unused', claudeBrief))
 
         expect(outcome).toEqual({ status: 'completed', tokens: 'none' })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      }).pipe(Effect.scoped, Effect.provide(services)),
     { timeout: 15_000 }
   )
 
@@ -4172,7 +4181,7 @@ describe('agentStepExecutor', () => {
         })(work('unused', claudeBrief))
 
         expect(outcome).toEqual({ status: 'completed', tokens: 'none' })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      }).pipe(Effect.scoped, Effect.provide(services)),
     { timeout: 15_000 }
   )
 
@@ -4199,7 +4208,7 @@ describe('agentStepExecutor', () => {
 
         expect(beats).toBeGreaterThan(3)
         expect(outcome).toEqual({ status: 'completed', tokens: 'none' })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      }).pipe(Effect.scoped, Effect.provide(services)),
     { timeout: 15_000 }
   )
 
@@ -4223,7 +4232,7 @@ describe('agentStepExecutor', () => {
         })(work('unused', claudeBrief))
 
         expect(outcome).toEqual({ status: 'completed', tokens: 'none' })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      }).pipe(Effect.scoped, Effect.provide(services)),
     { timeout: 15_000 }
   )
 
@@ -4276,7 +4285,7 @@ describe('agentStepExecutor', () => {
       expect(outcome).toEqual({ status: 'deferred', tokens: 'none' })
       expect(order).toEqual(['refused', 'saved', 'stopped'])
       expect(saved.at(-1)).toMatchObject({ ref: 'refs/kitman/checkpoints/run-1/attempt-1' })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live(
@@ -4319,7 +4328,7 @@ describe('agentStepExecutor', () => {
         )
 
         expect(outcome).toEqual({ status: 'completed', tokens: 'none' })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      }).pipe(Effect.scoped, Effect.provide(services)),
     15_000
   )
 
@@ -4352,7 +4361,7 @@ describe('agentStepExecutor', () => {
           yield* sessionUpdate
 
           return { status: 'finished' as const }
-        }).pipe(Effect.provide(BunServices.layer))
+        }).pipe(Effect.provide(services))
       )
 
       const recorded = saved.at(-1)?.revision
@@ -4369,7 +4378,7 @@ describe('agentStepExecutor', () => {
             )
 
             return { status: 'finished' as const }
-          }).pipe(Effect.provide(BunServices.layer)),
+          }).pipe(Effect.provide(services)),
         {
           ...own,
           save: () =>
@@ -4399,7 +4408,7 @@ describe('agentStepExecutor', () => {
       )
 
       expect(held).toBe(true)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('leaves an agent in `ask` running while Kitman has no open Question for it', () =>
@@ -4425,7 +4434,7 @@ describe('agentStepExecutor', () => {
       )
 
       expect(outcome).toEqual({ status: 'completed', tokens: 'none' })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('deletes settled Runs’ checkpoint refs from the forge before Kitman forgets them', () =>
@@ -4451,7 +4460,7 @@ describe('agentStepExecutor', () => {
 
       expect(forgotten).toEqual([['attempt-1', 'scratch-attempt']])
       expect(yield* runCommand('git', ['-C', origin, 'for-each-ref', 'refs/kitman'])).toBe('')
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   const sweepOneCheckpoint = (rejection: 'after another sweep deleted the ref' | 'outright') =>
@@ -4502,7 +4511,7 @@ describe('agentStepExecutor', () => {
       )
 
       return { forgotten, logged, left: yield* runCommand('git', ['-C', origin, 'for-each-ref', 'refs/kitman']) }
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
 
   it.live('forgets a checkpoint quietly when another sweep deleted its ref first', () =>
     Effect.gen(function* () {
@@ -4567,7 +4576,7 @@ describe('agent Step Transcript', () => {
         { sequence: 4, event: { kind: 'message', role: 'assistant', text: 'Done' } },
         { sequence: 5, event: { kind: 'lifecycle', state: 'finished' } }
       ])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('gives way on its last flush, so the closing lifecycle entry passes an entry the API fails', () =>
@@ -4612,7 +4621,7 @@ describe('agent Step Transcript', () => {
         { kind: 'lifecycle', state: 'started' },
         { kind: 'lifecycle', state: 'finished' }
       ])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   describe('in an outage at the end of an attempt', () => {
@@ -4682,7 +4691,7 @@ describe('agent Step Transcript', () => {
         expect(result).toEqual({ status: 'settled', tokens: 'none' })
         yield* sentCount(sent, 3)
         expect(sent.map(({ event }) => event.kind)).toEqual(['lifecycle', 'message', 'lifecycle'])
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.live('takes a Step that requires docker for one, whatever the Runner’s default', () =>
@@ -4708,7 +4717,7 @@ describe('agent Step Transcript', () => {
 
         yield* sentCount(sent, 3)
         expect(sent.map(({ event }) => event.kind)).toContain('message')
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.live(
@@ -4753,7 +4762,7 @@ describe('agent Step Transcript', () => {
           yield* sentCount(sent, 2)
           expect(sent.map(({ event }) => event.kind)).toEqual(['lifecycle', 'lifecycle'])
           expect(found).toEqual([[], []])
-        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.live('sends what it held back once Kitman is back, though the Step has settled', () =>
@@ -4768,7 +4777,7 @@ describe('agent Step Transcript', () => {
 
         expect(sent.map(({ sequence }) => sequence)).toEqual([1, 2, 3])
         expect(sent.map(({ event }) => event.kind)).toEqual(['lifecycle', 'message', 'lifecycle'])
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.live('numbers a re-claimed attempt after what the last one still had to send', () =>
@@ -4786,7 +4795,7 @@ describe('agent Step Transcript', () => {
         const numbers = sent.map(({ sequence }) => sequence)
 
         expect(numbers).toEqual([...new Set(numbers)].sort((left, right) => left - right))
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.live('numbers a parked Step after a send that ended before its next attempt looked for it', () =>
@@ -4833,7 +4842,7 @@ describe('agent Step Transcript', () => {
         yield* sentCount(sent, 8)
 
         expect(sent.map(({ sequence }) => sequence)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
 
     it.live('stops sending with the Runner', () =>
@@ -4847,7 +4856,7 @@ describe('agent Step Transcript', () => {
         yield* Effect.sleep('1500 millis')
 
         expect(sent).toEqual([])
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
     )
   })
 
@@ -4872,7 +4881,7 @@ describe('agent Step Transcript', () => {
       )
 
       expect(outcome).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('no progress') })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('stops a Claude Code out of quota and reports it held until its limit resets', () =>
@@ -4920,7 +4929,7 @@ describe('agent Step Transcript', () => {
         harnessHold: { reason: 'out_of_quota', until: '2026-11-14T15:00:00.000Z' },
         tokens: 'none'
       })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live(
@@ -4975,7 +4984,7 @@ describe('agent Step Transcript', () => {
           harnessHold: { reason: 'out_of_quota' },
           tokens: 'none'
         })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   /**
@@ -5073,7 +5082,7 @@ describe('agent Step Transcript', () => {
         harnessHold: { reason: 'login_refused' },
         tokens: 'none'
       })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('in docker, passes over for the Step alone what the provider refused the Step’s own Secrets', () =>
@@ -5091,7 +5100,7 @@ describe('agent Step Transcript', () => {
         harnessHold: { reason: 'out_of_quota', scope: 'step' },
         tokens: 'none'
       })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('delivers the Output an agent submitted before its provider refused it', () =>
@@ -5110,7 +5119,7 @@ describe('agent Step Transcript', () => {
       })
 
       expect(refusedAtTheEnd).toEqual({ status: 'completed', tokens: 'none' })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('holds a Pi whose attempt ended on a rate limit it gave up retrying, as rate limited', () =>
@@ -5128,7 +5137,7 @@ describe('agent Step Transcript', () => {
         harnessHold: { reason: 'rate_limited' },
         tokens: 'none'
       })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('stops a Codex whose turn ended on its usage limit, and holds it', () =>
@@ -5157,7 +5166,7 @@ describe('agent Step Transcript', () => {
         harnessHold: { reason: 'out_of_quota' },
         tokens: 'none'
       })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   /** Codex's real lines at its usage limit, trimmed: the full window, the premium line after it, the failed turn. */
@@ -5212,7 +5221,7 @@ describe('agent Step Transcript', () => {
       expect(yield* attemptThatSaid({ harness: 'codex', lines: codexAtItsLimit, stallAfter: '100 millis' })).toEqual(
         outOfQuota
       )
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('holds a stalled Harness out of quota whose session was written only after the stall check began', () =>
@@ -5225,7 +5234,7 @@ describe('agent Step Transcript', () => {
           writesAfterStallCheck: true
         })
       ).toEqual(outOfQuota)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('holds no Harness for an attempt that submitted its Output or was canceled, whatever its session says', () =>
@@ -5248,7 +5257,7 @@ describe('agent Step Transcript', () => {
           endsAfter: '1 millis'
         })
       ).toEqual({ status: 'canceled', failureSummary: 'Canceled by a person.', tokens: 'none' })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('reports the tokens the session says the attempt spent', () =>
@@ -5264,7 +5273,7 @@ describe('agent Step Transcript', () => {
           outputSubmitted: true
         })
       ).toEqual({ status: 'completed', tokens: { input: 1_050, output: 50, cached: 7_000 }, ranModel: 'opus' })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   const spentLines = [
@@ -5284,7 +5293,7 @@ describe('agent Step Transcript', () => {
           settled: true
         })
       ).toEqual({ status: 'settled', tokens: spentTokens, ranModel: 'opus' })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('leaves the tokens and model of an attempt cut off before it returned for its Runner to report', () =>
@@ -5297,7 +5306,7 @@ describe('agent Step Transcript', () => {
       yield* Fiber.interrupt(attempt)
 
       expect(spending.get('attempt-1')).toEqual({ tokens: spentTokens, ranModel: 'opus' })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('leaves no spend to release for an attempt cut off before its Harness started', () =>
@@ -5333,7 +5342,7 @@ describe('agent Step Transcript', () => {
       yield* Fiber.interrupt(attempt)
 
       expect(spending.has('attempt-1')).toBe(false)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('tells Kitman its Harness started as soon as it does, before the agent ends', () =>
@@ -5376,7 +5385,7 @@ describe('agent Step Transcript', () => {
       yield* Fiber.interrupt(attempt)
 
       expect(started).toEqual(['attempt-1'])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('holds no Harness for a rate limit Pi got past, nor for an error of the agent’s own work', () =>
@@ -5401,7 +5410,7 @@ describe('agent Step Transcript', () => {
       })
 
       expect(ownError).toEqual({ status: 'failed', failureSummary: idleInError.summary, tokens: 'none' })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('stops a Claude Code whose login was revoked and asks for the Step to start again', () =>
@@ -5445,7 +5454,7 @@ describe('agent Step Transcript', () => {
         restart: { reason: 'login_revoked' },
         tokens: 'none'
       })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('asks to start a Step again whose Harness stopped in its error state, and records what it said of it', () =>
@@ -5522,7 +5531,7 @@ describe('agent Step Transcript', () => {
           '- RPC error in StreamGenerate (error ID: 7f3c2a91): UNAVAILABLE: 503'
         ].join('\n')
       })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   const antigravityStoppedOnItsLog = (logLines: readonly string[]) =>
@@ -5577,7 +5586,7 @@ describe('agent Step Transcript', () => {
       expect(said).not.toEqual([])
       expect(outcome).toMatchObject({ status: 'failed', harnessHold: { reason: 'login_refused' } })
       expect('harnessHold' in outcome ? outcome.harnessHold : undefined).not.toHaveProperty('scope')
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('holds an Antigravity whose log says its quota is spent, until the reset it names', () =>
@@ -5607,7 +5616,7 @@ describe('agent Step Transcript', () => {
 
       expect(until).toBeGreaterThanOrEqual(startedAt + named - 60_000)
       expect(until).toBeLessThanOrEqual(endedAt + named + 60_000)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('in docker, passes over for the Step alone a Claude Code whose login its provider refused', () =>
@@ -5652,7 +5661,7 @@ describe('agent Step Transcript', () => {
         harnessHold: { reason: 'login_refused', scope: 'step' },
         tokens: 'none'
       })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('delivers the Output a Claude Code submitted before its login was revoked', () =>
@@ -5691,7 +5700,7 @@ describe('agent Step Transcript', () => {
       )
 
       expect(outcome).toEqual({ status: 'completed', tokens: 'none' })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('keeps an agent that shows no progress while a Question is open, as a subagent’s `ask` leaves it', () =>
@@ -5725,7 +5734,7 @@ describe('agent Step Transcript', () => {
 
       expect(questionOpen).toBe(false)
       expect(outcome).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('no progress') })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('tells a Step that carries on what it was away for, and writes after the Transcript it holds', () =>
@@ -5759,7 +5768,7 @@ describe('agent Step Transcript', () => {
 
       expect(notes).toEqual(['The answer: Yes'])
       expect(sequences[0]).toBe(8)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect('relays a pi session it started with the id Kitman chose', () =>
@@ -5797,7 +5806,7 @@ describe('agent Step Transcript', () => {
         { kind: 'message', role: 'assistant', text: 'Reading' },
         { kind: 'lifecycle', state: 'finished' }
       ])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live(
@@ -5832,7 +5841,7 @@ describe('agent Step Transcript', () => {
         )
 
         expect(sent.at(-1)?.event).toEqual({ kind: 'lifecycle', state: 'finished' })
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      }).pipe(Effect.scoped, Effect.provide(services)),
     20_000
   )
 
@@ -5887,7 +5896,7 @@ describe('agent Step Transcript', () => {
         { kind: 'message', role: 'assistant', text: 'Reading' },
         { kind: 'lifecycle', state: 'finished' }
       ])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 })
 
@@ -5956,7 +5965,7 @@ const checkpointKitman = (resumed: { readonly url: string }) => {
 }
 
 describe('rpcStepCheckpoints', () => {
-  const session = new Uint8Array(gzipSync('the transcript'))
+  const session = new TextEncoder().encode('the transcript')
   const attempt = work('unused')
 
   const checkpoint = {
@@ -5975,7 +5984,8 @@ describe('rpcStepCheckpoints', () => {
         {
           lease: expect.objectContaining({ workUnitId: 'attempt-1', leaseId: 'lease-1', fencingToken: '1' }),
           byteSize: session.byteLength,
-          sha256: digestSha256(session, 'hex')
+          sha256: digestSha256(session, 'hex'),
+          format: 'zstd'
         }
       ])
       expect(kitman.stored.get('https://storage.test/session-file')).toEqual(session)
@@ -5990,7 +6000,7 @@ describe('rpcStepCheckpoints', () => {
         }
       ])
       expect(yield* kitman.checkpoints.resume(attempt)).toEqual(checkpoint)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('records a session it already keeps for the attempt by its file, without uploading it again', () =>
@@ -6013,7 +6023,7 @@ describe('rpcStepCheckpoints', () => {
           }
         }
       ])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.effect('resumes the workspace alone when the session cannot be read', () =>
@@ -6050,7 +6060,7 @@ describe('gitRemote', () => {
       expect(remote.url).not.toContain('secret-token')
       expect(yield* header(remote.url)).toBe(`Authorization: Basic ${btoa('oauth2:secret-token')}`)
       expect(yield* header('https://elsewhere.example/repo.git')).toBe('')
-    }).pipe(Effect.provide(BunServices.layer))
+    }).pipe(Effect.provide(services))
   )
 
   it.effect("is not sent back over SSH by the operator's global insteadOf rewrite", () =>
@@ -6066,7 +6076,7 @@ describe('gitRemote', () => {
 
       expect(yield* resolved({ GIT_CONFIG_GLOBAL: global })).toBe('ssh://git@gitlab.example/group/sub/repo.git')
       expect(yield* resolved({ GIT_CONFIG_GLOBAL: global, ...remote.env })).toBe(remote.url)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it("keeps the binding's own URL and the host's git auth without a credential", () => {
@@ -6133,7 +6143,7 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
       )
 
       expect(started).toEqual([['team.example.test', 'registry.acme.test', 'mirror.acme.test:8443']])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live(
@@ -6166,7 +6176,7 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
           harnessStarted: false
         })
         expect(started).toEqual([])
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+      }).pipe(Effect.scoped, Effect.provide(services)),
     90_000
   )
 
@@ -6184,7 +6194,7 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
 
       expect(outcome.status).toBe('completed')
       expect(started).toEqual([undefined])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live("gives a Step on another repository none of this repository's hosts", () =>
@@ -6217,7 +6227,7 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
 
       expect(declared.started).toEqual([['registry.acme.test']])
       expect(elsewhere.started).toEqual([undefined])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('holds the Run to its constraints and tells the agent those its brief predates', () =>
@@ -6255,7 +6265,7 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
           "The repository's kitman.config.ts at the Run's base branch holds the Run to these standing constraints too, as part of its Intent:\n- No new dependencies"
         ]
       ])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('fails the Step, starting no agent, when Kitman cannot hold the Run to its constraints', () =>
@@ -6277,7 +6287,7 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
         status: 'failed',
         failureSummary: 'Kitman could not hold the Run to the standing constraints of kitman.config.ts: Kitman is away'
       })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('fails the Step with its evaluation error, starting no agent, when the file does not evaluate', () =>
@@ -6295,7 +6305,7 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
         status: 'failed',
         failureSummary: expect.stringMatching(/^kitman\.config\.ts does not evaluate to a Repository Profile: network/u)
       })
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live('disables git hooks on commit, push, and checkpoint so repository or agent hooks never execute', () =>
@@ -6320,12 +6330,12 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
             yield* fs.writeFileString(`${worktree}/SAFE.md`, 'safe\n')
 
             return { status: 'finished' as const }
-          }).pipe(Effect.provide(BunServices.layer))
+          }).pipe(Effect.provide(services))
       })(work(origin))
 
       expect(outcome).toMatchObject({ status: 'completed' })
       expect(yield* fs.exists(marker)).toBe(false)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    }).pipe(Effect.scoped, Effect.provide(services))
   )
 
   it.live(
@@ -6361,7 +6371,7 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
               yield* Effect.sleep('100 millis')
 
               return { status: 'finished' as const }
-            }).pipe(Effect.provide(BunServices.layer))
+            }).pipe(Effect.provide(services))
         })(work(origin, { baseline: 'origin/main' }))
 
         expect(outcome).toMatchObject({ status: 'completed' })
@@ -6374,6 +6384,6 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
         yield* fs.writeFileString(`${claudeDir}/session.jsonl`, '{}\n')
         yield* runCheckouts(rootDir, undefined, { home }).drop('run-1')
         expect(yield* fs.exists(claudeDir)).toBe(false)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+      }).pipe(Effect.scoped, Effect.provide(services))
   )
 })

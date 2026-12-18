@@ -1,9 +1,14 @@
 import { acceptsGzip } from '@kitman/core/accept-encoding'
+import { Compression } from '@kitman/core/compression'
 import * as RuntimeType from '@kitman/core/runtime-type'
-import { promisify } from 'node:util'
-import { gzip } from 'node:zlib'
+import * as Effect from 'effect/Effect'
 
-const gzipAsync = promisify(gzip)
+const gzipped = (text: string) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      return yield* (yield* Compression).gzip.compress(new TextEncoder().encode(text))
+    }).pipe(Effect.provide(Compression.layer))
+  )
 
 /** Below this, gzip's framing costs about what it saves. */
 const MinCompressedLength = 1_024
@@ -20,7 +25,7 @@ export default defineNitroPlugin(nitroApp => {
 
     const vary = response.headers?.vary
 
-    response.body = await gzipAsync(response.body)
+    response.body = await gzipped(response.body)
     response.headers = {
       ...response.headers,
       'content-encoding': 'gzip',

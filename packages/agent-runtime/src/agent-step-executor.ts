@@ -20,6 +20,7 @@ import {
   type WorkUnitOutcome
 } from '@kitman/core'
 import { RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
+import { checkpointSessionFile } from '@kitman/core/run-file'
 import { toIso } from '@kitman/core/time'
 import { programLease, uploadRunFile, type RunFileClient } from '@kitman-sh/sdk/program'
 import { boundChange, EvidenceLimits, looksSecret } from '@kitman/oversight/domain'
@@ -1012,15 +1013,15 @@ type CheckpointRpc = Pick<
   'createCheckpointFile' | 'checkpointFileParts' | 'completeCheckpointFile' | 'saveCheckpoint' | 'resumeCheckpoint'
 >
 
-/** Uploads the gzipped session as the attempt's checkpoint file, straight to storage. */
+/** Uploads the packed session as the attempt's checkpoint file, straight to storage. */
 const keepSession = (rpc: CheckpointRpc, lease: ReturnType<typeof programLease>, content: Uint8Array) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const path = yield* fs.makeTempFileScoped({ prefix: 'kitman-session-', suffix: '.gz' })
+    const path = yield* fs.makeTempFileScoped({ prefix: 'kitman-session-', suffix: '.zst' })
     yield* fs.writeFile(path, content)
 
     const files: RunFileClient = {
-      createRunFile: ({ byteSize, sha256 }) => rpc.createCheckpointFile({ lease, byteSize, sha256 }),
+      createRunFile: ({ byteSize, sha256 }) => rpc.createCheckpointFile({ lease, byteSize, sha256, format: 'zstd' }),
       runFileParts: request =>
         Effect.map(
           rpc.checkpointFileParts({ lease, ...request, partNumbers: [...request.partNumbers] }),
@@ -1030,7 +1031,7 @@ const keepSession = (rpc: CheckpointRpc, lease: ReturnType<typeof programLease>,
         rpc.completeCheckpointFile({ lease, ...request, ...(parts === undefined ? undefined : { parts: [...parts] }) })
     }
 
-    const kept = yield* uploadRunFile(files, { step: '', name: 'session.gz', path })
+    const kept = yield* uploadRunFile(files, { step: '', name: checkpointSessionFile('zstd').name, path })
 
     if (kept.status !== 'available') return yield* new SessionNotKept({ status: kept.status })
 

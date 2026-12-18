@@ -1,3 +1,4 @@
+import { Compression } from '@kitman/core/compression'
 import { decodeJsonStringOption } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -11,8 +12,6 @@ import { constants, type BigIntStats } from 'node:fs'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
 import { lstat, open, readdir, stat, type FileHandle } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { promisify } from 'node:util'
-import { gunzip, gzip } from 'node:zlib'
 import type { HarnessAdapter } from './harness-adapters'
 import { readOpencode, type OpencodeStore } from './opencode-store'
 import { isPathWithin } from './skill-materializer'
@@ -34,10 +33,6 @@ type Place = {
   /** The directory the agent cannot replace, around a `home` it can write and the Runner reads outside the sandbox. */
   readonly confinedTo?: string
 }
-
-const gzipped = promisify(gzip)
-
-const gunzipped = promisify(gunzip)
 
 const projectDirectory = (worktree: string) => worktree.replace(/[^a-zA-Z0-9]/g, '-')
 
@@ -443,60 +438,64 @@ export const sameSessionStamp = (left: SessionStamp | undefined, right: SessionS
   left.size === right.size &&
   left.mtimeNs === right.mtimeNs
 
-/** A session the agent can write, as one gzip member a slice: memory follows what it packs to, not what it reads. */
+/** A session the agent can write, as one zstd frame a slice: memory follows what it packs to, not what it reads. */
 const packConfined = (handle: FileHandle, size: number, file: SessionPlace, root: string) =>
   Effect.gen(function* () {
     if (size > maxConfinedBytes) return yield* new SessionFileRefused({ path: file.path, root })
 
-    const members: Uint8Array[] = []
+    const compression = yield* Compression
+    const frames: Uint8Array[] = []
     let packedBytes = 0
     let position = 0
 
     do {
       const slice = yield* readAt(handle, position, Math.min(packSliceBytes, size - position))
-      const member = yield* Effect.tryPromise(() => gzipped(slice))
-      packedBytes += member.length
+      const frame = yield* compression.zstd.compress(slice)
+      packedBytes += frame.length
 
       if (packedBytes > maxPackedBytes) return yield* new SessionFileRefused({ path: file.path, root })
 
-      members.push(member)
+      frames.push(frame)
       position = slice.length === 0 ? size : position + slice.length
     } while (position < size)
 
     const packed = new Uint8Array(packedBytes)
     let offset = 0
 
-    for (const member of members) {
-      packed.set(member, offset)
-      offset += member.length
+    for (const frame of frames) {
+      packed.set(frame, offset)
+      offset += frame.length
     }
 
     return packed
   })
 
-/** The session file, gzipped for Kitman's asset storage off the thread that keeps the Runner's leases, with the stamp of the file it read. */
+/** The session file, zstd-compressed for Kitman's asset storage off the thread that keeps the Runner's leases, with the stamp of the file it read. */
 export const packStampedSession = (
   file: SessionPlace
 ): Effect.Effect<
   { readonly content: Uint8Array; readonly stamp: SessionStamp },
   Error,
-  FileSystem.FileSystem | Path.Path
+  FileSystem.FileSystem | Path.Path | Compression
 > =>
   Effect.gen(function* () {
     const { handle, size, stamp } = yield* openSession(file)
+    const compression = yield* Compression
 
     const content =
       file.confinedTo === undefined
-        ? new Uint8Array(yield* Effect.tryPromise(() => handle.readFile().then(gzipped)))
+        ? yield* compression.zstd.compress(yield* Effect.tryPromise(() => handle.readFile()))
         : yield* packConfined(handle, size, file, file.confinedTo)
 
     return { content, stamp }
   }).pipe(Effect.scoped)
 
-export const packSession = (file: SessionPlace): Effect.Effect<Uint8Array, Error, FileSystem.FileSystem | Path.Path> =>
+export const packSession = (
+  file: SessionPlace
+): Effect.Effect<Uint8Array, Error, FileSystem.FileSystem | Path.Path | Compression> =>
   Effect.map(packStampedSession(file), ({ content }) => content)
 
-/** Puts a stored session where the Harness looks for it from this worktree. */
+/** Puts a stored session where the Harness looks for it from this worktree; one stored before zstd is gzip. */
 export const restoreSession = (
   adapter: HarnessAdapter,
   place: Place & { readonly session: { readonly id: string; readonly name: string; readonly content: Uint8Array } }
@@ -519,8 +518,8 @@ export const restoreSession = (
     const path = `${directory}/${place.session.name}`
     // A conversation's transcript is in directories of its own below.
     yield* fs.makeDirectory(path.slice(0, path.lastIndexOf('/')), { recursive: true })
-    const content = yield* Effect.tryPromise(() => gunzipped(place.session.content))
-    yield* fs.writeFile(path, new Uint8Array(content))
+    const content = yield* (yield* Compression).decompress(place.session.content)
+    yield* fs.writeFile(path, content)
 
     return {
       id: place.session.id,
