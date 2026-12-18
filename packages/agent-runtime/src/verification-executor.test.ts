@@ -35,6 +35,7 @@ import { dockerContainerRunner, type ContainerRun, type ContainerRunner } from '
 import { dockerCheckDaemon, type StartCheckDocker } from './check-docker'
 import { CheckPostgresUnavailable, type StartCheckPostgres } from './check-postgres'
 import { makeChecksUnderWay } from './checks-under-way'
+import { CheckStalled, makeCheckHistory } from './check-stall'
 import { freePort, lateDockerDaemon, portOf } from './half-close.test-support'
 import { commandHostProbe, probeSandboxHost } from './sandbox-host'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
@@ -922,6 +923,23 @@ describe('verificationExecutor', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live('fails a check that makes no progress as stalled, for its Runner to give the verification back', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const host = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+
+      const failure = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        checkHistory: makeCheckHistory({ floor: '1 second' })
+      })({ ...work(host.origin, host.revision), checks: [{ name: 'hangs', command: 'sleep 60' }] }).pipe(Effect.flip)
+
+      expect(failure).toBeInstanceOf(CheckStalled)
+      expect(failure).toMatchObject({ check: 'hangs' })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.effect('watches a Verification while it runs, with a check under way only while a check process runs', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -1749,6 +1767,7 @@ describe('verificationExecutor', () => {
         const proxies: string[][] = []
 
         const containers: ContainerRunner = {
+          cpuTime: () => Effect.undefined,
           createInternalNetwork: () => Effect.void,
           run: run => Effect.sync(() => void (run.name.startsWith('kitman-egress-') && proxies.push([...run.command]))),
           exec: exec => Effect.sync(() => ({ exitCode: 0, output: exec.env['POSTGRES_URL'] ?? '' })),
@@ -2598,6 +2617,7 @@ describe('verificationExecutor', () => {
         const proxies: string[][] = []
 
         const containers: ContainerRunner = {
+          cpuTime: () => Effect.undefined,
           createInternalNetwork: () => Effect.void,
           run: run =>
             Effect.sync(() =>
@@ -2778,6 +2798,7 @@ describe('verificationExecutor', () => {
         const mounts: Array<ContainerRun['mounts']> = []
 
         const containers: ContainerRunner = {
+          cpuTime: () => Effect.undefined,
           createInternalNetwork: () => Effect.void,
           run: run => Effect.sync(() => void (run.name.startsWith('kitman-agent-') && mounts.push(run.mounts))),
           exec: exec =>

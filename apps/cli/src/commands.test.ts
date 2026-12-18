@@ -7,6 +7,7 @@ import { agentCredentialForApi, readAuthStore, writeAuthStore } from './auth'
 import { readUserConfig, writeUserConfig } from './config'
 import {
   agentStepRunOutcome,
+  deferredStalledVerification,
   herdrRunnerRootDir,
   loopRunnerCapabilities,
   parseCommand,
@@ -4228,4 +4229,18 @@ describe('agentStepRunOutcome', () => {
       ).toEqual({ status: 'failed', summary: 'It failed.' })
     }
   )
+})
+
+describe('deferredStalledVerification', () => {
+  test('gives the verification back unrun with the CheckStalled failure class and bounded reason', () => {
+    const longMessage = `check stalled: ${'x'.repeat(600)}`
+
+    expect(deferredStalledVerification({ message: longMessage })).toEqual({
+      status: 'deferred',
+      crashed: {
+        reason: longMessage.slice(0, 500),
+        failureClass: 'CheckStalled'
+      }
+    })
+  })
 })

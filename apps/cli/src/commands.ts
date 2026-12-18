@@ -237,6 +237,7 @@ import {
 import { machineRunnerCommand } from './machine-runners'
 import type { VerificationQueueAccess } from '@kitman/agent-runtime/local-verification-queue'
 import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
+import type { WorkExecutor } from '@kitman/agent-runtime/runner-replica'
 import { scaffoldKit } from './scaffold'
 import { Git, repoBindingInputFromCurrentRepo } from './repo-binding-setup'
 import type { buildKit } from '@kitman-sh/sdk/build'
@@ -3085,6 +3086,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       failedWhenUnrun,
       makeReplicaSignals,
       makeChecksUnderWay,
+      makeCheckHistory,
       checksRunningOf,
       probeSandboxHost,
       programProcessExecutor,
@@ -4091,6 +4093,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           const machine = hostMachine()
 
           const checksUnderWay = makeChecksUnderWay()
+          const checkHistory = makeCheckHistory()
 
           const checksRunning = checksRunningOf(checksUnderWay, workUnitId =>
             stepProcessesBase.attemptRunning(input.runnerId, workUnitId)
@@ -4120,6 +4123,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               systemdScope: verificationSystemdScope,
               hostDocker,
               checksUnderWay,
+              checkHistory,
               revokedSecrets: (unit, secrets) =>
                 rpc
                   .heartbeat({ workUnitId: unit.id, lease: leaseOf(unit), secrets: [...secrets] })
@@ -4222,7 +4226,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             }
           }
 
-          const executeWork = (work: WorkUnit) => {
+          const executeWork = (work: WorkUnit): ReturnType<WorkExecutor['execute']> => {
             switch (work.kind) {
               case 'orchestration':
                 return runKitProgram(work).pipe(Effect.provideContext(platform))
@@ -4242,7 +4246,17 @@ function startCanonicalHerdrRunnerCommand(input: {
                     failedWhenUnrun('agent Step')
                   )
               case 'verification':
-                return runVerification(work).pipe(Effect.provideContext(platform), failedWhenUnrun('verification'))
+                return runVerification(work).pipe(
+                  Effect.provideContext(platform),
+                  // A stalled check is the Runner's failure: given back, the verification is offered again.
+                  Effect.catchTag('CheckStalled', stalled =>
+                    Effect.andThen(
+                      Effect.logError('runner_check_stalled', stalled.message),
+                      Effect.succeed(deferredStalledVerification(stalled))
+                    )
+                  ),
+                  failedWhenUnrun('verification')
+                )
             }
           }
 
@@ -8510,3 +8524,12 @@ export function agentStepRunOutcome(
 
 const failedToStart = (reason: string | undefined) =>
   reason === 'harness_launch_failed' || reason === 'harness_launch_timeout'
+
+/** Gives a stalled verification back unrun with its error class, so Kitman retries it and names it if retries run out. */
+export const deferredStalledVerification = (stalled: { readonly message: string }) => ({
+  status: 'deferred' as const,
+  crashed: {
+    reason: stalled.message.slice(0, 500),
+    failureClass: 'CheckStalled' as const
+  }
+})

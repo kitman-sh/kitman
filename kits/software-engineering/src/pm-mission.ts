@@ -145,6 +145,7 @@ const infrastructure: ReadonlySet<string> = new Set([
   'LoopbackTunnelUnavailable',
   'CheckDockerUnavailable',
   'CheckPostgresUnavailable',
+  'CheckStalled',
   'ContainerError',
   'NpmRegistryError',
   'WorkspaceGone'

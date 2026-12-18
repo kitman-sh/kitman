@@ -2,7 +2,9 @@ import type { AgentSandboxPolicy } from '@kitman/core'
 import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import { ChildProcessSpawner } from 'effect/process'
 import { runProcess, type OutputSink } from './command'
+import { processTreeCpuTime, stallWatch, type StallBound } from './check-stall'
 import { preparing } from './checks-under-way'
 import { startDockerSandbox, type DockerSandbox, type DockerService } from './docker-sandbox'
 import { dockerSecretProxySocket, startDockerSecretProxy } from './docker-secret-proxy'
@@ -28,6 +30,8 @@ export type SandboxCommand = {
   readonly stdin?: string
   readonly timeout: Duration.Input
   readonly onOutput?: OutputSink
+  /** Ends the command once it makes no progress for this long. */
+  readonly stall?: StallBound
 }
 
 /**
@@ -69,6 +73,7 @@ export const runSandboxCommand = (input: SandboxCommandInput) =>
       const { command, secretRegistry } = input
       const env = { ...input.policy.environment, ...command.env }
       const asProcess = input.process ?? (process => process)
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
       if (input.backend === 'srt') {
         const { settingsFile } = yield* writeSrtSettings(
@@ -95,7 +100,16 @@ export const runSandboxCommand = (input: SandboxCommandInput) =>
             timeout: command.timeout,
             ...(command.extendEnv === undefined ? undefined : { extendEnv: command.extendEnv }),
             ...(command.stdin === undefined ? undefined : { stdin: command.stdin }),
-            ...(command.onOutput === undefined ? undefined : { onOutput: command.onOutput })
+            ...(command.onOutput === undefined ? undefined : { onOutput: command.onOutput }),
+            ...(command.stall === undefined
+              ? undefined
+              : {
+                  stall: stallWatch(command.stall, pid =>
+                    processTreeCpuTime(pid).pipe(
+                      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
+                    )
+                  )
+                })
           })
         )
       }
@@ -133,7 +147,10 @@ export const runSandboxCommand = (input: SandboxCommandInput) =>
           command: command.argv,
           timeout: command.timeout,
           ...(command.stdin === undefined ? undefined : { stdin: command.stdin }),
-          ...(command.onOutput === undefined ? undefined : { onOutput: command.onOutput })
+          ...(command.onOutput === undefined ? undefined : { onOutput: command.onOutput }),
+          ...(command.stall === undefined
+            ? undefined
+            : { stall: stallWatch(command.stall, () => input.docker.containers.cpuTime(container)) })
         })
       )
     })

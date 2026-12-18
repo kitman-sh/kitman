@@ -465,6 +465,7 @@ describe('a Kit Run as its own process', () => {
           const execs: Parameters<ContainerRunner['exec']>[0][] = []
 
           const containers: ContainerRunner = {
+            cpuTime: () => Effect.undefined,
             createInternalNetwork: () => Effect.void,
             run: input => Effect.sync(() => void runs.push(input)),
             exec: input => Effect.sync(() => (execs.push(input), { exitCode: 0, output: '' })),

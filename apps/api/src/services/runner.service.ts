@@ -4818,7 +4818,7 @@ export const RunnerServiceLive = Layer.effect(
           return yield* (
             unit.kind === 'agent_step'
               ? programs.releaseAgentStep(lease, input.tokens, input.ranModel)
-              : programs.releaseVerification(lease)
+              : programs.releaseVerification(lease, input.crashed)
           ).pipe(
             Effect.catchIf(
               error => error instanceof ApplicationError && error.code === 'stale_lease',

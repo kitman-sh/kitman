@@ -25,6 +25,7 @@ import {
   testsNotRun,
   type TestsNotRun,
   type TreeEvidence,
+  type ProgramCrash,
   type WorkUnitFailureClass
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
@@ -54,6 +55,7 @@ import {
   leaseWorkUnit,
   replicaHasRoom,
   noLease,
+  maxProgramCrashes,
   releaseLease,
   requireLease,
   requireGranted,
@@ -167,8 +169,12 @@ export interface VerificationsStore {
     lease: ProgramLease,
     leaseDurationSeconds?: number
   ) => Effect.Effect<{ readonly settled: boolean }, Error>
-  /** Gives the verification back to be offered again; a command, which may have changed something, ends interrupted. */
-  readonly releaseVerification: (lease: ProgramLease) => Effect.Effect<void, Error>
+  /**
+   * Gives the verification back to be offered again; a command, which may have changed something, ends interrupted. One
+   * its Runner could not run, such as a check that stalled, comes back `crashed`: a lost Runner, and the
+   * `maxProgramCrashes`th in a row, or one lost on too many Runners, fails saying why.
+   */
+  readonly releaseVerification: (lease: ProgramLease, crashed?: ProgramCrash) => Effect.Effect<void, Error>
   /** Checks Kitman already holds evidence for at these trees of the verification's repository. */
   readonly knownEvidence: (
     lease: ProgramLease,
@@ -804,7 +810,7 @@ export const verificationsStore = ({
         }).pipe(noticed),
   heartbeatVerification: (lease, leaseDurationSeconds) =>
     heartbeatLease(db, lease, 'verification', leaseDurationSeconds),
-  releaseVerification: lease =>
+  releaseVerification: (lease, crashed) =>
     Effect.gen(function* () {
       const [released] = yield* db
         .select({ commandJson: runVerifications.commandJson })
@@ -813,7 +819,13 @@ export const verificationsStore = ({
         .limit(1)
 
       if (released?.commandJson === null || released === undefined)
-        return yield* Effect.asVoid(releaseLease(db, lease, 'verification'))
+        return yield* crashed === undefined
+          ? Effect.asVoid(releaseLease(db, lease, 'verification'))
+          : db
+              .transaction(tx =>
+                Effect.flatMap(currentDate, now => giveBackUnrun(tx, lease, crashed, now, storedFailureSummary))
+              )
+              .pipe(noticed)
 
       yield* db.transaction(tx =>
         Effect.gen(function* () {
@@ -1274,7 +1286,40 @@ export const expireVerificationLease = (tx: Transaction, leased: LeasedVerificat
     yield* countAttempt(tx, verification, now)
   })
 
-const recordLostRunner = (tx: Transaction, { verification, unit }: LeasedVerification, now: Date) =>
+/** A verification its Runner could not run, offered again as a lost Runner's, unless it keeps coming back unrun. */
+const giveBackUnrun = (
+  tx: Transaction,
+  lease: ProgramLease,
+  crashed: ProgramCrash,
+  now: Date,
+  storedFailureSummary: StoreContext['storedFailureSummary']
+) =>
+  Effect.gen(function* () {
+    const verification = yield* requireVerificationLease(tx, lease)
+    const unit = yield* requireLease(tx, lease, 'verification')
+    const consecutiveCrashes = unit.consecutiveCrashes + 1
+    const stopsItsRunners = yield* recordLostRunner(tx, { verification, unit }, now, unrunLead)
+
+    const failure =
+      stopsItsRunners ??
+      (consecutiveCrashes >= maxProgramCrashes ? `${unrunLead} ${consecutiveCrashes} times in a row` : undefined)
+
+    if (failure !== undefined) {
+      const reason = yield* storedFailureSummary(verification.runId, `${failure}. The last time: ${crashed.reason}`)
+
+      return yield* failLostTooOften(tx, verification, reason, now, crashed.failureClass)
+    }
+
+    yield* tx
+      .update(workUnits)
+      .set({ ...noLease, consecutiveCrashes, updatedAt: now })
+      .where(eq(workUnits.id, verification.id))
+    yield* countAttempt(tx, verification, now)
+  })
+
+const unrunLead = 'Its Runner gave the verification back unrun'
+
+const recordLostRunner = (tx: Transaction, { verification, unit }: LeasedVerification, now: Date, lead?: string) =>
   unit.leaseOwnerId === null
     ? Effect.undefined
     : recordLoss(
@@ -1286,11 +1331,18 @@ const recordLostRunner = (tx: Transaction, { verification, unit }: LeasedVerific
           deferredName: verification.deferredName,
           workUnitId: verification.id
         },
-        now
+        now,
+        lead
       )
 
 /** One whose Runners kept stopping fails, so it stops taking them down. */
-const failLostTooOften = (tx: Transaction, verification: Verification, reason: string, now: Date) =>
+const failLostTooOften = (
+  tx: Transaction,
+  verification: Verification,
+  reason: string,
+  now: Date,
+  code?: WorkUnitFailureClass
+) =>
   Effect.gen(function* () {
     yield* tx
       .update(runVerifications)
@@ -1301,7 +1353,13 @@ const failLostTooOften = (tx: Transaction, verification: Verification, reason: s
       tx,
       verification.runId,
       verification.deferredName,
-      journalFailure(JournalStepFailed.make({ step: verification.step, reason })),
+      journalFailure(
+        JournalStepFailed.make({
+          step: verification.step,
+          reason,
+          ...(code === undefined ? undefined : { code })
+        })
+      ),
       now
     )
   })

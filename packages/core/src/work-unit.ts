@@ -687,12 +687,22 @@ export const WorkUnitHeartbeatResult = Schema.Struct({
 
 export const programCrashOutputChars = 4000
 
-/** Why a Runner could not run a Work Unit's program, and the end of what the program wrote, unredacted. */
+/**
+ * The error class a failed Step names as its code: a conflict only a person or a rebase settles, herdr-core refusing
+ * the Step's pane, or a check that stalled with no progress — the last two are the Runner's infrastructure.
+ */
+export const WorkUnitFailureClass = Schema.Literals(['BranchConflict', 'HerdrCoreRpcError', 'CheckStalled'])
+
+export type WorkUnitFailureClass = (typeof WorkUnitFailureClass)['Type']
+
+/** Why a Runner could not run a Work Unit's program or verification, and the end of what it wrote, unredacted. */
 export const ProgramCrash = Schema.Struct({
   reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
   output: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(programCrashOutputChars))),
   /** `output` starts partway through what the program wrote. */
-  outputCut: Schema.optionalKey(Schema.Boolean)
+  outputCut: Schema.optionalKey(Schema.Boolean),
+  /** The error class behind the failure, carried into the Step's failure code if retries run out. */
+  failureClass: Schema.optionalKey(WorkUnitFailureClass)
 })
 
 export type ProgramCrash = typeof ProgramCrash.Type
@@ -853,14 +863,6 @@ export const StepRestart = Schema.Struct({
 })
 
 export type StepRestart = (typeof StepRestart)['Type']
-
-/**
- * The error class a failed Step names as its code: a conflict only a person or a rebase settles, or herdr-core
- * refusing the Step's pane, which is the Runner's infrastructure.
- */
-export const WorkUnitFailureClass = Schema.Literals(['BranchConflict', 'HerdrCoreRpcError'])
-
-export type WorkUnitFailureClass = (typeof WorkUnitFailureClass)['Type']
 
 export const WorkUnitOutcome = Schema.Struct({
   status: Schema.Union([

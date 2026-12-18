@@ -44,6 +44,7 @@ import * as Arr from 'effect/Array'
 import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
 import * as Duration from 'effect/Duration'
+import { ChildProcessSpawner } from 'effect/process'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
@@ -69,6 +70,14 @@ import {
 } from './agent-step-executor'
 import { requireSecretHosts, secretReferences, stepSecretRegistry, type StepSecretRegistry } from './step-secrets'
 import { preparing, type ChecksUnderWay } from './checks-under-way'
+import {
+  CheckStalled,
+  dockerContainerCpuTime,
+  processTreeCpuTime,
+  stallWatch,
+  type CheckHistory,
+  type StallBound
+} from './check-stall'
 import { deployTag } from './deploy-script'
 import { readTagVersions } from './tag-versions'
 import { readCommitHistory } from './commit-history'
@@ -199,6 +208,8 @@ type CheckCall = {
   /** The Secret references `env` holds; a sandbox's proxy swaps them for values. */
   readonly secretRegistry?: SandboxSecretRegistry
   readonly onOutput?: OutputSink
+  /** How long the check may go with no output and no CPU time before it is ended as stalled. */
+  readonly stallAfter?: Duration.Input
   readonly postgres?: CheckDatabase
   readonly docker?: CheckDaemon
   /** Keeps the Runner user's git config, whose credential or `insteadOf` a deploy script clones the repository with. */
@@ -398,6 +409,7 @@ const checkRunner =
     timeout = checkTimeout,
     secretRegistry,
     onOutput,
+    stallAfter,
     postgres,
     docker,
     runnerGitConfig
@@ -431,6 +443,21 @@ const checkRunner =
         }
 
         const output = onOutput === undefined ? undefined : { onOutput }
+
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+        const spawning = Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
+
+        // A pipeline check's jobs run in its daemon's containers, outside the check's own processes.
+        const stall: StallBound | undefined =
+          stallAfter === undefined
+            ? undefined
+            : {
+                after: stallAfter,
+                ...(docker === undefined
+                  ? undefined
+                  : { outsideCpuTime: spawning(dockerContainerCpuTime(docker.container)) })
+              }
+
         const asCheck = checksUnderWay?.running ?? (process => process)
 
         if (onHost) {
@@ -452,7 +479,10 @@ const checkRunner =
                   : { POSTGRES_URL: checkPostgresUrl(postgres, '127.0.0.1', postgres.hostPort) })
               },
               timeout,
-              ...output
+              ...output,
+              ...(stall === undefined
+                ? undefined
+                : { stall: stallWatch(stall, pid => spawning(processTreeCpuTime(pid))) })
             })
           )
         }
@@ -500,7 +530,8 @@ const checkRunner =
             ...daemon.env
           },
           timeout,
-          ...output
+          ...output,
+          ...(stall === undefined ? undefined : { stall })
         }
 
         return yield* sandbox.backend === 'srt'
@@ -702,6 +733,8 @@ type CheckServices = {
   /** The checks the Repository Profile gives a Postgres; without a Profile, `checkServicesFile` says. */
   readonly postgresChecks?: readonly string[]
   readonly secrets?: CheckSecrets
+  /** How long its checks have taken on this Runner, which bounds how long one may make no progress. */
+  readonly history?: { readonly of: CheckHistory; readonly repository: string }
 }
 
 /**
@@ -1098,6 +1131,9 @@ const runCheck = <E, R>(
 
     const given = services.postgresChecks === undefined || services.postgresChecks.includes(check.name)
     const database = given ? postgres : undefined
+    const history = services.history
+    const historic = { repository: history?.repository ?? '', name: check.name, command: check.command }
+    const stallAfter = history === undefined ? undefined : yield* history.of.stallBound(historic)
 
     const ranUnredacted: ProcessResult =
       'failed' in held
@@ -1111,11 +1147,17 @@ const runCheck = <E, R>(
               ...(held.secretRegistry === undefined ? undefined : { secretRegistry: held.secretRegistry }),
               ...(database === undefined ? undefined : { postgres: database }),
               ...(check.pipeline === true ? { docker: yield* pipelineDaemon(services, check.name) } : undefined),
-              onOutput: chunk => sink.writeAll(chunk)
+              onOutput: chunk => sink.writeAll(chunk),
+              ...(stallAfter === undefined ? undefined : { stallAfter })
             })
           : { exitCode: 127, output: `No directory ${check.workingDirectory ?? '.'} in this checkout` }
 
     const durationMs = (yield* Clock.currentTimeMillis) - startedAt
+
+    if ('stalled' in ranUnredacted) return yield* new CheckStalled({ check: check.name, after: ranUnredacted.stalled })
+
+    if (history !== undefined && ranUnredacted.exitCode !== undefined)
+      yield* history.of.ran(historic, Duration.millis(durationMs))
     const exposed = 'exposed' in held ? held.exposed : []
     const ran = { ...ranUnredacted, output: replacingSecrets(exposed)(ranUnredacted.output) }
 
@@ -2477,6 +2519,8 @@ export const verificationExecutor =
     readonly packageCacheDir?: string
     /** Watches a Verification that runs checks, and each check process it runs while that runs. */
     readonly checksUnderWay?: ChecksUnderWay
+    /** How long checks have taken on this Runner, which bounds how long one may make no progress; none, unbounded. */
+    readonly checkHistory?: CheckHistory
   }) =>
   (work: VerificationWorkUnit) =>
     Effect.gen(function* () {
@@ -2764,6 +2808,9 @@ export const verificationExecutor =
               docker: input.docker,
               network: daemonNetwork,
               secrets: checkSecrets,
+              ...(input.checkHistory === undefined
+                ? undefined
+                : { history: { of: input.checkHistory, repository: work.repoBinding.id } }),
               ...(atBase.postgresChecks === undefined ? undefined : { postgresChecks: atBase.postgresChecks })
             })
 

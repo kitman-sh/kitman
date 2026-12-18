@@ -5,7 +5,8 @@ import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import { ChildProcessSpawner } from 'effect/process'
-import { runCommand, runProcess, type OutputSink, type ProcessResult } from './command'
+import { runCommand, runProcess, type CpuTime, type OutputSink, type ProcessResult, type StallWatch } from './command'
+import { dockerContainerCpuTime } from './check-stall'
 import { helperScriptPath } from './helper-scripts'
 import { type CgroupParent, cgroupParentArgs } from './runner-slice'
 import { srtCacheEnvironment } from './srt-sandbox'
@@ -70,7 +71,10 @@ export interface ContainerRunner {
     readonly stdin?: string
     readonly timeout: Duration.Input
     readonly onOutput?: OutputSink
+    readonly stall?: StallWatch
   }) => Effect.Effect<ProcessResult, ContainerError>
+  /** The CPU time a running container's processes have used; `undefined` when it cannot be read. */
+  readonly cpuTime: (container: string) => CpuTime
   readonly connect: (input: {
     readonly network: string
     readonly container: string
@@ -142,12 +146,15 @@ export const dockerContainerRunnerIn = (options: { readonly cgroupParent?: Cgrou
             env: input.env,
             timeout: input.timeout,
             ...(input.stdin === undefined ? undefined : { stdin: input.stdin }),
-            ...(input.onOutput === undefined ? undefined : { onOutput: input.onOutput })
+            ...(input.onOutput === undefined ? undefined : { onOutput: input.onOutput }),
+            ...(input.stall === undefined ? undefined : { stall: input.stall })
           }
         ).pipe(
           Effect.mapError(error => new ContainerError({ message: error.message })),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
         ),
+      cpuTime: container =>
+        dockerContainerCpuTime(container).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)),
       connect: input =>
         Effect.asVoid(docker(['network', 'connect', '--alias', input.alias, input.network, input.container])),
       disconnect: input => Effect.ignore(docker(['network', 'disconnect', '--force', input.network, input.container])),

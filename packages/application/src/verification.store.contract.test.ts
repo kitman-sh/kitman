@@ -3258,6 +3258,90 @@ contract('Evidence against Postgres', () => {
     })
   )
 
+  it.live('offers a verification its Runner gives back unrun again, as a lost Runner, until it keeps coming back', () =>
+    Effect.gen(function* () {
+      yield* run(approve('test', 'bun run test'))
+      const { run: admitted, lease } = yield* run(orchestrate())
+
+      const { verificationId } = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.startVerification(lease, {
+            step: 'verify',
+            deferredName: 'verify/verify',
+            revision: 'stalling',
+            checks: ['test']
+          })
+        )
+      )
+
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+      const reason = `test made no progress\u0000 with ${apiToken} for 10m. The Runner ended it as an infrastructure failure.`
+
+      const redactedReason =
+        'test made no progress with [Secret API_TOKEN] for 10m. The Runner ended it as an infrastructure failure.'
+
+      const claimAndGiveBack = Effect.gen(function* () {
+        let claimed = yield* run(claimVerification)
+
+        while (claimed !== undefined && claimed.verification.id !== verificationId) {
+          const leftover = claimed
+          yield* run(Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(leftover))))
+          claimed = yield* run(claimVerification)
+        }
+
+        if (claimed === undefined) return yield* Effect.die('the verification was not offered')
+        const held = claimed
+
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.releaseVerification(verificationLease(held), { reason, failureClass: 'CheckStalled' })
+          )
+        )
+      })
+
+      for (let given = 1; given < 5; given += 1) {
+        yield* claimAndGiveBack
+        expect(yield* run(verificationOf(verificationId))).toMatchObject({ status: 'waiting', attempt: given + 1 })
+        expect(yield* run(workUnitOf(verificationId))).toMatchObject({ status: 'active', leaseId: null })
+      }
+
+      yield* claimAndGiveBack
+
+      const expectedSummary = `Its Runner gave the verification back unrun 5 times in a row. The last time: ${redactedReason}`
+
+      expect(yield* run(verificationOf(verificationId))).toMatchObject({
+        status: 'failed',
+        failureSummary: expectedSummary
+      })
+      expect((yield* run(workUnitOf(verificationId)))?.status).toBe('failed')
+      expect(yield* run(lossesOf(verificationId))).toHaveLength(5)
+
+      const [settled] = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select()
+            .from(runJournalDeferreds)
+            .where(and(eq(runJournalDeferreds.runId, admitted.id), eq(runJournalDeferreds.name, 'verify/verify')))
+        )
+      )
+
+      expect(settled?.exitJson).toBeDefined()
+      expect(encodeUnknownJsonStringSync(settled?.exitJson)).not.toContain(apiToken)
+
+      const exit = yield* decodeJournalExit(settled?.exitJson)
+
+      expect(Exit.isFailure(exit)).toBe(true)
+
+      if (Exit.isFailure(exit))
+        expect(Cause.squash(exit.cause)).toEqual(
+          JournalStepFailed.make({ step: 'verify', reason: expectedSummary, code: 'CheckStalled' })
+        )
+
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.stop(admitted.id)))
+    })
+  )
+
   it.live('keeps a check’s files as made by that check, and its evidence lists their ids and no other Run’s', () =>
     Effect.gen(function* () {
       const log = (fileScope: RunFileScope, name: string) =>

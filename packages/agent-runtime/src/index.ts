@@ -28,6 +28,8 @@ export * from './step-processes'
 
 export * from './checks-under-way'
 
+export * from './check-stall'
+
 export * from './step-containers'
 
 export * from './workspace-retention'

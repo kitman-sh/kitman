@@ -176,6 +176,7 @@ const fakeContainers = (options: { readonly secretProxyReached?: boolean } = {})
   const calls: ContainerCall[] = []
 
   const containers: ContainerRunner = {
+    cpuTime: () => Effect.undefined,
     createInternalNetwork: input => Effect.sync(() => void calls.push({ kind: 'network', name: input.name })),
     run: run => Effect.sync(() => void calls.push({ kind: 'run', run })),
     exec: input =>

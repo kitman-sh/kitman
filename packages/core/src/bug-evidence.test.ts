@@ -5,7 +5,13 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { catalogPath, renderErrorClasses, scanErrorClasses } from '../scripts/error-classes'
 import { agentRoundName, refusedRoundName } from './agent-round'
-import { buildBugEvidence, isBugEvidence, type RunFailureReader, type RunFailureRecord } from './bug-evidence'
+import {
+  buildBugEvidence,
+  isBugEvidence,
+  runFailureStep,
+  type RunFailureReader,
+  type RunFailureRecord
+} from './bug-evidence'
 import { createId } from './id'
 import { kitmanErrorClasses } from './kitman-error-classes'
 import type { LoopOutline, OutlineStep } from './loop-outline'
@@ -209,6 +215,13 @@ describe('bug evidence', () => {
     ])
 
     expect(failureOf(conflicted)).toMatchObject({ stepKind: 'agent', errorClass: 'BranchConflict' })
+
+    const stalled = failedRun([
+      settled('verify/checks', { _tag: 'StepFailed', step: 'checks', reason: 'stalled', code: 'CheckStalled' })
+    ])
+
+    expect(failureOf(stalled)).toMatchObject({ stepKind: 'verify', errorClass: 'CheckStalled' })
+    expect(runFailureStep(stalled)).toEqual({ step: 'checks', stepKind: 'verify', errorClass: 'CheckStalled' })
 
     const refused = failedRun([
       settled(fixRound, { _tag: 'StepFailed', step: 'fix', reason: 'no', code: 'gate_not_ready' })
