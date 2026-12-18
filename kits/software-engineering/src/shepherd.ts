@@ -575,7 +575,7 @@ export class TargetPassed extends Schema.TaggedClass<TargetPassed>()('TargetPass
 /** A read of a red target showed the ChangeRequest or the target moved. */
 export class TargetMoved extends Schema.TaggedClass<TargetMoved>()('TargetMoved', {}) {}
 
-/** A wait for the target to move, and the Event that ended it, when one did. */
+/** A wait, for the target to move or the forge to read mergeable, and the Event that ended it, when one did. */
 export class Waited extends Schema.TaggedClass<Waited>()('Waited', { woke: Schema.optional(LoopEvent) }) {}
 
 /** The failing checks run again at a red target that never moved, and those of them that passed there. */
@@ -2391,6 +2391,23 @@ const forgeDecided = (charge: Charge, pipeline: PipelineStatus) => {
   return forgePolled(charge, pipeline).pipe(Effect.catchTag('WaitTimedOut', timedOut => rechecked(2, timedOut)))
 }
 
+/**
+ * Reads a read `carried` from the last look again before waiting on the forge, as a state reached before the wait
+ * began sends no Event: `undefined` once mergeable, the read once blocked or at another head.
+ */
+const forgeAwaited = (charge: Charge, pipeline: PipelineStatus, carried: boolean) =>
+  carried
+    ? pipelineStatus('mergeable-now', { changeRequestId: charge.changeRequestId, ...readsBehind(charge) }).pipe(
+        Effect.flatMap(read =>
+          read.head !== pipeline.head || forgeBlocked(read)
+            ? Effect.succeed(read)
+            : forgeMergeable(read)
+              ? Effect.undefined
+              : forgeDecided(charge, pipeline)
+        )
+      )
+    : forgeDecided(charge, pipeline)
+
 /** A review comment posted since `pipeline` was read, which goes round again to be read and answered. */
 const commentedSince = (charge: Charge, pipeline: PipelineStatus) => ({
   event: 'change_request.comment',
@@ -2571,9 +2588,8 @@ export const looked = step('looked', {
       if (goOn === 'Stop') return new NeedsYou({ at: begun, reason: `Stopped after ${looks} looks without ${goal}` })
 
       // The answer can come an hour later, so the look reads again.
-      const pipeline =
-        (goOn === undefined ? read : undefined) ??
-        (yield* pipelineStatus('pipeline', { changeRequestId, ...readsBehind(charge) }))
+      const carried = goOn === undefined ? read : undefined
+      const pipeline = carried ?? (yield* pipelineStatus('pipeline', { changeRequestId, ...readsBehind(charge) }))
 
       const { head } = pipeline
       const known = { ...begun, repository: pipeline.repository ?? begun.repository }
@@ -2705,7 +2721,7 @@ export const looked = step('looked', {
       const mergeable =
         forgeMergeable(pipeline) || forgeBlocked(pipeline) || replied.at.turn !== undefined
           ? undefined
-          : yield* forgeDecided(charge, pipeline).pipe(endedOn(charge, replied.at))
+          : yield* forgeAwaited(charge, pipeline, carried !== undefined).pipe(endedOn(charge, replied.at))
 
       if (mergeable !== undefined && '_tag' in mergeable) return mergeable
 

@@ -336,6 +336,7 @@ describe('shepherd', () => {
       'looked/green/moved:1',
       'looked/green/pipeline:1',
       'looked#2/answered/threads',
+      'looked#2/mergeable-now',
       'looked#2/mergeable',
       'looked#2/approved',
       'looked#2/mergedOnTurn/turn',
@@ -2153,6 +2154,7 @@ describe('shepherd', () => {
       'looked/green/report:1',
       'looked/green/pipeline:1',
       'looked#2/answered/threads',
+      'looked#2/mergeable-now',
       'looked#2/mergeable',
       'looked#2/approved',
       'looked#2/mergedOnTurn/turn',
@@ -2194,24 +2196,6 @@ describe('shepherd', () => {
     expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: 'h1' }])
   })
 
-  it('reads the forge again when the mergeable wait times out, and merges what it then reads as mergeable', async () => {
-    const mergeable = { conflicts: false, needsRebase: false } as const
-
-    const run = await Effect.runPromise(
-      shepherdOn(
-        [onRunner('h1'), { ...green('h1'), source: 'reported' }, { ...green('h1'), source: 'reported', ...mergeable }],
-        {
-          input: { merge: true },
-          events: { 'looked#2/approved': kitmanApprovedAt('h1') }
-        }
-      )
-    )
-
-    expect(output(run.result)).toMatchObject({ status: 'merged', revision: 'merged-1' })
-    expect(run.steps.map(step => step.name)).toContain('looked#2/mergeable-read')
-    expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: 'h1' }])
-  })
-
   it('stops for a person when the forge still does not read as mergeable after the mergeable wait times out', async () => {
     const run = await Effect.runPromise(
       shepherdOn([onRunner('h1'), { ...green('h1'), source: 'reported' }], {
@@ -2226,6 +2210,51 @@ describe('shepherd', () => {
     })
     expect(run.steps.map(step => step.name)).toContain('looked#2/mergeable-read')
     expect(run.merges).toEqual([])
+  })
+
+  it('merges a ChangeRequest that is mergeable by the time it reaches the mergeable wait, without waiting for an Event', async () => {
+    // GitLab worked mergeability out while the look ran: the look's own read was undecided, the read at the wait is not.
+    const run = await Effect.runPromise(
+      shepherdOn(
+        [
+          onRunner('h1'),
+          { ...green('h1'), source: 'reported' },
+          { ...green('h1'), source: 'reported', conflicts: false, needsRebase: false }
+        ],
+        {
+          input: { merge: true },
+          events: { 'looked#2/approved': kitmanApprovedAt('h1') }
+        }
+      )
+    )
+
+    expect(output(run.result)).toMatchObject({ status: 'merged', revision: 'merged-1' })
+    expect(run.waits.filter(wait => wait.event === 'change_request.mergeable')).toEqual([])
+    expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: 'h1' }])
+  })
+
+  it('reads the ChangeRequest again on a short poll while it waits for change_request.mergeable, and merges once it reads as mergeable', async () => {
+    const undecided = { ...green('h1'), source: 'reported' } as const
+
+    const run = await Effect.runPromise(
+      shepherdOn(
+        [onRunner('h1'), undecided, undecided, undecided, { ...undecided, conflicts: false, needsRebase: false }],
+        {
+          input: { merge: true },
+          events: { 'looked#2/approved': kitmanApprovedAt('h1') }
+        }
+      )
+    )
+
+    const mergeableWaits = run.waits.filter(wait => wait.event === 'change_request.mergeable')
+
+    expect(output(run.result)).toMatchObject({ status: 'merged', revision: 'merged-1' })
+    expect(mergeableWaits.map(wait => [wait.step, wait.timeoutMillis])).toEqual([
+      ['looked#2/mergeable', 120_000],
+      ['looked#2/forgeRechecked/mergeable', 120_000]
+    ])
+    expect(run.steps.map(step => step.name)).toContain('looked#2/forgeRechecked/mergeable-read')
+    expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: 'h1' }])
   })
 
   it("fixes a failure the Runner reported from its job's output, then runs the pipeline again on the new head", async () => {
