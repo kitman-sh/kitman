@@ -57,9 +57,6 @@ export function cliTest<A, E>(
         Effect.succeed(() => Effect.succeed([]))
       ),
       Effect.provideService(RunnerHostPressureReader, () => ({
-        cores: 8,
-        load1m: 0.25,
-        load5m: 0.25,
         memory: {
           totalBytes: 32 * 1024 * 1024 * 1024,
           availableBytes: 24 * 1024 * 1024 * 1024,

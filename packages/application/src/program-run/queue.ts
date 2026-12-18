@@ -558,9 +558,11 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
     )
 
     const namedFullRunnersOf = (row: Queued): readonly FullRunner[] =>
-      (fullOfRow.get(row.id) ?? []).map(({ id, name, held: { runIds, ...held } }) => ({
+      (fullOfRow.get(row.id) ?? []).map(({ id, name, held: { runIds, slots, runs, verifications } }) => ({
         name,
-        ...held,
+        slots,
+        runs,
+        ...(verifications === undefined ? undefined : { verifications }),
         heldBy: drainWaits(
           (slotHolders.get(id) ?? []).filter(run => runIds.includes(run.runId)),
           seenFrom(row)
@@ -604,7 +606,12 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       const online = onlineIn.get(row.workspaceId) ?? []
       const diskLowRunners = entry.unrunnable === undefined ? pausedForDiskLow(online, row, need) : []
 
-      const pressuredRunners = entry.unrunnable === undefined ? heldBackByHostPressure(online, row, need) : []
+      const cpuThrottled = new Set(
+        (fullOfRow.get(row.id) ?? []).flatMap(runner => (runner.held.cpuThrottled === true ? [runner.id] : []))
+      )
+
+      const pressuredRunners =
+        entry.unrunnable === undefined ? heldBackByHostPressure(online, row, need, cpuThrottled) : []
 
       const withDiskLow: QueueEntry = {
         ...entry,
@@ -612,12 +619,11 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         ...(pressuredRunners.length > 0
           ? {
               hostPressure: hostPressureWords(
-                pressuredRunners.map(runner => ({ name: runner.name, pressure: runner.hostPressure })),
-                !pressuredRunners.every(runner => runner.takesWork)
-                  ? 'new work'
-                  : need.kind === 'verification'
-                    ? 'checks'
-                    : 'new agent Steps'
+                pressuredRunners.map(runner => ({
+                  name: runner.name,
+                  holds: runner.takesWork ? 'checks' : 'new work',
+                  pressure: runner.hostPressure
+                }))
               )
             }
           : undefined)

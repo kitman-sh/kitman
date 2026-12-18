@@ -50,6 +50,35 @@ export const runnerSlicePlacement = (procCgroup: string | undefined, runnerId: s
 export type RunnerSlicePlacement = ReturnType<typeof runnerSlicePlacement>
 
 /**
+ * The cgroup v2 path, below the cgroup root, of the Runner's slice, from this process's `/proc/self/cgroup`: its
+ * service's parent when it runs there, else, given `runnerId`, beside the systemd user manager it runs under. None
+ * outside both, as on a machine without a systemd user manager.
+ */
+export const runnerSliceCgroup = (procCgroup: string | undefined, runnerId?: string) => {
+  const path = procCgroup
+    ?.split('\n')
+    .find(line => line.startsWith('0::/'))
+    ?.slice('0::/'.length)
+
+  if (path === undefined) return undefined
+  const parts = path.split('/')
+  const service = /^kitman-runner-(.+)\.service$/u.exec(parts.at(-1) ?? '')?.[1]
+
+  if (
+    service !== undefined &&
+    (runnerId === undefined || runnerId === service) &&
+    parts.at(-2) === runnerSliceName(service)
+  )
+    return parts.slice(0, -1).join('/')
+
+  const manager = parts.findIndex(part => /^user@\d+\.service$/u.test(part))
+
+  return runnerId === undefined || manager === -1
+    ? undefined
+    : [...parts.slice(0, manager + 1), runnerSliceName(runnerId)].join('/')
+}
+
+/**
  * The Runner Problem for a Runner whose service runs outside its slice: installed before it had one, or, when
  * `overridden`, with a drop-in that sets another `Slice=`.
  */

@@ -13,7 +13,6 @@ import { createId } from '@kitman/core/id'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { WorkAvailable, type RunnerSignal } from '@kitman/live/rpc/runner'
 import * as Cause from 'effect/Cause'
-import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
 import * as Deferred from 'effect/Deferred'
 import * as Duration from 'effect/Duration'
@@ -620,11 +619,8 @@ export type VerificationPermits = {
 export type VerificationPermit = {
   /** The Verification the claim took has stopped. */
   readonly give: Effect.Effect<void>
-  /**
-   * The claim took no Verification. `stillWaits` when it took other work, so a Verification may still wait: the hold
-   * this permit ended goes on.
-   */
-  readonly untake: (stillWaits: boolean) => Effect.Effect<void>
+  /** The claim took no Verification. */
+  readonly untake: Effect.Effect<void>
 }
 
 export type VerificationPermitOptions = {
@@ -632,18 +628,7 @@ export type VerificationPermitOptions = {
   readonly paused?: Effect.Effect<boolean>
   /** How many Verifications start at once under host pressure, fewer than the cap. */
   readonly throttle?: Effect.Effect<number>
-  /** A Verification the throttle holds back this long takes the next permit the cap leaves. */
-  readonly holdLimit?: Duration.Input
 }
-
-/** When the throttle first held back a Verification, or a claim that might have taken one. */
-type Hold = { since: number | undefined }
-
-type Room =
-  | { readonly kind: 'none' }
-  | { readonly kind: 'free' }
-  | { readonly kind: 'overdue' }
-  | { readonly kind: 'heldBack'; readonly overdueIn: number }
 
 export const verificationPermits = (
   cap: Effect.Effect<number>,
@@ -652,26 +637,15 @@ export const verificationPermits = (
   let held = 0
   let running = 0
   let isolating = 0
-  // The hold of the claims the throttle refused; a permit that serves it carries it until its claim settles.
-  let claimHold: Hold = { since: undefined }
   let changed = Deferred.makeUnsafe<void>()
   const oneAlone = Semaphore.makeUnsafe(1)
   const isPaused = options?.paused ?? Effect.succeed(false)
   const throttle = options?.throttle ?? cap
-  const holdLimit = Duration.toMillis(options?.holdLimit ?? Duration.infinity)
 
-  // Records when the throttle first held `hold` back, so it is overdue `holdLimit` later however often it wakes.
-  const look = <A>(hold: Hold, then: (found: Room) => A): Effect.Effect<A> =>
-    Effect.map(Effect.all([cap, isPaused, throttle, Clock.currentTimeMillis]), ([limit, paused, throttled, now]) => {
-      if (isolating > 0 || held >= limit || paused) return then({ kind: 'none' })
-
-      if (held < throttled) return then({ kind: 'free' })
-
-      hold.since ??= now
-      const overdueIn = hold.since + holdLimit - now
-
-      return then(overdueIn <= 0 ? { kind: 'overdue' } : { kind: 'heldBack', overdueIn })
-    })
+  const hasRoom = Effect.map(
+    Effect.all([cap, isPaused, throttle]),
+    ([limit, paused, throttled]) => isolating === 0 && !paused && held < Math.min(limit, throttled)
+  )
 
   const change = Effect.sync(() => {
     const signalled = changed
@@ -712,79 +686,38 @@ export const verificationPermits = (
     change
   )
 
-  const enter = (hold: Hold) =>
-    look(hold, found => {
-      if (found.kind !== 'free' && found.kind !== 'overdue') return false
-      held += 1
+  const enter = Effect.map(hasRoom, room => {
+    if (room) held += 1
 
-      return true
-    })
+    return room
+  })
 
-  // A held-back Verification also wakes when its hold runs out.
-  const waitForPermit = (hold: Hold): Effect.Effect<void> =>
-    Effect.flatten(
-      look(hold, found => {
-        switch (found.kind) {
-          case 'free':
-          case 'overdue':
-            return Effect.void
-          case 'none':
-            return Deferred.await(changed)
-          case 'heldBack':
-            return Number.isFinite(found.overdueIn)
-              ? Effect.race(Deferred.await(changed), Effect.sleep(Duration.millis(found.overdueIn)))
-              : Deferred.await(changed)
-        }
-      })
-    )
-
-  const withHold = <A, E, R>(hold: Hold, work: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  const withHeld = <A, E, R>(work: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
     Effect.acquireUseRelease(
-      enter(hold),
-      entered => (entered ? work : Effect.andThen(waitForPermit(hold), withHold(hold, work))),
+      enter,
+      entered => (entered ? work : Effect.andThen(Deferred.await(changed), withHeld(work))),
       entered => (entered ? release : Effect.void)
     )
 
-  const permit = (served: Hold): VerificationPermit => {
+  const permit = (): VerificationPermit => {
     let ended = false
 
-    const end = (andThen: () => void) =>
-      Effect.suspend(() => {
-        if (ended) return Effect.void
-        ended = true
-        andThen()
+    const end = Effect.suspend(() => {
+      if (ended) return Effect.void
+      ended = true
 
-        return release
-      })
+      return release
+    })
 
-    return {
-      give: end(() => undefined),
-      untake: stillWaits =>
-        end(() => {
-          if (!stillWaits || served.since === undefined) return
-          const since = claimHold.since === undefined ? served.since : Math.min(claimHold.since, served.since)
-          claimHold = { since }
-        })
-    }
+    return { give: end, untake: end }
   }
 
   return {
-    full: Effect.suspend(() =>
-      look({ since: claimHold.since }, found => found.kind === 'none' || found.kind === 'heldBack')
-    ),
+    full: Effect.map(hasRoom, room => !room),
     isolating: Effect.sync(() => isolating > 0),
-    take: Effect.suspend(() =>
-      look(claimHold, found => {
-        if (found.kind !== 'free' && found.kind !== 'overdue') return undefined
-        held += 1
-        const served = claimHold
-        claimHold = { since: undefined }
-
-        return permit(served)
-      })
-    ),
+    take: Effect.map(enter, entered => (entered ? permit() : undefined)),
     notify: change,
-    withPermit: work => Effect.suspend(() => withHold({ since: undefined }, work)),
+    withPermit: withHeld,
     shared,
     isolated: verification =>
       oneAlone.withPermit(
@@ -817,8 +750,6 @@ export function superviseReplica(
     readonly signals?: ReplicaSignals
     /** The Verifications this process runs at once; any number without it. */
     readonly verifications?: VerificationPermits
-    /** True while host pressure holds new agent Steps: claims then take none, so checks keep moving. */
-    readonly holdsAgentSteps?: Effect.Effect<boolean>
   } & (
     | { readonly slots: readonly string[]; readonly concurrency?: undefined }
     | {
@@ -829,7 +760,6 @@ export function superviseReplica(
   )
 ): Effect.Effect<never, RunnerReplicaError> {
   const { signals } = input
-  const holdsAgentSteps = input.holdsAgentSteps ?? Effect.succeed(false)
 
   // A slot holds a permit from a claim that may take a Verification until that Verification has stopped.
   const verificationGate = (permits: VerificationPermits) => {
@@ -857,9 +787,7 @@ export function superviseReplica(
       )
 
     const settle = (claimed: WorkUnitClaimResult) =>
-      claimed.workUnit?.kind === 'verification'
-        ? Effect.void
-        : release(permit => permit.untake(claimed.workUnit !== undefined))
+      claimed.workUnit?.kind === 'verification' ? Effect.void : release(permit => permit.untake)
 
     return { ask, settle, free }
   }
@@ -873,8 +801,7 @@ export function superviseReplica(
     options?: ClaimOptions
   ) =>
     Effect.gen(function* () {
-      const permitted = gate === undefined ? options : yield* gate.ask(options)
-      const asked = (yield* holdsAgentSteps) ? { ...permitted, takesAgentSteps: false } : permitted
+      const asked = gate === undefined ? options : yield* gate.ask(options)
       const claimed = yield* control.claim(idempotencyKey, asked)
 
       if (gate !== undefined) yield* gate.settle(claimed)

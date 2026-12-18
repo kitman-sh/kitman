@@ -397,27 +397,44 @@ describe('work waiting while its Runners drain for an update', () => {
 })
 
 describe('work waiting while its Runners hold it back under host pressure', () => {
-  test('names the Runner and its pressure instead of its queue position', () => {
+  test('names the Runner, its pressure and what it measured instead of its queue position', () => {
     expect(
       queueWords({
         position: 1,
         reason: 'next to claim',
-        hostPressure: hostPressureWords([{ name: 'mk-desktop', pressure: ['host_overloaded'] }], 'new work')
+        hostPressure: hostPressureWords([
+          { name: 'mk-desktop', holds: 'new work', pressure: [{ code: 'memory_pressure', reading: '7% RAM free' }] }
+        ])
       })
-    ).toBe('Runner "mk-desktop" is online but holds back new work because its host CPU is overloaded')
+    ).toBe(
+      'Runner "mk-desktop" is online but holds back new work because its host is under memory pressure (7% RAM free)'
+    )
   })
 
   test('says only checks are held back when the Runner still takes other work', () => {
     expect(
-      hostPressureWords([{ name: 'mk-desktop', pressure: ['host_overloaded', 'memory_pressure'] }], 'checks')
+      hostPressureWords([
+        {
+          name: 'mk-desktop',
+          holds: 'checks',
+          pressure: [
+            { code: 'host_overloaded', reading: 'other processes use 62% of the host CPU, CPU PSI some=31.0%' }
+          ]
+        }
+      ])
     ).toBe(
-      'Runner "mk-desktop" is online but holds back checks because its host CPU is overloaded and its host is under memory pressure'
+      'Runner "mk-desktop" is online but holds back checks because other processes contend for its host CPU (other processes use 62% of the host CPU, CPU PSI some=31.0%)'
     )
   })
 
-  test('says only new agent Steps are held back when the Runner still runs checks', () => {
-    expect(hostPressureWords([{ name: 'mk-desktop', pressure: ['host_overloaded'] }], 'new agent Steps')).toBe(
-      'Runner "mk-desktop" is online but holds back new agent Steps because its host CPU is overloaded'
+  test('says what each Runner holds back, and names a pressure reported without a reading', () => {
+    expect(
+      hostPressureWords([
+        { name: 'mk-desktop', holds: 'checks', pressure: [{ code: 'host_overloaded' }] },
+        { name: 'mk-laptop', holds: 'new work', pressure: [{ code: 'memory_pressure', reading: '4% RAM free' }] }
+      ])
+    ).toBe(
+      'Runner "mk-desktop" is online but holds back checks because other processes contend for its host CPU; Runner "mk-laptop" is online but holds back new work because its host is under memory pressure (4% RAM free)'
     )
   })
 })
@@ -535,5 +552,21 @@ describe('the slots of a Runner that work could take, while its accepting replic
       runs: 3,
       runIds: ['a', 'b', 'c']
     })
+  })
+
+  test('marks Verification slots full only because CPU contention lowered them', () => {
+    const throttled = {
+      ...replica(8, ['a'], { verificationSlots: 1, verificationRuns: ['a'] }),
+      cpuThrottled: true as const
+    }
+
+    expect(slotsHeld([throttled], true)).toEqual({
+      slots: 1,
+      runs: 1,
+      runIds: ['a'],
+      verifications: true,
+      cpuThrottled: true
+    })
+    expect(slotsHeld([{ ...throttled, slots: 1 }], true)).toEqual({ slots: 1, runs: 1, runIds: ['a'] })
   })
 })

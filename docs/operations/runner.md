@@ -271,6 +271,36 @@ A Runner with 24 cores at `concurrency` 8 gives each attempt 3 threads; one with
 `concurrency` as the attempt starts, and stays for that attempt. Kitman's value replaces any the Runner's own environment
 sets. A Step whose Secrets, or a `command` Step whose `env`, name one of these variables fails before it starts.
 
+### Host pressure
+
+Every 5 seconds the Runner reads its host's memory and CPU pressure, each with an enter and a lower exit level so it
+does not flap. It has no setting for either.
+
+Memory pressure holds every new claim: `/proc/pressure/memory` (`full` avg10 at least 10% or avg60 at least 5%, or
+`some` avg10 at least 25%), 10% of RAM or less available, or 15% or less with half the swap used. The Runner claims
+no new Work Unit and starts no queued Verification, reports its replica `degraded` and `draining`, and resumes once
+memory recovers.
+
+CPU pressure counts only contention the Runner did not cause. Between two readings it takes the host's busy CPU time
+from `/proc/stat` and subtracts the CPU time of the Runner's slice (`usage_usec` in its `cpu.stat`), which holds its
+service, its Verifications and its Step scopes. When other processes use at least half of the host's CPU time, and
+`/proc/pressure/cpu` `some` avg10 is at least 20% so tasks really wait for it, the Runner runs its Verifications one
+at a time. The limit lifts when other processes use 30% or less, or once `some` avg10 is 5% or less and avg60 10% or
+less. CPU pressure never holds agent Steps: they mostly wait on their model's API, and the Runner's own checks
+keeping every core busy is not pressure at all. The load average is not read: it counts the Runner's own work, and
+processes waiting on disk, and lags by minutes.
+
+The Runner finds its slice from its own cgroup when its service runs in it, and otherwise beside the systemd user
+manager it runs under. Without one, as on macOS or a machine without a systemd user manager, it cannot tell its own
+CPU time from other processes', and applies no CPU limit. Docker containers its Steps and checks start outside its
+slice, as with a root Docker daemon, count as other processes.
+
+While either pressure lasts the Runner reports it as a Runner Problem, `memory_pressure` or `host_overloaded`, with
+what it measured, such as `9% RAM free` or `other processes use 62% of the host CPU, CPU PSI some=31.0%`. A Run
+whose work waits on it says which Runner holds back what, which pressure, and that reading: `Runner "mk-desktop" is
+online but holds back checks because other processes contend for its host CPU (other processes use 62% of the host
+CPU, CPU PSI some=31.0%)`.
+
 ## Lifecycle
 
 Each Work Unit has a lease owner, Replica ID, lease ID, attempt, fencing token,

@@ -9,11 +9,12 @@ import {
 import {
   unrunnableWords,
   type DrainWaitRun,
-  type HostPressure,
+  type HostPressureReport,
   type LackingRunner,
   type RunnerCapability,
   type ReplicaHolding,
-  type RunnerLack
+  type RunnerLack,
+  verificationSlotsUnderCpuContention
 } from '@kitman/core/run-queue'
 import { runnerReplicas, runnerTeamGrants, runners, runs, runVerifications, tasks, teams, workUnits } from '@kitman/db'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
@@ -65,7 +66,7 @@ export interface OnlineRunner {
   /** A claim of it may take a Verification: one under host pressure takes none. */
   readonly takesVerifications: boolean
   /** The host pressure it reports, under which it holds work back. */
-  readonly hostPressure?: readonly HostPressure[]
+  readonly hostPressure?: readonly HostPressureReport[]
   readonly updateDrain?: RunnerUpdateDrainReport
   /** Whether the Runner paused claiming work because its disk is low. */
   readonly diskLow?: boolean
@@ -189,9 +190,11 @@ export const onlineRunnersOf = (
     )
   })
 
-const hostPressureOf = (problems: readonly { readonly code: string }[]) => {
-  const pressure = problems.flatMap(({ code }): HostPressure[] =>
-    code === 'host_overloaded' || code === 'memory_pressure' ? [code] : []
+const hostPressureOf = (problems: readonly { readonly code: string; readonly reading?: string | undefined }[]) => {
+  const pressure = problems.flatMap(({ code, reading }): HostPressureReport[] =>
+    code === 'host_overloaded' || code === 'memory_pressure'
+      ? [{ code, ...(reading === undefined ? undefined : { reading }) }]
+      : []
   )
 
   return pressure.length === 0 ? undefined : { hostPressure: pressure }
@@ -446,34 +449,28 @@ export const pausedForDiskLow = (
 }
 
 /**
- * The `online` Runners that could run work that needs `need` and hold it back under host pressure, while none that
- * could run it takes it: the work waits for the pressure to subside.
+ * The `online` Runners that could run work that needs `need` and hold it back under host pressure: while none that
+ * could run it takes it, those under pressure; while every one that takes it is full, those whose Verification slots
+ * `cpuThrottled` names as lowered under CPU contention. The work waits for the pressure to subside.
  */
 export const heldBackByHostPressure = (
   online: readonly OnlineRunner[],
   work: WorkFor & { readonly heldIn: string | null },
-  need: WorkNeed
+  need: WorkNeed,
+  cpuThrottled: ReadonlySet<string> = new Set()
 ) => {
   const able = ableRunners(online, work, need)
+  const taking = able.filter(runner => takesNeed(runner, need))
+  const pressured = taking.length === 0 ? able : taking.filter(runner => cpuThrottled.has(runner.id))
 
-  return able.some(runner => takesNeed(runner, need))
-    ? []
-    : able.flatMap(runner =>
-        runner.hostPressure === undefined ? [] : [{ ...runner, hostPressure: runner.hostPressure }]
-      )
+  return pressured.flatMap(runner =>
+    runner.hostPressure === undefined ? [] : [{ ...runner, hostPressure: runner.hostPressure }]
+  )
 }
 
-/** Whether a claim of the Runner takes work that needs `need` now; an overloaded CPU holds new agent Steps. */
-export const takesNeed = (runner: OnlineRunner, need: WorkNeed) => {
-  switch (need.kind) {
-    case 'verification':
-      return runner.takesVerifications
-    case 'agent_step':
-      return runner.takesWork && runner.hostPressure?.includes('host_overloaded') !== true
-    case 'orchestration':
-      return runner.takesWork
-  }
-}
+/** Whether a claim of the Runner takes work that needs `need` now; host pressure only ever holds back Verifications alone. */
+export const takesNeed = (runner: OnlineRunner, need: WorkNeed) =>
+  need.kind === 'verification' ? runner.takesVerifications : runner.takesWork
 
 /**
  * The `online` Runners that reach work that needs `need` and can run it, whether or not they take work now; `heldIn` is
@@ -509,7 +506,8 @@ export const acceptingReplicasOf = (
             id: runnerReplicas.id,
             runnerId: runnerReplicas.runnerId,
             capacity: runnerReplicas.capacityJson,
-            settings: runners.appliedSettingsJson
+            settings: runners.appliedSettingsJson,
+            problems: runners.problemsJson
           })
           .from(runnerReplicas)
           .innerJoin(runners, eq(runners.id, runnerReplicas.runnerId))
@@ -537,12 +535,16 @@ export const acceptingReplicasOf = (
 
         for (const replica of replicas) {
           const held = leases.filter(lease => lease.replicaId === replica.id)
+          const configured = replica.settings?.verificationConcurrency
+          const cpuContended = replica.problems.some(problem => problem.code === 'host_overloaded')
+          const verificationSlots = cpuContended ? verificationSlotsUnderCpuContention(configured) : configured
 
           byRunner.set(replica.runnerId, [
             ...(byRunner.get(replica.runnerId) ?? []),
             {
               slots: replica.capacity?.maxConcurrentRuns,
-              verificationSlots: replica.settings?.verificationConcurrency,
+              verificationSlots,
+              ...(verificationSlots !== configured ? { cpuThrottled: true as const } : undefined),
               runs: held.map(lease => lease.runId),
               verificationRuns: held.flatMap(lease => (lease.kind === 'verification' ? [lease.runId] : []))
             }

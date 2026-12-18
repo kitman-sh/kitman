@@ -1419,129 +1419,27 @@ describe('superviseReplica', () => {
       })
   )
 
-  it.effect('under host pressure starts fewer Verifications at once, and one held back past its limit runs next', () =>
-    Effect.gen(function* () {
-      const permits = verificationPermits(Effect.succeed(2), {
-        throttle: Effect.succeed(1),
-        holdLimit: '10 minutes'
-      })
+  it.effect(
+    'under host pressure starts fewer Verifications at once, and a held one starts when the throttle lifts',
+    () =>
+      Effect.gen(function* () {
+        let throttle = 1
+        const permits = verificationPermits(Effect.succeed(2), { throttle: Effect.sync(() => throttle) })
+        const started: string[] = []
 
-      const started: string[] = []
+        expect(yield* permits.take).toBeDefined()
+        expect(yield* permits.take).toBeUndefined()
+        expect(yield* permits.full).toBe(true)
 
-      expect(yield* permits.take).toBeDefined()
-      expect(yield* permits.take).toBeUndefined()
-      expect(yield* permits.full).toBe(true)
+        const held = yield* Effect.forkChild(permits.withPermit(Effect.sync(() => started.push('held'))))
+        yield* TestClock.adjust('1 hour')
+        expect(started).toEqual([])
 
-      const held = yield* Effect.forkChild(permits.withPermit(Effect.sync(() => started.push('held'))))
-      yield* TestClock.adjust('9 minutes')
-      expect(started).toEqual([])
-
-      yield* TestClock.adjust('1 minute')
-      yield* Fiber.join(held)
-      expect(started).toEqual(['held'])
-    }).pipe(Effect.provide(TestClock.layer()))
-  )
-
-  it.effect('a check that first waited at the cap runs once the throttle has held it back past its limit', () =>
-    Effect.gen(function* () {
-      let throttle = 2
-
-      const permits = verificationPermits(Effect.succeed(2), {
-        throttle: Effect.sync(() => throttle),
-        holdLimit: '10 minutes'
-      })
-
-      const started: string[] = []
-      const ends = { first: yield* Deferred.make<void>(), second: yield* Deferred.make<void>() }
-
-      const check = (name: string, end?: Deferred.Deferred<void>) =>
-        Effect.andThen(
-          Effect.sync(() => started.push(name)),
-          end === undefined ? Effect.void : Deferred.await(end)
-        )
-
-      const first = yield* Effect.forkChild(permits.withPermit(check('first', ends.first)))
-      yield* Effect.forkChild(permits.withPermit(check('second', ends.second)))
-      const waiting = yield* Effect.forkChild(permits.withPermit(check('waiting')))
-      yield* Effect.yieldNow
-      yield* TestClock.adjust('5 minutes')
-
-      // Host pressure comes; a permit frees and the throttle holds the waiting check back from then on.
-      throttle = 1
-      yield* Deferred.succeed(ends.first, undefined)
-      yield* Fiber.join(first)
-      yield* TestClock.adjust('9 minutes')
-      expect(started).toEqual(['first', 'second'])
-
-      yield* TestClock.adjust('1 minute')
-      yield* Fiber.join(waiting)
-      expect(started).toEqual(['first', 'second', 'waiting'])
-      yield* Deferred.succeed(ends.second, undefined)
-    }).pipe(Effect.provide(TestClock.layer()))
-  )
-
-  it.effect('each of two checks held back together runs once a permit frees after its limit', () =>
-    Effect.gen(function* () {
-      const permits = verificationPermits(Effect.succeed(2), {
-        throttle: Effect.succeed(1),
-        holdLimit: '10 minutes'
-      })
-
-      const started: string[] = []
-      const ends = { running: yield* Deferred.make<void>(), overdue: yield* Deferred.make<void>() }
-
-      const check = (name: string, end?: Deferred.Deferred<void>) =>
-        Effect.andThen(
-          Effect.sync(() => started.push(name)),
-          end === undefined ? Effect.void : Deferred.await(end)
-        )
-
-      yield* Effect.forkChild(permits.withPermit(check('running', ends.running)))
-      yield* Effect.yieldNow
-      const overdue = yield* Effect.forkChild(permits.withPermit(check('overdue', ends.overdue)))
-      const next = yield* Effect.forkChild(permits.withPermit(check('next')))
-      yield* Effect.yieldNow
-
-      // Past the limit one takes the last permit the cap leaves; the other waits at the cap.
-      yield* TestClock.adjust('10 minutes')
-      expect(started).toEqual(['running', 'overdue'])
-
-      // Its own hold ran out already: it takes the permit the overdue check frees at once, beside the running one.
-      yield* Deferred.succeed(ends.overdue, undefined)
-      yield* Fiber.join(overdue)
-      yield* Fiber.join(next)
-      expect(started).toEqual(['running', 'overdue', 'next'])
-      yield* Deferred.succeed(ends.running, undefined)
-    }).pipe(Effect.provide(TestClock.layer()))
-  )
-
-  it.effect("keeps each overdue permit's hold its own while other permits end beside it", () =>
-    Effect.gen(function* () {
-      const permits = verificationPermits(Effect.succeed(3), {
-        throttle: Effect.succeed(1),
-        holdLimit: '10 minutes'
-      })
-
-      const running = yield* takePermit(permits)
-      expect(yield* permits.take, 'the throttle holds a second claim back').toBeUndefined()
-      yield* TestClock.adjust('10 minutes')
-
-      const overdue = yield* takePermit(permits)
-
-      // A running Verification ends while the overdue claim is in flight; the claim then takes other work.
-      yield* running.give
-      yield* overdue.untake(true)
-
-      // A Verification may still wait, and its hold is still overdue.
-      const again = yield* takePermit(permits)
-
-      // This claim found no work at all: nothing waited, so the hold ends.
-      yield* again.untake(false)
-      const busy = yield* takePermit(permits)
-
-      expect(yield* permits.take, 'a new hold waits its own limit').toBeUndefined()
-      yield* busy.give
-    }).pipe(Effect.provide(TestClock.layer()))
+        throttle = 2
+        yield* permits.notify
+        yield* Fiber.join(held)
+        expect(started).toEqual(['held'])
+      }).pipe(Effect.provide(TestClock.layer()))
   )
 
   it.effect('memory pressure holds every Verification back with no bound, until it eases', () =>
@@ -1549,8 +1447,7 @@ describe('superviseReplica', () => {
       let paused = true
 
       const permits = verificationPermits(Effect.succeed(2), {
-        paused: Effect.sync(() => paused),
-        holdLimit: '10 minutes'
+        paused: Effect.sync(() => paused)
       })
 
       const started: string[] = []
@@ -2270,24 +2167,22 @@ describe('replica signals', () => {
     })
   )
 
-  it.effect('starts a queued Verification before a new agent Step while agent Steps overload the host CPU', () =>
+  it.effect('starts agent Steps and one Verification at a time while other processes contend for the host CPU', () =>
     Effect.gen(function* () {
       const claims: string[] = []
       const started: string[] = []
       const queued: WorkUnit[] = []
       const signals = yield* makeReplicaSignals
-      let cpuOverloaded = true
+      let cpuContended = true
 
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* Effect.forkScoped(
             superviseReplica({
-              slots: ['slot-1', 'slot-2', 'slot-3'],
+              slots: ['slot-1', 'slot-2', 'slot-3', 'slot-4'],
               verifications: verificationPermits(Effect.succeed(2), {
-                throttle: Effect.sync(() => (cpuOverloaded ? 1 : 2)),
-                holdLimit: '10 minutes'
+                throttle: Effect.sync(() => (cpuContended ? 1 : 2))
               }),
-              holdsAgentSteps: Effect.sync(() => cpuOverloaded),
               control: slot => ({
                 ...idleControl([])(slot),
                 // Kitman's claim: the kinds the claim takes, in the claim order, the older agent Step first.
@@ -2320,20 +2215,19 @@ describe('replica signals', () => {
           // SAFETY: partial WorkUnit fixtures, as above.
           queued.push(
             { ...work, id: 'step-a', kind: 'agent_step' } as WorkUnit,
-            { ...work, id: 'verification-a', kind: 'verification' } as WorkUnit
+            { ...work, id: 'verification-a', kind: 'verification' } as WorkUnit,
+            { ...work, id: 'verification-b', kind: 'verification' } as WorkUnit
           )
           yield* signals.push(WorkAvailable.make({}))
           yield* Effect.yieldNow
 
-          expect(started).toEqual(['verification-a'])
-          // A claim that took no agent Step says nothing about whether one waits: every woken slot claims.
-          expect(claims).toEqual(['slot-1:verification-a', 'slot-2:none', 'slot-3:none'])
+          expect(started).toEqual(['step-a', 'verification-a'])
 
-          cpuOverloaded = false
+          cpuContended = false
           yield* signals.push(WorkAvailable.make({}))
           yield* Effect.yieldNow
 
-          expect(started).toEqual(['verification-a', 'step-a'])
+          expect(started).toEqual(['step-a', 'verification-a', 'verification-b'])
         })
       ).pipe(Effect.provide(TestClock.layer()))
     })

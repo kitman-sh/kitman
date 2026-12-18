@@ -3069,8 +3069,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       hostPressureProblems,
       hostThrottle,
       makeHostPressureMonitor,
+      readHostPressureSample,
       throttleEased,
-      verificationHoldLimit,
       runnerVerificationCap,
       stepContainerBudget,
       verificationBudget,
@@ -3460,9 +3460,9 @@ function startCanonicalHerdrRunnerCommand(input: {
     const verificationSystemdScope = { scoped: stepProcesses.scoped, runnerId: input.runnerId }
     const pressureReader = yield* RunnerHostPressureReader
 
-    const pressureMonitor = makeHostPressureMonitor(
-      pressureReader === undefined ? undefined : { readSample: pressureReader }
-    )
+    const pressureMonitor = makeHostPressureMonitor({
+      readSample: pressureReader ?? (() => readHostPressureSample({ runnerId: input.runnerId }))
+    })
 
     const uid = process.getuid?.()
     const gid = process.getgid?.()
@@ -3621,8 +3621,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           const verifications = verificationPermits(Effect.sync(currentVerificationCap), {
             paused: Effect.sync(() => throttle().holdsVerifications),
-            throttle: Effect.sync(() => throttle().verificationConcurrency),
-            holdLimit: verificationHoldLimit
+            throttle: Effect.sync(() => throttle().verificationConcurrency)
           })
 
           yield* Effect.sleep('5 seconds').pipe(
@@ -4139,7 +4138,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             return {
               claim: (idempotencyKey, options) =>
                 Effect.suspend(() => {
-                  // Memory pressure holds every new claim; an overloaded CPU holds only new agent Steps.
+                  // Memory pressure holds every new claim; CPU contention only throttles Verifications.
                   if (!updater.claiming() || diskLow || pressureMonitor.current().memorySaturated)
                     return Effect.succeed({})
                   claimsInFlight += 1
@@ -4250,7 +4249,6 @@ function startCanonicalHerdrRunnerCommand(input: {
           const supervised = superviseReplica({
             concurrency: Effect.sync(() => appliedRunnerSettings().concurrency),
             verifications,
-            holdsAgentSteps: Effect.sync(() => throttle().holdsAgentSteps),
             control,
             executor: {
               execute: work =>

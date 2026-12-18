@@ -363,32 +363,47 @@ export const diskLowWords = (paused: readonly { readonly name: string }[]) =>
 /** The host pressure a Runner reports as a Runner Problem. */
 export type HostPressure = 'host_overloaded' | 'memory_pressure'
 
+/** A host pressure a Runner reports, with what it measured, such as `9% RAM free`. */
+export type HostPressureReport = { readonly code: HostPressure; readonly reading?: string | undefined }
+
 const pressureWords: Record<HostPressure, string> = {
-  host_overloaded: 'its host CPU is overloaded',
+  host_overloaded: 'other processes contend for its host CPU',
   memory_pressure: 'its host is under memory pressure'
 }
 
-/** What a Runner under host pressure holds back: one kind of work while it takes the rest, or all new work. */
-export type HeldUnderPressure = 'checks' | 'new agent Steps' | 'new work'
+/** What a Runner under host pressure holds back: checks while it takes the rest, or all new work. */
+export type HeldUnderPressure = 'checks' | 'new work'
 
-/** Why work waits on Runners that hold it back under host pressure. */
+/** Why work waits on Runners that hold it back under host pressure, naming each pressure and its reading. */
 export const hostPressureWords = (
-  held: readonly { readonly name: string; readonly pressure: readonly HostPressure[] }[],
-  holds: HeldUnderPressure
+  held: readonly {
+    readonly name: string
+    readonly holds: HeldUnderPressure
+    readonly pressure: readonly HostPressureReport[]
+  }[]
 ) =>
   held
     .map(
       runner =>
-        `Runner "${runner.name}" is online but holds back ${holds} because ${listed(runner.pressure.map(pressure => pressureWords[pressure]))}`
+        `Runner "${runner.name}" is online but holds back ${runner.holds} because ${listed(
+          runner.pressure.map(({ code, reading }) =>
+            reading === undefined ? pressureWords[code] : `${pressureWords[code]} (${reading})`
+          )
+        )}`
     )
     .join('; ')
+
+/** The Verifications a Runner runs at once while other processes contend for its host CPU. */
+export const verificationSlotsUnderCpuContention = (configured: number | undefined) => Math.min(1, configured ?? 1)
 
 /** A replica of a Runner that takes work, and the Runs whose Work Units hold a live lease on it. */
 export interface ReplicaHolding {
   /** Undefined when it sets no limit. */
   readonly slots: number | undefined
-  /** How many Verifications it runs at once; undefined when it reports no limit. */
+  /** How many Verifications it runs at once now; undefined when it reports no limit. */
   readonly verificationSlots: number | undefined
+  /** Its `verificationSlots` are lowered because other processes contend for its host CPU. */
+  readonly cpuThrottled?: true
   /** The Run of each Work Unit it holds. */
   readonly runs: readonly string[]
   /** The Run of each Verification it holds. */
@@ -408,7 +423,11 @@ export interface FullRunner {
 }
 
 /** A full Runner's held slots, with the ids of the Runs that hold them. */
-export type HeldSlots = Omit<FullRunner, 'name' | 'heldBy'> & { readonly runIds: readonly string[] }
+export type HeldSlots = Omit<FullRunner, 'name' | 'heldBy'> & {
+  readonly runIds: readonly string[]
+  /** Only its Verification slots are full, and they are lowered under CPU contention. */
+  readonly cpuThrottled?: true
+}
 
 /**
  * The slots work could take on a Runner's accepting `replicas` and how many Runs hold them, while every one of them is
@@ -437,7 +456,10 @@ export const slotsHeld = (replicas: readonly ReplicaHolding[], verification: boo
     slots: held.reduce((sum, replica) => sum + replica.slots, 0),
     runs: runIds.length,
     runIds,
-    ...(replicas.some(slotsFull) ? undefined : { verifications: true as const })
+    ...(replicas.some(slotsFull) ? undefined : { verifications: true as const }),
+    ...(!replicas.some(slotsFull) && replicas.some(replica => replica.cpuThrottled === true)
+      ? { cpuThrottled: true as const }
+      : undefined)
   }
 }
 

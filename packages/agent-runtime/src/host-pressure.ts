@@ -1,11 +1,10 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- host pressure reads /proc synchronously per poll tick
 import { readFileSync } from 'node:fs'
-import { freemem, loadavg, totalmem } from 'node:os'
+import { freemem, totalmem } from 'node:os'
 
-import type { RunnerProblemReport } from '@kitman/core'
-import * as Duration from 'effect/Duration'
+import { type RunnerProblemReport, verificationSlotsUnderCpuContention } from '@kitman/core'
 import * as Effect from 'effect/Effect'
-import { effectiveCores } from './thread-budget'
+import { runnerSliceCgroup } from './runner-slice'
 
 export type PsiAverages = {
   readonly avg10: number
@@ -25,12 +24,20 @@ export type HostMemoryInfo = {
   readonly swapFreeBytes: number
 }
 
+/** Host CPU time from `/proc/stat`, and the Runner slice's from its `cpu.stat`, read at the same moment. */
+export type CpuAccounting = {
+  readonly busyTicks: number
+  readonly totalTicks: number
+  readonly runnerUsec: number
+}
+
 export type HostPressureSample = {
-  readonly cores: number
-  readonly load1m: number
-  readonly load5m: number
   readonly memory: HostMemoryInfo
   readonly memoryPsi?: MemoryPsi | undefined
+  /** `some` of `/proc/pressure/cpu`. */
+  readonly cpuPsi?: PsiAverages | undefined
+  /** None without the Runner's slice, whose usage tells the Runner's own CPU time from other processes'. */
+  readonly cpu?: CpuAccounting | undefined
 }
 
 export type HostPressureReason = 'memory_pressure' | 'host_overloaded'
@@ -45,6 +52,8 @@ export type HostPressureSnapshot = HostPressureState & {
   readonly reasons: readonly HostPressureReason[]
   readonly summary?: string | undefined
   readonly sample: HostPressureSample
+  /** The share of the host's CPU time processes outside the Runner's slice used since the previous sample. */
+  readonly externalCpuShare?: number | undefined
 }
 
 export type HostPressureThresholds = {
@@ -60,11 +69,11 @@ export type HostPressureThresholds = {
   readonly memoryAvailableHighExit: number
   readonly swapUsedRatioEnter: number
   readonly swapUsedRatioExit: number
-  readonly loadPerCore1mEnter: number
-  readonly loadPerCore5mEnter: number
-  readonly loadPerCore1mSpikeEnter: number
-  readonly loadPerCore1mExit: number
-  readonly loadPerCore5mExit: number
+  readonly externalCpuShareEnter: number
+  readonly externalCpuShareExit: number
+  readonly cpuPsiSomeAvg10Enter: number
+  readonly cpuPsiSomeAvg10Exit: number
+  readonly cpuPsiSomeAvg60Exit: number
 }
 
 export const defaultHostPressureThresholds: HostPressureThresholds = {
@@ -80,11 +89,11 @@ export const defaultHostPressureThresholds: HostPressureThresholds = {
   memoryAvailableHighExit: 0.25,
   swapUsedRatioEnter: 0.5,
   swapUsedRatioExit: 0.35,
-  loadPerCore1mEnter: 1.5,
-  loadPerCore5mEnter: 1.25,
-  loadPerCore1mSpikeEnter: 2.0,
-  loadPerCore1mExit: 1.0,
-  loadPerCore5mExit: 0.9
+  externalCpuShareEnter: 0.5,
+  externalCpuShareExit: 0.3,
+  cpuPsiSomeAvg10Enter: 20,
+  cpuPsiSomeAvg10Exit: 5,
+  cpuPsiSomeAvg60Exit: 10
 }
 
 const readText = (file: string) => {
@@ -144,20 +153,54 @@ export const parseMeminfo = (text: string | undefined): HostMemoryInfo | undefin
   return { totalBytes, availableBytes, swapTotalBytes, swapFreeBytes }
 }
 
-/** Reads a host CPU and memory pressure sample from `/proc` (Linux) or Node OS APIs. */
+/** Parses `/proc/pressure/cpu`'s `some` line; `undefined` when unavailable or unparseable. */
+export const parseCpuPsi = (text: string | undefined): PsiAverages | undefined =>
+  parsePsiLine(text?.split('\n').find(line => line.startsWith('some ')))
+
+/** Busy and total ticks of `/proc/stat`'s `cpu` line; iowait counts as idle, and guest time is already in user. */
+export const parseProcStat = (text: string | undefined) => {
+  const fields = text
+    ?.split('\n')
+    .find(line => line.startsWith('cpu '))
+    ?.trim()
+    .split(/\s+/u)
+    .slice(1, 9)
+    .map(Number)
+
+  if (fields === undefined || fields.length < 5 || fields.some(field => !Number.isFinite(field))) return undefined
+  const [, , , idle = 0, iowait = 0] = fields
+  const totalTicks = fields.reduce((sum, field) => sum + field, 0)
+
+  return { busyTicks: totalTicks - idle - iowait, totalTicks }
+}
+
+/** `usage_usec` of a cgroup v2 `cpu.stat`. */
+export const parseCgroupCpuUsage = (text: string | undefined) => {
+  const usage = text === undefined ? undefined : /^usage_usec (\d+)$/mu.exec(text)?.[1]
+
+  return usage === undefined ? undefined : Number(usage)
+}
+
+/** Linux reports `/proc/stat` in USER_HZ, 100 on every architecture it supports. */
+const usecPerTick = 10_000
+
+/** Reads a host memory and CPU pressure sample from `/proc` and the Runner slice's cgroup (Linux) or Node OS APIs. */
 export const readHostPressureSample = (options?: {
   readonly platform?: NodeJS.Platform | undefined
   readonly read?: ((file: string) => string | undefined) | undefined
-  readonly cores?: number | undefined
-  readonly load?: readonly [number, number, number] | undefined
+  /** Finds the Runner's slice when its process runs outside it; one running in its slice finds it unnamed. */
+  readonly runnerId?: string | undefined
 }): HostPressureSample => {
   const platform = options?.platform ?? process.platform
   const read = options?.read ?? readText
-  const cores = Math.max(1, options?.cores ?? effectiveCores())
-  const [load1m = 0, load5m = 0] = options?.load ?? loadavg()
+  const linux = platform === 'linux'
 
-  const memoryPsi = platform === 'linux' ? parseMemoryPsi(read('/proc/pressure/memory')) : undefined
-  const procMemory = platform === 'linux' ? parseMeminfo(read('/proc/meminfo')) : undefined
+  const memoryPsi = linux ? parseMemoryPsi(read('/proc/pressure/memory')) : undefined
+  const procMemory = linux ? parseMeminfo(read('/proc/meminfo')) : undefined
+  const cpuPsi = linux ? parseCpuPsi(read('/proc/pressure/cpu')) : undefined
+  const slice = linux ? runnerSliceCgroup(read('/proc/self/cgroup'), options?.runnerId) : undefined
+  const runnerUsec = slice === undefined ? undefined : parseCgroupCpuUsage(read(`/sys/fs/cgroup/${slice}/cpu.stat`))
+  const host = runnerUsec === undefined ? undefined : parseProcStat(read('/proc/stat'))
 
   const memory: HostMemoryInfo = procMemory ?? {
     totalBytes: Math.max(1, totalmem()),
@@ -167,12 +210,26 @@ export const readHostPressureSample = (options?: {
   }
 
   return {
-    cores,
-    load1m,
-    load5m,
     memory,
-    ...(memoryPsi === undefined ? undefined : { memoryPsi })
+    ...(memoryPsi === undefined ? undefined : { memoryPsi }),
+    ...(cpuPsi === undefined ? undefined : { cpuPsi }),
+    ...(host === undefined || runnerUsec === undefined ? undefined : { cpu: { ...host, runnerUsec } })
   }
+}
+
+/**
+ * The share of the host's CPU time between two samples that processes outside the Runner's slice used; none without
+ * both samples' accounting, or when a counter went back, as when the slice was recreated.
+ */
+export const externalCpuShare = (before: CpuAccounting | undefined, after: CpuAccounting | undefined) => {
+  if (before === undefined || after === undefined) return undefined
+  const total = after.totalTicks - before.totalTicks
+  const busy = after.busyTicks - before.busyTicks
+  const runner = (after.runnerUsec - before.runnerUsec) / usecPerTick
+
+  if (total <= 0 || busy < 0 || runner < 0) return undefined
+
+  return Math.max(0, Math.min(1, (busy - runner) / total))
 }
 
 const memoryAvailableRatio = (memory: HostMemoryInfo) =>
@@ -185,19 +242,41 @@ const swapUsedRatio = (memory: HostMemoryInfo) =>
 
 const formatPercent = (ratio: number) => `${Math.round(ratio * 100)}%`
 
+const memoryReading = (sample: HostPressureSample) => {
+  const psi = sample.memoryPsi
+  const psiNote = psi === undefined ? '' : `, PSI some=${psi.some.avg10.toFixed(1)}% full=${psi.full.avg10.toFixed(1)}%`
+
+  return `${formatPercent(memoryAvailableRatio(sample.memory))} RAM free${psiNote}`
+}
+
+const cpuReading = (snapshot: Pick<HostPressureSnapshot, 'sample' | 'externalCpuShare'>) => {
+  const psi = snapshot.sample.cpuPsi
+  const share = snapshot.externalCpuShare
+
+  return [
+    ...(share === undefined ? [] : [`other processes use ${formatPercent(share)} of the host CPU`]),
+    ...(psi === undefined ? [] : [`CPU PSI some=${psi.avg10.toFixed(1)}%`])
+  ].join(', ')
+}
+
 /**
- * Evaluates host CPU and memory pressure with enter/exit hysteresis so the Runner pauses claiming new work and starting
- * new queued verifications under saturation without flapping.
+ * Evaluates host memory and CPU pressure with enter/exit hysteresis so the Runner holds back work under saturation
+ * without flapping. CPU pressure counts only contention the Runner did not cause: CPU time outside its slice,
+ * corroborated by CPU PSI. Without the slice's accounting there is no CPU pressure, since the Runner cannot tell its
+ * own load from anyone else's.
  */
 export const evaluateHostPressure = (
   sample: HostPressureSample,
-  previous: HostPressureState = { memorySaturated: false, cpuSaturated: false },
+  previous: HostPressureState & {
+    readonly sample?: HostPressureSample | undefined
+    readonly externalCpuShare?: number | undefined
+  } = {
+    memorySaturated: false,
+    cpuSaturated: false
+  },
   overrides?: Partial<HostPressureThresholds>
 ): HostPressureSnapshot => {
   const t: HostPressureThresholds = { ...defaultHostPressureThresholds, ...overrides }
-  const cores = Math.max(1, sample.cores)
-  const loadPerCore1m = sample.load1m / cores
-  const loadPerCore5m = sample.load5m / cores
   const availRatio = memoryAvailableRatio(sample.memory)
   const swapRatio = swapUsedRatio(sample.memory)
   const psi = sample.memoryPsi
@@ -220,11 +299,26 @@ export const evaluateHostPressure = (
 
   const memorySaturated = previous.memorySaturated ? !memoryExit : memoryEnter
 
-  const cpuEnter =
-    (loadPerCore1m >= t.loadPerCore1mEnter && loadPerCore5m >= t.loadPerCore5mEnter) ||
-    loadPerCore1m >= t.loadPerCore1mSpikeEnter
+  const cpuPsi = sample.cpuPsi
+  const measuredShare = externalCpuShare(previous.sample?.cpu, sample.cpu)
 
-  const cpuExit = loadPerCore1m <= t.loadPerCore1mExit && loadPerCore5m <= t.loadPerCore5mExit
+  // A sample whose accounting went back measures nothing: a held CPU pressure keeps its last share until the next one.
+  const share =
+    measuredShare ?? (previous.cpuSaturated && sample.cpu !== undefined ? previous.externalCpuShare : undefined)
+
+  const cpuPsiCleared =
+    cpuPsi !== undefined && cpuPsi.avg10 <= t.cpuPsiSomeAvg10Exit && cpuPsi.avg60 <= t.cpuPsiSomeAvg60Exit
+
+  const cpuEnter =
+    share !== undefined &&
+    share >= t.externalCpuShareEnter &&
+    (cpuPsi === undefined || cpuPsi.avg10 >= t.cpuPsiSomeAvg10Enter)
+
+  const cpuExit =
+    share === undefined
+      ? sample.cpu === undefined || cpuPsi === undefined || cpuPsiCleared
+      : share <= t.externalCpuShareExit || cpuPsiCleared
+
   const cpuSaturated = previous.cpuSaturated ? !cpuExit : cpuEnter
 
   const reasons: HostPressureReason[] = [
@@ -232,17 +326,12 @@ export const evaluateHostPressure = (
     ...(cpuSaturated ? (['host_overloaded'] as const) : [])
   ]
 
-  const details: string[] = []
+  const reading = { sample, externalCpuShare: share }
 
-  if (memorySaturated) {
-    const psiNote =
-      psi === undefined ? '' : `, PSI some=${psi.some.avg10.toFixed(1)}% full=${psi.full.avg10.toFixed(1)}%`
-
-    details.push(`memory_pressure (${formatPercent(availRatio)} RAM free${psiNote})`)
-  }
-
-  if (cpuSaturated)
-    details.push(`host_overloaded (load ${sample.load1m.toFixed(2)}/${sample.load5m.toFixed(2)} on ${cores} cores)`)
+  const details = [
+    ...(memorySaturated ? [`memory_pressure (${memoryReading(sample)})`] : []),
+    ...(cpuSaturated ? [`host_overloaded (${cpuReading(reading)})`] : [])
+  ]
 
   return {
     memorySaturated,
@@ -250,23 +339,15 @@ export const evaluateHostPressure = (
     paused: reasons.length > 0,
     reasons,
     ...(details.length === 0 ? undefined : { summary: details.join('; ') }),
-    sample
+    sample,
+    ...(share === undefined ? undefined : { externalCpuShare: share })
   }
 }
 
-const verificationHoldMinutes = 10
-
-const checksAtOnce = (now: number, configured: number) =>
-  now === configured
-    ? `checks ${now} at a time`
-    : `checks ${now} at a time instead of ${configured}; a check held ${verificationHoldMinutes} minutes runs next`
-
-/** How long host pressure may hold back a check before it runs anyway, ahead of new agent Steps. */
-export const verificationHoldLimit = Duration.minutes(verificationHoldMinutes)
-
 /**
- * What the Runner holds back under host pressure. An overloaded CPU holds new agent Steps first, since they add the
- * load, and runs checks one at a time so the Runs they end keep finishing. Memory pressure holds every new claim.
+ * What the Runner holds back under host pressure. Memory pressure holds every new claim and every check. Contention
+ * from other processes for the CPU runs checks one at a time; it never holds agent Steps, which mostly wait on their
+ * model's API.
  */
 export type HostThrottle = {
   readonly holdsAgentSteps: boolean
@@ -276,12 +357,12 @@ export type HostThrottle = {
 }
 
 export const hostThrottle = (state: HostPressureState, verificationConcurrency: number): HostThrottle => ({
-  holdsAgentSteps: state.cpuSaturated || state.memorySaturated,
+  holdsAgentSteps: state.memorySaturated,
   holdsVerifications: state.memorySaturated,
   verificationConcurrency: state.memorySaturated
     ? 0
     : state.cpuSaturated
-      ? Math.min(1, verificationConcurrency)
+      ? verificationSlotsUnderCpuContention(verificationConcurrency)
       : verificationConcurrency
 })
 
@@ -291,7 +372,10 @@ export const throttleEased = (previous: HostThrottle, current: HostThrottle) =>
   (previous.holdsVerifications && !current.holdsVerifications) ||
   current.verificationConcurrency > previous.verificationConcurrency
 
-/** Runner Problems surfaced in heartbeats while the host is paused due to memory or CPU pressure. */
+const checksAtOnce = (now: number, configured: number) =>
+  now === configured ? `checks ${now} at a time` : `checks ${now} at a time instead of ${configured}`
+
+/** Runner Problems surfaced in heartbeats while host memory or CPU pressure holds work back, each with its reading. */
 export const hostPressureProblems = (
   snapshot: HostPressureSnapshot,
   verificationConcurrency = 1
@@ -299,20 +383,24 @@ export const hostPressureProblems = (
   const problems: RunnerProblemReport[] = []
 
   if (snapshot.memorySaturated) {
-    const avail = formatPercent(memoryAvailableRatio(snapshot.sample.memory))
+    const reading = memoryReading(snapshot.sample)
 
     problems.push({
       code: 'memory_pressure',
-      message: `The host is under memory pressure (${avail} RAM free); the Runner paused claiming new Steps and starting queued verifications until memory recovers.`,
-      fix: 'Wait for in-flight work to finish, lower the Runner concurrency or verification concurrency, or free memory on the host.'
+      message: `The host is under memory pressure (${reading}); the Runner paused claiming new Steps and starting queued verifications until memory recovers.`,
+      fix: 'Wait for in-flight work to finish, lower the Runner concurrency or verification concurrency, or free memory on the host.',
+      reading
     })
   }
 
   if (snapshot.cpuSaturated) {
+    const reading = cpuReading(snapshot)
+
     problems.push({
       code: 'host_overloaded',
-      message: `The host CPU is saturated (load ${snapshot.sample.load1m.toFixed(2)} / ${snapshot.sample.load5m.toFixed(2)} on ${snapshot.sample.cores} cores); the Runner holds new agent Steps until load subsides${snapshot.memorySaturated ? '' : ` and runs ${checksAtOnce(hostThrottle(snapshot, verificationConcurrency).verificationConcurrency, verificationConcurrency)}`}.`,
-      fix: 'Wait for in-flight agent Steps to finish, lower the Runner concurrency, or stop competing workloads on the host.'
+      message: `Processes outside the Runner contend for the host CPU (${reading}); ${snapshot.memorySaturated ? 'the Runner still starts agent Steps once memory recovers' : `the Runner runs ${checksAtOnce(hostThrottle(snapshot, verificationConcurrency).verificationConcurrency, verificationConcurrency)} until they ease, and still starts agent Steps`}.`,
+      fix: 'Stop or lower the competing workloads on the host, or wait for them to finish.',
+      reading
     })
   }
 

@@ -2291,6 +2291,54 @@ contract('Claiming the oldest Run first', () => {
     })
   )
 
+  it.live(
+    'names the CPU contention and its reading while it throttles the checks a queued Verification waits for',
+    () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(limitReplica(space, 8))
+        yield* updateRunner(space, {
+          appliedSettingsJson: {
+            concurrency: 8,
+            verificationConcurrency: 2,
+            sandbox: 'host',
+            dockerImage: null,
+            checkHosts: [],
+            checkDockerImage: null,
+            checkRegistryImage: null,
+            fullAccessAllowed: true
+          }
+        })
+        const first = yield* run(verifying(space, hoursAgo(2)))
+        const second = yield* run(verifying(space, hoursAgo(1)))
+
+        expect(yield* run(runner(space).claim())).toMatchObject({ kind: 'verification', runId: first })
+        expect((yield* run(queuedOf(second)))[0]?.hostPressure).toBeUndefined()
+
+        yield* updateRunner(space, {
+          problemsJson: [
+            {
+              code: 'host_overloaded',
+              message: 'Processes outside the Runner contend for the host CPU.',
+              fix: 'Stop or lower the competing workloads on the host, or wait for them to finish.',
+              reading: 'other processes use 62% of the host CPU',
+              startedAt: toDate(wallClockMillis()).toISOString()
+            }
+          ]
+        })
+
+        expect(yield* run(queuedOf(second))).toMatchObject([
+          {
+            reason: expect.stringMatching(
+              new RegExp(`; the 1 Verification slot of Runner "One-slot runner" is held by 1 Run: ${loop}$`, 'u')
+            ),
+            hostPressure:
+              'Runner "One-slot runner" is online but holds back checks because other processes contend for its host CPU (other processes use 62% of the host CPU)'
+          }
+        ])
+      })
+  )
+
   it.live('gives the slot of a Run that waits back, and queues it again for a slot once it has work', () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)

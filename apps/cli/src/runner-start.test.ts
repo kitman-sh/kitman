@@ -2305,21 +2305,28 @@ describe('kitman runner start updates herdr-core', () => {
 
 const replicaHeartbeatRoute = 'POST /v1/runners/runner-1/replicas/replica-1/heartbeat'
 
-/** mk-desktop on 2026-12-17: agent Steps running whole test suites hold 24 cores at load 46. */
-const cpuOverloadedByAgentSteps = () => ({
-  cores: 24,
-  load1m: 46,
-  load5m: 40,
-  memory: {
-    totalBytes: 64 * 1024 * 1024 * 1024,
-    availableBytes: 40 * 1024 * 1024 * 1024,
-    swapTotalBytes: 0,
-    swapFreeBytes: 0
+/** Processes outside the Runner's slice keep all 24 cores busy, and tasks wait for the CPU. */
+const cpuContendedByOthers = () => {
+  let reads = 0
+
+  return () => {
+    const ticks = 24 * 100 * 5 * reads++
+
+    return {
+      memory: {
+        totalBytes: 64 * 1024 * 1024 * 1024,
+        availableBytes: 40 * 1024 * 1024 * 1024,
+        swapTotalBytes: 0,
+        swapFreeBytes: 0
+      },
+      cpuPsi: { avg10: 60, avg60: 50, avg300: 20 },
+      cpu: { busyTicks: ticks, totalTicks: ticks, runnerUsec: 0 }
+    }
   }
-})
+}
 
 describe('kitman runner start under host CPU pressure', () => {
-  it.effect('claims the queued verification before a new agent Step while agent Steps overload the host CPU', () =>
+  it.effect('still claims a new agent Step while other processes contend for the host CPU', () =>
     cliTest(() =>
       Effect.gen(function* () {
         yield* storeRunnerCredential
@@ -2338,32 +2345,48 @@ describe('kitman runner start under host CPU pressure', () => {
           }))
 
         const runner = yield* Effect.forkChild(
-          start(kitman.fetch, open).pipe(Effect.provideService(RunnerHostPressureReader, cpuOverloadedByAgentSteps))
+          start(kitman.fetch, open).pipe(Effect.provideService(RunnerHostPressureReader, cpuContendedByOthers()))
         )
 
         // The replica's heartbeats after the one it starts with, which reports it healthy before it reads the host.
         const replicaHeartbeats = () =>
           kitman.calls.filter(call => call.route === replicaHeartbeatRoute && call.body).slice(1)
 
-        for (let seconds = 0; seconds < 30 && (claim === undefined || replicaHeartbeats().length === 0); seconds += 1) {
+        const reportsContention = () =>
+          kitman.calls.some(
+            call =>
+              call.route === 'POST /v1/runners/runner-1/heartbeat' &&
+              JSON.stringify(call.body).includes('"code":"host_overloaded"')
+          )
+
+        for (
+          let seconds = 0;
+          seconds < 60 && (claim === undefined || replicaHeartbeats().length === 0 || !reportsContention());
+          seconds += 1
+        ) {
           yield* settle
           yield* TestClock.adjust('1 second')
         }
 
         yield* Fiber.interrupt(runner)
 
-        // Kitman, holding an older agent Step and a queued verification, hands this claim the kinds it takes in order.
+        // Kitman, holding an older agent Step and a queued verification, hands this claim the older agent Step.
         expect(claim === undefined ? undefined : claimedKinds(['agent_step', 'verification'], claim)[0]).toBe(
-          'verification'
+          'agent_step'
         )
-        expect(claim?.takesAgentSteps).toBe(false)
+        expect(claim?.takesAgentSteps).toBeUndefined()
 
-        // Kitman offers a degraded or draining replica no Verification: an overloaded CPU leaves it healthy and accepting.
+        // Kitman offers a degraded or draining replica no Verification: a contended CPU leaves it healthy and accepting.
         expect(replicaHeartbeats()[0]?.body).toMatchObject({ healthStatus: 'healthy', drainState: 'accepting' })
         expect(kitman.calls.filter(call => call.route === 'POST /v1/runners/runner-1/heartbeat')).toContainEqual(
           expect.objectContaining({
             body: expect.objectContaining({
-              problems: expect.arrayContaining([expect.objectContaining({ code: 'host_overloaded' })])
+              problems: expect.arrayContaining([
+                expect.objectContaining({
+                  code: 'host_overloaded',
+                  reading: 'other processes use 100% of the host CPU, CPU PSI some=60.0%'
+                })
+              ])
             })
           })
         )

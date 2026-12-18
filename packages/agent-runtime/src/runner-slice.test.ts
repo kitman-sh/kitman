@@ -14,6 +14,7 @@ import {
   type RunnerContainerOptions,
   runnerContainerPlacement,
   runnerServiceOutsideSlice,
+  runnerSliceCgroup,
   runnerSliceName,
   runnerSlicePlacement
 } from './runner-slice'
@@ -50,6 +51,17 @@ describe("A Runner's slice", () => {
     expect(runnerSlicePlacement(`${user}/app.slice/vte-spawn-1.scope\n`, runnerId)).toBe('outside_service')
     expect(runnerSlicePlacement(`${user}/app.slice/kitman-runner-other.service\n`, runnerId)).toBe('outside_service')
     expect(runnerSlicePlacement(undefined, runnerId)).toBeUndefined()
+  })
+
+  it('finds its cgroup from its service in it, or beside the user manager it runs under, and none outside both', () => {
+    const service = `kitman-runner-${runnerId}.service`
+    const user = 'user.slice/user-1000.slice/user@1000.service'
+
+    expect(runnerSliceCgroup(`0::/${user}/${slice}/${service}\n`)).toBe(`${user}/${slice}`)
+    expect(runnerSliceCgroup(`0::/${user}/app.slice/vte-spawn-1.scope\n`, runnerId)).toBe(`${user}/${slice}`)
+    expect(runnerSliceCgroup(`0::/${user}/app.slice/vte-spawn-1.scope\n`)).toBeUndefined()
+    expect(runnerSliceCgroup('0::/system.slice/kitman.service\n', runnerId)).toBeUndefined()
+    expect(runnerSliceCgroup(undefined, runnerId)).toBeUndefined()
   })
 
   it('names kitman runner install as the fix for a service outside its slice', () => {

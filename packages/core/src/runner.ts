@@ -69,7 +69,9 @@ const RunnerProblemText = Schema.String.check(Schema.isMinLength(1), Schema.isMa
 export const RunnerProblemReport = Schema.Struct({
   code: Schema.Literals(RunnerProblemCodes),
   message: RunnerProblemText,
-  fix: RunnerProblemText
+  fix: RunnerProblemText,
+  /** What the Runner measured, for a Problem that holds work back under host pressure, such as `9% RAM free`. */
+  reading: Schema.optionalKey(RunnerProblemText)
 })
 
 export const RunnerProblem = Schema.Struct({ ...RunnerProblemReport.fields, startedAt: Timestamp })
