@@ -662,7 +662,9 @@ const build = defineLoop({
       const splitOutput = splits.length === 0 ? undefined : { split: splits }
       const firstAnswers = splitAs(change.criteria)
 
-      const proven = [...(before._tag === 'Reproduced' ? [before.check] : []), ...proofsOf(outcome, change)]
+      // The implementer re-binds the reproducing check when it renamed or moved the test.
+      const reproducing = before._tag === 'Reproduced' ? (change.reproducing ?? before.check) : undefined
+      const proven = [...(reproducing === undefined ? [] : [reproducing]), ...proofsOf(outcome, change)]
 
       const rallying = {
         fixer: 'implementer',
@@ -670,8 +672,19 @@ const build = defineLoop({
         outcome,
         suggested: change.checks ?? [],
         extra: proven.length === 0 ? undefined : proven,
+        ...(reproducing === undefined ? undefined : { reproducing }),
         deliveredBy: input.changeRequestId
       }
+
+      // A later rally runs the reproducing check as the last one bound it.
+      const rallyingFrom = ({ reproducing: bound }: Rallied) =>
+        bound === undefined
+          ? rallying
+          : {
+              ...rallying,
+              reproducing: bound,
+              extra: rallying.extra?.map(check => (check.name === bound.name ? bound : check))
+            }
 
       const judging = (answers: readonly CriterionAnswer[], on: readonly string[] | undefined) => ({
         unmetCriteria: answeredAs(answers, cases, 'not_met', split),
@@ -742,7 +755,7 @@ const build = defineLoop({
         if (reviewedNow) continue
 
         const again = yield* rallied({
-          ...rallying,
+          ...rallyingFrom(last),
           maxRounds: 1,
           claims,
           reviewed: last.head.revision,

@@ -4,6 +4,7 @@ import * as Schema from 'effect/Schema'
 import { implementer } from './agents'
 import { taskOf } from './build-schemas'
 import { withoutOutput } from './change-request-body'
+import { BoundTest, boundCheck, boundTest, Rebinding, unboundRefusal } from './reproducing-test'
 import { refusedCheck, Renamed, renamedChecks, renamePrompt, SuggestedCheck, unstartedRefusal } from './suggested-check'
 import { ChangeRequestSummary } from './text-limits'
 
@@ -16,7 +17,7 @@ const ReproducingTest = Schema.Struct({
 })
 
 const reproducingCheckGuidance =
-  "Give in `check` the command that runs only that test with the runner its package's test script uses, with a `name` of letters, digits, `.`, `_`, `:` and `-` that no approved verification of the repository has, unless it is exactly that approved check. Kitman runs it before the fix, where it must fail, and on every head after, where it must pass."
+  "Give in `check` the command that runs only that test with the runner its package's test script uses, naming the test's file and filtering on its exact title, with a `name` of letters, digits, `.`, `_`, `:` and `-` that no approved verification of the repository has, unless it is exactly that approved check. Kitman runs it before the fix, where it must fail, and on every head after, where it must pass."
 
 const reproducePrompt = (task: string) =>
   [
@@ -51,6 +52,8 @@ const passedOnHeadPrompt = (check: typeof SuggestedCheck.Type, tree: string) =>
  */
 export class Reproduced extends Schema.TaggedClass<Reproduced>()('Reproduced', {
   check: SuggestedCheck,
+  /** The test the check runs, read from its command. */
+  test: BoundTest,
   base: VerifyResult
 }) {}
 
@@ -59,6 +62,20 @@ export class BaseVerified extends Schema.TaggedClass<BaseVerified>()('BaseVerifi
 
 /** The Outcome needs no proof from before the change. */
 export class NotNeeded extends Schema.TaggedClass<NotNeeded>()('NotNeeded', {}) {}
+
+const reproducedBy = (check: typeof SuggestedCheck.Type, base: VerifyResult) => {
+  const test = boundTest(check)
+
+  return test === undefined
+    ? Effect.fail(unboundRefusal('reproduced', check))
+    : Effect.succeed(new Reproduced({ check, test, base: withoutOutput(base) }))
+}
+
+const renameReproducingPrompt = (reason: string, check: typeof SuggestedCheck.Type) =>
+  [
+    renamePrompt(reason, [check]),
+    "A command you give must still run only the test reproducing the bug, naming the test's file and filtering on its exact title."
+  ].join('\n\n')
 
 /**
  * Collects the proof an Outcome needs from before the change: a bug's reproducing check, which the Loop's `implementer`
@@ -85,30 +102,36 @@ export const reproduced = step('reproduced', {
 
       const task = taskOf(words)
 
-      const { check, revision: named } = yield* implementer('reproduce', {
+      const written = yield* implementer('reproduce', {
         prompt: continuing === undefined ? reproducePrompt(task) : reproducedOnBranchPrompt(task),
         output: ReproducingTest,
         ...(domain === undefined ? undefined : { domain })
       })
 
-      // A reproducing check that did not start has not shown the bug, so it is refused rather than counted as failing.
-      const verifyAt = (name: string, reproducing: typeof SuggestedCheck.Type, revision = named) =>
-        verify(name, { ...(revision === undefined ? undefined : { revision }), extra: [reproducing] }).pipe(
-          Effect.flatMap(base => {
-            const refusal = unstartedRefusal(name, base, [reproducing])
+      const named = written.revision
 
-            return refusal === undefined
-              ? Effect.succeed(new Reproduced({ check: reproducing, base: withoutOutput(base) }))
-              : Effect.fail(refusal)
-          })
-        )
+      const check = yield* boundCheck('reproduced', written.check, prompt =>
+        implementer('bind', { prompt, output: Rebinding, ...(domain === undefined ? undefined : { domain }) })
+      )
+
+      // A reproducing check bound to no single test, or that did not start, has not shown the bug, so it is refused.
+      const verifyAt = (name: string, reproducing: typeof SuggestedCheck.Type, revision = named) =>
+        boundTest(reproducing) === undefined
+          ? Effect.fail(unboundRefusal('reproduced', reproducing))
+          : verify(name, { ...(revision === undefined ? undefined : { revision }), extra: [reproducing] }).pipe(
+              Effect.flatMap(base => {
+                const refusal = unstartedRefusal(name, base, [reproducing])
+
+                return refusal === undefined ? reproducedBy(reproducing, base) : Effect.fail(refusal)
+              })
+            )
 
       const found = yield* verifyAt('verify', check).pipe(
         Effect.catchTag('StepFailed', error =>
           refusedCheck(error)
             ? Effect.gen(function* () {
                 const renamed = yield* implementer('rename', {
-                  prompt: renamePrompt(error.reason, [check]),
+                  prompt: renameReproducingPrompt(error.reason, check),
                   output: Renamed
                 })
 

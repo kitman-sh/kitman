@@ -38,6 +38,7 @@ import { isCriterionOf, sameCriteria } from './current-criteria'
 import { OutOfScopeFinding } from './out-of-scope'
 import review, { basisNote } from './review'
 import { ReviewedScope } from './reviewed-scope'
+import { changedCheck, ranNoTest, Rebinding, rebindPrompt, rebound, relocated, runningCheck } from './reproducing-test'
 import { SuggestedCheck } from './suggested-check'
 import { ChangeRequestSummary, OneSentence, Reason, ShortStatement } from './text-limits'
 
@@ -118,7 +119,9 @@ const rally = {
   /** The claims given and those of each fix. */
   claims: Schema.Array(Schema.String),
   /** The rounds that could not merge the target in, since the last one that could. */
-  conflicts: Schema.Array(Schema.String)
+  conflicts: Schema.Array(Schema.String),
+  /** The reproducing check as last bound, when the rally was given one. */
+  reproducing: Schema.optionalKey(SuggestedCheck)
 }
 
 /** Nothing blocks. */
@@ -177,6 +180,10 @@ const given = {
   extra: Schema.optional(Schema.Array(SuggestedCheck)).annotate({
     description: "Checks to run on every head besides the approved ones, such as a bug's reproducing check."
   }),
+  reproducing: Schema.optional(SuggestedCheck).annotate({
+    description:
+      "The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, and on a head where it runs no test the fixer is asked to re-bind it once before the round is refused."
+  }),
   fixer: Schema.String.annotate({
     description: "The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in."
   }),
@@ -226,6 +233,8 @@ const Conflict = Schema.Struct({ files: Schema.Array(Schema.String), reason: Sch
 
 const headRead = {
   head: VerifyResult,
+  /** The reproducing check the fixer re-bound to its test, as it ran no test on the head. */
+  rebound: Schema.optionalKey(SuggestedCheck),
   /** Why the round could not merge the target in. */
   conflict: Schema.optionalKey(Conflict)
 }
@@ -272,6 +281,30 @@ const isSameEvidence = ({ head: before, shown }: typeof Known.Type, now: VerifyR
   return read(before) === read(now) && !unshownFailure(now, shown)
 }
 
+type Check = typeof SuggestedCheck.Type
+
+/** The head with its reproducing check re-bound by the fixer to its one test, when it ran no test there. */
+const reboundHead = (head: VerifyResult, reproducing: Check, fixer: string) =>
+  Effect.gen(function* () {
+    if (!ranNoTest(head, reproducing)) return { head, rebound: undefined }
+
+    const { check, verified } = yield* relocated(
+      'reviewed',
+      reproducing,
+      `the head tree ${head.tree}`,
+      (name, prompt) => agent(fixer)(name, { prompt, output: Rebinding }),
+      (_, again) => verify('verify-rebound', { revision: head.revision, checks: [], extra: [again] })
+    )
+
+    const run = verified.checks.find(entry => entry.name === check.name)
+    const checks = head.checks.map(entry => (entry.name === check.name && run !== undefined ? run : entry))
+
+    return {
+      head: { ...head, checks, passed: checks.every(entry => entry.status === 'passed' || entry.preExisting) },
+      rebound: check
+    }
+  })
+
 /** One round of a rally before its fix: merges the target in, verifies the head and has it reviewed. */
 export const reviewed = step('reviewed', {
   payload: {
@@ -294,6 +327,7 @@ export const reviewed = step('reviewed', {
         claims,
         suggested,
         extra,
+        reproducing,
         fixer,
         earlier = [],
         verified,
@@ -321,13 +355,21 @@ export const reviewed = step('reviewed', {
               : 'A head the caller verified is reviewed with no target merged in, so it needs a base to review against'
         })
 
-      const head =
+      const verifiedHead =
         verified ?? (yield* verify('verify', { suggested, ...(extra === undefined ? undefined : { extra }) }))
 
-      if (head.revision === reviewBase) return new Unchanged({ head, reverted: payload.round > 1 })
+      // A head back on the base has no reproducing test to re-bind, as when a fix reverted the branch.
+      if (verifiedHead.revision === reviewBase)
+        return new Unchanged({ head: verifiedHead, reverted: payload.round > 1 })
+
+      const { head, rebound } =
+        verified === undefined && reproducing !== undefined
+          ? yield* reboundHead(verifiedHead, reproducing, fixer)
+          : { head: verifiedHead, rebound: undefined }
 
       const found = {
         head,
+        ...(rebound === undefined ? undefined : { rebound }),
         ...(synced?.status === 'conflict' ? { conflict: { files: synced.files, reason: synced.reason } } : undefined)
       }
 
@@ -391,19 +433,54 @@ export const reviewed = step('reviewed', {
 
 export class Fixed extends Schema.TaggedClass<Fixed>()('Fixed', {
   claims: Schema.Array(Schema.String),
-  rebuttals: Schema.Array(Rebuttal)
+  rebuttals: Schema.Array(Rebuttal),
+  /** The reproducing check re-bound by the fixer, as its test was renamed or moved. */
+  reproducing: Schema.optionalKey(SuggestedCheck)
 }) {}
+
+const Rebound = {
+  reproducing: Schema.optional(Rebinding).annotate({
+    description:
+      'The command that runs only the reproducing test now, when you renamed or moved it; left out otherwise.'
+  })
+}
 
 export const fixed = step('fixed', {
   payload: {
     fixer: given.fixer,
     prompt: Schema.String,
-    rebuts: Schema.Boolean.annotate({ description: 'Whether the fixer may rebut a finding instead of fixing it.' })
+    rebuts: Schema.Boolean.annotate({ description: 'Whether the fixer may rebut a finding instead of fixing it.' }),
+    reproducing: given.reproducing
   },
   success: Fixed,
-  run: ({ fixer, prompt, rebuts }) =>
+  run: ({ fixer, prompt, rebuts, reproducing }) =>
     Effect.gen(function* () {
       const fix = agent(fixer)
+
+      if (reproducing !== undefined) {
+        const told = `${prompt}\n\n${rebindPrompt(reproducing)}`
+
+        const { claims, rebuttals, ...answered } = rebuts
+          ? yield* fix('fix', { prompt: told, output: Schema.Struct({ ...FixOrRebuttal.fields, ...Rebound }) })
+          : {
+              claims: [],
+              rebuttals: [],
+              ...(yield* fix('fix', { prompt: told, output: Schema.Struct({ ...FixOnly.fields, ...Rebound }) }))
+            }
+
+        const check = changedCheck(
+          reproducing,
+          yield* runningCheck(
+            'fixed',
+            answered.reproducing === undefined ? reproducing : rebound(reproducing, answered.reproducing),
+            (name, rebinding) => fix(name, { prompt: rebinding, output: Rebinding }),
+            (attempt, ran) =>
+              verify(attempt === 'first' ? 'reproducing' : 'reproducing-rebound', { checks: [], extra: [ran] })
+          )
+        )
+
+        return new Fixed({ claims, rebuttals, ...(check === undefined ? undefined : { reproducing: check }) })
+      }
 
       const { claims, rebuttals } = rebuts
         ? yield* fix('fix', { prompt, output: FixOrRebuttal })
@@ -462,10 +539,19 @@ export const rallied = step('rallied', {
       let previous: readonly string[] | undefined
       let last: Pick<Settled, 'head' | 'settled' | 'scope' | 'criteria' | 'review'> | undefined
       const shown: ShownFailure[] = []
+      let { reproducing, extra } = payload
+
+      // A re-bound reproducing check runs on every head after, in place of the one it re-binds.
+      const rebind = (check: Check) => {
+        reproducing = check
+        extra = extra?.map(entry => (entry.name === check.name ? check : entry))
+      }
 
       for (let round = 1; ; round++) {
         const found = yield* reviewed({
           ...payload,
+          extra,
+          reproducing,
           round,
           claims: [...claims],
           rebuttals,
@@ -486,6 +572,8 @@ export const rallied = step('rallied', {
 
         const { head, conflict } = found
 
+        if (found.rebound !== undefined) rebind(found.rebound)
+
         // A round that merges or finds the branch up to date settles every round before it that could not merge.
         if (conflict !== undefined)
           conflicts.push(
@@ -503,7 +591,8 @@ export const rallied = step('rallied', {
             claims,
             conflicts,
             outOfScope,
-            blockingCounts
+            blockingCounts,
+            ...(reproducing === undefined ? undefined : { reproducing })
           })
         }
 
@@ -553,7 +642,15 @@ export const rallied = step('rallied', {
         }
 
         if (decision.stop && (!unseen || round >= maxRounds)) {
-          const ended = { ...last, round, claims, conflicts, outOfScope, blockingCounts }
+          const ended = {
+            ...last,
+            round,
+            claims,
+            conflicts,
+            outOfScope,
+            blockingCounts,
+            ...(reproducing === undefined ? undefined : { reproducing })
+          }
 
           switch (decision.reason) {
             case 'settled':
@@ -572,8 +669,11 @@ export const rallied = step('rallied', {
         const fix = yield* fixed({
           fixer: payload.fixer,
           prompt: fixesOpen ? fixPrompt(settled, guidance) : blockingPrompt(settled, guidance),
-          rebuts: fixesOpen
+          rebuts: fixesOpen,
+          reproducing
         })
+
+        if (fix.reproducing !== undefined) rebind(fix.reproducing)
 
         verified = afterFix === undefined ? undefined : (yield* afterFixed({ afterFix })).head
         claims.push(
