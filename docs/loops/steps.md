@@ -40,7 +40,7 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | `Level` | result | `head` |
-| `CaughtUp` | result | `head?`, `from?`, `carried`, `unreviewed`, `why?`, `sync` |
+| `CaughtUp` | result | `head?`, `from?`, `carried`, `approval?`, `unreviewed`, `why?`, `sync` |
 | `Conflict` | error | `files`, `reason` |
 
 ### `landed`
@@ -788,7 +788,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `{ status: 'merged' \| 'ready' \| 'needs_you' \| 'handed_back'; reason: string; fixRounds: number; replies: number; revision?: string \| null; reused?: ({ review, head })[] \| null; unsettled?: string[] \| null; conflicts?: string[] \| null; release?: { runStatus, reason, tag? } \| null; releaseWhen?: { trigger, layer, fallback? } \| null; deliversTo?: { target, layer } \| null; backports?: ({ mergedChangeRequestId, branch, title, source })[] \| null; backportsUnread?: string \| null; backported?: ({ branch, status, reason })[] \| null; epicLanding?: { status, reason } \| null; handBack?: { changeRequestId, words, taskId?, branch?, reviewed?, earlier?, outOfScopeFindings?, scope? } \| null }` |
+| (untagged) | result | `{ status: 'merged' \| 'ready' \| 'needs_you' \| 'handed_back'; reason: string; fixRounds: number; replies: number; passes?: number \| null; revision?: string \| null; reused?: ({ review, head })[] \| null; unsettled?: string[] \| null; conflicts?: string[] \| null; release?: { runStatus, reason, tag? } \| null; releaseWhen?: { trigger, layer, fallback? } \| null; deliversTo?: { target, layer } \| null; backports?: ({ mergedChangeRequestId, branch, title, source })[] \| null; backportsUnread?: string \| null; backported?: ({ branch, status, reason })[] \| null; epicLanding?: { status, reason } \| null; handBack?: { changeRequestId, words, taskId?, branch?, reviewed?, earlier?, outOfScopeFindings?, scope? } \| null }` |
 
 ### `backportStarted`
 
@@ -944,7 +944,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `{ status: 'merged' \| 'ready' \| 'needs_you' \| 'handed_back'; reason: string; fixRounds: number; replies: number; revision?: string \| null; reused?: ({ review, head })[] \| null; unsettled?: string[] \| null; conflicts?: string[] \| null; release?: { runStatus, reason, tag? } \| null; releaseWhen?: { trigger, layer, fallback? } \| null; deliversTo?: { target, layer } \| null; backports?: ({ mergedChangeRequestId, branch, title, source })[] \| null; backportsUnread?: string \| null; backported?: ({ branch, status, reason })[] \| null; epicLanding?: { status, reason } \| null; handBack?: { changeRequestId, words, taskId?, branch?, reviewed?, earlier?, outOfScopeFindings?, scope? } \| null }` |
+| (untagged) | result | `{ status: 'merged' \| 'ready' \| 'needs_you' \| 'handed_back'; reason: string; fixRounds: number; replies: number; passes?: number \| null; revision?: string \| null; reused?: ({ review, head })[] \| null; unsettled?: string[] \| null; conflicts?: string[] \| null; release?: { runStatus, reason, tag? } \| null; releaseWhen?: { trigger, layer, fallback? } \| null; deliversTo?: { target, layer } \| null; backports?: ({ mergedChangeRequestId, branch, title, source })[] \| null; backportsUnread?: string \| null; backported?: ({ branch, status, reason })[] \| null; epicLanding?: { status, reason } \| null; handBack?: { changeRequestId, words, taskId?, branch?, reviewed?, earlier?, outOfScopeFindings?, scope? } \| null }` |
 
 ### `opened`
 

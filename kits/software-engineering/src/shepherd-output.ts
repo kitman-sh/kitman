@@ -45,6 +45,9 @@ export const ShepherdOutput = Schema.Struct({
   reason: Schema.String.annotate({ description: 'Why it stopped, in a line a person can act on.' }),
   fixRounds: Schema.Int.annotate({ description: 'Fix rounds it ran on failing checks and review findings.' }),
   replies: Schema.Int.annotate({ description: 'Replies it posted to comments on the ChangeRequest.' }),
+  passes: Schema.optional(Schema.Int).annotate({
+    description: 'The looks it took: each read the ChangeRequest and did what that read said was next.'
+  }),
   revision: Schema.optional(Schema.String).annotate({
     description: 'The merge revision, once it merged the ChangeRequest.'
   }),

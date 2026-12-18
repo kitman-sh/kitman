@@ -327,6 +327,7 @@ describe('shepherd', () => {
       reason: 'Merged at merged-1',
       fixRounds: 0,
       replies: 0,
+      passes: 2,
       revision: 'merged-1',
       releaseWhen: mergeTrigger
     })
@@ -364,7 +365,12 @@ describe('shepherd', () => {
       })
     )
 
-    expect(output(run.result)).toMatchObject({ status: 'needs_you' })
+    // The look a person stopped read nothing, so it is no pass.
+    expect(output(run.result)).toMatchObject({
+      status: 'needs_you',
+      reason: 'Stopped after 2 looks without landing it',
+      passes: 2
+    })
     expect(run.steps.map(step => step.name).slice(0, 5)).toEqual([
       'looked/pipeline',
       'looked/green/moved:1',
@@ -691,6 +697,7 @@ describe('shepherd', () => {
       reason: 'Merged at merged-1; Release: v1.4.0 deployed',
       fixRounds: 0,
       replies: 0,
+      passes: 1,
       revision: 'merged-1',
       releaseWhen: mergeTrigger,
       release: { runStatus: 'deployed', reason: 'v1.4.0 deployed', tag: 'v1.4.0' }
@@ -757,6 +764,7 @@ describe('shepherd', () => {
       reason: 'Merged at merged-1; Release runs when its Milestone is done, as its Mission says',
       fixRounds: 0,
       replies: 0,
+      passes: 1,
       revision: 'merged-1',
       releaseWhen
     })
@@ -787,6 +795,7 @@ describe('shepherd', () => {
       reason: 'Merged at merged-1; Release runs when a person, a Schedule or a Loop starts it, as its Team says',
       fixRounds: 0,
       replies: 0,
+      passes: 1,
       revision: 'merged-1',
       releaseWhen
     })
@@ -2110,6 +2119,39 @@ describe('shepherd', () => {
       ])
       expect(run.steps.map(step => step.name)).not.toContain('looked#2/approved')
     })
+
+    it('keeps the review of a head left to a person that Kitman approved since, in its merge and Release', async () => {
+      const readAt = '2026-11-02T10:00:00.000Z'
+
+      const run = await Effect.runPromise(
+        shepherdOn(
+          [
+            { ...green(before), readAt },
+            { ...green(before), readAt, approved: before }
+          ],
+          {
+            answers: { 'looked#2/merge': 'Merge', 'released/ship': 'Release' },
+            events: {
+              'looked/mergeable': landed['looked/mergeable'],
+              'looked/approval': event('change_request.comment', { changeRequestId: 'cr-1', state: 'commented' }),
+              'looked#2/mergeable': landed['looked/mergeable'],
+              'looked#2/approved': event('change_request.approval', {
+                ...kitmanApprovedAt(before).payload,
+                reviewId: 'review-7'
+              })
+            },
+            children: { 'released/release': { status: 'deployed', reason: 'v1.4.0 deployed', tag: 'v1.4.0' } }
+          }
+        )
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'merged' })
+      expect(run.steps.map(step => step.name).filter(name => name.endsWith('/unapproved'))).toEqual([
+        'looked/headReviewed/approved/unapproved'
+      ])
+      expect(run.childLaunches.map(launch => launch.step)).toEqual(['released/release'])
+      expect(run.childLaunches[0]).toMatchObject({ input: { revision: 'merged-1', review: 'review-7' } })
+    })
   })
 
   it("reviews a reported head in full auto when only the forge's approval of it wakes the wait", async () => {
@@ -2145,6 +2187,7 @@ describe('shepherd', () => {
       reason: 'Merged at merged-1',
       fixRounds: 0,
       replies: 0,
+      passes: 2,
       revision: 'merged-1',
       releaseWhen: mergeTrigger
     })
@@ -2545,6 +2588,7 @@ describe('shepherd', () => {
       reason: 'Two fixes pushed nothing new; the pipeline at h1 still fails',
       fixRounds: 2,
       replies: 0,
+      passes: 3,
       releaseWhen: mergeTrigger,
       unsettled: ['Two fixes pushed nothing new; the pipeline at h1 still fails']
     })
@@ -2971,6 +3015,7 @@ describe('shepherd', () => {
         reason: 'Merging main in conflicts on a.ts, b.ts: Both sides rewrote parse',
         fixRounds: 0,
         replies: 0,
+        passes: 1,
         releaseWhen: mergeTrigger,
         unsettled: ['Merging main in conflicts on a.ts, b.ts: Both sides rewrote parse'],
         handBack: {
@@ -3198,6 +3243,99 @@ describe('shepherd', () => {
       // The carried approval is of the head the sync pushed, which is what it waits for and merges.
       expect(run.waits.find(wait => wait.step === 'looked#2/approved')?.filter).toMatchObject({ head: after })
       expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: after }])
+    })
+
+    it('lands a green, approved ChangeRequest whose target moves twice during its land in bounded passes, re-running only checks, never the review', async () => {
+      // A clean catch-up carries the approval, which the read shows; no approval Event of the new head comes.
+      const approvedAt = (head: string): PipelineStatus => ({
+        ...mergeableAt(head),
+        approved: head
+      })
+
+      // The catch-up's pipeline runs before the checks pass again.
+      const running: PipelineStatus = { ...approvedAt(after), status: 'running' }
+      const pipelineEvent = event('change_request.pipeline', { changeRequestId: 'cr-1', head: after })
+
+      const run = await Effect.runPromise(
+        shepherdOn(
+          [approvedAt(before), approvedAt(before), running, approvedAt(after), approvedAt(after), approvedAt(fixed)],
+          {
+            fullAuto: true,
+            input: { branch: 'main' },
+            // The target moved before each of the first two merges.
+            mergeResults: [{ status: 'conflict' }, { status: 'conflict' }, { status: 'merged', revision: 'merged-1' }],
+            outputs: {
+              'looked#2/caughtUp/level/sync': caughtUp({
+                from: before,
+                head: after
+              }),
+              'looked#5/caughtUp/level/sync': caughtUp({
+                from: after,
+                head: fixed
+              })
+            },
+            events: {
+              'looked#3/green/moved:1': pipelineEvent,
+              'looked/approved': {
+                ...kitmanApprovedAt(before),
+                payload: {
+                  ...kitmanApprovedAt(before).payload,
+                  reviewId: 'review-9'
+                }
+              }
+            },
+            children: {
+              'released/release': {
+                status: 'deployed',
+                reason: 'v1.4.0 deployed',
+                tag: 'v1.4.0'
+              }
+            }
+          }
+        )
+      )
+
+      const result = output(run.result)
+
+      expect(result).toMatchObject({ status: 'merged' })
+      expect(run.merges.map(merge => merge.head)).toEqual([before, after, fixed])
+      // Only the target moved: the change's own diff did not, so nothing reviews it again.
+      expect(run.childLaunches.map(launch => launch.step)).toEqual(['released/release'])
+      expect(run.agentLaunches.map(launch => launch.step)).toEqual([
+        'looked#2/caughtUp/level/sync',
+        'looked#5/caughtUp/level/sync'
+      ])
+      // Each merge and the Release name the approval that stood for the head they relied on: the carried one after a
+      // catch-up.
+      expect(run.answers.filter(answer => answer.step.endsWith('/merge')).map(answer => answer.evidence)).toEqual([
+        { review: 'review-9', head: before },
+        { review: 'approval-1', head: after },
+        { review: 'approval-2', head: fixed }
+      ])
+      expect(run.childLaunches[0]).toMatchObject({
+        input: { revision: 'merged-1', review: 'approval-2' }
+      })
+      // It records the passes the land took: a sync and a merge per move of the target, and one while checks ran again.
+      expect(result.passes).toBe(6)
+    })
+
+    it('merges a head Kitman approved before the Run with no review, though a newer forge Event hides its approval Event', async () => {
+      const run = await Effect.runPromise(
+        shepherdOn([{ ...mergeableAt(before), approved: before }], {
+          fullAuto: true,
+          children: {
+            'released/release': {
+              status: 'deployed',
+              reason: 'v1.4.0 deployed',
+              tag: 'v1.4.0'
+            }
+          }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'merged' })
+      expect(run.childLaunches.map(launch => launch.step)).toEqual(['released/release'])
+      expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: before }])
     })
 
     it('reads again, gating nothing, while the forge still shows a head from before the push', async () => {
@@ -3709,6 +3847,7 @@ describe('shepherd', () => {
         reason: `The pipeline at ${fixed} still fails after 1 ci-fix rounds`,
         fixRounds: 1,
         replies: 0,
+        passes: 2,
         releaseWhen: mergeTrigger,
         unsettled: [`The pipeline at ${fixed} still fails after 1 ci-fix rounds`],
         handBack: {

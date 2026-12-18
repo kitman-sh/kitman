@@ -407,7 +407,10 @@ export const Shepherding = Schema.Struct({
   reviewOnceShown: Schema.optional(Schema.String),
   /** The head the last catch-up pushed, whose pipeline runs before Shepherd catches up again. */
   pipelineFirst: Schema.optional(Schema.String),
-  /** Heads Shepherd's own review passed, approved or left to a person for tests verify never ran, or it reused a Review of. */
+  /**
+   * Heads Shepherd's own review passed, approved or left to a person for tests verify never ran, it reused a Review of,
+   * or a clean catch-up carried the approval to, so only a change to the branch's own diff is reviewed again.
+   */
   reviewedHeads: Schema.Array(Schema.String),
   /** Each passed Review another Run recorded that stood for a review of a head here. */
   reused: Schema.Array(Schema.Struct({ review: Schema.String, head: Schema.String })),
@@ -586,6 +589,11 @@ const withAdded = (list: readonly string[], item: string) => (list.includes(item
 const approvalAt = (at: Shepherding, head: string) => at.approvalOf.find(entry => entry.head === head)?.approval
 
 const unranOf = (at: Shepherding, head: string) => at.unranAt.find(entry => entry.head === head)
+
+const goalOf = (charge: Charge) => (charge.hold ? 'getting it level, green and approved' : 'landing it')
+
+/** Why a look a person stopped after `looks` looks ended the Run. */
+const stoppedReason = (charge: Charge, looks: number) => `Stopped after ${looks} looks without ${goalOf(charge)}`
 
 const done = (
   charge: Charge,
@@ -1021,6 +1029,11 @@ export const caughtUp = step('caughtUp', {
         syncedFor:
           targetHead === undefined ? at.syncedFor : withAdded(at.syncedFor, syncedKey(caught.head, targetHead)),
         blockerSynced: forBlocker === true ? withAdded(at.blockerSynced, caught.head) : at.blockerSynced,
+        reviewedHeads: synced.carried ? withAdded(at.reviewedHeads, caught.head) : at.reviewedHeads,
+        approvalOf:
+          synced.carried && synced.approval !== undefined
+            ? [...at.approvalOf, { head: caught.head, approval: synced.approval }]
+            : at.approvalOf,
         ...(charge.head !== undefined && approvedToMerge(charge, at, head)
           ? { caughtUpFrom: withAdded(at.caughtUpFrom ?? [], caught.head) }
           : undefined)
@@ -2570,7 +2583,7 @@ export const looked = step('looked', {
   run: ({ charge, at: begun, cycle, read }) =>
     Effect.gen(function* () {
       const { changeRequestId, target, hold } = charge
-      const goal = hold ? 'getting it level, green and approved' : 'landing it'
+      const goal = goalOf(charge)
       const looks = cycle - 1
 
       const goOn =
@@ -2585,7 +2598,7 @@ export const looked = step('looked', {
             })
           : undefined
 
-      if (goOn === 'Stop') return new NeedsYou({ at: begun, reason: `Stopped after ${looks} looks without ${goal}` })
+      if (goOn === 'Stop') return new NeedsYou({ at: begun, reason: stoppedReason(charge, looks) })
 
       // The answer can come an hour later, so the look reads again.
       const carried = goOn === undefined ? read : undefined
@@ -2810,8 +2823,9 @@ export const looked = step('looked', {
       const byKitman = <Wait extends { readonly event: string; readonly filter: object }>(wait: Wait) =>
         wait.event === 'change_request.approval' ? { ...wait, filter: { ...wait.filter, source: 'kitman' } } : wait
 
+      // A head left to a person that Kitman approved since reconciles that approval, so its review stays on record.
       const kitmanApproval =
-        reviewedHere || files.at.leftToPerson.includes(head)
+        reviewedHere || (files.at.leftToPerson.includes(head) && pipeline.approved !== head)
           ? undefined
           : yield* waitFor('approved', {
               ...byKitman(approval),
@@ -2827,8 +2841,9 @@ export const looked = step('looked', {
 
       if (kitmanApproval !== undefined && '_tag' in kitmanApproval) return kitmanApproval
 
+      // A standing approval of the head covers its diff, even when its approval Event is past the wait's reach.
       const headReview =
-        !reviewedHere && kitmanApproval === undefined
+        !reviewedHere && kitmanApproval === undefined && pipeline.approved !== head
           ? yield* headReviewed({ charge, at: files.at, pipeline, which: 'the head whose pipeline passed' }).pipe(
               endedOn(charge, files.at)
             )
@@ -2974,8 +2989,11 @@ export default defineLoop({
     { id: 'build', title: 'Hand back to Build', loop: 'build', from: 'handBack' },
     { id: 'backport', title: 'Backport', loop: 'backport', from: 'backports' }
   ],
-  run: input =>
-    Effect.gen(function* () {
+  run: input => {
+    // The looks the Run took, each a read of the ChangeRequest and what it did on it.
+    let passes = 0
+
+    return Effect.gen(function* () {
       const { continuing, releaseTrigger: releaseWhen } = yield* runContext
 
       const charge: Charge = {
@@ -3006,6 +3024,9 @@ export default defineLoop({
           cycle,
           read: next.read
         })
+
+        // A look a person stopped read nothing.
+        if (look._tag !== 'NeedsYou' || look.reason !== stoppedReason(charge, cycle - 1)) passes = cycle
 
         if (look._tag !== 'CiFixDue' && look._tag !== 'Wanted') {
           next = look
@@ -3196,5 +3217,6 @@ export default defineLoop({
         ...(yield* released({ charge, at, fixRounds, revision, review: approval, epic })),
         ...(yield* backports)
       }
-    })
+    }).pipe(Effect.map((output): Output => ({ ...output, passes })))
+  }
 })

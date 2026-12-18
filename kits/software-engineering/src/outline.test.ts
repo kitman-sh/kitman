@@ -174,7 +174,7 @@ describe('the shipped Loops read for their outlines', () => {
       node => node.kind === 'step' && node.step === 'level'
     )
 
-    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/shepherd.ts:958' })
+    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/shepherd.ts:966' })
     expect(
       nodesIn(level?.kind === 'step' ? (level.outline ?? []) : []).flatMap(node =>
         node.kind === 'step' ? [node.step] : []
@@ -594,7 +594,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
       )
     )
 
-    expect(reviewed.taken).toContain('!reviewedHere && kitmanApproval === undefined')
+    expect(reviewed.taken).toContain('!reviewedHere && kitmanApproval === undefined && pipeline.approved !== head')
     expect(looksOf(reviewed)).toEqual(["repeat for (let cycle = 1; next._tag === 'Again'; cycle++) 1"])
     expect(asked.taken).toEqual([...reviewed.taken, 'else'])
     expect(looksOf(asked)).toEqual(["repeat for (let cycle = 1; next._tag === 'Again'; cycle++) 1"])

@@ -1340,6 +1340,110 @@ contract('Program Loops start on Events and Schedules, and waitFor resumes on Ev
       })
   )
 
+  const kitmanApprovalWaitAfter = (...forgeStates: readonly ('approved' | 'unapproved' | 'changes_requested')[]) =>
+    Effect.gen(function* () {
+      const changeRequestId = createId()
+      const earlier = (seconds: number) => toDate(wallClockMillis() - seconds * 1_000)
+
+      const approval = (key: string, data: Record<string, JsonValue>, receivedAt: Date) => {
+        const ingress = labelled(key, { changeRequestId, head: 'eee555', ...data }, receivedAt)
+
+        return {
+          event: { ...ingress.event, eventType: 'change_request.approval' }
+        } satisfies TriggerIngress
+      }
+
+      const sequence = forgeStates.join('-')
+
+      yield* ingest(
+        approval(
+          `kitman-${sequence}`,
+          {
+            approved: true,
+            state: 'approved',
+            source: 'kitman',
+            reviewId: 'r-1'
+          },
+          earlier(20)
+        )
+      )
+
+      for (const [index, state] of forgeStates.entries())
+        yield* ingest(
+          approval(`forge-${sequence}-${index}`, { approved: state === 'approved', state }, earlier(10 - index))
+        )
+
+      const admitted = yield* run(
+        Effect.flatMap(ProgramRunStore, programs =>
+          programs.admit({
+            workspaceId,
+            teamId,
+            loop: watcherSlug,
+            input: {},
+            actor: { actorType: 'human', actorId: ownerId },
+            requestedByUserId: ownerId
+          })
+        )
+      )
+
+      const claimed = yield* claimOn(sharedRunnerId, admitted.id)
+
+      if (claimed === undefined) return yield* Effect.die('the watcher Run was not offered')
+      const lease = leaseOf(claimed)
+      const startedAt = toDate(wallClockMillis())
+
+      yield* run(
+        Effect.flatMap(ProgramRunStore, programs =>
+          programs.awaitEvent(lease, {
+            step: 'approved',
+            deferredName: 'wait_for/approved',
+            event: 'change_request.approval',
+            filter: {
+              changeRequestId,
+              head: 'eee555',
+              approved: true,
+              source: 'kitman'
+            },
+            startedAt,
+            timeoutAt: toDate(startedAt.getTime() + 60_000)
+          })
+        )
+      )
+
+      const journal = yield* run(Effect.flatMap(ProgramRunStore, programs => programs.journal(admitted.id)))
+
+      return journal.deferreds['wait_for/approved']
+    })
+
+  it.live("settles a wait for Kitman's approval of a head that a newer forge unapproval followed", () =>
+    Effect.gen(function* () {
+      // A forge unapproves on a push, after Kitman approved the head the push made.
+      const deferred = yield* kitmanApprovalWaitAfter('unapproved')
+
+      const settled = yield* Effect.orDie(decodeJournalExit(deferred))
+
+      expect(Exit.isSuccess(settled) ? settled.value : settled).toMatchObject({
+        type: 'change_request.approval',
+        payload: { source: 'kitman', reviewId: 'r-1' }
+      })
+    })
+  )
+
+  it.live("waits on for Kitman's approval of a head that a forge reviewer requested changes on since", () =>
+    Effect.gen(function* () {
+      expect(yield* kitmanApprovalWaitAfter('changes_requested')).toBeUndefined()
+    })
+  )
+
+  it.live(
+    "waits on for Kitman's approval of a head a forge reviewer requested changes on, though a newer forge Event followed",
+    () =>
+      Effect.gen(function* () {
+        expect(yield* kitmanApprovalWaitAfter('changes_requested', 'unapproved')).toBeUndefined()
+        expect(yield* kitmanApprovalWaitAfter('changes_requested', 'approved')).toBeUndefined()
+      })
+  )
+
   it.live('settles a wait on any of its other Events, received since their read or later', () =>
     Effect.gen(function* () {
       const watched = createId()
