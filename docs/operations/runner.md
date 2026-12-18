@@ -715,7 +715,11 @@ The Runner's user must be able to use docker (the `docker` group, or rootless do
 Each agent StepAttempt runs as one herdr-core terminal, labelled `kitman.runner=<runner id>`, `kitman.run=<run id>`
 and `kitman.attempt=<attempt id>`. Labels and the terminal's name hold no secret; the StepAttempt credential is only
 in the terminal's environment. The Runner follows the terminal's status events: the brief goes in once the Harness
-reports ready, and a Harness that reports no status within 120 seconds fails its launch. A Claude Code folder trust
+reports ready, and a Harness that reports no status within 120 seconds fails its launch. While herdr-core refuses the
+brief because the terminal's output has not settled, the Runner sends it again until 2 minutes have passed, longer the
+more runnable tasks each core has, up to 6; it then starts the Harness once more in a fresh terminal, and when that one
+does not settle either, the Step fails with `terminal_unsettled` and the error class `HerdrCoreRpcError`, a failure
+of the Runner's infrastructure. A Claude Code folder trust
 prompt, trust prompt for an added directory or Code Mode prompt on the launch screen fails the launch at once with `harness_setup_prompt`, which starts the Step again
 and holds no Harness. Cancel, a revoked lease and
 shutdown press the terminal's stop key, kill it if it is still there, and remove it.

@@ -222,6 +222,9 @@ const askAboutStalled = (stalled: Stalled, situation: string, asked: Asked, reco
  * retries once; a Shepherd or Land that failed on its infrastructure it replaces, once, with a new Shepherd; any other
  * Run that failed on its infrastructure it retries once; about anything else, it asks a person.
  */
+/** The attempt up to which the PM retries a Build failing on its infrastructure, before handing its Task on. */
+const infrastructureAttempts = 3
+
 const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: string, asked: Asked) =>
   Effect.gen(function* () {
     const runId = text(data.runId)
@@ -280,7 +283,7 @@ const followFailedRun = (missionId: string, data: RecordedEvent['data'], at: str
     const ask = (situation: string, recommendation?: string) =>
       askAboutStalled(stalled, situation, asked, recommendation)
 
-    if (loop === buildLoop) return yield* followFailedBuild(data, { stalled, errorClass, where, ask })
+    if (loop === buildLoop) return yield* followFailedBuild(data, { stalled, errorClass, infraClass, where, ask })
 
     if (purpose === pmShepherdAgainPurpose)
       return yield* ask('The Shepherd the PM started after its infrastructure failed has failed too')
@@ -352,6 +355,8 @@ const settledWords = ({ why, byRunId }: FailureStanding) => {
 type FailedRun = {
   readonly stalled: Stalled
   readonly errorClass: string
+  /** The failure's class, or its Child Run's, when it is one of the infrastructure's. */
+  readonly infraClass: string | undefined
   readonly where: string
   readonly ask: (situation: string, recommendation?: string) => ReturnType<typeof askAboutStalled>
 }
@@ -392,17 +397,18 @@ const retryOnce = (data: RecordedEvent['data'], stalled: Stalled, cause: string,
 /**
  * A failed Build of the Mission: retried once, unless only a person can resolve why it failed, when it asks one;
  * handed on to diagnosis when a PM Run of the Mission, this one or one before a restart, retried the attempt that
- * failed.
+ * failed, unless it failed on its infrastructure again, which is retried up to `infrastructureAttempts`.
  */
-const followFailedBuild = (data: RecordedEvent['data'], { stalled, errorClass, where, ask }: FailedRun) =>
+const followFailedBuild = (data: RecordedEvent['data'], { stalled, errorClass, infraClass, where, ask }: FailedRun) =>
   Effect.gen(function* () {
-    const { runId, taskId, key, missionId, at } = stalled
+    const { runId, taskId, key, missionId, at, attempt } = stalled
     const retriedBy = text(data.retriedByRunId)
     const run = { type: 'run' as const, id: runId }
 
     const retriedByPm = retriedBy !== undefined && (yield* pmRunOf(`pm_run:${key}`, retriedBy, missionId)).pm
+    const infrastructureAgain = retriedByPm && infraClass !== undefined && attempt < infrastructureAttempts
 
-    if (retriedByPm) {
+    if (retriedByPm && !infrastructureAgain) {
       if (taskId === undefined) return yield* ask('It failed again after the PM retried it')
       const needed = diagnosisNeededOf({ taskId, runId })
 
@@ -431,7 +437,10 @@ const followFailedBuild = (data: RecordedEvent['data'], { stalled, errorClass, w
       return yield* ask(`The PM does not retry it: ${errorClass}${forPerson}`)
     }
 
-    const reason = `Retried once after ${errorClass} in ${where}`
+    const reason = infrastructureAgain
+      ? `Retried again after ${infraClass} in ${where}, a failure of its infrastructure`
+      : `Retried once after ${errorClass} in ${where}`
+
     const failure = failureOf(data)
 
     const retried = yield* retryRun(`retry:${key}`, runId, retryRunReason(reason, data)).pipe(

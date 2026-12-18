@@ -8477,6 +8477,9 @@ export function agentStepRunOutcome(
       if (outcome.reason === 'harness_setup_prompt')
         return { status: 'failed' as const, summary: outcome.summary, restart: { reason: 'setup_prompt' as const } }
 
+      if (outcome.reason === 'terminal_unsettled')
+        return { status: 'failed' as const, summary: outcome.summary, failureClass: 'HerdrCoreRpcError' as const }
+
       // Starting again meets the same prompt, so the Step fails with it.
       if (outcome.reason === 'harness_interactive_prompt')
         return { status: 'failed' as const, summary: outcome.summary, harnessStarted: false as const }

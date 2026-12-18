@@ -16,6 +16,7 @@ import {
   type WorkUnitHeartbeatResult,
   type HarnessHold,
   type StepRestart,
+  type WorkUnitFailureClass,
   type WorkUnitOutcome
 } from '@kitman/core'
 import { RunSettled, UpdateAvailable, WorkAvailable } from '@kitman/live/rpc/runner'
@@ -1794,6 +1795,7 @@ export type AgentStepRun = (
       readonly harnessHold?: HarnessHold
       readonly harnessStarted?: false
       readonly restart?: StepRestart
+      readonly failureClass?: WorkUnitFailureClass
     },
   Error
 >
@@ -2532,6 +2534,7 @@ const stepAttempt =
           ...('harnessHold' in ran && ran.harnessHold !== undefined ? { harnessHold: ran.harnessHold } : undefined),
           ...('harnessStarted' in ran && ran.harnessStarted === false ? { harnessStarted: false as const } : undefined),
           ...('restart' in ran && ran.restart !== undefined ? { restart: ran.restart } : undefined),
+          ...('failureClass' in ran && ran.failureClass !== undefined ? { failureClass: ran.failureClass } : undefined),
           ...spent
         } satisfies WorkUnitOutcome
       }

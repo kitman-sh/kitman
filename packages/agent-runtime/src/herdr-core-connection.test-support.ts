@@ -436,6 +436,8 @@ export const makeFakeHerdrCore = (program: FakeProgram = {}) => {
     setGeneration: (value: number) => Effect.sync(() => void (generation = value)),
     /** Refuses every `method` request with `kind`. */
     refuse: (method: string, kind: string) => Effect.sync(() => void refused.set(method, kind)),
+    /** Answers `method` requests again after `refuse`. */
+    allow: (method: string) => Effect.sync(() => void refused.delete(method)),
     /** The `count`th `method` request takes effect, then the core restarts before replying. */
     loseReply: (method: string, count = 1) => Effect.sync(() => void lostReplies.set(method, count)),
     /** While false, every connection ends at once, as a `connect` that cannot reach a core does. */

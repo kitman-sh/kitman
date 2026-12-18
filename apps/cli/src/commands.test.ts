@@ -4160,6 +4160,15 @@ describe('agentStepRunOutcome', () => {
     ).toEqual({ status: 'failed', summary: 'No terminal.', harnessHold: { reason: 'failed_to_start' } })
   })
 
+  test("fails a Step whose pane never settled with herdr-core's error class, as its infrastructure", () => {
+    expect(
+      agentStepRunOutcome(
+        { status: 'failed', reason: 'terminal_unsettled', summary: 'The pane never settled.' },
+        unsandboxed
+      )
+    ).toEqual({ status: 'failed', summary: 'The pane never settled.', failureClass: 'HerdrCoreRpcError' })
+  })
+
   test('starts the Step again when the Harness lost its login', () => {
     expect(
       agentStepRunOutcome(

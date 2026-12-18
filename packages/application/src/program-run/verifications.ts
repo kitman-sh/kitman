@@ -24,7 +24,8 @@ import {
   storableTests,
   testsNotRun,
   type TestsNotRun,
-  type TreeEvidence
+  type TreeEvidence,
+  type WorkUnitFailureClass
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { encodeUnknownJsonStringSync, storable } from '@kitman/core/json'
@@ -198,7 +199,7 @@ export interface VerificationsStore {
           readonly status: 'failed' | 'canceled'
           readonly failureSummary: string
           /** The error class the Runner failed the Step with, which the Step's failure carries as its code. */
-          readonly failureClass?: 'BranchConflict'
+          readonly failureClass?: WorkUnitFailureClass
         }
   ) => Effect.Effect<void, Error>
 }

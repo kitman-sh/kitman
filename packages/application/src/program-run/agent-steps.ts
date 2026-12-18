@@ -18,7 +18,8 @@ import {
   type PassOverReason,
   type SkippedChoice,
   type StepRestart,
-  type WorkDomain
+  type WorkDomain,
+  type WorkUnitFailureClass
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
@@ -276,7 +277,7 @@ export interface AgentStepsStore {
           /** The Harness lost its login while it ran: the Step starts again, signed in afresh, a few times at most. */
           readonly restart?: StepRestart
           /** The error class the Runner failed the Step with, which the Step's failure carries as its code. */
-          readonly failureClass?: 'BranchConflict'
+          readonly failureClass?: WorkUnitFailureClass
           readonly tokens?: AttemptTokens
           readonly ranModel?: string
         }

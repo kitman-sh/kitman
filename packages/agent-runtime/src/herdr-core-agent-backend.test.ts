@@ -33,7 +33,7 @@ import { TestClock } from 'effect/testing'
 import { AgentBackend, type AgentBackendRequest } from './agent-backend'
 import type { ContainerLabel, ContainerRun, ContainerRunner } from './docker-sandbox'
 import { harnessAdapter } from './harness-adapters'
-import { herdrCoreAgentBackendLayer, promptAsked, withMiseTrust } from './herdr-core-agent-backend'
+import { herdrCoreAgentBackendLayer, paneSettleMs, promptAsked, withMiseTrust } from './herdr-core-agent-backend'
 import { StepProcesses, stepProcessesLayer } from './step-processes'
 import {
   verifyQueueProxiedVariable,
@@ -253,6 +253,16 @@ const execute = (
       )
     )
   ).pipe(Effect.map(Result.merge), Effect.provide(backendLayer(core, containers, fileSystem, stepProcesses)))
+
+const executeWith = (
+  core: FakeCore,
+  input: AgentBackendRequest,
+  overrides: Partial<Parameters<typeof herdrCoreAgentBackendLayer>[0]>
+) =>
+  AgentBackend.use(backend => Effect.result(backend.execute(input))).pipe(
+    Effect.map(Result.merge),
+    Effect.provide(backendLayer(core, undefined, undefined, undefined, overrides))
+  )
 
 const fakeCore = (program?: FakeProgram) => makeFakeHerdrCore(program)
 
@@ -1935,6 +1945,117 @@ describe('herdr-core Agent Backend', () => {
       yield* Fiber.interrupt(attempt)
     })
   )
+
+  it.live('waits for a terminal still starting to settle, then gives it its brief and runs the Step', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      // herdr-core refuses a send this way while the terminal's output has not settled.
+      yield* core.refuse('terminal.send', 'unavailable')
+
+      const attempt = yield* Effect.forkChild(execute(core, request()))
+
+      yield* core.answered('terminal.send')
+      yield* Effect.sleep('50 millis')
+      yield* core.allow('terminal.send')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(sentTexts(core).at(-1)).toBe(start)
+      expect(callsTo(core, 'terminal.run')).toHaveLength(1)
+    })
+  )
+
+  it.live('starts the Harness once more in a fresh pane when its first never settles', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      yield* core.refuse('terminal.send', 'unavailable')
+
+      const attempt = yield* Effect.forkChild(executeWith(core, request(), { paneSettleMs: 100 }))
+
+      yield* core.answered('terminal.run', 2)
+      yield* core.allow('terminal.send')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(sentTexts(core).at(-1)).toBe(start)
+    })
+  )
+
+  it.live("fails as the Runner's infrastructure when neither pane settles", () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      yield* core.refuse('terminal.send', 'unavailable')
+
+      const outcome = yield* executeWith(core, request(), { paneSettleMs: 100 })
+
+      expect(outcome).toMatchObject({ status: 'failed', reason: 'terminal_unsettled' })
+      expect('summary' in outcome ? outcome.summary : '').toContain("failure of the Runner's infrastructure")
+      expect(callsTo(core, 'terminal.run')).toHaveLength(2)
+    })
+  )
+
+  it.live('starts the fresh pane in a scope of its own', () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+      let scopes = 0
+
+      const stepProcesses = Layer.succeed(
+        StepProcesses,
+        StepProcesses.of({
+          scoped: true,
+          contain: (_runnerId, _attemptId, argv) => Effect.sync(() => [`scope-${(scopes += 1)}`, ...argv]),
+          dockerEnvironment: () => Effect.succeed({}),
+          reapAttempt: () => Effect.succeed([]),
+          reapRunner: () => Effect.succeed([]),
+          problems: Effect.succeed([])
+        })
+      )
+
+      yield* core.refuse('terminal.send', 'unavailable')
+
+      const attempt = yield* Effect.forkChild(
+        AgentBackend.use(backend => Effect.result(backend.execute(request()))).pipe(
+          Effect.map(Result.merge),
+          Effect.provide(backendLayer(core, undefined, undefined, stepProcesses, { paneSettleMs: 100 }))
+        )
+      )
+
+      yield* core.answered('terminal.run', 2)
+      yield* core.allow('terminal.send')
+
+      expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+      expect(callsTo(core, 'terminal.run').map(({ argv }) => (Array.isArray(argv) ? argv[0] : undefined))).toEqual([
+        'scope-1',
+        'scope-2'
+      ])
+    })
+  )
+
+  it.live("fails as the Runner's infrastructure when herdr-core refuses the fresh pane, stopping the first once", () =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      yield* core.refuse('terminal.send', 'unavailable')
+
+      const attempt = yield* Effect.forkChild(executeWith(core, request(), { paneSettleMs: 100 }))
+
+      yield* core.answered('terminal.run')
+      yield* core.refuse('terminal.run', 'failed')
+
+      const outcome = yield* Fiber.join(attempt)
+
+      expect(outcome).toMatchObject({ status: 'failed', reason: 'terminal_unsettled' })
+      expect('summary' in outcome ? outcome.summary : '').toContain("failure of the Runner's infrastructure")
+      expect(callsTo(core, 'terminal.rm')).toHaveLength(1)
+    })
+  )
+
+  it('gives a starting pane longer to settle the more loaded its host', () => {
+    expect(paneSettleMs(0, 16)).toBe(120_000)
+    expect(paneSettleMs(32, 16)).toBe(240_000)
+    expect(paneSettleMs(400, 16)).toBe(360_000)
+  })
 
   it.live('reports blocked when the agent is blocked before its brief can go in', () =>
     Effect.gen(function* () {

@@ -854,6 +854,14 @@ export const StepRestart = Schema.Struct({
 
 export type StepRestart = (typeof StepRestart)['Type']
 
+/**
+ * The error class a failed Step names as its code: a conflict only a person or a rebase settles, or herdr-core
+ * refusing the Step's pane, which is the Runner's infrastructure.
+ */
+export const WorkUnitFailureClass = Schema.Literals(['BranchConflict', 'HerdrCoreRpcError'])
+
+export type WorkUnitFailureClass = (typeof WorkUnitFailureClass)['Type']
+
 export const WorkUnitOutcome = Schema.Struct({
   status: Schema.Union([
     Schema.Literal('completed'),
@@ -884,8 +892,8 @@ export const WorkUnitOutcome = Schema.Struct({
   /** The model an agent Step's Harness ran, as its session named it. */
   ranModel: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
   failureSummary: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000))),
-  /** The error class a failed Step failed with, when it is one only a person or a rebase settles. */
-  failureClass: Schema.optionalKey(Schema.Literal('BranchConflict'))
+  /** The error class a failed Step failed with, when it tells why without reading its summary. */
+  failureClass: Schema.optionalKey(WorkUnitFailureClass)
 })
 
 export const WorkUnitCompletion = Schema.Struct({

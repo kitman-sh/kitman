@@ -135,6 +135,40 @@ describe('pm-mission and a failed Build', () => {
     expect(replayed.activities).toEqual([])
   })
 
+  it('retries a Build failing on its infrastructure again after its retry, up to its third attempt, then hands it on', async () => {
+    const infrastructure = { errorClass: 'ChildFailed', failedChildErrorClass: 'HerdrCoreRpcError', step: 'review' }
+
+    const ran = await run({
+      recordedEvents: [
+        buildFailed(infrastructure),
+        buildFailed({ ...infrastructure, attempt: 2, retriedByRunId: 'pm-child-1' }),
+        buildFailed({ ...infrastructure, attempt: 3, retriedByRunId: 'pm-child-2' }),
+        completed()
+      ],
+      hostSteps: { 'pm_run:build-1:2': { pm: true }, 'pm_run:build-1:3': { pm: true } }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(retries(ran)).toEqual(['retry:build-1:1', 'retry:build-1:2'])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'retried',
+        subject: { type: 'run', id: 'build-1' },
+        reason: 'Retried once after ChildFailed in review'
+      },
+      {
+        kind: 'retried',
+        subject: { type: 'run', id: 'build-1' },
+        reason: 'Retried again after HerdrCoreRpcError in review, a failure of its infrastructure'
+      },
+      {
+        kind: 'handed_on',
+        subject: { type: 'task', id: 'task-1' },
+        reason: 'Build build-1 failed again after its retry, so its Task needs diagnosis'
+      }
+    ])
+  })
+
   it("carries the failed Child Run's id and its failure summary, cut to a sentence, on the retried action", async () => {
     const ran = await run({
       recordedEvents: [
