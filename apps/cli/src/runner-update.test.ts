@@ -5,7 +5,7 @@ import * as FileSystem from 'effect/FileSystem'
 import * as TestClock from 'effect/testing/TestClock'
 import { superviseReplica, type RunnerReplicaControl } from '@kitman/agent-runtime/runner-replica'
 import type { WorkUnit } from '@kitman/core'
-import { RunnerUpdated, runnerUpdater } from './runner-update'
+import { isDeployWorkUnit, RunnerUpdated, runnerUpdater } from './runner-update'
 import { cliTest, fakeFetch, makeDir, runnerRelease, withFetch, writeText } from './test-support'
 
 const apiUrl = 'https://api.kitman.test'
@@ -299,6 +299,193 @@ describe('the Runner updater', () => {
           expect(yield* Fiber.join(updating)).toEqual(new RunnerUpdated({ version: 'v1.3.0' }))
           expect(yield* machine.linked).toBe(machine.fresh)
           expect(updater.problems()).toEqual([])
+        })
+      )
+  )
+
+  it.effect(
+    'waits past the 5-minute drain limit for a running deploy command, then switches once it finishes even if another Run keeps going',
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          const machine = yield* installed(home, runnerRelease(apiUrl, 'v1.3.0'))
+          let inFlight = 2
+          let deployInFlight = true
+
+          const updater = runnerUpdater({
+            apiUrl,
+            runnerId: 'runner-1',
+            platform,
+            inFlight: Effect.sync(() => inFlight),
+            deployInFlight: Effect.sync(() => deployInFlight)
+          })
+
+          const updating = yield* updater.update('v1.3.0').pipe(withFetch(machine.fetch), Effect.flip, Effect.forkChild)
+
+          for (let tries = 0; updater.claiming() && tries < 250; tries += 1) yield* settle
+
+          expect(updater.claiming()).toBe(false)
+          yield* TestClock.adjust('5 minutes')
+          yield* settle
+          expect(yield* machine.linked).toBe(machine.old)
+          expect(updating.pollUnsafe()).toBeUndefined()
+
+          yield* TestClock.adjust('3 minutes')
+          yield* settle
+          expect(yield* machine.linked).toBe(machine.old)
+          expect(updating.pollUnsafe()).toBeUndefined()
+
+          // The deploy finishes while a long agent Step stays in flight: DrainLimit already passed, so it switches now.
+          inFlight = 1
+          deployInFlight = false
+          yield* TestClock.adjust('1 second')
+          yield* settle
+
+          expect(yield* Fiber.join(updating)).toEqual(new RunnerUpdated({ version: 'v1.3.0' }))
+          expect(yield* machine.linked).toBe(machine.fresh)
+        })
+      )
+  )
+
+  it.effect('switches at once when told to update now even while a deploy command runs', () =>
+    cliTest(home =>
+      Effect.gen(function* () {
+        const machine = yield* installed(home, runnerRelease(apiUrl, 'v1.3.0'))
+
+        const updater = runnerUpdater({
+          apiUrl,
+          runnerId: 'runner-1',
+          platform,
+          inFlight: Effect.succeed(1),
+          deployInFlight: Effect.succeed(true)
+        })
+
+        const updating = yield* updater.update('v1.3.0').pipe(withFetch(machine.fetch), Effect.flip, Effect.forkChild)
+
+        for (let tries = 0; updater.claiming() && tries < 250; tries += 1) yield* settle
+
+        yield* TestClock.adjust('6 minutes')
+        yield* settle
+        expect(updating.pollUnsafe()).toBeUndefined()
+
+        yield* updater.update('v1.3.0', { now: true })
+        yield* settle
+
+        expect(yield* Fiber.join(updating)).toEqual(new RunnerUpdated({ version: 'v1.3.0' }))
+        expect(yield* machine.linked).toBe(machine.fresh)
+      })
+    )
+  )
+
+  it.effect(
+    'stopping a Runner mid-deploy hands the deploy over so it runs again and deploys once the Runner is back',
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          const machine = yield* installed(home, runnerRelease(apiUrl, 'v1.3.0'))
+
+          // SAFETY: partial verification WorkUnit fixture; replica loop and isDeployWorkUnit read only id, lease, kind and command.
+          const deployUnit = (id: string, stepKey: string, findsOnly?: boolean) =>
+            ({
+              ...queuedUnit(id),
+              kind: 'verification',
+              stepKey,
+              checks: [],
+              command: findsOnly ? { run: 'deploy', findsOnly: true } : { run: 'deploy', args: ['v1.4.0', 'v1.3.2'] }
+            }) as WorkUnit
+
+          expect(isDeployWorkUnit(deployUnit('deploy-1', 'run/command'))).toBe(true)
+          expect(isDeployWorkUnit(deployUnit('finds-only', 'run/command', true))).toBe(false)
+          expect(isDeployWorkUnit(queuedUnit('agent-1'))).toBe(false)
+
+          const queue: WorkUnit[] = [deployUnit('deploy-1', 'run/command')]
+          const running = new Set<string>()
+          const runningDeploys = new Set<string>()
+          const events: string[] = []
+          let deployed = false
+
+          const runner = () => {
+            const updater = runnerUpdater({
+              apiUrl,
+              runnerId: 'runner-1',
+              platform,
+              inFlight: Effect.sync(() => running.size),
+              deployInFlight: Effect.sync(() => runningDeploys.size > 0)
+            })
+
+            const control = (): RunnerReplicaControl => ({
+              heartbeatReplica: () => Effect.void,
+              claim: () =>
+                Effect.sync(() => {
+                  const next = updater.claiming() ? queue.shift() : undefined
+
+                  if (next !== undefined && isDeployWorkUnit(next)) runningDeploys.add(next.id)
+
+                  return next === undefined ? {} : { workUnit: next }
+                }),
+              heartbeatWork: () => Effect.void,
+              complete: completion =>
+                Effect.sync(() => {
+                  runningDeploys.delete(completion.workUnitId)
+                  events.push(`completed:${completion.workUnitId}`)
+
+                  if (completion.outcome.status === 'completed') deployed = true
+                }),
+              release: workUnitId =>
+                Effect.sync(() => {
+                  runningDeploys.delete(workUnitId)
+                  events.push(`interrupted:${workUnitId}`)
+                  // The control plane settles the cut-off deploy command as interrupted and Deploy queues its rerun.
+                  queue.push(deployUnit('deploy-2', 'run/command:2'))
+                })
+            })
+
+            const execute = (unit: WorkUnit) =>
+              Effect.sync(() => {
+                events.push(`started:${unit.id}`)
+                running.add(unit.id)
+              }).pipe(
+                Effect.andThen(
+                  unit.id === 'deploy-1'
+                    ? Effect.never
+                    : Effect.succeed({
+                        status: 'completed' as const,
+                        evidence: {
+                          head: { revision: 'a'.repeat(40), tree: 't1', checks: [] },
+                          commanded: {
+                            status: 'exited' as const,
+                            exitCode: 0,
+                            lastLine: 'kitman-deploy: deployed v1.4.0',
+                            outputTail: 'kitman-deploy: deployed v1.4.0',
+                            durationMs: 100
+                          }
+                        }
+                      })
+                ),
+                Effect.ensuring(Effect.sync(() => running.delete(unit.id)))
+              )
+
+            return { updater, replica: superviseReplica({ slots: ['slot-1'], control, executor: { execute } }) }
+          }
+
+          const first = yield* Effect.forkChild(runner().replica)
+
+          for (let tries = 0; !running.has('deploy-1') && tries < 250; tries += 1) yield* settle
+
+          // Stop the Runner mid-deploy (as a restart or forced update switch does).
+          yield* Fiber.interrupt(first)
+          expect(events).toEqual(['started:deploy-1', 'interrupted:deploy-1'])
+          expect(deployed).toBe(false)
+
+          // Start the Runner again; it claims the rerun deploy command and completes it.
+          const second = yield* Effect.forkChild(runner().replica)
+
+          for (let tries = 0; !deployed && tries < 250; tries += 1) yield* settle
+
+          expect(deployed).toBe(true)
+          expect(events).toEqual(['started:deploy-1', 'interrupted:deploy-1', 'started:deploy-2', 'completed:deploy-2'])
+          expect(yield* machine.linked).toBe(machine.old)
+          yield* Fiber.interrupt(second)
         })
       )
   )

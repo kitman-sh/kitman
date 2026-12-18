@@ -383,6 +383,9 @@ export const runGraphsOf = (
 
             const visit = visitAt.get(name)
 
+            const interrupted =
+              RuntimeType.isJsonObject(verified?.resultJson) && verified.resultJson.status === 'interrupted'
+
             if (launch === undefined)
               return {
                 kind: 'activity',
@@ -390,14 +393,19 @@ export const runGraphsOf = (
                 name,
                 recordedAt,
                 ok,
-                ...(visit === undefined ? undefined : { outcome: visit.outcome }),
+                ...(visit !== undefined
+                  ? { outcome: visit.outcome }
+                  : interrupted
+                    ? { outcome: 'interrupted' }
+                    : undefined),
                 ...(verified === undefined && !ends.has(name) && !isClaim(name)
                   ? undefined
                   : {
                       launched: {
                         ...verification,
                         ...stopped.get(name),
-                        ...(resolution === undefined ? undefined : { resolved: resolution })
+                        ...(resolution === undefined ? undefined : { resolved: resolution }),
+                        ...(interrupted ? { interrupted: true } : undefined)
                       }
                     })
               }

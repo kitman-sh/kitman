@@ -1,11 +1,13 @@
 import { runCommand } from '@kitman/agent-runtime/command'
 import {
+  defaultDeployCommand,
   DefaultReleaseChannel,
   newerKitmanVersion,
   type ReleaseChannel,
   releaseChannelOffers,
   type RunnerProblemReport,
-  type RunnerUpdateDrainReport
+  type RunnerUpdateDrainReport,
+  type WorkUnit
 } from '@kitman/core'
 import { toIso } from '@kitman/core/time'
 import * as Clock from 'effect/Clock'
@@ -47,6 +49,12 @@ export const RequiredRetryAfter = Duration.minutes(10)
 /** How long a Runner offered a release waits to check again when the control plane serves none newer, as mid-deploy. */
 const OfferedRetryAfter = Duration.minutes(2)
 
+/** Whether this Work Unit runs a repository's deploy command or script, which an update drain lets finish past DrainLimit. */
+export const isDeployWorkUnit = (work: WorkUnit) =>
+  work.kind === 'verification' &&
+  (work.deploy?.runsScript === true ||
+    (work.command?.run === defaultDeployCommand.name && work.command.findsOnly !== true))
+
 /**
  * Updates a Runner's managed `kitman` when its control plane signals a new version: download and verify it, check that
  * it starts, stop claiming, wait for the work in flight, switch the link and exit. A failure before the switch keeps
@@ -58,6 +66,8 @@ export const runnerUpdater = (input: {
   readonly runnerId: string
   readonly platform: NodeJS.Platform
   readonly inFlight: Effect.Effect<number>
+  /** True while a deploy command or script runs on this Runner, which the drain lets finish past DrainLimit. */
+  readonly deployInFlight?: Effect.Effect<boolean>
   /** The kitman this Runner runs, so a refusal from an older Kitman mid-deploy does not downgrade it. */
   readonly version?: string
   /** The channel its Workspace follows now; `stable` when left out. */
@@ -92,8 +102,14 @@ export const runnerUpdater = (input: {
           switchNow
         }
 
+      const deployInFlight = input.deployInFlight ?? Effect.succeed(false)
+
       const idle = Effect.gen(function* () {
         while ((yield* input.inFlight) > 0) yield* Effect.sleep('1 second')
+      })
+
+      const deploysDone = Effect.gen(function* () {
+        while (yield* deployInFlight) yield* Effect.sleep('1 second')
       })
 
       // Interrupting it waits for a run of `meanwhile` under way.
@@ -101,8 +117,9 @@ export const runnerUpdater = (input: {
         Effect.forever(Effect.andThen(Effect.uninterruptible(meanwhile), Effect.sleep('1 second')))
       )
 
+      // After DrainLimit regular work hands over, while a running deploy command finishes unless told to switch now.
       yield* Effect.raceFirst(
-        idle.pipe(Effect.timeoutOrElse({ duration: DrainLimit, orElse: () => Effect.void })),
+        idle.pipe(Effect.timeoutOrElse({ duration: DrainLimit, orElse: () => deploysDone })),
         Deferred.await(switchNow)
       )
       yield* Fiber.interrupt(following)

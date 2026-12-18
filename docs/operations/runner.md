@@ -298,7 +298,7 @@ protocol change, Kitman sends the replica an `UpdateAvailable` signal when it co
 build is never offered, and neither is an older release, as an API task mid-deploy can serve. A Runner on a release
 candidate counts as older than its release, and one on a dev build (`X.Y.Z-N-gSHA`) as newer than X.Y.Z. The Runner then downloads
 that `kitman` and checks its sha256, checks that it starts, stops claiming, lets its work in flight finish for up to 5
-minutes, points `~/.local/bin/kitman` at the new version and exits non-zero, so its service restarts on it. Its exit
+minutes (and waits past that for any running deploy command unless told to switch now), points `~/.local/bin/kitman` at the new version and exits non-zero, so its service restarts on it. Its exit
 releases any Step still running, so a Runner takes it and an agent Step resumes from its last checkpoint; a Step without
 one starts again. A release offered while it drains joins that update: the Runner downloads and checks it during the
 drain, and switches once, to the newest. While it drains, its heartbeat reports the release it will switch to, when it
@@ -324,7 +324,7 @@ has checked that it still reads that protocol's replica-group calls and the bodi
 (`POST /v1/runners/:id/heartbeat`), replica heartbeat and replica stop. A Runner on a listed protocol may finish the work
 it holds: Kitman takes its runner and replica heartbeats, its replica's stop, and every Runner RPC call but `Claim`,
 which it refuses with 426. Those heartbeats keep `update_required` open. Refused a claim, the Runner stops claiming,
-lets its work in flight finish for up to 5 minutes, then installs the release `/v1/runner-release` names and exits
+lets its work in flight finish for up to 5 minutes (and until any running deploy command finishes), then installs the release `/v1/runner-release` names and exits
 onto it. Its exit releases any Step still running, so another Runner takes it. A Runner on an unlisted protocol is
 refused every call, so it installs that release at once. Its Steps stop at their next lease renewal and go back to
 Kitman when their leases expire. The list is empty while protocol 5 is current, because protocol 5 changed the work

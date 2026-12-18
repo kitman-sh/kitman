@@ -3619,6 +3619,85 @@ contract('Evidence against Postgres', () => {
       })
     )
 
+    it.live('shows an interrupted deploy command as stopped in the Run graph before its rerun succeeds', () =>
+      Effect.gen(function* () {
+        const { run: admitted, lease } = yield* commander()
+
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.recordActivity(lease, { name: 'command/run/command', attempt: 1, exit: journalSuccess(null) })
+          )
+        )
+        yield* startCommand(lease, 'run/command', { run: 'deploy', args: ['v1.4.0'] })
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+        const first = yield* claimCommand(admitted.id, true, 'user-1')
+
+        if (first === undefined) return yield* Effect.die('the deploy command was not offered')
+
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(first))))
+        expect(yield* settledAs(admitted.id, 'command/run/command')).toEqual(Exit.succeed({ status: 'interrupted' }))
+
+        const resumed = yield* run(
+          Effect.gen(function* () {
+            const store = yield* ProgramRunStore
+
+            for (let tries = 0; tries < 20; tries++) {
+              const claimed = yield* store.claimOrchestration({
+                workspaceId,
+                teamIds: [teamId],
+                runnerId,
+                runnerReplicaId: replica,
+                capacitySlot: 'slot-1',
+                idempotencyKey: createId(),
+                leaseDurationSeconds: 60
+              })
+
+              if (claimed === undefined) break
+
+              if (claimed.runId === admitted.id) return leaseOf(claimed)
+              yield* store.suspend(leaseOf(claimed))
+            }
+
+            return yield* Effect.die(`no resumed orchestration for ${admitted.id}`)
+          })
+        )
+
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.recordActivity(resumed, { name: 'command/run/command:2', attempt: 1, exit: journalSuccess(null) })
+          )
+        )
+        yield* startCommand(resumed, 'run/command:2', { run: 'deploy', args: ['v1.4.0'] })
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(resumed)))
+
+        const second = yield* claimCommand(admitted.id, true, 'user-1')
+
+        if (second === undefined) return yield* Effect.die('the rerun deploy command was not offered')
+
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.completeVerification(verificationLease(second), {
+              status: 'completed',
+              evidence: {
+                head: { revision: 'd'.repeat(40), tree: tree('deploy-rerun'), checks: [] },
+                commanded: exited
+              }
+            })
+          )
+        )
+
+        const shown = yield* run(Effect.flatMap(RunOperations, operations => operations.show(admitted.id)))
+        const nodes = shown.graph.columns.flat()
+
+        expect(nodes.find(node => node.id === 'command/run/command')).toMatchObject({
+          status: 'stopped',
+          outcome: 'interrupted'
+        })
+        expect(nodes.find(node => node.id === 'command/run/command:2')).toMatchObject({ status: 'succeeded' })
+      })
+    )
+
     it.live('is refused to a Run whose Loop was not granted run_command', () =>
       Effect.gen(function* () {
         const { lease } = yield* run(orchestrate(loopSlug, { repoBindingId: commandRepoBindingId }))

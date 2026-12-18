@@ -538,6 +538,40 @@ describe('runGraph', () => {
       ['verify:1', 'failed']
     ])
   })
+
+  test('shows an interrupted command as stopped with outcome interrupted, followed by its succeeded rerun', () => {
+    const graph = runGraph(running, [
+      {
+        kind: 'activity',
+        id: 'command/run/command',
+        name: 'command/run/command',
+        recordedAt: at(0),
+        ok: true,
+        outcome: 'interrupted',
+        launched: {
+          interrupted: true,
+          resolved: { at: at(2), ok: true },
+          verification: { id: 'ver-1', attempt: 1, status: 'completed', leased: false }
+        }
+      },
+      {
+        kind: 'activity',
+        id: 'command/run/command:2',
+        name: 'command/run/command:2',
+        recordedAt: at(3),
+        ok: true,
+        launched: {
+          resolved: { at: at(5), ok: true },
+          verification: { id: 'ver-2', attempt: 1, status: 'completed', leased: false }
+        }
+      }
+    ])
+
+    expect(graph.columns.flat().map(node => ({ id: node.id, status: node.status, outcome: node.outcome }))).toEqual([
+      { id: 'command/run/command', status: 'stopped', outcome: 'interrupted' },
+      { id: 'command/run/command:2', status: 'succeeded', outcome: undefined }
+    ])
+  })
 })
 
 const node = (name: string, status: RunGraphNode['status']): RunGraphNode => ({

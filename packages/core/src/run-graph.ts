@@ -53,7 +53,11 @@ export type RunGraphStep =
       readonly recordedAt: string
       readonly ok: boolean
       /** The Step its launch started, which ends when its deferred resolves; absent when the Activity is all of it. */
-      readonly launched?: Pick<Reached, 'resolved' | 'stoppedAt'> & { readonly verification?: ReachedVerification }
+      readonly launched?: Pick<Reached, 'resolved' | 'stoppedAt'> & {
+        readonly verification?: ReachedVerification
+        /** A command whose Runner stopped while it ran. */
+        readonly interrupted?: boolean
+      }
       /** How the defined Step's visit it records ended. */
       readonly outcome?: string
     }
@@ -143,8 +147,10 @@ const nodeOf = (run: Pick<Run, 'status'>, step: RunGraphStep): RunGraphNode => {
       name: step.name,
       kind: step.kind,
       status:
-        ended?.state ??
-        (launched.verification === undefined ? waitingState(run) : verificationState(launched.verification)),
+        launched.interrupted === true
+          ? 'stopped'
+          : (ended?.state ??
+            (launched.verification === undefined ? waitingState(run) : verificationState(launched.verification))),
       startedAt: step.recordedAt,
       ...endOf(step.recordedAt, ended?.at),
       ...(step.outcome === undefined ? undefined : { outcome: step.outcome }),

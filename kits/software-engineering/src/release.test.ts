@@ -3452,6 +3452,101 @@ describe("Release's Steps alone", () => {
         expect(ended((yield* ran('timed_out')).result)).toMatchObject({ _tag: 'DeployFailed', status: 'timed_out' })
       })
     ))
+
+  it('deploy: shows a cut-off and rerun when its Deploy reruns after a Runner stop, and fails only when the rerun fails', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const deployAt = (commands: {
+          readonly [step: string]:
+            | { readonly status: 'interrupted' }
+            | {
+                readonly status: 'exited'
+                readonly exitCode: number
+                readonly lastLine: string
+                readonly outputTail: string
+                readonly durationMs: number
+              }
+        }) =>
+          testLoop(deployLoop, {
+            input: { tag: 'v1.4.0', target: 'production', previous: 'v1.3.2' },
+            context: releaseContext,
+            commands
+          })
+
+        const reran = yield* deployAt({
+          'run/command': { status: 'interrupted' },
+          'run/command:2': {
+            status: 'exited',
+            exitCode: 0,
+            lastLine: 'kitman-deploy: deployed v1.4.0; /v1/health reports v1.4.0',
+            outputTail: 'kitman-deploy: deployed v1.4.0; /v1/health reports v1.4.0',
+            durationMs: 1000
+          }
+        })
+
+        const { stored, activities } = host()
+
+        const reranOutput = value(reran.result)
+
+        const succeeded = yield* releaseRun({
+          input: {},
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve' },
+          verifications: { 'gate/verify': { revision: 'gated-1', tree: 't1', passed: true, checks: [] } },
+          children: {
+            'deploy/deploy': {
+              status: reranOutput.status,
+              reason: reranOutput.reason,
+              tag: reranOutput.tag,
+              target: reranOutput.target
+            }
+          },
+          activities
+        })
+
+        expect(value(succeeded.result)).toMatchObject({
+          status: 'deployed',
+          tag: 'v1.4.0',
+          reason: 'v1.4.0; /v1/health reports v1.4.0 (rerun after its Runner stopped)'
+        })
+        expect(stored.find(item => item.kind === 'release_report')?.text).toContain('rerun after its Runner stopped')
+
+        const failedRerun = yield* deployAt({
+          'run/command': { status: 'interrupted' },
+          'run/command:2': {
+            status: 'exited',
+            exitCode: 1,
+            lastLine: 'kitman-deploy: failed /v1/health stayed 503',
+            outputTail: 'kitman-deploy: failed /v1/health stayed 503',
+            durationMs: 1000
+          }
+        })
+
+        const failedOutput = value(failedRerun.result)
+
+        const failed = yield* releaseRun({
+          input: {},
+          outputs: { 'notes/draft': drafted },
+          answers: { 'approve/ask': 'Approve' },
+          verifications: { 'gate/verify': { revision: 'gated-1', tree: 't1', passed: true, checks: [] } },
+          children: {
+            'deploy/deploy': {
+              status: failedOutput.status,
+              reason: failedOutput.reason,
+              tag: failedOutput.tag,
+              target: failedOutput.target
+            }
+          },
+          activities: host().activities
+        })
+
+        expect(value(failed.result)).toMatchObject({
+          status: 'deploy_failed',
+          tag: 'v1.4.0',
+          reason: '/v1/health stayed 503 (rerun after its Runner stopped)'
+        })
+      })
+    ))
 })
 
 describe('release in two halves', () => {

@@ -194,7 +194,7 @@ import {
   settingRows,
   settingVariables
 } from './runner-settings'
-import { RequiredRetryAfter, type RunnerUpdated, runnerUpdater } from './runner-update'
+import { isDeployWorkUnit, RequiredRetryAfter, type RunnerUpdated, runnerUpdater } from './runner-update'
 
 import {
   apiUrlFromEnv,
@@ -3540,6 +3540,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     )
 
     const activeSlots = new Set<string>()
+    const activeDeploySlots = new Set<string>()
     let claimsInFlight = 0
     let releaseChannel = runner.releaseChannel
 
@@ -3548,6 +3549,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       runnerId: input.runnerId,
       platform: process.platform,
       inFlight: Effect.sync(() => activeSlots.size + claimsInFlight),
+      deployInFlight: Effect.sync(() => activeDeploySlots.size > 0),
       ...(version === undefined ? undefined : { version }),
       releaseChannel: () => releaseChannel
     })
@@ -4143,14 +4145,22 @@ function startCanonicalHerdrRunnerCommand(input: {
                     .pipe(
                       Effect.tap(result =>
                         Effect.sync(() => {
-                          if (result.workUnit !== undefined) activeSlots.add(capacitySlot)
+                          if (result.workUnit !== undefined) {
+                            activeSlots.add(capacitySlot)
+
+                            if (isDeployWorkUnit(result.workUnit)) activeDeploySlots.add(capacitySlot)
+                          }
                         })
                       ),
                       Effect.ensuring(Effect.sync(() => (claimsInFlight -= 1))),
                       Effect.tapError(onProtocolRefusal)
                     )
                 }),
-              finished: () => Effect.sync(() => activeSlots.delete(capacitySlot)),
+              finished: () =>
+                Effect.sync(() => {
+                  activeSlots.delete(capacitySlot)
+                  activeDeploySlots.delete(capacitySlot)
+                }),
               heartbeatReplica: () =>
                 Effect.flatMap(Effect.all([stepProcesses.problems, diskProblems]), ([unreaped, disk]) =>
                   controlPlane.client.heartbeatRunner(input.runnerId, {

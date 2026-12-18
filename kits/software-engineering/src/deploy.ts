@@ -227,6 +227,9 @@ const scriptStatus = (exitCode: number, report: string) => {
 
 const detailLimit = 1000
 
+/** How many times a deploy command runs when its Runner stops mid-deploy (deploys are idempotent per release). */
+const maxDeployAttempts = 3
+
 /** The detail of the script's `kitman-deploy: <status> <detail>` line, or how it exited and its output's end. */
 const scriptDetail = (exitCode: number, report: string, outputTail: string) => {
   const reported = /^kitman-deploy: \S+ (.+)$/u.exec(report.trim())?.[1]?.trim()
@@ -234,6 +237,14 @@ const scriptDetail = (exitCode: number, report: string, outputTail: string) => {
   if (reported !== undefined && reported !== '') return reported.slice(0, detailLimit)
 
   return `The deploy command exited with exit code ${exitCode}: ${outputTail.trim().slice(-detailLimit)}`
+}
+
+const rerunDetail = (detail: string, cutOffs: number) => {
+  if (cutOffs === 0) return detail
+
+  const note = ` (rerun after its Runner stopped${cutOffs === 1 ? '' : ` ${cutOffs} times`})`
+
+  return `${detail.slice(0, detailLimit - note.length)}${note}`
 }
 
 const DeployWait = {
@@ -263,6 +274,7 @@ const reported = (
 /**
  * Runs the repository's approved command `deploy`, `.kitman/deploy` unless the repository approves another, as
  * `deploy <tag> [previous]` with `KITMAN_DEPLOY_TARGET` naming the target, with no agent; its exit code is the outcome.
+ * A deploy cut off because its Runner stopped runs again once a Runner is back, up to `maxDeployAttempts` attempts.
  * A repository with no such script reports its deploy with an Event instead, which it waits for.
  */
 export const ran = step('run', {
@@ -270,26 +282,29 @@ export const ran = step('run', {
   success: Schema.Union([Ran, Reported]),
   run: ({ tag, previous, target, ...wait }) =>
     Effect.gen(function* () {
-      const result = yield* command('command', {
-        run: 'deploy',
-        args: previous === undefined ? [tag] : [tag, previous],
-        env: { KITMAN_DEPLOY_TARGET: target },
-        timeout: '3 hours'
-      })
-
-      if (result.status === 'missing') return yield* reported('event', tag, target, wait)
-
-      if (result.status === 'interrupted')
-        return new Ran({
-          status: 'failed',
-          detail: 'Its Runner stopped while the deploy command ran; it did not run again'
+      for (let attempt = 1; attempt <= maxDeployAttempts; attempt++) {
+        const result = yield* command(attempt === 1 ? 'command' : `command:${attempt}`, {
+          run: 'deploy',
+          args: previous === undefined ? [tag] : [tag, previous],
+          env: { KITMAN_DEPLOY_TARGET: target },
+          timeout: '3 hours'
         })
 
-      const report = reportLine(result.lastLine, result.outputTail)
+        if (result.status === 'missing') return yield* reported('event', tag, target, wait)
+
+        if (result.status === 'interrupted') continue
+
+        const report = reportLine(result.lastLine, result.outputTail)
+
+        return new Ran({
+          status: scriptStatus(result.exitCode, report),
+          detail: rerunDetail(scriptDetail(result.exitCode, report, result.outputTail), attempt - 1)
+        })
+      }
 
       return new Ran({
-        status: scriptStatus(result.exitCode, report),
-        detail: scriptDetail(result.exitCode, report, result.outputTail)
+        status: 'failed',
+        detail: `Its Runner stopped while the deploy command ran on all ${maxDeployAttempts} attempts`
       })
     })
 })
