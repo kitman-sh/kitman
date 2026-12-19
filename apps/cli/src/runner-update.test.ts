@@ -3,9 +3,9 @@ import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as FileSystem from 'effect/FileSystem'
 import * as TestClock from 'effect/testing/TestClock'
-import { superviseReplica, type RunnerReplicaControl } from '@kitman/agent-runtime/runner-replica'
+import { superviseReplica, verificationPermits, type RunnerReplicaControl } from '@kitman/agent-runtime/runner-replica'
 import type { WorkUnit } from '@kitman/core'
-import { isDeployWorkUnit, RunnerUpdated, runnerUpdater } from './runner-update'
+import { holdsUpdateDrain, RunnerUpdated, runnerUpdater } from './runner-update'
 import { cliTest, fakeFetch, makeDir, runnerRelease, withFetch, writeText } from './test-support'
 
 const apiUrl = 'https://api.kitman.test'
@@ -317,7 +317,7 @@ describe('the Runner updater', () => {
             runnerId: 'runner-1',
             platform,
             inFlight: Effect.sync(() => inFlight),
-            deployInFlight: Effect.sync(() => deployInFlight)
+            checksInFlight: Effect.sync(() => deployInFlight)
           })
 
           const updating = yield* updater.update('v1.3.0').pipe(withFetch(machine.fetch), Effect.flip, Effect.forkChild)
@@ -347,6 +347,153 @@ describe('the Runner updater', () => {
       )
   )
 
+  it.effect(
+    'waits past the 5-minute drain limit for a running Verification however long its checks take, so it never starts over',
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          const machine = yield* installed(home, runnerRelease(apiUrl, 'v1.3.0'))
+          let checksInFlight = true
+
+          const updater = runnerUpdater({
+            apiUrl,
+            runnerId: 'runner-1',
+            platform,
+            inFlight: Effect.sync(() => (checksInFlight ? 1 : 0)),
+            checksInFlight: Effect.sync(() => checksInFlight)
+          })
+
+          const updating = yield* updater.update('v1.3.0').pipe(withFetch(machine.fetch), Effect.flip, Effect.forkChild)
+
+          for (let tries = 0; updater.claiming() && tries < 250; tries += 1) yield* settle
+
+          // A full suite at the candidate and the baseline outlasts the drain limit many times over.
+          yield* TestClock.adjust('45 minutes')
+          yield* settle
+          expect(updater.claiming()).toBe(false)
+          expect(yield* machine.linked).toBe(machine.old)
+          expect(updating.pollUnsafe()).toBeUndefined()
+
+          checksInFlight = false
+          yield* TestClock.adjust('1 second')
+          yield* settle
+
+          expect(yield* Fiber.join(updating)).toEqual(new RunnerUpdated({ version: 'v1.3.0' }))
+          expect(yield* machine.linked).toBe(machine.fresh)
+        })
+      )
+  )
+
+  it.effect(
+    'at the 5-minute drain limit hands back an agent Step an isolated Verification waits behind, then lets that Verification run to its end before switching',
+    () =>
+      cliTest(home =>
+        Effect.gen(function* () {
+          const machine = yield* installed(home, runnerRelease(apiUrl, 'v1.3.0'))
+
+          // SAFETY: partial verification WorkUnit fixture; the replica loop reads only its id, lease and kind.
+          const isolatedUnit = {
+            ...queuedUnit('checks-1'),
+            kind: 'verification',
+            checks: [],
+            isolated: true
+          } as WorkUnit
+
+          const queue: WorkUnit[] = [queuedUnit('agent-1'), isolatedUnit]
+          const permits = verificationPermits(Effect.succeed(2))
+          const claimed = new Set<string>()
+          const checks = new Set<string>()
+          const events: string[] = []
+          let checksPass = false
+
+          const updater = runnerUpdater({
+            apiUrl,
+            runnerId: 'runner-1',
+            platform,
+            inFlight: Effect.sync(() => claimed.size),
+            checksInFlight: Effect.sync(() => checks.size > 0)
+          })
+
+          const settled = (workUnitId: string, event: string) =>
+            Effect.sync(() => {
+              claimed.delete(workUnitId)
+              checks.delete(workUnitId)
+              events.push(`${event}:${workUnitId}`)
+            })
+
+          const control = (): RunnerReplicaControl => ({
+            heartbeatReplica: () => Effect.void,
+            claim: () =>
+              Effect.sync(() => {
+                const next = updater.claiming() ? queue.shift() : undefined
+
+                if (next !== undefined) claimed.add(next.id)
+
+                if (next !== undefined && holdsUpdateDrain(next)) checks.add(next.id)
+
+                return next === undefined ? {} : { workUnit: next }
+              }),
+            heartbeatWork: () => Effect.void,
+            complete: completion => settled(completion.workUnitId, 'completed'),
+            release: workUnitId => settled(workUnitId, 'released')
+          })
+
+          const execute = (unit: WorkUnit) =>
+            unit.kind === 'verification'
+              ? permits.isolated(
+                  Effect.sync(() => events.push(`started:${unit.id}`)).pipe(
+                    Effect.andThen(Effect.sleep('1 second').pipe(Effect.repeat({ until: () => checksPass }))),
+                    Effect.as({ status: 'failed' as const, failureSummary: 'checks failed' })
+                  )
+                )
+              : updater.handsOver(
+                  permits.shared(
+                    Effect.sync(() => events.push(`started:${unit.id}`)).pipe(Effect.andThen(Effect.never))
+                  )
+                )
+
+          const replica = yield* Effect.forkChild(
+            superviseReplica({ slots: ['slot-1', 'slot-2'], control, verifications: permits, executor: { execute } })
+          )
+
+          for (let tries = 0; claimed.size < 2 && tries < 250; tries += 1) yield* settle
+
+          expect(events).toEqual(['started:agent-1'])
+
+          const updating = yield* updater.update('v1.3.0').pipe(withFetch(machine.fetch), Effect.flip, Effect.forkChild)
+
+          for (let tries = 0; updater.claiming() && tries < 250; tries += 1) yield* settle
+
+          yield* TestClock.adjust('4 minutes')
+          yield* settle
+          expect(events).toEqual(['started:agent-1'])
+
+          yield* TestClock.adjust('1 minute')
+
+          for (let tries = 0; events.length < 3 && tries < 250; tries += 1) yield* settle
+
+          // The agent's permit frees as it stops, before its release reaches Kitman, so either can come first.
+          expect(events.toSorted()).toEqual(['released:agent-1', 'started:agent-1', 'started:checks-1'])
+
+          yield* TestClock.adjust('45 minutes')
+          yield* settle
+          expect(yield* machine.linked).toBe(machine.old)
+          expect(updating.pollUnsafe()).toBeUndefined()
+
+          checksPass = true
+          yield* TestClock.adjust('2 seconds')
+
+          for (let tries = 0; updating.pollUnsafe() === undefined && tries < 250; tries += 1) yield* settle
+
+          expect(events.at(-1)).toBe('completed:checks-1')
+          expect(events).toHaveLength(4)
+          expect(yield* Fiber.join(updating)).toEqual(new RunnerUpdated({ version: 'v1.3.0' }))
+          expect(yield* machine.linked).toBe(machine.fresh)
+          yield* Fiber.interrupt(replica)
+        })
+      )
+  )
+
   it.effect('switches at once when told to update now even while a deploy command runs', () =>
     cliTest(home =>
       Effect.gen(function* () {
@@ -357,7 +504,7 @@ describe('the Runner updater', () => {
           runnerId: 'runner-1',
           platform,
           inFlight: Effect.succeed(1),
-          deployInFlight: Effect.succeed(true)
+          checksInFlight: Effect.succeed(true)
         })
 
         const updating = yield* updater.update('v1.3.0').pipe(withFetch(machine.fetch), Effect.flip, Effect.forkChild)
@@ -384,19 +531,21 @@ describe('the Runner updater', () => {
         Effect.gen(function* () {
           const machine = yield* installed(home, runnerRelease(apiUrl, 'v1.3.0'))
 
-          // SAFETY: partial verification WorkUnit fixture; replica loop and isDeployWorkUnit read only id, lease, kind and command.
-          const deployUnit = (id: string, stepKey: string, findsOnly?: boolean) =>
+          // SAFETY: partial verification WorkUnit fixture; replica loop and holdsUpdateDrain read only id, lease, kind and command.
+          const deployUnit = (id: string, stepKey: string) =>
             ({
               ...queuedUnit(id),
               kind: 'verification',
               stepKey,
               checks: [],
-              command: findsOnly ? { run: 'deploy', findsOnly: true } : { run: 'deploy', args: ['v1.4.0', 'v1.3.2'] }
+              command: { run: 'deploy', args: ['v1.4.0', 'v1.3.2'] }
             }) as WorkUnit
 
-          expect(isDeployWorkUnit(deployUnit('deploy-1', 'run/command'))).toBe(true)
-          expect(isDeployWorkUnit(deployUnit('finds-only', 'run/command', true))).toBe(false)
-          expect(isDeployWorkUnit(queuedUnit('agent-1'))).toBe(false)
+          expect(holdsUpdateDrain(deployUnit('deploy-1', 'run/command'))).toBe(true)
+          // SAFETY: partial verification WorkUnit fixture; holdsUpdateDrain reads only its kind.
+          const checksUnit = { ...queuedUnit('checks-1'), kind: 'verification', checks: [] } as WorkUnit
+          expect(holdsUpdateDrain(checksUnit)).toBe(true)
+          expect(holdsUpdateDrain(queuedUnit('agent-1'))).toBe(false)
 
           const queue: WorkUnit[] = [deployUnit('deploy-1', 'run/command')]
           const running = new Set<string>()
@@ -410,7 +559,7 @@ describe('the Runner updater', () => {
               runnerId: 'runner-1',
               platform,
               inFlight: Effect.sync(() => running.size),
-              deployInFlight: Effect.sync(() => runningDeploys.size > 0)
+              checksInFlight: Effect.sync(() => runningDeploys.size > 0)
             })
 
             const control = (): RunnerReplicaControl => ({
@@ -419,7 +568,7 @@ describe('the Runner updater', () => {
                 Effect.sync(() => {
                   const next = updater.claiming() ? queue.shift() : undefined
 
-                  if (next !== undefined && isDeployWorkUnit(next)) runningDeploys.add(next.id)
+                  if (next !== undefined && holdsUpdateDrain(next)) runningDeploys.add(next.id)
 
                   return next === undefined ? {} : { workUnit: next }
                 }),

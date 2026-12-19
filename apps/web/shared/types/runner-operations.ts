@@ -91,7 +91,7 @@ export function runnerUpdateDrain(runner: Runner, options: KitmanDateOptions = {
     drain.waitingFor.length + others === 0 ? 'as soon as its last work stops' : 'once the Runs below finish'
 
   return {
-    text: `${runner.name} is draining to update to kitman ${drain.version}. It takes no new work, and switches ${switches}, or at ${until} at the latest.`,
+    text: `${runner.name} is draining to update to kitman ${drain.version}. It takes no new work, and switches ${switches}. A running Verification finishes first; an agent Step still running at ${until} goes back to the queue.`,
     waitingFor: drain.waitingFor.map(run => ({ runId: run.runId, label: drainWaitRunLabel(run) })),
     ...(others === 0 ? undefined : { others: `${otherRunsWords(others)} you cannot see` }),
     switchNow: !runner.container

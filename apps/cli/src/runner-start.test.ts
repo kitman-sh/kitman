@@ -1756,9 +1756,13 @@ describe('kitman runner start on herdr-core', () => {
               })
 
               expect(started.unit).toBe(
-                installedBeforeSlices(home).replace('[Service]\n', `[Service]\nSlice=${ownSlice}\n`)
+                installedBeforeSlices(home)
+                  .replace('[Service]\n', `[Service]\nSlice=${ownSlice}\n`)
+                  .replace('Restart=always\n', 'Restart=always\nTimeoutStopSec=infinity\n')
               )
               expect(started.calls).toEqual([
+                expect.stringContaining(' show '),
+                'systemctl --user daemon-reload',
                 expect.stringContaining(' show '),
                 'systemctl --user daemon-reload',
                 expect.stringContaining(' show '),
@@ -1825,7 +1829,12 @@ describe('kitman runner start on herdr-core', () => {
               active: true
             })
 
-            expect(started.calls).toEqual([expect.stringContaining(' show '), restart])
+            expect(started.calls).toEqual([
+              expect.stringContaining(' show '),
+              'systemctl --user daemon-reload',
+              expect.stringContaining(' show '),
+              restart
+            ])
           })
         )
     )
@@ -1893,7 +1902,7 @@ describe('kitman runner start on herdr-core', () => {
 
               expect(started.unit).toBe(definition(home))
               expect(started.outsideSlice?.fix).toContain('kitman runner install --runner runner-1')
-              expect(started.calls).toEqual([expect.stringContaining(' show ')])
+              expect(started.calls).toEqual([expect.stringContaining(' show '), expect.stringContaining(' show ')])
             })
           )
       )
@@ -1916,7 +1925,146 @@ describe('kitman runner start on herdr-core', () => {
               })
 
               expect(started.unit).toContain(`[Service]\nSlice=${ownSlice}\n`)
+              expect(started.unit).toContain('TimeoutStopSec=infinity\n')
               expect(started.outsideSlice?.fix).toContain(`systemctl --user cat ${unitName}`)
+              expect(started.calls).not.toContain(restart)
+            })
+          )
+      )
+
+    /**
+     * `kitman runner start` as its service, its unit file `unit`, until it first heartbeats: in its slice, or with the
+     * `/proc/self/cgroup` `cgroup` and systemd showing `shown` beside its fragment.
+     */
+    const startAsService = (
+      home: string,
+      unit: string,
+      options: { readonly cgroup?: string; readonly shown?: string } = {}
+    ) =>
+      Effect.gen(function* () {
+        const cgroupFile = `${home}/cgroup`
+        const unitFile = `${home}/.config/systemd/user/${unitName}`
+
+        yield* writeText(cgroupFile, `${options.cgroup ?? placements[1]?.cgroup}\n`)
+        yield* makeDir(`${home}/.config/systemd/user`, { recursive: true })
+        yield* writeText(unitFile, unit)
+
+        const services = fakeServiceManager('linux')
+        yield* services.manager.run('systemctl', ['--user', 'restart', unitName])
+        services.shown.set(
+          unitName,
+          `FragmentPath=${unitFile}\n${options.shown ?? `Slice=${ownSlice}\n${runsIn(ownSlice)}`}`
+        )
+        services.calls.length = 0
+        const core = makeFakeHerdrCore()
+        yield* storeRunnerCredential
+
+        const rpc = yield* fakeRunnerRpc(undefined)
+        const kitman = fakeKitman(withSettings(() => ({})))
+
+        const runner = yield* Effect.forkChild(
+          start(kitman.fetch, rpc.open).pipe(
+            onCore(core),
+            Effect.provideService(RunnerMachine, Effect.succeed(scopedMachine())),
+            Effect.provideService(RunnerProcCgroupFile, cgroupFile),
+            Effect.provideService(ServiceManager, services.manager)
+          )
+        )
+
+        yield* Effect.sleep('100 millis').pipe(
+          Effect.repeat({
+            until: () => kitman.calls.some(({ route }) => route === 'POST /v1/runners/runner-1/heartbeat'),
+            times: 400
+          })
+        )
+        yield* Fiber.interrupt(runner)
+
+        return { calls: services.calls, unit: yield* readText(unitFile) }
+      })
+
+    const withStopTimeout = (unit: string) => unit.replace(/\n$/u, '\nTimeoutStopSec=infinity\n')
+
+    it.live(
+      'started as its service in its slice from a unit with no stop timeout, it gives that unit one systemd never kills it on, without restarting',
+      () =>
+        cliTest(home =>
+          Effect.gen(function* () {
+            const started = yield* startAsService(home, namingItsSlice(home))
+
+            expect(started.unit).toBe(withStopTimeout(namingItsSlice(home)))
+            expect(started.calls).toContain('systemctl --user daemon-reload')
+            expect(started.calls).not.toContain(restart)
+          })
+        )
+    )
+
+    it.live(
+      'started as its service in its slice from a unit that sets its own stop timeout, it leaves that unit as it is',
+      () =>
+        cliTest(home =>
+          Effect.gen(function* () {
+            const unit = namingItsSlice(home).replace('[Service]\n', '[Service]\nTimeoutStopSec=2h\n')
+            const started = yield* startAsService(home, unit)
+
+            expect(started.unit).toBe(unit)
+            expect(started.calls).not.toContain('systemctl --user daemon-reload')
+          })
+        )
+    )
+
+    it.live(
+      'started from a unit that has its stop timeout but that systemd has not loaded since, it reloads it without restarting',
+      () =>
+        cliTest(home =>
+          Effect.gen(function* () {
+            const unit = withStopTimeout(namingItsSlice(home))
+
+            const started = yield* startAsService(home, unit, {
+              shown: `NeedDaemonReload=yes\nSlice=${ownSlice}\n${runsIn(ownSlice)}`
+            })
+
+            expect(started.unit).toBe(unit)
+            expect(started.calls).toContain('systemctl --user daemon-reload')
+            expect(started.calls).not.toContain(restart)
+          })
+        )
+    )
+
+    it.live(
+      'started from a unit whose continued assignment names a TimeoutStopSec variable, it still gives the unit its stop timeout',
+      () =>
+        cliTest(home =>
+          Effect.gen(function* () {
+            const unit = namingItsSlice(home).replace(
+              '[Service]\n',
+              '[Service]\nEnvironment=FIRST=1 \\\n  TimeoutStopSec=5\n'
+            )
+
+            const started = yield* startAsService(home, unit)
+
+            expect(started.unit).toBe(withStopTimeout(unit))
+          })
+        )
+    )
+
+    const unplaced = [
+      { systemd: 'runs this process as it', mainPid: process.pid, gets: true },
+      { systemd: 'runs another process as it', mainPid: process.pid + 1, gets: false }
+    ]
+
+    for (const { systemd, mainPid, gets } of unplaced)
+      it.live(
+        `started with no cgroup v2 placement while systemd ${systemd}, it ${gets ? 'gives' : 'leaves'} its unit ${gets ? 'a' : 'without a'} stop timeout`,
+        () =>
+          cliTest(home =>
+            Effect.gen(function* () {
+              const started = yield* startAsService(home, namingItsSlice(home), {
+                cgroup: '1:name=systemd:/',
+                shown: `MainPID=${mainPid}\nSlice=${ownSlice}\n`
+              })
+
+              expect(started.unit).toBe(gets ? withStopTimeout(namingItsSlice(home)) : namingItsSlice(home))
+              expect(started.calls.includes('systemctl --user daemon-reload')).toBe(gets)
               expect(started.calls).not.toContain(restart)
             })
           )

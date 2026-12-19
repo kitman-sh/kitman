@@ -1,6 +1,5 @@
 import { runCommand } from '@kitman/agent-runtime/command'
 import {
-  defaultDeployCommand,
   DefaultReleaseChannel,
   newerKitmanVersion,
   type ReleaseChannel,
@@ -16,6 +15,7 @@ import * as Data from 'effect/Data'
 import * as Deferred from 'effect/Deferred'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
 import * as Result from 'effect/Result'
 import { downloadManagedKitman, linkManagedKitman, servedKitmanRelease } from './managed-install'
@@ -40,8 +40,16 @@ const step =
 /** The control plane serves no release newer than this Runner's, as an API task mid-deploy can. */
 class NothingNewer extends Data.TaggedError('NothingNewer')<{ readonly reason: string }> {}
 
-/** Steps still running then resume elsewhere from their last checkpoint; those without one start again. */
+/**
+ * Agent Steps still running then resume elsewhere from their last checkpoint; those without one start again. A running
+ * Verification holds the drain past it, since a Verification cut off starts its checks over.
+ */
 const DrainLimit = '5 minutes'
+
+/** Work an update drain gave back to Kitman at DrainLimit. */
+type HandedOver = { readonly status: 'deferred' }
+
+const handedOver: HandedOver = { status: 'deferred' }
 
 /** How long a Runner that Kitman refuses for its client protocol waits after a failed update before trying again. */
 export const RequiredRetryAfter = Duration.minutes(10)
@@ -49,11 +57,8 @@ export const RequiredRetryAfter = Duration.minutes(10)
 /** How long a Runner offered a release waits to check again when the control plane serves none newer, as mid-deploy. */
 const OfferedRetryAfter = Duration.minutes(2)
 
-/** Whether this Work Unit runs a repository's deploy command or script, which an update drain lets finish past DrainLimit. */
-export const isDeployWorkUnit = (work: WorkUnit) =>
-  work.kind === 'verification' &&
-  (work.deploy?.runsScript === true ||
-    (work.command?.run === defaultDeployCommand.name && work.command.findsOnly !== true))
+/** Whether this Work Unit is a Verification, whose checks, command or deploy an update drain lets finish past DrainLimit. */
+export const holdsUpdateDrain = (work: WorkUnit) => work.kind === 'verification'
 
 /**
  * Updates a Runner's managed `kitman` when its control plane signals a new version: download and verify it, check that
@@ -66,14 +71,16 @@ export const runnerUpdater = (input: {
   readonly runnerId: string
   readonly platform: NodeJS.Platform
   readonly inFlight: Effect.Effect<number>
-  /** True while a deploy command or script runs on this Runner, which the drain lets finish past DrainLimit. */
-  readonly deployInFlight?: Effect.Effect<boolean>
+  /** True while a Verification runs on this Runner, which the drain lets finish past DrainLimit. */
+  readonly checksInFlight?: Effect.Effect<boolean>
   /** The kitman this Runner runs, so a refusal from an older Kitman mid-deploy does not downgrade it. */
   readonly version?: string
   /** The channel its Workspace follows now; `stable` when left out. */
   readonly releaseChannel?: () => ReleaseChannel | undefined
 }) => {
   let claiming = true
+  /** Done at a drain's DrainLimit: work run through `handsOver` goes back to Kitman then. */
+  let handOver = Deferred.makeUnsafe<void>()
   let updating = false
   let problems: readonly RunnerProblemReport[] = []
   let draining: { readonly report: RunnerUpdateDrainReport; readonly switchNow: Deferred.Deferred<void> } | undefined
@@ -102,14 +109,14 @@ export const runnerUpdater = (input: {
           switchNow
         }
 
-      const deployInFlight = input.deployInFlight ?? Effect.succeed(false)
+      const checksInFlight = input.checksInFlight ?? Effect.succeed(false)
 
       const idle = Effect.gen(function* () {
         while ((yield* input.inFlight) > 0) yield* Effect.sleep('1 second')
       })
 
-      const deploysDone = Effect.gen(function* () {
-        while (yield* deployInFlight) yield* Effect.sleep('1 second')
+      const checksDone = Effect.gen(function* () {
+        while (yield* checksInFlight) yield* Effect.sleep('1 second')
       })
 
       // Interrupting it waits for a run of `meanwhile` under way.
@@ -117,14 +124,23 @@ export const runnerUpdater = (input: {
         Effect.forever(Effect.andThen(Effect.uninterruptible(meanwhile), Effect.sleep('1 second')))
       )
 
-      // After DrainLimit regular work hands over, while a running deploy command finishes unless told to switch now.
+      const handBack = Effect.sync(() => Deferred.doneUnsafe(handOver, Exit.void))
+
+      // After DrainLimit agent Steps hand over, while a running Verification finishes unless told to switch now.
       yield* Effect.raceFirst(
-        idle.pipe(Effect.timeoutOrElse({ duration: DrainLimit, orElse: () => deploysDone })),
+        idle.pipe(Effect.timeoutOrElse({ duration: DrainLimit, orElse: () => Effect.andThen(handBack, checksDone) })),
         Deferred.await(switchNow)
       )
       yield* Fiber.interrupt(following)
       yield* meanwhile
     }).pipe(Effect.ensuring(Effect.sync(() => (draining = undefined))))
+
+  /** A drain that ends without switching lets this Runner claim again, and run what it claims to its end. */
+  const resumeClaiming = () => {
+    claiming = true
+
+    if (Deferred.isDoneUnsafe(handOver)) handOver = Deferred.makeUnsafe<void>()
+  }
 
   const channel = () => input.releaseChannel?.() ?? DefaultReleaseChannel
 
@@ -237,7 +253,7 @@ export const runnerUpdater = (input: {
           UpdateStepFailed: ({ step: failedStep, reason }) =>
             Effect.sync(() => {
               failed.add(version)
-              claiming = true
+              resumeClaiming()
               problems = [
                 {
                   code: 'update_failed',
@@ -268,7 +284,7 @@ export const runnerUpdater = (input: {
     const retryLater = (failedStep: string, reason: string) =>
       Effect.gen(function* () {
         requiredFailedAt = yield* Clock.currentTimeMillis
-        claiming = true
+        resumeClaiming()
 
         yield* Console.error(
           `Kitman refuses this Runner's client protocol, and updating kitman failed at the ${failedStep} step: ${reason}. Trying again in ${Duration.toMinutes(RequiredRetryAfter)} minutes.`
@@ -344,6 +360,12 @@ export const runnerUpdater = (input: {
     /** The drain for an update under way, which its heartbeat reports. */
     updateDrain: () => draining?.report,
     problems: () => problems,
+    /**
+     * Runs `work`, such as an agent Step, until a drain reaches DrainLimit, then gives it back to Kitman as deferred, so
+     * it resumes elsewhere from its last checkpoint while this Runner's Verifications finish.
+     */
+    handsOver: <A, E, R>(work: Effect.Effect<A, E, R>): Effect.Effect<A | HandedOver, E, R> =>
+      Effect.suspend(() => Effect.raceFirst(work, Effect.as(Deferred.await(handOver), handedOver))),
     update,
     cannotUpdate,
     updateRequired,

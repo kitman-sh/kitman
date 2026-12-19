@@ -547,7 +547,7 @@ describe('runBanner', () => {
           position: 5,
           reason: 'behind 4 Runs already in progress',
           updating:
-            'Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or until 2026-11-28 15:43 UTC'
+            'Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or, for agent Steps, until 2026-11-28 15:43 UTC'
         }
       ]
     })
@@ -556,7 +556,7 @@ describe('runBanner', () => {
       kind: 'queued',
       title: 'Waiting for a Runner to update',
       items: [
-        'program: Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or until 2026-11-28 15:43 UTC'
+        'program: Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or, for agent Steps, until 2026-11-28 15:43 UTC'
       ]
     })
   })

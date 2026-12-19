@@ -197,7 +197,7 @@ import {
   settingRows,
   settingVariables
 } from './runner-settings'
-import { isDeployWorkUnit, RequiredRetryAfter, type RunnerUpdated, runnerUpdater } from './runner-update'
+import { holdsUpdateDrain, RequiredRetryAfter, type RunnerUpdated, runnerUpdater } from './runner-update'
 
 import {
   apiUrlFromEnv,
@@ -232,6 +232,7 @@ import {
   pairCommand,
   restartRunnerService,
   runnerServiceIntoSlice,
+  runnerServiceStopTimeout,
   runnerServiceName,
   runnerServiceState,
   ServiceManager
@@ -2975,6 +2976,21 @@ const moveRunnerServiceIntoSlice = (runnerId: string) =>
     )
   })
 
+/**
+ * Gives a Runner service installed before it had a stop timeout the one it needs, so systemd never kills it mid-stop.
+ * `ownPid`: only when systemd runs this process as that service.
+ */
+const giveRunnerServiceStopTimeout = (runnerId: string, ownPid: number | undefined) =>
+  Effect.gen(function* () {
+    if ((yield* ServiceManager).platform !== 'linux') return
+
+    yield* runnerServiceStopTimeout(runnerServiceName(runnerId), ownPid === undefined ? {} : { ownPid }).pipe(
+      Effect.timeout('1 minute'),
+      Effect.flatMap(outcome => Effect.logInfo('runner_service_stop_timeout', { outcome })),
+      Effect.catch(error => Effect.logWarning('runner_service_stop_timeout_failed', { error: String(error) }))
+    )
+  })
+
 /** What the Runner's Docker says of where its containers go: `probe` asks it; tests substitute an answer. */
 export const RunnerDockerDaemon = Context.Reference<DockerProbe | 'probe'>('kitman/cli/RunnerDockerDaemon', {
   defaultValue: () => 'probe'
@@ -3234,6 +3250,10 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     // Where its own process and Verifications run, whether or not it can put Steps in its slice.
     const placement = runnerSlicePlacement(readBytes(yield* RunnerProcCgroupFile), input.runnerId)
+
+    // Without a cgroup v2 placement only systemd can say whether this process is the Runner's service.
+    if (placement !== 'outside_service')
+      yield* giveRunnerServiceStopTimeout(input.runnerId, placement === undefined ? process.pid : undefined)
 
     const outsideSlice =
       placement === 'service_outside_slice' ? yield* moveRunnerServiceIntoSlice(input.runnerId) : undefined
@@ -3591,7 +3611,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     )
 
     const activeSlots = new Set<string>()
-    const activeDeploySlots = new Set<string>()
+    const activeCheckSlots = new Set<string>()
     let claimsInFlight = 0
     let releaseChannel = runner.releaseChannel
 
@@ -3600,7 +3620,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       runnerId: input.runnerId,
       platform: process.platform,
       inFlight: Effect.sync(() => activeSlots.size + claimsInFlight),
-      deployInFlight: Effect.sync(() => activeDeploySlots.size > 0),
+      checksInFlight: Effect.sync(() => activeCheckSlots.size > 0),
       ...(version === undefined ? undefined : { version }),
       releaseChannel: () => releaseChannel
     })
@@ -4207,7 +4227,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                           if (result.workUnit !== undefined) {
                             activeSlots.add(capacitySlot)
 
-                            if (isDeployWorkUnit(result.workUnit)) activeDeploySlots.add(capacitySlot)
+                            if (holdsUpdateDrain(result.workUnit)) activeCheckSlots.add(capacitySlot)
                           }
                         })
                       ),
@@ -4218,7 +4238,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               finished: () =>
                 Effect.sync(() => {
                   activeSlots.delete(capacitySlot)
-                  activeDeploySlots.delete(capacitySlot)
+                  activeCheckSlots.delete(capacitySlot)
                 }),
               heartbeatReplica: () =>
                 Effect.flatMap(Effect.all([stepProcesses.problems, diskProblems]), ([unreaped, disk]) =>
@@ -4275,15 +4295,17 @@ function startCanonicalHerdrRunnerCommand(input: {
           const executeWork = (work: WorkUnit): ReturnType<WorkExecutor['execute']> => {
             switch (work.kind) {
               case 'orchestration':
-                return runKitProgram(work).pipe(Effect.provideContext(platform))
+                return updater.handsOver(runKitProgram(work)).pipe(Effect.provideContext(platform))
               case 'agent_step':
-                return verifications
-                  .shared(
-                    Effect.suspend(() => {
-                      stepSandboxes.set(work.id, live.sandbox)
+                return updater
+                  .handsOver(
+                    verifications.shared(
+                      Effect.suspend(() => {
+                        stepSandboxes.set(work.id, live.sandbox)
 
-                      return runAgentStep(work)
-                    })
+                        return runAgentStep(work)
+                      })
+                    )
                   )
                   .pipe(
                     Effect.ensuring(Effect.sync(() => stepSandboxes.delete(work.id))),

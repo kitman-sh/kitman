@@ -2575,7 +2575,7 @@ contract('Claiming the oldest Run first', () => {
 
         expect(yield* run(queuedOf(waiting))).toMatchObject([
           {
-            updating: `Runner "One-slot runner" is draining to update to kitman 0.14.2: it takes no work until ${loop} finishes, or until 2026-11-28 15:43 UTC`
+            updating: `Runner "One-slot runner" is draining to update to kitman 0.14.2: it takes no work until ${loop} finishes, or, for agent Steps, until 2026-11-28 15:43 UTC`
           }
         ])
       })
@@ -2811,7 +2811,7 @@ contract('Claiming the oldest Run first', () => {
       expect(yield* run(queuedOf(waiting))).toMatchObject([
         {
           updating:
-            'Runner "One-slot runner" is draining to update to kitman 0.14.2: it takes no work until 1 other Run finishes, or until 2026-11-28 15:43 UTC'
+            'Runner "One-slot runner" is draining to update to kitman 0.14.2: it takes no work until 1 other Run finishes, or, for agent Steps, until 2026-11-28 15:43 UTC'
         }
       ])
     })

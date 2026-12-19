@@ -170,9 +170,9 @@ describe('a Runner draining for an update', () => {
     expect(runnerStateTone(draining)).toBe('warning')
   })
 
-  test('says what it updates to, the Runs it waits for, when it switches at the latest, and offers to switch now', () => {
+  test('says what it updates to, the Runs it waits for, when its agent Steps hand over, and offers to switch now', () => {
     expect(runnerUpdateDrain(draining, { now: new Date(2026, 10, 28, 15, 20) })).toEqual({
-      text: 'mk-desktop is draining to update to kitman 1.1.0. It takes no new work, and switches once the Runs below finish, or at Nov 28, 3:43 PM at the latest.',
+      text: 'mk-desktop is draining to update to kitman 1.1.0. It takes no new work, and switches once the Runs below finish. A running Verification finishes first; an agent Step still running at Nov 28, 3:43 PM goes back to the queue.',
       waitingFor: [
         { runId: 'run-1', label: 'KIT-541 build' },
         { runId: 'run-2', label: 'release' }
@@ -193,7 +193,7 @@ describe('a Runner draining for an update', () => {
     })
 
     expect(runnerUpdateDrain(idle, { now: new Date(2026, 10, 28, 15, 20) })?.text).toBe(
-      'mk-desktop is draining to update to kitman 1.1.0. It takes no new work, and switches as soon as its last work stops, or at Nov 28, 3:43 PM at the latest.'
+      'mk-desktop is draining to update to kitman 1.1.0. It takes no new work, and switches as soon as its last work stops. A running Verification finishes first; an agent Step still running at Nov 28, 3:43 PM goes back to the queue.'
     )
     expect(runnerUpdateDrain(runner({}))).toBeUndefined()
   })
@@ -210,7 +210,7 @@ describe('a Runner draining for an update', () => {
     })
 
     expect(runnerUpdateDrain(hidden, { now: new Date(2026, 10, 28, 15, 20) })).toMatchObject({
-      text: 'mk-desktop is draining to update to kitman 1.1.0. It takes no new work, and switches once the Runs below finish, or at Nov 28, 3:43 PM at the latest.',
+      text: 'mk-desktop is draining to update to kitman 1.1.0. It takes no new work, and switches once the Runs below finish. A running Verification finishes first; an agent Step still running at Nov 28, 3:43 PM goes back to the queue.',
       waitingFor: [],
       others: '2 other Runs you cannot see'
     })

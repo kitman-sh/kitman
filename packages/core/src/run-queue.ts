@@ -185,7 +185,7 @@ export interface DrainWaitRun {
   readonly taskKey?: string
 }
 
-/** A Runner that takes no work while it drains for an update to `version`, at the latest until `until`. */
+/** A Runner that takes no work while it drains for an update to `version`; its agent Steps hand over at `until`, its Verifications finish. */
 export interface DrainingRunner {
   readonly name: string
   readonly version: string
@@ -458,7 +458,7 @@ export const updateDrainWords = (draining: readonly DrainingRunner[]) =>
 
       return waits.length === 0
         ? `${draining} it switches, by ${utcTime(runner.until)}`
-        : `${draining} ${listed(waits)} ${runner.waitingFor.length + others === 1 ? 'finishes' : 'finish'}, or until ${utcTime(runner.until)}`
+        : `${draining} ${listed(waits)} ${runner.waitingFor.length + others === 1 ? 'finishes' : 'finish'}, or, for agent Steps, until ${utcTime(runner.until)}`
     })
     .join('; ')
 

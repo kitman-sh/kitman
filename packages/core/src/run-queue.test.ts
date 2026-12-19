@@ -551,7 +551,7 @@ describe('work waiting while its Runners drain for an update', () => {
         ])
       })
     ).toBe(
-      'Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or until 2026-11-28 15:43 UTC'
+      'Runner "mk-desktop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build finishes, or, for agent Steps, until 2026-11-28 15:43 UTC'
     )
   })
 
@@ -570,7 +570,7 @@ describe('work waiting while its Runners drain for an update', () => {
         { name: 'ci', version: '0.14.2', until: '2026-11-28T15:50:00.000Z', waitingFor: [] }
       ])
     ).toBe(
-      'Runner "laptop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build and release finish, or until 2026-11-28 15:43 UTC; Runner "ci" is draining to update to kitman 0.14.2: it takes no work until it switches, by 2026-11-28 15:50 UTC'
+      'Runner "laptop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build and release finish, or, for agent Steps, until 2026-11-28 15:43 UTC; Runner "ci" is draining to update to kitman 0.14.2: it takes no work until it switches, by 2026-11-28 15:50 UTC'
     )
   })
 
@@ -589,7 +589,7 @@ describe('work waiting while its Runners drain for an update', () => {
         { name: 'ci', version: '0.14.2', until, waitingFor: [], othersWaitingFor: 1 }
       ])
     ).toBe(
-      'Runner "laptop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build and 2 other Runs finish, or until 2026-11-28 15:43 UTC; Runner "ci" is draining to update to kitman 0.14.2: it takes no work until 1 other Run finishes, or until 2026-11-28 15:43 UTC'
+      'Runner "laptop" is draining to update to kitman 0.14.2: it takes no work until KIT-541 build and 2 other Runs finish, or, for agent Steps, until 2026-11-28 15:43 UTC; Runner "ci" is draining to update to kitman 0.14.2: it takes no work until 1 other Run finishes, or, for agent Steps, until 2026-11-28 15:43 UTC'
     )
   })
 })
