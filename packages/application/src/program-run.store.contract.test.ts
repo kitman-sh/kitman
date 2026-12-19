@@ -18128,7 +18128,11 @@ contract('ProgramRunStore journal against Postgres', () => {
               })
           )
 
-          /** Holds `first` in a transaction until `act` waits on it, then takes `next` under a short lock_timeout. */
+          /**
+           * Holds `first` in a transaction until `act` waits on it, then takes `next` under a short lock_timeout. The
+           * holding transaction ends before heldWhile does, however the test ends, so a failure here cannot leave the
+           * Workspace's locks held for the tests after it.
+           */
           const heldWhile = <A, E>(
             first: (tx: Transaction) => Effect.Effect<unknown, Error>,
             next: (tx: Transaction) => Effect.Effect<unknown, Error>,
@@ -18136,9 +18140,10 @@ contract('ProgramRunStore journal against Postgres', () => {
           ) =>
             Effect.gen(function* () {
               const holderPid = yield* Deferred.make<number>()
-              const actWaits = yield* Deferred.make<void>()
+              const takeNext = yield* Deferred.make<boolean>()
 
-              const holding = yield* Effect.forkChild(
+              // Detached, so interrupting the test cannot abandon the transaction before it ends.
+              const holding = yield* Effect.forkDetach(
                 run(
                   withDb(db =>
                     db.transaction(tx =>
@@ -18150,32 +18155,60 @@ contract('ProgramRunStore journal against Postgres', () => {
 
                         yield* first(tx)
                         yield* Deferred.succeed(holderPid, backend?.pid ?? 0)
-                        yield* Deferred.await(actWaits)
-                        yield* tx.execute(sql`set local lock_timeout = '500ms'`)
-                        yield* next(tx)
+
+                        if (yield* Deferred.await(takeNext)) {
+                          yield* tx.execute(sql`set local lock_timeout = '500ms'`)
+                          yield* next(tx)
+                        }
                       })
                     )
                   )
                 )
               )
 
-              const pid = yield* Deferred.await(holderPid)
-              const acting = yield* Effect.forkChild(act)
+              const endHolding = Deferred.succeed(takeNext, false).pipe(Effect.andThen(Fiber.await(holding)))
 
-              yield* run(
-                withDb(db =>
-                  db
-                    .select({
-                      blocked: sql<boolean>`exists (select 1 from pg_stat_activity where ${pid}::int = any(pg_blocking_pids(pid)))`
-                    })
-                    .from(runs)
-                    .limit(1)
+              return yield* Effect.gen(function* () {
+                const pid = yield* Effect.raceFirst(
+                  Deferred.await(holderPid),
+                  Fiber.join(holding).pipe(
+                    Effect.andThen(Effect.die(new Error('heldWhile ended its transaction before holding first')))
+                  )
                 )
-              ).pipe(Effect.repeat({ until: ([row]) => row?.blocked === true, schedule: Schedule.spaced('20 millis') }))
-              yield* Deferred.succeed(actWaits, undefined)
-              yield* Fiber.join(holding)
 
-              return yield* Fiber.join(acting)
+                const acting = yield* Effect.forkChild(act)
+
+                const blocksAct = run(
+                  withDb(db =>
+                    db
+                      .select({
+                        blocked: sql<boolean>`exists (select 1 from pg_stat_activity where ${pid}::int = any(pg_blocking_pids(pid)))`
+                      })
+                      .from(runs)
+                      .limit(1)
+                  )
+                ).pipe(
+                  Effect.repeat({ until: ([row]) => row?.blocked === true, schedule: Schedule.spaced('20 millis') })
+                )
+
+                // While `act` waits on `first` it cannot finish, so finishing first means it never waited on it.
+                const waited = yield* Effect.raceFirst(
+                  Effect.as(blocksAct, true),
+                  Effect.as(Fiber.await(acting), false)
+                )
+
+                if (!waited) {
+                  yield* endHolding
+                  yield* Fiber.join(acting)
+
+                  return yield* Effect.die(new Error('act finished without waiting on the lock heldWhile holds'))
+                }
+
+                yield* Deferred.succeed(takeNext, true)
+                yield* Fiber.join(holding)
+
+                return yield* Fiber.join(acting)
+              }).pipe(Effect.ensuring(endHolding))
             })
 
           it.live(
