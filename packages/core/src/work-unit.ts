@@ -286,6 +286,8 @@ export const HeldConstraints = Schema.Struct({ added: Schema.Array(Schema.String
 export const ResolvedChecks = Schema.Union([
   Schema.Struct({
     checks: Schema.Array(RepositoryCheck).check(Schema.isMaxLength(50)),
+    /** Files the checks may keep beyond their logs, counted from the checks selected here. */
+    checkFiles: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     secretValues: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
     secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination))
   }),
@@ -623,6 +625,11 @@ export const VerificationWorkUnit = Schema.Struct({
   command: Schema.optionalKey(CommandWork),
   /** Runs with no other Verification beside it on its Runner process. */
   isolated: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * How many files its checks leave may be kept beyond their logs: the room the Run has under its file limit, less a
+   * log for each check at the head, at the baseline and run again. All of them when left out.
+   */
+  checkFiles: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   /** Hosts the Run's Team and RepoBinding allow, which the check's sandbox adds. */
   hosts: Schema.optionalKey(Schema.Array(NetworkHost)),
   storageOrigin: StorageOrigin

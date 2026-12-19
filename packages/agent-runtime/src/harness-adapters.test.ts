@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- runs the hook's sh command as agy does, with its payload
+import { execFileSync } from 'node:child_process'
 import { claudeSettings, claudeTools } from './harness-adapters.test-support'
 import type { MaterializedKitSetup } from './kit-setup-materializer'
 import { harnessTakesEffort, type AgentCapability } from '@kitman/core'
@@ -341,7 +343,7 @@ describe('harness adapters', () => {
       binary: 'agy',
       // gemini-4-neon rejects --effort, so effortArgs are omitted for it.
       args: ['--dangerously-skip-permissions', '--model', 'gemini-4-neon'],
-      env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: '300K', HOME: '/run/kitman' },
+      env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: '160K', HOME: '/run/kitman' },
       ownHome: {
         path: '/run/kitman',
         source: '/home/r',
@@ -380,7 +382,8 @@ describe('harness adapters', () => {
       {
         path: '/run/kitman/.gemini/antigravity-cli/settings.json',
         content: expect.stringContaining('"trustedWorkspaces":["/work/tree"]')
-      }
+      },
+      { path: '/run/kitman/.gemini/config/hooks.json', content: expect.stringContaining('kitman-bounded-reads') }
     ])
     const settingsFile = launch.files.find(file => file.path === '/run/kitman/.gemini/antigravity-cli/settings.json')
     expect(JSON.parse(String(settingsFile?.content))).toMatchObject({
@@ -389,7 +392,61 @@ describe('harness adapters', () => {
       allowNonWorkspaceAccess: true,
       enableTerminalSandbox: false,
       artifactReviewPolicy: 'always-proceed',
+      orchestrator: { planner: '', executor: 'Gemini Helium (High)' },
       trustedWorkspaces: ['/work/tree']
+    })
+  })
+
+  test('start an antigravity Orchestrator without --effort, which agy refuses for it', () => {
+    const adapter = harnessAdapter('antigravity')
+
+    if (adapter === undefined) throw new Error('missing antigravity')
+
+    const launch = resolveHarnessLaunch({
+      adapter,
+      model: 'gemini-pro-orchestrator-neon',
+      effort: 'high',
+      mcp,
+      configDir: '/run/kitman',
+      home: '/home/r',
+      workspace: '/work/tree'
+    })
+
+    expect(launch.args).toEqual(['--dangerously-skip-permissions', '--model', 'gemini-pro-orchestrator-neon'])
+  })
+
+  type ReadFileArgs = {
+    readonly Path: string
+    readonly StartLine?: number
+    readonly EndLine?: number
+    readonly ByteOffset?: number
+  }
+
+  test('bound an antigravity read_file without a range to 250 lines, and allow every other read', () => {
+    const adapter = harnessAdapter('antigravity')
+
+    if (adapter === undefined) throw new Error('missing antigravity')
+
+    const launch = resolveHarnessLaunch({ adapter, mcp, configDir: '/run/kitman', home: '/home/r' })
+    const hooks = launch.files.find(file => file.path === '/run/kitman/.gemini/config/hooks.json')
+    const handler = JSON.parse(String(hooks?.content))['kitman-bounded-reads'].PreToolUse[0]
+
+    const decide = (args: ReadFileArgs, lastUserInput = '') =>
+      JSON.parse(
+        execFileSync('sh', ['-c', handler.hooks[0].command], {
+          input: JSON.stringify({ hookEventName: 'PreToolUse', lastUserInput, toolCall: { name: 'read_file', args } })
+        }).toString()
+      )
+
+    expect(handler.matcher).toBe('^read_file$')
+    expect(decide({ Path: '/w/a.ts' })).toEqual({ decision: 'allow', overwrite: { StartLine: 1, EndLine: 250 } })
+    expect(decide({ Path: '/w/a.ts', StartLine: 900, EndLine: 950 })).toEqual({ decision: 'allow' })
+    expect(decide({ Path: '/w/a.ts', EndLine: 40 })).toEqual({ decision: 'allow' })
+    expect(decide({ Path: '/w/a.bin', ByteOffset: 4096 })).toEqual({ decision: 'allow' })
+    // A brief that quotes the arguments leaves the cap on.
+    expect(decide({ Path: '/w/a.ts' }, 'Pass {"StartLine": 1, "EndLine": 9}')).toEqual({
+      decision: 'allow',
+      overwrite: { StartLine: 1, EndLine: 250 }
     })
   })
 

@@ -64,6 +64,8 @@ describe('Kitman MCP Code Mode server', () => {
       'session_update',
       'ask',
       'skills',
+      'search_run_files',
+      'test_failures',
       'check_output',
       'attach_file'
     ])

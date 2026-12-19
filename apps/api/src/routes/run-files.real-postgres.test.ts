@@ -639,4 +639,63 @@ contract('Run Files read through the API', () => {
       }),
     60_000
   )
+
+  it.live(
+    'audits a search across Runs as a read, and refuses an invalid pattern',
+    () =>
+      Effect.gen(function* () {
+        const e = yield* seedWorkspace('e')
+        const asE = { cookie: e.owner.cookie }
+        const logId = createId()
+        const objectKey = `workspaces/${e.workspaceId}/runs/${e.runId}/files/${logId}`
+        objectKeys.push(objectKey)
+
+        // Empty, so the search needs no object store.
+        yield* inApp(
+          Effect.flatMap(KitmanDb, db =>
+            db.insert(runFiles).values({
+              id: logId,
+              workspaceId: e.workspaceId,
+              teamId: `${e.workspaceId}-team`,
+              runId: e.runId,
+              step: 'verify',
+              madeBy: 'check',
+              purpose: 'evidence',
+              name: 'test.log',
+              contentType: 'text/x-log',
+              kind: 'text',
+              byteSize: 0,
+              sha256: 'a'.repeat(64),
+              status: 'available',
+              objectKey,
+              slotExpiresAt: toDate(wallClockMillis())
+            })
+          )
+        )
+
+        const search = `/v1/workspaces/${e.workspaceId}/run-files/search`
+        const found = yield* call(app, `${search}?q=FAIL`, { headers: asE })
+
+        expect(found.status).toBe(200)
+        expect(json<JsonObject>(found.text)).toMatchObject({ matches: [], filesScanned: 1, hasMore: false })
+
+        const audited = yield* inApp(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({ entityType: auditEvents.entityType, metadata: auditEvents.metadataJson })
+              .from(auditEvents)
+              .where(and(eq(auditEvents.workspaceId, e.workspaceId), eq(auditEvents.action, 'run_file_read')))
+          )
+        )
+
+        expect(audited).toEqual([
+          { entityType: 'workspace', metadata: { search: true, fileIds: [], runIds: [], filesScanned: 1 } }
+        ])
+
+        const invalid = yield* call(app, `${search}?q=${encodeURIComponent('[unclosed')}&mode=regex`, { headers: asE })
+
+        expect(invalid.status).toBe(400)
+      }),
+    60_000
+  )
 })

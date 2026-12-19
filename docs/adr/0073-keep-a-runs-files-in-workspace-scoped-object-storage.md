@@ -1,6 +1,6 @@
 # Keep a Run's files in Workspace-scoped object storage
 
-- Status: Accepted
+- Status: Accepted, superseded in part by [ADR-0115](0115-store-run-files-compressed-and-search-them-across-runs.md)
 - Date: 2026-10-25
 - Amends: [ADR-0011](0011-use-effect-workflows-for-customer-hosted-workflow-orchestration.md) (raw logs stay out of Kitman unless a storage policy allows them: Run Files are that policy), [ADR-0050](0050-run-loops-as-effect-programs-on-runners.md) (a StepAttempt's Harness session is kept as a Run File), and the not yet landed ADR "Split the Runner RPC into replica, journal and capability groups" (its capability group gains the Run File procedures, additively)
 

@@ -5,14 +5,17 @@ import {
   journalEntryMaxBytes,
   type OrchestrationWorkUnit,
   type ProgramWorkUnit,
+  isStoredCompressed,
   RunFileRefused,
   runFileContentType,
+  type RunFileEncoding,
   type RunFilePartUrl,
   type RunFileRecord,
   type RunFileUpload,
   type RunJournal,
   type WorkDomain
 } from '@kitman/core'
+import { Compression, CompressionError, makeCompression } from '@kitman/core/compression'
 import { sha256Hasher } from '@kitman/core/crypto'
 import { needsDecisionCode } from '@kitman/core/needs-decision'
 import { type QuestionAdvice, questionAdvice } from '@kitman/core/question-recommendation'
@@ -190,6 +193,8 @@ export type ProgramCapabilities = {
     readonly contentType: string
     readonly byteSize: number
     readonly sha256: string
+    readonly encoding?: RunFileEncoding
+    readonly contentBytes?: number
   }) => Effect.Effect<{ readonly file: RunFileRecord; readonly upload?: RunFileUpload | undefined }, Error>
   readonly runFileParts: (request: {
     readonly fileId: string
@@ -716,7 +721,38 @@ const uploadParts = (
 
 type FileServices = FileSystem.FileSystem | HttpClient.HttpClient
 
-/** Hashes the file at `path`, uploads it straight to storage and completes it; its status says whether Kitman kept it. */
+type StoredForm = {
+  readonly path: string
+  readonly byteSize: number
+  readonly encoding?: { readonly encoding: RunFileEncoding; readonly contentBytes: number }
+}
+
+/** The file as Kitman stores it: text as framed zstd in a temporary file, which readers decompress at any offset. */
+const storedForm = (path: string, contentType: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const byteSize = Number((yield* fs.stat(path)).size)
+
+    if (byteSize === 0 || !isStoredCompressed(contentType)) return { path, byteSize } satisfies StoredForm
+
+    const compression = Option.getOrElse(yield* Effect.serviceOption(Compression), () => makeCompression())
+    const compressed = yield* fs.makeTempFileScoped({ prefix: 'kitman-run-file-' })
+    let contentBytes = 0
+
+    yield* fs.stream(path).pipe(
+      Stream.tap(chunk => Effect.sync(() => (contentBytes += chunk.byteLength))),
+      compression.zstd.compressFramed(),
+      Stream.run(fs.sink(compressed))
+    )
+
+    return {
+      path: compressed,
+      byteSize: Number((yield* fs.stat(compressed)).size),
+      encoding: { encoding: 'zstd', contentBytes }
+    } satisfies StoredForm
+  })
+
+/** Hashes the file at `path` as stored, uploads it straight to storage and completes it; its status says whether Kitman kept it. */
 export const uploadRunFile = (
   files: RunFileClient,
   file: { readonly step: string; readonly name: string; readonly path: string; readonly caption?: string | undefined }
@@ -724,31 +760,32 @@ export const uploadRunFile = (
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const contentType = runFileContentType(file.name)
-    const byteSize = Number((yield* fs.stat(file.path)).size)
+    const stored: StoredForm = yield* storedForm(file.path, contentType)
     const hash = sha256Hasher()
 
-    yield* Stream.runForEach(fs.stream(file.path), chunk => Effect.sync(() => hash.update(chunk)))
+    yield* Stream.runForEach(fs.stream(stored.path), chunk => Effect.sync(() => hash.update(chunk)))
 
     const { file: slotted, upload } = yield* files.createRunFile({
       step: file.step,
       name: file.name,
       ...(file.caption === undefined ? undefined : { caption: file.caption }),
       contentType,
-      byteSize,
-      sha256: hash.digest('hex')
+      byteSize: stored.byteSize,
+      sha256: hash.digest('hex'),
+      ...stored.encoding
     })
 
     if (upload === undefined) return slotted
 
     return yield* upload.kind === 'single'
-      ? readRange(file.path, 0, byteSize).pipe(
+      ? readRange(stored.path, 0, stored.byteSize).pipe(
           Effect.flatMap(body => put(upload, contentType, body)),
           Effect.andThen(files.completeRunFile({ fileId: slotted.id }))
         )
-      : Effect.flatMap(uploadParts(files, file.path, contentType, slotted.id, upload), parts =>
+      : Effect.flatMap(uploadParts(files, stored.path, contentType, slotted.id, upload), parts =>
           files.completeRunFile({ fileId: slotted.id, parts })
         )
-  })
+  }).pipe(Effect.scoped)
 
 /** Reads and hashes a file the program wrote, uploads it straight to storage, and keeps it on the Run. */
 const keepFile = (
@@ -759,7 +796,7 @@ const keepFile = (
   Effect.gen(function* () {
     const kept = yield* uploadRunFile(files, { step, name: path.split('/').at(-1) ?? path, path, caption }).pipe(
       Effect.catch(cause =>
-        isPlatformError(cause)
+        isPlatformError(cause) || Schema.is(CompressionError)(cause)
           ? Effect.fail(new StepFailed({ step, reason: `Could not read ${path}: ${cause.message}` }))
           : requested(step, Effect.fail(cause))
       )

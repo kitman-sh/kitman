@@ -2572,7 +2572,7 @@ contract('Runner RPC group against Postgres', () => {
   )
 
   it.live(
-    "selects a verification's checks from the Profile its Runner read, with the values of the Secrets they name",
+    "selects a verification's checks from the Profile its Runner read, with the values of the Secrets they name and room for their logs",
     () =>
       Effect.gen(function* () {
         const mine = yield* claimedRun(`${id}-profile-checks`, true)
@@ -2619,6 +2619,7 @@ contract('Runner RPC group against Postgres', () => {
           yield* mine.as(mine.rpc.ResolveChecks({ lease, profile: { file: 'kitman.config.ts', checks } }))
         ).toEqual({
           checks,
+          checkFiles: 200 - 3 * checks.length,
           secretValues: { CHECK_TOKEN: 'check-token-value' },
           secretDestinations: { CHECK_TOKEN: { scope: 'team', hosts: ['proxy.example.test'], version: 'v1' } }
         })

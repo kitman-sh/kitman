@@ -2592,7 +2592,8 @@ const operationSpecs: readonly OperationSpec[] = [
     parameters: ['runId', 'request'],
     namespacePath: ['runs', 'fileUrls'],
     tags: ['runs'],
-    summary: 'Short-lived download links to available Run Files, by id, valid for 15 minutes. Each call is audited.'
+    summary:
+      'Short-lived download links to available Run Files, by id, valid for 15 minutes. A link with `encoding: "zstd"` downloads the file as stored, framed zstd; read a text file’s content with `readFile`. Each call is audited.'
   },
   {
     name: 'readRunFile',
@@ -2609,6 +2610,22 @@ const operationSpecs: readonly OperationSpec[] = [
     tags: ['runs'],
     summary:
       'Remove an available Run File for everyone, with an optional `note` saying why; the Run keeps who removed it and when, and Kitman deletes its bytes. Audited.'
+  },
+  {
+    name: 'searchRunFiles',
+    parameters: ['workspaceId', 'search'],
+    namespacePath: ['runs', 'searchFiles'],
+    tags: ['runs'],
+    summary:
+      'Search available text Run Files across Runs in the Workspace by text or regex, filtered by Task, Run, Loop, check name, status and time; returns file, line, byte offset and web link. A page holds `limit` matches (the deployment’s page size, 50 by default, without one) and stops early, with `stoppedBy`, once it has read as much as one request may; pass `nextCursor` as `cursor` to go on. Each call is audited.'
+  },
+  {
+    name: 'listCheckTestFailures',
+    parameters: ['workspaceId', ['options', false]],
+    namespacePath: ['runs', 'testFailures'],
+    tags: ['runs'],
+    summary:
+      'Query failed tests across Runs from JUnit reports and check output: which tests failed, how often, since when, and links to recent Run Files.'
   },
   {
     name: 'listRunners',

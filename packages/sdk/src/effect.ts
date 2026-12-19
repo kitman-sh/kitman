@@ -211,6 +211,8 @@ import type {
   RunDriftDismiss,
   RunFileList,
   RunFileRemoveRequest,
+  CheckTestFailuresResult,
+  RunFileSearchResult,
   RunFileText,
   RunFileTextRequest,
   RunFileUrls,
@@ -3762,6 +3764,30 @@ export class KitmanEffectClient {
     )
   }
 
+  /** Searches available text Run Files across Runs in the Workspace by text or regex. */
+  searchRunFiles(
+    workspaceId: string,
+    search: RunFileSearchOptions
+  ): Effect.Effect<RunFileSearchResult, KitmanClientError> {
+    return this.request(
+      'searchRunFiles',
+      `/workspaces/${segment(workspaceId)}/run-files/search${runFileSearchQuery(search)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** Aggregates failed tests across Runs so retrospectives can query which tests failed, how often and since when. */
+  listCheckTestFailures(
+    workspaceId: string,
+    options: CheckTestFailuresOptions = {}
+  ): Effect.Effect<CheckTestFailuresResult, KitmanClientError> {
+    return this.request(
+      'listCheckTestFailures',
+      `/workspaces/${segment(workspaceId)}/checks/test-failures${checkTestFailuresQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
   /** The Marketplace's Kits, Loops and Kits, each with its state in the Workspace, or in `options.teamId`. */
   listMarketplace(
     workspaceId: string,
@@ -5113,6 +5139,34 @@ export type TranscriptReadOptions = { readonly after?: number; readonly before?:
 
 export type TranscriptSearchOptions = { readonly q: string; readonly limit?: number }
 
+export type RunFileSearchOptions = {
+  readonly q: string
+  readonly mode?: 'text' | 'regex'
+  readonly caseSensitive?: boolean
+  readonly task?: string
+  readonly runId?: string
+  readonly loop?: string
+  readonly check?: string
+  readonly status?: string
+  readonly since?: string
+  readonly until?: string
+  readonly name?: string
+  readonly limit?: number
+  readonly cursor?: string
+}
+
+export type CheckTestFailuresOptions = {
+  readonly task?: string
+  readonly runId?: string
+  readonly loop?: string
+  readonly check?: string
+  readonly repoBindingId?: string
+  readonly test?: string
+  readonly since?: string
+  readonly until?: string
+  readonly limit?: number
+}
+
 export type MarketplaceListOptions = {
   readonly teamId?: string
   readonly q?: string
@@ -5131,6 +5185,50 @@ function marketplaceQuery({ teamId, q, kind }: MarketplaceListOptions): string {
 
 function transcriptSearchQuery({ q, limit }: TranscriptSearchOptions): string {
   return `?${new URLSearchParams({ q, ...(limit === undefined ? undefined : { limit: String(limit) }) })}`
+}
+
+function runFileSearchQuery(input: RunFileSearchOptions): string {
+  const entries: readonly (readonly [string, string | number | boolean | undefined])[] = [
+    ['q', input.q],
+    ['mode', input.mode],
+    ['caseSensitive', input.caseSensitive],
+    ['task', input.task],
+    ['runId', input.runId],
+    ['loop', input.loop],
+    ['check', input.check],
+    ['status', input.status],
+    ['since', input.since],
+    ['until', input.until],
+    ['name', input.name],
+    ['limit', input.limit],
+    ['cursor', input.cursor]
+  ]
+
+  const search = new URLSearchParams()
+
+  for (const [key, value] of entries) if (value !== undefined) search.set(key, String(value))
+
+  return `?${search.toString()}`
+}
+
+function checkTestFailuresQuery(input: CheckTestFailuresOptions): string {
+  const entries: readonly (readonly [string, string | number | undefined])[] = [
+    ['task', input.task],
+    ['runId', input.runId],
+    ['loop', input.loop],
+    ['check', input.check],
+    ['repoBindingId', input.repoBindingId],
+    ['test', input.test],
+    ['since', input.since],
+    ['until', input.until],
+    ['limit', input.limit]
+  ]
+
+  const search = new URLSearchParams()
+
+  for (const [key, value] of entries) if (value !== undefined) search.set(key, String(value))
+
+  return search.size === 0 ? '' : `?${search.toString()}`
 }
 
 function transcriptQuery({ after, before, limit }: TranscriptReadOptions): string {

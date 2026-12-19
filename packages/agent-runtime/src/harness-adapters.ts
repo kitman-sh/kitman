@@ -211,10 +211,12 @@ export type HarnessAdapter = {
     readonly copies: readonly string[]
     readonly directories?: readonly string[]
   }
+  /** Files every launch writes under the config directory, by their path there. */
+  readonly configFiles?: Readonly<Record<string, string>>
   /** Its settings file under the config directory, with the worktree in `trustKey`, which it otherwise asks to trust. */
   readonly settings?: {
     readonly path: string
-    readonly values: Readonly<Record<string, string | boolean>>
+    readonly values: Readonly<Record<string, string | boolean | Readonly<Record<string, string>>>>
     readonly trustKey: string
   }
   /** What a sandboxed attempt keeps under its config directory, for a harness that writes to its home, which is read-only there. */
@@ -243,6 +245,29 @@ type HarnessMcp =
    * with its own environment and expands no variable in the file, so the server's entry names none.
    */
   | { readonly kind: 'config_dir_file'; readonly path: string; readonly inheritsEnv?: true }
+
+/**
+ * https://antigravity.google/docs/hooks: a `read_file` without a range reads 800 lines, which every later request
+ * sends again, so it reads 250 and the agent reads on where it needs to. Only an argument is an unescaped key: the
+ * same word in the payload's prompt has its quotes escaped. agy 1.5.29 denies a call whose hook prints no `decision`,
+ * though the docs say it allows it.
+ */
+const antigravityHooks = JSON.stringify({
+  'kitman-bounded-reads': {
+    PreToolUse: [
+      {
+        matcher: '^read_file$',
+        hooks: [
+          {
+            type: 'command',
+            command: `if grep -q -E '[{,][[:space:]]*"(StartLine|EndLine|ByteOffset)"[[:space:]]*:'; then echo '{"decision":"allow"}'; else echo '{"decision":"allow","overwrite":{"StartLine":1,"EndLine":250}}'; fi`,
+            timeout: 5
+          }
+        ]
+      }
+    ]
+  }
+})
 
 export const HarnessAdapters: readonly HarnessAdapter[] = [
   {
@@ -501,10 +526,12 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     // It signs in with Google through Code Assist.
     providerHosts: ['cloudcode-pa.googleapis.com', 'oauth2.googleapis.com'],
     effortArgs: ['--effort', '{effort}'],
-    effortUnsupportedModels: ['gemini-4-neon'],
+    // Orchestrator takes its planner's and executor's effort from its settings.
+    effortUnsupportedModels: ['gemini-4-neon', 'gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator'],
     autoPermissionArgs: ['--dangerously-skip-permissions'],
-    // Override the default auto-compaction threshold so Antigravity Steps keep up to 300K tokens of context.
-    env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: '300K' },
+    // Every request sends the whole context again, so compacting at 160K keeps a Step of a hundred requests from sending
+    // 300K with each.
+    env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: '160K' },
     // Its config, skills, plugins, MCP servers, rules and sessions are all under `~/.gemini`, and it reads skills in
     // `~/.agents/skills` too; nothing moves them. A Step gets its own of both, holding the Run's Kit setup, while its
     // login stays in the OS keyring. It shows its first-run setup without the onboarding it records.
@@ -524,13 +551,17 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
         enableTerminalSandbox: false,
         artifactReviewPolicy: 'always-proceed',
         showTips: false,
-        showFeedbackSurvey: false
+        showFeedbackSurvey: false,
+        // https://antigravity.google/docs/models#orchestrator: an Orchestrator model plans, and Gemini Helium does
+        // the searching, editing and testing.
+        orchestrator: { planner: '', executor: 'Gemini Helium (High)' }
       },
       trustKey: 'trustedWorkspaces'
     },
     // https://antigravity.google/docs/mcp: a server's `timeoutSeconds` bounds its connection and each tool call.
     mcp: { kind: 'config_dir_file', path: '.gemini/config/mcp_config.json', inheritsEnv: true },
     mcpToolTimeout: { kind: 'server_field', field: 'timeoutSeconds', unit: 's' },
+    configFiles: { '.gemini/config/hooks.json': antigravityHooks },
     // https://antigravity.google/docs/skills
     skills: { kind: 'found', root: '.agents/skills' },
     // The conversation it resumes is a database beside the transcript, so a retry starts afresh.
@@ -724,8 +755,25 @@ export function resolveHarnessLaunch(input: LaunchInput): HarnessLaunch {
 
   return flagProbedLaunch(
     input.adapter,
-    settingsLaunch(input, ownHomeLaunch(input, globalConfigLaunch(input, sandboxHomeLaunch(input, effortful))))
+    configFilesLaunch(
+      input,
+      settingsLaunch(input, ownHomeLaunch(input, globalConfigLaunch(input, sandboxHomeLaunch(input, effortful))))
+    )
   )
+}
+
+function configFilesLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch {
+  const files = input.adapter.configFiles
+
+  if (files === undefined) return launch
+
+  return {
+    ...launch,
+    files: [
+      ...launch.files,
+      ...Object.entries(files).map(([path, content]) => ({ path: `${input.configDir}/${path}`, content }))
+    ]
+  }
 }
 
 function settingsLaunch(input: LaunchInput, launch: HarnessLaunch): HarnessLaunch {

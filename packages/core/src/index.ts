@@ -72,6 +72,8 @@ export * from './tokens'
 
 export * from './test-report'
 
+export * from './check-log'
+
 export * from './parallel-output'
 
 export * from './external-effect'

@@ -8,11 +8,13 @@ import {
   parallelCommandOutput,
   parallelFailureOfLine,
   printedNotReported,
+  isStoredCompressed,
   runFileContentType,
   testDigest,
   testOutcomes,
   isTestReportName,
   verificationNetworkAllowlist,
+  makeCheckLogNormalizer,
   redactCredentials,
   redactedOutputTail,
   type AgentSandboxPolicy,
@@ -174,9 +176,6 @@ const checkTimeout = '30 minutes'
 
 /** The capability procedures a check's files are kept through, under its verification's lease. */
 export type CheckRunFiles = Pick<RunnerRpcClient, 'createRunFile' | 'runFileParts' | 'completeRunFile'>
-
-/** How many files a verification's checks leave in `KITMAN_RUN_FILES_DIR` are kept, their logs aside. */
-const checkFilesPerVerification = 50
 
 /** A checkout's Postgres; on macOS srt its checks reach it through the Runner's socket in `socketDir`. */
 type CheckDatabase = CheckPostgres & { readonly socketDir?: string }
@@ -581,14 +580,15 @@ const regularFiles = (dir: string) =>
     )
   })
 
-const redactedCopy = (from: string, to: string) =>
+const redactedCopy = (from: string, to: string, options: { readonly normalizeLog?: boolean } = {}) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
+    const normalize = (options.normalizeLog ?? true) ? makeCheckLogNormalizer() : (line: string) => line
 
     yield* fs.stream(from).pipe(
       Stream.decodeText,
       Stream.splitLines,
-      Stream.map(line => `${redactCredentials(line)}\n`),
+      Stream.map(line => `${redactCredentials(normalize(line))}\n`),
       Stream.encodeText,
       Stream.run(fs.sink(to))
     )
@@ -604,23 +604,35 @@ const keptCheckFileContentTypes = new Set([
   'text/html',
   'text/plain',
   'text/x-log',
+  'application/xml',
+  'text/xml',
+  'application/json',
+  'application/x-ndjson',
+  'text/csv',
   'application/pdf',
   'application/zip',
   'application/gzip',
+  'application/zstd',
   'application/x-tar'
 ])
 
-/** Only file types Kitman's Run Files store accepts; skips JUnit XML and other disallowed artifacts before RPC. */
+/** File types a check can keep as Run Files, including JUnit XML and structured JSON/NDJSON/CSV results. */
 const isKeepableCheckFile = (name: string) => keptCheckFileContentTypes.has(runFileContentType(name))
 
 /**
  * Keeps, as Run Files under the verification's lease, each check's redacted output as `<check>.log` and what it left
- * in its `KITMAN_RUN_FILES_DIR`, the baseline's names prefixed so they don't take the head's. A file Kitman does not
- * keep leaves the check's result as it is.
+ * in its `KITMAN_RUN_FILES_DIR` (including JUnit XML and structured check results), the baseline's names prefixed so
+ * they don't take the head's. At most `checkFiles` files beyond the logs are kept, so every log fits the Run's file
+ * limit. A file Kitman does not keep leaves the check's result as it is.
  */
-const checkFileKeeper = (work: VerificationWorkUnit, runFiles: CheckRunFiles, storage: HttpClient.HttpClient) => {
+const checkFileKeeper = (
+  work: VerificationWorkUnit,
+  runFiles: CheckRunFiles,
+  storage: HttpClient.HttpClient,
+  checkFiles?: number
+) => {
   const files = rpcRunFiles(runFiles, programLease(work))
-  let left = checkFilesPerVerification
+  let left = checkFiles
 
   const keep = (name: string, path: string) =>
     uploadRunFile(files, { step: work.stepKey, name, path }).pipe(
@@ -636,20 +648,37 @@ const checkFileKeeper = (work: VerificationWorkUnit, runFiles: CheckRunFiles, st
     readonly filesDir: string
   }) =>
     Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
       const log = `${input.output}.log`
-      const taken = (yield* regularFiles(input.filesDir)).filter(isKeepableCheckFile).slice(0, left)
+      const keepable = (yield* regularFiles(input.filesDir)).filter(isKeepableCheckFile)
+      const taken = left === undefined ? keepable : keepable.slice(0, Math.max(0, left))
 
-      left -= taken.length
+      if (left !== undefined) left = Math.max(0, left - taken.length)
       yield* redactedCopy(input.output, log)
 
-      const kept = yield* Effect.forEach(
-        [[`${input.check}.log`, log] as const, ...taken.map(name => [name, path.join(input.filesDir, name)] as const)],
-        ([name, from]) => keep(`${input.prefix}${name}`, from)
+      const staged = yield* Effect.forEach(taken, name =>
+        Effect.gen(function* () {
+          const source = path.join(input.filesDir, name)
+          const contentType = runFileContentType(name)
+
+          if (!isStoredCompressed(contentType)) return [name, source] as const
+
+          // Redact credentials in kept text/XML/JSON artifacts without altering XML/JSON formatting.
+          const copy = yield* fs.makeTempFileScoped({ prefix: 'kitman-check-file-' })
+          yield* redactedCopy(source, copy, { normalizeLog: contentType === 'text/x-log' })
+
+          return [name, copy] as const
+        })
+      )
+
+      const kept = yield* Effect.forEach([[`${input.check}.log`, log] as const, ...staged], ([name, from]) =>
+        keep(`${input.prefix}${name}`, from)
       )
 
       return kept.flat()
     }).pipe(
+      Effect.scoped,
       Effect.catch(error =>
         Effect.as(Effect.logWarning('check_run_files_not_kept', `${input.check}: ${error.message}`), [])
       )
@@ -2338,12 +2367,13 @@ const keepCommandLog = (
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const log = `${output}.log`
+    const normalize = makeCheckLogNormalizer()
 
     yield* fs.stream(output).pipe(
       Stream.decodeText,
       redactingSecrets(secretValues),
       Stream.splitLines,
-      Stream.map(line => `${redactCredentials(line)}\n`),
+      Stream.map(line => `${redactCredentials(normalize(line))}\n`),
       Stream.encodeText,
       Stream.run(fs.sink(log))
     )
@@ -2750,7 +2780,12 @@ export const verificationExecutor =
             const keep =
               input.runFiles === undefined
                 ? undefined
-                : checkFileKeeper(work, input.runFiles.client, input.runFiles.storage)
+                : checkFileKeeper(
+                    work,
+                    input.runFiles.client,
+                    input.runFiles.storage,
+                    resolved.checkFiles ?? work.checkFiles
+                  )
 
             const keeper = (prefix: string) => (keep === undefined ? undefined : { keep, prefix })
 

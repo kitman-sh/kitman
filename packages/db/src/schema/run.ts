@@ -585,6 +585,8 @@ export type RunFilePurpose = 'evidence' | 'checkpoint'
 
 export type RunFileKind = 'image' | 'video' | 'html' | 'text' | 'other'
 
+export type RunFileEncoding = 'zstd'
+
 export type RunFileStatus = 'uploading' | 'available' | 'rejected' | 'refused' | 'removing' | 'removed' | 'expired'
 
 /** An immutable file a Run keeps in object storage under `workspaces/<workspace>/runs/<run>/files/<id>`. */
@@ -607,8 +609,11 @@ export const runFiles = pgTable(
     caption: text('caption'),
     contentType: text('content_type').notNull(),
     kind: text('kind').$type<RunFileKind>().notNull(),
+    /** The stored object's bytes and digest, which the quota counts; `content_bytes` is what an encoded one holds. */
     byteSize: bigint('byte_size', { mode: 'number' }).notNull(),
     sha256: text('sha256').notNull(),
+    encoding: text('encoding').$type<RunFileEncoding>(),
+    contentBytes: bigint('content_bytes', { mode: 'number' }),
     status: text('status').$type<RunFileStatus>().notNull(),
     reason: text('reason'),
     refusedLimit: bigint('refused_limit', { mode: 'number' }),
@@ -639,7 +644,11 @@ export const runFiles = pgTable(
       'run_files_status_check',
       sql`${table.status} IN ('uploading', 'available', 'rejected', 'refused', 'removing', 'removed', 'expired')`
     ),
-    check('run_files_byte_size_check', sql`${table.byteSize} >= 0`)
+    check('run_files_byte_size_check', sql`${table.byteSize} >= 0`),
+    check(
+      'run_files_encoding_check',
+      sql`(${table.encoding} IS NULL AND ${table.contentBytes} IS NULL) OR (${table.encoding} = 'zstd' AND ${table.contentBytes} >= 0)`
+    )
   ]
 )
 

@@ -1,6 +1,9 @@
 import {
+  type CheckTestFailuresResult,
+  isStoredCompressed,
   type QuestionOption,
   recommendationProblem,
+  type RunFileSearchResult,
   splitEntriesProblem,
   type SplitEntry,
   runFileContentType,
@@ -15,6 +18,7 @@ import {
   type StepFailedChecks,
   type StepOutputSubmissionResult
 } from '@kitman/core'
+import { makeCompression, sniffCompression } from '@kitman/core/compression'
 import { sha256Hasher } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
@@ -310,6 +314,42 @@ const failure = (text: string): CallToolResult => ({ content: [{ type: 'text', t
 
 const text = (value: string): CallToolResult => ({ content: [{ type: 'text', text: value }] })
 
+const SearchRunFilesArguments: JsonObject = {
+  type: 'object',
+  properties: {
+    q: { type: 'string', minLength: 1, description: 'Text or regex pattern to search for across Run Files.' },
+    mode: { type: 'string', enum: ['text', 'regex'], description: 'Search mode: literal text (default) or regex.' },
+    caseSensitive: { type: 'boolean', description: 'Match case-sensitively (false by default).' },
+    task: { type: 'string', description: 'Filter by Task id or key (e.g. KIT-42).' },
+    runId: { type: 'string', description: 'Filter by Run id.' },
+    loop: { type: 'string', description: 'Filter by Loop id.' },
+    check: { type: 'string', description: 'Filter by check name (e.g. test, platform-quality).' },
+    status: { type: 'string', description: 'Filter by check status (passed, failed) or Run status.' },
+    since: { type: 'string', description: 'Only search files created at or after this ISO timestamp.' },
+    until: { type: 'string', description: 'Only search files created at or before this ISO timestamp.' },
+    name: { type: 'string', description: 'Filter by substring of the Run File name.' },
+    limit: { type: 'integer', minimum: 1, description: 'Maximum matches to return.' },
+    cursor: { type: 'string', description: 'Pagination cursor from a previous search.' }
+  },
+  required: ['q'],
+  additionalProperties: false
+}
+
+const TestFailuresArguments: JsonObject = {
+  type: 'object',
+  properties: {
+    task: { type: 'string', description: 'Filter by Task id or key.' },
+    runId: { type: 'string', description: 'Filter by Run id.' },
+    loop: { type: 'string', description: 'Filter by Loop id.' },
+    check: { type: 'string', description: 'Filter by check name.' },
+    test: { type: 'string', description: 'Filter by substring of the test name.' },
+    since: { type: 'string', description: 'Only include failures at or after this ISO timestamp.' },
+    until: { type: 'string', description: 'Only include failures at or before this ISO timestamp.' },
+    limit: { type: 'integer', minimum: 1, description: 'Maximum failing test summaries to return.' }
+  },
+  additionalProperties: false
+}
+
 const SkillsArguments: JsonObject = {
   type: 'object',
   properties: {
@@ -577,6 +617,101 @@ export function registerStepTools(
       )
   )
 
+  server.registerTool(
+    'search_run_files',
+    {
+      description:
+        'Search Run Files across Runs in this Workspace by text or regex, filtered by Task, Run, Loop, check name, status and time. Returns file, line number, matched line and link.',
+      inputSchema: adapt(SearchRunFilesArguments),
+      outputSchema: adapt(AnyResult),
+      annotations: { readOnlyHint: true, idempotentHint: true }
+    },
+    args =>
+      run(
+        Effect.gen(function* () {
+          const q = RuntimeType.isString(args.q) ? args.q : ''
+
+          if (q.length === 0) return failure('Provide a non-empty search query `q`.')
+
+          const params = new URLSearchParams({ q })
+
+          for (const key of ['mode', 'task', 'runId', 'loop', 'check', 'status', 'since', 'until', 'name', 'cursor']) {
+            const value = args[key]
+
+            if (RuntimeType.isString(value) && value.length > 0) params.set(key, value)
+          }
+
+          if (args.caseSensitive === true) params.set('caseSensitive', 'true')
+
+          if (RuntimeType.isNumber(args.limit) && Number.isInteger(args.limit) && args.limit >= 1)
+            params.set('limit', String(args.limit))
+
+          const result = yield* request<RunFileSearchResult>(`/run-files/search?${params.toString()}`)
+
+          const summary = [
+            ...(result.matches.length === 0
+              ? [`No matches across ${result.filesScanned} file${result.filesScanned === 1 ? '' : 's'}.`]
+              : result.matches.map(hit => `${hit.file.name}:${hit.lineNumber} (${hit.link}): ${hit.line}`)),
+            ...(result.stoppedBy === undefined
+              ? []
+              : ['This search stopped after reading as much as one request may; more files remain.']),
+            ...(result.hasMore && result.nextCursor !== undefined
+              ? [`More matches remain (nextCursor: ${result.nextCursor}).`]
+              : [])
+          ].join('\n')
+
+          return {
+            content: [{ type: 'text', text: summary }],
+            structuredContent: result
+          }
+        })
+      )
+  )
+
+  server.registerTool(
+    'test_failures',
+    {
+      description:
+        'Query failed tests across Runs from JUnit reports and check output: which tests failed, how often and since when.',
+      inputSchema: adapt(TestFailuresArguments),
+      outputSchema: adapt(AnyResult),
+      annotations: { readOnlyHint: true, idempotentHint: true }
+    },
+    args =>
+      run(
+        Effect.gen(function* () {
+          const params = new URLSearchParams()
+
+          for (const key of ['task', 'runId', 'loop', 'check', 'test', 'since', 'until']) {
+            const value = args[key]
+
+            if (RuntimeType.isString(value) && value.length > 0) params.set(key, value)
+          }
+
+          if (RuntimeType.isNumber(args.limit) && Number.isInteger(args.limit) && args.limit >= 1)
+            params.set('limit', String(args.limit))
+
+          const suffix = params.size === 0 ? '' : `?${params.toString()}`
+          const result = yield* request<CheckTestFailuresResult>(`/test-failures${suffix}`)
+
+          const summary =
+            result.failures.length === 0
+              ? 'No test failures matched.'
+              : result.failures
+                  .map(
+                    item =>
+                      `${item.checkName} | ${item.testName}: ${item.failureCount} failure${item.failureCount === 1 ? '' : 's'} across ${item.runCount} Run${item.runCount === 1 ? '' : 's'} since ${item.firstFailedAt} (${item.latestLink})`
+                  )
+                  .join('\n')
+
+          return {
+            content: [{ type: 'text', text: summary }],
+            structuredContent: result
+          }
+        })
+      )
+  )
+
   if (input.fileRoots === undefined) return
 
   const unreadable = (path: string) => () => new StepToolRequestError({ message: `Could not read ${path}.` })
@@ -631,6 +766,7 @@ export function registerStepTools(
         return yield* new StepToolRequestError({ message: `Storage refused the download (${response.status}).` })
 
       const body = response.body
+      const downloaded = `${file}.download`
 
       yield* (
         body === null
@@ -639,7 +775,13 @@ export function registerStepTools(
               evaluate: () => body,
               onError: () => new StepToolRequestError({ message: 'The download broke off.' })
             })
-      ).pipe(Stream.run(fs.sink(file)))
+      ).pipe(Stream.run(fs.sink(downloaded)))
+
+      // Kitman stores a check's log as zstd; the agent searches it as text.
+      if (sniffCompression(yield* readRange(downloaded, 0, 4)) === 'zstd') {
+        yield* fs.stream(downloaded).pipe(makeCompression().zstd.decompressStream, Stream.run(fs.sink(file)))
+        yield* fs.remove(downloaded)
+      } else yield* fs.rename(downloaded, file)
 
       return file
     }).pipe(Effect.mapError(error => new StepToolRequestError({ message: error.message })))
@@ -745,10 +887,10 @@ export function registerStepTools(
       })
     })
 
-  const upload = (path: string, file: RunFileRecord, target: RunFileUpload) =>
+  const upload = (path: string, file: RunFileRecord, target: RunFileUpload, fallbackSize: number) =>
     target.kind === 'single'
       ? Effect.as(
-          Effect.flatMap(readRange(path, 0, file.byteSize), body => put(target, body)),
+          Effect.flatMap(readRange(path, 0, file.byteSize ?? fallbackSize), body => put(target, body)),
           undefined
         )
       : Effect.forEach(target.parts, part =>
@@ -783,22 +925,49 @@ export function registerStepTools(
           const real = yield* attachable(path)
           const fs = yield* FileSystem.FileSystem
           const name = (yield* Path.Path).basename(real)
-          const byteSize = Number((yield* fs.stat(real).pipe(Effect.mapError(unreadable(path)))).size)
+          const contentType = runFileContentType(name)
+          const rawSize = Number((yield* fs.stat(real).pipe(Effect.mapError(unreadable(path)))).size)
+
+          let uploadPath = real
+          let byteSize = rawSize
+          let encoding: { readonly encoding: 'zstd'; readonly contentBytes: number } | undefined
+
+          if (rawSize > 0 && isStoredCompressed(contentType)) {
+            const compressed = yield* fs
+              .makeTempFileScoped({ prefix: 'kitman-attach-' })
+              .pipe(Effect.mapError(unreadable(path)))
+
+            let contentBytes = 0
+
+            yield* fs.stream(real).pipe(
+              Stream.tap(chunk => Effect.sync(() => (contentBytes += chunk.byteLength))),
+              makeCompression().zstd.compressFramed(),
+              Stream.run(fs.sink(compressed)),
+              Effect.mapError(unreadable(path))
+            )
+
+            uploadPath = compressed
+            byteSize = Number((yield* fs.stat(compressed).pipe(Effect.mapError(unreadable(path)))).size)
+            encoding = { encoding: 'zstd', contentBytes }
+          }
+
           const hash = sha256Hasher()
 
-          yield* Stream.runForEach(fs.stream(real), chunk => Effect.sync(() => hash.update(chunk))).pipe(
+          yield* Stream.runForEach(fs.stream(uploadPath), chunk => Effect.sync(() => hash.update(chunk))).pipe(
             Effect.mapError(unreadable(path))
           )
 
           const slotted = yield* slot(name, {
             name,
             ...(RuntimeType.isString(args.caption) ? { caption: args.caption } : undefined),
-            contentType: runFileContentType(name),
+            contentType,
             byteSize,
-            sha256: hash.digest('hex')
+            sha256: hash.digest('hex'),
+            ...encoding
           })
 
-          const parts = slotted.upload === undefined ? undefined : yield* upload(real, slotted.file, slotted.upload)
+          const parts =
+            slotted.upload === undefined ? undefined : yield* upload(uploadPath, slotted.file, slotted.upload, byteSize)
 
           const kept =
             slotted.upload === undefined
@@ -814,13 +983,13 @@ export function registerStepTools(
           return {
             content: [
               {
-                type: 'text',
+                type: 'text' as const,
                 text: `Kept ${name} on the Run as ${kept.kind} file ${kept.id}. Cite it in your Output as {"runFile": "${kept.id}"}.`
               }
             ],
             structuredContent: { runFile: kept.id, kind: kept.kind }
           }
-        })
+        }).pipe(Effect.scoped)
       )
   )
 }

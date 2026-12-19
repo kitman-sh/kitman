@@ -369,4 +369,10 @@ describe('Content-Disposition attachment', () => {
     )
     expect(attachment('"\r\n;')).toBe(`attachment; filename="download"; filename*=UTF-8''download`)
   })
+
+  it('makes a header value a response can carry for a name past Latin-1', () => {
+    const value = attachment('テスト結果 🧪.log')
+
+    expect(new Headers({ 'content-disposition': value }).get('content-disposition')).toBe(value)
+  })
 })

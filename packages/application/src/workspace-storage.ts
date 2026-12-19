@@ -158,7 +158,8 @@ export const useStorage = (tx: Transaction, input: LedgerChange) =>
     return changeLedger(tx, input.workspaceId, { [used]: atLeastZero(sql`${workspaceStorage[used]} + ${input.bytes}`) })
   })
 
-const freeStorage = (tx: Transaction, input: LedgerChange) => {
+/** Stops counting bytes, such as a removed or expired file's while its object waits to be deleted. */
+export const freeStorage = (tx: Transaction, input: LedgerChange) => {
   const { used } = columns[input.purpose]
 
   return changeLedger(tx, input.workspaceId, { [used]: atLeastZero(sql`${workspaceStorage[used]} - ${input.bytes}`) })
@@ -259,7 +260,10 @@ const retainedDisposals = (tx: Transaction, workspaceId: string) =>
     )
   )
 
-/** Zeroes the disposals of files retention already expired, answering the bytes the worker would have freed. */
+/**
+ * Zeroes the disposals of files retention expired while expiry still held their bytes until the worker deleted them,
+ * answering those bytes; expiry now frees them at once (ADR-0115).
+ */
 const reclaimRetained = (tx: Transaction, workspaceId: string) =>
   Effect.gen(function* () {
     const locked = yield* tx
@@ -481,15 +485,15 @@ export const expireRunFiles = (db: KitmanDbValue, now: Date) =>
               .where(pastRetention(workspaceId, days, now))
               .returning({ objectKey: runFiles.objectKey, byteSize: runFiles.byteSize })
 
+            // An expired file stops counting now, not once its object is deleted.
             yield* markForDisposal(
               tx,
-              expiring.map(file => ({
-                workspaceId,
-                objectKey: file.objectKey,
-                bytes: file.byteSize,
-                purpose: 'run_file'
-              }))
+              expiring.map(file => ({ workspaceId, objectKey: file.objectKey, bytes: 0, purpose: 'run_file' }))
             )
+
+            const freed = expiring.reduce((total, file) => total + file.byteSize, 0)
+
+            if (freed > 0) yield* freeStorage(tx, { workspaceId, purpose: 'run_file', bytes: freed })
           })
         ),
       { discard: true }

@@ -13,6 +13,7 @@ import {
   ResolveSpec,
   ResourceName,
   RunFilePartUrl,
+  RunFileEncodings,
   RunFileRecord,
   RunFileRefused,
   RunFileUpload,
@@ -1064,7 +1065,9 @@ export class RunnerRunFileRpcs extends RpcGroup.make(
       caption: Schema.optional(Schema.String),
       contentType: Schema.String,
       byteSize: Schema.Int,
-      sha256: Schema.String
+      sha256: Schema.String,
+      encoding: Schema.optional(Schema.Literals(RunFileEncodings)),
+      contentBytes: Schema.optional(Schema.Int)
     },
     success: Schema.Struct({ file: RunFileRecord, upload: Schema.optional(RunFileUpload) }),
     error: Schema.Union([RunnerRpcError, RunFileRefused])

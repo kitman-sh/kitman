@@ -78,11 +78,24 @@ export { gitlabTokenPageUrl } from './integration'
 
 export { transcriptEnd } from './transcript'
 
-export { formatBytes, maxRunFileRetentionDays, storageLimitWords } from './storage'
+export { formatBytes, maxRunFileRetentionDays, runFileStorageWords, storageLimitWords } from './storage'
 
-export { isRunFileRefusalReason, runFileRefusalWords } from './run-file'
+export { alignCheckLogColumns } from './check-log'
 
-export type { WorkspaceStorageSaved, WorkspaceStorageSettings } from './storage'
+export { isRunFileRefusalReason, RunFileSearchModes, runFileContentBytes, runFileRefusalWords } from './run-file'
+
+export type {
+  CheckTestFailureSample,
+  CheckTestFailuresQuery,
+  CheckTestFailuresResult,
+  CheckTestFailureSummary,
+  RunFileSearchMatch,
+  RunFileSearchMode,
+  RunFileSearchQuery,
+  RunFileSearchResult
+} from './run-file'
+
+export type { RunFileStorageBreakdown, WorkspaceStorageSaved, WorkspaceStorageSettings } from './storage'
 
 export { baseBranchLayerWords, isBranchName } from './target-branch'
 

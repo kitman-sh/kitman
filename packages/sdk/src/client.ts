@@ -51,6 +51,8 @@ import {
   type RunWaitOptions,
   type TranscriptReadOptions,
   type TranscriptSearchOptions,
+  type RunFileSearchOptions,
+  type CheckTestFailuresOptions,
   type MarketplaceListOptions,
   type InboxListOptions,
   type LoopScopeOptions,
@@ -266,6 +268,8 @@ import type {
   RunDrift,
   RunFileList,
   RunFileRemoveRequest,
+  CheckTestFailuresResult,
+  RunFileSearchResult,
   RunFileText,
   RunFileTextRequest,
   RunFileUrls,
@@ -1964,6 +1968,14 @@ export class KitmanClient {
 
   searchTranscripts(workspaceId: string, search: TranscriptSearchOptions): Promise<TranscriptSearchResult> {
     return this.run(this.effectClient.searchTranscripts(workspaceId, search))
+  }
+
+  searchRunFiles(workspaceId: string, search: RunFileSearchOptions): Promise<RunFileSearchResult> {
+    return this.run(this.effectClient.searchRunFiles(workspaceId, search))
+  }
+
+  listCheckTestFailures(workspaceId: string, options: CheckTestFailuresOptions = {}): Promise<CheckTestFailuresResult> {
+    return this.run(this.effectClient.listCheckTestFailures(workspaceId, options))
   }
 
   listMarketplace(workspaceId: string, options: MarketplaceListOptions = {}): Promise<MarketplaceList> {

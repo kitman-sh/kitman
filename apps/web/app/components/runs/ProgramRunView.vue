@@ -257,7 +257,9 @@ const route = useRoute()
 const router = useRouter()
 
 const tab = computed<string>({
-  get: () => tabs.value.find(item => item.value === route.query.tab)?.value ?? (planFirst.value ? 'plan' : 'steps'),
+  get: () =>
+    tabs.value.find(item => item.value === route.query.tab)?.value ??
+    (RuntimeType.isString(route.query.file) ? 'files' : planFirst.value ? 'plan' : 'steps'),
   set: value =>
     router.replace({
       query: {

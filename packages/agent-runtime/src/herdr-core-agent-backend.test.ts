@@ -14,7 +14,10 @@ import { tmpdir } from 'node:os'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { afterAll, describe, expect, it } from '@effect/vitest'
+import * as Clock from 'effect/Clock'
 import * as Deferred from 'effect/Deferred'
+import * as Duration from 'effect/Duration'
+import * as Exit from 'effect/Exit'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
@@ -319,6 +322,50 @@ const runnerEnvironment = (): Record<string, string> =>
 const claudeLoginNames = harnessAdapter('claude')?.loginSecrets ?? []
 
 const sentTexts = (core: FakeCore) => callsTo(core, 'terminal.send').map(params => params.text)
+
+/**
+ * The test's TestClock, telling when the next sleep of a given length starts and how it ends, so a test adjusts the
+ * clock only once the backend waits on it.
+ */
+const sleepWatchingClock = TestClock.testClockWith(testClock =>
+  Effect.sync(() => {
+    const watches: { readonly millis: number; readonly sleep: SleepWatch }[] = []
+
+    const clock: Clock.Clock = {
+      ...testClock,
+      sleep: duration =>
+        Effect.suspend(() => {
+          const watch = watches.find(candidate => candidate.millis === Duration.toMillis(duration))
+
+          if (watch === undefined) return testClock.sleep(duration)
+
+          watches.splice(watches.indexOf(watch), 1)
+
+          const { sleep } = watch
+
+          return Effect.andThen(Deferred.succeed(sleep.started, undefined), testClock.sleep(duration)).pipe(
+            Effect.onExit(exit => Effect.sync(() => (sleep.outcome = Exit.isSuccess(exit) ? 'elapsed' : 'cut_short')))
+          )
+        })
+    }
+
+    return {
+      clock,
+      next: (millis: number) => {
+        const sleep: SleepWatch = { started: Deferred.makeUnsafe<void>(), outcome: undefined }
+
+        watches.push({ millis, sleep })
+
+        return sleep
+      }
+    }
+  })
+)
+
+type SleepWatch = {
+  readonly started: Deferred.Deferred<void>
+  outcome: 'elapsed' | 'cut_short' | undefined
+}
 
 const stops = (core: FakeCore) =>
   core.calls.flatMap(call =>
@@ -1925,26 +1972,33 @@ describe('herdr-core Agent Backend', () => {
     })
   )
 
-  it.live('sends the brief to an agent that is blocked only while it starts', () =>
-    Effect.gen(function* () {
-      const core = fakeCore({ silent: true })
+  it.effect(
+    'sends the brief to an agent that is blocked only while it starts, on a host too loaded to look in time',
+    () =>
+      Effect.gen(function* () {
+        const core = fakeCore({ silent: true })
+        const clock = yield* sleepWatchingClock
+        // The startup grace is the backend's blocked grace, as that is the shorter.
+        const blockedGrace = clock.next(50)
 
-      // A grace far longer than the block, so a loaded machine can't stretch the block past it.
-      const attempt = yield* Effect.forkChild(
-        AgentBackend.use(backend => Effect.result(backend.execute(request({ settled: Effect.succeed(false) })))).pipe(
-          Effect.provide(backendLayer(core, undefined, undefined, undefined, { blockedGraceMs: 60_000 }))
+        const attempt = yield* Effect.forkChild(
+          execute(core, request()).pipe(Effect.provideService(Clock.Clock, clock.clock))
         )
-      )
 
-      yield* core.answered('terminal.run')
-      yield* core.report('t1', 'blocked')
-      yield* Effect.sleep('20 millis')
-      yield* core.report('t1', 'idle')
-      yield* core.answered('terminal.send')
+        yield* core.answered('events.subscribe')
+        yield* core.report('t1', 'blocked')
+        yield* Deferred.await(blockedGrace.started)
+        yield* TestClock.adjust('20 millis')
 
-      expect(Option.isNone(yield* Fiber.join(attempt).pipe(Effect.timeoutOption('100 millis')))).toBe(true)
-      yield* Fiber.interrupt(attempt)
-    })
+        expect(blockedGrace.outcome).toBeUndefined()
+        expect(callsTo(core, 'terminal.send')).toEqual([])
+
+        yield* core.report('t1', 'idle')
+
+        expect(yield* Fiber.join(attempt)).toEqual({ status: 'settled' })
+        expect(sentTexts(core)).toEqual([start])
+        expect(blockedGrace.outcome).toBe('cut_short')
+      })
   )
 
   it.live('waits for a terminal still starting to settle, then gives it its brief and runs the Step', () =>

@@ -1,9 +1,12 @@
 import { describe, expect, it } from '@effect/vitest'
+import { makeCompression } from '@kitman/core/compression'
+import { digestSha256 } from '@kitman/core/crypto'
 import { decodeJsonStringSync } from '@kitman/core/json'
 import type { JsonValue } from '@kitman/core/runtime-type'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Stdio from 'effect/Stdio'
+import * as Stream from 'effect/Stream'
 import * as Terminal from 'effect/Terminal'
 import { writeAuthStore } from './auth'
 import { runEffect } from './commands'
@@ -2572,6 +2575,53 @@ describe('kitman run file get', () => {
     )
   )
 
+  it.live('writes the text of a file Kitman stored as zstd, having checked the stored bytes', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const out = join(root, 'platform-quality.log')
+        const content = '@kitman/web:test > test | ✓ src/run-files.test.ts (12 tests)\n'
+
+        const frames = yield* Stream.runCollect(
+          makeCompression().zstd.compressFramed({ frameBytes: 16 })(Stream.make(new TextEncoder().encode(content)))
+        )
+
+        const stored = new Uint8Array(
+          yield* Effect.promise(() => new Blob(frames.map(frame => frame.slice())).arrayBuffer())
+        )
+
+        const api = fakeApi({
+          'GET /v1/runs/run-1/files': () =>
+            Response.json({
+              files: [
+                {
+                  ...runFile({ id: 'file-1', name: 'platform-quality.log', sha256: digestSha256(stored, 'hex') }),
+                  encoding: 'zstd',
+                  contentBytes: new TextEncoder().encode(content).byteLength
+                }
+              ]
+            }),
+          'POST /v1/runs/run-1/files/urls': () =>
+            Response.json({
+              urls: [
+                {
+                  id: 'file-1',
+                  url: 'https://storage.kitman.test/kitman/file-1',
+                  expiresAt: '2026-10-25T00:15:00.000Z'
+                }
+              ]
+            }),
+          'GET /kitman/file-1': () => new Response(stored)
+        })
+
+        yield* kitman(['run', 'file', 'get', 'run-1', 'file-1', '--out', out], api.fetch)
+
+        expect(yield* readText(out)).toBe(content)
+        expect(yield* exists(`${out}.zst`)).toBe(false)
+      })
+    )
+  )
+
   it.live("keeps a download without --out in the working directory, whatever path the file's name holds", () =>
     cliTest(root =>
       Effect.gen(function* () {
@@ -2601,6 +2651,207 @@ describe('kitman run file get', () => {
         expect(message).toContain('SHA-256')
         expect(yield* exists(out)).toBe(false)
         expect(yield* exists(`${out}.partial`)).toBe(false)
+      })
+    )
+  )
+
+  it.live("pads parallel commands' prefixes again when --align is passed to kitman run file get", () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const out = join(root, 'aligned.log')
+        const normalized = 'bun run a      | ok\nbun run test:b | ok\nbun run a | done\nbun run test:b | done\n'
+        const encoded = new TextEncoder().encode(normalized)
+
+        const api = fakeApi({
+          'GET /v1/runs/run-1/files': () =>
+            Response.json({
+              files: [runFile({ id: 'file-1', name: 'platform-quality.log', sha256: digestSha256(encoded, 'hex') })]
+            }),
+          'POST /v1/runs/run-1/files/urls': () =>
+            Response.json({
+              urls: [
+                {
+                  id: 'file-1',
+                  url: 'https://storage.kitman.test/kitman/file-1',
+                  expiresAt: '2026-10-25T00:15:00.000Z'
+                }
+              ]
+            }),
+          'GET /kitman/file-1': () => new Response(encoded)
+        })
+
+        yield* kitman(['run', 'file', 'get', 'run-1', 'file-1', '--out', out, '--align'], api.fetch)
+
+        expect(yield* readText(out)).toBe(
+          'bun run a      | ok\nbun run test:b | ok\nbun run a      | done\nbun run test:b | done\n'
+        )
+      })
+    )
+  )
+})
+
+describe('kitman run file read, search, and test-failures', () => {
+  it.live('aligns a read from inside a log with the prefixes its start printed', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+        const head = 'bun run a      | ok\nbun run test:b | ok\n'
+        const tail = 'bun run a | done\nbun run test:b | done\n'
+        const offset = new TextEncoder().encode(head).byteLength
+        const file = runFile({ id: 'file-1', name: 'platform-quality.log', sha256: helloDigest })
+
+        const api = fakeApi({
+          'GET /v1/runs/run-1/files/file-1/text': () =>
+            new URL(api.requests.at(-1)?.url ?? apiUrl).searchParams.get('offset') === '0'
+              ? Response.json({ file, offset: 0, end: offset, text: head })
+              : Response.json({ file, offset, end: offset + tail.length, text: tail })
+        })
+
+        yield* kitman(['run', 'file', 'read', 'run-1', 'file-1', '--offset', String(offset), '--align'], api.fetch)
+
+        expect(api.requests.map(request => new URL(request.url).search)).toEqual([
+          `?offset=${offset}`,
+          `?offset=0&length=${offset}`
+        ])
+        expect(yield* logged).toContain('bun run a      | done')
+      })
+    )
+  )
+
+  it.live('reads a Run File at an offset and length through Kitman', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          'GET /v1/runs/run-1/files/file-1/text': () =>
+            Response.json({
+              file: runFile({ id: 'file-1', name: 'platform-quality.log', sha256: helloDigest }),
+              offset: 128,
+              end: 170,
+              text: '@kitman/core:test > a | slice\n'
+            })
+        })
+
+        yield* kitman(['run', 'file', 'read', 'run-1', 'file-1', '--offset', '128', '--length', '512'], api.fetch)
+
+        expect(api.requests[0]?.url).toBe(`${apiUrl}/v1/runs/run-1/files/file-1/text?offset=128&length=512`)
+        expect(yield* logged).toContain('@kitman/core:test > a | slice')
+      })
+    )
+  )
+
+  it.live('searches Run Files across Runs with regex and filters, printing file, line, and link', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          'GET /v1/workspaces/workspace-1/run-files/search': () =>
+            Response.json({
+              matches: [
+                {
+                  file: {
+                    id: 'file-1',
+                    runId: 'run-1',
+                    name: 'platform-quality.log',
+                    step: 'verify:1',
+                    madeBy: 'check',
+                    contentType: 'text/x-log',
+                    byteSize: 1024,
+                    createdAt: '2026-12-18T10:00:00.000Z'
+                  },
+                  run: { id: 'run-1', loopId: 'build', status: 'completed', taskKey: 'KIT-1004' },
+                  check: { name: 'platform:quality', status: 'failed', evidenceId: 'ev-1' },
+                  lineNumber: 77,
+                  byteOffset: 4096,
+                  line: 'FAIL: timeout waiting for server',
+                  link: '/runs/run-1?tab=files&file=file-1&line=77&offset=4096'
+                }
+              ],
+              filesScanned: 4,
+              hasMore: false
+            })
+        })
+
+        yield* kitman(
+          [
+            'run',
+            'file',
+            'search',
+            'timeout.*',
+            '--regex',
+            '--task',
+            'KIT-1004',
+            '--check',
+            'platform:quality',
+            '--status',
+            'failed',
+            '--limit',
+            '250'
+          ],
+          api.fetch
+        )
+
+        const url = new URL(api.requests[0]?.url ?? 'https://invalid.test')
+
+        expect(url.pathname).toBe('/v1/workspaces/workspace-1/run-files/search')
+        expect(url.searchParams.get('q')).toBe('timeout.*')
+        expect(url.searchParams.get('mode')).toBe('regex')
+        expect(url.searchParams.get('task')).toBe('KIT-1004')
+        expect(url.searchParams.get('check')).toBe('platform:quality')
+        expect(url.searchParams.get('status')).toBe('failed')
+        expect(url.searchParams.get('limit')).toBe('250')
+
+        const out = yield* logged
+
+        expect(out).toContain('platform-quality.log:77')
+        expect(out).toContain('FAIL: timeout waiting for server')
+        expect(out).toContain('/runs/run-1?tab=files&file=file-1&line=77&offset=4096')
+      })
+    )
+  )
+
+  it.live('lists aggregated check test failures across Runs', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        yield* loggedIn
+
+        const api = fakeApi({
+          'GET /v1/workspaces/workspace-1/checks/test-failures': () =>
+            Response.json({
+              failures: [
+                {
+                  testName: 'storage > frees expired bytes',
+                  checkName: 'test',
+                  failureCount: 5,
+                  runCount: 3,
+                  firstFailedAt: '2026-12-14T10:00:00.000Z',
+                  lastFailedAt: '2026-12-18T10:00:00.000Z',
+                  latestRunId: 'run-5',
+                  latestLink: '/runs/run-5?tab=files&file=junit-5',
+                  recent: []
+                }
+              ],
+              totalRuns: 3
+            })
+        })
+
+        yield* kitman(['run', 'test-failures', '--task', 'KIT-1004', '--check', 'test', '--limit', '20'], api.fetch)
+
+        const url = new URL(api.requests[0]?.url ?? 'https://invalid.test')
+
+        expect(url.pathname).toBe('/v1/workspaces/workspace-1/checks/test-failures')
+        expect(url.searchParams.get('task')).toBe('KIT-1004')
+        expect(url.searchParams.get('check')).toBe('test')
+        expect(url.searchParams.get('limit')).toBe('20')
+
+        const out = yield* logged
+
+        expect(out).toContain('storage > frees expired bytes')
+        expect(out).toContain('5 failures (3 runs)')
+        expect(out).toContain('since 2026-12-14T10:00:00.000Z')
       })
     )
   )

@@ -104,7 +104,9 @@ export const RunFileStoreAppLive = Layer.unwrap(
   Effect.map(AppConfig, config =>
     runFileStoreLayer({
       maxFileBytes: config.runFileMaxBytes ?? defaultRunFileLimits.maxFileBytes,
-      maxFilesPerRun: config.runFileMaxPerRun ?? defaultRunFileLimits.maxFilesPerRun
+      maxFilesPerRun: config.runFileMaxPerRun ?? defaultRunFileLimits.maxFilesPerRun,
+      ...(config.runFileSearch === undefined ? undefined : { search: config.runFileSearch }),
+      ...(config.runFileTestFailures === undefined ? undefined : { testFailures: config.runFileTestFailures })
     })
   )
 )

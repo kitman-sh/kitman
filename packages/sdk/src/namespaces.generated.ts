@@ -334,6 +334,8 @@ export interface KitmanSdkNamespaces {
     readonly fileUrls: ClientMethod<'runFileUrls'>
     readonly readFile: ClientMethod<'readRunFile'>
     readonly removeFile: ClientMethod<'removeRunFile'>
+    readonly searchFiles: ClientMethod<'searchRunFiles'>
+    readonly testFailures: ClientMethod<'listCheckTestFailures'>
   }
   readonly runners: {
     readonly list: ClientMethod<'listRunners'>

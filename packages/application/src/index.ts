@@ -163,6 +163,8 @@ export * from './workspace-deletion'
 
 export * from './run-file.store'
 
+export * from './run-file-search'
+
 export * from './run-file-uploads'
 
 export * from './push'

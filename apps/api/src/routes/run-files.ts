@@ -1,23 +1,29 @@
-import { ApplicationNotFoundError, RunFileStore } from '@kitman/application'
+import { ApplicationNotFoundError, attachment, isSearchRefusal, RunFileStore } from '@kitman/application'
 import {
+  CheckTestFailuresResult,
   RunFileList,
   RunFileRemoveRequest,
+  RunFileSearchModes,
+  RunFileSearchResult,
   maxRunFileTextBytes,
   RunFileText,
   RunFileUrls,
   RunFileUrlsRequest,
-  RunFileView
+  RunFileView,
+  Timestamp
 } from '@kitman/core'
 import { isWholeNumber, Numeric, standard, standardResponse } from '@kitman/core/schema'
 import { toIso } from '@kitman/core/time'
 import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import * as Stream from 'effect/Stream'
 import { Elysia } from 'elysia'
 import type { ActorContext } from '../auth/actor-context'
-import { ForbiddenError, NotFoundError } from '../http-error'
+import { BadRequestError, ForbiddenError, NotFoundError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { AuditService } from '../services/audit.service'
+import { searchAudit, testFailuresAudit } from '../services/run-file-records'
 import { ForgeContentAccess } from '../services/forge-content-access.service'
 import { RunService } from '../services/run.service'
 import { WorkspaceAccessService } from '../services/workspace-access.service'
@@ -59,6 +65,42 @@ const contentReadable = (actor: ActorContext, run: { readonly workspaceId: strin
   )
 
 const RunParams = standard(Schema.Struct({ runId: Schema.String }))
+
+const WorkspaceParams = standard(Schema.Struct({ workspaceId: Schema.String }))
+
+const RunFileSearchQueryParams = Schema.Struct({
+  q: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000)),
+  mode: Schema.optionalKey(Schema.Literals(RunFileSearchModes)),
+  caseSensitive: Schema.optionalKey(Schema.Literals(['true', 'false'])),
+  task: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  runId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  loop: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  check: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  status: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+  since: Schema.optionalKey(Timestamp),
+  until: Schema.optionalKey(Timestamp),
+  name: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))),
+  limit: Schema.optionalKey(Numeric.check(isWholeNumber, Schema.isGreaterThanOrEqualTo(1))),
+  cursor: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)))
+})
+
+const CheckTestFailuresQueryParams = Schema.Struct({
+  task: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  runId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  loop: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  check: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  repoBindingId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+  test: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
+  since: Schema.optionalKey(Timestamp),
+  until: Schema.optionalKey(Timestamp),
+  limit: Schema.optionalKey(Numeric.check(isWholeNumber, Schema.isGreaterThanOrEqualTo(1)))
+})
+
+const invalidSearchError = (cause: Cause.Cause<Error>) => {
+  const error = Cause.squash(cause)
+
+  return error instanceof Error && isSearchRefusal(error)
+}
 
 export const RunFileRoutes = new Elysia({ tags: ['Run Files'] })
   .get(
@@ -114,7 +156,14 @@ export const RunFileRoutes = new Elysia({ tags: ['Run Files'] })
               metadata: { fileIds: urls.map(url => url.id), use: body.use }
             })
 
-            return { urls: urls.map(url => ({ id: url.id, url: url.url, expiresAt: toIso(url.expiresAt) })) }
+            return {
+              urls: urls.map(url => ({
+                id: url.id,
+                url: url.url,
+                expiresAt: toIso(url.expiresAt),
+                ...(url.encoding === undefined ? undefined : { encoding: url.encoding })
+              }))
+            }
           })
         )
       )
@@ -164,6 +213,156 @@ export const RunFileRoutes = new Elysia({ tags: ['Run Files'] })
         })
       ),
       response: { 200: standardResponse(RunFileText) }
+    }
+  )
+  .get(
+    '/runs/:runId/files/:fileId/content',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunFileRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        hidden(
+          Effect.gen(function* () {
+            const found = yield* visibleRun(actor, params.runId)
+
+            if (!(yield* contentReadable(actor, found))) return yield* notFound()
+
+            const { file, stream } = yield* (yield* RunFileStore).readContentStream(
+              { workspaceId: found.workspaceId, runId: found.id },
+              { fileId: params.fileId }
+            )
+
+            yield* (yield* AuditService).record({
+              actor,
+              workspaceId: found.workspaceId,
+              action: 'run_file_read',
+              entityType: 'run',
+              entityId: found.id,
+              metadata: { fileId: file.id, download: true }
+            })
+
+            const body = Stream.toReadableStream(stream)
+
+            return new Response(body, {
+              headers: {
+                'content-type': file.contentType,
+                'content-disposition': attachment(file.name),
+                'x-content-type-options': 'nosniff',
+                'cache-control': 'private, no-store'
+              }
+            })
+          })
+        )
+      )
+    },
+    {
+      params: standard(Schema.Struct({ runId: Schema.String, fileId: Schema.String })),
+      detail: {
+        description:
+          'Streams an available Run File as an attachment, transparently decompressing files stored compressed at rest.'
+      }
+    }
+  )
+  .get(
+    '/workspaces/:workspaceId/run-files/search',
+    ({ params, query, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunFileRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, params.workspaceId)
+          const access = yield* ForgeContentAccess
+
+          const found = yield* (yield* RunFileStore).search({
+            workspaceId: params.workspaceId,
+            q: query.q,
+            ...(query.mode === undefined ? undefined : { mode: query.mode }),
+            ...(query.caseSensitive === undefined ? undefined : { caseSensitive: query.caseSensitive === 'true' }),
+            ...(query.task === undefined ? undefined : { task: query.task }),
+            ...(query.runId === undefined ? undefined : { runId: query.runId }),
+            ...(query.loop === undefined ? undefined : { loop: query.loop }),
+            ...(query.check === undefined ? undefined : { check: query.check }),
+            ...(query.status === undefined ? undefined : { status: query.status }),
+            ...(query.since === undefined ? undefined : { since: query.since }),
+            ...(query.until === undefined ? undefined : { until: query.until }),
+            ...(query.name === undefined ? undefined : { name: query.name }),
+            ...(query.limit === undefined ? undefined : { limit: query.limit }),
+            ...(query.cursor === undefined ? undefined : { cursor: query.cursor }),
+            readable: scope => access.readable(actor, { workspaceId: params.workspaceId, ...scope })
+          })
+
+          yield* (yield* AuditService).record({
+            actor,
+            workspaceId: params.workspaceId,
+            ...searchAudit(params.workspaceId, found)
+          })
+
+          return found
+        }).pipe(
+          Effect.catchCauseIf(invalidSearchError, cause => {
+            const error = Cause.squash(cause)
+
+            return Effect.fail(new BadRequestError(error instanceof Error ? error.message : String(error)))
+          })
+        )
+      )
+    },
+    {
+      params: WorkspaceParams,
+      query: standard(RunFileSearchQueryParams),
+      response: { 200: standardResponse(RunFileSearchResult) },
+      detail: {
+        description:
+          'Searches available text Run Files across Runs in the Workspace by text or regex, filtered by Task, Run, Loop, check name, status and time.'
+      }
+    }
+  )
+  .get(
+    '/workspaces/:workspaceId/checks/test-failures',
+    ({ params, query, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseRunFileRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, params.workspaceId)
+          const access = yield* ForgeContentAccess
+
+          const { result, filesRead } = yield* (yield* RunFileStore).testFailures({
+            workspaceId: params.workspaceId,
+            ...(query.task === undefined ? undefined : { task: query.task }),
+            ...(query.runId === undefined ? undefined : { runId: query.runId }),
+            ...(query.loop === undefined ? undefined : { loop: query.loop }),
+            ...(query.check === undefined ? undefined : { check: query.check }),
+            ...(query.repoBindingId === undefined ? undefined : { repoBindingId: query.repoBindingId }),
+            ...(query.test === undefined ? undefined : { test: query.test }),
+            ...(query.since === undefined ? undefined : { since: query.since }),
+            ...(query.until === undefined ? undefined : { until: query.until }),
+            ...(query.limit === undefined ? undefined : { limit: query.limit }),
+            readable: scope => access.readable(actor, { workspaceId: params.workspaceId, ...scope })
+          })
+
+          if (filesRead.length > 0)
+            yield* (yield* AuditService).record({
+              actor,
+              workspaceId: params.workspaceId,
+              ...testFailuresAudit(params.workspaceId, filesRead)
+            })
+
+          return result
+        })
+      )
+    },
+    {
+      params: WorkspaceParams,
+      query: standard(CheckTestFailuresQueryParams),
+      response: { 200: standardResponse(CheckTestFailuresResult) },
+      detail: {
+        description:
+          'Aggregates failed tests across Runs from JUnit reports and check output so retrospectives can see which tests failed, how often and since when.'
+      }
     }
   )
   .delete(

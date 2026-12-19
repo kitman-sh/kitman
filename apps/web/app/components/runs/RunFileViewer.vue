@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { formatBytes } from '@kitman/core/browser'
+import { alignCheckLogColumns, formatBytes, runFileContentBytes } from '@kitman/core/browser'
 import type { RunFileLinks } from '~/utils/run-file-links'
 import { runFileMakers, type ShownFile } from '~/utils/run-files'
 
@@ -7,9 +7,11 @@ const props = defineProps<{
   /** The files the arrow keys and the filmstrip move between; the viewer opens on `startId`. */
   readonly files: readonly ShownFile[]
   readonly startId: string
+  readonly startOffset?: number
+  readonly startLine?: number
   readonly walkthrough?: boolean
   readonly runId: string
-  readonly links: Pick<RunFileLinks, 'view' | 'download'>
+  readonly links: Pick<RunFileLinks, 'view' | 'download' | 'text'> & Partial<Pick<RunFileLinks, 'content'>>
   readonly remove: (file: ShownFile, note: string | undefined) => Promise<void>
   /** The Workspace's retention for Run files, once read; null keeps them as long as the Run. */
   readonly retentionDays?: number | null
@@ -56,6 +58,11 @@ const find = ref('')
 
 const wrap = ref(false)
 
+const alignColumns = ref(false)
+
+/** The start of the log shown from an offset, whose lines give its prefixes' widths when they are aligned. */
+const logHead = ref<{ readonly id: string; readonly text: string } | undefined>()
+
 const logPageBytes = 256 * 1024
 
 type Shown =
@@ -63,7 +70,14 @@ type Shown =
   | { readonly state: 'failed' }
   | { readonly state: 'media'; readonly url: string }
   | { readonly state: 'page'; readonly html: string }
-  | { readonly state: 'log'; readonly text: string; readonly next: number; readonly total: number }
+  | {
+      readonly state: 'log'
+      readonly text: string
+      readonly start: number
+      readonly next: number
+      readonly total: number
+      readonly firstLine: number
+    }
   | { readonly state: 'download' }
 
 const shown = ref<Shown>({ state: 'loading' })
@@ -89,8 +103,21 @@ const fetchOk = async (id: string, headers: HeadersInit = {}) => {
   return second
 }
 
+/**
+ * A page of a compressed log, which Kitman decompresses; storage holds only its compressed bytes. It goes on from the
+ * content offset Kitman read to, since the redacted text it answers need not be as long.
+ */
+async function readStoredLogPage(target: ShownFile, start: number) {
+  const read = await props.links.text(target.id, { offset: start, length: logPageBytes })
+
+  return { text: read.text, next: read.end, total: runFileContentBytes(target) }
+}
+
 /** Reads one page of a log from `start`, ending at its last full line unless it reaches the end. */
-async function readLogPage(id: string, start: number) {
+async function readLogPage(target: ShownFile, start: number) {
+  if (target.encoding !== undefined) return readStoredLogPage(target, start)
+
+  const id = target.id
   const response = await fetchOk(id, { range: `bytes=${start}-${start + logPageBytes - 1}` })
   const range = /\/(\d+)$/u.exec(response.headers.get('content-range') ?? '')
   const bytes = new Uint8Array(await response.arrayBuffer())
@@ -104,7 +131,7 @@ async function readLogPage(id: string, start: number) {
   return { text: new TextDecoder().decode(kept), next: start + kept.byteLength, total }
 }
 
-async function load(target: ShownFile) {
+async function load(target: ShownFile, offsetOverride?: number) {
   const current = ++generation
   renewed = false
   shown.value = { state: 'loading' }
@@ -120,8 +147,16 @@ async function load(target: ShownFile) {
         return settle({ state: 'media', url: await props.links.view(target.id) })
       case 'html':
         return settle({ state: 'page', html: await (await fetchOk(target.id)).text() })
-      case 'text':
-        return settle({ state: 'log', ...(await readLogPage(target.id, 0)) })
+      case 'text': {
+        const start =
+          offsetOverride ?? (target.id === props.startId && props.startOffset !== undefined ? props.startOffset : 0)
+
+        const firstLine =
+          start > 0 && target.id === props.startId && props.startLine !== undefined ? props.startLine : 1
+
+        return settle({ state: 'log', start, firstLine, ...(await readLogPage(target, start)) })
+      }
+
       case 'other':
         return settle({ state: 'download' })
     }
@@ -161,7 +196,7 @@ async function loadMore() {
   loadingMore.value = true
 
   try {
-    const page = await readLogPage(target.id, log.next)
+    const page = await readLogPage(target, log.next)
 
     if (current === generation) shown.value = { ...log, text: `${log.text}${page.text}`, next: page.next }
   } catch {
@@ -172,16 +207,37 @@ async function loadMore() {
 }
 
 watch(
-  () => (open.value ? file.value : undefined),
+  () =>
+    open.value && file.value !== undefined
+      ? { file: file.value, offset: props.startOffset, line: props.startLine }
+      : undefined,
   (next, previous) => {
-    if (next === undefined || next.id === previous?.id) return
+    if (
+      next === undefined ||
+      (next.file.id === previous?.file.id && next.offset === previous.offset && next.line === previous.line)
+    )
+      return
     actualSize.value = false
+    alignColumns.value = false
     confirming.value = false
     find.value = ''
-    void load(next)
+    void load(next.file)
   },
   { immediate: true }
 )
+
+watch(alignColumns, async aligned => {
+  const target = file.value
+  const log = shown.value
+
+  if (!aligned || target === undefined || log.state !== 'log' || log.start === 0 || logHead.value?.id === target.id)
+    return
+
+  const current = generation
+  const head = await readLogPage(target, 0).catch(() => undefined)
+
+  if (head !== undefined && current === generation) logHead.value = { id: target.id, text: head.text }
+})
 
 watch(open, isOpen => {
   if (!isOpen) {
@@ -226,7 +282,14 @@ function onEscape(event: KeyboardEvent) {
   confirming.value = false
 }
 
-const logLines = computed(() => (shown.value.state === 'log' ? shown.value.text.replace(/\n$/u, '').split('\n') : []))
+const logLines = computed(() => {
+  if (shown.value.state !== 'log') return []
+  const raw = shown.value.text.replace(/\n$/u, '')
+
+  const before = shown.value.start > 0 && logHead.value?.id === file.value?.id ? logHead.value?.text : undefined
+
+  return (alignColumns.value ? alignCheckLogColumns(raw, before === undefined ? {} : { before }) : raw).split('\n')
+})
 
 const needle = computed(() => find.value.trim().toLowerCase())
 
@@ -294,11 +357,16 @@ async function download() {
 
   try {
     const anchor = document.createElement('a')
-    anchor.href = await props.links.download(target.id)
+    const contentUrl = target.encoding !== undefined ? props.links.content?.(target.id) : undefined
+
+    anchor.href = contentUrl ?? (await props.links.download(target.id))
     anchor.download = target.name
     anchor.rel = 'noopener'
     anchor.click()
-    said.value = `Downloading ${target.name} through a link Kitman issued for you, valid 15 minutes.`
+    said.value =
+      contentUrl === undefined
+        ? `Downloading ${target.name} through a link Kitman issued for you, valid 15 minutes.`
+        : `Downloading ${target.name} through Kitman.`
   } catch {
     said.value = `${target.name} could not be downloaded. Try again.`
   }
@@ -429,17 +497,28 @@ watch(confirming, async isConfirming => {
               <label class="sr-only" :for="`find-${file.id}`">Find in {{ file.name }}</label>
               <UInput :id="`find-${file.id}`" v-model="find" placeholder="Find" icon="i-lucide-search" class="min-w-0 flex-1" />
               <span class="kitman-viewer-note" aria-live="polite">{{ needle ? `${matches} line${matches === 1 ? '' : 's'} match` : '' }}</span>
+              <UButton icon="i-lucide-columns-2" label="Align" color="neutral" :variant="alignColumns ? 'soft' : 'outline'" :aria-pressed="alignColumns" @click="alignColumns = !alignColumns" />
               <UButton icon="i-lucide-wrap-text" label="Wrap" color="neutral" :variant="wrap ? 'soft' : 'outline'" :aria-pressed="wrap" @click="wrap = !wrap" />
             </div>
             <div :class="['kitman-viewer-log-lines', { 'is-wrapped': wrap }]" tabindex="0" role="region" :aria-label="`${file.name} contents`">
-              <div v-for="(line, number) in logLines" :key="number" class="kitman-viewer-log-line">
-                <span aria-hidden="true">{{ number + 1 }}</span>
+              <div
+                v-for="(line, number) in logLines"
+                :key="number"
+                :class="['kitman-viewer-log-line', { 'is-target': startLine !== undefined && file.id === startId && shown.firstLine + number === startLine }]"
+              >
+                <span aria-hidden="true">{{ shown.firstLine + number }}</span>
                 <span><template v-for="(piece, at) in pieces(line)" :key="at"><mark v-if="piece.hit">{{ piece.text }}</mark><template v-else>{{ piece.text }}</template></template></span>
               </div>
             </div>
-            <p v-if="shown.next < shown.total" class="kitman-viewer-note">
-              Showing the first {{ formatBytes(shown.next) }} of {{ formatBytes(shown.total) }}.
-              <UButton label="Load the next 256 KiB" size="xs" color="neutral" variant="outline" :loading="loadingMore" @click="loadMore" />
+            <p v-if="shown.start > 0 || shown.next < shown.total" class="kitman-viewer-note">
+              <template v-if="shown.start > 0">
+                Showing {{ formatBytes(shown.start) }}–{{ formatBytes(shown.next) }} of {{ formatBytes(shown.total) }} (from line {{ shown.firstLine }}).
+                <UButton label="Load from start" size="xs" color="neutral" variant="outline" @click="load(file, 0)" />
+              </template>
+              <template v-else>
+                Showing the first {{ formatBytes(shown.next) }} of {{ formatBytes(shown.total) }}.
+              </template>
+              <UButton v-if="shown.next < shown.total" label="Load the next 256 KiB" size="xs" color="neutral" variant="outline" :loading="loadingMore" @click="loadMore" />
             </p>
           </div>
           <div v-else class="kitman-viewer-download">
@@ -487,7 +566,9 @@ watch(confirming, async isConfirming => {
             <dt>Kept</dt>
             <dd><CommonTimestamp :at="file.createdAt" /></dd>
             <dt>Size</dt>
-            <dd>{{ formatBytes(file.byteSize) }}</dd>
+            <dd>
+              {{ formatBytes(runFileContentBytes(file)) }}<template v-if="file.encoding">, {{ formatBytes(file.byteSize) }} stored</template>
+            </dd>
             <dt>SHA-256</dt>
             <dd class="kitman-viewer-digest">
               <code>{{ file.sha256 }}</code>

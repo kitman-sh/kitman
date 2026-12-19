@@ -132,7 +132,7 @@ export interface RunServiceValue {
   /** The scope the StepAttempt's agent keeps Run Files under, and its Step. */
   readonly stepFileScope?: (
     input: StepCredentialInput
-  ) => Effect.Effect<RunFileScope & { readonly step: string }, Error>
+  ) => Effect.Effect<RunFileScope & { readonly step: string; readonly teamId?: string | null }, Error>
   readonly stepFailedChecks?: (input: StepCredentialInput) => Effect.Effect<readonly StepFailedCheck[], Error>
   readonly stepFailedCheck?: (
     input: StepCredentialInput & { readonly evidenceId: string }
@@ -890,6 +890,7 @@ export const RunServiceLive = Layer.effect(
       stepFileScope: input =>
         Effect.map(credentialedAttempt(input), row => ({
           workspaceId: row.workspaceId,
+          teamId: row.teamId,
           runId: row.runId,
           step: row.stepKey,
           stepAttempt: { stepAttemptId: row.id, leaseId: row.leaseId, fencingToken: row.fencingToken }

@@ -3331,7 +3331,11 @@ button.kitman-file-tile:hover,
 
 .kitman-viewer-log-line {
   display: grid;
-  grid-template-columns: 3rem minmax(0, 1fr);
+  grid-template-columns: 3.5rem minmax(0, 1fr);
+}
+
+.kitman-viewer-log-line.is-target {
+  background: oklch(0.32 0.08 85 / 0.45);
 }
 
 .kitman-viewer-log-line > span:first-child {

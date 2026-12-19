@@ -19,6 +19,7 @@ import {
   type VerificationWorkUnit
 } from '@kitman/core'
 import { afterEach, describe, expect, it, vi } from '@effect/vitest'
+import { makeCompression, sniffCompression } from '@kitman/core/compression'
 import * as Config from 'effect/Config'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Effect from 'effect/Effect'
@@ -3342,17 +3343,23 @@ const runFileCapability = (refuse: readonly string[] = []) => {
   }
 
   const storage = HttpClient.make(request =>
-    Effect.sync(() => {
-      stored.set(
-        request.url.split('/').at(-1) ?? '',
-        Predicate.isTagged(request.body, 'Uint8Array') ? new TextDecoder().decode(request.body.body) : ''
-      )
+    Effect.gen(function* () {
+      const uploaded = Predicate.isTagged(request.body, 'Uint8Array') ? request.body.body : new Uint8Array()
+
+      const content =
+        sniffCompression(uploaded) === 'zstd'
+          ? yield* Stream.mkUint8Array(makeCompression().zstd.decompressStream(Stream.make(uploaded))).pipe(
+              Effect.orDie
+            )
+          : uploaded
+
+      stored.set(request.url.split('/').at(-1) ?? '', new TextDecoder().decode(content))
 
       return HttpClientResponse.fromWeb(request, new Response(null, { headers: { etag: '"etag"' } }))
     })
   )
 
-  /** The bytes storage holds for the file Kitman slotted under `name`. */
+  /** What storage holds for the file Kitman slotted under `name`, decompressed. */
   const body = (name: string) => stored.get(`file-${created.findIndex(file => file.name === name) + 1}`)
 
   return { runFiles, created, body, storage }
@@ -4016,7 +4023,12 @@ describe("the base branch's Repository Profile", () => {
 describe('what a check records', () => {
   const recorded = (
     checks: VerificationWorkUnit['checks'],
-    options: { readonly refuse?: readonly string[]; readonly baseline?: boolean } = {}
+    options: {
+      readonly refuse?: readonly string[]
+      readonly baseline?: boolean
+      readonly checkFiles?: number
+      readonly resolvedCheckFiles?: number
+    } = {}
   ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -4028,8 +4040,18 @@ describe('what a check records', () => {
       const outcome = yield* verificationExecutor({
         rootDir,
         known: () => Effect.succeed([]),
-        runFiles: { client: capability.runFiles, storage: capability.storage }
-      })({ ...work(host.origin, options.baseline === true ? host.revision : main), checks })
+        runFiles: { client: capability.runFiles, storage: capability.storage },
+        ...(options.resolvedCheckFiles === undefined
+          ? undefined
+          : {
+              resolveChecks: (resolving: VerificationWorkUnit) =>
+                Effect.succeed({ checks: resolving.checks, checkFiles: options.resolvedCheckFiles ?? 0 })
+            })
+      })({
+        ...work(host.origin, options.baseline === true ? host.revision : main),
+        checks,
+        ...(options.checkFiles === undefined ? undefined : { checkFiles: options.checkFiles })
+      })
 
       return { outcome, ...capability }
     })
@@ -4062,24 +4084,54 @@ describe('what a check records', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('keeps neither links nor subdirectories, and at most 50 files, in name order', () =>
-    Effect.gen(function* () {
-      const { created } = yield* recorded([
-        {
-          name: 'many',
-          command: [
-            'cd "$KITMAN_RUN_FILES_DIR"',
-            'ln -s /etc/hostname link.txt',
-            'mkdir nested && printf x > nested/inside.txt',
-            'for n in $(seq -w 1 51); do printf "$n" > "f$n.txt"; done'
-          ].join(' && ')
-        }
-      ])
+  it.effect(
+    'keeps neither links nor subdirectories, and keeps all regular files in name order without a hidden cap',
+    () =>
+      Effect.gen(function* () {
+        const { created } = yield* recorded([
+          {
+            name: 'many',
+            command: [
+              'cd "$KITMAN_RUN_FILES_DIR"',
+              'ln -s /etc/hostname link.txt',
+              'mkdir nested && printf x > nested/inside.txt',
+              'for n in $(seq -w 1 55); do printf "$n" > "f$n.txt"; done'
+            ].join(' && ')
+          }
+        ])
 
-      expect(created.map(file => file.name)).toEqual([
-        'many.log',
-        ...Array.from({ length: 50 }, (_, index) => `f${String(index + 1).padStart(2, '0')}.txt`)
-      ])
+        expect(created.map(file => file.name)).toEqual([
+          'many.log',
+          ...Array.from({ length: 55 }, (_, index) => `f${String(index + 1).padStart(2, '0')}.txt`)
+        ])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect("keeps every check's log, and only as many other files as the Run has room for", () =>
+    Effect.gen(function* () {
+      const { created } = yield* recorded(
+        [
+          { name: 'first', command: 'for n in 1 2 3; do printf "$n" > "$KITMAN_RUN_FILES_DIR/f$n.txt"; done' },
+          { name: 'second', command: 'printf x > "$KITMAN_RUN_FILES_DIR/g.txt"' }
+        ],
+        { checkFiles: 2 }
+      )
+
+      expect(created.map(file => file.name)).toEqual(['first.log', 'f1.txt', 'f2.txt', 'second.log'])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('reserves room by the checks Kitman resolves, as for checks a Repository Profile declares', () =>
+    Effect.gen(function* () {
+      const { created } = yield* recorded(
+        [
+          { name: 'first', command: 'for n in 1 2 3; do printf "$n" > "$KITMAN_RUN_FILES_DIR/f$n.txt"; done' },
+          { name: 'second', command: 'printf x > "$KITMAN_RUN_FILES_DIR/g.txt"' }
+        ],
+        { resolvedCheckFiles: 1 }
+      )
+
+      expect(created.map(file => file.name)).toEqual(['first.log', 'f1.txt', 'second.log'])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -4133,19 +4185,35 @@ describe('what a check records', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('filters out disallowed JUnit XML files before createRunFile while still parsing their test cases', () =>
-    Effect.gen(function* () {
-      const { outcome, created } = yield* recorded([
-        {
-          name: 'unit',
-          command:
-            'printf \'<testsuite><testcase classname="a.test.ts" name="works"/></testsuite>\' > "$KITMAN_RUN_FILES_DIR/vitest-junit.xml" && printf png > "$KITMAN_RUN_FILES_DIR/shot.png"'
-        }
-      ])
+  it.effect(
+    'keeps JUnit XML and structured JSON check results compressed and redacted while skipping unknown binaries',
+    () =>
+      Effect.gen(function* () {
+        const { outcome, created, body } = yield* recorded([
+          {
+            name: 'unit',
+            command: [
+              'printf \'<testsuite><testcase classname="a.test.ts" name="works"/></testsuite>\' > "$KITMAN_RUN_FILES_DIR/vitest-junit.xml"',
+              'printf \'{"passed":1,"token":"token=hunter3hunter3"}\' > "$KITMAN_RUN_FILES_DIR/results.json"',
+              'printf png > "$KITMAN_RUN_FILES_DIR/shot.png"',
+              'printf bin > "$KITMAN_RUN_FILES_DIR/raw.bin"'
+            ].join(' && ')
+          }
+        ])
 
-      expect(created.map(file => file.name)).toEqual(['unit.log', 'shot.png'])
-      expect(outcome.evidence?.head.checks[0]?.tests?.passed).toBe(1)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        expect(created.map(file => file.name)).toEqual(['unit.log', 'results.json', 'shot.png', 'vitest-junit.xml'])
+        expect(created.find(file => file.name === 'vitest-junit.xml')).toMatchObject({
+          contentType: 'application/xml',
+          encoding: 'zstd'
+        })
+        expect(created.find(file => file.name === 'results.json')).toMatchObject({
+          contentType: 'application/json',
+          encoding: 'zstd'
+        })
+        expect(body('vitest-junit.xml')).toContain('<testcase classname="a.test.ts" name="works"/>')
+        expect(body('results.json')).toContain('[REDACTED:credential]')
+        expect(outcome.evidence?.head.checks[0]?.tests?.passed).toBe(1)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })
 

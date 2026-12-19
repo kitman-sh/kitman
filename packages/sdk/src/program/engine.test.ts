@@ -57,6 +57,7 @@ import {
   requested,
   rpcProgramPorts,
   runProgram as runOnRunner,
+  uploadRunFile,
   type ProgramCapabilities,
   type ProgramJournal,
   type ProgramPorts
@@ -1440,7 +1441,8 @@ describe('file', () => {
   it.effect('uploads each part of the file straight to storage once; a replay uploads nothing', () =>
     Effect.gen(function* () {
       const received: { part: string | null; body: string }[] = []
-      const loop = keeping(yield* written('build.log', '0123456789'))
+      // An archive is stored as made, so its parts are its own bytes.
+      const loop = keeping(yield* written('build.tar', '0123456789'))
       const plane = controlPlane()
 
       const port: ProgramPorts = {
@@ -1481,9 +1483,9 @@ describe('file', () => {
           name: 'log',
           detail: {
             step: 'log',
-            name: 'build.log',
+            name: 'build.tar',
             caption: 'The build',
-            contentType: 'text/x-log',
+            contentType: 'application/x-tar',
             byteSize: 10,
             sha256: digestSha256('0123456789', 'hex')
           }
@@ -1522,6 +1524,65 @@ describe('file', () => {
         kind: 'finish',
         detail: { status: 'completed', output: refused.message }
       })
+    }).pipe(Effect.scoped)
+  )
+})
+
+/** A turbo check log as Kitman's checks write it: coloured, column-padded prefixes and the same warnings again and again. */
+const turboCheckLog = (lines: number) => {
+  const tasks = ['@kitman/web:test', '@kitman/api:test', '@kitman/application:test', '@kitman/sdk:typecheck']
+
+  const messages = [
+    '[Vue warn]: Failed to resolve component: UButton',
+    'WARN runner_transcript_unsent {"attempt":"attempt-1","bytes":4096}',
+    ' ✓ src/run-files.test.ts (12 tests) 41ms',
+    ' ✓ src/storage-settings.test.ts (8 tests) 17ms'
+  ]
+
+  return Array.from({ length: lines }, (_, index) => {
+    const task = tasks[index % tasks.length] ?? ''
+
+    return `\u001b[36m${task.padEnd(48)} > ${'test'.padEnd(24)}|\u001b[0m ${messages[index % messages.length]} ${index % 48}`
+  }).join('\n')
+}
+
+describe('uploadRunFile', () => {
+  it.effect('stores a check log at least 10x smaller than its raw bytes', () =>
+    Effect.gen(function* () {
+      const log = turboCheckLog(20_000)
+      const path = yield* written('platform-quality.log', log)
+      const plane = controlPlane()
+      const stored: number[] = []
+
+      const storage = HttpClient.make(request =>
+        Effect.sync(() => {
+          stored.push(Predicate.isTagged(request.body, 'Uint8Array') ? request.body.body.byteLength : 0)
+
+          return HttpClientResponse.fromWeb(request, new Response(null, { headers: { etag: '"etag"' } }))
+        })
+      )
+
+      yield* uploadRunFile(
+        {
+          ...plane.port.capabilities,
+          createRunFile: created =>
+            Effect.map(plane.port.capabilities.createRunFile(created), ({ file: slotted }) => ({
+              file: { ...slotted, status: 'uploading' as const },
+              upload: {
+                kind: 'single' as const,
+                url: 'https://storage.test/upload',
+                expiresAt: '2999-01-01T00:00:00.000Z'
+              }
+            }))
+        },
+        { step: 'platform-quality', name: 'platform-quality.log', path }
+      ).pipe(Effect.provideService(HttpClient.HttpClient, storage), Effect.provide(BunServices.layer))
+
+      const rawBytes = new TextEncoder().encode(log).byteLength
+      const storedBytes = stored.reduce((total, bytes) => total + bytes, 0)
+
+      expect(storedBytes).toBeGreaterThan(0)
+      expect(storedBytes * 10).toBeLessThanOrEqual(rawBytes)
     }).pipe(Effect.scoped)
   )
 })

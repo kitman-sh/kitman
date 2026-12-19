@@ -748,7 +748,15 @@ export interface RunnerServiceValue {
   readonly stepRunFiles?: (
     stepAttemptId: string,
     credential: string
-  ) => Effect.Effect<{ readonly store: RunFileStoreValue; readonly scope: RunFileScope; readonly step: string }, Error>
+  ) => Effect.Effect<
+    {
+      readonly store: RunFileStoreValue
+      readonly scope: RunFileScope
+      readonly step: string
+      readonly teamId?: string | null
+    },
+    Error
+  >
   readonly stepFailedChecks?: (
     stepAttemptId: string,
     credential: string
@@ -2450,9 +2458,35 @@ export const RunnerServiceLive = Layer.effect(
 
         if (command === null) return undefined
 
-        return { ...workUnit, ...hosts, ...(command === undefined ? undefined : { command }) }
+        const checkFiles = yield* checkFileRoom(
+          { workspaceId: verification.workspaceId, runId: verification.runId },
+          verification.checksJson.length
+        )
+
+        return {
+          ...workUnit,
+          ...hosts,
+          ...(command === undefined ? undefined : { command }),
+          ...(checkFiles === undefined ? undefined : { checkFiles })
+        }
       })
     }
+
+    /** A log for each check at the head, at the baseline and once more on a fresh service. */
+    const logsPerCheck = 3
+
+    /**
+     * The files a verification's checks may keep beyond their logs, so a check that leaves many cannot crowd out a later
+     * check's log; left out when the Run's room cannot be read, so its checks keep what they can. Checks a Repository
+     * Profile declares are counted once Kitman resolves them, so a claim without approved checks leaves it out.
+     */
+    const checkFileRoom = (run: { readonly workspaceId: string; readonly runId: string }, checkCount: number) =>
+      runFileStore === undefined || checkCount === 0
+        ? Effect.undefined
+        : runFileStore.fileRoom(run).pipe(
+            Effect.map(room => Math.max(0, room - logsPerCheck * checkCount)),
+            Effect.orElseSucceed(() => undefined)
+          )
 
     /**
      * A command as its Runner runs it: the approved command line launched with it, and its Secrets' values with the
@@ -5117,9 +5151,15 @@ export const RunnerServiceLive = Layer.effect(
 
           if ('refused' in selected) return selected
 
+          const checkFiles = yield* checkFileRoom(
+            { workspaceId: authorized.workspaceId, runId: authorized.runId },
+            selected.checks.length
+          )
+
+          const resolved = { checks: selected.checks, ...(checkFiles === undefined ? undefined : { checkFiles }) }
           const names = [...new Set(selected.checks.flatMap(check => check.secrets ?? []))]
 
-          if (names.length === 0) return { checks: selected.checks }
+          if (names.length === 0) return resolved
 
           const [verification] = yield* db
             .select({ step: runVerifications.step })
@@ -5151,7 +5191,7 @@ export const RunnerServiceLive = Layer.effect(
           if ('refused' in delivered) return delivered
 
           return {
-            checks: selected.checks,
+            ...resolved,
             secretValues: delivered.secrets,
             secretDestinations: delivered.secretDestinations
           }
@@ -5253,13 +5293,13 @@ export const RunnerServiceLive = Layer.effect(
           if (runFileStore === undefined || runs.stepFileScope === undefined)
             return yield* new InternalError({ message: 'Run Files are not available' })
 
-          const { step, ...scope } = yield* runs.stepFileScope({
+          const { step, teamId, ...scope } = yield* runs.stepFileScope({
             attemptId: stepAttemptId,
             credential,
             secret: yield* stepCredentialSecret
           })
 
-          return { store: runFileStore, scope, step }
+          return { store: runFileStore, scope, step, ...(teamId === undefined ? undefined : { teamId }) }
         }),
       stepFailedChecks: (stepAttemptId, credential) =>
         Effect.gen(function* () {

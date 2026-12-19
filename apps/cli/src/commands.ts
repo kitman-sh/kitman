@@ -97,10 +97,12 @@ import {
   releaseTasks
 } from '@kitman/core'
 import {
+  alignCheckLogColumns,
   baseBranchLayerWords,
   isBranchName,
   isRunFileRefusalReason,
   listedSummary,
+  maxRunFileTextBytes,
   inputSourceWords,
   loopInputFields,
   whenClauseName,
@@ -429,7 +431,16 @@ type CommandFlags = {
   /** `kitman runner settings`: the settings to change. */
   runnerSettings?: RunnerSettingsUpdate
   since?: string
+  timeUntil?: string
   withoutPrereleases?: boolean
+  regex?: boolean
+  caseSensitive?: boolean
+  align?: boolean
+  offset?: number
+  length?: number
+  check?: string
+  test?: string
+  cursor?: string
 }
 
 export type ParsedCommand = { group: string; action: string; args: string[]; flags: CommandFlags }
@@ -638,12 +649,38 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     else if (arg === '--reads-target') flags.readsTarget = true
     else if (arg === '--mermaid') flags.mermaid = true
     else if (arg === '--command') flags.asCommand = true
+    else if (arg === '--regex') flags.regex = true
+    else if (arg === '--case-sensitive') flags.caseSensitive = true
+    else if (arg === '--align') flags.align = true
     else if (group === 'release' && arg === '--no-prereleases') flags.withoutPrereleases = true
     else if (group === 'release' && arg === '--since') {
       const value = args[++index]
 
       if (!value) throw new Error('--since requires a tag')
       flags.since = value
+    } else if (group === 'run' && (action === 'file' || action === 'test-failures') && arg === '--since') {
+      const value = args[++index]
+      const parsed = value === undefined ? Number.NaN : Date.parse(value)
+
+      if (Number.isNaN(parsed)) throw new Error('--since requires an ISO timestamp, such as 2026-12-18T00:00:00Z')
+      flags.since = toIso(parsed)
+    } else if (group === 'run' && (action === 'file' || action === 'test-failures') && arg === '--until') {
+      const value = args[++index]
+      const parsed = value === undefined ? Number.NaN : Date.parse(value)
+
+      if (Number.isNaN(parsed)) throw new Error('--until requires an ISO timestamp, such as 2026-12-18T23:59:59Z')
+      flags.timeUntil = toIso(parsed)
+    } else if (arg === '--offset') {
+      const value = args[++index]
+      const parsed = value === undefined ? Number.NaN : Number(value)
+
+      if (!Number.isInteger(parsed) || parsed < 0) throw new Error(`Invalid --offset: ${value ?? ''}`)
+      flags.offset = parsed
+    } else if (arg === '--length') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--length requires a value')
+      flags.length = parsePositiveIntegerFlag('--length', value)
     } else if (group === 'loop' && action === 'input' && (arg === '--clear' || arg === '--off' || arg === '--on')) {
       if (arg === '--clear') flags.clear = true
       else flags.whenOff = arg === '--off'
@@ -795,7 +832,10 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       const value = args[++index]
 
       if (!value) throw new Error('--limit requires a value')
-      flags.limit = parseLimit(value)
+      flags.limit =
+        group === 'run' && (action === 'file' || action === 'test-failures')
+          ? parsePositiveIntegerFlag('--limit', value)
+          : parseLimit(value)
     } else if (arg === '--mode') {
       const value = args[++index]
 
@@ -859,7 +899,10 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       arg === '--expected-branch' ||
       arg === '--expected-commit-sha' ||
       arg === '--credential' ||
-      arg === '--to'
+      arg === '--to' ||
+      arg === '--check' ||
+      arg === '--test' ||
+      arg === '--cursor'
     ) {
       const value = args[++index]
 
@@ -919,6 +962,9 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
       else if (arg === '--expected-branch') flags.expectedBranch = value
       else if (arg === '--expected-commit-sha') flags.expectedCommitSha = value
       else if (arg === '--to') flags.to = value
+      else if (arg === '--check') flags.check = value
+      else if (arg === '--test') flags.test = value
+      else if (arg === '--cursor') flags.cursor = value
       else flags.credentialRefs = [...(flags.credentialRefs ?? []), parseRepoBindingCredentialRef(value)]
     } else if (arg !== undefined && renamedOptions.has(arg)) throw new Error(`${arg} is now ${renamedOptions.get(arg)}`)
     else if (arg?.startsWith('--')) throw new Error(`Unknown option: ${arg}`)
@@ -6144,11 +6190,80 @@ function runCommand(args: readonly string[]): CliEffect {
     }
 
     if (command.action === 'file') {
-      const [verb, fileRunId, fileId] = command.args
+      const [verb, first, second] = command.args
 
-      if (verb !== 'get' || fileRunId === undefined || fileId === undefined)
-        return yield* new CliError({ message: 'Usage: kitman run file get <run> <id> [--out path]' })
+      if (verb === 'search') {
+        if (first === undefined || first.length === 0)
+          return yield* new CliError({
+            message:
+              'Usage: kitman run file search <query> [--regex] [--case-sensitive] [--task <key|id>] [--run <id>] [--loop <loop>] [--check <name>] [--status <status>] [--since <iso>] [--until <iso>] [--name <text>] [--limit <n>] [--cursor <token>]'
+          })
 
+        const result = yield* client.searchRunFiles(yield* activeWorkspaceId(command.flags), {
+          q: first,
+          ...(command.flags.regex === true ? { mode: 'regex' as const } : undefined),
+          ...(command.flags.caseSensitive === true ? { caseSensitive: true } : undefined),
+          ...(command.flags.taskId === undefined ? undefined : { task: command.flags.taskId }),
+          ...(command.flags.runId === undefined ? undefined : { runId: command.flags.runId }),
+          ...(command.flags.loop === undefined ? undefined : { loop: command.flags.loop }),
+          ...(command.flags.check === undefined ? undefined : { check: command.flags.check }),
+          ...(command.flags.status === undefined ? undefined : { status: command.flags.status }),
+          ...(command.flags.since === undefined ? undefined : { since: command.flags.since }),
+          ...(command.flags.timeUntil === undefined ? undefined : { until: command.flags.timeUntil }),
+          ...(command.flags.name === undefined ? undefined : { name: command.flags.name }),
+          ...(command.flags.limit === undefined ? undefined : { limit: command.flags.limit }),
+          ...(command.flags.cursor === undefined ? undefined : { cursor: command.flags.cursor })
+        })
+
+        return yield* print(result, value => [
+          ...(value.matches.length === 0
+            ? [`No matches across ${value.filesScanned} file${value.filesScanned === 1 ? '' : 's'}`]
+            : value.matches.map(hit => `${hit.file.name}:${hit.lineNumber}  ${hit.link}  ${hit.line}`)),
+          ...(value.stoppedBy === undefined
+            ? []
+            : ['Stopped: this search read as much as one request may, and goes on with the cursor below.']),
+          ...(value.hasMore && value.nextCursor !== undefined ? [`Next cursor: ${value.nextCursor}`] : [])
+        ])
+      }
+
+      if (verb === 'read') {
+        if (first === undefined || second === undefined)
+          return yield* new CliError({
+            message: 'Usage: kitman run file read <run> <id> [--offset <bytes>] [--length <bytes>] [--align]'
+          })
+
+        const read = yield* client.readRunFile(first, second, {
+          ...(command.flags.offset === undefined ? undefined : { offset: command.flags.offset }),
+          ...(command.flags.length === undefined ? undefined : { length: command.flags.length })
+        })
+
+        // Prefixes collapsed early in the log are only learned from its start, so a read from inside it reads that too.
+        const head =
+          command.flags.align === true && read.offset > 0
+            ? yield* client.readRunFile(first, second, {
+                offset: 0,
+                length: Math.min(read.offset, maxRunFileTextBytes)
+              })
+            : undefined
+
+        const body =
+          command.flags.align === true
+            ? alignCheckLogColumns(read.text, head === undefined ? {} : { before: head.text })
+            : read.text
+
+        return yield* print(command.flags.align === true ? { ...read, text: body } : read, value =>
+          value.text.length === 0 ? [] : value.text.replace(/\n$/u, '').split('\n')
+        )
+      }
+
+      if (verb !== 'get' || first === undefined || second === undefined)
+        return yield* new CliError({
+          message:
+            'Usage: kitman run file get <run> <id> [--out path] [--align] | read <run> <id> [--offset n] [--length n] | search <query> [...]'
+        })
+
+      const fileRunId = first
+      const fileId = second
       const listed = yield* client.listRunFiles(fileRunId)
       const file = 'files' in listed ? listed.files.find(candidate => candidate.id === fileId) : undefined
 
@@ -6161,9 +6276,56 @@ function runCommand(args: readonly string[]): CliEffect {
       if (url === undefined) return yield* new CliError({ message: `Kitman gave no link to file ${fileId}` })
 
       const out = command.flags.out ?? localFileName(file.name, file.id)
-      yield* downloadVerified(url, out, file.sha256)
+
+      if (file.encoding === 'zstd') {
+        const stored = `${out}.zst`
+        const fs = yield* FileSystem.FileSystem
+        const compression = yield* Effect.provide(Effect.service(Compression), Compression.layer)
+
+        yield* downloadVerified(url, stored, file.sha256)
+        yield* fs.stream(stored).pipe(
+          compression.zstd.decompressStream,
+          Stream.run(fs.sink(out)),
+          Effect.ensuring(Effect.ignore(fs.remove(stored))),
+          Effect.mapError(error => new CliError({ message: `Could not decompress ${file.name}: ${error.message}` }))
+        )
+      } else yield* downloadVerified(url, out, file.sha256)
+
+      if (command.flags.align === true) {
+        const fs = yield* FileSystem.FileSystem
+
+        const text = yield* fs
+          .readFileString(out)
+          .pipe(Effect.mapError(error => new CliError({ message: `Could not read ${out}: ${error.message}` })))
+
+        yield* fs
+          .writeFileString(out, alignCheckLogColumns(text))
+          .pipe(Effect.mapError(error => new CliError({ message: `Could not write ${out}: ${error.message}` })))
+      }
 
       return yield* print({ id: file.id, path: out }, value => [`Wrote ${value.id} to ${value.path}`])
+    }
+
+    if (command.action === 'test-failures') {
+      const result = yield* client.listCheckTestFailures(yield* activeWorkspaceId(command.flags), {
+        ...(command.flags.taskId === undefined ? undefined : { task: command.flags.taskId }),
+        ...(command.flags.runId === undefined ? undefined : { runId: command.flags.runId }),
+        ...(command.flags.loop === undefined ? undefined : { loop: command.flags.loop }),
+        ...(command.flags.check === undefined ? undefined : { check: command.flags.check }),
+        ...(command.flags.test === undefined ? undefined : { test: command.flags.test }),
+        ...(command.flags.since === undefined ? undefined : { since: command.flags.since }),
+        ...(command.flags.timeUntil === undefined ? undefined : { until: command.flags.timeUntil }),
+        ...(command.flags.limit === undefined ? undefined : { limit: command.flags.limit })
+      })
+
+      return yield* print(result, value =>
+        value.failures.length === 0
+          ? ['No failing tests matched']
+          : value.failures.map(
+              item =>
+                `${item.checkName}  ${item.testName}  ${item.failureCount} failure${item.failureCount === 1 ? '' : 's'} (${item.runCount} run${item.runCount === 1 ? '' : 's'}) since ${item.firstFailedAt}  ${item.latestLink}`
+            )
+      )
     }
 
     const runId = requiredArg(command, 'a Run')

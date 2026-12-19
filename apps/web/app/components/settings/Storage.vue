@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { missionCopy } from '~~/shared/types/mission-copy'
 import { useAtomValue } from '@effect/atom-vue'
-import { formatBytes, storageLimitWords } from '@kitman/core/browser'
+import { formatBytes, runFileStorageWords, storageLimitWords } from '@kitman/core/browser'
 import { readValue, readView } from '~/utils/kitman-atoms'
 import { runFileRetentionChangeAtom, workspaceStorageAtom } from '~/utils/settings-atoms'
 import { isFull, meterLabel, meterParts, parseRetention, retentionEffect, savedMessage, usedPercent } from '~/utils/storage-settings'
@@ -85,6 +85,13 @@ const fieldError = computed(() => {
           <span class="kitman-storage-size">{{ part.size }}</span>
         </li>
       </ul>
+      <div v-if="read.runFiles" class="kitman-storage-effect">
+        <p>Run files count what they take in storage, compressed. They are:</p>
+        <ul class="list-disc ps-5" aria-label="Where Run files are">
+          <li v-for="line in runFileStorageWords(read.runFiles)" :key="line">{{ line }}</li>
+        </ul>
+        <p>Refused, removed and expired files don't count.</p>
+      </div>
       <UAlert
         v-if="full"
         color="warning"

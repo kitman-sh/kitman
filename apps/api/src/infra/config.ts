@@ -1,4 +1,11 @@
-import { defaultRunFileLimits, feedbackIntakeUrlConfig } from '@kitman/application'
+import {
+  defaultCheckTestFailureLimits,
+  defaultRunFileLimits,
+  defaultRunFileSearchLimits,
+  feedbackIntakeUrlConfig,
+  type CheckTestFailureLimits,
+  type RunFileSearchLimits
+} from '@kitman/application'
 import { DefaultKitmanHosting, KitmanHosting } from '@kitman/core'
 import { InternalError } from '../http-error'
 import * as Config from 'effect/Config'
@@ -46,6 +53,10 @@ export interface AppConfigValue {
   readonly storageQuotaBytes?: number
   readonly runFileMaxBytes?: number
   readonly runFileMaxPerRun?: number
+  /** What one Run File search request may spend: matches per page, content bytes read, time matching, line bytes held. */
+  readonly runFileSearch?: RunFileSearchLimits
+  /** What one test failure query may read: failed check results, JUnit bytes per report and in all; recent Runs per test. */
+  readonly runFileTestFailures?: CheckTestFailureLimits
   readonly runnerBinariesDir?: string
   /** Whether `/openapi` is mounted; disabled by default in `NODE_ENV=production` unless `KITMAN_ENABLE_OPENAPI=true`. */
   readonly enableOpenApi?: boolean
@@ -102,6 +113,46 @@ export const AppConfigLive = Layer.effect(AppConfig)(
 
     const runFileMaxPerRun = yield* Config.Int('KITMAN_RUN_FILE_MAX_PER_RUN').pipe(
       Config.withDefault(defaultRunFileLimits.maxFilesPerRun)
+    )
+
+    const runFileSearchPageSize = yield* Config.Int('KITMAN_RUN_FILE_SEARCH_PAGE_SIZE').pipe(
+      Config.withDefault(defaultRunFileSearchLimits.pageSize)
+    )
+
+    const runFileSearchMaxPageSize = yield* Config.Int('KITMAN_RUN_FILE_SEARCH_MAX_PAGE_SIZE').pipe(
+      Config.withDefault(defaultRunFileSearchLimits.maxPageSize)
+    )
+
+    const runFileSearchLineBytes = yield* Config.Int('KITMAN_RUN_FILE_SEARCH_LINE_BYTES').pipe(
+      Config.withDefault(defaultRunFileSearchLimits.lineBytes)
+    )
+
+    const runFileSearchScanBytes = yield* Config.Int('KITMAN_RUN_FILE_SEARCH_SCAN_BYTES').pipe(
+      Config.withDefault(defaultRunFileSearchLimits.scanBytes)
+    )
+
+    const runFileSearchScanMillis = yield* Config.Int('KITMAN_RUN_FILE_SEARCH_SCAN_MILLIS').pipe(
+      Config.withDefault(defaultRunFileSearchLimits.scanMillis)
+    )
+
+    const testFailuresMaxResults = yield* Config.Int('KITMAN_RUN_FILE_TEST_FAILURES_MAX_RESULTS').pipe(
+      Config.withDefault(defaultCheckTestFailureLimits.maxResults)
+    )
+
+    const testFailuresReportBytes = yield* Config.Int('KITMAN_RUN_FILE_TEST_FAILURES_REPORT_BYTES').pipe(
+      Config.withDefault(defaultCheckTestFailureLimits.reportBytes)
+    )
+
+    const testFailuresReadBytes = yield* Config.Int('KITMAN_RUN_FILE_TEST_FAILURES_READ_BYTES').pipe(
+      Config.withDefault(defaultCheckTestFailureLimits.readBytes)
+    )
+
+    const testFailuresReadMillis = yield* Config.Int('KITMAN_RUN_FILE_TEST_FAILURES_READ_MILLIS').pipe(
+      Config.withDefault(defaultCheckTestFailureLimits.readMillis)
+    )
+
+    const testFailuresRecent = yield* Config.Int('KITMAN_RUN_FILE_TEST_FAILURES_RECENT').pipe(
+      Config.withDefault(defaultCheckTestFailureLimits.recentSamples)
     )
 
     const corsOriginsRaw = yield* Config.String('CORS_ORIGINS').pipe(Config.withDefault(''))
@@ -301,6 +352,40 @@ export const AppConfigLive = Layer.effect(AppConfig)(
     if (runFileMaxPerRun < 1)
       return yield* new InternalError({ message: 'KITMAN_RUN_FILE_MAX_PER_RUN must be at least 1' })
 
+    if (runFileSearchPageSize < 1)
+      return yield* new InternalError({ message: 'KITMAN_RUN_FILE_SEARCH_PAGE_SIZE must be at least 1' })
+
+    if (runFileSearchMaxPageSize < runFileSearchPageSize)
+      return yield* new InternalError({
+        message: 'KITMAN_RUN_FILE_SEARCH_MAX_PAGE_SIZE must be at least KITMAN_RUN_FILE_SEARCH_PAGE_SIZE'
+      })
+
+    if (runFileSearchLineBytes < 4)
+      return yield* new InternalError({ message: 'KITMAN_RUN_FILE_SEARCH_LINE_BYTES must be at least 4' })
+
+    if (runFileSearchScanBytes < 1)
+      return yield* new InternalError({ message: 'KITMAN_RUN_FILE_SEARCH_SCAN_BYTES must be at least 1' })
+
+    if (runFileSearchScanMillis < 1)
+      return yield* new InternalError({ message: 'KITMAN_RUN_FILE_SEARCH_SCAN_MILLIS must be at least 1' })
+
+    if (testFailuresMaxResults < 1)
+      return yield* new InternalError({ message: 'KITMAN_RUN_FILE_TEST_FAILURES_MAX_RESULTS must be at least 1' })
+
+    if (testFailuresReportBytes < 1)
+      return yield* new InternalError({ message: 'KITMAN_RUN_FILE_TEST_FAILURES_REPORT_BYTES must be at least 1' })
+
+    if (testFailuresReadBytes < testFailuresReportBytes)
+      return yield* new InternalError({
+        message: 'KITMAN_RUN_FILE_TEST_FAILURES_READ_BYTES must be at least KITMAN_RUN_FILE_TEST_FAILURES_REPORT_BYTES'
+      })
+
+    if (testFailuresReadMillis < 1)
+      return yield* new InternalError({ message: 'KITMAN_RUN_FILE_TEST_FAILURES_READ_MILLIS must be at least 1' })
+
+    if (testFailuresRecent < 0)
+      return yield* new InternalError({ message: 'KITMAN_RUN_FILE_TEST_FAILURES_RECENT must be at least 0' })
+
     return {
       postgresUrl,
       betterAuthSecret,
@@ -360,7 +445,21 @@ export const AppConfigLive = Layer.effect(AppConfig)(
       assetPresignSeconds,
       ...(storageQuotaBytes === undefined ? undefined : { storageQuotaBytes }),
       runFileMaxBytes,
-      runFileMaxPerRun
+      runFileMaxPerRun,
+      runFileSearch: {
+        pageSize: runFileSearchPageSize,
+        maxPageSize: runFileSearchMaxPageSize,
+        scanBytes: runFileSearchScanBytes,
+        scanMillis: runFileSearchScanMillis,
+        lineBytes: runFileSearchLineBytes
+      },
+      runFileTestFailures: {
+        maxResults: testFailuresMaxResults,
+        reportBytes: testFailuresReportBytes,
+        readBytes: testFailuresReadBytes,
+        readMillis: testFailuresReadMillis,
+        recentSamples: testFailuresRecent
+      }
     }
   })
 )

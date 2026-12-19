@@ -13,6 +13,11 @@ const settings = {
   quotaBytes: 10 * gib,
   byPurpose: { runFile: 4.4 * gib, taskAsset: 1.4 * gib, checkpoint: 0.4 * gib },
   limits: { fileBytes: 2 * gib, filesPerRun: 200 },
+  runFiles: {
+    topLevelRuns: { files: 120, bytes: 2.4 * gib },
+    childRuns: { files: 300, bytes: 1.9 * gib },
+    uploading: { files: 2, bytes: 0.1 * gib }
+  },
   runFileRetentionDays: 90
 }
 
@@ -47,6 +52,21 @@ describe('Settings › Storage', () => {
     const { wrapper } = await mountStorage()
 
     expect(wrapper.get('[role="img"]').attributes('aria-label')).toBe('6.2 GiB of 10 GiB used')
+  })
+
+  test('says where the counted Run file bytes are, child Runs and unfinished uploads included', async () => {
+    const { wrapper } = await mountStorage()
+
+    expect(
+      wrapper
+        .get('[aria-label="Where Run files are"]')
+        .findAll('li')
+        .map(item => item.text())
+    ).toEqual([
+      '2.4 GiB in 120 files on top-level Runs',
+      '1.9 GiB in 300 files on child Runs, which the Runs list leaves out',
+      '102.4 MiB held for 2 uploads not finished yet'
+    ])
   })
 
   test('saves the retention and says how many files it will expire', async () => {
