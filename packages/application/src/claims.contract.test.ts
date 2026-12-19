@@ -18,7 +18,7 @@ import {
   teams,
   users
 } from '@kitman/db'
-import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import * as Deferred from 'effect/Deferred'
@@ -27,7 +27,6 @@ import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
-import * as Redacted from 'effect/Redacted'
 import * as Schedule from 'effect/Schedule'
 import { KitmanDb, KitmanDbLive } from './db'
 import { TasksLive } from '@kitman/tasks/infrastructure'
@@ -130,7 +129,7 @@ const seed = Effect.gen(function* () {
 })
 
 contract('Claims against Postgres', () => {
-  const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })
+  const client = scratchDatabase('claims')
   const database = Layer.merge(KitmanDbLive, TasksLive).pipe(Layer.provide(client))
 
   const runtime = ManagedRuntime.make(

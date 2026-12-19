@@ -2,13 +2,12 @@ import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { createId } from '@kitman/core'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { notifications, organizations, pushOutbox, runFiles, runs, workUnits } from '@kitman/db'
-import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
-import * as Redacted from 'effect/Redacted'
 import { KitmanDb, KitmanDbLive } from './db'
 import { pruneSentPushes } from './push'
 import { pruneExpiredRunFiles, pruneSettledWorkUnits } from './retention'
@@ -34,7 +33,7 @@ const stateJson = {
 }
 
 contract('Retention helpers against Postgres', () => {
-  const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })
+  const client = scratchDatabase('retention')
   const runtime = ManagedRuntime.make(KitmanDbLive.pipe(Layer.provide(client)))
 
   const run = <A, E>(effect: Effect.Effect<A, E, KitmanDb>) => Effect.promise(() => runtime.runPromise(effect))

@@ -7,9 +7,10 @@ import * as Layer from 'effect/Layer'
 import * as Path from 'effect/Path'
 import * as Random from 'effect/Random'
 import * as Redacted from 'effect/Redacted'
+import * as Schedule from 'effect/Schedule'
 import { digestSha256 } from '@kitman/core/crypto'
 import pg from 'pg'
-import { kitmanPgClientLayer } from './pg'
+import { kitmanPgClientLayer, type KitmanPgClientOptions } from './pg'
 import { testPostgresUrl } from './test-postgres'
 
 /**
@@ -78,6 +79,125 @@ export const dropTrash = Effect.gen(function* () {
 }).pipe(Effect.scoped)
 
 /**
+ * Serializes `CREATE DATABASE ... TEMPLATE` across concurrent workers on the same server so parallel suites neither
+ * replay the same prefix twice nor hit `55006 source database is being accessed by other users`.
+ */
+const withTemplateLock = <A, E, R>(admin: pg.Client, effect: Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    query(admin, `SELECT pg_advisory_lock(hashtext('kitman_template'))`),
+    () => effect,
+    () => Effect.ignore(query(admin, `SELECT pg_advisory_unlock(hashtext('kitman_template'))`))
+  )
+
+const terminateSessionsSql = (database: string) =>
+  `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${database}' AND usename = current_user`
+
+const terminateSessions = (admin: pg.Client, database: string) => query(admin, terminateSessionsSql(database))
+
+const renameToTrash = (admin: pg.Client, database: string) =>
+  Effect.tryPromise(() =>
+    admin
+      .query(terminateSessionsSql(database))
+      .then(() => admin.query(`ALTER DATABASE "${database}" RENAME TO "${trashPrefix}${database}"`))
+  ).pipe(Effect.retry({ schedule: Schedule.spaced('50 millis'), times: 10 }), Effect.ignore)
+
+const safeTag = (tag: string) =>
+  tag
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9_]/g, '_')
+    .slice(0, 16)
+
+const provisionDatabase = (
+  databasePrefix: string,
+  targetFor: (migrations: readonly { readonly name: string; readonly sql: string }[]) => number
+) =>
+  Effect.gen(function* () {
+    if (testPostgresUrl === undefined) return yield* Effect.die('the test Postgres URL is not set')
+    const migrations = yield* migrationsOnDisk
+
+    // Names a saved copy of the database migrated through each migration by a digest of every migration up to it, so
+    // a copy is found again only while that prefix of migrations is unchanged.
+    const prefixTemplates: Array<string> = []
+
+    for (const migration of migrations)
+      prefixTemplates.push(
+        `kitman_template_${digestSha256([prefixTemplates.at(-1) ?? '', migration.name, migration.sql], 'hex').slice(0, 32)}`
+      )
+
+    const database = `${databasePrefix}_${process.pid}_${yield* Random.nextIntBetween(0, 1_000_000)}`
+    const admin = yield* connect(testPostgresUrl)
+    const url = new URL(testPostgresUrl)
+    url.pathname = `/${database}`
+
+    const apply = (client: pg.Client, name: string) =>
+      Effect.gen(function* () {
+        const migration = migrations.find(candidate => candidate.name === name)
+
+        if (migration === undefined) return yield* Effect.die(`no migration ${name}`)
+
+        for (const chunk of migration.sql.split('--> statement-breakpoint'))
+          if (chunk.trim().length > 0) yield* query(client, chunk)
+      })
+
+    const target = targetFor(migrations)
+
+    yield* withTemplateLock(
+      admin,
+      Effect.gen(function* () {
+        const saved = new Set(
+          (yield* query(admin, `SELECT datname FROM pg_database WHERE datname LIKE 'kitman_template_%'`)).rows.map(
+            (row: { readonly datname: string }) => row.datname
+          )
+        )
+
+        const base = prefixTemplates.slice(0, target).findLastIndex(template => saved.has(template)) + 1
+
+        yield* query(admin, `DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`)
+        yield* query(
+          admin,
+          `CREATE DATABASE "${database}"${base > 0 ? ` TEMPLATE "${prefixTemplates[base - 1]}"` : ''}`
+        )
+        // Dropping a database waits on a checkpoint of every dirty buffer on the server, seconds while other suites write;
+        // a rename does not, and `dropTrash` drops the trash together before the next run.
+        yield* Effect.addFinalizer(() => renameToTrash(admin, database))
+
+        if (base < target) {
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const client = yield* connect(url.toString())
+
+              for (const migration of migrations.slice(base, target)) yield* apply(client, migration.name)
+            })
+          )
+          // End the migration session so `database` can be a template.
+          yield* terminateSessions(admin, database)
+          // ponytail: saved copies are never dropped; each edit to a migration leaves one behind on the test server.
+          yield* Effect.tryPromise(() =>
+            admin.query(`CREATE DATABASE "${prefixTemplates[target - 1]}" TEMPLATE "${database}"`)
+          ).pipe(Effect.retry({ schedule: Schedule.spaced('50 millis'), times: 5 }), Effect.ignore)
+        }
+      })
+    )
+
+    return { url: url.toString(), migrations, apply }
+  })
+
+/**
+ * A fully migrated scratch database on the test server, cloned from the cached all-migrations template and renamed to
+ * trash when the scope closes. Use when a suite takes table locks, installs triggers, or runs global sweepers that
+ * would interfere with other suites sharing `testPostgresUrl`.
+ */
+export const scratchDatabaseUrl = (tag = 'test') =>
+  Effect.map(
+    provisionDatabase(`kitman_scratch_${safeTag(tag)}`, migrations => migrations.length),
+    ({ url }) => url
+  )
+
+/** A `kitmanPgClientLayer` backed by an isolated, fully migrated scratch database on the test server. */
+export const scratchDatabase = (tag = 'test', options: Omit<KitmanPgClientOptions, 'url'> = {}) =>
+  Layer.unwrap(Effect.map(scratchDatabaseUrl(tag), url => kitmanPgClientLayer({ ...options, url: Redacted.make(url) })))
+
+/**
  * A scratch database on the test server, migrated up to just before the migration named `before` and left as trash when
  * the layer is released, so a test can seed the shape that migration starts from and then apply it with `Migrations`.
  *
@@ -87,73 +207,12 @@ export const dropTrash = Effect.gen(function* () {
 export const databaseBefore = (before: string) =>
   Layer.unwrap(
     Effect.gen(function* () {
-      if (testPostgresUrl === undefined) return yield* Effect.die('the test Postgres URL is not set')
-      const migrations = yield* migrationsOnDisk
-
-      // Names a saved copy of the database migrated through each migration by a digest of every migration up to it, so
-      // a copy is found again only while that prefix of migrations is unchanged.
-      const prefixTemplates: Array<string> = []
-
-      for (const migration of migrations)
-        prefixTemplates.push(
-          `kitman_template_${digestSha256([prefixTemplates.at(-1) ?? '', migration.name, migration.sql], 'hex').slice(0, 32)}`
-        )
-
-      const database = `kitman_migration_${before.slice(0, 14)}_${process.pid}_${yield* Random.nextIntBetween(0, 1_000_000)}`
-      const admin = yield* connect(testPostgresUrl)
-      const url = new URL(testPostgresUrl)
-      url.pathname = `/${database}`
-
-      const apply = (client: pg.Client, name: string) =>
-        Effect.gen(function* () {
-          const migration = migrations.find(candidate => candidate.name === name)
-
-          if (migration === undefined) return yield* Effect.die(`no migration ${name}`)
-
-          for (const chunk of migration.sql.split('--> statement-breakpoint'))
-            if (chunk.trim().length > 0) yield* query(client, chunk)
-        })
-
-      const target = migrations.filter(migration => migration.name < before).length
-
-      const saved = new Set(
-        (yield* query(admin, `SELECT datname FROM pg_database WHERE datname LIKE 'kitman_template_%'`)).rows.map(
-          (row: { readonly datname: string }) => row.datname
-        )
+      const { url, migrations, apply } = yield* provisionDatabase(
+        `kitman_migration_${before.slice(0, 14)}`,
+        all => all.filter(migration => migration.name < before).length
       )
 
-      const base = prefixTemplates.slice(0, target).findLastIndex(template => saved.has(template)) + 1
-
-      yield* query(admin, `DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`)
-      yield* query(admin, `CREATE DATABASE "${database}"${base > 0 ? ` TEMPLATE "${prefixTemplates[base - 1]}"` : ''}`)
-      // Dropping a database waits on a checkpoint of every dirty buffer on the server, seconds while other suites write;
-      // a rename does not, and `dropTrash` drops the trash together before the next run.
-      yield* Effect.addFinalizer(() =>
-        // Only this role's sessions: an autovacuum worker belongs to the superuser, and the rename stops it itself.
-        query(
-          admin,
-          `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${database}' AND usename = current_user`
-        ).pipe(Effect.andThen(query(admin, `ALTER DATABASE "${database}" RENAME TO "${trashPrefix}${database}"`)))
-      )
-
-      if (base < target) {
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const client = yield* connect(url.toString())
-
-            for (const migration of migrations.slice(base, target)) yield* apply(client, migration.name)
-          })
-        )
-        // ponytail: saved copies are never dropped; each edit to a migration leaves one behind on the test server.
-        // Another layer saving the same prefix at once makes this one fail, which leaves the copy that layer saved.
-        yield* Effect.ignore(
-          Effect.tryPromise(() =>
-            admin.query(`CREATE DATABASE "${prefixTemplates[target - 1]}" TEMPLATE "${database}"`)
-          )
-        )
-      }
-
-      const client = yield* connect(url.toString())
+      const client = yield* connect(url)
 
       return Layer.merge(
         Layer.succeed(Migrations)({
@@ -187,7 +246,7 @@ export const databaseBefore = (before: string) =>
               Effect.asVoid
             )
         }),
-        kitmanPgClientLayer({ url: Redacted.make(url.toString()) })
+        kitmanPgClientLayer({ url: Redacted.make(url) })
       )
     })
   )

@@ -533,6 +533,47 @@ describe('build', () => {
       })
     ))
 
+  it('reports a head-only failure that passed on recheck as flaky with test names and settles without ending partial', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, approvals, activities } = host()
+
+        const flakyCheck = verified('r1', [
+          {
+            ...check('platform-quality', 'passed'),
+            environmentFailure: {
+              exitCode: 1,
+              failedTests: ['src/program-run.store.contract.test.ts > takes a due default'],
+              retryFailedTests: ['src/release-records.contract.test.ts > records a release']
+            }
+          }
+        ])
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: words,
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: { 'rallied/reviewed/verify': flakyCheck },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result) ? run.result.value : undefined).toMatchObject({
+          settled: true,
+          unsettled: []
+        })
+        expect(approvals).toHaveLength(1)
+        expect(opened[0]?.body).toContain('passed (flaky, passed on recheck)')
+        expect(opened[0]?.body).toContain('**Flaky.**')
+        expect(opened[0]?.body).toContain(
+          '- platform-quality: `src/program-run.store.contract.test.ts > takes a due default`'
+        )
+        expect(opened[0]?.body).toContain(
+          '- platform-quality: `src/release-records.contract.test.ts > records a release` (failed only on recheck)'
+        )
+      })
+    ))
+
   it('can approve as a Child Run, because every shipped Loop that calls it is granted what it needs', () => {
     const callers = Object.values(loops).filter(loop => loop.calls?.().includes(build))
 

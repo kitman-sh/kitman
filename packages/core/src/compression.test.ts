@@ -186,6 +186,13 @@ describe('Compression', () => {
         }
       }).pipe(Effect.provide(Compression.layer))
     )
+
+    it('formats CompressionError.message without throwing on a null-prototype cause', () => {
+      const cause: unknown = Object.create(null)
+      const error = new CompressionError({ operation: 'compress', format: 'zstd', cause })
+
+      expect(error.message).toBe('Could not compress zstd: [object Object]')
+    })
   })
 
   describe('gzip', () => {

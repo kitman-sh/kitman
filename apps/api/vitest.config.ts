@@ -7,6 +7,7 @@ export default defineConfig({
     isolate: false,
     testTimeout: 30_000,
     hookTimeout: 60_000,
+    globalSetup: ['@kitman/db/migration-test-global-setup'],
     setupFiles: ['@kitman/mcp/code-mode.test-setup']
   }
 })

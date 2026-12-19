@@ -4,10 +4,17 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
+import * as Predicate from 'effect/Predicate'
 import * as Ref from 'effect/Ref'
 import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
-import { gunzip, gzip } from 'node:zlib'
+import {
+  constants,
+  gunzip,
+  gzip,
+  zstdCompress as nodeZstdCompress,
+  zstdDecompress as nodeZstdDecompress
+} from 'node:zlib'
 import { getProcessTelemetry, Telemetry, type TraceContext } from './observability'
 
 /**
@@ -23,6 +30,20 @@ export const CompressionOperations = ['compress', 'decompress'] as const
 
 export type CompressionOperation = (typeof CompressionOperations)[number]
 
+const describeCause = (cause: unknown): string => {
+  if (cause instanceof Error) return cause.message
+
+  if (Predicate.isString(cause)) return cause
+
+  if (Predicate.isObject(cause) && 'message' in cause && Predicate.isString(cause.message)) return cause.message
+
+  try {
+    return String(cause)
+  } catch {
+    return Object.prototype.toString.call(cause)
+  }
+}
+
 export class CompressionError extends Schema.TaggedError<CompressionError>()('CompressionError', {
   operation: Schema.Literals(CompressionOperations),
   /** unknown: the bytes start with neither format's magic. */
@@ -30,9 +51,7 @@ export class CompressionError extends Schema.TaggedError<CompressionError>()('Co
   cause: Schema.Defect()
 }) {
   override get message() {
-    const reason = this.cause instanceof Error ? this.cause.message : String(this.cause)
-
-    return `Could not ${this.operation} ${this.format}: ${reason}`
+    return `Could not ${this.operation} ${this.format}: ${describeCause(this.cause)}`
   }
 }
 
@@ -193,16 +212,45 @@ const zlibCall =
       }
     })
 
+const hasBunZstd = () =>
+  'Bun' in globalThis &&
+  Predicate.isObject(globalThis.Bun) &&
+  Predicate.isFunction(globalThis.Bun.zstdCompress) &&
+  Predicate.isFunction(globalThis.Bun.zstdDecompress)
+
 const zstdCompress = (options: CompressionLevel) => (data: Uint8Array) =>
-  Effect.tryPromise({
-    try: () => Bun.zstdCompress(data, options.level === undefined ? {} : { level: options.level }),
-    catch: failure('compress', 'zstd')
-  }).pipe(Effect.map(bytesOf))
+  hasBunZstd()
+    ? Effect.tryPromise({
+        try: () => Bun.zstdCompress(data, options.level === undefined ? {} : { level: options.level }),
+        catch: failure('compress', 'zstd')
+      }).pipe(Effect.map(bytesOf))
+    : Effect.callback<Bytes, CompressionError>(resume => {
+        try {
+          const params =
+            options.level === undefined ? {} : { params: { [constants.ZSTD_c_compressionLevel]: options.level } }
+
+          nodeZstdCompress(data, params, (error, result) =>
+            resume(error === null ? Effect.succeed(bytesOf(result)) : Effect.fail(failure('compress', 'zstd')(error)))
+          )
+        } catch (error) {
+          resume(Effect.fail(failure('compress', 'zstd')(error)))
+        }
+      })
 
 const zstdDecompress = (data: Uint8Array) =>
-  Effect.tryPromise({ try: () => Bun.zstdDecompress(data), catch: failure('decompress', 'zstd') }).pipe(
-    Effect.map(bytesOf)
-  )
+  hasBunZstd()
+    ? Effect.tryPromise({ try: () => Bun.zstdDecompress(data), catch: failure('decompress', 'zstd') }).pipe(
+        Effect.map(bytesOf)
+      )
+    : Effect.callback<Bytes, CompressionError>(resume => {
+        try {
+          nodeZstdDecompress(data, (error, result) =>
+            resume(error === null ? Effect.succeed(bytesOf(result)) : Effect.fail(failure('decompress', 'zstd')(error)))
+          )
+        } catch (error) {
+          resume(Effect.fail(failure('decompress', 'zstd')(error)))
+        }
+      })
 
 /** Bytes that arrive in pieces; taking from the front moves a cursor, so draining is linear. */
 class Pending {

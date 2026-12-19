@@ -2864,7 +2864,13 @@ export const verificationExecutor =
                 firstHead.some(ran => ran.evidence.status === 'failed' && sameCheck(ran.evidence)(check))
             )
 
-            if (comparable && atBaselineToo.some(check => check.pipeline === true))
+            const baselineKnown = known.filter(entry => !rejudged(entry))
+
+            const baselineDue = atBaselineToo.filter(
+              check => !baselineKnown.some(entry => entry.tree === baselineTree && sameCheck(check)(entry))
+            )
+
+            if (comparable && baselineDue.some(check => check.pipeline === true))
               yield* ownRepository(
                 baseline,
                 repositoryClone(input.rootDir, work.repoBinding.id),
@@ -2876,7 +2882,7 @@ export const verificationExecutor =
                   baseline,
                   atBaselineToo,
                   baselineTree,
-                  known.filter(entry => !rejudged(entry)),
+                  baselineKnown,
                   runChecksIn(baseline),
                   keeper('baseline-'),
                   services(`${work.id}-baseline`),
@@ -2911,16 +2917,30 @@ export const verificationExecutor =
                   { removeOnClose: true }
                 )
 
+                if (check.pipeline === true)
+                  yield* ownRepository(
+                    worktree,
+                    repositoryClone(input.rootDir, work.repoBinding.id),
+                    work.repoBinding.defaultTargetBranch
+                  )
+
                 const run = runChecksIn(worktree)
                 const fresh = services(`${work.id}-rerun-${attempt}`)
 
                 yield* installIn(worktree, run, atBase.setup)
+
                 const postgres = yield* startedCheckPostgres(worktree, fresh, run, [check])
 
                 return postgres === undefined && onPostgres
                   ? undefined
                   : yield* runCheck(worktree, check, run, keeper('rerun-'), fresh, postgres)
               }).pipe(Effect.scoped)
+
+            const baselineKnownPassed = (check: { readonly name: string; readonly command: string }) =>
+              comparable &&
+              known.some(
+                entry => entry.tree === baselineTree && sameCheck(check)(entry) && entry.unjudgedFailure !== true
+              )
 
             const headChecks = yield* Effect.forEach(firstHead, (ran, index) =>
               Effect.gen(function* () {
@@ -2929,8 +2949,16 @@ export const verificationExecutor =
 
                 if (check === undefined) return ran.evidence
 
-                const judgesFailure =
+                const postgresJudgesFailure =
                   atBaseline !== undefined && failedOnPostgres.includes(ran) && passedAtBaseline(ran, atBaseline)
+
+                const pipelineJudgesFailure =
+                  check.pipeline === true &&
+                  ran.evidence.status === 'failed' &&
+                  ((atBaseline !== undefined && passedAtBaseline(ran, atBaseline)) ||
+                    (atBaseline === undefined && baselineKnownPassed(ran.evidence)))
+
+                const judgesFailure = postgresJudgesFailure || pipelineJudgesFailure
 
                 // A suite whose setup failed at the baseline too, or whose tests it skipped all, leaves the gate as it is.
                 const setupFailed =

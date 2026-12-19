@@ -5,6 +5,7 @@ import { createId } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { toDate, wallClockMillis } from '@kitman/core/time'
 import { members, organizations, users } from '@kitman/db'
+import { scratchDatabaseUrl } from '@kitman/db/migration-test-support'
 import { testBetterAuthSecret, testPostgresUrl } from '@kitman/db/test-postgres'
 import { KitmanEffectClient } from '@kitman-sh/sdk/effect'
 import { eq, sql } from 'drizzle-orm'
@@ -26,16 +27,20 @@ const workspaceId = `${id}-workspace`
 const ada = `${id}-ada`
 
 const runtime = ManagedRuntime.make(
-  Layer.merge(AppLayer, AppConfigLive).pipe(
-    Layer.provide(
-      ConfigProvider.layer(
-        ConfigProvider.fromUnknown({
-          POSTGRES_URL: testPostgresUrl ?? 'postgres://unused',
-          BETTER_AUTH_SECRET: testBetterAuthSecret,
-          BETTER_AUTH_URL: 'http://localhost:3000',
-          KITMAN_CREDENTIAL_ENCRYPTION_KEY: `${id}-credential-key`,
-          KITMAN_ASSET_LOCAL_DIR: `${tmpdir()}/${id}-assets`
-        })
+  Layer.unwrap(
+    Effect.map(scratchDatabaseUrl('intent-follows-task'), url =>
+      Layer.merge(AppLayer, AppConfigLive).pipe(
+        Layer.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown({
+              POSTGRES_URL: url,
+              BETTER_AUTH_SECRET: testBetterAuthSecret,
+              BETTER_AUTH_URL: 'http://localhost:3000',
+              KITMAN_CREDENTIAL_ENCRYPTION_KEY: `${id}-credential-key`,
+              KITMAN_ASSET_LOCAL_DIR: `${tmpdir()}/${id}-assets`
+            })
+          )
+        )
       )
     )
   )

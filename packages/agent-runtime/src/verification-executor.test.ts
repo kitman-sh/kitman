@@ -1976,6 +1976,217 @@ describe('verificationExecutor', () => {
         }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
+    it.effect(
+      'rechecks a head-only pipeline failure on a fresh daemon and records the failed tests as flaky when it passes',
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const host = yield* forge
+          const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+          const marker = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-pipeline-flake-' })
+          const fake = fakeDaemon()
+
+          const outcome = yield* verificationExecutor({
+            rootDir,
+            known: () => Effect.succeed([]),
+            docker: fake.docker
+          })({
+            ...work(host.origin, host.revision),
+            checks: [
+              { name: 'test', command: 'test -f feature.txt' },
+              {
+                ...pipelineCheck,
+                command: [
+                  `if test -f feature.txt && ! test -f '${marker}/flaked'; then`,
+                  `touch '${marker}/flaked'`,
+                  "echo ' FAIL  |@kitman/application| src/program-run.store.contract.test.ts > takes a due default'",
+                  'exit 1',
+                  'fi',
+                  'echo ok'
+                ].join('\n')
+              }
+            ]
+          })
+
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { name: 'test', status: 'passed' },
+            {
+              name: 'platform-quality',
+              status: 'passed',
+              tests: {
+                environmentFailure: {
+                  failedTests: ['src/program-run.store.contract.test.ts > takes a due default']
+                }
+              }
+            }
+          ])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect(
+      'keeps a head-only pipeline failure failed when it fails again on a fresh daemon with its own repository',
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const host = yield* forge
+          const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+          const fake = fakeDaemon()
+
+          const outcome = yield* verificationExecutor({
+            rootDir,
+            known: () => Effect.succeed([]),
+            docker: fake.docker
+          })({
+            ...work(host.origin, host.revision),
+            checks: [
+              { name: 'test', command: 'test -f feature.txt' },
+              {
+                ...pipelineCheck,
+                command: [
+                  'test -d .git || exit 2',
+                  'if test -f feature.txt; then',
+                  "echo ' FAIL  |@kitman/application| src/release-records.contract.test.ts > records a release'",
+                  'exit 1',
+                  'fi',
+                  'echo ok'
+                ].join('\n')
+              }
+            ]
+          })
+
+          const pipeline = outcome.evidence?.head.checks[1]
+
+          expect(pipeline).toMatchObject({
+            name: 'platform-quality',
+            status: 'failed',
+            tests: {
+              failedTests: ['src/release-records.contract.test.ts > records a release'],
+              environmentJudged: true
+            }
+          })
+          expect(pipeline?.tests?.environmentFailure).toBeUndefined()
+          expect(fake.started.map(started => started.id)).toEqual([
+            'verification-1',
+            'verification-1-baseline',
+            'verification-1-rerun-2'
+          ])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect(
+      'rechecks a head pipeline failure directly on a fresh daemon when baseline passing evidence is already known',
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const host = yield* forge
+          const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+          const marker = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-pipeline-known-' })
+          const fake = fakeDaemon()
+
+          const command = [
+            `if test -f feature.txt && ! test -f '${marker}/flaked'; then`,
+            `touch '${marker}/flaked'`,
+            "echo ' FAIL  |@kitman/application| src/host-effect.contract.test.ts > a backport starts its own'",
+            'exit 1',
+            'fi',
+            'echo ok'
+          ].join('\n')
+
+          const outcome = yield* verificationExecutor({
+            rootDir,
+            known: () => Effect.succeed([{ tree: host.baselineTree, name: pipelineCheck.name, command }]),
+            docker: fake.docker
+          })({
+            ...work(host.origin, host.revision),
+            checks: [
+              { name: 'test', command: 'test -f feature.txt' },
+              { ...pipelineCheck, command }
+            ]
+          })
+
+          expect(outcome.evidence?.head.checks[1]).toMatchObject({
+            name: 'platform-quality',
+            status: 'passed',
+            tests: {
+              environmentFailure: {
+                failedTests: ['src/host-effect.contract.test.ts > a backport starts its own']
+              },
+              environmentJudged: true
+            }
+          })
+          expect(fake.started.map(started => started.id)).toEqual(['verification-1', 'verification-1-rerun-2'])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect(
+      'rechecks a head-only pipeline failure on a fresh daemon and Postgres when .kitman/checks.json declares postgres',
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const host = yield* withManifest({ '.kitman/checks.json': '{"services":["postgres"],"checks":["test"]}' })
+          const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+          const marker = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-pipeline-pg-' })
+          const fake = fakeDaemon()
+          const startedPostgres: string[] = []
+
+          const postgres: StartCheckPostgres = id =>
+            Effect.sync(() => {
+              startedPostgres.push(id)
+
+              return {
+                container: `pg-${id}`,
+                hostPort: 15_432 + startedPostgres.length,
+                user: 'kitman',
+                password: 'pw'
+              }
+            })
+
+          const outcome = yield* verificationExecutor({
+            rootDir,
+            known: () => Effect.succeed([]),
+            postgres,
+            docker: fake.docker
+          })({
+            ...work(host.origin, host.revision),
+            checks: [
+              { name: 'test', command: 'test -f feature.txt' },
+              {
+                ...pipelineCheck,
+                command: [
+                  'test -n "$POSTGRES_URL" || exit 2',
+                  `if test -f feature.txt && ! test -f '${marker}/flaked'; then`,
+                  `touch '${marker}/flaked'`,
+                  "echo ' FAIL  |@kitman/application| src/program-run.store.contract.test.ts > takes a due default'",
+                  'exit 1',
+                  'fi',
+                  'echo ok'
+                ].join('\n')
+              }
+            ]
+          })
+
+          expect(outcome.evidence?.head.checks).toMatchObject([
+            { name: 'test', status: 'passed' },
+            {
+              name: 'platform-quality',
+              status: 'passed',
+              tests: {
+                environmentFailure: {
+                  failedTests: ['src/program-run.store.contract.test.ts > takes a due default']
+                },
+                environmentJudged: true
+              }
+            }
+          ])
+          expect(fake.started.map(started => started.id)).toEqual([
+            'verification-1',
+            'verification-1-baseline',
+            'verification-1-rerun-2'
+          ])
+          expect(startedPostgres).toEqual(['verification-1', 'verification-1-baseline', 'verification-1-rerun-2'])
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
     it.effect('runs on the head alone beside other checks when it passes there, and the baseline runs without it', () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
@@ -3723,6 +3934,81 @@ describe("the base branch's Repository Profile", () => {
         status: 'failed',
         failureSummary: 'kitman.config.ts gives checks a Postgres, and this Runner cannot start one.'
       })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('rechecks a flaky pipeline check without starting Postgres when sandbox.services does not name it', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const marker = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-profile-pipeline-' })
+
+      const pipelineCommand = [
+        'test -z "$POSTGRES_URL" || exit 2',
+        `if test -f feature.txt && ! test -f '${marker}/flaked'; then`,
+        `touch '${marker}/flaked'`,
+        "echo ' FAIL  |@kitman/application| src/host-effect.contract.test.ts > a backport starts its own'",
+        'exit 1',
+        'fi',
+        'echo ok'
+      ].join('\n')
+
+      const host = yield* configured({
+        main: {
+          'kitman.config.ts': config(
+            "{ checks: { db: 'true' }, sandbox: { services: [{ kind: 'postgres', checks: ['db'] }] } }"
+          )
+        },
+        feature: {}
+      })
+
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const startedPostgres: string[] = []
+      const startedDaemons: string[] = []
+
+      const postgres: StartCheckPostgres = id =>
+        Effect.sync(() => {
+          startedPostgres.push(id)
+
+          return { container: `pg-${id}`, hostPort: 15_432 + startedPostgres.length, user: 'kitman', password: 'pw' }
+        })
+
+      const docker: StartCheckDocker = input =>
+        Effect.sync(() => {
+          startedDaemons.push(input.id)
+
+          return {
+            container: `dind-${input.id}`,
+            hostPort: 23_750 + startedDaemons.length,
+            proxy: 'http://10.0.0.2:3128'
+          }
+        })
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        postgres,
+        docker,
+        resolveChecks: (_work, profile) =>
+          Effect.succeed({
+            checks: [...(profile?.checks ?? []), { name: 'platform-quality', command: pipelineCommand, pipeline: true }]
+          })
+      })(work(host.origin, host.revision))
+
+      expect(outcome.evidence?.head.checks).toMatchObject([
+        { name: 'db', status: 'passed' },
+        {
+          name: 'platform-quality',
+          status: 'passed',
+          tests: {
+            environmentFailure: {
+              failedTests: ['src/host-effect.contract.test.ts > a backport starts its own']
+            },
+            environmentJudged: true
+          }
+        }
+      ])
+      expect(startedDaemons).toEqual(['verification-1', 'verification-1-baseline', 'verification-1-rerun-2'])
+      expect(startedPostgres).toEqual(['verification-1', 'verification-1-baseline'])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

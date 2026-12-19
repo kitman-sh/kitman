@@ -37,7 +37,7 @@ import {
   taskRelations,
   workUnits
 } from '@kitman/db'
-import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
@@ -48,7 +48,6 @@ import * as Fiber from 'effect/Fiber'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
-import * as Redacted from 'effect/Redacted'
 import * as Schedule from 'effect/Schedule'
 import { KitmanDb, KitmanDbLive } from './db'
 import { ProgramRunStore, ProgramRunStoreLive } from './program-run.store'
@@ -570,8 +569,7 @@ const seedNested = Effect.gen(function* () {
 })
 
 contract('The Workspace Runs read against Postgres', () => {
-  const client = kitmanPgClientLayer({
-    url: Redacted.make(testPostgresUrl ?? 'postgres://unused'),
+  const client = scratchDatabase('run-list', {
     applicationName: `run-list-${process.pid}-${wallClockMillis()}`
   })
 

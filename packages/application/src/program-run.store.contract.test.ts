@@ -103,7 +103,7 @@ import {
   workUnits
 } from '@kitman/db'
 import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
-import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seededStateId, seedTask, seedTeam } from '@kitman/db/test-tasks'
@@ -116,7 +116,6 @@ import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Path from 'effect/Path'
-import * as Redacted from 'effect/Redacted'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import { KitmanDb, KitmanDbLive, type KitmanDbValue } from './db'
@@ -586,7 +585,7 @@ const seed = Effect.gen(function* () {
 })
 
 contract('ProgramRunStore journal against Postgres', () => {
-  const client = kitmanPgClientLayer({ url: Redacted.make(postgresUrl ?? 'postgres://unused') })
+  const client = scratchDatabase('program-run-store')
   const database = Layer.merge(KitmanDbLive, TasksLive).pipe(Layer.provide(client))
 
   const objects = Layer.effect(ObjectStorage)(
@@ -620,6 +619,10 @@ contract('ProgramRunStore journal against Postgres', () => {
     | TaskProgress
 
   const run = <A, E>(effect: Effect.Effect<A, E, Services>) => Effect.promise(() => runtime.runPromise(effect))
+
+  const reofferEveryExpiredLease = run(withStore(store => store.reofferExpiredLeases())).pipe(
+    Effect.repeat({ until: reoffered => reoffered === 0 })
+  )
 
   const failure = <A>(effect: Effect.Effect<A, Error, Services>) =>
     run(Effect.flip(effect)).pipe(Effect.map(error => (error instanceof ApplicationError ? error.code : error.message)))
@@ -1397,6 +1400,15 @@ contract('ProgramRunStore journal against Postgres', () => {
       const due = toDate(Date.parse(question.defaultAt ?? '') + 1_000)
       const fails = sql.identifier(`fail_answer_${question.id.replaceAll('-', '_')}`)
 
+      const dropTrigger = run(
+        withDb(db =>
+          Effect.andThen(
+            db.execute(sql`drop trigger if exists ${fails} on questions`),
+            db.execute(sql`drop function if exists ${fails}()`)
+          )
+        )
+      )
+
       // Answering this Question fails as a serialization failure would, once.
       yield* run(
         withDb(db =>
@@ -1409,12 +1421,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         )
       )
 
-      yield* run(withStore(store => store.answerDueDefaults(due)))
-      yield* run(
-        withDb(db =>
-          Effect.andThen(db.execute(sql`drop trigger ${fails} on questions`), db.execute(sql`drop function ${fails}()`))
-        )
-      )
+      yield* run(withStore(store => store.answerDueDefaults(due))).pipe(Effect.ensuring(dropTrigger))
 
       const [kept] = yield* run(
         withDb(db =>
@@ -3267,9 +3274,16 @@ contract('ProgramRunStore journal against Postgres', () => {
 
       /** The work signals the Workspace's Runners hear, as they come. */
       const listenForWork = Effect.gen(function* () {
+        const [{ database } = { database: '' }] = (yield* run(
+          withDb(db => db.execute<{ readonly database: string }>(sql`select current_database() as database`))
+        )).rows
+
+        const url = new URL(postgresUrl ?? 'postgres://unused')
+        url.pathname = `/${database}`
+
         const client = yield* Effect.acquireRelease(
           Effect.promise(() => {
-            const connecting = new pg.Client({ connectionString: postgresUrl })
+            const connecting = new pg.Client({ connectionString: url.toString() })
 
             return connecting
               .connect()
@@ -5175,7 +5189,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
             expect(claimed.attempt.attempt).toBe(4 + lost)
             expect(claimed.launch.harness).toBe('opencode')
-            yield* run(withStore(store => store.reofferExpiredLeases()))
+            yield* reofferEveryExpiredLease
           }
 
           const attempts = yield* attemptsOf(runId)
@@ -5261,9 +5275,8 @@ contract('ProgramRunStore journal against Postgres', () => {
         )
       )
 
-      // The worker re-offers it; a claim racing the worker would retry it the same way. Another suite's worker may
-      // re-offer it first, so the retry claimed below is what shows it was re-offered.
-      yield* run(withStore(store => store.reofferExpiredLeases()))
+      // The worker re-offers it; a claim racing the worker would retry it the same way.
+      yield* reofferEveryExpiredLease
 
       const retry = yield* run(claimStepOf(admitted.id, { replica: replicaB }))
 
@@ -5316,7 +5329,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         yield* run(record(first, content))
 
       yield* Effect.sleep(Math.max(0, claimedAt + 60_000 - wallClockMillis()) + 50)
-      yield* run(withStore(store => store.reofferExpiredLeases()))
+      yield* reofferEveryExpiredLease
 
       const second = yield* run(claimStepOf(admitted.id, { replica: replicaB }))
       yield* run(record(second, 'Picked up from attempt 1.'))
@@ -5394,11 +5407,6 @@ contract('ProgramRunStore journal against Postgres', () => {
         announced(second.attempt.id)
       ])
     })
-  )
-
-  /** Sweeps until no lease is left lapsed, as each sweep takes the oldest 100 and earlier files leave more. */
-  const reofferEveryExpiredLease = run(withStore(store => store.reofferExpiredLeases())).pipe(
-    Effect.repeat({ until: reoffered => reoffered === 0 })
   )
 
   it.live(
@@ -5749,7 +5757,9 @@ contract('ProgramRunStore journal against Postgres', () => {
           .set({ leaseExpiresAt: toDate(wallClockMillis() - 60_000) })
           .where(eq(workUnits.id, claimed.attempt.id))
       )
-      yield* withStore(store => store.reofferExpiredLeases())
+      yield* withStore(store => store.reofferExpiredLeases()).pipe(
+        Effect.repeat({ until: reoffered => reoffered === 0 })
+      )
 
       return yield* claimStepOf(claimed.run.id, { replica: replicaB })
     })
@@ -11250,7 +11260,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         expect(reports).toEqual([{ runId: admitted.id, idleSince: expect.any(String) }])
 
         // Sweeping the lapsed lease is no new stretch: nothing occupied the Run since.
-        yield* run(withStore(store => store.reofferExpiredLeases()))
+        yield* reofferEveryExpiredLease
         expect(yield* run(idleReports(admitted.id))).toEqual(reports)
       })
     )
@@ -11344,8 +11354,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         const expiredAt = toDate(wallClockMillis() - 1_000)
         yield* run(lapseLease(admitted.id, expiredAt))
 
-        // Another suite's sweep may take this lease back first; either way the Run is reported once.
-        yield* run(withStore(store => store.reofferExpiredLeases()))
+        yield* reofferEveryExpiredLease
 
         expect(yield* run(idleReports(admitted.id))).toEqual([
           { runId: admitted.id, idleSince: expiredAt.toISOString() }
@@ -11359,7 +11368,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
         expect(yield* run(idleReports(admitted.id))).toHaveLength(1)
         // Checking it again without anything occupying it in between is the same stretch.
-        yield* run(withStore(store => store.reofferExpiredLeases()))
+        yield* reofferEveryExpiredLease
         expect(yield* run(idleReports(admitted.id))).toHaveLength(1)
 
         yield* run(

@@ -18,7 +18,7 @@ import {
   users,
   visions
 } from '@kitman/db'
-import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { TaskCommands, TaskQueries, TeamCommands, type Notifications } from '@kitman/tasks/application'
@@ -28,7 +28,6 @@ import { and, eq } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
-import * as Redacted from 'effect/Redacted'
 import * as Schedule from 'effect/Schedule'
 import * as ChangeRequestTasks from './change-request-tasks'
 import { KitmanDb, KitmanDbLive, type KitmanDbValue } from './db'
@@ -51,7 +50,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 
 const id = `release-records-${process.pid}-${wallClockMillis()}-${createId()}`
 
-const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })
+const client = scratchDatabase('release-records')
 
 const database = KitmanDbLive.pipe(Layer.provide(client))
 

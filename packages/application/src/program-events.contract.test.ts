@@ -21,7 +21,7 @@ import {
   users,
   visions
 } from '@kitman/db'
-import { kitmanPgClientLayer } from '@kitman/db/pg'
+import { scratchDatabase } from '@kitman/db/migration-test-support'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { and, eq, sql } from 'drizzle-orm'
@@ -29,7 +29,6 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
-import * as Redacted from 'effect/Redacted'
 import { KitmanDb, KitmanDbLive } from './db'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import { EventService, EventServiceLive } from './event.service'
@@ -369,7 +368,7 @@ const pipeline = (
 }
 
 contract('Program Loops start on Events and Schedules, and waitFor resumes on Events', () => {
-  const client = kitmanPgClientLayer({ url: Redacted.make(postgresUrl ?? 'postgres://unused') })
+  const client = scratchDatabase('program-events')
   const database = Layer.merge(KitmanDbLive, TasksLive).pipe(Layer.provide(client))
   const store = ProgramRunStoreLive.pipe(Layer.provide(database))
 
