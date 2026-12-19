@@ -53,6 +53,27 @@ export const readableRunAs = (alias: string, reader: TeamReaderValue | undefined
     reader
   )
 
+/** Holds unless `id` names a private row of `table`. */
+const notPrivateIn = (table: PgTable) => (id: AnyPgColumn | SQL) =>
+  sql`((${id})::text IS NULL OR NOT ((${id})::text = ANY(ARRAY(SELECT scope.id FROM ${table} AS scope WHERE scope.visibility = 'private'))))`
+
+/**
+ * Holds when every reader who may read `viewer` (`runId`, `teamId`) may also read the `runs` row `alias` names:
+ * the same Run, or a Run in a Workspace-visible Team (or `viewer.teamId`, whose members are every reader of `viewer`)
+ * with either a Task or a Workspace-visible Mission and Vision.
+ */
+export const runReadByEveryReaderOf = (
+  alias: string,
+  viewer: { readonly runId: AnyPgColumn | SQL; readonly teamId: AnyPgColumn | SQL }
+) => {
+  const teamId = sql.raw(`${alias}.team_id`)
+  const taskId = sql.raw(`${alias}.task_id`)
+  const missionId = sql`(${sql.raw(`${alias}.context_json`)} -> 'mission' ->> 'id')`
+  const visionId = sql`(${sql.raw(`${alias}.context_json`)} -> 'vision' ->> 'id')`
+
+  return sql`(${sql.raw(`${alias}.id`)} = ${viewer.runId} OR ((${teamId} = ${viewer.teamId} OR ${notPrivateIn(teams)(teamId)}) AND (${taskId} IS NOT NULL OR (${notPrivateIn(missions)(missionId)} AND ${notPrivateIn(visions)(visionId)}))))`
+}
+
 /**
  * Holds when everyone who may read the Run, or a Run above it, passes `admits`, given the reader's user id.
  * Only a private Team's members read its Runs; anyone in the Workspace, autonomous agents too, reads any other Run.

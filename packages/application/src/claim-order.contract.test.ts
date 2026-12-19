@@ -10,6 +10,7 @@ import {
   kitVersions,
   kits,
   members,
+  missionMembers,
   missions,
   organizations,
   questions,
@@ -29,6 +30,8 @@ import {
   teams,
   transcriptEntries,
   users,
+  visionMembers,
+  visions,
   workflowStates,
   workUnits,
   type ProgramStepLaunch
@@ -268,6 +271,34 @@ const agesEvery = (space: Workspace, hoursPerPriorityLevel: number) =>
     db.insert(teamDeliverySettings).values({ teamId: space.teamId, workspaceId: space.id, hoursPerPriorityLevel })
   )
 
+/** Records `count` Work Units of the Workspace that its Runners finished `hours` ago, the throughput a claim reads. */
+const served = (
+  space: Workspace,
+  count: number,
+  hours: number,
+  options: { readonly teamId?: string; readonly runId?: string } = {}
+) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const settledAt = hoursAgo(hours)
+    const teamId = options.teamId ?? space.teamId
+    const runId = options.runId ?? (yield* openRun(space, settledAt, { status: 'completed', teamId }))
+
+    yield* db.insert(workUnits).values(
+      Array.from({ length: count }, () => ({
+        id: createId(),
+        workspaceId: space.id,
+        teamId,
+        runId,
+        kind: 'agent_step' as const,
+        status: 'completed' as const,
+        settledAt,
+        createdAt: settledAt,
+        updatedAt: settledAt
+      }))
+    )
+  })
+
 /** Another Team of the Workspace. */
 const otherTeam = (space: Workspace) =>
   Effect.gen(function* () {
@@ -362,11 +393,15 @@ const agentStep = (
 
 const runner = (
   space: Workspace,
-  overrides: { readonly harnesses?: readonly string[]; readonly measures?: boolean } = {}
+  overrides: {
+    readonly harnesses?: readonly string[]
+    readonly measures?: boolean
+    readonly teamIds?: readonly string[]
+  } = {}
 ) => {
   const claimant = {
     workspaceId: space.id,
-    teamIds: [space.teamId],
+    teamIds: overrides.teamIds ?? [space.teamId],
     runnerId: `${space.id}-runner`,
     runnerReplicaId: `${space.id}-replica`,
     capacitySlot: 'slot-1',
@@ -1404,15 +1439,350 @@ contract('Claiming the oldest Run first', () => {
   )
 
   it.live(
+    "claims a Run with no priority ahead of a more urgent Task's once it has waited twice its queue's drain time",
+    () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const task = yield* run(taskBoard(space))
+
+        // 36 served in the last 6 h and 2 waiting: the queue drains in 20 min, so work is overdue after 40 min.
+        yield* run(served(space, 36, 1))
+        const untracked = yield* run(openRun(space, hoursAgo(2)))
+        yield* run(orchestrate(space, untracked, space.teamId, hoursAgo(1)))
+        const urgent = yield* run(openRun(space, hoursAgo(0.5), { taskId: yield* run(task(1)) }))
+        yield* run(orchestrate(space, urgent))
+
+        const queued = yield* run(
+          withStep(store =>
+            Effect.map(store.waiting(urgent), waiting => waiting.filter(entry => entry.kind === 'queue'))
+          )
+        )
+
+        expect(queued).toMatchObject([
+          {
+            position: 2,
+            reason: expect.stringMatching(
+              /^behind 1 Run that waited past its bound; aging gives it a slot in (39|40) min, after the Run overdue before it$/u
+            )
+          }
+        ])
+
+        const { claim } = runner(space)
+
+        expect((yield* run(claim()))?.runId).toBe(untracked)
+        expect((yield* run(claim()))?.runId).toBe(urgent)
+      })
+  )
+
+  it.live(
+    "excludes paused Runs, parked agent Steps, and completed Runs' Judgements from the queued count that bounds aging",
+    () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const task = yield* run(taskBoard(space))
+
+        // 36 served in the last 6 h and 2 live queued Runs -> 40 min bound, so untracked (queued 1 h ago) is overdue.
+        // Counting any of the 15 non-queued rows below would push the bound to the 5 h ceiling and admit urgent first.
+        yield* run(served(space, 36, 1))
+        const untracked = yield* run(openRun(space, hoursAgo(2)))
+        yield* run(orchestrate(space, untracked, space.teamId, hoursAgo(1)))
+        const urgent = yield* run(openRun(space, hoursAgo(0.5), { taskId: yield* run(task(1)) }))
+        const urgentQueuedAt = hoursAgo(0)
+        yield* run(orchestrate(space, urgent, space.teamId, urgentQueuedAt))
+
+        const pausedParent = yield* run(openRun(space, hoursAgo(3)))
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(runs)
+              .set({ pausedAt: hoursAgo(2) })
+              .where(eq(runs.id, pausedParent))
+          )
+        )
+
+        for (let index = 0; index < 5; index++) {
+          const pausedChild = yield* run(openRun(space, hoursAgo(2), { parent: pausedParent }))
+          yield* run(orchestrate(space, pausedChild, space.teamId, hoursAgo(2)))
+
+          const parkedRun = yield* run(openRun(space, hoursAgo(2)))
+          const parkedAttempt = yield* run(agentStep(space, parkedRun))
+          yield* run(agentQuestion(space, parkedRun, parkedAttempt))
+
+          const completedRun = yield* run(openRun(space, hoursAgo(2), { status: 'completed' }))
+          yield* run(agentStep(space, completedRun, { deferredName: `judge/${createId()}` }))
+        }
+
+        const queued = yield* run(queuedOf(urgent))
+
+        expect(queued).toMatchObject([
+          {
+            position: 2,
+            reason: expect.stringMatching(
+              /^behind 1 Run that waited past its bound; aging gives it a slot in (39|40) min, after the Run overdue before it$/u
+            ),
+            slotByAgingAt: toDate(urgentQueuedAt.getTime() + 40 * 60_000).toISOString()
+          }
+        ])
+
+        const { claim } = runner(space)
+
+        expect((yield* run(claim()))?.runId).toBe(untracked)
+        expect((yield* run(claim()))?.runId).toBe(urgent)
+      })
+  )
+
+  it.live(
+    'keeps private Team, Mission, and Vision Run activity out of a public Run bound in both queue reads and claims',
+    () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const task = yield* run(taskBoard(space))
+        const privateTeam = yield* run(otherTeam(space))
+        const privateMission = `${space.id}-private-mission`
+        const privateVision = `${space.id}-private-vision`
+        const outsider = `${space.id}-outsider`
+        const teamOnlyMember = `${space.id}-team-member`
+        const insider = `${space.id}-insider`
+        const now = toDate(wallClockMillis())
+
+        yield* run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+
+            yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privateTeam))
+            yield* db.insert(missions).values({
+              id: privateMission,
+              workspaceId: space.id,
+              name: privateMission,
+              status: 'active',
+              visibility: 'private'
+            })
+            yield* db.insert(visions).values({
+              id: privateVision,
+              workspaceId: space.id,
+              name: privateVision,
+              status: 'active',
+              visibility: 'private'
+            })
+            yield* db.insert(users).values([
+              { id: outsider, name: 'Outsider', email: `${outsider}@example.com` },
+              { id: teamOnlyMember, name: 'Team Member', email: `${teamOnlyMember}@example.com` },
+              { id: insider, name: 'Insider', email: `${insider}@example.com` }
+            ])
+            yield* db.insert(members).values([
+              { id: `${outsider}-member`, organizationId: space.id, userId: outsider, createdAt: now },
+              { id: `${teamOnlyMember}-member`, organizationId: space.id, userId: teamOnlyMember, createdAt: now },
+              { id: `${insider}-member`, organizationId: space.id, userId: insider, createdAt: now }
+            ])
+            yield* db.insert(teamMembers).values([
+              { id: `${teamOnlyMember}-tm`, teamId: privateTeam, userId: teamOnlyMember },
+              { id: `${insider}-tm`, teamId: privateTeam, userId: insider }
+            ])
+            yield* db.insert(missionMembers).values({ missionId: privateMission, userId: insider })
+            yield* db.insert(visionMembers).values({ visionId: privateVision, userId: insider })
+          })
+        )
+
+        yield* run(served(space, 36, 1))
+        const untracked = yield* run(openRun(space, hoursAgo(2)))
+        const queuedAt = hoursAgo(1 / 6)
+        yield* run(orchestrate(space, untracked, space.teamId, queuedAt))
+        const urgent = yield* run(openRun(space, hoursAgo(0.5), { taskId: yield* run(task(1)) }))
+        yield* run(orchestrate(space, urgent))
+
+        const before = yield* run(queuedOf(untracked).pipe(Effect.provideService(TeamReader, { person: outsider })))
+
+        expect(before).toMatchObject([
+          {
+            position: 2,
+            slotByAgingAt: toDate(queuedAt.getTime() + 40 * 60_000).toISOString()
+          }
+        ])
+
+        // Queue and settle Runs inside a private Team, private Mission, and private Vision.
+        yield* run(served(space, 36, 1, { teamId: privateTeam }))
+
+        const privateQueuedAt = hoursAgo(1 / 6)
+        let privateTeamRun = ''
+
+        for (let index = 0; index < 4; index++) {
+          const teamRun = yield* run(openRun(space, hoursAgo(1), { teamId: privateTeam }))
+          yield* run(orchestrate(space, teamRun, privateTeam, index === 0 ? privateQueuedAt : undefined))
+
+          if (index === 0) privateTeamRun = teamRun
+        }
+
+        const withContext = (runId: string, field: 'mission' | 'vision', id: string) =>
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(runs)
+              .set({
+                contextJson: sql`jsonb_build_object(${sql.raw(`'${field}'`)}, jsonb_build_object('id', ${id}::text))`
+              })
+              .where(eq(runs.id, runId))
+          )
+
+        const settledMissionRun = yield* run(openRun(space, hoursAgo(1), { status: 'completed' }))
+        yield* run(withContext(settledMissionRun, 'mission', privateMission))
+        yield* run(served(space, 18, 1, { runId: settledMissionRun }))
+
+        const settledVisionRun = yield* run(openRun(space, hoursAgo(1), { status: 'completed' }))
+        yield* run(withContext(settledVisionRun, 'vision', privateVision))
+        yield* run(served(space, 18, 1, { runId: settledVisionRun }))
+
+        for (let index = 0; index < 2; index++) {
+          const missionRun = yield* run(openRun(space, hoursAgo(1)))
+          yield* run(withContext(missionRun, 'mission', privateMission))
+          yield* run(orchestrate(space, missionRun))
+
+          const visionRun = yield* run(openRun(space, hoursAgo(1)))
+          yield* run(withContext(visionRun, 'vision', privateVision))
+          yield* run(orchestrate(space, visionRun))
+        }
+
+        const afterAsOutsider = yield* run(
+          queuedOf(untracked).pipe(Effect.provideService(TeamReader, { person: outsider }))
+        )
+
+        expect(afterAsOutsider[0]?.slotByAgingAt).toBe(before[0]?.slotByAgingAt)
+
+        // An insider sees the same 40 min bound on the public Run, matching what the Runner claims by.
+        const afterAsInsider = yield* run(
+          queuedOf(untracked).pipe(Effect.provideService(TeamReader, { person: insider }))
+        )
+
+        expect(afterAsInsider[0]?.slotByAgingAt).toBe(before[0]?.slotByAgingAt)
+
+        // A private Team's Run counts public + its own private Team (6 queued, 72 served -> 60 min), never private
+        // Missions or Visions, so a member of that Team alone and an insider see the exact same bound.
+        const expectedPrivateSlot = toDate(privateQueuedAt.getTime() + 60 * 60_000).toISOString()
+
+        const privateAsTeamMember = yield* run(
+          queuedOf(privateTeamRun).pipe(Effect.provideService(TeamReader, { person: teamOnlyMember }))
+        )
+
+        const privateAsInsider = yield* run(
+          queuedOf(privateTeamRun).pipe(Effect.provideService(TeamReader, { person: insider }))
+        )
+
+        expect(privateAsTeamMember[0]?.slotByAgingAt).toBe(expectedPrivateSlot)
+        expect(privateAsInsider[0]?.slotByAgingAt).toBe(expectedPrivateSlot)
+
+        // Once the public Run has waited 50 min (past its 40 min bound, below the 66 min 40 s Workspace-wide count),
+        // the outsider's queue line and the Runner claim both put it ahead of the urgent Run.
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(workUnits)
+              .set({ createdAt: hoursAgo(50 / 60) })
+              .where(eq(workUnits.runId, untracked))
+          )
+        )
+
+        expect(
+          yield* run(queuedOf(untracked).pipe(Effect.provideService(TeamReader, { person: outsider })))
+        ).toMatchObject([
+          {
+            position: 1,
+            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+          }
+        ])
+        expect(
+          yield* run(queuedOf(urgent).pipe(Effect.provideService(TeamReader, { person: outsider })))
+        ).toMatchObject([
+          {
+            position: 2,
+            reason: expect.stringMatching(/^behind 1 Run that waited past its bound;/u)
+          }
+        ])
+
+        const { claim } = runner(space)
+
+        expect((yield* run(claim()))?.runId).toBe(untracked)
+        expect((yield* run(claim()))?.runId).toBe(urgent)
+
+        // A private Team's own overdue Run (5 queued, 72 served -> 50 min bound; waited 55 min) is shown first to a
+        // member of its Team and claimed ahead of a newer urgent Run in its Team.
+        const privateUrgent = yield* run(
+          openRun(space, hoursAgo(0.5), { teamId: privateTeam, taskId: yield* run(task(1)) })
+        )
+
+        yield* run(orchestrate(space, privateUrgent, privateTeam))
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(workUnits)
+              .set({ createdAt: hoursAgo(55 / 60) })
+              .where(eq(workUnits.runId, privateTeamRun))
+          )
+        )
+
+        expect(
+          yield* run(queuedOf(privateTeamRun).pipe(Effect.provideService(TeamReader, { person: teamOnlyMember })))
+        ).toMatchObject([
+          {
+            position: 1,
+            reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
+          }
+        ])
+        expect(
+          yield* run(queuedOf(privateUrgent).pipe(Effect.provideService(TeamReader, { person: teamOnlyMember })))
+        ).toMatchObject([
+          {
+            position: 2,
+            reason: expect.stringMatching(/^behind 1 Run that waited past its bound;/u)
+          }
+        ])
+
+        const privateClaim = runner(space, { teamIds: [privateTeam] }).claim
+
+        expect((yield* run(privateClaim()))?.runId).toBe(privateTeamRun)
+        expect((yield* run(privateClaim()))?.runId).toBe(privateUrgent)
+      })
+  )
+
+  it.live("says when aging gives a Run with no priority a slot ahead of a more urgent Task's Run", () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const task = yield* run(taskBoard(space))
+
+      yield* run(served(space, 36, 1))
+      const untracked = yield* run(openRun(space, hoursAgo(2)))
+      const queuedAt = hoursAgo(1 / 6)
+      yield* run(orchestrate(space, untracked, space.teamId, queuedAt))
+      const urgent = yield* run(openRun(space, hoursAgo(0.5), { taskId: yield* run(task(1)) }))
+      yield* run(orchestrate(space, urgent))
+
+      const queued = yield* run(
+        withStep(store =>
+          Effect.map(store.waiting(untracked), waiting => waiting.filter(entry => entry.kind === 'queue'))
+        )
+      )
+
+      expect(queued).toMatchObject([
+        {
+          position: 2,
+          reason: expect.stringMatching(
+            /^behind 1 Run of a more urgent Task; aging gives it the next free slot in (29|30) min$/
+          ),
+          slotByAgingAt: toDate(queuedAt.getTime() + 40 * 60_000).toISOString()
+        }
+      ])
+      expect((yield* run(runner(space).claim()))?.runId).toBe(urgent)
+    })
+  )
+
+  it.live(
     'serves work of its priority queued earlier first until an older Run has aged to its level, and says when that is',
     () =>
       Effect.gen(function* () {
         const space = yield* run(workspace)
+        const task = yield* run(taskBoard(space))
         yield* run(agesEvery(space, 2))
 
-        const earlier = yield* run(openRun(space, hoursAgo(3)))
+        const earlier = yield* run(openRun(space, hoursAgo(3), { taskId: yield* run(task(3)) }))
         yield* run(orchestrate(space, earlier, space.teamId, hoursAgo(3)))
-        const older = yield* run(openRun(space, hoursAgo(7)))
+        const older = yield* run(openRun(space, hoursAgo(7), { taskId: yield* run(task(3)) }))
         const queuedAt = hoursAgo(0)
         yield* run(orchestrate(space, older, space.teamId, queuedAt))
 
@@ -1422,12 +1792,15 @@ contract('Claiming the oldest Run first', () => {
           )
         )
 
-        // Both age, so 'older' catches up only at the most urgent level, where the older Run goes first.
+        // Both age, so 'older' catches up only at the most urgent level, where the older Run goes first, before
+        // 'earlier' is overdue.
         expect(queued).toMatchObject([
           {
             position: 2,
-            reason: 'behind 1 Run queued earlier, moving up in 8 h as it waits',
-            movesUpAt: toDate(queuedAt.getTime() + 8 * 3_600_000).toISOString()
+            reason:
+              'behind 1 Run queued earlier, moving up in 4 h as it waits; aging gives it a slot in 10 h, after the Run overdue before it',
+            movesUpAt: toDate(queuedAt.getTime() + 4 * 3_600_000).toISOString(),
+            slotByAgingAt: toDate(queuedAt.getTime() + 10 * 3_600_000).toISOString()
           }
         ])
         expect((yield* run(runner(space).claim()))?.runId).toBe(earlier)
@@ -1545,7 +1918,8 @@ contract('Claiming the oldest Run first', () => {
           name: 'program',
           rank: 'new',
           position: 4,
-          reason: 'behind 1 Run already in progress, 1 Run finishing a ChangeRequest, 1 Run of a more urgent Task'
+          reason:
+            'behind 1 Run already in progress, 1 Run finishing a ChangeRequest, 1 Run of a more urgent Task, moving up in 5 h as it waits'
         }
       ])
       expect(yield* queued(shepherd)).toMatchObject([{ rank: 'finishing', position: 2 }])
@@ -1556,7 +1930,7 @@ contract('Claiming the oldest Run first', () => {
       expect(yield* queued(normal)).toMatchObject([
         {
           position: 3,
-          reason: 'behind 1 Run finishing a ChangeRequest, 1 Run of a more urgent Task'
+          reason: 'behind 1 Run finishing a ChangeRequest, 1 Run of a more urgent Task, moving up in 5 h as it waits'
         }
       ])
     })
@@ -1589,8 +1963,22 @@ contract('Claiming the oldest Run first', () => {
             )
           )
 
-        expect(yield* queued(placed)).toMatchObject([{ position: 3, reason: 'behind 2 Runs queued earlier' }])
-        expect(yield* queued(myDev)).toMatchObject([{ position: 2, reason: 'behind 1 Run queued earlier' }])
+        expect(yield* queued(placed)).toMatchObject([
+          {
+            position: 3,
+            reason: expect.stringMatching(
+              /^behind 2 Runs queued earlier; aging gives it a slot in (5 h|4 h 5\d min), after the 2 Runs overdue before it$/u
+            )
+          }
+        ])
+        expect(yield* queued(myDev)).toMatchObject([
+          {
+            position: 2,
+            reason: expect.stringMatching(
+              /^behind 1 Run queued earlier; aging gives it a slot in (5 h|4 h 5\d min), after the Run overdue before it$/u
+            )
+          }
+        ])
         expect(yield* queued(otherTeams)).toMatchObject([{ position: 1 }])
       })
   )
@@ -1629,7 +2017,14 @@ contract('Claiming the oldest Run first', () => {
             reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
           }
         ])
-        expect(yield* run(queuedOf(placed))).toMatchObject([{ position: 2, reason: 'behind 1 Run queued earlier' }])
+        expect(yield* run(queuedOf(placed))).toMatchObject([
+          {
+            position: 2,
+            reason: expect.stringMatching(
+              /^behind 1 Run queued earlier; aging gives it a slot in (5 h|4 h 5\d min), after the Run overdue before it$/u
+            )
+          }
+        ])
       })
   )
 
@@ -1677,7 +2072,14 @@ contract('Claiming the oldest Run first', () => {
             reason: 'next in line for a free Runner slot; Runner "One-slot runner" may first claim work you cannot see'
           }
         ])
-        expect(yield* run(queuedOf(placed))).toMatchObject([{ position: 2, reason: 'behind 1 Run queued earlier' }])
+        expect(yield* run(queuedOf(placed))).toMatchObject([
+          {
+            position: 2,
+            reason: expect.stringMatching(
+              /^behind 1 Run queued earlier; aging gives it a slot in (5 h|4 h 5\d min), after the Run overdue before it$/u
+            )
+          }
+        ])
       })
   )
 
@@ -1853,7 +2255,14 @@ contract('Claiming the oldest Run first', () => {
         // Its owner, a member of both, sees the one queue.
         expect(
           yield* run(queuedOf(homeRun).pipe(Effect.provideService(TeamReader, { person: 'user-1' })))
-        ).toMatchObject([{ position: 2, reason: 'behind 1 Run queued earlier' }])
+        ).toMatchObject([
+          {
+            position: 2,
+            reason: expect.stringMatching(
+              /^behind 1 Run queued earlier; aging gives it a slot in (5 h|4 h 5\d min), after the Run overdue before it$/u
+            )
+          }
+        ])
       })
   )
 
@@ -2181,7 +2590,14 @@ contract('Claiming the oldest Run first', () => {
       const waiting = yield* run(openRun(space, hoursAgo(1)))
       yield* run(orchestrate(space, waiting))
 
-      expect(yield* run(queuedOf(waiting))).toMatchObject([{ position: 2, reason: 'behind 1 Run queued earlier' }])
+      expect(yield* run(queuedOf(waiting))).toMatchObject([
+        {
+          position: 2,
+          reason: expect.stringMatching(
+            /^behind 1 Run queued earlier; aging gives it a slot in (5 h|4 h 5\d min), after the Run overdue before it$/u
+          )
+        }
+      ])
 
       yield* run(runner(space).claim())
 

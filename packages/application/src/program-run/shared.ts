@@ -1,12 +1,19 @@
 import { createId, safeFailureSummary, type Redact, type Run, type WorkUnitLeaseInput } from '@kitman/core'
 import { mergeTurnResource } from '@kitman/core/resource-claim'
-import { DefaultHoursPerPriorityLevel } from '@kitman/core/run-queue'
+import {
+  DefaultHoursPerPriorityLevel,
+  NoPriority,
+  OverdueDrainMultiple,
+  ThroughputWindowHours
+} from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
 import {
   kits,
   kitVersions,
+  questions,
   resourceClaims,
   runnerReplicas,
+  stepAttempts,
   tasks,
   teamDeliverySettings,
   teams,
@@ -14,11 +21,12 @@ import {
   workUnits,
   type WorkUnitKind
 } from '@kitman/db'
+import { runReadByEveryReaderOf } from '@kitman/db/team-reader'
 import { and, asc, count, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, not, or, sql } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
-import { attachedWork, leaseHolderServes } from '../runner-eligibility'
+import { attachedWork, leaseHolderServes, unpausedRun } from '../runner-eligibility'
 import { KitmanDb, type KitmanDbValue } from '../db'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { servedProtocolVersions } from '../kit.store'
@@ -369,6 +377,64 @@ export const claimUrgency = (now: Date) =>
   ))::int`.mapWith(Number)
 
 /**
+ * `QueueThroughput.queued` in SQL: the Work Unit's Workspace's live Work Units queued for a slot at `now`
+ * (excluding paused Runs, completed Runs' Judgements, and agent Steps parked on an open Question) that every reader
+ * of the Work Unit may read.
+ */
+export const claimQueued = (now: Date) =>
+  sql<number>`(
+  SELECT count(*) FROM ${workUnits} AS queued
+  JOIN ${runs} AS queued_run ON queued_run.id = queued.run_id
+  WHERE queued.workspace_id = ${workUnits.workspaceId}
+    AND queued.status = 'active'
+    AND queued_run.status = 'running'
+    AND ${unpausedRun(sql`queued.run_id`)}
+    AND (queued.lease_expires_at IS NULL OR queued.lease_expires_at <= ${now.toISOString()}::timestamp)
+    AND (
+      queued.kind <> 'agent_step'
+      OR EXISTS (
+        SELECT 1 FROM ${stepAttempts} AS queued_attempt
+        WHERE queued_attempt.id = queued.id
+          AND queued_attempt.status = 'waiting'
+          AND queued_attempt.deferred_name IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM ${questions} AS queued_question
+            WHERE queued_question.run_id = queued_attempt.run_id
+              AND queued_question.status = 'open'
+              AND queued_question.step_key = queued_attempt.step_key
+              AND queued_question.step_attempt_id IS NOT NULL
+          )
+      )
+    )
+    AND ${runReadByEveryReaderOf('queued_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
+)`.mapWith(Number)
+
+/**
+ * `QueueThroughput.served` in SQL: the Work Unit's Workspace's Work Units settled in the window before `now` that
+ * every reader of the Work Unit may read.
+ */
+export const claimServed = (now: Date) =>
+  sql<number>`(
+  SELECT count(*) FROM ${workUnits} AS served
+  JOIN ${runs} AS served_run ON served_run.id = served.run_id
+  WHERE served.workspace_id = ${workUnits.workspaceId} AND served.status IN ('completed', 'failed')
+    AND served.settled_at > ${now.toISOString()}::timestamp - make_interval(hours => ${sql.raw(String(ThroughputWindowHours))})
+    AND served.settled_at <= ${now.toISOString()}::timestamp
+    AND ${runReadByEveryReaderOf('served_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
+)`.mapWith(Number)
+
+/** `overdueSince` in SQL: when the Work Unit became overdue by `overdueAfterMillis`, or null while it is not. */
+export const claimOverdueSince = (now: Date) =>
+  sql<Date | null>`(
+  SELECT CASE WHEN bound.at <= ${now.toISOString()}::timestamp THEN bound.at END
+  FROM (SELECT ${workUnits.createdAt} + make_interval(secs => least(
+    ${sql.raw(String(NoPriority))} * 3600.0 * ${claimHoursPerPriorityLevel},
+    ${sql.raw(String(OverdueDrainMultiple))} * ${claimQueued(now)} * ${sql.raw(String(ThroughputWindowHours * 3600))}.0
+      / nullif(${claimServed(now)}, 0)
+  )) AS at) AS bound
+)`.mapWith(workUnits.createdAt)
+
+/**
  * Whether the Work Unit's Run, or a Run above it, ships merged work: a Release, or a Run holding a branch's merge turn.
  * Read at the claim, as a Run takes and lets go of the turn while it waits.
  */
@@ -386,13 +452,14 @@ export const claimShips = sql<boolean>`EXISTS (
 )`.mapWith(Boolean)
 
 /**
- * `compareClaimOrder` in SQL at `now`: ship what is merged, finish what is started, then the Task's priority, then
- * the most aged urgency, then the oldest.
+ * `compareClaimOrder` in SQL at `now`: ship what is merged, finish what is started, then overdue work by when it became
+ * overdue, then the Task's priority, then the most aged urgency, then the oldest.
  */
 export const claimOrderBy = (now: Date) =>
   [
     desc(claimShips),
     asc(workUnits.claimRank),
+    asc(claimOverdueSince(now)),
     asc(claimPriority),
     asc(claimUrgency(now)),
     asc(workUnits.rootRunCreatedAt),

@@ -1,6 +1,6 @@
 # Never age queued work past a more urgent Task
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0115](0115-age-queued-work-past-more-urgent-tasks-at-a-throughput-bound.md), which lets overdue work go ahead of more urgent Tasks
 - Date: 2026-12-15
 - Amends: [ADR-0098](0098-age-queued-work-so-no-run-starves.md) (what aging may take work past)
 

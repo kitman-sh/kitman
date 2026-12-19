@@ -195,6 +195,10 @@ export const workUnits = pgTable(
     index('work_units_leased_idx')
       .on(table.createdAt)
       .where(sql`${table.status} = 'active' AND ${table.leaseId} IS NOT NULL`),
+    // A claim reads each Workspace's throughput from the Work Units settled in the hours before.
+    index('work_units_served_idx')
+      .on(table.workspaceId, table.settledAt)
+      .where(sql`${table.status} IN ('completed', 'failed')`),
     index('work_units_run_idx').on(table.runId),
     index('work_units_active_lease_replica_idx')
       .on(table.leaseRunnerReplicaId)

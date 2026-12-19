@@ -28,14 +28,30 @@ export interface ClaimOrdered {
   readonly kind?: string
   /** `agedUrgency`: 1 urgent to 5 for no priority. */
   readonly urgency: number
-  /** The Run's Task priority, which orders before aged urgency so waiting never takes work past a more urgent Task. */
+  /** The Run's Task priority, which orders before aged urgency until the work is overdue. */
   readonly priority: number
+  /** `overdueAt`, once it has passed: overdue work goes first, the earliest overdue first. */
+  readonly overdueSince?: Date | null | undefined
   readonly rootRunCreatedAt: Date
   readonly createdAt: Date
 }
 
 /** How many hours a Team's queued work waits before it gains a priority level, unless the Team sets it. */
 export const DefaultHoursPerPriorityLevel = 1
+
+/** What a Workspace's queue observed at a claim: the Work Units waiting for a slot, and those settled lately. */
+export interface QueueThroughput {
+  /** Live Work Units of the Workspace queued for a slot (running, unpaused, and not parked on a Question). */
+  readonly queued: number
+  /** Work Units of the Workspace that completed or failed in the `ThroughputWindowHours` before. */
+  readonly served: number
+}
+
+/** The hours of settled work a queue's throughput is read over. */
+export const ThroughputWindowHours = 6
+
+/** How many times the queue's drain time work waits before it is overdue. */
+export const OverdueDrainMultiple = 2
 
 /** What a Work Unit's urgency ages from. */
 export interface AgingPriority {
@@ -45,6 +61,8 @@ export interface AgingPriority {
   readonly hoursPerPriorityLevel: number
   /** When the Work Unit was queued. */
   readonly createdAt: Date
+  /** Its Workspace's queue, when observed; without it work is overdue only at the ceiling of `overdueAfter`. */
+  readonly throughput?: QueueThroughput | undefined
 }
 
 const levelMillis = (work: AgingPriority) => work.hoursPerPriorityLevel * 3_600_000
@@ -52,6 +70,36 @@ const levelMillis = (work: AgingPriority) => work.hoursPerPriorityLevel * 3_600_
 /** The priority a queued Work Unit claims at: one level more urgent for each period it has waited, up to urgent. */
 export const agedUrgency = (work: AgingPriority, now: Date) =>
   Math.max(1, work.priority - Math.floor(Math.max(0, now.getTime() - work.createdAt.getTime()) / levelMillis(work)))
+
+/** The priority of a Run whose Task has none, or that has no Task. */
+export const NoPriority = 5
+
+/**
+ * How long a Work Unit waits before it is overdue and goes ahead of more urgent Tasks' work of its rank:
+ * `OverdueDrainMultiple` times as long as its queue's observed throughput takes to serve what waits now. It is at
+ * most as long as work with no priority takes to age to urgent and one period more, which is also the bound while
+ * nothing was served. It is the same for every priority, so overdue work goes in the order it was queued.
+ */
+export const overdueAfterMillis = (work: AgingPriority) => {
+  const ceiling = NoPriority * levelMillis(work)
+  const observed = work.throughput
+
+  if (observed === undefined || observed.served <= 0) return ceiling
+
+  const drainMillis = (observed.queued * ThroughputWindowHours * 3_600_000) / observed.served
+
+  return Math.min(ceiling, OverdueDrainMultiple * drainMillis)
+}
+
+/** When the Work Unit is overdue: `overdueAfterMillis` after it was queued. */
+export const overdueAt = (work: AgingPriority) => new Date(work.createdAt.getTime() + overdueAfterMillis(work))
+
+/** `overdueAt` once it has passed by `now`. */
+export const overdueSince = (work: AgingPriority, now: Date) => {
+  const at = overdueAt(work)
+
+  return at <= now ? at : undefined
+}
 
 /** When waiting next makes the Work Unit more urgent, if it is not urgent already. */
 const nextLevelAt = (work: AgingPriority, now: Date) => {
@@ -66,8 +114,17 @@ export interface QueuedWork extends Omit<ClaimOrdered, 'urgency'>, AgingPriority
   readonly runId: string
 }
 
+const overdueOrder = (work: ClaimOrdered) => work.overdueSince?.getTime() ?? Number.POSITIVE_INFINITY
+
+const compareOverdue = (a: ClaimOrdered, b: ClaimOrdered) => {
+  const [first, second] = [overdueOrder(a), overdueOrder(b)]
+
+  return first === second ? 0 : first < second ? -1 : 1
+}
+
 export const compareClaimOrder = (a: ClaimOrdered, b: ClaimOrdered) =>
   ClaimRanks.indexOf(a.rank) - ClaimRanks.indexOf(b.rank) ||
+  compareOverdue(a, b) ||
   a.priority - b.priority ||
   a.urgency - b.urgency ||
   a.rootRunCreatedAt.getTime() - b.rootRunCreatedAt.getTime() ||
@@ -107,6 +164,8 @@ export interface QueuePlace {
   readonly reason: string
   /** When waiting first takes it ahead of a Run that is ahead of it now. */
   readonly movesUpAt?: Date
+  /** When waiting makes it overdue and so first in line, however much more urgent work arrives before then. */
+  readonly slotByAgingAt?: Date
   /** Why no online Runner that reaches it can run it, which its place in the queue would hide. */
   readonly unrunnable?: string
   /** When the quota an agent Step waits on resets, which its place in the queue would hide. */
@@ -229,6 +288,7 @@ const aheadLabels = {
   shipping: ['Run shipping merged work', 'Runs shipping merged work'],
   in_progress: ['Run already in progress', 'Runs already in progress'],
   finishing: ['Run finishing a ChangeRequest', 'Runs finishing ChangeRequests'],
+  overdue: ['Run that waited past its bound', 'Runs that waited past their bound'],
   urgent: ['Run of a more urgent Task', 'Runs of more urgent Tasks'],
   faster: ['Run whose Team ages queued work faster', 'Runs whose Teams age queued work faster'],
   earlier: ['Run queued earlier', 'Runs queued earlier']
@@ -236,12 +296,20 @@ const aheadLabels = {
 
 type AheadKind = keyof typeof aheadLabels
 
-const aheadKinds: readonly AheadKind[] = ['shipping', 'in_progress', 'finishing', 'urgent', 'faster', 'earlier']
+const aheadKinds: readonly AheadKind[] = [
+  'shipping',
+  'in_progress',
+  'finishing',
+  'overdue',
+  'urgent',
+  'faster',
+  'earlier'
+]
 
 type Aged = QueuedWork & ClaimOrdered
 
 const agedAt = (queue: readonly QueuedWork[], now: Date): readonly Aged[] =>
-  queue.map(work => ({ ...work, urgency: agedUrgency(work, now) }))
+  queue.map(work => ({ ...work, urgency: agedUrgency(work, now), overdueSince: overdueSince(work, now) }))
 
 const aheadKind = (ahead: Aged, place: Aged): AheadKind => {
   if (ahead.rank !== place.rank && ahead.rank !== 'new') return ahead.rank
@@ -249,6 +317,8 @@ const aheadKind = (ahead: Aged, place: Aged): AheadKind => {
 
   if ((ahead.claimRank ?? 0) < (place.claimRank ?? 0) && storedAhead !== undefined && storedAhead !== 'new')
     return storedAhead
+
+  if (compareOverdue(ahead, place) < 0) return 'overdue'
 
   if (ahead.priority < place.priority) return 'urgent'
 
@@ -263,6 +333,10 @@ const movesUpAt = (queue: readonly QueuedWork[], place: QueuedWork, runsAhead: R
 
   for (const work of queue.filter(other => other.rank === place.rank)) {
     for (let at = nextLevelAt(work, now); at !== undefined; at = nextLevelAt(work, at)) times.add(at.getTime())
+
+    const overdue = overdueAt(work)
+
+    if (overdue > now) times.add(overdue.getTime())
   }
 
   return [...times]
@@ -277,6 +351,30 @@ const movesUpAt = (queue: readonly QueuedWork[], place: QueuedWork, runsAhead: R
       )
     })
 }
+
+/**
+ * When waiting makes `place` overdue, from when only the Runs overdue before it go first whatever more urgent work
+ * arrives, and how many those are: undefined while it is overdue already, or while work of a higher rank or stored
+ * claim rank would still go first.
+ */
+const slotByAging = (queue: readonly QueuedWork[], place: QueuedWork, now: Date) => {
+  const at = overdueAt(place)
+
+  if (at <= now) return undefined
+
+  const sequence = claimSequence(agedAt(queue, at))
+  const mine = sequence.findIndex(work => work.id === place.id)
+  const ahead = sequence.slice(0, mine)
+
+  if (ahead.some(work => work.rank !== place.rank || (work.claimRank ?? 0) < (place.claimRank ?? 0))) return undefined
+
+  return { at, after: new Set(ahead.flatMap(work => (work.runId === place.runId ? [] : [work.runId]))).size }
+}
+
+const slotWordsByAging = (now: Date, slot: { readonly at: Date; readonly after: number }) =>
+  `aging gives it ${slot.after === 0 ? 'the next free slot' : 'a slot'} in ${durationWords(now, slot.at)}${
+    slot.after === 0 ? '' : `, after the ${slot.after === 1 ? 'Run' : `${slot.after} Runs`} overdue before it`
+  }`
 
 const durationWords = (from: Date, to: Date) => {
   const minutes = Math.ceil((to.getTime() - from.getTime()) / 60_000)
@@ -321,12 +419,22 @@ export const queuePlaces = (now: Date, queue: readonly QueuedWork[]): ReadonlyMa
       const position = runsAhead.size + 1
       const reason = reasonFor(ahead)
       const upAt = movesUpAt(queue, place, new Set(runsAhead.keys()), now)
+      const slot = runsAhead.size === 0 ? undefined : slotByAging(queue, place, now)
+      const slotAt = slot?.at
+
+      const movingUp =
+        upAt === undefined || (slotAt !== undefined && upAt >= slotAt)
+          ? reason
+          : `${reason}, moving up in ${durationWords(now, upAt)} as it waits`
 
       return [
         place.id,
-        upAt === undefined
-          ? { position, reason }
-          : { position, reason: `${reason}, moving up in ${durationWords(now, upAt)} as it waits`, movesUpAt: upAt }
+        {
+          position,
+          reason: slot === undefined ? movingUp : `${movingUp}; ${slotWordsByAging(now, slot)}`,
+          ...(upAt === undefined ? undefined : { movesUpAt: upAt }),
+          ...(slotAt === undefined ? undefined : { slotByAgingAt: slotAt })
+        }
       ] as const
     })
   )

@@ -67,7 +67,7 @@ import {
 } from '../runner-fit'
 import { parkedOnQuestion } from './agent-steps'
 import { liveHolds, openChoices, passedOver, quotaWait, stepChoices } from './quota-wait'
-import { claimHoursPerPriorityLevel, claimPriority, claimShips } from './shared'
+import { claimHoursPerPriorityLevel, claimPriority, claimQueued, claimServed, claimShips } from './shared'
 
 type QueueEntry = Extract<RunWaiting, { kind: 'queue' }>
 
@@ -202,6 +202,8 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
           ships: claimShips,
           priority: claimPriority,
           hoursPerPriorityLevel: claimHoursPerPriorityLevel,
+          queuedInWorkspace: claimQueued(now),
+          servedInWorkspace: claimServed(now),
           rootRunCreatedAt: workUnits.rootRunCreatedAt,
           createdAt: workUnits.createdAt,
           step: stepAttempts.stepKey,
@@ -244,8 +246,9 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         )
 
     const toQueued = (found: Effect.Success<ReturnType<typeof queuedIn>>) =>
-      found.map(row => ({
+      found.map(({ queuedInWorkspace, servedInWorkspace, ...row }) => ({
         ...row,
+        throughput: { queued: queuedInWorkspace, served: servedInWorkspace },
         rank: claimRankOf(row.claimRank, row.ships),
         heldFor: row.devStatus === 'dev' ? row.devFor : null,
         heldIn: row.devStatus === 'dev' ? row.devIn : null
@@ -588,7 +591,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
 
       if (place === undefined) continue
 
-      const { movesUpAt, ...placed } = place
+      const { movesUpAt, slotByAgingAt, ...placed } = place
 
       const entry: QueueEntry = {
         kind: 'queue',
@@ -598,6 +601,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         ...placed,
         reason: withUnseenWork(reasonWithSlotsHeld(placed.reason, namedFullRunnersOf(row)), unseenBy(row)),
         ...(movesUpAt === undefined ? undefined : { movesUpAt: movesUpAt.toISOString() }),
+        ...(slotByAgingAt === undefined ? undefined : { slotByAgingAt: slotByAgingAt.toISOString() }),
         ...unrunnableOf(row),
         ...(quotaUntil === undefined ? undefined : { quotaUntil })
       }

@@ -149,7 +149,7 @@ export const claimableRun = (
   )
 
 /** The Run `runId` names, or a Run above it, is paused: a Child Run admitted or resumed under a paused parent is held too. */
-export const pausedLineage = (runId: AnyPgColumn | string) => sql<boolean>`EXISTS (
+export const pausedLineage = (runId: AnyPgColumn | SQL | string) => sql<boolean>`EXISTS (
   WITH RECURSIVE lineage(id, parent_run_id, paused_at) AS (
     SELECT held.id, held.parent_run_id, held.paused_at FROM ${runs} held WHERE held.id = ${runId}
     UNION ALL
@@ -159,7 +159,7 @@ export const pausedLineage = (runId: AnyPgColumn | string) => sql<boolean>`EXIST
 )`
 
 /** No pause holds the Run `runId` names; a held Run's Work Units wait, leased ones keep their lease. */
-export const unpausedRun = (runId: AnyPgColumn) => sql`NOT ${pausedLineage(runId)}`
+export const unpausedRun = (runId: AnyPgColumn | SQL) => sql`NOT ${pausedLineage(runId)}`
 
 /** Whether a claim of the replica is admitted at `now`, as `matchRunnerReplicaForWork` says. */
 export const takesWork = (now: Date) => {

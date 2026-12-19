@@ -885,6 +885,8 @@ export const RunWaiting = Schema.Union([
     reason: Schema.String,
     /** When waiting first takes it ahead of a Run that is ahead of it now, as its Team ages queued work. */
     movesUpAt: Schema.optionalKey(Schema.String),
+    /** When waiting makes it overdue, so that no more urgent work arriving after that goes ahead of it. */
+    slotByAgingAt: Schema.optionalKey(Schema.String),
     /** Why no online Runner that reaches it can run it, such as a Runner on a kitman from before its kind. */
     unrunnable: Schema.optionalKey(Schema.String),
     /** When the Step's quota wait ends: none of its Agent's choices can be launched until then, on any Runner or on those online. */

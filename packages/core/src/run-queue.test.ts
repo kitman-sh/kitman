@@ -2,6 +2,8 @@ import { describe, expect, test } from 'vitest'
 import {
   agedUrgency,
   compareClaimOrder,
+  DefaultHoursPerPriorityLevel,
+  overdueAfterMillis,
   queuePlaces,
   queueWords,
   reasonWithSlotsHeld,
@@ -65,7 +67,7 @@ describe('the claim order', () => {
     expect(agedUrgency(queued, hoursAgo(6))).toBe(5)
   })
 
-  test('serves more urgent Tasks first, however long a Run with no priority has waited', () => {
+  test('serves more urgent Tasks first until a Run with no priority has waited past its bound, and says when that is', () => {
     const queue = [
       work('untracked', { rootRunCreatedAt: hoursAgo(8), createdAt: hoursAgo(8), hoursPerPriorityLevel: 2 }),
       work('high', { priority: 2, rootRunCreatedAt: hoursAgo(1), createdAt: hoursAgo(1), hoursPerPriorityLevel: 2 }),
@@ -73,11 +75,18 @@ describe('the claim order', () => {
     ]
 
     expect(ordered(queue).map(entry => entry.id)).toEqual(['urgent', 'high', 'untracked'])
-    expect(queuePlaces(now, queue).get('high')).toEqual({ position: 2, reason: 'behind 1 Run of a more urgent Task' })
+    expect(queuePlaces(now, queue).get('high')).toEqual({
+      position: 2,
+      reason: 'behind 1 Run of a more urgent Task; aging gives it a slot in 9 h, after the 2 Runs overdue before it',
+      slotByAgingAt: hoursAgo(-9)
+    })
     expect(queuePlaces(now, queue).get('untracked')).toEqual({
       position: 3,
-      reason: 'behind 2 Runs of more urgent Tasks'
+      reason: 'behind 2 Runs of more urgent Tasks; aging gives it the next free slot in 2 h',
+      movesUpAt: hoursAgo(-2),
+      slotByAgingAt: hoursAgo(-2)
     })
+    expect([...queuePlaces(hoursAgo(-2), queue)].find(([, place]) => place.position === 1)?.[0]).toBe('untracked')
   })
 
   test('among Runs of one priority, serves work queued earlier first until an older Run has aged to its level', () => {
@@ -165,6 +174,187 @@ describe('the claim order', () => {
     })
   })
 
+  test('admits a no-priority Shepherd verify Step within 7 h while high-priority Runs keep arriving as slots free', () => {
+    // KIT-1015: KIT-937's Shepherd waited over 7 h at verify while new high-priority Bugs kept going ahead of it.
+    const tickMinutes = 10
+    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000)
+
+    const step = (id: string, priority: number, queuedAt: Date, rootRunCreatedAt = queuedAt): QueuedWork =>
+      work(id, {
+        rank: 'in_progress',
+        priority,
+        hoursPerPriorityLevel: DefaultHoursPerPriorityLevel,
+        rootRunCreatedAt,
+        createdAt: queuedAt
+      })
+
+    const shepherdVerify = step('kit-937-shepherd-verify', 5, now, hoursAgo(3))
+
+    const queue = [
+      shepherdVerify,
+      ...Array.from({ length: 7 }, (_, index) => step(`bug-backlog-${index}`, 2, at(-index)))
+    ]
+
+    let admittedAt: Date | undefined
+
+    // One slot frees and one more urgent Run's Step arrives every tick, so the queue never shortens.
+    for (let minutes = 0; minutes <= 12 * 60 && admittedAt === undefined; minutes += tickMinutes) {
+      const time = at(minutes)
+
+      queue.push(step(`bug-${minutes}`, 2, time))
+      const admitted = [...queuePlaces(time, queue)].find(([, place]) => place.position === 1)?.[0]
+
+      queue.splice(
+        queue.findIndex(entry => entry.id === admitted),
+        1
+      )
+
+      if (admitted === shepherdVerify.id) admittedAt = time
+    }
+
+    expect(admittedAt).toBeDefined()
+    expect((admittedAt ?? at(Infinity)).getTime() - now.getTime()).toBeLessThanOrEqual(7 * 3_600_000)
+  })
+
+  test('bounds the wait at twice the time the observed throughput takes to serve the queue, at most until work with no priority has aged past urgent', () => {
+    const aging = { priority: 5, hoursPerPriorityLevel: 1, createdAt: now }
+
+    // 8 waiting, 36 served in the last 6 h: the queue drains in 8 / 6 h, so work is overdue after 16 / 6 h.
+    expect(overdueAfterMillis({ ...aging, throughput: { queued: 8, served: 36 } })).toBe((16 / 6) * 3_600_000)
+    expect(overdueAfterMillis({ ...aging, priority: 2, throughput: { queued: 8, served: 36 } })).toBe(
+      (16 / 6) * 3_600_000
+    )
+    expect(overdueAfterMillis({ ...aging, throughput: { queued: 40, served: 6 } })).toBe(5 * 3_600_000)
+    expect(overdueAfterMillis({ ...aging, throughput: { queued: 3, served: 0 } })).toBe(5 * 3_600_000)
+    expect(overdueAfterMillis(aging)).toBe(5 * 3_600_000)
+  })
+
+  test('admits a no-priority Run once it has waited twice its queue drain time while urgent Runs keep arriving', () => {
+    const tickMinutes = 10
+    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000)
+    // A slot frees every 10 min, 36 in the 6 h window, and 8 Work Units wait: overdue after 160 min.
+    const throughput = { queued: 8, served: 36 }
+
+    const step = (id: string, priority: number, queuedAt: Date): QueuedWork =>
+      work(id, {
+        rank: 'in_progress',
+        priority,
+        hoursPerPriorityLevel: DefaultHoursPerPriorityLevel,
+        rootRunCreatedAt: queuedAt,
+        createdAt: queuedAt,
+        throughput
+      })
+
+    const untracked = step('untracked', 5, now)
+
+    const queue = [
+      untracked,
+      ...Array.from({ length: 7 }, (_, index) => step(`urgent-backlog-${index}`, 1, at(-index)))
+    ]
+
+    expect(queuePlaces(now, queue).get('untracked')).toMatchObject({
+      position: 8,
+      reason:
+        'behind 7 Runs of more urgent Tasks; aging gives it a slot in 2 h 40 min, after the 7 Runs overdue before it',
+      slotByAgingAt: at(160)
+    })
+
+    let admittedAt: number | undefined
+
+    for (let minutes = 0; minutes <= 6 * 60 && admittedAt === undefined; minutes += tickMinutes) {
+      queue.push(step(`urgent-${minutes}`, 1, at(minutes)))
+      const admitted = [...queuePlaces(at(minutes), queue)].find(([, place]) => place.position === 1)?.[0]
+
+      queue.splice(
+        queue.findIndex(entry => entry.id === admitted),
+        1
+      )
+
+      if (admitted === untracked.id) admittedAt = minutes
+    }
+
+    expect(admittedAt).toBe(160)
+  })
+
+  test('names overdue work that goes ahead of a more urgent Task, and serves overdue work in the order it was queued', () => {
+    const throughput = { queued: 3, served: 18 }
+
+    const queue = [
+      work('urgent', { priority: 1, createdAt: now, throughput }),
+      work('overdue-low', { priority: 4, createdAt: hoursAgo(2.5), throughput }),
+      work('overdue-untracked', { priority: 5, createdAt: hoursAgo(3), throughput })
+    ]
+
+    expect(ordered(queue).map(entry => entry.id)).toEqual(['urgent', 'overdue-low', 'overdue-untracked'])
+    expect([...queuePlaces(now, queue)].map(([id]) => id)).toEqual(['overdue-untracked', 'overdue-low', 'urgent'])
+    expect(queuePlaces(now, queue).get('urgent')).toEqual({
+      position: 3,
+      reason:
+        'behind 2 Runs that waited past their bound; aging gives it a slot in 2 h, after the 2 Runs overdue before it',
+      slotByAgingAt: hoursAgo(-2)
+    })
+  })
+
+  test('keeps stating when aging gives a waiting Run a slot after urgent Runs ahead of it become overdue', () => {
+    const throughput = { queued: 3, served: 18 }
+    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000)
+
+    const queue = [
+      work('untracked', { rank: 'in_progress', priority: 5, createdAt: now, throughput }),
+      work('urgent-1', { rank: 'in_progress', priority: 1, createdAt: at(-30), throughput }),
+      work('urgent-2', { rank: 'in_progress', priority: 1, createdAt: at(-30), throughput })
+    ]
+
+    // At +60 min, the urgent Runs are still un-overdue (their bound is 2 h -> +90 min).
+    expect(queuePlaces(at(60), queue).get('untracked')).toEqual({
+      position: 3,
+      reason: 'behind 2 Runs of more urgent Tasks; aging gives it a slot in 1 h, after the 2 Runs overdue before it',
+      slotByAgingAt: at(120)
+    })
+
+    // At +105 min, the urgent Runs crossed their bound and are now 'overdue', while untracked still waits until +120 min.
+    expect(queuePlaces(at(105), queue).get('untracked')).toEqual({
+      position: 3,
+      reason:
+        'behind 2 Runs that waited past their bound; aging gives it a slot in 15 min, after the 2 Runs overdue before it',
+      slotByAgingAt: at(120)
+    })
+
+    // At +120 min, untracked is itself overdue.
+    expect(queuePlaces(at(120), queue).get('untracked')).toEqual({
+      position: 3,
+      reason: 'behind 2 Runs that waited past their bound'
+    })
+  })
+
+  test('omits aging-slot timing while higher stored claimRank work of the same shipping kind stays ahead', () => {
+    const throughput = { queued: 2, served: 12 }
+
+    const firstTurn = work('first-turn', {
+      kind: 'orchestration',
+      rank: 'shipping',
+      claimRank: 2,
+      priority: 5,
+      createdAt: hoursAgo(1),
+      throughput
+    })
+
+    const resumed = work('resumed', {
+      kind: 'orchestration',
+      rank: 'shipping',
+      claimRank: 0,
+      priority: 1,
+      createdAt: now,
+      throughput
+    })
+
+    // firstTurn becomes overdue in 1 h, before resumed (2 h), yet resumed still precedes it by stored claimRank.
+    expect(queuePlaces(now, [firstTurn, resumed]).get('first-turn')).toEqual({
+      position: 2,
+      reason: 'behind 1 Run already in progress'
+    })
+  })
+
   test('orders work of one Run by the order it was queued, then by id', () => {
     const queue = [
       work('b', { createdAt: hoursAgo(1) }),
@@ -193,7 +383,11 @@ describe('a place in the queue', () => {
         'behind 2 Runs already in progress, 1 Run finishing a ChangeRequest, 1 Run of a more urgent Task, 1 Run queued earlier'
     })
     expect(places.get('step-1')).toEqual({ position: 1, reason: 'next in line for a free Runner slot' })
-    expect(places.get('step-2')).toEqual({ position: 2, reason: 'behind 1 Run queued earlier' })
+    expect(places.get('step-2')).toEqual({
+      position: 2,
+      reason: 'behind 1 Run queued earlier; aging gives it a slot in 119 h 30 min, after the Run overdue before it',
+      slotByAgingAt: hoursAgo(-119.5)
+    })
   })
 
   test("counts a Run once, however many of its Work Units are ahead, and never counts the Run's own", () => {
@@ -223,8 +417,10 @@ describe('a place in the queue', () => {
     // Both age, so 'mine' catches 'earlier' only at the most urgent level, where the older Run goes first.
     expect(places.get('mine')).toEqual({
       position: 3,
-      reason: 'behind 1 Run of a more urgent Task, 1 Run queued earlier, moving up in 4 h as it waits',
-      movesUpAt: hoursAgo(-4)
+      reason:
+        'behind 1 Run of a more urgent Task, 1 Run queued earlier, moving up in 4 h as it waits; aging gives it a slot in 10 h, after the 2 Runs overdue before it',
+      movesUpAt: hoursAgo(-4),
+      slotByAgingAt: hoursAgo(-10)
     })
   })
 
@@ -237,7 +433,7 @@ describe('a place in the queue', () => {
 
     expect(places.get('mine')).toMatchObject({
       position: 3,
-      reason: expect.stringMatching(/^behind 2 Runs whose Teams age queued work faster,/)
+      reason: expect.stringMatching(/^behind 2 Runs whose Teams age queued work faster/)
     })
   })
 
@@ -248,7 +444,9 @@ describe('a place in the queue', () => {
     ])
 
     expect(places.get('mine')).toMatchObject({
-      reason: 'behind 1 Run queued earlier, moving up in 42 min as it waits'
+      reason:
+        'behind 1 Run queued earlier, moving up in 42 min as it waits; aging gives it a slot in 4 h 42 min, after the Run overdue before it',
+      slotByAgingAt: hoursAgo(-4.7)
     })
   })
 
