@@ -58,6 +58,7 @@ import {
   propose,
   recordDeploy,
   recordRevert,
+  recordRelease,
   release,
   reportPipeline,
   rerunPipeline,
@@ -135,6 +136,12 @@ export const hostStepsLoop = defineLoop({
         rerun: yield* rerunPipeline('rerun', { changeRequestId: opened.id }),
         reported: yield* reportPipeline('report', { changeRequestId: opened.id, verification: 'verify' }),
         released: yield* release('release', { tag: '1.0.0', title: '1.0.0', notes: 'First' }),
+        adopted: yield* recordRelease('adopted', {
+          tag: '0.9.0',
+          revision: 'hand-tagged',
+          title: '0.9.0',
+          notes: 'By hand'
+        }),
         transcripts: yield* transcripts('transcripts', { days: 7 }),
         proposed: yield* propose('propose', {
           kind: 'memory',

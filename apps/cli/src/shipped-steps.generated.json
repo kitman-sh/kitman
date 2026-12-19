@@ -283,6 +283,11 @@
       "exported": "steps.cut"
     },
     {
+      "name": "adopt",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.adopt"
+    },
+    {
       "name": "notes",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.notes"

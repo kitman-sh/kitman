@@ -1600,6 +1600,7 @@ export const launchPrefixes: ReadonlyMap<string, readonly string[]> = new Map(
     rerun_pipeline: ['rerunPipeline'],
     report_pipeline: ['reportPipeline'],
     release: ['release'],
+    record_release: ['recordRelease'],
     record_deploy: ['recordDeploy'],
     deploy_target: ['deployTarget'],
     live_branches: ['liveBranches'],

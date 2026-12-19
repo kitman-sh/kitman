@@ -1394,6 +1394,35 @@ export class DeliveryForge {
     }).pipe(forgeFailures)
   }
 
+  /**
+   * Where `tag` points, whoever made it, with its release's URL, title, notes and prerelease mark when one was
+   * published; null when there is no such tag.
+   */
+  readTagged(input: { readonly tag: string }) {
+    return Effect.gen({ self: this }, function* () {
+      this.rules.assertSafeRef(input.tag)
+      const release = yield* this.client.release(input.tag)
+      // A release's target can name a branch, so the tag itself says where it points wherever the forge can say.
+      const tagged = yield* this.client.tagHead(input.tag)
+
+      if (tagged === null) return null
+
+      const revision = tagged ?? (release === null ? undefined : releaseRevision(release))
+
+      if (revision === undefined) return yield* this.fail('TAG_UNREADABLE', `cannot say where tag ${input.tag} points`)
+
+      const title = release?.name === undefined || release.name === '' ? undefined : release.name
+
+      return {
+        revision,
+        ...(release?.url === undefined ? undefined : { url: release.url }),
+        ...(title === undefined ? undefined : { title }),
+        ...(release?.body === undefined ? undefined : { notes: release.body }),
+        ...(release?.isPrerelease === true ? { prerelease: true } : undefined)
+      }
+    }).pipe(forgeFailures)
+  }
+
   /** The release of `tag`; a release Kitman did not publish under `effectMarker` is a conflict. */
   findRelease(input: { readonly tag: string; readonly effectMarker: string }) {
     return Effect.gen({ self: this }, function* () {

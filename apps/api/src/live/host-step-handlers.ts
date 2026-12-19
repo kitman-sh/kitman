@@ -234,6 +234,8 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       withHostEffects(options, lease, effects =>
         effects.release(lease, { step, ...request, ...(revision === undefined ? undefined : { revision }) })
       ),
+    recordRelease: (request, { lease, step, options }) =>
+      withHostEffects(options, lease, effects => effects.recordRelease(lease, { step, ...request })),
     pipelineStatus: ({ changeRequestId, behind }, { lease, options }) =>
       withHostEffects(options, lease, effects =>
         effects.pipelineStatus(lease, { changeRequestId, ...(behind === true ? { behind } : undefined) })

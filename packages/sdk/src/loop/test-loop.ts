@@ -47,6 +47,7 @@ import type {
   ProjectActivityStep,
   ProposeStep,
   RecordDeployStep,
+  RecordReleaseStep,
   ReleaseStep,
   RerunPipelineStep,
   ReportPipelineStep,
@@ -185,7 +186,10 @@ export type HostActivities = {
     readonly report: RunOf<typeof ReportPipelineStep>
     readonly approve: RunOf<typeof ApproveChangeRequestStep>
   }
-  readonly release: { readonly run: RunOf<typeof ReleaseStep> }
+  readonly release: {
+    readonly run: RunOf<typeof ReleaseStep>
+    readonly record: RunOf<typeof RecordReleaseStep>
+  }
   readonly transcripts: { readonly run: RunOf<typeof TranscriptsStep> }
   readonly changeRequestRead: {
     readonly pipeline: RunOf<typeof PipelineStatusStep>
@@ -237,6 +241,7 @@ const overriddenSteps = (
     reportPipeline: overrides.mergeChangeRequest?.report,
     approveChangeRequest: overrides.mergeChangeRequest?.approve,
     release: overrides.release?.run,
+    recordRelease: overrides.release?.record,
     transcripts: overrides.transcripts?.run,
     pipelineStatus: overrides.changeRequestRead?.pipeline,
     reviewThreads: overrides.changeRequestRead?.reviewThreads,

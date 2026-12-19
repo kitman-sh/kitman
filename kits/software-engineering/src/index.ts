@@ -106,6 +106,8 @@ import {
 } from './rallied'
 import { BaseVerified, NotNeeded, Reproduced, reproduced } from './reproduced'
 import release, {
+  adopt,
+  Adopted,
   approve,
   Approved as ReleaseApproved,
   Cut,
@@ -347,6 +349,7 @@ export const steps = {
   approve,
   land: landStep,
   publish,
+  adopt,
   deploy: deployStep,
   setDrafted,
   setApproved,
@@ -383,6 +386,7 @@ export { landed }
 
 /** What Release's Steps end in, for a Layer that replaces one. */
 export {
+  Adopted,
   ReleaseApproved,
   Cut,
   Deployed,

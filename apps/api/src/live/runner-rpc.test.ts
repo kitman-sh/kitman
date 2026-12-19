@@ -781,6 +781,12 @@ describe('Runner RPC group', () => {
             answer: { tag: '1.0.0', revision: 'abc', url: 'https://forge/1.0.0' },
             result: { tag: '1.0.0', revision: 'abc', url: 'https://forge/1.0.0' }
           },
+          recordRelease: {
+            request: { tag: '1.0.0', revision: 'abc', title: '1.0.0', notes: 'Notes' },
+            reaches: ['recordRelease', { step: 's', tag: '1.0.0', revision: 'abc', title: '1.0.0', notes: 'Notes' }],
+            answer: { tag: '1.0.0', revision: 'abc' },
+            result: { tag: '1.0.0', revision: 'abc' }
+          },
           transcripts: {
             request: { days: 7, teamId: 'team-1' },
             reaches: ['readTranscripts', { step: 's', days: 7, teamId: 'team-1' }],

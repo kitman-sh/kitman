@@ -310,7 +310,8 @@ export interface ForgeEffectsStore {
     release: {
       readonly tag: string
       readonly revision: string
-      readonly url: string
+      /** Absent for a tag the forge has no release of. */
+      readonly url?: string
       readonly title: string
       readonly notes: string
       readonly prerelease: boolean
@@ -318,6 +319,8 @@ export interface ForgeEffectsStore {
       /** The branch it was cut on, as the branch a Release landed on; the Run's base branch when left out. */
       readonly branch?: string
       readonly squashed?: boolean
+      /** False when recording a tag made outside the Run so an existing forge webhook Release stands. */
+      readonly takeOver?: boolean
     }
   ) => Effect.Effect<void, Error>
   /** Checks the lease and `write_back`, and gives the Run's Task the Run's milestone. */
@@ -1118,6 +1121,7 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
             notes: release.notes,
             url: release.url,
             runId: run.id,
+            ...(release.takeOver === undefined ? undefined : { takeOver: release.takeOver }),
             publishedAt: yield* currentDate
           })
         })

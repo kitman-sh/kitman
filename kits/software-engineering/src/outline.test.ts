@@ -73,7 +73,7 @@ describe('the shipped Loops read for their outlines', () => {
       'mission-update': 5,
       pm: 21,
       'pm-mission': 51,
-      release: 33,
+      release: 35,
       'release-set': 6,
       research: 8,
       review: 18,
@@ -271,13 +271,13 @@ describe('the shipped Loops read for their outlines', () => {
     )
   })
 
-  it('shows Release as its seven Steps and every status it can end with, before a Run starts', async () => {
+  it('shows Release as its eight Steps and every status it can end with, before a Run starts', async () => {
     const outline = (await outlines).get('release') ?? []
     const own = nodesIn(outline, { intoSteps: false })
 
     expect([
       ...new Set(own.flatMap(node => (node.kind === 'step' && node.defined === true ? [node.step] : [])))
-    ]).toEqual(['deploy', 'gate', 'cut', 'notes', 'approve', 'land', 'publish'])
+    ]).toEqual(['deploy', 'gate', 'cut', 'adopt', 'notes', 'approve', 'land', 'publish'])
 
     const statuses = new Set(own.flatMap(node => (node.kind === 'end' ? (node.statuses ?? []) : [])))
 
@@ -291,6 +291,7 @@ describe('the shipped Loops read for their outlines', () => {
         'rejected',
         'not_mergeable',
         'published',
+        'already_released',
         'not_deployed',
         'rolled_back',
         'deploy_failed',
@@ -749,7 +750,7 @@ describe("a Run's journal laid over the shipped Loops", () => {
           journal(...gated, ['activity', 'claim/repository'], ...read, ['activity', 'step/cut', 'failed']),
           status
         )
-      ).toEqual(expect.arrayContaining(['end Gated', 'end version_taken | nothing_to_release']))
+      ).toEqual(expect.arrayContaining(['end Gated', 'end version_taken | nothing_to_release | already_released']))
   })
 
   it('marks the end of a Shepherd that left with Steps still ahead', async () => {

@@ -1240,6 +1240,48 @@ describe('DeliveryForge on GitHub', () => {
     })
   )
 
+  it.effect(
+    'reads a GitHub tag made outside Kitman, carrying its release title, notes and prerelease mark regardless of tag name',
+    () =>
+      Effect.gen(function* () {
+        const { forge, sent } = github(request => {
+          if (request.method === 'GET' && ends(request, '/git/ref/tags/v1.4.0'))
+            return { ref: 'refs/tags/v1.4.0', object: { type: 'commit', sha: A } }
+
+          if (request.method === 'GET' && ends(request, '/git/ref/tags/v1.3.0'))
+            return { ref: 'refs/tags/v1.3.0', object: { type: 'tag', sha: 'c'.repeat(40) } }
+
+          if (request.method === 'GET' && ends(request, `/git/tags/${'c'.repeat(40)}`))
+            return { sha: 'c'.repeat(40), object: { type: 'commit', sha: B } }
+
+          if (request.method === 'GET' && ends(request, '/releases/tags/v1.4.0'))
+            return {
+              id: 77,
+              tag_name: 'v1.4.0',
+              name: 'Preview 1.4.0',
+              body: '- Preview notes',
+              draft: false,
+              prerelease: true,
+              target_commitish: 'main',
+              html_url: 'https://github.example/group/kitman/releases/tag/v1.4.0'
+            }
+
+          return response({ message: 'Not Found' }, 404)
+        })
+
+        expect(yield* forge.readTagged({ tag: 'v1.4.0' })).toEqual({
+          revision: A,
+          url: 'https://github.example/group/kitman/releases/tag/v1.4.0',
+          title: 'Preview 1.4.0',
+          notes: '- Preview notes',
+          prerelease: true
+        })
+        expect(yield* forge.readTagged({ tag: 'v1.3.0' })).toEqual({ revision: B })
+        expect(yield* forge.readTagged({ tag: 'v9.9.9' })).toBeNull()
+        expect(sent.filter(request => request.method !== 'GET')).toEqual([])
+      })
+  )
+
   it.effect('opens a Run’s pull request with its marker, finds it by the marker, and rewrites it', () =>
     Effect.gen(function* () {
       const pulls: JsonObject[] = []

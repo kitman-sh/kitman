@@ -1112,6 +1112,48 @@ describe('DeliveryForge on GitLab', () => {
     })
   )
 
+  it.effect('reads where a tag made by hand points, with the release a person published of it, writing nothing', () =>
+    Effect.gen(function* () {
+      const tags = new Map([
+        ['v1.3.0', B],
+        ['v1.4.0', A]
+      ])
+
+      const { forge, sent } = gitlab(request => {
+        const tag = decodeURIComponent(request.url.pathname.split('/').at(-1) ?? '')
+
+        if (request.method === 'GET' && at(request, `/repository/tags/${encodeURIComponent(tag)}`)) {
+          const sha = tags.get(tag)
+
+          return sha === undefined
+            ? response({ message: '404 Tag Not Found' }, 404)
+            : { name: tag, commit: { id: sha } }
+        }
+
+        if (request.method === 'GET' && at(request, '/releases/v1.4.0'))
+          return {
+            tag_name: 'v1.4.0',
+            name: 'Release 1.4.0',
+            description: '- Shipped by hand',
+            commit: { id: A },
+            _links: { self: 'https://gitlab.example/group/kitman/-/releases/v1.4.0' }
+          }
+
+        return response({ message: '404 Not Found' }, 404)
+      })
+
+      expect(yield* forge.readTagged({ tag: 'v1.3.0' })).toEqual({ revision: B })
+      expect(yield* forge.readTagged({ tag: 'v1.4.0' })).toEqual({
+        revision: A,
+        url: 'https://gitlab.example/group/kitman/-/releases/v1.4.0',
+        title: 'Release 1.4.0',
+        notes: '- Shipped by hand'
+      })
+      expect(yield* forge.readTagged({ tag: 'v9.9.9' })).toBeNull()
+      expect(sent.filter(request => request.method !== 'GET')).toEqual([])
+    })
+  )
+
   it.effect('publishes a release at a revision with its marker, and refuses one released outside the Run', () =>
     Effect.gen(function* () {
       const releases = new Map<string, JsonObject>()

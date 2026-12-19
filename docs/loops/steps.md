@@ -261,7 +261,7 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 | Outcome | Kind | Carries |
 | --- | --- | --- |
 | `Cut` | result | `tag`, `previousTag`, `bump?`, `changeRequests`, `unlinked`, `truncated?` |
-| `NothingToRelease` | error | `reason`, `tag?` |
+| `NothingToRelease` | error | `reason`, `tag?`, `taggedAt?` |
 | `VersionTaken` | error | `reason` |
 
 ### `notes`
@@ -334,6 +334,23 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 | --- | --- | --- |
 | `Published` | result | `tag`, `revision`, `url` |
 | `TagTaken` | error | `tag`, `reason`, `releasedByOther` |
+
+### `adopt`
+
+`steps.adopt` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/release.ts`](../../kits/software-engineering/src/release.ts). Called by Release.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `tag` | `string` | yes |  |
+| `revision` | `string` | yes | The commit the tag points at. |
+| `title` | `string` | yes |  |
+| `notes` | `string` | yes | The Release's notes, unless the forge has a release of the tag. |
+| `previousTag` | `string` | no |  |
+| `branch` | `string` | no | The branch the tag is on, for the Release record; the Run's base branch when left out. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Adopted` | result | `tag`, `revision`, `url?` |
 
 ### `deploy`
 

@@ -2083,6 +2083,7 @@ export const released = step('released', {
         releasing.leftUndeployed !== true &&
         releasing.status !== 'deployed' &&
         releasing.status !== 'published' &&
+        releasing.status !== 'already_released' &&
         releasing.status !== 'rejected' &&
         releasing.status !== 'gate_failed' &&
         releasing.status !== 'not_due' &&

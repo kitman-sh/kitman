@@ -332,8 +332,8 @@ const declaredIntents = {
   release: {
     goal: "Release the merged work it was started for: cut the next version, publish it, and deploy it where the repository's Deploy Targets say, or say why it stopped.",
     doneWhen: [
-      "The Output's `status` is one of `drafted`, `gate_failed`, `not_mergeable`, `rejected`, `deployed`, `published`, `rolled_back`, `deploy_failed`, `rollback_failed`, `export_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
-      "When `status` is `deployed` or `published`, the Output's `tag` names the version. When `status` is `drafted`, the Output has `drafted`."
+      "The Output's `status` is one of `drafted`, `gate_failed`, `not_mergeable`, `rejected`, `deployed`, `published`, `already_released`, `rolled_back`, `deploy_failed`, `rollback_failed`, `export_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
+      "When `status` is `deployed`, `published` or `already_released`, the Output's `tag` names the version. When `status` is `drafted`, the Output has `drafted`."
     ]
   },
   'release-set': {
@@ -687,7 +687,8 @@ const endings = {
       [
         '`status` `deployed` or `published` has `tag`, and `drafted` has `drafted`',
         output =>
-          ((output.status !== 'deployed' && output.status !== 'published') || filled(output.tag)) &&
+          ((output.status !== 'deployed' && output.status !== 'published' && output.status !== 'already_released') ||
+            filled(output.tag)) &&
           (output.status !== 'drafted' || output.drafted !== undefined)
       ]
     ],
@@ -699,6 +700,7 @@ const endings = {
           'rejected',
           'deployed',
           'published',
+          'already_released',
           'rolled_back',
           'deploy_failed',
           'rollback_failed',

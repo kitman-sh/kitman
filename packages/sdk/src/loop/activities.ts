@@ -466,6 +466,32 @@ export const ReleaseResult = Schema.Struct({ tag: Schema.String, revision: Schem
 
 export type ReleaseResult = typeof ReleaseResult.Type
 
+/**
+ * Records `tag`, which already exists on the Run's repository at `revision`, as a Release, as when a person tagged it
+ * by hand. It tags, publishes and deploys nothing; a forge release of the tag gives the Release its URL.
+ */
+export const RecordReleaseRequest = Schema.Struct({
+  tag: Schema.String,
+  /** The commit the tag points at; a tag found elsewhere, or not found, fails the Step. */
+  revision: Schema.String,
+  title: Schema.String,
+  /** The Release's notes, unless the forge has a release of the tag, whose notes stand. */
+  notes: Schema.String,
+  /** Read as `ReleaseRequest.previousTag` is. */
+  previousTag: Schema.optional(Schema.NullOr(Schema.String)),
+  /** Read as `ReleaseRequest.branch` is. */
+  branch: Schema.optional(Schema.String)
+})
+
+export const RecordReleaseResult = Schema.Struct({
+  tag: Schema.String,
+  revision: Schema.String,
+  /** The forge's release of the tag; absent for a bare tag. */
+  url: Schema.optionalKey(Schema.String)
+})
+
+export type RecordReleaseResult = typeof RecordReleaseResult.Type
+
 /** A ChangeRequest in the Run's Team, which need not be the Run's own. */
 export const ChangeRequestReadRequest = Schema.Struct({ changeRequestId: Schema.String })
 
@@ -1123,6 +1149,15 @@ export const ReleaseStep = defineStep({
       revision: request.revision ?? 'base-head',
       url: `test://releases/${request.tag}`
     })
+})
+
+export const RecordReleaseStep = defineStep({
+  id: 'recordRelease',
+  kind: 'record_release',
+  capability: 'publish_release',
+  request: RecordReleaseRequest,
+  result: RecordReleaseResult,
+  double: request => Effect.succeed({ tag: request.tag, revision: request.revision })
 })
 
 export const TranscriptsStep = defineStep({
@@ -1825,6 +1860,7 @@ export const hostSteps = [
   RerunPipelineStep,
   ReportPipelineStep,
   ReleaseStep,
+  RecordReleaseStep,
   TranscriptsStep,
   ProposeStep,
   ProjectActivityStep,
@@ -2029,6 +2065,9 @@ export const reportPipeline = (name: string, request: typeof ReportPipelineReque
 
 /** Tags and publishes a release on the Run's repository through the external-effect ledger; a Step releases once. */
 export const release = ReleaseStep.step
+
+/** Records a tag already on the Run's repository, as one tagged by hand, as a Release, once per Step; it tags nothing. */
+export const recordRelease = RecordReleaseStep.step
 
 /** Reads Transcripts through the Transcript access rule, as the person the Run acts for. */
 export const transcripts = TranscriptsStep.step

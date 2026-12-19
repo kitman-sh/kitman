@@ -46,6 +46,7 @@ const settled = ['completed', 'failed', 'canceled', 'expired']
 const publishedStatuses = new Set([
   'deployed',
   'published',
+  'already_released',
   'rolled_back',
   'deploy_failed',
   'rollback_failed',

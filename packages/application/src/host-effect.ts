@@ -290,6 +290,18 @@ export type RunReleases = {
     readonly tag: string
     readonly effectMarker: string
   }) => Effect.Effect<RunRelease | null, Error>
+  /** Where `tag` points, whoever made it, with its release's URL and notes when the forge has one; null for no tag. */
+  readonly tagged: (input: { readonly tag: string }) => Effect.Effect<TaggedRelease | null, Error>
+}
+
+/** A tag on the forge, and its release where one was published. */
+export type TaggedRelease = {
+  readonly revision: string
+  readonly url?: string | undefined
+  readonly title?: string | undefined
+  readonly notes?: string | undefined
+  /** True when the forge marks the release a prerelease; otherwise its tag decides. */
+  readonly prerelease?: boolean | undefined
 }
 
 /** Comments on one repository's ChangeRequests, as the Connection's credentials allow. */
@@ -452,6 +464,22 @@ export class HostEffects extends Context.Service<
         readonly squashed?: boolean | undefined
       }
     ) => Effect.Effect<RunRelease, Error>
+    /**
+     * Records `tag`, which already points at `revision` on the Run's repository, as the Run's Release, tagging and
+     * publishing nothing; refused when the tag is missing or points elsewhere.
+     */
+    readonly recordRelease: (
+      lease: ProgramLease,
+      request: {
+        readonly step: string
+        readonly tag: string
+        readonly revision: string
+        readonly title: string
+        readonly notes: string
+        readonly previousTag?: string | null | undefined
+        readonly branch?: string | undefined
+      }
+    ) => Effect.Effect<{ readonly tag: string; readonly revision: string; readonly url?: string }, Error>
     /** Reads the pipeline at a ChangeRequest's head in the Run's Team. */
     readonly pipelineStatus: (
       lease: ProgramLease,
@@ -1357,8 +1385,46 @@ export const HostEffectsLive = Layer.effect(
         return released
       }).pipe(waitingOnForge('publish_release'))
 
+    const recordRelease = (lease: ProgramLease, request: Parameters<HostEffects['Service']['recordRelease']>[1]) =>
+      Effect.gen(function* () {
+        const target = yield* programs.repositoryTarget(lease, 'publish_release')
+        const writer = yield* forges.releases(target.repository)
+        const found = yield* writer.tagged({ tag: request.tag })
+
+        if (found === null)
+          return yield* new ApplicationError(
+            'step_refused',
+            `TAG_MISSING: tag "${request.tag}" is not on the repository`
+          )
+
+        if (found.revision.toLowerCase() !== request.revision.toLowerCase())
+          return yield* new ApplicationError(
+            'step_refused',
+            `TAG_ELSEWHERE: tag "${request.tag}" points at ${found.revision}, not ${request.revision}`
+          )
+
+        yield* programs.recordReleased(lease, {
+          tag: request.tag,
+          revision: found.revision,
+          ...(found.url === undefined ? undefined : { url: found.url }),
+          title: found.title !== undefined && found.title !== '' ? found.title : request.title,
+          notes: found.notes ?? request.notes,
+          prerelease: found.prerelease === true || tagVersion(request.tag).prerelease,
+          ...(request.previousTag === undefined ? undefined : { previousTag: request.previousTag }),
+          ...(request.branch === undefined ? undefined : { branch: request.branch }),
+          takeOver: false
+        })
+
+        return {
+          tag: request.tag,
+          revision: found.revision,
+          ...(found.url === undefined ? undefined : { url: found.url })
+        }
+      }).pipe(waitingOnForge('publish_release'))
+
     return HostEffects.of({
       release,
+      recordRelease,
       integrationBranch: (lease, repoBindingId, base) =>
         Effect.gen(function* () {
           const target = yield* programs.integrationTarget(lease, repoBindingId, base)

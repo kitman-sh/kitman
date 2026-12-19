@@ -76,6 +76,7 @@ import { EventService, EventServiceLive } from './event.service'
 import { ProgramEventsLive } from './program-events'
 import { reportedPipelineIngress } from './reported-pipeline'
 import { ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration, type ProgramLease } from './program-run.store'
+import { recordReleaseIn } from './release-records'
 import { renewEffectWindows } from './run-operations'
 
 const day = 24 * 60 * 60 * 1000
@@ -476,8 +477,15 @@ const forge = () => {
     openBy: input => Effect.sync(() => byAuthor.filter(request => request.author === input.author))
   }
 
-  const released: (RunRelease & { readonly notes: string; readonly marker: string; readonly prerelease: boolean })[] =
-    []
+  const released: (RunRelease & {
+    readonly title?: string
+    readonly notes: string
+    readonly marker: string
+    readonly prerelease: boolean
+  })[] = []
+
+  /** Tags made by hand, with no forge release. */
+  const tags = new Map<string, string>()
 
   const releases: RunReleases = {
     adapterVersion: 'gitlab.v1',
@@ -490,6 +498,7 @@ const forge = () => {
           tag: input.tag,
           revision,
           url: `https://gitlab.com/acme/platform/-/releases/${input.tag}`,
+          title: input.title,
           notes: input.notes,
           marker: input.effectMarker,
           prerelease: input.prerelease === true
@@ -511,6 +520,22 @@ const forge = () => {
           return Effect.fail(new TestFailure({ message: `Tag ${input.tag} was released by someone else` }))
 
         return Effect.succeed({ tag: found.tag, revision: found.revision, url: found.url })
+      }),
+    tagged: input =>
+      Effect.sync(() => {
+        const found = released.find(entry => entry.tag === input.tag)
+
+        if (found !== undefined)
+          return {
+            revision: found.revision,
+            url: found.url,
+            ...(found.title === undefined ? undefined : { title: found.title }),
+            notes: found.notes,
+            ...(found.prerelease ? { prerelease: true } : undefined)
+          }
+        const bare = tags.get(input.tag)
+
+        return bare === undefined ? null : { revision: bare }
       })
   }
 
@@ -520,6 +545,7 @@ const forge = () => {
     summaries,
     opened,
     released,
+    tags,
     branches,
     merged,
     parents,
@@ -3588,6 +3614,166 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     })
   )
 
+  it.effect("records a tag made by hand as the Run's Release, tagging and publishing nothing", () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* run(orchestrate(releaser, { input: { branch: 'develop' } }))
+      host.tags.set('v4.0.1', 'hand-tagged-1')
+      const before = host.released.length
+
+      const record = (step: string, tag: string, revision: string) =>
+        Effect.flatMap(HostEffects, effects =>
+          effects.recordRelease(lease, { step, tag, revision, title: tag, notes: 'Tagged by hand', branch: 'main' })
+        )
+
+      expect(yield* run(record('held', 'v4.0.1', 'hand-tagged-1'))).toEqual({
+        tag: 'v4.0.1',
+        revision: 'hand-tagged-1'
+      })
+      expect(yield* run(record('held', 'v4.0.1', 'hand-tagged-1'))).toEqual({
+        tag: 'v4.0.1',
+        revision: 'hand-tagged-1'
+      })
+      expect(host.released).toHaveLength(before)
+
+      const recorded = yield* run(
+        Effect.flatMap(KitmanDb, db => db.select().from(releaseRecords).where(eq(releaseRecords.runId, runId)))
+      )
+
+      expect(recorded).toEqual([
+        expect.objectContaining({
+          tag: 'v4.0.1',
+          revision: 'hand-tagged-1',
+          branch: 'main',
+          notes: 'Tagged by hand',
+          url: null,
+          source: 'run'
+        })
+      ])
+
+      const missing = yield* run(Effect.flip(record('missing', 'v4.0.2', 'hand-tagged-1')))
+      const elsewhere = yield* run(Effect.flip(record('elsewhere', 'v4.0.1', 'other-commit')))
+
+      expect(missing).toMatchObject({ code: 'step_refused', message: expect.stringContaining('TAG_MISSING') })
+      expect(elsewhere).toMatchObject({ code: 'step_refused', message: expect.stringContaining('TAG_ELSEWHERE') })
+    })
+  )
+
+  it.effect(
+    "records a tag a person released on the forge with its release's URL, title, notes and prerelease mark",
+    () =>
+      Effect.gen(function* () {
+        const { runId, lease } = yield* run(orchestrate(releaser, { input: { branch: 'develop' } }))
+
+        host.released.push({
+          tag: 'v4.1.0',
+          revision: 'hand-released-1',
+          url: 'https://gitlab.com/acme/platform/-/releases/v4.1.0',
+          title: 'Preview 4.1.0',
+          notes: '- Shipped by hand',
+          marker: 'a-person',
+          prerelease: true
+        })
+
+        const recorded = yield* run(
+          Effect.flatMap(HostEffects, effects =>
+            effects.recordRelease(lease, {
+              step: 'held',
+              tag: 'v4.1.0',
+              revision: 'hand-released-1',
+              title: 'v4.1.0',
+              notes: 'Tagged by hand'
+            })
+          )
+        )
+
+        expect(recorded).toEqual({
+          tag: 'v4.1.0',
+          revision: 'hand-released-1',
+          url: 'https://gitlab.com/acme/platform/-/releases/v4.1.0'
+        })
+
+        const rows = yield* run(
+          Effect.flatMap(KitmanDb, db => db.select().from(releaseRecords).where(eq(releaseRecords.runId, runId)))
+        )
+
+        expect(rows).toEqual([
+          expect.objectContaining({
+            tag: 'v4.1.0',
+            url: recorded.url,
+            title: 'Preview 4.1.0',
+            notes: '- Shipped by hand',
+            prerelease: true,
+            branch: 'develop'
+          })
+        ])
+      })
+  )
+
+  it.effect('preserves a Release a forge webhook already recorded when recordRelease adopts its tag', () =>
+    Effect.gen(function* () {
+      const { lease } = yield* run(orchestrate(releaser, { input: { branch: 'develop' } }))
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.transaction(tx =>
+            recordReleaseIn(tx, {
+              workspaceId,
+              teamId: null,
+              repoBindingId,
+              tag: 'v4.2.0',
+              title: 'Human release title',
+              notes: '- Published by a person',
+              url: 'https://github.com/acme/platform/releases/tag/v4.2.0',
+              prerelease: true,
+              publishedAt: toDate(wallClockMillis())
+            })
+          )
+        )
+      )
+
+      host.tags.set('v4.2.0', 'webhook-tagged-1')
+
+      expect(
+        yield* run(
+          Effect.flatMap(HostEffects, effects =>
+            effects.recordRelease(lease, {
+              step: 'held',
+              tag: 'v4.2.0',
+              revision: 'webhook-tagged-1',
+              title: 'v4.2.0',
+              notes: 'Fallback notes',
+              branch: 'main'
+            })
+          )
+        )
+      ).toEqual({ tag: 'v4.2.0', revision: 'webhook-tagged-1' })
+
+      const rows = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select()
+            .from(releaseRecords)
+            .where(and(eq(releaseRecords.repoBindingId, repoBindingId), eq(releaseRecords.tag, 'v4.2.0')))
+        )
+      )
+
+      expect(rows).toEqual([
+        expect.objectContaining({
+          tag: 'v4.2.0',
+          source: 'forge',
+          runId: null,
+          teamId: null,
+          title: 'Human release title',
+          notes: '- Published by a person',
+          url: 'https://github.com/acme/platform/releases/tag/v4.2.0',
+          prerelease: true,
+          revision: 'webhook-tagged-1',
+          branch: 'main'
+        })
+      ])
+    })
+  )
+
   it.effect('a forge effect left unconfirmed asks the program to wait, where a refusal fails its Step', () =>
     Effect.gen(function* () {
       const review = yield* run(orchestrate(reviewer))
@@ -5992,8 +6178,26 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     Effect.gen(function* () {
       const { lease } = yield* run(orchestrate(reviewer))
       const refused = yield* run(Effect.flip(publish(lease, 'tag')))
+      host.tags.set('v5.0.0', 'refused-1')
 
-      expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
+      const recorded = yield* run(
+        Effect.flip(
+          Effect.flatMap(HostEffects, effects =>
+            effects.recordRelease(lease, {
+              step: 'held',
+              tag: 'v5.0.0',
+              revision: 'refused-1',
+              title: 'v5.0.0',
+              notes: ''
+            })
+          )
+        )
+      )
+
+      expect([refused, recorded].map(error => error instanceof ApplicationError && error.code)).toEqual([
+        'capability_denied',
+        'capability_denied'
+      ])
     })
   )
 

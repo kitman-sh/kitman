@@ -130,6 +130,13 @@
           "url": "test://releases/1.0.0"
         }
       },
+      "record_release/adopted/1": {
+        "_tag": "Success",
+        "value": {
+          "tag": "0.9.0",
+          "revision": "hand-tagged"
+        }
+      },
       "transcripts/transcripts/1": {
         "_tag": "Success",
         "value": {
@@ -602,6 +609,10 @@
       "revision": "base-head",
       "url": "test://releases/1.0.0"
     },
+    "adopted": {
+      "tag": "0.9.0",
+      "revision": "hand-tagged"
+    },
     "transcripts": {
       "runs": []
     },
@@ -1030,6 +1041,15 @@
         "tag": "1.0.0",
         "revision": "base-head",
         "url": "test://releases/1.0.0"
+      }
+    },
+    {
+      "name": "adopted",
+      "kind": "record_release",
+      "status": "succeeded",
+      "result": {
+        "tag": "0.9.0",
+        "revision": "hand-tagged"
       }
     },
     {

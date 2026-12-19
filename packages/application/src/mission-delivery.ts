@@ -64,7 +64,7 @@ const releaseRole = 'release' satisfies LoopRole
 const releaseLimit = 20
 
 /** Release's Output statuses that are not a failure. */
-const releasedOutcomes: readonly string[] = ['deployed', 'published', 'nothing_to_release']
+const releasedOutcomes: readonly string[] = ['deployed', 'published', 'already_released', 'nothing_to_release']
 
 const settledStatuses: readonly string[] = ['completed', 'failed', 'canceled', 'expired']
 

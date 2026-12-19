@@ -26,6 +26,7 @@ import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Schema from 'effect/Schema'
+import { releaseShortfall } from '@kitman/core'
 import deployLoop from './deploy'
 import { loops } from './index'
 import land from './land'
@@ -119,12 +120,22 @@ const host = (
     readonly data?: unknown
   }[] = []
 
+  const recorded: {
+    readonly tag: string
+    readonly revision: string
+    readonly title: string
+    readonly notes: string
+    readonly previousTag?: string | null | undefined
+    readonly branch?: string | undefined
+  }[] = []
+
   const merged: { readonly changeRequestId: string; readonly head?: string | undefined }[] = []
   const reruns: { readonly ref?: string; readonly all?: boolean; readonly changeRequestId?: string }[] = []
   let read = 0
 
   return {
     released,
+    recorded,
     stored,
     merged,
     reruns,
@@ -139,6 +150,12 @@ const host = (
               revision: request.revision ?? 'abc123',
               url: `https://code.example/acme/app/releases/${request.tag}`
             }
+          }),
+        record: (request: (typeof recorded)[number]) =>
+          Effect.sync(() => {
+            recorded.push(request)
+
+            return { tag: request.tag, revision: request.revision }
           })
       },
       artifact: {
@@ -166,6 +183,39 @@ const host = (
 
             return { head: 'abc123', pipelines: 1 }
           })
+      }
+    }
+  }
+}
+
+/** A forge on which these tags already point at these revisions, as the forge gateway refuses to move them. */
+const taggedAt = (tagged: ReadonlyMap<string, string>, releasedByOthers: ReadonlySet<string> = new Set()) => {
+  const recorded = host()
+
+  return {
+    ...recorded,
+    activities: {
+      ...recorded.activities,
+      release: {
+        run: (request: (typeof recorded.released)[number], step: string) => {
+          const at = tagged.get(request.tag)
+
+          if (at !== undefined && at === request.revision && releasedByOthers.has(request.tag))
+            return Effect.fail(
+              new StepFailed({ step, reason: `TAG_RELEASED: tag ${request.tag} is already released at ${at}` })
+            )
+
+          return at === undefined || at === request.revision
+            ? recorded.activities.release.run(request)
+            : Effect.fail(new StepFailed({ step, reason: `TAG_ELSEWHERE: tag ${request.tag} already points at ${at}` }))
+        },
+        record: (request: (typeof recorded.recorded)[number], step: string) => {
+          const at = tagged.get(request.tag)
+
+          return at === undefined || at === request.revision
+            ? recorded.activities.release.record(request)
+            : Effect.fail(new StepFailed({ step, reason: `TAG_ELSEWHERE: tag ${request.tag} points at ${at}` }))
+        }
       }
     }
   }
@@ -830,13 +880,15 @@ describe('release', () => {
       })
     ))
 
-  it('ends as nothing to release, starting no agent, when nothing has merged since the previous version', () =>
+  it('records the previous version as the Release, starting no agent, when nothing has merged since it', () =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const { released, activities } = host()
+        const { released, recorded, activities } = host()
 
+        // v1.3.2 is on the gated commit itself, as when a person tagged the Task's merge commit by hand.
         const run = yield* releaseRun({
           input: {},
+          versions: { 'cut/version': { ...tags, previous: { tag: 'v1.3.2', version: '1.3.2', revision: 'gated-1' } } },
           comparisons: { 'cut/contents': ahead() },
           verifications: { 'gate/verify': { ...failing, revision: 'gated-1', passed: true, checks: [] } },
           activities
@@ -844,14 +896,24 @@ describe('release', () => {
 
         expect(value(run.result)).toEqual({
           releaseWhen: releaseContext.releaseTrigger,
-          status: 'nothing_to_release',
-          reason: 'Nothing has merged since v1.3.2, which already holds gated-1',
+          status: 'already_released',
+          reason:
+            'Nothing has merged since v1.3.2, which already holds gated-1; v1.3.2 is recorded as the Release, and nothing was published or deployed',
           tag: 'v1.3.2',
           revision: 'gated-1',
           changeRequests: []
         })
+        expect(recorded).toEqual([
+          {
+            tag: 'v1.3.2',
+            revision: 'gated-1',
+            title: 'v1.3.2',
+            notes: 'v1.3.2 was tagged outside this Release, at gated-1.'
+          }
+        ])
         expect(run.agentLaunches).toEqual([])
         expect(run.questions).toEqual([])
+        expect(run.childLaunches).toEqual([])
         expect(released).toEqual([])
       })
     ))
@@ -1087,34 +1149,6 @@ describe('release', () => {
       missionId: 'project-1',
       milestoneId: 'milestone-1',
       taskIds: ['task-1', 'task-2']
-    }
-
-    /** A forge on which these tags already point at these revisions, as the forge gateway refuses to move them. */
-    const taggedAt = (tagged: ReadonlyMap<string, string>, releasedByOthers: ReadonlySet<string> = new Set()) => {
-      const recorded = host()
-
-      return {
-        ...recorded,
-        activities: {
-          ...recorded.activities,
-          release: {
-            run: (request: (typeof recorded.released)[number], step: string) => {
-              const at = tagged.get(request.tag)
-
-              if (at !== undefined && at === request.revision && releasedByOthers.has(request.tag))
-                return Effect.fail(
-                  new StepFailed({ step, reason: `TAG_RELEASED: tag ${request.tag} is already released at ${at}` })
-                )
-
-              return at === undefined || at === request.revision
-                ? recorded.activities.release.run(request)
-                : Effect.fail(
-                    new StepFailed({ step, reason: `TAG_ELSEWHERE: tag ${request.tag} already points at ${at}` })
-                  )
-            }
-          }
-        }
-      }
     }
 
     const milestoneWhen = { trigger: 'milestone', layer: 'mission' } as const
@@ -1380,10 +1414,10 @@ describe('release', () => {
         })
       ))
 
-    it('ends as nothing to release when a merge’s tag was already released at the revision by another Run', () =>
+    it('records the tag as its Release, deploying nothing, when a merge’s tag was already released at the revision outside it', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const { released, activities } = taggedAt(new Map([['v1.4.0', 'gated-1']]), new Set(['v1.4.0']))
+          const { released, recorded, activities } = taggedAt(new Map([['v1.4.0', 'gated-1']]), new Set(['v1.4.0']))
 
           const run = yield* releaseRun({
             input: {},
@@ -1393,8 +1427,18 @@ describe('release', () => {
             activities
           })
 
-          expect(value(run.result)).toMatchObject({ status: 'nothing_to_release', tag: 'v1.4.0', revision: 'gated-1' })
+          expect(value(run.result)).toMatchObject({
+            status: 'already_released',
+            tag: 'v1.4.0',
+            revision: 'gated-1',
+            notesArtifactId: 'artifact-1',
+            changeRequests: [feature, bug]
+          })
           expect(released).toEqual([])
+          expect(recorded).toEqual([
+            expect.objectContaining({ tag: 'v1.4.0', revision: 'gated-1', previousTag: 'v1.3.2' })
+          ])
+          expect(run.childLaunches).toEqual([])
         })
       ))
 
@@ -1728,10 +1772,10 @@ describe('release', () => {
         })
       ))
 
-    it('ends as nothing to release, publishing nothing, when the tag it gave way to now holds the revision', () =>
+    it('records the tag it gave way to as its Release, publishing nothing, when that tag now holds the revision', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const { released, activities } = taggedAt(new Map([['2026.11.0', 'later-1']]))
+          const { released, recorded, activities } = taggedAt(new Map([['2026.11.0', 'later-1']]))
 
           const calverOn = versionSchemeLayer(
             calver({ today: Effect.succeed(DateTime.makeUnsafe('2026-11-20T00:00:00.000Z')) })
@@ -1764,13 +1808,15 @@ describe('release', () => {
           )
 
           expect(value(run.result)).toMatchObject({
-            status: 'nothing_to_release',
+            status: 'already_released',
             tag: '2026.11.0',
-            revision: 'gated-1',
+            revision: 'later-1',
             changeRequests: []
           })
           expect(value(run.result).notesArtifactId).toBeUndefined()
           expect(released).toEqual([])
+          expect(recorded).toEqual([expect.objectContaining({ tag: '2026.11.0', revision: 'later-1' })])
+          expect(run.childLaunches).toEqual([])
           expect(run.steps.map(step => step.name)).not.toContain('publish#2/tag')
           expect(run.agentLaunches.map(launch => launch.step)).toEqual(['notes/draft'])
         })
@@ -1810,11 +1856,11 @@ describe('release', () => {
         })
       ))
 
-    it('ends as nothing to release when the tag a merge gives way to was released at the revision by another Run', () =>
+    it('records the tag a merge gives way to as its Release when another Run released it at the revision', () =>
       Effect.runPromise(
         Effect.gen(function* () {
           // Another Run released v1.4.0-rc.2 at gated-1 after v1.4.0-rc.1 was tagged elsewhere.
-          const { released, activities } = taggedAt(
+          const { released, recorded, activities } = taggedAt(
             new Map([
               ['v1.4.0-rc.1', 'elsewhere'],
               ['v1.4.0-rc.2', 'gated-1']
@@ -1837,11 +1883,13 @@ describe('release', () => {
           })
 
           expect(value(run.result)).toMatchObject({
-            status: 'nothing_to_release',
+            status: 'already_released',
             tag: 'v1.4.0-rc.2',
             revision: 'gated-1'
           })
           expect(released).toEqual([])
+          expect(recorded).toEqual([expect.objectContaining({ tag: 'v1.4.0-rc.2', revision: 'gated-1' })])
+          expect(run.childLaunches).toEqual([])
         })
       ))
 
@@ -2573,12 +2621,12 @@ describe('release', () => {
         })
       ))
 
-    it('releases nothing, starting no agent, when a later version is tagged where it holds the revision', () =>
+    it('records a later version tagged where it holds the revision as its Release, starting no agent', () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const { released, activities } = host()
+          // Another Release tagged and released v1.4.0 on a descendant of the revision first.
+          const { released, recorded, activities } = taggedAt(new Map([['v1.4.0', 'later-1']]), new Set(['v1.4.0']))
 
-          // Another Release tagged v1.4.0 on a descendant of the revision first.
           const covered: TagVersions = {
             ...tags,
             containedIn: { tag: 'v1.4.0', version: '1.4.0', revision: 'later-1' },
@@ -2595,15 +2643,148 @@ describe('release', () => {
 
           expect(value(run.result)).toEqual({
             releaseWhen: releaseContext.releaseTrigger,
-            status: 'nothing_to_release',
-            reason: 'v1.4.0 already holds gated-1, so releasing it would tag older code after newer',
+            status: 'already_released',
+            reason:
+              'v1.4.0 already holds gated-1, so releasing it would tag older code after newer; v1.4.0 is recorded as the Release, and nothing was published or deployed',
             tag: 'v1.4.0',
-            revision: 'gated-1',
+            revision: 'later-1',
             changeRequests: []
           })
           expect(run.agentLaunches).toEqual([])
           expect(run.compareLaunches).toEqual([])
+          expect(run.questions).toEqual([])
+          expect(run.childLaunches).toEqual([])
           expect(released).toEqual([])
+          expect(recorded).toEqual([expect.objectContaining({ tag: 'v1.4.0', revision: 'later-1' })])
+        })
+      ))
+
+    it('records a tag made outside Kitman that already holds the merge commit as its Release, ending as no shortfall (KIT-1002)', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, recorded, activities } = host()
+
+          // A person tagged v1.4.0 by hand on a descendant of the Task's merge commit, and Kitman recorded no Release of it.
+          const byHand: TagVersions = {
+            ...tags,
+            revision: 'merge-c2',
+            containedIn: { tag: 'v1.4.0', version: '1.4.0', revision: 'hand-tagged-1' },
+            next: { major: 'v2.0.0', patch: 'v1.3.3' },
+            taken: { minor: 'v1.4.0' }
+          }
+
+          const run = yield* releaseRun({
+            input: { revision: 'merge-c2' },
+            ...deploying('v1.4.0'),
+            verifications: { 'gate/verify': { ...failing, revision: 'merge-c2', passed: true, checks: [] } },
+            versions: { 'cut/version': byHand },
+            activities
+          })
+
+          const output = value(run.result)
+
+          expect(output).toMatchObject({ status: 'already_released', tag: 'v1.4.0', revision: 'hand-tagged-1' })
+          // Ending with a shortfall shows the Run as partial.
+          expect(releaseShortfall(output)).toBeUndefined()
+          // Kitman records the tag at the commit it already points at, so the Task's Release moves it to Done.
+          expect(recorded).toEqual([expect.objectContaining({ tag: 'v1.4.0', revision: 'hand-tagged-1' })])
+          // Whoever tagged it shipped it: nothing is published, asked or deployed again.
+          expect(released).toEqual([])
+          expect(run.questions).toEqual([])
+          expect(run.childLaunches).toEqual([])
+          expect(run.steps.map(step => step.name)).not.toContain('deploy-target')
+        })
+      ))
+
+    it('records a later version that holds the merge of the branch it landed as its Release, on the branch landed on', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, recorded, activities } = host()
+
+          // While the branch landed, a person tagged v1.4.0 by hand on a descendant of its merge.
+          const run = yield* releaseRun({
+            ...landing,
+            input: { ...landing.input },
+            outputs: { 'notes/draft': drafted },
+            answers: { 'approve/ask': 'Approve' },
+            versions: {
+              'cut#2/version': {
+                ...tags,
+                revision: 'merge-1',
+                containedIn: { tag: 'v1.4.0', version: '1.4.0', revision: 'hand-tagged-1' }
+              }
+            },
+            activities
+          })
+
+          expect(value(run.result)).toMatchObject({
+            status: 'already_released',
+            tag: 'v1.4.0',
+            revision: 'hand-tagged-1',
+            notesArtifactId: 'artifact-1',
+            landed: landing.children['land/land'].changeRequest
+          })
+          expect(recorded).toEqual([
+            expect.objectContaining({ tag: 'v1.4.0', revision: 'hand-tagged-1', branch: 'main' })
+          ])
+          expect(released).toEqual([])
+          expect(run.childLaunches.map(launch => launch.loop)).toEqual(['land'])
+        })
+      ))
+
+    it('records nothing when it stops after the notes, even where a later version holds the revision', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, recorded, activities } = host()
+
+          const run = yield* releaseRun({
+            input: { stopAfter: 'notes' },
+            verifications: gated,
+            versions: {
+              'cut/version': { ...tags, containedIn: { tag: 'v1.4.0', version: '1.4.0', revision: 'later-1' } }
+            },
+            activities
+          })
+
+          expect(value(run.result)).toMatchObject({ status: 'nothing_to_release', tag: 'v1.4.0', revision: 'gated-1' })
+          expect(recorded).toEqual([])
+          expect(released).toEqual([])
+          expect(run.childLaunches).toEqual([])
+        })
+      ))
+
+    it('ends as nothing to release, saying why, when Kitman cannot record the tag that holds the revision', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { released, activities } = host()
+
+          const run = yield* releaseRun({
+            input: {},
+            verifications: gated,
+            versions: {
+              'cut/version': { ...tags, containedIn: { tag: 'v1.4.0', version: '1.4.0', revision: 'later-1' } }
+            },
+            activities: {
+              ...activities,
+              release: {
+                ...activities.release,
+                record: (_request, step) =>
+                  Effect.fail(new StepFailed({ step, reason: 'Kitman takes no host Step "recordRelease"' }))
+              }
+            }
+          })
+
+          const output = value(run.result)
+
+          expect(output).toMatchObject({
+            status: 'nothing_to_release',
+            reason:
+              'v1.4.0 already holds gated-1, so releasing it would tag older code after newer; it could not be recorded as the Release: Kitman takes no host Step "recordRelease"',
+            tag: 'v1.4.0'
+          })
+          expect(releaseShortfall(output)?.kind).toBe('unreleased')
+          expect(released).toEqual([])
+          expect(run.childLaunches).toEqual([])
         })
       ))
 
