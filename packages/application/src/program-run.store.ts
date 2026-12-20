@@ -92,6 +92,7 @@ export type { RunArtifact } from './program-run/artifacts'
 export type {
   ChangeRequestRepository,
   HostEffectTarget,
+  IntegrationTarget,
   RunChangeRequestTarget,
   RunReleaseTarget,
   RunTarget

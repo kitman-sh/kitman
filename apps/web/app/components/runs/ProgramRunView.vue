@@ -798,6 +798,7 @@ const statusColor = (status: string) => {
               <li v-if="facts.releaseScope"><UIcon name="i-lucide-milestone" /><span>{{ facts.releaseScope }}</span></li>
               <li v-if="facts.deliversTo"><UIcon name="i-lucide-git-merge" /><span>{{ facts.deliversTo }}</span></li>
               <li v-if="facts.baseBranch"><UIcon name="i-lucide-git-fork" /><span>{{ facts.baseBranch }}</span></li>
+              <li v-for="integration in facts.integrationBranches" :key="integration.name"><UIcon name="i-lucide-git-branch-plus" /><span :title="integration.name">{{ integration.label }}</span></li>
               <li v-if="facts.inputSources"><UIcon name="i-lucide-sliders-horizontal" /><span :title="facts.inputSources.join('\n')">Input: {{ facts.inputSources.join('; ') }}</span></li>
               <li v-for="line in facts.tokens" :key="line"><UIcon name="i-lucide-coins" /><span>{{ line }}</span></li>
               <li v-if="run.parentRunId">

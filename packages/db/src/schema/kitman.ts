@@ -2331,6 +2331,33 @@ export const runs = pgTable(
 )
 
 /**
+ * The integration branch a Run made on a repository for its Child Runs to merge into, as a Plan does, and the base it
+ * was made from. A Run builds only on its own, never on one another Run made under the same name.
+ */
+export const runIntegrationBranches = pgTable(
+  'run_integration_branches',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    runId: text('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    repoBindingId: text('repo_binding_id')
+      .notNull()
+      .references(() => repoBindings.id, { onDelete: 'cascade' }),
+    branch: text('branch').notNull(),
+    baseBranch: text('base_branch').notNull(),
+    /** The base's head the branch was made from; null when the Run kept a branch it made before Kitman recorded it. */
+    baseRevision: text('base_revision'),
+    ...timestamps
+  },
+  table => [
+    uniqueIndex('run_integration_branches_run_repo_uidx').on(table.runId, table.repoBindingId),
+    index('run_integration_branches_repo_branch_idx').on(table.repoBindingId, table.branch)
+  ]
+)
+
+/**
  * Each `followUp` call of a Run by the SHA-256 hex digest of its Step name, with the result it returned, so a replay
  * files nothing again. The result's Task is kept as data, not a reference, so the record lasts as long as its Run.
  */

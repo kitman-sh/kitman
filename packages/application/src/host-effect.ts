@@ -35,7 +35,12 @@ import {
   type RunChangeRequestInput,
   type RunRelease
 } from './forge-errors'
-import { fullRevision, type BranchChangeRequestTarget, type OwnChangeRequest } from './program-run/forge-effects'
+import {
+  fullRevision,
+  type BranchChangeRequestTarget,
+  type IntegrationTarget,
+  type OwnChangeRequest
+} from './program-run/forge-effects'
 import {
   ProgramRunStore,
   type ChangeRequestRepository,
@@ -881,6 +886,19 @@ const ensureLayered = (
     return head
   })
 
+/**
+ * The name a Run's integration branch takes the first time: its usual name unless another Run made a branch of that
+ * name, which may hold another base and other work.
+ */
+const ownIntegrationBranch = (writer: RunChangeRequests, target: IntegrationTarget) =>
+  Effect.gen(function* () {
+    if (target.held === 'kept') return target.sourceBranch
+
+    if (target.held === 'taken') return target.ownBranch
+
+    return (yield* writer.branchHead({ branch: target.sourceBranch })) === null ? target.sourceBranch : target.ownBranch
+  })
+
 /** How long a Step waits on the forge to find whether a head is an approved revision, before leaving it to a Review. */
 const inheritBudget = '5 seconds'
 
@@ -1430,16 +1448,37 @@ export const HostEffectsLive = Layer.effect(
           const target = yield* programs.integrationTarget(lease, repoBindingId, base)
           const writer = yield* forges.changeRequests(target.repository)
 
-          const head = yield* ensureLayered(writer, [
-            ...(target.madeFirst ?? []),
-            { branch: target.sourceBranch, from: target.targetBranch }
-          ])
+          const made = (branch: string) =>
+            ensureLayered(writer, [...(target.madeFirst ?? []), { branch, from: target.targetBranch }])
+
+          if (!('held' in target) || target.held === 'recorded') {
+            const head = yield* made(target.sourceBranch)
+
+            return {
+              repoBindingId: target.repository.repoBindingId,
+              branch: target.sourceBranch,
+              revision: head.revision,
+              created: head.created
+            }
+          }
+
+          const branch = yield* ownIntegrationBranch(writer, target)
+          const head = yield* made(branch)
+
+          const recorded = yield* programs.recordIntegrationBranch(lease, {
+            repoBindingId: target.repository.repoBindingId,
+            branch,
+            baseBranch: target.targetBranch,
+            baseRevision: head.created ? head.revision : null
+          })
+
+          const kept = recorded === branch ? head : yield* made(recorded)
 
           return {
             repoBindingId: target.repository.repoBindingId,
-            branch: target.sourceBranch,
-            revision: head.revision,
-            created: head.created
+            branch: recorded,
+            revision: kept.revision,
+            created: kept.created
           }
         }),
       branch: (lease, request) =>

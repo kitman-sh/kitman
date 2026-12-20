@@ -170,6 +170,8 @@ export const workUnits = pgTable(
     wakeAt: timestamp('wake_at'),
     /** The index in `StoredClaimRanks`. */
     claimRank: integer('claim_rank').default(0).notNull(),
+    /** When it was recorded past its overdue bound while queued: it keeps its place among overdue work from then. */
+    overdueSince: timestamp('overdue_since'),
     /** When the Run at the top of this Run's tree was created: a claim serves the oldest first. */
     rootRunCreatedAt: timestamp('root_run_created_at').defaultNow().notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -199,6 +201,10 @@ export const workUnits = pgTable(
     index('work_units_served_idx')
       .on(table.workspaceId, table.settledAt)
       .where(sql`${table.status} IN ('completed', 'failed')`),
+    // A claim orders work not yet recorded overdue behind the latest recorded in its Workspace.
+    index('work_units_overdue_idx')
+      .on(table.workspaceId, table.overdueSince)
+      .where(sql`${table.status} = 'active' AND ${table.overdueSince} IS NOT NULL`),
     index('work_units_run_idx').on(table.runId),
     index('work_units_active_lease_replica_idx')
       .on(table.leaseRunnerReplicaId)

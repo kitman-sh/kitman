@@ -885,7 +885,7 @@ export const RunWaiting = Schema.Union([
     reason: Schema.String,
     /** When waiting first takes it ahead of a Run that is ahead of it now, as its Team ages queued work. */
     movesUpAt: Schema.optionalKey(Schema.String),
-    /** When waiting makes it overdue, so that no more urgent work arriving after that goes ahead of it. */
+    /** When aging gives it a slot: once it is overdue and every Run overdue before it has had one at the release rate. */
     slotByAgingAt: Schema.optionalKey(Schema.String),
     /** Why no online Runner that reaches it can run it, such as a Runner on a kitman from before its kind. */
     unrunnable: Schema.optionalKey(Schema.String),
@@ -1774,6 +1774,19 @@ export const RunGraph = Schema.Struct({
 
 export type RunGraph = (typeof RunGraph)['Type']
 
+/** An integration branch a Run made, and the base branch and head it made it from. */
+export const RunIntegrationBranch = Schema.Struct({
+  repoBindingId: Id,
+  /** The repository's `owner/name` on its forge. */
+  repository: Schema.String,
+  branch: Schema.String,
+  baseBranch: Schema.String,
+  /** Absent when the Run kept a branch it made before Kitman recorded it. */
+  baseRevision: Schema.optionalKey(Schema.String)
+})
+
+export type RunIntegrationBranch = (typeof RunIntegrationBranch)['Type']
+
 /** What the Run page leads with. */
 export const RunHeader = Schema.Struct({
   loopTitle: Schema.String,
@@ -1796,6 +1809,8 @@ export const RunHeader = Schema.Struct({
   epic: Schema.optionalKey(EpicDelivery),
   /** The branch a Run in a repository starts from and its ChangeRequest targets, and the layer it came from. */
   baseBranch: Schema.optionalKey(Schema.Struct({ branch: Schema.String, layer: BaseBranchLayer })),
+  /** The integration branches the Run made for its Child Runs to merge into, as a Plan does, one per repository. */
+  integrationBranches: Schema.optionalKey(Schema.Array(RunIntegrationBranch)),
   /** Each Input field of the Run, and the layer its value came from as Input Defaults resolved it. */
   inputSources: Schema.optionalKey(Schema.Array(InputSource))
 })

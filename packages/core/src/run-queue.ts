@@ -32,6 +32,8 @@ export interface ClaimOrdered {
   readonly priority: number
   /** `overdueAt`, once it has passed: overdue work goes first, the earliest overdue first. */
   readonly overdueSince?: Date | null | undefined
+  /** Its `overdueSince` was recorded, so it goes ahead of work not yet recorded that went past its bound as late. */
+  readonly overdueRecorded?: boolean
   readonly rootRunCreatedAt: Date
   readonly createdAt: Date
 }
@@ -41,10 +43,15 @@ export const DefaultHoursPerPriorityLevel = 1
 
 /** What a Workspace's queue observed at a claim: the Work Units waiting for a slot, and those settled lately. */
 export interface QueueThroughput {
-  /** Live Work Units of the Workspace queued for a slot (running, unpaused, and not parked on a Question). */
+  /**
+   * Live Work Units of the Workspace queued for a slot no later than the Work Unit (running, unpaused, and not parked
+   * on a Question): work queued after it never pushes its bound back.
+   */
   readonly queued: number
   /** Work Units of the Workspace that completed or failed in the `ThroughputWindowHours` before. */
   readonly served: number
+  /** The latest time recorded past its bound among the Workspace's queued Work Units: see `passedBoundAt`. */
+  readonly latestOverdue?: Date | null | undefined
 }
 
 /** The hours of settled work a queue's throughput is read over. */
@@ -101,6 +108,25 @@ export const overdueSince = (work: AgingPriority, now: Date) => {
   return at <= now ? at : undefined
 }
 
+/**
+ * When a Work Unit went past its bound, as its claim orders it: the time recorded once it was seen past it, which
+ * never moves however its bound changes after; or, until one is recorded, `overdueSince`, though not before its
+ * queue's `latestOverdue`, as it was not seen past its bound before then.
+ */
+export const passedBoundAt = (work: AgingPriority & { readonly overdueSince?: Date | null | undefined }, now: Date) => {
+  if (work.overdueSince != null) return work.overdueSince
+  const at = overdueSince(work, now)
+  const latest = work.throughput?.latestOverdue
+
+  return at === undefined || latest == null || at >= latest ? at : latest
+}
+
+/** How long the queue takes on average to release a slot at its observed throughput, while it served any. */
+export const slotReleaseMillis = (throughput: QueueThroughput | undefined) =>
+  throughput === undefined || throughput.served <= 0
+    ? undefined
+    : (ThroughputWindowHours * 3_600_000) / throughput.served
+
 /** When waiting next makes the Work Unit more urgent, if it is not urgent already. */
 const nextLevelAt = (work: AgingPriority, now: Date) => {
   const urgency = agedUrgency(work, now)
@@ -110,8 +136,10 @@ const nextLevelAt = (work: AgingPriority, now: Date) => {
     : new Date(work.createdAt.getTime() + (work.priority - urgency + 1) * levelMillis(work))
 }
 
-export interface QueuedWork extends Omit<ClaimOrdered, 'urgency'>, AgingPriority {
+export interface QueuedWork extends Omit<ClaimOrdered, 'urgency' | 'overdueSince'>, AgingPriority {
   readonly runId: string
+  /** When it was recorded past its bound, which keeps its place among overdue work: see `passedBoundAt`. */
+  readonly overdueSince?: Date | null | undefined
 }
 
 const overdueOrder = (work: ClaimOrdered) => work.overdueSince?.getTime() ?? Number.POSITIVE_INFINITY
@@ -119,7 +147,11 @@ const overdueOrder = (work: ClaimOrdered) => work.overdueSince?.getTime() ?? Num
 const compareOverdue = (a: ClaimOrdered, b: ClaimOrdered) => {
   const [first, second] = [overdueOrder(a), overdueOrder(b)]
 
-  return first === second ? 0 : first < second ? -1 : 1
+  if (first !== second) return first < second ? -1 : 1
+
+  return first === Number.POSITIVE_INFINITY
+    ? 0
+    : Number(b.overdueRecorded === true) - Number(a.overdueRecorded === true)
 }
 
 export const compareClaimOrder = (a: ClaimOrdered, b: ClaimOrdered) =>
@@ -164,7 +196,10 @@ export interface QueuePlace {
   readonly reason: string
   /** When waiting first takes it ahead of a Run that is ahead of it now. */
   readonly movesUpAt?: Date
-  /** When waiting makes it overdue and so first in line, however much more urgent work arrives before then. */
+  /**
+   * When aging gives it a slot, however much more urgent work arrives before then: once it is overdue, and once the
+   * Work Units ahead of it then have had a slot at the queue's release rate.
+   */
   readonly slotByAgingAt?: Date
   /** Why no online Runner that reaches it can run it, which its place in the queue would hide. */
   readonly unrunnable?: string
@@ -309,7 +344,12 @@ const aheadKinds: readonly AheadKind[] = [
 type Aged = QueuedWork & ClaimOrdered
 
 const agedAt = (queue: readonly QueuedWork[], now: Date): readonly Aged[] =>
-  queue.map(work => ({ ...work, urgency: agedUrgency(work, now), overdueSince: overdueSince(work, now) }))
+  queue.map(work => ({
+    ...work,
+    urgency: agedUrgency(work, now),
+    overdueSince: passedBoundAt(work, now),
+    overdueRecorded: work.overdueSince != null
+  }))
 
 const aheadKind = (ahead: Aged, place: Aged): AheadKind => {
   if (ahead.rank !== place.rank && ahead.rank !== 'new') return ahead.rank
@@ -336,7 +376,7 @@ const movesUpAt = (queue: readonly QueuedWork[], place: QueuedWork, runsAhead: R
 
     const overdue = overdueAt(work)
 
-    if (overdue > now) times.add(overdue.getTime())
+    if (work.overdueSince == null && overdue > now) times.add(overdue.getTime())
   }
 
   return [...times]
@@ -353,22 +393,29 @@ const movesUpAt = (queue: readonly QueuedWork[], place: QueuedWork, runsAhead: R
 }
 
 /**
- * When waiting makes `place` overdue, from when only the Runs overdue before it go first whatever more urgent work
- * arrives, and how many those are: undefined while it is overdue already, or while work of a higher rank or stored
- * claim rank would still go first.
+ * When aging gives `place` a slot, and how many other Runs overdue before it go first: once it is overdue, from when
+ * no more urgent work arriving goes ahead of it, and once every Work Unit then ahead of it has had a slot at the
+ * queue's release rate. Undefined while it is overdue already, or while work of a higher rank or stored claim rank
+ * would still go first.
  */
 const slotByAging = (queue: readonly QueuedWork[], place: QueuedWork, now: Date) => {
-  const at = overdueAt(place)
+  const overdue = overdueAt(place)
 
-  if (at <= now) return undefined
+  if (place.overdueSince != null || overdue <= now) return undefined
 
-  const sequence = claimSequence(agedAt(queue, at))
+  const sequence = claimSequence(agedAt(queue, overdue))
   const mine = sequence.findIndex(work => work.id === place.id)
   const ahead = sequence.slice(0, mine)
 
   if (ahead.some(work => work.rank !== place.rank || (work.claimRank ?? 0) < (place.claimRank ?? 0))) return undefined
 
-  return { at, after: new Set(ahead.flatMap(work => (work.runId === place.runId ? [] : [work.runId]))).size }
+  const release = slotReleaseMillis(place.throughput)
+  const aheadServedAt = release === undefined ? 0 : now.getTime() + ahead.length * release
+
+  return {
+    at: new Date(Math.max(overdue.getTime(), aheadServedAt)),
+    after: new Set(ahead.flatMap(work => (work.runId === place.runId ? [] : [work.runId]))).size
+  }
 }
 
 const slotWordsByAging = (now: Date, slot: { readonly at: Date; readonly after: number }) =>

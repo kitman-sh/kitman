@@ -2,7 +2,7 @@ import { claimRankOf, compareClaimOrder, type RunnerCapability } from '@kitman/c
 import { currentDate } from '@kitman/core/time'
 import { claimedKinds, type WorkUnitClaimInput } from '@kitman/core'
 import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
-import { and, eq, isNotNull, like, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, eq, getTableName, inArray, isNotNull, isNull, like, lte, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError } from '../errors'
 import { judgementPrefix } from '../oversight'
@@ -13,11 +13,13 @@ import { offeredOrchestration } from './lifecycle'
 import { stepHarnesses } from './queue'
 import {
   claimOrderBy,
+  claimOverdueRecorded,
   claimOverdueSince,
   claimPriority,
   claimShips,
   claimUrgency,
   heldByClaim,
+  queuedForSlot,
   replicaHasRoom,
   runRequester,
   type ProgramLease,
@@ -25,6 +27,9 @@ import {
   type TeamReach
 } from './shared'
 import { offeredVerification } from './verifications'
+
+/** At most this many Work Units are recorded overdue at once, the earliest overdue first. */
+const overdueRecordBatch = 200
 
 /** A kind of Work Unit, with a completed Run's Judgement apart from the agent Steps that move a Run forward. */
 export type ClaimKind = WorkUnitKind | 'finished_judgement'
@@ -124,6 +129,11 @@ export interface ClaimOrderStore {
    */
   readonly workWaitingOnRunner: (claimant: Claimant) => Effect.Effect<readonly WorkWaitingOnRunner[], Error>
   /**
+   * Records when queued work went past its overdue bound, as `claimOverdueSince` reads it now, so its place among
+   * overdue work holds however its bound moves after. How many Work Units it recorded.
+   */
+  readonly recordOverdueWork: (now?: Date) => Effect.Effect<number, Error>
+  /**
    * Cancels the completed Run's Judgement `lease` holds when its replica has no room left and work that moves a Run
    * forward waits for this Runner, so that work takes the slot. True when it was canceled. `claimant` is read only for
    * such a Judgement. A process that takes no Verifications keeps the slot for a waiting Verification.
@@ -145,6 +155,7 @@ const units = (q: Pick<Transaction, 'select'>, now: Date) =>
       ships: claimShips,
       urgency: claimUrgency(now),
       overdueSince: claimOverdueSince(now),
+      overdueRecorded: claimOverdueRecorded,
       priority: claimPriority,
       rootRunCreatedAt: workUnits.rootRunCreatedAt,
       createdAt: workUnits.createdAt,
@@ -307,6 +318,68 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
             ]
       })
     }),
+  recordOverdueWork: candidateNow =>
+    Effect.gen(function* () {
+      const now = candidateNow ?? (yield* currentDate)
+
+      const recordBatch = Effect.gen(function* () {
+        // Read without a lock: claims skip locked rows, and would pass over the overdue work at the head of the queue.
+        const due = yield* db
+          .select({ id: workUnits.id, at: sql<string>`(${claimOverdueSince(now)})::text` })
+          .from(workUnits)
+          .innerJoin(runs, eq(runs.id, workUnits.runId))
+          .where(
+            and(
+              isNull(workUnits.overdueSince),
+              queuedForSlot(getTableName(workUnits), getTableName(runs), now),
+              isNotNull(claimOverdueSince(now))
+            )
+          )
+          .orderBy(asc(claimOverdueSince(now)), asc(workUnits.id))
+          .limit(overdueRecordBatch)
+
+        if (due.length === 0) return { due: 0, recorded: 0 }
+
+        const unrecorded = db
+          .select({ id: workUnits.id })
+          .from(workUnits)
+          .where(
+            and(
+              inArray(
+                workUnits.id,
+                due.map(({ id }) => id)
+              ),
+              eq(workUnits.status, 'active'),
+              isNull(workUnits.overdueSince),
+              or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now))
+            )
+          )
+          .orderBy(asc(workUnits.id))
+          .for('update', { skipLocked: true })
+
+        const recorded = yield* db
+          .update(workUnits)
+          .set({
+            overdueSince: sql`CASE ${workUnits.id} ${sql.join(
+              due.map(({ id, at }) => sql`WHEN ${id} THEN ${at}::timestamp`),
+              sql` `
+            )} END`
+          })
+          .where(inArray(workUnits.id, unrecorded))
+          .returning({ id: workUnits.id })
+
+        return { due: due.length, recorded: recorded.length }
+      })
+
+      let total = 0
+
+      for (;;) {
+        const batch = yield* recordBatch
+        total += batch.recorded
+
+        if (batch.due < overdueRecordBatch || batch.recorded === 0) return total
+      }
+    }).pipe(noticed),
   yieldFinishedJudgement: (lease, claimant, options) =>
     Effect.gen(function* () {
       // Read without a lock: nearly every agent Step heartbeating here is not a completed Run's Judgement.

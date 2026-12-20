@@ -17,12 +17,14 @@ import {
   changeRequestReviews,
   changeRequests,
   repoBindings,
+  runIntegrationBranches,
   runs,
   runVerifications,
   stepAttempts,
   tasks,
   teams
 } from '@kitman/db'
+import { inRunsBelow } from '@kitman/db/runs-below'
 import { and, asc, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -65,6 +67,17 @@ export type RunChangeRequestTarget = {
    * from its Project's and that from the default branch.
    */
   readonly madeFirst?: readonly { readonly branch: string; readonly from: string }[]
+}
+
+/**
+ * The Run's integration branch on a repository and how the Run holds its name: `recorded` as its own; `kept` when it
+ * made it before Kitman recorded integration branches, as its Child Runs start from it; `taken` when another Run
+ * recorded it; `free` when no Run did, though the forge may still have a branch of that name.
+ */
+export type IntegrationTarget = RunChangeRequestTarget & {
+  readonly held: 'recorded' | 'kept' | 'taken' | 'free'
+  /** The name the Run makes its own under when `sourceBranch` is another Run's. */
+  readonly ownBranch: string
 }
 
 /** The open ChangeRequest Kitman records between two branches, with the Team it is in. */
@@ -196,7 +209,20 @@ export interface ForgeEffectsStore {
     lease: ProgramLease,
     repoBindingId?: string,
     base?: boolean
-  ) => Effect.Effect<RunChangeRequestTarget, Error>
+  ) => Effect.Effect<RunChangeRequestTarget | IntegrationTarget, Error>
+  /**
+   * Checks the lease as `integrationTarget` does, and records `branch` as the Run's integration branch on the repository
+   * once; gives the branch recorded, which an earlier call may have recorded first.
+   */
+  readonly recordIntegrationBranch: (
+    lease: ProgramLease,
+    made: {
+      readonly repoBindingId: string
+      readonly branch: string
+      readonly baseBranch: string
+      readonly baseRevision: string | null
+    }
+  ) => Effect.Effect<string, Error>
   /**
    * Checks the lease and `read_change_request`, and lists the open ChangeRequests that Runs of this Run's Loop in its
    * Team opened on its repository, newest first; a scheduled Loop finds the one its last Run left open.
@@ -871,14 +897,33 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
           )
         }
 
-        const run = yield* requireGranted(tx, lease, 'create_branch').pipe(
-          Effect.catchIf(
-            error => error instanceof ApplicationError && error.code === 'capability_denied',
-            () => requireGranted(tx, lease, 'merge_change_request')
-          )
-        )
+        const run = yield* requireIntegrating(tx, lease)
+        const target = yield* integrationTargetIn(tx, run, repoBindingId ?? run.repoBindingId)
 
-        return yield* integrationTargetIn(tx, run, repoBindingId ?? run.repoBindingId)
+        return { ...target, ...(yield* integrationHeld(tx, run, target)) } satisfies IntegrationTarget
+      })
+    ),
+  recordIntegrationBranch: (lease, made) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const run = yield* requireIntegrating(tx, lease)
+        const now = yield* currentDate
+
+        yield* tx
+          .insert(runIntegrationBranches)
+          .values({
+            id: createId(),
+            workspaceId: run.workspaceId,
+            runId: run.id,
+            ...made,
+            createdAt: now,
+            updatedAt: now
+          })
+          .onConflictDoNothing({ target: [runIntegrationBranches.runId, runIntegrationBranches.repoBindingId] })
+
+        const recorded = yield* recordedIntegrationBranch(tx, run.id, made.repoBindingId)
+
+        return recorded ?? made.branch
       })
     ),
   branchTarget: (lease, repoBindingId) =>
@@ -1954,6 +1999,69 @@ const runBaseOn = (run: typeof runs.$inferSelect, row: typeof repoBindings.$infe
     ? (run.baseBranch ?? row.defaultTargetBranch)
     : row.defaultTargetBranch
 
+/** A Run making or delivering its integration branch holds `create_branch`, or `merge_change_request` from before it. */
+const requireIntegrating = (tx: Transaction, lease: ProgramLease) =>
+  requireGranted(tx, lease, 'create_branch').pipe(
+    Effect.catchIf(
+      error => error instanceof ApplicationError && error.code === 'capability_denied',
+      () => requireGranted(tx, lease, 'merge_change_request')
+    )
+  )
+
+const recordedIntegrationBranch = (tx: Transaction, runId: string, repoBindingId: string) =>
+  Effect.map(
+    tx
+      .select({ branch: runIntegrationBranches.branch })
+      .from(runIntegrationBranches)
+      .where(and(eq(runIntegrationBranches.runId, runId), eq(runIntegrationBranches.repoBindingId, repoBindingId)))
+      .limit(1),
+    ([row]) => row?.branch
+  )
+
+/** How the Run holds its integration branch's name on the target's repository, as `IntegrationTarget` says. */
+const integrationHeld = (tx: Transaction, run: typeof runs.$inferSelect, target: RunChangeRequestTarget) =>
+  Effect.gen(function* () {
+    const repoBindingId = target.repository.repoBindingId
+    const branch = target.sourceBranch
+    const ownBranch = `${integrationBranchName(run, yield* taskKeyOf(tx, run))}-${run.id}`
+
+    if ((yield* recordedIntegrationBranch(tx, run.id, repoBindingId)) === branch)
+      return { held: 'recorded' as const, ownBranch }
+
+    const [other] = yield* tx
+      .select({ id: runIntegrationBranches.id })
+      .from(runIntegrationBranches)
+      .where(
+        and(
+          eq(runIntegrationBranches.repoBindingId, repoBindingId),
+          eq(runIntegrationBranches.branch, branch),
+          ne(runIntegrationBranches.runId, run.id)
+        )
+      )
+      .limit(1)
+
+    if (other !== undefined) return { held: 'taken' as const, ownBranch }
+
+    const [below] = yield* tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(and(inRunsBelow([run.id], undefined), eq(runs.repoBindingId, repoBindingId), eq(runs.baseBranch, branch)))
+      .limit(1)
+
+    return { held: below === undefined ? ('free' as const) : ('kept' as const), ownBranch }
+  })
+
+/** The integration branch a Run is named for: its Task's, else its own. */
+const integrationBranchName = (run: typeof runs.$inferSelect, taskKey: string | undefined) =>
+  `kitman/${taskKey ?? run.id}/integration`
+
+const taskKeyOf = (tx: Transaction, run: typeof runs.$inferSelect) =>
+  run.taskId === null
+    ? Effect.undefined
+    : Effect.map(tx.select({ taskKey: tasks.taskKey }).from(tasks).where(eq(tasks.id, run.taskId)).limit(1), ([task]) =>
+        task === undefined || task.taskKey === '' ? undefined : task.taskKey
+      )
+
 /**
  * The Run's integration branch on a repository, made from the Run's base branch on its own repository, and on another
  * from its target branch when the Run starts from one, made first from the layers beneath it and that repository's
@@ -1975,10 +2083,7 @@ const integrationTargetIn = (tx: Transaction, run: typeof runs.$inferSelect, rep
         ? []
         : [...beneath.first, { branch: base, from: beneath.from }].filter(made => made.branch !== made.from)
 
-    const [task] =
-      run.taskId === null
-        ? []
-        : yield* tx.select({ taskKey: tasks.taskKey }).from(tasks).where(eq(tasks.id, run.taskId)).limit(1)
+    const recorded = yield* recordedIntegrationBranch(tx, run.id, row.id)
 
     return {
       workspaceId: run.workspaceId,
@@ -1986,7 +2091,7 @@ const integrationTargetIn = (tx: Transaction, run: typeof runs.$inferSelect, rep
       runId: run.id,
       rootRunId: yield* rootRunOf(tx, run),
       repository: target,
-      sourceBranch: `kitman/${task === undefined || task.taskKey === '' ? run.id : task.taskKey}/integration`,
+      sourceBranch: recorded ?? integrationBranchName(run, yield* taskKeyOf(tx, run)),
       targetBranch: base,
       ...(madeFirst.length === 0 ? undefined : { madeFirst }),
       openedByRunId: run.id
