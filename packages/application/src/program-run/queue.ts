@@ -1,4 +1,12 @@
-import { firstHoldToEnd, offeredChoice, type AgentChoice, type RunWaiting } from '@kitman/core'
+import {
+  firstHoldToEnd,
+  harnessesThatCanRun,
+  JudgementNeeds,
+  offeredChoice,
+  type AgentChoice,
+  type RunWaiting,
+  type StepNeeds
+} from '@kitman/core'
 import {
   claimRankOf,
   queuePlaces,
@@ -104,6 +112,8 @@ const stepLaunch = (row: {
   ...(row.failedToStart === null ? undefined : { failedToStart: row.failedToStart }),
   ...(row.cannotServe === null ? undefined : { cannotServe: row.cannotServe })
 })
+
+const needsOf = (row: { readonly toolless: boolean | null }): StepNeeds => (row.toolless === true ? JudgementNeeds : {})
 
 const workNeed = (
   row: Parameters<typeof stepLaunch>[0] & {
@@ -217,6 +227,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
           > | null>`${stepAttempts.launchJson}->'cannotServe'`,
           sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
           appliesChange: sql<boolean | null>`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`,
+          toolless: sql<boolean | null>`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`,
           openNetwork,
           readable: sql<boolean>`${readableRun(reader) ?? sql`true`}`,
           readerIsMember,
@@ -315,11 +326,13 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         ...passedOver(launch, now)
       ]
 
-      if (claimants.some(runner => offeredChoice(runner.capabilities, choices, holdsOn(runner)) !== undefined))
+      const runnableOn = (runner: (typeof claimants)[number]) => harnessesThatCanRun(runner.capabilities, needsOf(row))
+
+      if (claimants.some(runner => offeredChoice(runnableOn(runner), choices, holdsOn(runner)) !== undefined))
         return undefined
 
       const first = claimants
-        .flatMap(runner => firstHoldToEnd(runner.capabilities, choices, holdsOn(runner)) ?? [])
+        .flatMap(runner => firstHoldToEnd(runnableOn(runner), choices, holdsOn(runner)) ?? [])
         .toSorted((a, b) => a.until.localeCompare(b.until))[0]
 
       return first?.reason === 'out_of_quota' ? first.until : quotaWait(launch, now)?.toISOString()
@@ -355,7 +368,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       const launch = stepLaunch(row)
 
       return (
-        offeredChoice(runner.capabilities, stepChoices(launch), [
+        offeredChoice(harnessesThatCanRun(runner.capabilities, needsOf(row)), stepChoices(launch), [
           ...holds.filter(hold => hold.runnerId === runner.id),
           ...passedOver(launch, now)
         ]) !== undefined

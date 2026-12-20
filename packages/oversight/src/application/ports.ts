@@ -5,7 +5,7 @@ import type { AgentRouting } from '../domain/correction'
 import type { DriftReport, Evidence } from '../domain/drift'
 import type { Intent, LoopIntent } from '../domain/intent'
 import type { JsonSchema, JudgementReading } from '../domain/judgement'
-import type { IntentChanged, RunNotFound } from './errors'
+import type { IntentChanged, JudgeUnlaunchable, RunNotFound } from './errors'
 
 /** What Oversight knows about a Run, read through Orchestration. */
 export type RunFact = {
@@ -173,9 +173,9 @@ export class JudgeLauncher extends Context.Service<
       readonly instruction: string
       readonly untrustedEvidence: string
       readonly outputSchema: JsonSchema
-    }) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
+    }) => Effect.Effect<{ readonly stepAttemptId: string }, JudgeUnlaunchable | Error>
     /** Whether a Runner that can take the Run's Judgements is online. */
-    readonly eligibleRunnerOnline: (runId: string) => Effect.Effect<boolean, Error>
+    readonly eligibleRunnerOnline: (runId: string) => Effect.Effect<boolean, JudgeUnlaunchable | Error>
     /** Withdraws a Judgement's StepAttempt unless a Runner holds it; false when one does. */
     readonly withdraw: (stepAttemptId: string, reason: string) => Effect.Effect<boolean, Error>
   }

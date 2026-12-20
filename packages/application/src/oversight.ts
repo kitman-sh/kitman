@@ -19,7 +19,9 @@ import {
   RunSteerInput,
   safeFailureSummary,
   type BoundaryChange,
-  type ResolvedAgent
+  JudgementNeeds,
+  type ResolvedAgent,
+  type RouteModelChoicesResult
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -42,6 +44,7 @@ import {
   type JudgeResult,
   standingConstraintStoreOn,
   StandingConstraintsLive,
+  JudgeUnlaunchable,
   RunFacts,
   RunNotFound,
   RunSteering,
@@ -58,7 +61,7 @@ import * as Schema from 'effect/Schema'
 import { KitmanDb } from './db'
 import { ApplicationError } from './errors'
 import { platformJudge } from './judge-agent'
-import { resolveRunStepRouting } from './program-run/model-routing'
+import { resolveRunStepRouting, routedThatCanRun } from './program-run/model-routing'
 import { resolveProgramAgent, runManifest } from './loop-catalog'
 import { deliveryOwnerOf, notify } from './notifications'
 import { insertAgentStepUnit, settleWorkUnit, type Transaction } from './program-journal'
@@ -316,24 +319,31 @@ const judgeOf = (tx: Transaction, runId: string) =>
       run,
       agent,
       agentId: 'judge',
-      role: 'judge'
+      role: 'judge',
+      needs: JudgementNeeds
     })
 
-    return { run, agent, choices: routed.choices, provenance: routed.provenance }
+    return { run, agent, routed }
   })
+
+const judgementRouting = (routed: RouteModelChoicesResult) =>
+  routedThatCanRun('judge', routed, JudgementNeeds).pipe(
+    Effect.mapError(noHarness => new JudgeUnlaunchable({ message: noHarness.message }))
+  )
 
 /** Launches Judgements as background StepAttempts of the Workspace's `judge` Agent, with no checkout. */
 export const judgeLauncherOn = (tx: Transaction) =>
   Layer.succeed(JudgeLauncher)({
     eligibleRunnerOnline: runId =>
       Effect.gen(function* () {
-        const { choices } = yield* judgeOf(tx, runId)
+        const { choices } = yield* judgementRouting((yield* judgeOf(tx, runId)).routed)
 
-        return yield* agentWorkClaimable(tx, { runId, choices, now: yield* currentDate })
+        return yield* agentWorkClaimable(tx, { runId, choices, needs: JudgementNeeds, now: yield* currentDate })
       }),
     launch: input =>
       Effect.gen(function* () {
-        const { run, agent, choices, provenance } = yield* judgeOf(tx, input.runId)
+        const { run, agent, routed } = yield* judgeOf(tx, input.runId)
+        const { choices, provenance } = yield* judgementRouting(routed)
         const now = yield* currentDate
 
         const [judged] = yield* tx

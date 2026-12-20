@@ -1,5 +1,6 @@
 import {
   action,
+  type ActionSubjectType,
   capabilitiesOf,
   defineLoop,
   type CaughtUpFailure,
@@ -536,8 +537,8 @@ const changeRequestLine = ({ changeRequest, mission }: PmQuestionGrounds) =>
         changeRequest.targetBranch === mission.targetBranch ? ", the Mission's integration branch" : ''
       }; the repository's default branch is ${changeRequest.defaultBranch}.`
 
-/** The answer Step's prompt: the Question, the Run that asked it and its Task, and the Mission's Promise. */
-export const answerPrompt = (grounds: PmQuestionGrounds) => {
+/** The answer Step's prompt: the Question, the Run that asked it and its Task, the Mission's Promise, and a person's steer. */
+export const answerPrompt = (grounds: PmQuestionGrounds, steer?: string) => {
   const { question, run, task, mission } = grounds
 
   return [
@@ -587,9 +588,12 @@ export const answerPrompt = (grounds: PmQuestionGrounds) => {
     ]
       .filter(line => line !== undefined)
       .join('\n'),
+    ...(steer === undefined ? [] : ["## A person's steer", steer]),
     '## Decide',
     [
-      'Follow the standing orders in your brief.',
+      steer === undefined
+        ? 'Follow the standing orders in your brief.'
+        : "Follow the standing orders in your brief, and the person's steer where they allow it.",
       "Hand it on, with its kind, the answer you recommend and why, when the decision changes the Mission's scope (mission_scope), cannot be undone (irreversible), needs a person's approval (person_approval) or moves a deadline (deadline). Never answer one of those yourself.",
       "A person's earlier answer approves only the same kind of Question on the same ChangeRequest or target branch; never read it as approval of another merge or decision.",
       'Otherwise answer it, with one of its options when it has them, and say why in one sentence a person can check against the record.'
@@ -609,7 +613,7 @@ const planReviewHandOff = {
 } as const
 
 /** Hands a Plan Run's review Question on to a person with why, journaling `handed_on`: the PM approves no plan. */
-const handOnPlanReview = (event: RecordedEvent, questionId: string) =>
+const handOnPlanReview = (at: string, questionId: string) =>
   Effect.gen(function* () {
     const handed = yield* handOn(`hand_on:${questionId}`, questionId, planReviewHandOff).pipe(
       Effect.as(true),
@@ -619,12 +623,21 @@ const handOnPlanReview = (event: RecordedEvent, questionId: string) =>
     if (handed)
       yield* action(`handed_on:${questionId}`, {
         v: 1,
-        at: event.occurredAt,
+        at,
         kind: 'handed_on',
         subject: { type: 'question', id: questionId },
         reason: planReviewHandOff.reason
       })
   })
+
+/** A work Run's open Question the PM may decide. */
+type AskedQuestion = {
+  readonly questionId: string
+  readonly humanOnly: boolean
+  readonly loop?: string | undefined
+  readonly name?: string | undefined
+  readonly at: string
+}
 
 /**
  * Decides a work Run's Question that `run.question_asked` announced, on the PM's turn: the pm agent's answer Step
@@ -633,18 +646,40 @@ const handOnPlanReview = (event: RecordedEvent, questionId: string) =>
  * plan review it hands on to a person, as the PM approves no plan. A human-only Question, and one a PM's own Run asked,
  * is left alone.
  */
-export const decideWorkQuestion = (event: RecordedEvent) =>
+export const decideWorkQuestion = (event: RecordedEvent, decided: Decided = new Set()) => {
+  const questionId = text(event.data.questionId)
+
+  return questionId === undefined
+    ? Effect.void
+    : decideQuestion(
+        {
+          questionId,
+          humanOnly: event.data.humanOnly === true,
+          loop: text(event.data.loop),
+          name: text(event.data.name),
+          at: event.occurredAt
+        },
+        decided
+      )
+}
+
+/** The Questions a Run's PM decided, so its `run.question_asked` and a steered turn decide each once between them. */
+type Decided = Set<string>
+
+const decideQuestion = (asked: AskedQuestion, once: Decided, steer?: string) =>
   Effect.gen(function* () {
-    const questionId = text(event.data.questionId)
+    const { questionId } = asked
 
-    if (event.data.humanOnly === true || questionId === undefined || pmLoops.has(text(event.data.loop) ?? '')) return
+    if (asked.humanOnly || pmLoops.has(asked.loop ?? '') || once.has(questionId)) return
 
-    if (planReviewName.test(text(event.data.name) ?? '')) return yield* handOnPlanReview(event, questionId)
+    once.add(questionId)
+
+    if (planReviewName.test(asked.name ?? '')) return yield* handOnPlanReview(asked.at, questionId)
 
     const subject = { type: 'question' as const, id: questionId }
 
     const journal = (kind: string, reason: string) =>
-      action(`${kind}:${questionId}`, { v: 1, at: event.occurredAt, kind, subject, reason })
+      action(`${kind}:${questionId}`, { v: 1, at: asked.at, kind, subject, reason })
 
     const skipped = (refused: StepFailed) => journal('skipped', `Skipped: ${refused.reason}`)
 
@@ -672,9 +707,7 @@ export const decideWorkQuestion = (event: RecordedEvent) =>
 
     if (Option.isNone(grounds)) return
 
-    const mergeBecause = mergeQuestionName.test(text(event.data.name) ?? '')
-      ? mergeReservedBecause(grounds.value)
-      : undefined
+    const mergeBecause = mergeQuestionName.test(asked.name ?? '') ? mergeReservedBecause(grounds.value) : undefined
 
     if (mergeBecause !== undefined) {
       const handOff = mergeHandOff(grounds.value, mergeBecause)
@@ -687,7 +720,10 @@ export const decideWorkQuestion = (event: RecordedEvent) =>
       return
     }
 
-    const decided = yield* pm(`answer:${questionId}`, { prompt: answerPrompt(grounds.value), output: PmDecision }).pipe(
+    const decided = yield* pm(`answer:${questionId}`, {
+      prompt: answerPrompt(grounds.value, steer),
+      output: PmDecision
+    }).pipe(
       Effect.asSome,
       Effect.catchTags({
         StepFailed: failed => Effect.as(pass(`its answer Step failed: ${failed.reason}`), Option.none()),
@@ -714,6 +750,75 @@ export const decideWorkQuestion = (event: RecordedEvent) =>
       Effect.andThen(journal('handed_on', `${kind}, recommending "${recommendation}": ${reason}`)),
       Effect.catchTag('StepFailed', refusedWith('its hand-on'))
     )
+  })
+
+export const PmSteered = Schema.Struct({
+  steer: Schema.String.check(Schema.isMaxLength(reasonChars)).annotate({
+    description:
+      "The person's steer from your brief, restated for the decisions that follow; empty when your brief carries none."
+  }),
+  reply: Reason.annotate({ description: 'What you do on it, in one sentence a person can check against the record.' })
+})
+
+/** The steered turn's prompt: the Questions waiting on the PM's turn, which it decides next with the steer before it. */
+export const steeredPrompt = (waiting: readonly CaughtUpQuestion[]) =>
+  [
+    "A person steered you while you waited on your Missions' Events: their steer is in your brief.",
+    'Restate it as `steer`, so the decisions that follow on this turn read it, and say in `reply` what you do on it.',
+    waiting.length === 0
+      ? 'No Question waits on your turn now.'
+      : [
+          'Next on this turn you answer or hand on each Question that waits on your turn, with the steer before you:',
+          ...waiting.map(question => `- Question ${question.questionId}, asked by Run ${question.runId}`)
+        ].join('\n')
+  ].join('\n\n')
+
+/**
+ * A turn a steer starts while the PM waits on Events: the pm agent reads the steer, then the PM decides each open
+ * Question of `missionIds` it has the turn on, with the steer in each answer prompt. A Mission Kitman will not catch
+ * up on is left out.
+ */
+export const steeredTurn = (
+  round: number,
+  missionIds: readonly string[],
+  subject: { readonly type: ActionSubjectType; readonly id: string },
+  decided: Decided
+) =>
+  Effect.gen(function* () {
+    const waiting: CaughtUpQuestion[] = []
+
+    for (const missionId of missionIds) {
+      const caughtUp = yield* missionCatchUp(`steered_questions:${round}:${missionId}`, missionId).pipe(
+        Effect.map(read => read.openQuestions),
+        Effect.catchTag('StepFailed', () => Effect.succeed([]))
+      )
+
+      waiting.push(...caughtUp.filter(question => question.pmTurnOpen === true && !decided.has(question.questionId)))
+    }
+
+    const read = yield* pm(`steered:${round}`, { prompt: steeredPrompt(waiting), output: PmSteered }).pipe(
+      Effect.map(steered => ({ steer: steered.steer.trim(), reason: `Steered: ${steered.reply}` })),
+      Effect.catchTags({
+        StepFailed: failed => Effect.succeed({ steer: '', reason: `Steered, but its Step failed: ${failed.reason}` }),
+        OutputInvalid: invalid =>
+          Effect.succeed({ steer: '', reason: `Steered, but its Step gave no reading: ${invalid.message}` })
+      })
+    )
+
+    yield* action(`steered_turn:${round}`, { v: 1, kind: 'steered', subject, reason: clipped(read.reason) })
+
+    for (const question of waiting)
+      yield* decideQuestion(
+        {
+          questionId: question.questionId,
+          humanOnly: question.humanOnly,
+          loop: question.loop,
+          name: question.name,
+          at: question.occurredAt
+        },
+        decided,
+        read.steer === '' ? undefined : read.steer
+      )
   })
 
 /** Names one attempt's failure, so the catch-up pass and `run.failed` follow it once between them. */
@@ -1242,6 +1347,7 @@ export default defineLoop({
       let gate: GateState = 'unchecked'
       const actedOnPartial = new Set<string>()
       const asked: Asked = new Map()
+      const decided: Decided = new Set()
       const refusal: Refusal = {}
 
       if ((yield* getMission('mission', missionId)).gateReady) gate = yield* startReadyGate('gate:start', missionId)
@@ -1309,10 +1415,14 @@ export default defineLoop({
         const read = yield* nextEvents(`events:${round}`, {
           types: missionEventTypes,
           correlate: { missionId },
-          after
+          after,
+          steered: true
         })
 
         after = read.cursor
+
+        // First, so its agent Step is the next one, which a queued steer goes to.
+        if (read.steered === true) yield* steeredTurn(round, [missionId], { type: 'mission', id: missionId }, decided)
 
         for (const event of read.events) {
           // Its own Question's answer is journaled by what the PM does on it.
@@ -1331,7 +1441,7 @@ export default defineLoop({
 
           if (event.type === 'run.partial') yield* followPartialRun(missionId, event, actedOnPartial, asked)
 
-          if (event.type === 'run.question_asked') yield* decideWorkQuestion(event)
+          if (event.type === 'run.question_asked') yield* decideWorkQuestion(event, decided)
 
           if (event.type === 'mission.gate_ready' || (event.type === 'mission.lead_changed' && gate === 'refused'))
             gate = yield* startReadyGate(`gate:${event.sequence}`, missionId, event.occurredAt)

@@ -1,5 +1,7 @@
 import {
   afterMergeCommandName,
+  harnessesThatCanRun,
+  JudgementNeeds,
   choiceLaunch,
   createId,
   decodeJournalExit,
@@ -106,7 +108,8 @@ import {
   nextReset,
   passedOver,
   placedStepChoices,
-  refusedOffDefault
+  refusedOffDefault,
+  stepNeeds
 } from './quota-wait'
 
 type StepAttempt = typeof stepAttempts.$inferSelect
@@ -378,8 +381,15 @@ const refusals = sql`jsonb_array_elements(
     coalesce(${stepAttempts.launchJson}->'cannotServe', '[]'::jsonb)
 )`
 
+const launchableOn = (runner: Pick<StepClaimant, 'harnesses' | 'defaultHarness'>) => {
+  const launchable = [...runner.harnesses, ...(runner.defaultHarness === undefined ? [] : [runner.defaultHarness])]
+
+  return launchable.length === 0 ? sql`false` : inArray(sql`launch.harness`, launchable)
+}
+
 const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now: Date) => {
-  const launchable = [...input.harnesses, ...(input.defaultHarness === undefined ? [] : [input.defaultHarness])]
+  const toolless = sql`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`
+  const toollessRunner = harnessesThatCanRun(input, JudgementNeeds)
 
   return and(
     sql`${workUnits.kind} = 'agent_step'`,
@@ -405,10 +415,17 @@ const offeredAttempt = (q: Pick<Transaction, 'select'>, input: StepClaimant, now
           AND refused.value->>'model' = coalesce(choice.value->>'model', '')
       CROSS JOIN LATERAL (
         SELECT
-          coalesce(choice.value->>'harness', refused.value->>'harness', ${input.defaultHarness ?? null}::text) AS harness,
+          coalesce(
+            choice.value->>'harness',
+            refused.value->>'harness',
+            CASE WHEN ${toolless}
+              THEN ${toollessRunner.defaultHarness ?? null}::text
+              ELSE ${input.defaultHarness ?? null}::text
+            END
+          ) AS harness,
           coalesce(choice.value->>'model', '') AS model
       ) AS launch
-      WHERE ${launchable.length === 0 ? sql`false` : inArray(sql`launch.harness`, launchable)}
+      WHERE CASE WHEN ${toolless} THEN ${launchableOn(toollessRunner)} ELSE ${launchableOn(input)} END
       ${
         input.disabledModels === undefined || input.disabledModels.length === 0
           ? sql``
@@ -728,10 +745,11 @@ export const agentStepsStore = ({
           const choosing = launchJson !== null && candidate.attempt.startedAt === null
 
           const placed = choosing ? placedStepChoices(launchJson) : []
+          const runnable = launchJson === null ? input : harnessesThatCanRun(input, stepNeeds(launchJson))
 
           const offer = choosing
             ? offeredChoice(
-                input,
+                runnable,
                 placed.map(({ choice }) => choice),
                 [
                   ...(held === undefined ? ownHolds : yield* liveHolds(tx, [input.runnerId], now)),
@@ -754,7 +772,7 @@ export const agentStepsStore = ({
                 .set({
                   ...(launchJson === null || offer === undefined
                     ? undefined
-                    : { launchJson: launchedOn(launchJson, offer, placed, input.defaultHarness) }),
+                    : { launchJson: launchedOn(launchJson, offer, placed, runnable.defaultHarness) }),
                   startedAt: candidate.attempt.startedAt ?? now,
                   // The budget is for running: a Step queued behind older Runs has spent none of it.
                   ...(candidate.attempt.deadlineAt !== null || timeoutMillis === undefined

@@ -1,5 +1,6 @@
 import { unsupportedEventType, UnsupportedEventType } from '@kitman/core/event-reads'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import { Activity, DurableDeferred } from 'effect/workflow'
 import { nextEventsDeferredName, ReadEventsStep, type EventBatch, type RecordedEvent } from './activities'
@@ -28,9 +29,19 @@ export type NextEvents = {
   /** An ISO time: with nothing to read, the Step waits for the next matching Event until it, then returns none. */
   readonly until?: string
   readonly max?: number
+  /** With it, a steer queued for the Run's next agent Step ends the wait too, and the read says `steered`. */
+  readonly steered?: true
 }
 
-export type EventsRead = { readonly events: readonly RecordedEvent[]; readonly cursor: number }
+export type EventsRead = {
+  readonly events: readonly RecordedEvent[]
+  readonly cursor: number
+  /** Asked for with `steered`: a steer waits for the Run's next agent Step, which reads it. */
+  readonly steered?: true
+}
+
+/** What a steer settles a wait with. */
+const steeredEvent = 'run.steered'
 
 /**
  * The journal name of a read's `part`, after its wait is woken when `again`. Only the first part of the first read
@@ -47,7 +58,7 @@ const readJournalName = (step: string, again: boolean, part: number) =>
  * Reads, in order, the Events of `types` matching `correlate` recorded after `after` that the Run's Delivery Owner may
  * see, at most `max`. With none, it waits as a Durable Wait until one is recorded or `until` passes, then returns
  * what it reads, empty when `until` passed. Pass the returned `cursor` to the next read: none recorded in between, while
- * other Steps ran or the Run was paused, is missed.
+ * other Steps ran or the Run was paused, is missed. With `steered`, a queued steer returns the read at once.
  */
 export const nextEvents = (name: string, read: NextEvents) =>
   takeStep(name, ReadEventsStep.kind, ReadEventsStep.capability, step =>
@@ -62,7 +73,8 @@ export const nextEvents = (name: string, read: NextEvents) =>
         types: [...read.types],
         after: read.after,
         ...(read.correlate === undefined ? undefined : { correlate: read.correlate }),
-        ...(read.until === undefined ? undefined : { until: read.until })
+        ...(read.until === undefined ? undefined : { until: read.until }),
+        ...(read.steered === true ? { steered: true } : undefined)
       }
 
       const readNamed = (
@@ -108,7 +120,14 @@ export const nextEvents = (name: string, read: NextEvents) =>
             events.push(...last.events)
           }
 
-          return { waiting: first.waiting === true, read: { events, cursor: last.cursor } satisfies EventsRead }
+          return {
+            waiting: first.waiting === true,
+            read: {
+              events,
+              cursor: last.cursor,
+              ...(first.steered === true ? { steered: true } : undefined)
+            } satisfies EventsRead
+          }
         })
 
       const first = yield* readAll(false, read.after, true)
@@ -116,12 +135,14 @@ export const nextEvents = (name: string, read: NextEvents) =>
       if (!first.waiting) return first.read
 
       const woken = yield* DurableDeferred.await(nextEventsDeferred(step)).pipe(
-        Effect.as(true),
-        Effect.catchTag('WaitTimedOut', () => Effect.succeed(false))
+        Effect.asSome,
+        Effect.catchTag('WaitTimedOut', () => Effect.succeedNone)
       )
 
-      if (!woken) return first.read
+      if (Option.isNone(woken)) return first.read
 
-      return (yield* readAll(true, first.read.cursor, false)).read
+      const again = (yield* readAll(true, first.read.cursor, false)).read
+
+      return woken.value.type === steeredEvent ? { ...again, steered: true as const } : again
     })
   )

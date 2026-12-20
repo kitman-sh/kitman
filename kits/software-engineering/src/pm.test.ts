@@ -439,3 +439,45 @@ describe('pm-mission classifying a finished Release', () => {
     expect(agentSteps(ran)).toEqual([])
   })
 })
+
+describe('pm steered while it waits on Events', () => {
+  it("reads the steer, then decides each of its Missions' Questions it has the turn on, with the steer in the prompt", async () => {
+    const ran = await run({
+      input: { visionId },
+      hostSteps: {
+        ...listed(mission('active-1', 'active', { visionId })),
+        'events:1': { events: [], cursor: 100, steered: true },
+        'steered_questions:1:active-1': {
+          failedRuns: [],
+          openQuestions: [
+            {
+              runId: 'build-1',
+              questionId: 'question-1',
+              humanOnly: false,
+              occurredAt: '2026-12-16T01:00:00.000Z',
+              loop: 'build',
+              name: 'standing/unsettled',
+              pmTurnOpen: true
+            }
+          ]
+        },
+        'grounds:question-1': {
+          question: { id: 'question-1', prompt: 'Build again?', options: ['Taken over', 'Build again'] },
+          run: { id: 'build-1', loop: 'build', steps: [] },
+          mission: { id: 'active-1', name: 'Builds that finish' }
+        }
+      },
+      recordedEvents: [visionStatus('active', 'canceled')],
+      outputs: {
+        'steered:1': { steer: 'Take both Builds over.', reply: 'I hand each on.' },
+        'answer:question-1': { decision: { _tag: 'Answer', value: 'Taken over', reason: 'The person steered it' } }
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(ran.agentLaunches.map(launch => launch.step)).toEqual(['steered:1', 'answer:question-1'])
+    expect(ran.agentLaunches[1]?.prompt).toContain('Take both Builds over.')
+    expect(ran.steps.filter(step => step.kind === 'pm_answer').map(step => step.name)).toEqual(['decide:question-1'])
+    expect(actionKinds(ran.journal.activities)).toContain('steered vision-1')
+  })
+})

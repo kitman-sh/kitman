@@ -65,6 +65,8 @@ A Child Run keeps its Mission's work moving, as far as its Delivery Owner may: i
 
 Steer a PM with standing orders: Memory about its Vision or Mission, such as work it must never touch.
 
+To steer it now, send a steer to its PM Run or a Mission's Child Run from the Run page or with `runs.steer`. A steer to one waiting on Events starts its turn at once: its pm agent reads the steer, the Run records a `steered` action, and it then answers or hands on each Question in those Missions it has the first turn on, with the steer in front of it.
+
 ```sh
 kitman memory add "Grow through referrals before paid ads" --vision Growth
 kitman memory add "Ship behind a flag" --mission Launch

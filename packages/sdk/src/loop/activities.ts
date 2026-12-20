@@ -1396,7 +1396,9 @@ export const ReadEventsRequest = Schema.Struct({
     // The parser Kitman converts it with, so a deadline accepted here is never read as none.
     Schema.String.check(Schema.makeFilter((until: string) => Option.isSome(DateTime.make(until)) || 'an ISO time'))
   ),
-  wait: Schema.optionalKey(Schema.Boolean)
+  wait: Schema.optionalKey(Schema.Boolean),
+  /** The batch says `steered` while a steer waits for the Run's next agent Step; with `wait`, a steer also ends the wait. */
+  steered: Schema.optionalKey(Schema.Boolean)
 })
 
 export const EventBatch = Schema.Struct({
@@ -1407,7 +1409,9 @@ export const EventBatch = Schema.Struct({
   /** The batch stopped where one more Event would not fit one journal entry: more follow the cursor. */
   more: Schema.optionalKey(Schema.Literal(true)),
   /** With `more`, the last Event the batch takes in, so reading on adds none recorded since it began. */
-  through: Schema.optionalKey(EventSequence)
+  through: Schema.optionalKey(EventSequence),
+  /** Asked for with `steered`: a steer waits for the Run's next agent Step. */
+  steered: Schema.optionalKey(Schema.Literal(true))
 })
 
 export type EventBatch = typeof EventBatch.Type
@@ -1774,7 +1778,13 @@ export const CaughtUpQuestion = Schema.Struct({
   runId: Schema.String,
   questionId: Schema.String,
   humanOnly: Schema.Boolean,
-  occurredAt: Schema.String
+  occurredAt: Schema.String,
+  /** The asking Run's Loop. */
+  loop: Schema.optionalKey(Schema.String),
+  /** The Step that asked it, as its `run.question_asked` names it. */
+  name: Schema.optionalKey(Schema.String),
+  /** Whether the PM has the first turn on it now. */
+  pmTurnOpen: Schema.optionalKey(Schema.Boolean)
 })
 
 export type CaughtUpQuestion = typeof CaughtUpQuestion.Type

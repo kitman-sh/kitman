@@ -1,6 +1,12 @@
 import * as Schema from 'effect/Schema'
 import { AgentEfforts, agentChoices, type AgentChoice, type AgentEffort, type AgentFields } from './loop-layers'
-import type { RunnerHarnessHold } from './runner-eligibility'
+import {
+  choicesThatCanRun,
+  harnessMeets,
+  JudgementNeeds,
+  type RunnerHarnessHold,
+  type StepNeeds
+} from './runner-eligibility'
 
 export const WorkDomains = ['frontend', 'design', 'backend', 'devops', 'performance', 'general'] as const
 
@@ -761,6 +767,8 @@ export interface RouteModelChoicesInput {
   readonly kitAgent?: (AgentChoice & Pick<AgentFields, 'fallbacks' | 'role' | 'domain'>) | undefined
   readonly avoidProvider?: ModelProvider | undefined
   readonly domainContext?: InferWorkDomainInput | undefined
+  /** Auto routing ranks only Harnesses that meet them; pinned and overridden choices are the caller's to check. */
+  readonly needs?: StepNeeds | undefined
 }
 
 export interface RouteModelChoicesResult {
@@ -838,7 +846,12 @@ export const routeModelChoices = (input: RouteModelChoicesInput): RouteModelChoi
   const catalogue = effectiveModelCatalogue(policy.customModels)
 
   const candidates = catalogue
-    .filter(entry => !disabledHarnesses.has(entry.harness) && !isModelDisabled(entry, disabledModels))
+    .filter(
+      entry =>
+        !disabledHarnesses.has(entry.harness) &&
+        !isModelDisabled(entry, disabledModels) &&
+        harnessMeets(entry.harness, input.needs ?? {})
+    )
     .map((entry, index) => ({
       entry,
       index,
@@ -971,22 +984,29 @@ export const buildRoutingPreview = (input: BuildRoutingPreviewInput = {}): Routi
   for (const role of roles) {
     const effort = input.effortByRole?.[role]
 
+    const needs: StepNeeds = role === 'judge' ? JudgementNeeds : {}
+    const fleetHarnesses = input.fleetHarnesses?.filter(harness => harnessMeets(harness, needs))
+
     for (const domain of domains) {
       const routed = routeModelChoices({
         policy: input.policy,
         role,
         domain,
         domainSource: 'explicit',
-        effort
+        effort,
+        needs
       })
 
-      const status = evaluatePreviewAvailability(routed.choices, input.fleetHarnesses, input.fleetHolds)
+      const choices = choicesThatCanRun(routed.choices, needs)
+
+      const status = evaluatePreviewAvailability(choices, fleetHarnesses, input.fleetHolds)
 
       cells.push({
         role,
         domain,
-        choices: routed.choices,
-        primary: routed.choices[0] ?? {},
+        choices,
+        // With nothing runnable, the routed pick stays visible as the one to fix.
+        primary: choices[0] ?? routed.choices[0] ?? {},
         provenance: routed.provenance,
         availability: status.availability,
         ...(status.activeChoice === undefined ? undefined : { activeChoice: status.activeChoice }),

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
-import { createId, type AgentChoice } from '@kitman/core'
+import { createId, type AgentChoice, type StepNeeds } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -206,14 +206,16 @@ contract('Runners that could claim a Run’s agent work', () => {
 
   afterAll(() => runtime.dispose())
 
-  const claimable = (...choices: readonly AgentChoice[]) =>
+  const claimableFor = (needs: StepNeeds, ...choices: readonly AgentChoice[]) =>
     Effect.promise(() =>
       runtime.runPromise(
         Effect.flatMap(KitmanDb, db =>
-          db.transaction(tx => agentWorkClaimable(tx, { runId, choices, now: toDate(wallClockMillis()) }))
+          db.transaction(tx => agentWorkClaimable(tx, { runId, choices, needs, now: toDate(wallClockMillis()) }))
         )
       )
     )
+
+  const claimable = (...choices: readonly AgentChoice[]) => claimableFor({}, ...choices)
 
   const offer = (harnesses: readonly string[]) =>
     Effect.promise(() =>
@@ -328,5 +330,20 @@ contract('Runners that could claim a Run’s agent work', () => {
       expect(yield* claimable({})).toBe(false)
       yield* offer(['pi'])
     })
+  )
+
+  it.effect('counts for a tool-less Step only a Runner offering a Harness that can run one', () =>
+    Effect.gen(function* () {
+      const toolless = { toolless: true }
+
+      yield* offer(['antigravity', 'codex'])
+      expect(yield* claimableFor(toolless, {})).toBe(false)
+      expect(yield* claimableFor(toolless, { harness: 'antigravity' })).toBe(false)
+      expect(yield* claimable({ harness: 'antigravity' })).toBe(true)
+
+      yield* offer(['antigravity', 'claude'])
+      expect(yield* claimableFor(toolless, {})).toBe(true)
+      expect(yield* claimableFor(toolless, { harness: 'antigravity' }, { harness: 'claude' })).toBe(true)
+    }).pipe(Effect.ensuring(offer(['pi'])))
   )
 })

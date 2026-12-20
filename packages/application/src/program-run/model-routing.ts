@@ -1,4 +1,6 @@
 import {
+  harnessesThatCanRun,
+  choicesThatCanRun,
   extractTaskPaths,
   inferWorkDomain,
   providerOfChoice,
@@ -12,6 +14,9 @@ import {
   type RouteModelChoicesResult,
   type RunnerCapabilities,
   type RunnerHarnessHold,
+  type StepRoutingSource,
+  type StepNeeds,
+  ToollessHarnessIds,
   type WorkDomain,
   type WorkspaceModelRoutingPolicy
 } from '@kitman/core'
@@ -29,8 +34,9 @@ import { and, desc, eq, inArray } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from '../program-journal'
 import { claimantsOf, onlineRunnersOf, type OnlineRunner, type WorkFor } from '../runner-fit'
+import { ApplicationError } from '../errors'
 import { workspaceModelRouting } from '../workspace-preferences'
-import { liveHolds, passedOver, placedStepChoices } from './quota-wait'
+import { liveHolds, passedOver, placedStepChoices, stepNeeds } from './quota-wait'
 import { runRequester } from './shared'
 
 /** Minimal projection of a prior StepAttempt used for domain and cross-vendor inference. */
@@ -177,6 +183,7 @@ export interface ResolveStepRoutingInput {
   readonly priorAttempts: readonly PriorStepAttempt[]
   readonly runId: string
   readonly repo?: { readonly name?: string | null; readonly pathPrefix?: string | null } | undefined
+  readonly needs?: StepNeeds | undefined
 }
 
 /**
@@ -218,7 +225,8 @@ export const resolveStepRouting = (input: ResolveStepRoutingInput): RouteModelCh
     domainSource: inferred.source,
     effort: input.agent?.effort,
     kitAgent: input.agent,
-    ...(avoidProvider === undefined ? undefined : { avoidProvider })
+    ...(avoidProvider === undefined ? undefined : { avoidProvider }),
+    ...(input.needs === undefined ? undefined : { needs: input.needs })
   })
 }
 
@@ -231,6 +239,7 @@ export interface ResolveRunStepRoutingInput {
   readonly agentId?: string | undefined
   readonly role?: string | undefined
   readonly explicitDomain?: WorkDomain | undefined
+  readonly needs?: StepNeeds | undefined
 }
 
 /** Loads Workspace policy, prior Run attempts, and repo markers to resolve dynamic model choices for a Step. */
@@ -299,9 +308,43 @@ export const resolveRunStepRouting = (
       task,
       priorAttempts,
       runId: input.run.id,
-      repo
+      repo,
+      needs: input.needs
     })
   })
+
+const routingRuleWords: Record<StepRoutingSource, string> = {
+  'step-override': 'the Step’s own override',
+  'workspace-override': 'the Workspace’s routing override',
+  'kit-pin': 'its Kit’s pin',
+  auto: 'automatic routing',
+  default: 'the default routing'
+}
+
+export class NoHarnessForStepError extends ApplicationError {
+  constructor(agentId: string, routed: RouteModelChoicesResult) {
+    const chosen = routed.choices.map(choice =>
+      [choice.harness ?? 'the Runner’s default', ...(choice.model === undefined ? [] : [choice.model])].join('/')
+    )
+
+    super(
+      'no_harness_for_step',
+      `No Harness can run the tool-less ${agentId} Step: ${routingRuleWords[routed.provenance.source]} (${routed.provenance.source}) chose only ${chosen.join(', ')}, and only ${ToollessHarnessIds.join(' and ')} run an agent without its own tools.`
+    )
+  }
+}
+
+export const routedThatCanRun = (
+  agentId: string,
+  routed: RouteModelChoicesResult,
+  needs: StepNeeds
+): Effect.Effect<RouteModelChoicesResult, NoHarnessForStepError> => {
+  const choices = choicesThatCanRun(routed.choices, needs)
+
+  return choices.length === 0
+    ? Effect.fail(new NoHarnessForStepError(agentId, routed))
+    : Effect.succeed({ ...routed, choices })
+}
 
 /**
  * Pure best-available-in-fleet check for an offered agent Step: returns true iff this Runner's best unheld choice
@@ -322,6 +365,8 @@ export const canClaimAttemptAtFleetBest = (input: {
 }): boolean => {
   const choices = placedStepChoices(input.launch).map(({ choice }) => choice)
   const passed = passedOver(input.launch, input.now)
+  const needs = stepNeeds(input.launch)
+  const runnerCapabilities = harnessesThatCanRun(input.runner.capabilities, needs)
 
   const eligibleFleet = claimantsOf(input.onlineRunners, input.work, {
     kind: 'agent_step',
@@ -333,19 +378,19 @@ export const canClaimAttemptAtFleetBest = (input: {
   const fleetSupply: FleetRunnerSupply[] = eligibleFleet.map(fleetRunner =>
     fleetRunner.id === input.runner.id
       ? {
-          capabilities: input.runner.capabilities,
+          capabilities: runnerCapabilities,
           holds: [...input.runner.holds, ...passed],
           disabledModels: input.runner.disabledModels ?? fleetRunner.disabledModels
         }
       : {
-          capabilities: fleetRunner.capabilities,
+          capabilities: harnessesThatCanRun(fleetRunner.capabilities, needs),
           holds: [...(input.holdsByRunner.get(fleetRunner.id) ?? []), ...passed],
           disabledModels: fleetRunner.disabledModels
         }
   )
 
   return runnerCanClaimAtFleetBest(
-    input.runner.capabilities,
+    runnerCapabilities,
     [...input.runner.holds, ...passed],
     fleetSupply,
     choices,

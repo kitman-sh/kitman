@@ -105,6 +105,7 @@ export const kitmanErrorClasses = [
   'InvalidPushKeys',
   'InvalidTaskQuery',
   'JournalWriteFailed',
+  'JudgeUnlaunchable',
   'KitSyncError',
   'KitmanClientError',
   'KitmanMcpUnreachable',

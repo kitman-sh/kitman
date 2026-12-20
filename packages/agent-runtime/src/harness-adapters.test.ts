@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process'
 import { claudeSettings, claudeTools } from './harness-adapters.test-support'
 import type { MaterializedKitSetup } from './kit-setup-materializer'
-import { harnessTakesEffort, type AgentCapability } from '@kitman/core'
+import { harnessTakesEffort, ToollessHarnessIds, type AgentCapability } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
   HarnessAdapters,
@@ -603,6 +603,9 @@ describe('harness adapters', () => {
       'codex',
       'opencode',
       'antigravity'
+    ])
+    expect(HarnessAdapters.filter(adapter => adapter.toolless !== undefined).map(adapter => adapter.id)).toEqual([
+      ...ToollessHarnessIds
     ])
   })
 

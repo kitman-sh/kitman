@@ -1,6 +1,7 @@
 import { createId, journalSuccess, type RunActorRef, type RunSteer, type RunSteerSent } from '@kitman/core'
-import { currentDate, parseDate } from '@kitman/core/time'
+import { currentDate, parseDate, toDate } from '@kitman/core/time'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import type { JsonValue } from '@kitman/core/runtime-type'
 import {
   runEventWaits,
   runMessageObservations,
@@ -17,6 +18,7 @@ import type { KitmanDbValue } from './db'
 import { ApplicationError, refuseClosed } from './errors'
 import { lockEventWaits } from './event-waits'
 import { settleDeferred, type Transaction } from './program-journal'
+import { restartOnLatestPmLoopIn } from './program-run/pm-loop-upgrade'
 import { pausedLineage } from './runner-eligibility'
 
 const stream = 'steer'
@@ -34,11 +36,22 @@ export const steeredSince = (wait: {
   readonly eventType: string
   readonly orJson: readonly EventWaitAlternative[] | null
   readonly startedAt: Date
+  readonly kind?: string
+  readonly filterJson?: JsonValue | null
 }) => {
+  // Its read already found no steer queued as it started waiting.
+  if (wait.kind === 'next_events') return isSteeredRead(wait.filterJson) ? toDate(0) : undefined
+
   if (wait.eventType === steeredEvent) return wait.startedAt
   const steered = (wait.orJson ?? []).find(other => other.event === steeredEvent)
 
   return steered === undefined ? undefined : steered.since === undefined ? wait.startedAt : parseDate(steered.since)
+}
+
+const isSteeredRead = (filter: JsonValue | null | undefined) => {
+  const read = filter ?? undefined
+
+  return RuntimeType.isJsonObject(read) && read.steered === true
 }
 
 /** The Run and the Runs above it that work on `branch` of `repoBindingId`. */
@@ -361,13 +374,15 @@ export const steerQueuedSince = (db: Db, runId: string, since: Date) =>
   })
 
 /**
- * Settles each open wait of the Run that wakes on a steer it has queued, so a Loop waiting with no agent Step can act
- * on it. Its own transaction, after the steer's, takes the locks an Event's delivery does, in its order.
+ * Settles each open wait of the Run that wakes on a steer it has queued, a `nextEvents` read that asked for `steered`
+ * among them, so a Loop waiting with no agent Step can act on it. A PM Run whose read did not ask, started on a version
+ * before reads could, moves to its Loop's latest version, which reads the steer. Its own transaction, after the steer's,
+ * takes the locks an Event's delivery does, in its order.
  */
 export const wakeSteeredWaits = (db: Db, runId: string) =>
   db.transaction(tx =>
     Effect.gen(function* () {
-      const [run] = yield* tx.select({ workspaceId: runs.workspaceId }).from(runs).where(eq(runs.id, runId)).limit(1)
+      const [run] = yield* tx.select().from(runs).where(eq(runs.id, runId)).limit(1)
 
       if (run === undefined) return
       yield* lockEventWaits(tx, run.workspaceId)
@@ -381,7 +396,8 @@ export const wakeSteeredWaits = (db: Db, runId: string) =>
             isNull(runEventWaits.settledAt),
             or(
               eq(runEventWaits.eventType, steeredEvent),
-              sql`${runEventWaits.orJson} @> ${encodeJsonStringSync([{ event: steeredEvent }])}::jsonb`
+              sql`${runEventWaits.orJson} @> ${encodeJsonStringSync([{ event: steeredEvent }])}::jsonb`,
+              eq(runEventWaits.kind, 'next_events')
             )
           )
         )
@@ -389,8 +405,17 @@ export const wakeSteeredWaits = (db: Db, runId: string) =>
         .for('update')
 
       const now = yield* currentDate
+      const unsteeredRead = open.find(wait => wait.kind === 'next_events' && !isSteeredRead(wait.filterJson))
+
+      // Moving deletes the Run's `nextEvents` waits; its new version reads again and finds the steer.
+      const moved =
+        unsteeredRead !== undefined &&
+        (yield* steerQueuedSince(tx, runId, toDate(0))) !== undefined &&
+        (yield* restartOnLatestPmLoopIn(tx, run, unsteeredRead, now))
 
       for (const wait of open) {
+        if (moved && wait.kind === 'next_events') continue
+
         const since = steeredSince(wait)
         const steer = since === undefined ? undefined : yield* steerQueuedSince(tx, runId, since)
 

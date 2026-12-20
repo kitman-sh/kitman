@@ -4,6 +4,7 @@ import {
   capabilitiesOf,
   defineLoop,
   type CaughtUpFailure,
+  type CaughtUpQuestion,
   GateLeft,
   GateStarted,
   nextEvents,
@@ -1703,5 +1704,102 @@ describe("pm-mission releasing its Mission's Backlog", () => {
         .filter(action => action.kind === 'not_released')
         .map(action => action.reason)
     ).toEqual(['Not released: Mission mission-1 not found', "Not released: Only the Mission's PM releases its Backlog"])
+  })
+})
+
+const openQuestion = (questionId: string, fields: Partial<CaughtUpQuestion> = {}): CaughtUpQuestion => ({
+  runId: 'build-1',
+  questionId,
+  humanOnly: false,
+  occurredAt: '2026-12-16T01:00:00.000Z',
+  loop: 'build',
+  name: 'standing/unsettled',
+  pmTurnOpen: true,
+  ...fields
+})
+
+const steerRead = { steer: 'Answer both standing Questions: take them over.', reply: 'I decide each with that steer.' }
+
+describe('pm-mission steered while it waits on Events', () => {
+  it('reads the steer on its own agent Step first, then decides each Question it has the turn on with the steer in its prompt, once', async () => {
+    const asked = questionAsked()
+    const done = completed()
+
+    const script = {
+      hostSteps: {
+        'events:1': { events: [], cursor: 0, steered: true },
+        'steered_questions:1:mission-1': {
+          failedRuns: [],
+          openQuestions: [
+            openQuestion('question-1'),
+            openQuestion('question-2', { pmTurnOpen: false }),
+            openQuestion('approval-1', { humanOnly: true, pmTurnOpen: false })
+          ]
+        },
+        'grounds:question-1': grounds('question-1'),
+        'events:2': { events: [asked, done], cursor: done.sequence }
+      },
+      outputs: {
+        'steered:1': steerRead,
+        'answer:question-1': {
+          decision: {
+            _tag: 'HandOn',
+            kind: 'person_approval',
+            recommendation: 'Taken over',
+            reason: 'The person steered it'
+          }
+        }
+      }
+    }
+
+    const ran = await run(script)
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(ran.agentLaunches.map(launch => launch.step)).toEqual(['steered:1', 'answer:question-1'])
+    expect(ran.agentLaunches[0]?.prompt).toContain('- Question question-1, asked by Run build-1')
+    expect(ran.agentLaunches[0]?.prompt).not.toContain('question-2')
+    expect(ran.agentLaunches[1]?.prompt).toContain(
+      "## A person's steer\n\nAnswer both standing Questions: take them over."
+    )
+    expect(kinds(ran, 'hand_on')).toEqual(['decide:question-1'])
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'steered',
+        subject: { type: 'mission', id: missionId },
+        reason: 'Steered: I decide each with that steer.'
+      },
+      {
+        kind: 'handed_on',
+        subject: { type: 'question', id: 'question-1' },
+        reason: 'person_approval, recommending "Taken over": The person steered it'
+      }
+    ])
+
+    const replayed = await run({ ...script, journal: ran.journal })
+
+    expect(replayed.activities).toEqual([])
+  })
+
+  it('journals the steered turn, and decides with no steer, when its steer Step fails', async () => {
+    const done = completed()
+
+    const ran = await run({
+      hostSteps: {
+        'events:1': { events: [], cursor: 0, steered: true },
+        'steered_questions:1:mission-1': { failedRuns: [], openQuestions: [openQuestion('question-1')] },
+        'grounds:question-1': grounds('question-1'),
+        'events:2': { events: [done], cursor: done.sequence }
+      },
+      outputs: {
+        'steered:1': scriptedFailure('The Runner went away'),
+        'answer:question-1': answered('Keep', 'Its Task needs it')
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(ran.agentLaunches.find(launch => launch.step === 'answer:question-1')?.prompt).not.toContain(
+      "A person's steer"
+    )
+    expect(actions(ran.journal.activities).map(action => action.kind)).toEqual(['steered', 'answered'])
   })
 })

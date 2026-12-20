@@ -1,9 +1,12 @@
 import {
   DefaultRunnerHeartbeatStaleAfterSeconds,
   runnerOwnershipFromStorage,
+  choicesThatCanRun,
   servesSelectedTeams,
+  ToollessHarnessIds,
   type AgentChoice,
-  type Run
+  type Run,
+  type StepNeeds
 } from '@kitman/core'
 import {
   kitVersions,
@@ -223,15 +226,25 @@ const runnerServes = (
                 .limit(1)).length > 0
   })
 
-/** A Runner offering a Harness one of `choices` runs on, any Harness doing for a choice that names none. */
-const offersAChoice = (choices: readonly AgentChoice[]) =>
-  or(
-    ...choices.map(({ harness }) =>
-      harness === undefined
-        ? sql`jsonb_array_length(${runners.capabilitiesJson}->'harnesses') > 0`
-        : sql`${runners.capabilitiesJson}->'harnesses' @> jsonb_build_array(${harness}::text)`
-    )
-  )
+const offersHarness = (harness: string) =>
+  sql`${runners.capabilitiesJson}->'harnesses' @> jsonb_build_array(${harness}::text)`
+
+/**
+ * A Runner offering a Harness that meets the Step's `needs` and one of `choices` runs on, any such Harness doing for a
+ * choice that names none.
+ */
+const offersAChoice = (choices: readonly AgentChoice[], needs: StepNeeds = {}) => {
+  const anyHarness =
+    needs.toolless === true
+      ? or(...ToollessHarnessIds.map(offersHarness))
+      : sql`jsonb_array_length(${runners.capabilitiesJson}->'harnesses') > 0`
+
+  const runnable = choicesThatCanRun(choices, needs)
+
+  if (choices.length > 0 && runnable.length === 0) return sql`false`
+
+  return or(...runnable.map(({ harness }) => (harness === undefined ? anyHarness : offersHarness(harness))))
+}
 
 /** Whether `runner` may take a Run's work, a dev version's going only to its author's personal Runner where it was deployed. */
 const takesVersion = (
@@ -291,14 +304,16 @@ export const repoBindingUnreachable = (
   })
 
 /**
- * Whether a Runner online now could claim an agent StepAttempt of the Run on one of `choices`, any Harness doing for a
- * choice that names none, by the rules a claim checks; a replica that is only busy counts, since it frees up.
+ * Whether a Runner online now could claim an agent StepAttempt of the Run on one of `choices`, on a Harness that meets
+ * its `needs`, any such Harness doing for a choice that names none, by the rules a claim checks; a replica that is only
+ * busy counts, since it frees up.
  */
 export const agentWorkClaimable = (
   tx: Transaction,
   input: {
     readonly runId: string
     readonly choices: readonly AgentChoice[]
+    readonly needs?: StepNeeds
     readonly now: Date
   }
 ) =>
@@ -320,7 +335,7 @@ export const agentWorkClaimable = (
       .selectDistinct(scopeColumns)
       .from(runners)
       .innerJoin(runnerReplicas, eq(runnerReplicas.runnerId, runners.id))
-      .where(and(liveIn(tx, run.workspaceId, input.now), offersAChoice(input.choices)))
+      .where(and(liveIn(tx, run.workspaceId, input.now), offersAChoice(input.choices, input.needs)))
 
     for (const runner of live) {
       const ownership = runnerOwnershipFromStorage(runner)

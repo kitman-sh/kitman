@@ -581,7 +581,55 @@ describe('routeModelChoices', () => {
   })
 })
 
+describe('routeModelChoices for a tool-less Step', () => {
+  test('auto routing ranks only Harnesses that can run it, before cross-vendor ordering', () => {
+    const judge = routeModelChoices({
+      policy: { disabledHarnesses: ['pi'] },
+      role: 'judge',
+      domain: 'frontend',
+      avoidProvider: 'anthropic',
+      needs: { toolless: true }
+    })
+
+    expect(judge.choices.length).toBeGreaterThan(0)
+    expect(judge.choices.every(choice => choice.harness === 'claude')).toBe(true)
+    expect(judge.provenance.crossVendorAvoided).toBeUndefined()
+  })
+
+  test('falls through to the default when no enabled Harness can run it', () => {
+    const judge = routeModelChoices({
+      policy: { disabledHarnesses: ['claude', 'pi'] },
+      role: 'judge',
+      domain: 'backend',
+      needs: { toolless: true }
+    })
+
+    expect(judge.provenance.source).toBe('default')
+    expect(judge.choices).toEqual([{}])
+  })
+
+  test('keeps pinned choices for the caller to check against the Step', () => {
+    const pinned = routeModelChoices({
+      role: 'judge',
+      kitAgent: { harness: 'antigravity', fallbacks: [{ harness: 'claude' }] },
+      needs: { toolless: true }
+    })
+
+    expect(pinned.provenance.source).toBe('kit-pin')
+    expect(pinned.choices).toEqual([{ harness: 'antigravity' }, { harness: 'claude' }])
+  })
+})
+
 describe('buildRoutingPreview', () => {
+  test('previews the judge role on the Harnesses that can run a tool-less Judgement', () => {
+    const judges = buildRoutingPreview({ roles: ['judge'] }).cells
+
+    expect(judges.length).toBeGreaterThan(0)
+
+    for (const cell of judges)
+      expect(cell.choices.every(choice => choice.harness === 'claude' || choice.harness === 'pi')).toBe(true)
+  })
+
   test('computes complete role × domain matrix with fleet availability statuses', () => {
     const matrix = buildRoutingPreview({
       fleetHarnesses: ['claude'],
@@ -619,5 +667,58 @@ describe('buildRoutingPreview', () => {
     })
 
     expect(noFleet.cells[0]?.availability).toBe('unavailable')
+  })
+
+  test('skips a judge override Harness that cannot run a tool-less Judgement and falls back to the next', () => {
+    const [cell] = buildRoutingPreview({
+      policy: { overrides: { judge: [{ harness: 'antigravity' }, { harness: 'claude', model: 'opus' }] } },
+      roles: ['judge'],
+      domain: 'backend',
+      fleetHarnesses: ['antigravity', 'claude']
+    }).cells
+
+    expect(cell?.provenance.source).toBe('workspace-override')
+    expect(cell?.choices).toEqual([{ harness: 'claude', model: 'opus' }])
+    expect(cell?.primary).toEqual({ harness: 'claude', model: 'opus' })
+    expect(cell?.availability).toBe('available')
+    expect(cell?.activeChoice).toEqual({ harness: 'claude', model: 'opus' })
+  })
+
+  test('marks a judge override naming only Harnesses that cannot run it unavailable', () => {
+    const [cell] = buildRoutingPreview({
+      policy: { overrides: { judge: [{ harness: 'antigravity' }] } },
+      roles: ['judge'],
+      domain: 'backend',
+      fleetHarnesses: ['antigravity', 'claude']
+    }).cells
+
+    expect(cell?.choices).toEqual([])
+    expect(cell?.primary).toEqual({ harness: 'antigravity' })
+    expect(cell?.availability).toBe('unavailable')
+    expect(cell?.activeChoice).toBeUndefined()
+  })
+
+  test('marks the default judge unavailable on a fleet with no Harness that can run it', () => {
+    const [cell] = buildRoutingPreview({
+      policy: { disabledHarnesses: ['claude', 'pi'] },
+      roles: ['judge'],
+      domain: 'backend',
+      fleetHarnesses: ['antigravity', 'codex']
+    }).cells
+
+    expect(cell?.provenance.source).toBe('default')
+    expect(cell?.availability).toBe('unavailable')
+  })
+
+  test('keeps other roles on any fleet Harness', () => {
+    const [cell] = buildRoutingPreview({
+      policy: { overrides: { implementer: [{ harness: 'antigravity' }] } },
+      roles: ['implementer'],
+      domain: 'backend',
+      fleetHarnesses: ['antigravity']
+    }).cells
+
+    expect(cell?.activeChoice).toEqual({ harness: 'antigravity' })
+    expect(cell?.availability).toBe('available')
   })
 })
