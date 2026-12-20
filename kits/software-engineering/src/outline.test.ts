@@ -174,7 +174,7 @@ describe('the shipped Loops read for their outlines', () => {
       node => node.kind === 'step' && node.step === 'level'
     )
 
-    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/shepherd.ts:966' })
+    expect(level).toMatchObject({ kind: 'step', defined: true, at: 'src/shepherd.ts:972' })
     expect(
       nodesIn(level?.kind === 'step' ? (level.outline ?? []) : []).flatMap(node =>
         node.kind === 'step' ? [node.step] : []

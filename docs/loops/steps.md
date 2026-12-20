@@ -681,6 +681,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 | `which` | `string` | yes |  |
+| `unasked` | `boolean` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -1249,6 +1250,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 | `approved` | `string` | no | The last approved head, other than `head`: the Review reads only what changed since it. |
 | `unreviewed` | `{ files, caughtUp, sync }` | no | The files a catch-up merge settled or rewrote, as `level`'s `CaughtUp` names them. |
 | `which` | `string` | no | What the head is, as the Question to review it names it, such as "the head whose pipeline passed". |
+| `unasked` | `boolean` | no | Has Kitman review the head without asking whether to, as for a catch-up merge a Run told to merge pushed. |
 | `notRun` | `string[]` | no | Why each test verify never ran is unverified, besides those verify at the head finds. |
 | `earlier` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats? })[]` | no | An earlier review's findings, for a Review of the fix for them. |
 | `reviewed` | `string` | no | The head that earlier review read. |

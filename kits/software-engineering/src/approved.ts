@@ -79,6 +79,10 @@ export const approved = step('approved', {
     which: Schema.optional(Schema.String).annotate({
       description: 'What the head is, as the Question to review it names it, such as "the head whose pipeline passed".'
     }),
+    unasked: Schema.optional(Schema.Boolean).annotate({
+      description:
+        'Has Kitman review the head without asking whether to, as for a catch-up merge a Run told to merge pushed.'
+    }),
     notRun: Schema.optional(Schema.Array(Schema.String)).annotate({
       description: 'Why each test verify never ran is unverified, besides those verify at the head finds.'
     }),
@@ -102,6 +106,7 @@ export const approved = step('approved', {
     approved: since,
     unreviewed,
     which,
+    unasked = false,
     notRun: known = [],
     earlier = [],
     reviewed,
@@ -146,26 +151,28 @@ export const approved = step('approved', {
 
       if (since === head) return new Approved({ head, ...kept(outOfScopeFindings) })
 
-      const reviewIt = yield* ask('unapproved', {
-        prompt: `Nobody has approved ${head}${which === undefined ? '' : `, ${which}`}. Have Kitman review it?`,
-        options: [
-          {
-            value: 'Review',
-            description:
-              since === undefined
-                ? "Kitman's Review reads the whole change at this head and approves it if nothing blocks."
-                : `Kitman's Review reads what changed since ${since}, the last approved head, and approves it if nothing there blocks.`
-          },
-          { value: 'Wait', description: 'Waits for a person to approve this head.' }
-        ],
-        recommended: 'Review',
-        recommendationReason: 'A passing Review of the change is what approved the head Build shipped.',
-        default: 'Wait',
-        // A full-auto Team merges what its Review approved, including heads a Loop pushed itself.
-        auto: 'Review',
-        evidence: { head },
-        timeout: '1 hour'
-      })
+      const reviewIt = unasked
+        ? 'Review'
+        : yield* ask('unapproved', {
+            prompt: `Nobody has approved ${head}${which === undefined ? '' : `, ${which}`}. Have Kitman review it?`,
+            options: [
+              {
+                value: 'Review',
+                description:
+                  since === undefined
+                    ? "Kitman's Review reads the whole change at this head and approves it if nothing blocks."
+                    : `Kitman's Review reads what changed since ${since}, the last approved head, and approves it if nothing there blocks.`
+              },
+              { value: 'Wait', description: 'Waits for a person to approve this head.' }
+            ],
+            recommended: 'Review',
+            recommendationReason: 'A passing Review of the change is what approved the head Build shipped.',
+            default: 'Wait',
+            // A full-auto Team merges what its Review approved, including heads a Loop pushed itself.
+            auto: 'Review',
+            evidence: { head },
+            timeout: '1 hour'
+          })
 
       if (reviewIt === 'Wait')
         return yield* new LeftToPerson({ head, why: `A person approves ${head}`, ...kept(outOfScopeFindings) })
