@@ -6339,6 +6339,56 @@ describe("an agent Step's network from the base branch's Repository Profile", ()
   )
 
   it.live(
+    "pushes the agent's change, not failing the Step, when the repository's pre-commit hook would reject it",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const origin = yield* forge
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+        let agentCommitRejection: string | undefined
+
+        const outcome = yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.succeed(submitted),
+          runAgent: (_work, worktree) =>
+            Effect.gen(function* () {
+              yield* fs.makeDirectory(`${worktree}/.husky`)
+              yield* fs.writeFileString(
+                `${worktree}/.husky/pre-commit`,
+                "#!/bin/sh\necho 'src/eta.ts:12:3 Expected blank line before this statement' >&2\nexit 1\n"
+              )
+              yield* fs.chmod(`${worktree}/.husky/pre-commit`, 0o755)
+              yield* runCommand('git', ['-C', worktree, 'config', 'core.hooksPath', '.husky'])
+              yield* fs.writeFileString(`${worktree}/WORK.md`, 'done\n')
+              yield* runCommand('git', ['-C', worktree, 'add', '--all'])
+              agentCommitRejection = yield* runCommand('git', [
+                '-C',
+                worktree,
+                '-c',
+                'user.name=Agent',
+                '-c',
+                'user.email=agent@example.test',
+                'commit',
+                '-m',
+                'Work'
+              ]).pipe(
+                Effect.as(undefined),
+                Effect.catchTag('CommandFailed', failed => Effect.succeed(failed.reason))
+              )
+
+              return { status: 'finished' as const }
+            }).pipe(Effect.provide(services))
+        })(work(origin))
+
+        expect(agentCommitRejection).toMatch(
+          /^exit code 1: .*src\/eta\.ts:12:3 Expected blank line before this statement/s
+        )
+        expect(outcome).toMatchObject({ status: 'completed' })
+        expect(yield* runCommand('git', ['-C', origin, 'show', 'refs/heads/kitman/run/run-1:WORK.md'])).toBe('done\n')
+      }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live(
     'skips checkpoint push and session upload once outputSubmitted is true, and removes -profile worktree immediately',
     () =>
       Effect.gen(function* () {
