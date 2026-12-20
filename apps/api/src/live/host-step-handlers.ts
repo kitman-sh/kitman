@@ -37,7 +37,19 @@ import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { isDateTime } from '@kitman/core/schema'
+import { HttpError } from '../http-error'
 import type { ProgramCaller, RunnerService } from '../services/runner.service'
+
+/**
+ * Refusals of a Child Run, or of a retried Run, while another Run holds its branch or its Task: they end the Step, where
+ * a 500 replays the call.
+ */
+const branchHeldCodes: ReadonlySet<string> = new Set(['task_branch_busy', 'epic_landing', 'task_run_unsettled'])
+
+export const branchHeld = <Failure>(failure: Failure) =>
+  failure instanceof ApplicationError && branchHeldCodes.has(failure.code)
+    ? new HttpError(423, failure.code, failure.message)
+    : failure
 
 /**
  * An engine built before it could wait crashes on a 503 and replays, as it did on the 500 an unreachable forge was. An
@@ -371,7 +383,7 @@ export const hostStepHandlersFor = ({ runners, programCaller, journal, call, req
       journal(options.clientId, lease, store => store.releaseMissionPm(lease, request)),
     retryRun: (request, { lease, options }) =>
       Effect.flatMap(checked(RetryRunStep.request, request), retry =>
-        journal(options.clientId, lease, store => store.retryRun(lease, retry))
+        journal(options.clientId, lease, store => store.retryRun(lease, retry).pipe(Effect.mapError(branchHeld)))
       ),
     pmRunOf: (request, { lease, options }) => journal(options.clientId, lease, store => store.pmRunOf(lease, request)),
     pmConversationGrounds: (request, { lease, options }) =>

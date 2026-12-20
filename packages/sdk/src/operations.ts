@@ -2172,7 +2172,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runs', 'start'],
     tags: ['runs'],
     summary:
-      'Start a Run of a Loop from words and the caller’s checkout (remote, branch, Team), or for the Task `task` names by id or key; Kitman infers the Loop Input, Task and Outcome and names any required input it could not fill.',
+      'Start a Run of a Loop from words and the caller’s checkout (remote, branch, Team), or for the Task `task` names by id or key; Kitman infers the Loop Input, Task and Outcome and names any required input it could not fill. If Build writes the Task’s branch, an unsettled Build on that Task blocks another start with `task_run_unsettled`. The error names the existing Run when you can read it.',
     examples: [
       "await kitman.runs.start({ workspaceId: 'ws-1', loop: 'plan', words: 'add SSO to admin', context: { teamId: 'team-1' } })",
       "await kitman.runs.start({ workspaceId: 'ws-1', loop: 'research', task: 'KIT-42' })"

@@ -564,8 +564,9 @@ const seed = Effect.gen(function* () {
         id: loop,
         title: loop,
         ...(outcome === undefined ? undefined : { outcome }),
-        capabilities: ['agent_work'],
-        checkout: 'none',
+        capabilities: loop === 'build' ? ['agent_work', 'call'] : ['agent_work'],
+        checkout: loop === 'build' ? 'write' : 'none',
+        offers: loop === 'build' ? [{ id: 'build-again', title: 'Build again', loop }] : [],
         input: { ...taskInput, properties: { ...taskInput.properties, outcome: { type: 'string' } } }
       },
       bundle: loop
@@ -9356,6 +9357,204 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
+  it.live('refuses to start a second Build on a Task whose first has not settled, naming it, and starts none', () =>
+    Effect.gen(function* () {
+      const taskId = `${id}-task-second-start`
+
+      yield* run(
+        withDb(db => seedTask(db, { id: taskId, workspaceId, teamId: `${id}-team`, key: 'GRT', number: 10331 }))
+      )
+
+      const first = yield* run(startFor('build', 'GRT-10331'))
+
+      const byInput = withOperations(operations =>
+        operations.start({
+          workspaceId,
+          loop: 'build',
+          context: {},
+          input: { taskId },
+          authorize: () => Effect.void,
+          actor,
+          requestedByUserId: 'user-1'
+        })
+      )
+
+      expect(yield* run(Effect.flip(byInput))).toMatchObject({ code: 'task_run_unsettled' })
+
+      const refused = yield* run(Effect.flip(startFor('build', 'GRT-10331')))
+
+      expect(refused).toMatchObject({
+        code: 'task_run_unsettled',
+        message: `GRT-10331 already has Run ${first.run.id}, which has not settled; wait for it, or stop it first`
+      })
+      expect(
+        (yield* run(withDb(db => db.select({ id: runs.id }).from(runs).where(eq(runs.taskId, taskId))))).map(
+          row => row.id
+        )
+      ).toEqual([first.run.id])
+
+      yield* run(withStore(store => store.stop(first.run.id)))
+
+      const again = yield* run(startFor('build', 'GRT-10331'))
+
+      expect(again.run).toMatchObject({ taskId })
+
+      yield* run(withStore(store => store.stop(again.run.id)))
+    })
+  )
+
+  it.live('refuses an offer to start Build again while its other Run has not settled', () =>
+    Effect.gen(function* () {
+      const taskId = `${id}-task-offered-again`
+
+      yield* run(
+        withDb(db => seedTask(db, { id: taskId, workspaceId, teamId: `${id}-team`, key: 'GRT', number: 10333 }))
+      )
+      const first = yield* run(startFor('build', taskId))
+
+      yield* run(withDb(db => db.update(runs).set({ status: 'completed' }).where(eq(runs.id, first.run.id))))
+
+      const second = yield* run(startFor('build', taskId))
+
+      const buildAgain = withOperations(operations =>
+        operations.action({ runId: first.run.id, actionId: 'build-again', actor, requestedByUserId: 'user-1' })
+      )
+
+      expect(yield* run(Effect.flip(buildAgain))).toMatchObject({
+        code: 'task_run_unsettled',
+        message: `GRT-10333 already has Run ${second.run.id}, which has not settled; wait for it, or stop it first`
+      })
+      expect(
+        yield* run(withDb(db => db.select({ id: runs.id }).from(runs).where(eq(runs.taskId, taskId))))
+      ).toHaveLength(2)
+
+      yield* run(withStore(store => store.stop(second.run.id)))
+
+      const again = yield* run(buildAgain)
+
+      expect(again.run).toMatchObject({ taskId })
+      yield* run(withStore(store => store.stop(again.run.id)))
+    })
+  )
+
+  it.live('resolves Build in the Task’s Team even when the context Team overrides it with a reader', () =>
+    Effect.gen(function* () {
+      const taskId = `${id}-build-team`
+      const other = `${id}-reader-team`
+      yield* run(
+        withDb(db =>
+          Effect.gen(function* () {
+            yield* seedTeam(db, { workspaceId, teamId: other, key: 'RDO' })
+            yield* seedTask(db, { id: taskId, workspaceId, teamId, key: 'GRT', number: 10335 })
+          })
+        )
+      )
+      yield* run(
+        deployedLoop({
+          workspaceId,
+          teamId: other,
+          loopSlug: 'build',
+          digest: digestSha256(other, 'hex'),
+          manifest: { id: 'build', capabilities: [], checkout: 'read', input: taskInput },
+          bundle: 'reader'
+        })
+      )
+      const first = yield* run(startFor('build', taskId))
+
+      const refused = yield* run(
+        Effect.flip(
+          withOperations(operations =>
+            operations.start({
+              ...forTask('build', taskId),
+              context: { teamId: other },
+              actor,
+              requestedByUserId: 'user-1',
+              authorize: authorized =>
+                Effect.sync(() => {
+                  expect(authorized).toBe(teamId)
+                })
+            })
+          )
+        )
+      )
+
+      expect(refused).toMatchObject({ code: 'task_run_unsettled' })
+      expect(refused.message).toContain(first.run.id)
+    })
+  )
+
+  it.live('withholds a private Build’s id after the Task moves to a public Team', () =>
+    Effect.gen(function* () {
+      const taskId = `${id}-moved-build`
+      const privateId = `${id}-former-team`
+      yield* run(
+        withDb(db =>
+          Effect.gen(function* () {
+            yield* seedTeam(db, { workspaceId, teamId: privateId, key: 'FRM' })
+            yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, privateId))
+            yield* seedTask(db, { id: taskId, workspaceId, teamId, key: 'GRT', number: 10334 })
+          })
+        )
+      )
+      const first = yield* run(startFor('build', taskId))
+      yield* run(withDb(db => db.update(runs).set({ teamId: privateId }).where(eq(runs.id, first.run.id))))
+
+      const refused = yield* run(
+        Effect.flip(startFor('build', taskId)).pipe(Effect.provideService(TeamReader, { person: 'user-2' }))
+      )
+
+      expect(refused).toMatchObject({ code: 'task_run_unsettled' })
+      expect(refused.message).not.toContain(first.run.id)
+
+      const old = yield* run(
+        withStore(store =>
+          store.admit({
+            workspaceId,
+            teamId,
+            loop: 'build',
+            input: { taskId },
+            taskId,
+            actor,
+            requestedByUserId: 'user-1'
+          })
+        )
+      )
+
+      yield* run(
+        withDb(db =>
+          Effect.gen(function* () {
+            yield* db.update(runs).set({ status: 'failed', branch: 'old-branch' }).where(eq(runs.id, old.id))
+            yield* db
+              .update(tasks)
+              .set({ teamId: privateId, stateId: seededStateId(privateId, 'Backlog'), taskKey: 'FRM-10334' })
+              .where(eq(tasks.id, taskId))
+          })
+        )
+      )
+      const resume = withOperations(operations => operations.resume(old.id))
+      const hidden = yield* run(Effect.flip(resume).pipe(Effect.provideService(TeamReader, { person: 'user-2' })))
+      expect(hidden).toMatchObject({ code: 'task_run_unsettled' })
+      expect(hidden.message).not.toContain('FRM-10334')
+      expect(hidden.message).not.toContain(first.run.id)
+    })
+  )
+
+  it.live('starts a second Run of another writing Loop while the first has not settled', () =>
+    Effect.gen(function* () {
+      const taskId = `${id}-task-second-writer`
+
+      yield* run(
+        withDb(db => seedTask(db, { id: taskId, workspaceId, teamId: `${id}-team`, key: 'GRT', number: 10332 }))
+      )
+
+      const first = yield* run(startFor(taskBuilderSlug, 'GRT-10332'))
+      const second = yield* run(startFor(taskBuilderSlug, 'GRT-10332'))
+
+      expect(second.run.id).not.toBe(first.run.id)
+      expect(second.run).toMatchObject({ taskId })
+    })
+  )
+
   it.live('asks for a repository to build a Task whose Team owns none, and keeps the Run in the Task’s Team', () =>
     Effect.gen(function* () {
       const taskId = `${id}-task-no-repository`
@@ -17031,6 +17230,72 @@ contract('ProgramRunStore journal against Postgres', () => {
             expect(yield* run(withStore(store => store.pmRunOf(pmLease, { runId: child.id, missionId })))).toEqual({
               pm: true
             })
+          })
+      )
+
+      it.live(
+        'retryRun refuses a Build whose land another unsettled Build of its Task refused, naming that Build, and leaves it failed',
+        () =>
+          Effect.gen(function* () {
+            yield* run(seedSubjects)
+            const taskId = yield* run(seededTask(`${id}-team`, 'GRT', 86668))
+
+            const build = withStore(store =>
+              store.admit({
+                workspaceId,
+                teamId,
+                loop: 'build',
+                taskId,
+                input: { taskId },
+                actor,
+                requestedByUserId: 'user-1'
+              })
+            )
+
+            const first = yield* run(build)
+            const second = yield* run(build)
+            const secondLease = leaseOf(yield* run(claimRun(second.id)))
+            const unsettled = `GRT-86668 already has Run ${first.id}, which has not settled; wait for it, or stop it first`
+
+            const landRefused = yield* run(
+              Effect.flip(
+                withStore(store =>
+                  store.admitChild(secondLease, {
+                    step: 'land',
+                    loop: loopSlug,
+                    input: { taskId },
+                    deferredName: 'call/land'
+                  })
+                )
+              )
+            )
+
+            expect(landRefused).toMatchObject({ code: 'task_run_unsettled', message: unsettled })
+
+            yield* run(withStore(store => store.finish(secondLease, { status: 'failed', failureSummary: unsettled })))
+
+            const { child: pm } = yield* run(earlierPm)
+            const pmLease = leaseOf(yield* run(claimRun(pm.id)))
+
+            const retryRefused = yield* run(
+              Effect.flip(withStore(store => store.retryRun(pmLease, { runId: second.id, reason: 'Retried once' })))
+            )
+
+            expect(retryRefused).toMatchObject({ code: 'task_run_unsettled', message: unsettled })
+            expect(yield* run(Effect.flatMap(RunService, runs => runs.get(second.id)))).toMatchObject({
+              status: 'failed',
+              attempt: 1
+            })
+
+            yield* run(withStore(store => store.stop(first.id)))
+
+            expect(
+              yield* run(withStore(store => store.retryRun(pmLease, { runId: second.id, reason: 'Retried once' })))
+            ).toEqual({
+              runId: second.id,
+              attempt: 2
+            })
+            yield* run(withStore(store => store.stop(second.id)))
           })
       )
 

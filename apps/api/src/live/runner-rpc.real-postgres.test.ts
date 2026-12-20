@@ -3536,4 +3536,127 @@ contract('Runner RPC group against Postgres', () => {
       }),
     30_000
   )
+  it.live(
+    "refuses a PM's retry of a Build whose land another unsettled Build of its Task refused as a failed Step, so the PM does not retry it",
+    () =>
+      Effect.gen(function* () {
+        const runner = yield* inRuntime(ownRunner('retry-unsettled', 'workspace'))
+        const team = `${runner.workspaceId}-team`
+        const taskId = `${runner.workspaceId}-task`
+
+        const owner = {
+          actor: { actorType: 'human' as const, actorId: runner.ownerId },
+          requestedByUserId: runner.ownerId
+        }
+
+        const deploy = (loopSlug: string, checkout: 'none' | 'write') =>
+          Effect.provide(
+            deployedLoop({
+              workspaceId: runner.workspaceId,
+              digest: digestSha256(`${runner.workspaceId}:${loopSlug}`, 'hex'),
+              loopSlug,
+              manifest: { id: loopSlug, capabilities: [], checkout },
+              bundle: 'fixture'
+            }),
+            kitmanDb
+          )
+
+        const pm = yield* inRuntime(
+          Effect.gen(function* () {
+            const db = yield* Db
+
+            yield* seedTeam(db, { workspaceId: runner.workspaceId, teamId: team, key: 'RTU' })
+            yield* seedTask(db, { id: taskId, workspaceId: runner.workspaceId, teamId: team, key: 'RTU', number: 1 })
+            yield* deploy('pm-mission', 'none')
+            yield* deploy('build', 'write')
+
+            return yield* (yield* ProgramRunStore).admit({
+              workspaceId: runner.workspaceId,
+              teamId: team,
+              loop: 'pm-mission',
+              input: {},
+              ...owner
+            })
+          })
+        )
+
+        const rpc = yield* rpcClient
+
+        const { workUnit: work } = yield* RpcClient.withHeaders(
+          rpc.Claim({
+            runnerReplicaId: runner.replicaId,
+            capacitySlot: 'slot-1',
+            idempotencyKey: `${id}-retry-unsettled`
+          }),
+          { authorization: `Bearer agent:${runner.agentId}`, 'x-kitman-runner-id': runner.runnerId, ...protocol }
+        )
+
+        if (work?.kind !== 'orchestration' || work.runId !== pm.id || work.program === undefined)
+          return yield* new TestFailure({ message: "expected the PM Run's orchestration Work Unit" })
+
+        const build = () =>
+          inRuntime(
+            Effect.flatMap(ProgramRunStore, store =>
+              store.admit({ workspaceId: runner.workspaceId, teamId: team, loop: 'build', input: {}, taskId, ...owner })
+            )
+          )
+
+        const first = yield* build()
+        const second = yield* build()
+        const unsettled = `RTU-1 already has Run ${first.id}, which has not settled; wait for it, or stop it first`
+
+        yield* inRuntime(
+          Effect.flatMap(Db, db =>
+            db
+              .update(runs)
+              .set({ status: 'failed', failureSummary: unsettled, completedAt: toDate(wallClockMillis()) })
+              .where(eq(runs.id, second.id))
+          )
+        )
+
+        const retry = RpcClient.withHeaders(
+          rpc.RunHostStep({
+            lease: {
+              workUnitId: work.id,
+              leaseOwnerId: work.lease.leaseOwnerId,
+              runnerReplicaId: work.lease.runnerReplicaId,
+              leaseId: work.lease.leaseId,
+              attempt: work.lease.attempt,
+              fencingToken: work.lease.fencingToken,
+              capacitySlot: work.lease.capacitySlot
+            },
+            step: `retry:${second.id}:1`,
+            hostStep: 'retryRun',
+            request: { runId: second.id, reason: 'Retried once after StepFailed in land' }
+          }),
+          { authorization: `Bearer ${work.program.credential}`, 'x-kitman-runner-id': runner.runnerId, ...protocol }
+        )
+
+        const refused = yield* Effect.flip(retry)
+
+        expect(
+          isRunnerRpcError(refused) && {
+            code: refused.code,
+            status: refused.status,
+            message: refused.message,
+            refused: refusedStep(refused)
+          }
+        ).toEqual({ code: 'task_run_unsettled', status: 423, message: unsettled, refused: true })
+
+        // The refusal as the Runner hands it to pm-mission's followFailedBuild, which journals it as not_retried.
+        const failed = yield* Effect.flip(requested(`retry:${second.id}:1`, retry))
+
+        expect({ code: failed.code, reason: failed.reason }).toEqual({ code: 'task_run_unsettled', reason: unsettled })
+
+        const attemptOf = (runId: string) =>
+          inRuntime(
+            Effect.flatMap(Db, db =>
+              db.select({ status: runs.status, attempt: runs.attempt }).from(runs).where(eq(runs.id, runId))
+            )
+          )
+
+        expect(yield* attemptOf(second.id)).toEqual([{ status: 'failed', attempt: 1 }])
+      }),
+    30_000
+  )
 })

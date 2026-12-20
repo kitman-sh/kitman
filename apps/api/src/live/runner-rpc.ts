@@ -28,7 +28,7 @@ import {
   type ProgramLease,
   type RunnerSignal
 } from '@kitman/live/rpc/runner'
-import { ApplicationError, servedProtocolVersions, type ProgramRunStoreValue } from '@kitman/application'
+import { servedProtocolVersions, type ProgramRunStoreValue } from '@kitman/application'
 import { hostSteps, serveHostSteps } from '@kitman-sh/sdk/program'
 import { currentDate, parseDate, toDate } from '@kitman/core/time'
 import * as Cause from 'effect/Cause'
@@ -49,13 +49,12 @@ import { finishesHeldWork, outdatedClientProtocol } from '../auth/client-protoco
 import type { BetterAuthService } from '../auth/auth'
 import { databaseFailureKind } from '../database-failure'
 import { errorStatus, isDeliberate } from '../error-status'
-import { HttpError } from '../http-error'
 import { loggedFailure } from '../logged-failure'
 import { invalidateAgentSessionCache, resolveActor } from '../plugins/actor'
 import { isRefused, presigned, runFileRecord, uploadRecord } from '../services/run-file-records'
 import { RunnerService, type ProgramCaller } from '../services/runner.service'
 import type { WorkSignalFanoutNotification } from '../services/live-event-fanout.service'
-import { askedBy, hostStepHandlersFor, unnamed, type StepCaller } from './host-step-handlers'
+import { askedBy, branchHeld, hostStepHandlersFor, unnamed, type StepCaller } from './host-step-handlers'
 import { createRpcWebSocketHandlers } from './rpc-websocket'
 
 type HeldWorkUnit = {
@@ -121,17 +120,6 @@ const call = <A, E, R>(effect: Effect.Effect<A, E, R>, onRefusedData: () => Runn
         : reply
     })
   )
-
-/**
- * Refusals of a child Run while another Run holds its branch or its Task: they end the Step, where a 500 replays the
- * call.
- */
-const branchHeldCodes: ReadonlySet<string> = new Set(['task_branch_busy', 'epic_landing', 'task_run_unsettled'])
-
-const branchHeld = <Failure>(failure: Failure) =>
-  failure instanceof ApplicationError && branchHeldCodes.has(failure.code)
-    ? new HttpError(423, failure.code, failure.message)
-    : failure
 
 const refused = (message: string, status: number) =>
   new RunnerRpcError({ code: status === 401 ? 'unauthorized' : 'runner_call_refused', message, status })

@@ -251,6 +251,29 @@ describe('pm-mission and a failed Build', () => {
     ])
   })
 
+  it('does not retry a Build whose land another unsettled Build of its Task refused while that Build runs', async () => {
+    const unsettled = 'TSK-1 already has Run build-0, which has not settled; wait for it, or stop it first'
+
+    const ran = await run({
+      recordedEvents: [buildFailed({ errorClass: 'StepFailed', step: 'land' }), completed()],
+      hostSteps: { 'retry:build-1:1': scriptedFailure(unsettled, 'task_run_unsettled') }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(actions(ran.journal.activities)).toEqual([
+      {
+        kind: 'not_retried',
+        subject: { type: 'run', id: 'build-1' },
+        reason: `Not retried: Kitman refused its retry: ${unsettled}`
+      },
+      {
+        kind: 'asked',
+        subject: { type: 'task', id: 'task-1' },
+        reason: `Asked a person: Kitman refused its retry: ${unsettled}: StepFailed in land`
+      }
+    ])
+  })
+
   it('retries a Build a person retried before, since no PM Run did', async () => {
     const ran = await run({
       recordedEvents: [buildFailed({ attempt: 2, retriedByRunId: 'someone-else' }), completed()],
