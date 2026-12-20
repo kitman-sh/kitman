@@ -379,6 +379,27 @@ describe('runDisplay', () => {
     })
   })
 
+  test("a judge that failed without ever running its agent did none of the Run's work, so it leaves the display alone", () => {
+    const settled = run('completed', { completedAt: '2026-10-09T11:00:00.000Z' })
+    const judge = step('judge:2', 'failed')
+    const unstartedJudges = ['judge:2']
+
+    expect(runDisplay(input(settled, { steps: [step('review'), judge], unstartedJudges }))).toEqual({
+      state: 'succeeded',
+      retried: false
+    })
+    expect(runDisplay(input(settled, { steps: [step('fix', 'failed'), judge], unstartedJudges }))).toEqual({
+      state: 'partial',
+      retried: false,
+      summary: 'fix failed'
+    })
+    expect(runDisplay(input(settled, { steps: [step('review'), judge] }))).toEqual({
+      state: 'partial',
+      retried: false,
+      summary: 'judge:2 failed'
+    })
+  })
+
   test('a completed Run whose output reports unsettled items is partial, naming them, whatever its Loop', () => {
     expect(
       runDisplay(

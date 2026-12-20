@@ -140,7 +140,9 @@ import {
   runsBelow,
   stepFallback,
   stepsOf,
-  unsettledBelow
+  unsettledBelow,
+  unstartedJudgeColumns,
+  unstartedJudgesOf
 } from './run-displays'
 import { activitySucceeded, runGraphOf, runGraphsOf, stoppedByFirst, succeeded } from './run-graph'
 import { listRuns, type RunListInput } from './run-list'
@@ -2219,7 +2221,7 @@ export const RunOperationsLive = Layer.effect(
           } = yield* Effect.all(
             {
               attempts: db
-                .select({ ...launchedColumns, ...launchedAttemptColumns })
+                .select({ ...launchedColumns, ...launchedAttemptColumns, ...unstartedJudgeColumns })
                 .from(stepAttempts)
                 .where(and(eq(stepAttempts.runId, runId), isNotNull(stepAttempts.deferredName)))
                 .orderBy(asc(stepAttempts.createdAt), asc(stepAttempts.attempt)),
@@ -2367,6 +2369,7 @@ export const RunOperationsLive = Layer.effect(
               claimed,
               runnerOnline,
               failedChecks: failedChecks.map(check => check.step),
+              unstartedJudges: unstartedJudgesOf(attempts),
               questionsBelow: asksBelow
             }),
             graph,

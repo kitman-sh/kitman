@@ -3101,13 +3101,14 @@ contract('ProgramRunStore journal against Postgres', () => {
           return yield* db
             .transaction(tx =>
               Effect.flatMap(JudgeLauncher, launcher =>
-                launcher.launch({
-                  runId,
-                  judgementId: createId(),
-                  instruction: 'Judge it',
-                  untrustedEvidence: 'evidence',
-                  outputSchema: { type: 'object' }
-                })
+                Effect.flatMap(launcher.route(runId), route =>
+                  route.launch({
+                    judgementId: createId(),
+                    instruction: 'Judge it',
+                    untrustedEvidence: 'evidence',
+                    outputSchema: { type: 'object' }
+                  })
+                )
               ).pipe(Effect.provide(judgeLauncherOn(tx)))
             )
             .pipe(
@@ -3258,13 +3259,14 @@ contract('ProgramRunStore journal against Postgres', () => {
           withDb(db =>
             db.transaction(tx =>
               Effect.flatMap(JudgeLauncher, launcher =>
-                launcher.launch({
-                  runId: admitted.id,
-                  judgementId: createId(),
-                  instruction: 'Judge it',
-                  untrustedEvidence: 'evidence',
-                  outputSchema: { type: 'object' }
-                })
+                Effect.flatMap(launcher.route(admitted.id), route =>
+                  route.launch({
+                    judgementId: createId(),
+                    instruction: 'Judge it',
+                    untrustedEvidence: 'evidence',
+                    outputSchema: { type: 'object' }
+                  })
+                )
               ).pipe(Effect.provide(judgeLauncherOn(tx)))
             )
           )
@@ -12488,6 +12490,46 @@ contract('ProgramRunStore journal against Postgres', () => {
         yield* finish(unchecked.id, { greeting: 'hi' })
 
         expect(yield* noticesOf(unchecked.id)).toEqual([['user-1', 'review_ready', false]])
+
+        // A judge that never ran its agent, such as one no Harness could start, did none of the Run's work; one that ran did.
+        const judged = (ran: boolean) =>
+          Effect.gen(function* () {
+            const admitted = yield* admitForTask()
+            const judgedAt = toDate(wallClockMillis())
+            yield* run(
+              withDb(db =>
+                db.insert(stepAttempts).values({
+                  id: createId(),
+                  workspaceId,
+                  teamId,
+                  runId: admitted.id,
+                  stepKey: 'judge:2',
+                  sequence: 0,
+                  required: false,
+                  outputRejections: 0,
+                  reviewEvidenceJson: [],
+                  attempt: 1,
+                  status: 'failed',
+                  failureSummary: ran
+                    ? 'The agent finished without submitting its Output'
+                    : 'The antigravity harness cannot run an agent without its own tools',
+                  inputManifestJson: { manifestVersion: 1, assembledAt: judgedAt.toISOString(), entries: [] },
+                  executionJson: { agent: { id: 'judge' }, metadata: { role: 'judge' } },
+                  deferredName: 'judgement/j2',
+                  checkout: 'none',
+                  ...(ran ? { tokensReported: true, inputTokens: 10, outputTokens: 1, cachedTokens: 0 } : undefined),
+                  createdAt: judgedAt,
+                  updatedAt: judgedAt,
+                  completedAt: judgedAt
+                })
+              )
+            )
+
+            return yield* finish(admitted.id, { greeting: 'hi' })
+          })
+
+        expect(yield* noticesOf(yield* judged(false))).toEqual([['user-1', 'run_finished', false]])
+        expect(yield* noticesOf(yield* judged(true))).toEqual([['user-1', 'review_ready', false]])
 
         // A Run that reads partial only through a Child Run below it, as a Build above a Shepherd that handed back.
         const above = yield* admitForTask()

@@ -31,7 +31,7 @@ import type { Transaction } from './program-journal'
 import type { ProgramRunStore } from './program-run.store'
 import { questionFromRow } from './run.service'
 import { firstPassedOver, placedStepChoices } from './program-run/quota-wait'
-import { currentRunsBelow, inRunsBelow, reportsUnsettled } from './runs-below'
+import { attemptRanAgent, currentRunsBelow, inRunsBelow, reportsUnsettled, unstartedJudge } from './runs-below'
 import { attachedToWorkspace } from './runner-eligibility'
 import { liveReplica, onlineRunnersIn, onlineRunnersOf, servesRun } from './runner-fit'
 
@@ -120,9 +120,7 @@ type ShownAttempt = {
  */
 export const launchedColumns = {
   startedAt: stepAttempts.startedAt,
-  // Before Kitman recorded `harnessRan`, reported counts or an accepted Output showed it; a base sync the Runner found
-  // up to date stores an Output no agent wrote.
-  ranAgent: sql<boolean>`coalesce(${stepAttempts.launchJson} ? 'harnessRan', false) or ${stepAttempts.tokensReported} is true or (${stepAttempts.submittedOutputJson} is not null and not (${stepAttempts.deferredName} like 'sync/%' and ${stepAttempts.submittedOutputJson}->>'status' = 'up_to_date'))`,
+  ranAgent: attemptRanAgent,
   ranHarness: sql<string | null>`${stepAttempts.launchJson}->>'harness'`,
   ranModel,
   ranEffort: sql<AgentEffort | null>`${stepAttempts.launchJson}->>'effort'`,
@@ -172,6 +170,17 @@ const attemptTokens = (attempt: ShownAttempt): AttemptTokens | undefined =>
     : attempt.tokensReported
       ? { input: attempt.inputTokens ?? 0, output: attempt.outputTokens ?? 0, cached: attempt.cachedTokens ?? 0 }
       : 'none'
+
+/** Read beside `shownAttemptColumns` for `unstartedJudgesOf`. */
+export const unstartedJudgeColumns = { unstartedJudge }
+
+/** The judge Steps whose latest of these attempts never ran its agent, as `runDisplay` reads `unstartedJudges`. */
+export const unstartedJudgesOf = (
+  attempts: readonly { readonly stepKey: string; readonly unstartedJudge: boolean }[]
+) =>
+  [...new Map(attempts.map(attempt => [attempt.stepKey, attempt.unstartedJudge])).entries()].flatMap(
+    ([stepKey, unstarted]) => (unstarted ? [stepKey] : [])
+  )
 
 export const stepsOf = <Attempt extends ShownAttempt>(
   attempts: readonly Attempt[],
@@ -359,7 +368,7 @@ export const runDisplays = (
     const { attempts, asked, below, children, unsettled, failedChecks, waiting, claimed, online } = yield* Effect.all(
       {
         attempts: db
-          .select({ runId: stepAttempts.runId, ...shownAttemptColumns })
+          .select({ runId: stepAttempts.runId, ...shownAttemptColumns, ...unstartedJudgeColumns })
           .from(stepAttempts)
           .where(and(inArray(stepAttempts.runId, runIds), isNotNull(stepAttempts.deferredName)))
           .orderBy(asc(stepAttempts.createdAt), asc(stepAttempts.attempt)),
@@ -404,10 +413,12 @@ export const runDisplays = (
 
     return (run: Run) => {
       const served = online.get(run.workspaceId)
+      const ofRun = attempts.filter(attempt => attempt.runId === run.id)
 
       return runDisplay({
         run,
-        steps: stepsOf(attempts.filter(attempt => attempt.runId === run.id)),
+        steps: stepsOf(ofRun),
+        unstartedJudges: unstartedJudgesOf(ofRun),
         questions: asked.filter(question => question.runId === run.id),
         children: children.flatMap(child =>
           child.parentRunId === run.id

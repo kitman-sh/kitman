@@ -103,7 +103,7 @@ export const formatWorkspaceModelRouting = (routing: WorkspaceModelRouting): str
   const rows = routing.preview.cells.map(cell => ({
     role: cell.role,
     domain: cell.domain,
-    primary: formatChoice(cell.primary),
+    primary: cell.choices.length === 0 ? 'none' : formatChoice(cell.primary),
     fallbacks: cell.choices.length > 1 ? cell.choices.slice(1, 4).map(formatChoice).join(' -> ') : '-',
     availability: cell.availability
   }))
