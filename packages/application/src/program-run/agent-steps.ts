@@ -1001,8 +1001,8 @@ export const agentStepsStore = ({
             const next = nextLaunch(attempt.launchJson)
 
             if (next !== null) {
-              // A failed session fails again when resumed, so the fresh start keeps only its workspace.
-              if (plan.again.forgetSessions) yield* forgetFailedSessions(tx, attempt, now)
+              // A session in its error state fails again when resumed, so the fresh start keeps only its workspace.
+              if (plan.sessionsErrored) yield* forgetFailedSessions(tx, attempt, now, 'forget')
 
               return yield* startNextAttempt(
                 tx,
@@ -1024,7 +1024,7 @@ export const agentStepsStore = ({
             harnessHold?.reason !== 'failed_to_start' &&
             outcome.harnessStarted !== false
           )
-            yield* forgetFailedSessions(tx, attempt, now)
+            yield* forgetFailedSessions(tx, attempt, now, plan?.sessionsErrored === true ? 'forget' : 'keep')
 
           const failureSummary =
             outcome.status === 'completed'
@@ -1769,10 +1769,11 @@ const forgeRestartWaitMillis = 60_000
  * fresh starts did not get past after an error or a lost login is the Step's own, which passes the choice over.
  */
 type RestartPlan = {
+  /** The Harness left its sessions in their error state, so neither a fresh start nor a Retry resumes them. */
+  readonly sessionsErrored: boolean
   readonly again?: {
     readonly prefix: string
     readonly launch: Partial<ProgramStepLaunch>
-    readonly forgetSessions: boolean
     readonly waitMillis?: number
   }
   readonly exhausted: {
@@ -1791,13 +1792,13 @@ const restartPlan = (restart: StepRestart, launch: ProgramStepLaunch | null): Re
       const freshStartUsed = erroredOn !== undefined && restarted.some(sameChoice(erroredOn))
 
       return {
+        sessionsErrored: true,
         ...(erroredOn === undefined || freshStartUsed
           ? undefined
           : {
               again: {
                 prefix: 'The Harness stopped in its error state, so Kitman started the Step again: ',
-                launch: { harnessErrorRestarted: [...restarted, erroredOn] },
-                forgetSessions: true
+                launch: { harnessErrorRestarted: [...restarted, erroredOn] }
               }
             }),
         exhausted: {
@@ -1813,14 +1814,14 @@ const restartPlan = (restart: StepRestart, launch: ProgramStepLaunch | null): Re
       const restarts = launch?.setupPromptRestarts ?? 0
 
       return {
+        sessionsErrored: false,
         ...(restarts >= maxSetupPromptRestarts
           ? undefined
           : {
               again: {
                 prefix:
                   'The Harness stopped at a prompt Kitman answers before launch, so Kitman started the Step again: ',
-                launch: { setupPromptRestarts: restarts + 1 },
-                forgetSessions: false
+                launch: { setupPromptRestarts: restarts + 1 }
               }
             }),
         exhausted: {
@@ -1834,13 +1835,13 @@ const restartPlan = (restart: StepRestart, launch: ProgramStepLaunch | null): Re
       const restarts = launch?.forgeRestarts ?? 0
 
       return {
+        sessionsErrored: false,
         ...(restarts >= maxForgeRestarts
           ? undefined
           : {
               again: {
                 prefix: 'The Runner could not reach the forge, so Kitman started the Step again: ',
                 launch: { forgeRestarts: restarts + 1 },
-                forgetSessions: false,
                 waitMillis: forgeRestartWaitMillis * 2 ** restarts
               }
             }),
@@ -1856,13 +1857,13 @@ const restartPlan = (restart: StepRestart, launch: ProgramStepLaunch | null): Re
       const restarts = launch?.loginRestarts ?? 0
 
       return {
+        sessionsErrored: false,
         ...(restarts >= maxLoginRestarts
           ? undefined
           : {
               again: {
                 prefix: 'The Harness lost its login while it ran, so Kitman started the Step again on a fresh login: ',
-                launch: { loginRestarts: restarts + 1 },
-                forgetSessions: false
+                launch: { loginRestarts: restarts + 1 }
               }
             }),
         exhausted: {

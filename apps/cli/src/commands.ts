@@ -4051,6 +4051,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             transcripts: (work, entries) => rpc.appendTranscript({ workUnitId: work.id, entries }),
             runnerScope: scope,
             holdConstraints: rpcHoldConstraints(rpc),
+            harnessRunning: work => stepProcessesBase.attemptRunning(input.runnerId, work.id),
             runAfterMerge: (work, worktree, command, args, setup) => {
               const sandbox = checkSandbox()
 

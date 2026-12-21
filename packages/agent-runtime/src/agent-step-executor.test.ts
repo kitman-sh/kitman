@@ -21,6 +21,7 @@ import * as FileSystem from 'effect/FileSystem'
 import * as HttpClient from 'effect/http/HttpClient'
 import * as HttpClientResponse from 'effect/http/HttpClientResponse'
 import * as Logger from 'effect/Logger'
+import * as Option from 'effect/Option'
 import * as Predicate from 'effect/Predicate'
 import * as Queue from 'effect/Queue'
 import * as Schedule from 'effect/Schedule'
@@ -52,7 +53,7 @@ import { spawn } from 'node:child_process'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { findSession, packStampedSession } from './harness-sessions'
+import { conversationSessionName, findSession, packConversation, packStampedSession } from './harness-sessions'
 import { workspaceRetention } from './workspace-retention'
 
 const services = Layer.merge(BunServices.layer, Compression.layer)
@@ -3388,7 +3389,8 @@ describe('agentStepExecutor', () => {
         Effect.andThen(
           Effect.sync(() => packs++),
           packStampedSession(file)
-        )
+        ),
+      conversation: packConversation
     }
 
     return { checkpoints, saved, checkpointed, sessionFiles, found, packs: () => packs }
@@ -3718,6 +3720,178 @@ describe('agentStepExecutor', () => {
       })(work(origin, { id: 'attempt-2', attempt: 2 }))
 
       expect(started).toEqual([{ plan: 'part 1\n', transcript: undefined, restored: true }])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('resumes a retried Antigravity Step from the conversation its stopped Harness left', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints, saved, sessionUpdate } = yield* kitman
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const conversation = '0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b'
+      const antigravity = { brief: { ...work(origin).brief, harness: 'antigravity' } }
+      const cli = (home: string | undefined) => `${home}/.gemini/antigravity-cli`
+      const logs = (home: string | undefined) => `${cli(home)}/brain/${conversation}/.system_generated/logs`
+      const database = (home: string | undefined) => `${cli(home)}/conversations/${conversation}.db`
+      let namesWhileRunning: (string | undefined)[] = []
+
+      yield* agentStepExecutor({
+        rootDir,
+        checkpoints,
+        harnessRunning: () => Effect.succeed(false),
+        heartbeat: () => Effect.succeed({ settled: false }),
+        runAgent: (_work, worktree, session) =>
+          Effect.gen(function* () {
+            yield* fs.makeDirectory(logs(session.configDir), { recursive: true })
+            yield* fs.makeDirectory(`${cli(session.configDir)}/conversations`, { recursive: true })
+            yield* fs.writeFileString(`${logs(session.configDir)}/transcript_full.jsonl`, '{"step_index":0}\n')
+            yield* fs.writeFileString(database(session.configDir), 'the conversation')
+            yield* fs.writeFileString(`${worktree}/PLAN.md`, 'part 1\n')
+            yield* sessionUpdate
+            namesWhileRunning = saved.map(point => point.session?.name)
+            yield* fs.writeFileString(`${database(session.configDir)}-wal`, 'its last steps')
+
+            return { status: 'failed' as const, summary: 'The model was unavailable' }
+          })
+      })(work(origin, antigravity))
+
+      expect(namesWhileRunning).toEqual([undefined])
+      expect(saved.at(-1)?.session).toMatchObject({
+        harness: 'antigravity',
+        id: conversation,
+        name: conversationSessionName
+      })
+
+      const resumed: unknown[] = []
+
+      yield* agentStepExecutor({
+        rootDir,
+        checkpoints,
+        harnessRunning: () => Effect.succeed(false),
+        heartbeat: () => Effect.succeed({ settled: false }),
+        runAgent: (_work, worktree, session) =>
+          Effect.gen(function* () {
+            resumed.push({
+              id: session.id,
+              transcript: session.transcript?.replace(session.configDir ?? '', ''),
+              database: yield* fs.readFileString(database(session.configDir)),
+              wal: yield* fs.readFileString(`${database(session.configDir)}-wal`)
+            })
+            yield* fs.writeFileString(`${worktree}/PLAN.md`, 'part 2\n')
+            yield* sessionUpdate
+            namesWhileRunning = saved.map(point => point.session?.name)
+
+            return { status: 'failed' as const, summary: 'The model was unavailable again' }
+          })
+      })(work(origin, { ...antigravity, id: 'attempt-2', attempt: 2 }))
+
+      expect(namesWhileRunning.at(-1)).toBe(conversationSessionName)
+
+      expect(resumed).toEqual([
+        {
+          id: conversation,
+          transcript: `/.gemini/antigravity-cli/brain/${conversation}/.system_generated/logs/transcript_full.jsonl`,
+          database: 'the conversation',
+          wal: 'its last steps'
+        }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('keeps the conversation kept before when a process of the failed attempt outlived it', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints, saved } = yield* kitman
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const conversation = '0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b'
+      const antigravity = { brief: { ...work(origin).brief, harness: 'antigravity' } }
+      const cli = (home: string | undefined) => `${home}/.gemini/antigravity-cli`
+      const logs = (home: string | undefined) => `${cli(home)}/brain/${conversation}/.system_generated/logs`
+      const database = (home: string | undefined) => `${cli(home)}/conversations/${conversation}.db`
+
+      const attempt = (number: number, harnessRunning: boolean | undefined, written: string) =>
+        agentStepExecutor({
+          rootDir,
+          checkpoints,
+          ...(harnessRunning === undefined ? undefined : { harnessRunning: () => Effect.succeed(harnessRunning) }),
+          heartbeat: () => Effect.succeed({ settled: false }),
+          runAgent: (_work, _worktree, session) =>
+            Effect.gen(function* () {
+              const resumed = yield* fs.readFileString(database(session.configDir)).pipe(Effect.option)
+              yield* fs.makeDirectory(logs(session.configDir), { recursive: true })
+              yield* fs.makeDirectory(`${cli(session.configDir)}/conversations`, { recursive: true })
+              yield* fs.writeFileString(
+                `${logs(session.configDir)}/transcript_full.jsonl`,
+                `{"step_index":${number}}\n`
+              )
+              yield* fs.writeFileString(database(session.configDir), written)
+              databases.push(Option.getOrUndefined(resumed))
+
+              return { status: 'failed' as const, summary: 'The model was unavailable' }
+            })
+        })(work(origin, { ...antigravity, id: `attempt-${number}`, attempt: number }))
+
+      const databases: (string | undefined)[] = []
+
+      yield* attempt(1, false, 'kept')
+      yield* attempt(2, true, 'written while it ran')
+      yield* attempt(3, undefined, 'unconfirmed')
+      yield* attempt(4, false, 'kept again')
+
+      expect(databases).toEqual([undefined, 'kept', 'kept', 'kept'])
+      expect(saved.at(-1)?.session?.name).toBe(conversationSessionName)
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('starts a retried Antigravity Step afresh when its conversation was not stored', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints, saved } = yield* kitman
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const conversation = '0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b'
+      const antigravity = { brief: { ...work(origin).brief, harness: 'antigravity' } }
+
+      yield* agentStepExecutor({
+        rootDir,
+        checkpoints,
+        harnessRunning: () => Effect.succeed(false),
+        heartbeat: () => Effect.succeed({ settled: false }),
+        runAgent: (_work, worktree, session) =>
+          Effect.gen(function* () {
+            const logs = `${session.configDir}/.gemini/antigravity-cli/brain/${conversation}/.system_generated/logs`
+            yield* fs.makeDirectory(logs, { recursive: true })
+            yield* fs.writeFileString(`${logs}/transcript_full.jsonl`, '{"step_index":0}\n')
+            yield* fs.writeFileString(`${worktree}/PLAN.md`, 'part 1\n')
+
+            return { status: 'failed' as const, summary: 'The model was unavailable' }
+          })
+      })(work(origin, antigravity))
+
+      expect(saved.at(-1)?.session).toBeUndefined()
+
+      const started: unknown[] = []
+
+      yield* agentStepExecutor({
+        rootDir,
+        checkpoints,
+        heartbeat: () => Effect.succeed(submitted),
+        runAgent: (_work, worktree, session) =>
+          Effect.gen(function* () {
+            started.push({
+              fresh: session.id !== conversation,
+              transcript: session.transcript,
+              plan: yield* fs.readFileString(`${worktree}/PLAN.md`),
+              brain: yield* fs.exists(`${session.configDir}/.gemini/antigravity-cli/brain/${conversation}`)
+            })
+
+            return { status: 'finished' as const }
+          })
+      })(work(origin, { ...antigravity, id: 'attempt-2', attempt: 2 }))
+
+      expect(started).toEqual([{ fresh: true, transcript: undefined, plan: 'part 1\n', brain: false }])
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 

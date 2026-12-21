@@ -36,6 +36,7 @@ import {
 } from '@kitman/core'
 import { Compression } from '@kitman/core/compression'
 import { checkpointSessionFile } from '@kitman/core/run-file'
+import { conversationSessionName } from '@kitman/core/harness-session'
 import { digestSha256 } from '@kitman/core/crypto'
 import { Answer } from '@kitman/core/question-answer'
 import { currentDate, toDate, toIso, wallClockMillis } from '@kitman/core/time'
@@ -5061,6 +5062,46 @@ contract('ProgramRunStore journal against Postgres', () => {
         })
       )
 
+      it.live(
+        'forgets the conversation of a Step whose Harness stopped in its error state again after its fresh start',
+        () =>
+          Effect.gen(function* () {
+            const model = ownModel()
+
+            const { runId } = yield* launchAs({
+              harness: 'antigravity',
+              model,
+              fallbacks: [{ harness: 'claude', model }]
+            })
+
+            const harnesses = ['antigravity', 'claude']
+            const conversation = { harness: 'antigravity', id: 'conversation-1', name: conversationSessionName }
+
+            const stop = (claimed: ClaimedAgentStep) =>
+              run(
+                withStore(store =>
+                  store.completeAgentStep(stepLease(claimed), {
+                    status: 'failed',
+                    failureSummary: 'The Harness stopped in its error state before it submitted its Output.',
+                    restart: { reason: 'harness_error' }
+                  })
+                )
+              )
+
+            yield* stop(yield* run(claimStepOf(runId, { harnesses })))
+
+            const freshStart = yield* run(claimStepOf(runId, { harnesses }))
+            const file = yield* run(checkpointConversation(freshStart, conversation))
+
+            yield* stop(freshStart)
+
+            const fallback = yield* run(claimStepOf(runId, { harnesses }))
+
+            expect(yield* run(withStore(store => store.resumePoint(stepLease(fallback))))).not.toHaveProperty('session')
+            expect((yield* run(fileRow(file.id)))?.status).toBe('removing')
+          })
+      )
+
       it.live('passes a choice over once its fresh logins are used up', () =>
         Effect.gen(function* () {
           const model = ownModel()
@@ -6067,6 +6108,64 @@ contract('ProgramRunStore journal against Postgres', () => {
 
       return yield* claimStepOf(claimed.run.id)
     })
+
+  /** Checkpoints the attempt's workspace and a stored conversation, as the Runner does for Antigravity. */
+  const checkpointConversation = (
+    claimed: ClaimedAgentStep,
+    conversation: { readonly harness: string; readonly id: string; readonly name: string }
+  ) =>
+    Effect.gen(function* () {
+      const file = yield* keepSession(claimed, yield* session('rev-1'))
+
+      yield* withStore(store =>
+        store.recordCheckpoint(stepLease(claimed), {
+          ref: `refs/kitman/checkpoints/${claimed.run.id}/${claimed.attempt.id}`,
+          revision: 'rev-1',
+          session: { ...conversation, fileId: file.id }
+        })
+      )
+
+      return file
+    })
+
+  it.live('resumes a stored conversation on the retry of a Step whose attempt failed', () =>
+    Effect.gen(function* () {
+      const first = yield* run(claimedBuild)
+      const conversation = { harness: 'antigravity', id: 'conversation-1', name: conversationSessionName }
+      const file = yield* run(checkpointConversation(first, conversation))
+
+      const retry = yield* run(failAndResume(first))
+
+      expect(yield* run(withStore(store => store.resumePoint(stepLease(retry))))).toMatchObject({
+        revision: 'rev-1',
+        session: conversation
+      })
+      expect((yield* run(fileRow(file.id)))?.status).not.toBe('removing')
+    })
+  )
+
+  it.live('forgets a stored conversation when its Harness stopped in its error state', () =>
+    Effect.gen(function* () {
+      const first = yield* run(claimedBuild)
+      const conversation = { harness: 'antigravity', id: 'conversation-1', name: conversationSessionName }
+      const file = yield* run(checkpointConversation(first, conversation))
+
+      yield* run(
+        withStore(store =>
+          store.completeAgentStep(stepLease(first), {
+            status: 'failed',
+            failureSummary: 'The Harness stopped in its error state before it submitted its Output.',
+            restart: { reason: 'harness_error' }
+          })
+        )
+      )
+
+      const retry = yield* run(claimStepOf(first.run.id))
+
+      expect(yield* run(withStore(store => store.resumePoint(stepLease(retry))))).not.toHaveProperty('session')
+      expect((yield* run(fileRow(file.id)))?.status).toBe('removing')
+    })
+  )
 
   it.live('starts a resumed Step on a new session when its session failed, from its workspace and with the steer', () =>
     Effect.gen(function* () {

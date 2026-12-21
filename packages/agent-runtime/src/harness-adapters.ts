@@ -188,6 +188,15 @@ export type HarnessAdapter = {
      * session file is not what the harness resumes from, so a new attempt starts afresh.
      */
     readonly resume?: readonly string[]
+    /**
+     * What the harness resumes from beside the session file, under the home directory; `{session}` is its id. It is
+     * kept only once the harness has stopped, and a retry without it starts afresh.
+     */
+    readonly conversation?: {
+      /** SQLite databases, each with its WAL; the first is the conversation's own and must be there. */
+      readonly databases: readonly string[]
+      readonly directories: readonly string[]
+    }
   }
   /**
    * How the harness takes the Step brief into its system prompt, which compaction keeps: `file_flag` a file passed to
@@ -538,7 +547,7 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     ownHome: {
       own: ['.gemini', '.agents'],
       copies: ['.gemini/antigravity-cli/cache/onboarding.json', '.gemini/antigravity-cli/jetski_state.pbtxt'],
-      directories: ['.gemini/antigravity/conversations']
+      directories: ['.gemini/antigravity-cli/conversations']
     },
     // https://antigravity.google/docs/settings: commands run outside its own sandbox, which would keep the agent out of
     // the Step's tools, and nothing waits for a person to review a plan or to answer a survey.
@@ -564,8 +573,18 @@ export const HarnessAdapters: readonly HarnessAdapter[] = [
     configFiles: { '.gemini/config/hooks.json': antigravityHooks },
     // https://antigravity.google/docs/skills
     skills: { kind: 'found', root: '.agents/skills' },
-    // The conversation it resumes is a database beside the transcript, so a retry starts afresh.
-    session: { location: { root: '.gemini/antigravity-cli/brain', layout: 'per_conversation', inConfigDir: true } }
+    // It resumes a conversation from its database, not its transcript.
+    session: {
+      location: { root: '.gemini/antigravity-cli/brain', layout: 'per_conversation', inConfigDir: true },
+      resume: ['--conversation', '{session}'],
+      conversation: {
+        databases: [
+          '.gemini/antigravity-cli/conversations/{session}.db',
+          '.gemini/antigravity-cli/conversation_summaries.db'
+        ],
+        directories: ['.gemini/antigravity-cli/brain/{session}']
+      }
+    }
   }
 ]
 

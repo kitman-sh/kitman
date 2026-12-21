@@ -55,7 +55,9 @@ import { dockerHome } from './docker-sandbox'
 import { warmBases, type SeedWorktreeResult, type WarmBases } from './warm-bases'
 import { workspaceRetention, type SettledRunInfo, type WorkspaceRetention } from './workspace-retention'
 import {
+  conversationSessionName,
   findSession,
+  packConversation,
   packStampedSession,
   pruneClaudeWorktreeProjectDir,
   restoreSession,
@@ -1851,11 +1853,24 @@ type AgentStepExecutorInput = {
     profile: ProfileConstraints
   ) => Effect.Effect<HeldConstraints, Error>
   readonly sessionFiles?: SessionFiles
+  /**
+   * Whether a process the attempt started still runs, after its Harness was stopped. Without it the Runner cannot tell
+   * that the Harness exited, so it keeps no conversation the Harness was still writing.
+   */
+  readonly harnessRunning?: (work: AgentStepWorkUnit) => Effect.Effect<boolean>
 }
 
-export type SessionFiles = { readonly find: typeof findSession; readonly pack: typeof packStampedSession }
+export type SessionFiles = {
+  readonly find: typeof findSession
+  readonly pack: typeof packStampedSession
+  readonly conversation: typeof packConversation
+}
 
-const harnessSessionFiles: SessionFiles = { find: findSession, pack: packStampedSession }
+const harnessSessionFiles: SessionFiles = {
+  find: findSession,
+  pack: packStampedSession,
+  conversation: packConversation
+}
 
 const stepAttempt =
   (input: AgentStepExecutorInput, resending: Map<string, Fiber.Fiber<number>>) => (work: AgentStepWorkUnit) =>
@@ -2094,103 +2109,140 @@ const stepAttempt =
       const checkpointTurn = Semaphore.makeUnsafe(1)
       let checkpointsDone = false
 
-      const takeCheckpoint = Effect.gen(function* () {
-        if (input.checkpoints === undefined || checkpointsDone) return
+      // A conversation's databases are copied only once nothing of the attempt runs that could still write them.
+      const harnessExited = Effect.gen(function* () {
+        const running = input.harnessRunning === undefined ? true : yield* input.harnessRunning(work)
 
-        // Skip pushing a checkpoint ref or uploading a session once the Step has settled or submitted its Output.
-        const state = yield* input.heartbeat(work).pipe(
-          Effect.catchIf(
-            error => controlFailureKind(error) !== 'stale_lease',
-            () => Effect.undefined
-          )
-        )
+        if (running) yield* Effect.logWarning('runner_conversation_kept_back', { attempt: work.id })
 
-        if (state !== undefined && (state.settled || state.outputSubmitted === true)) {
-          checkpointsDone = true
+        return !running
+      })
 
-          return
-        }
+      // `ended`: the attempt's Harness was stopped, so what it resumes from beside its session file may be read.
+      const takeCheckpoint = (ended: boolean) =>
+        Effect.gen(function* () {
+          if (input.checkpoints === undefined || checkpointsDone) return
 
-        const workspace = writable
-          ? yield* pushCheckpoint(worktree, checkpointRef(work), last.tree, yield* checkouts.transferEnv(repoBinding))
-          : undefined
-
-        const file =
-          adapter === undefined
-            ? undefined
-            : yield* sessionFiles.find(
-                adapter,
-                { ...sessions, worktree, ...(sessionId === undefined ? undefined : { id: sessionId }) },
-                rolloutDirectories
-              )
-
-        const unchanged =
-          file !== undefined &&
-          last.session?.harness === adapter?.id &&
-          last.session?.id === file.id &&
-          sameSessionStamp(last.sessionStamp, yield* sessionStamp(file).pipe(Effect.orElseSucceed(() => undefined)))
-
-        // The workspace is pushed by now, so a session the Runner refuses to read still leaves it recorded.
-        const packed =
-          file === undefined || unchanged
-            ? undefined
-            : yield* sessionFiles
-                .pack(file)
-                .pipe(
-                  Effect.catch(error => Effect.as(Effect.logWarning('runner_session_unread', error.message), undefined))
-                )
-
-        const content = packed?.content
-        const sessionChanged = content !== undefined && !sameBytes(last.session?.content, content)
-
-        if (packed !== undefined && !sessionChanged) last = { ...last, sessionStamp: packed.stamp }
-
-        if (workspace === undefined && !sessionChanged) return
-
-        // A save without a session disposes the stored one, so one unread this time is sent again.
-        const session =
-          file === undefined || content === undefined || adapter === undefined
-            ? (last.session ?? (transcript === undefined ? undefined : storedSession))
-            : { harness: adapter.id, id: file.id, name: file.name, content }
-
-        const next: Checkpointed = {
-          ...last,
-          ...workspace,
-          ...(session === undefined ? undefined : { session }),
-          ...(packed === undefined ? undefined : { sessionStamp: packed.stamp })
-        }
-
-        yield* input.checkpoints
-          .save(work, {
-            ...(next.ref === undefined || next.revision === undefined
-              ? undefined
-              : { ref: next.ref, revision: next.revision }),
-            ...(session === undefined ? undefined : { session })
-          })
-          .pipe(
-            // Unrecorded, the pushed ref would outlive every sweep, or name a workspace Kitman never saw.
-            Effect.tapError(() =>
-              workspace === undefined
-                ? Effect.void
-                : Effect.ignore(
-                    Effect.flatMap(checkouts.transferEnv(repoBinding), env =>
-                      restoreCheckpointRef(worktree, workspace.ref, last, env)
-                    )
-                  )
+          // Skip pushing a checkpoint ref or uploading a session once the Step has settled or submitted its Output.
+          const state = yield* input.heartbeat(work).pipe(
+            Effect.catchIf(
+              error => controlFailureKind(error) !== 'stale_lease',
+              () => Effect.undefined
             )
           )
-        last = next
 
-        if (workspace !== undefined) workCheckpoint = workspace.ref
-      }).pipe(saving => checkpointTurn.withPermit(saving))
+          if (state !== undefined && (state.settled || state.outputSubmitted === true)) {
+            checkpointsDone = true
 
-      const checkpoint = takeCheckpoint.pipe(
-        // A lost lease never comes back: the loop ends rather than push a checkpoint Kitman will refuse again.
-        Effect.catchIf(
-          error => controlFailureKind(error) !== 'stale_lease',
-          error => Effect.logWarning('runner_checkpoint_failed', error.message)
+            return
+          }
+
+          const workspace = writable
+            ? yield* pushCheckpoint(worktree, checkpointRef(work), last.tree, yield* checkouts.transferEnv(repoBinding))
+            : undefined
+
+          const file =
+            adapter === undefined
+              ? undefined
+              : yield* sessionFiles.find(
+                  adapter,
+                  { ...sessions, worktree, ...(sessionId === undefined ? undefined : { id: sessionId }) },
+                  rolloutDirectories
+                )
+
+          // Its session file alone is not what such a Harness resumes from, so it never replaces a stored conversation.
+          const keepsConversation = adapter?.session?.conversation !== undefined
+
+          const conversation =
+            !ended || file === undefined || !keepsConversation || !(yield* harnessExited)
+              ? undefined
+              : yield* sessionFiles
+                  .conversation(adapter, { ...sessions, id: file.id })
+                  .pipe(
+                    Effect.catch(error =>
+                      Effect.as(Effect.logWarning('runner_conversation_unread', error.message), undefined)
+                    )
+                  )
+
+          const unchanged =
+            !keepsConversation &&
+            file !== undefined &&
+            last.session?.harness === adapter?.id &&
+            last.session?.id === file.id &&
+            sameSessionStamp(last.sessionStamp, yield* sessionStamp(file).pipe(Effect.orElseSucceed(() => undefined)))
+
+          // The workspace is pushed by now, so a session the Runner refuses to read still leaves it recorded.
+          const packed: { readonly content: Uint8Array; readonly stamp?: SessionStamp } | undefined = keepsConversation
+            ? conversation === undefined
+              ? undefined
+              : { content: conversation }
+            : file === undefined || unchanged
+              ? undefined
+              : yield* sessionFiles
+                  .pack(file)
+                  .pipe(
+                    Effect.catch(error =>
+                      Effect.as(Effect.logWarning('runner_session_unread', error.message), undefined)
+                    )
+                  )
+
+          const content = packed?.content
+          const sessionChanged = content !== undefined && !sameBytes(last.session?.content, content)
+
+          if (packed?.stamp !== undefined && !sessionChanged) last = { ...last, sessionStamp: packed.stamp }
+
+          if (workspace === undefined && !sessionChanged) return
+
+          // A save without a session disposes the stored one, so one unread this time is sent again.
+          const session =
+            file === undefined || content === undefined || adapter === undefined
+              ? (last.session ?? (transcript === undefined ? undefined : storedSession))
+              : {
+                  harness: adapter.id,
+                  id: file.id,
+                  name: conversation === undefined ? file.name : conversationSessionName,
+                  content
+                }
+
+          const next: Checkpointed = {
+            ...last,
+            ...workspace,
+            ...(session === undefined ? undefined : { session }),
+            ...(packed?.stamp === undefined ? undefined : { sessionStamp: packed.stamp })
+          }
+
+          yield* input.checkpoints
+            .save(work, {
+              ...(next.ref === undefined || next.revision === undefined
+                ? undefined
+                : { ref: next.ref, revision: next.revision }),
+              ...(session === undefined ? undefined : { session })
+            })
+            .pipe(
+              // Unrecorded, the pushed ref would outlive every sweep, or name a workspace Kitman never saw.
+              Effect.tapError(() =>
+                workspace === undefined
+                  ? Effect.void
+                  : Effect.ignore(
+                      Effect.flatMap(checkouts.transferEnv(repoBinding), env =>
+                        restoreCheckpointRef(worktree, workspace.ref, last, env)
+                      )
+                    )
+              )
+            )
+          last = next
+
+          if (workspace !== undefined) workCheckpoint = workspace.ref
+        }).pipe(saving => checkpointTurn.withPermit(saving))
+
+      const checkpoint = (ended: boolean) =>
+        takeCheckpoint(ended).pipe(
+          // A lost lease never comes back: the loop ends rather than push a checkpoint Kitman will refuse again.
+          Effect.catchIf(
+            error => controlFailureKind(error) !== 'stale_lease',
+            error => Effect.logWarning('runner_checkpoint_failed', error.message)
+          )
         )
-      )
 
       const checkpoints = input.checkpoints
 
@@ -2207,7 +2259,7 @@ const stepAttempt =
                     ),
                   // Ending the attempt waits for a checkpoint under way: one stopped between its push and its save
                   // leaves a ref no sweep knows of.
-                  Effect.uninterruptible(checkpoint)
+                  Effect.uninterruptible(checkpoint(false))
                 )
               ).pipe(
                 Effect.catch(error =>
@@ -2270,7 +2322,7 @@ const stepAttempt =
 
       // Stopping an agent to park it is the Runner's choice, so it stays running until a checkpoint holds its work.
       const parks = Effect.gen(function* () {
-        const kept = yield* Effect.uninterruptible(takeCheckpoint).pipe(
+        const kept = yield* Effect.uninterruptible(takeCheckpoint(false)).pipe(
           Effect.as(true),
           Effect.catch(error => Effect.as(Effect.logWarning('runner_park_checkpoint_failed', error.message), false))
         )
@@ -2510,7 +2562,7 @@ const stepAttempt =
 
       if (ran.status !== 'finished' && !deliversOutput) {
         // The retry continues from a last checkpoint, which Kitman records only while this attempt holds its lease.
-        yield* Effect.uninterruptible(checkpoint).pipe(
+        yield* Effect.uninterruptible(checkpoint(true)).pipe(
           Effect.catch(error =>
             controlFailureKind(error) === 'stale_lease'
               ? Effect.logDebug('runner_last_checkpoint_skipped', error.message)

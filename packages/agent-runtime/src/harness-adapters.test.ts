@@ -348,7 +348,7 @@ describe('harness adapters', () => {
         path: '/run/kitman',
         source: '/home/r',
         own: ['.gemini', '.agents'],
-        directories: ['/run/kitman/.gemini/antigravity/conversations'],
+        directories: ['/run/kitman/.gemini/antigravity-cli/conversations'],
         copies: [
           {
             path: '/run/kitman/.gemini/antigravity-cli/cache/onboarding.json',
@@ -395,6 +395,22 @@ describe('harness adapters', () => {
       orchestrator: { planner: '', executor: 'Gemini Helium (High)' },
       trustedWorkspaces: ['/work/tree']
     })
+  })
+
+  test('resume a restored antigravity conversation by its id, and start a new one with none', () => {
+    const adapter = harnessAdapter('antigravity')
+
+    if (adapter === undefined) throw new Error('missing antigravity')
+
+    const id = '0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b'
+
+    const launch = (session: { readonly id: string; readonly transcript?: string }) =>
+      resolveHarnessLaunch({ adapter, mcp, configDir: '/run/kitman', home: '/home/r', session }).args
+
+    expect(launch({ id, transcript: `/run/kitman/.gemini/antigravity-cli/brain/${id}/transcript_full.jsonl` })).toEqual(
+      ['--conversation', id, '--dangerously-skip-permissions']
+    )
+    expect(launch({ id })).toEqual(['--dangerously-skip-permissions'])
   })
 
   test('start an antigravity Orchestrator without --effort, which agy refuses for it', () => {
