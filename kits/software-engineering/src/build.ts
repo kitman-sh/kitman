@@ -12,6 +12,7 @@ import {
   splitOff,
   step,
   taskCriteria,
+  taskSplit,
   testsNotRunReasons,
   writeBack
 } from '@kitman-sh/sdk/loop'
@@ -222,6 +223,17 @@ const splitFiled = step('split-filed', {
       )
     )
 })
+
+/** What Kitman filed for the Task since `known`, as a person approved a split at any Step: only criteria not yet moved. */
+const laterSplits = (known: readonly TaskSplitEntry[], now: readonly TaskSplitEntry[]) => {
+  const moved = movedCriteria(known)
+
+  return now.flatMap(entry => {
+    const criteria = entry.criteria.filter(criterion => !moved.has(criterion.trim()))
+
+    return criteria.length === 0 ? [] : [{ ...entry, criteria }]
+  })
+}
 
 /** Files each entry of the approved split. */
 const filedSplits = (
@@ -568,7 +580,7 @@ const outputOf = (
  */
 const build = defineLoop({
   id: 'build',
-  version: '4.4.0',
+  version: '4.5.0',
   title: 'Build',
   intent: 'task',
   reviewsScope: true,
@@ -620,12 +632,10 @@ const build = defineLoop({
         ...(domain === undefined ? undefined : { domain })
       })
 
-      const offersSplit =
-        taskId !== undefined &&
-        continuing === undefined &&
-        before._tag !== 'Reproduced' &&
-        input.taskSplit?.length === 0 &&
-        (yield* toldOfSplits(taskId))
+      // Kitman files a split when a person approves it, whichever Step asked; splitOff here finds what it filed.
+      const readsSplit = taskId !== undefined && input.taskSplit?.length === 0 && (yield* toldOfSplits(taskId))
+      const offersSplit = readsSplit && continuing === undefined
+      const filesSplits = taskId !== undefined && input.taskSplit !== undefined
 
       const earlierSplits = input.taskSplit ?? []
 
@@ -642,10 +652,14 @@ const build = defineLoop({
         ...(input.planReviewed === true ? { planReviewed: true } : undefined)
       })
 
-      const splits = [...earlierSplits, ...(offersSplit ? yield* filedSplits(change.split ?? [], outcome) : [])]
-      const moved = movedCriteria(splits)
+      let splits = [...earlierSplits, ...(readsSplit ? yield* filedSplits(change.split ?? [], outcome) : [])]
       const unsplit = new Set<string>()
-      const split: Split = { moved, unsplit, asked: new Set((input.taskSplitAsked ?? []).map(item => item.trim())) }
+
+      let split: Split = {
+        moved: movedCriteria(splits),
+        unsplit,
+        asked: new Set((input.taskSplitAsked ?? []).map(item => item.trim()))
+      }
 
       // Every criterion answered or named split that no Task took is answered not met, and only Review settles it.
       const splitAs = (given: readonly CriterionAnswer[]) => {
@@ -654,12 +668,12 @@ const build = defineLoop({
           ...given.flatMap(answer => (answer.status === 'split' ? [answer.criterion] : []))
         ]
 
-        for (const criterion of named) if (!moved.has(criterion.trim())) unsplit.add(criterion.trim())
+        for (const criterion of named) if (!split.moved.has(criterion.trim())) unsplit.add(criterion.trim())
 
         return splitAnswers(given, split)
       }
 
-      const splitOutput = splits.length === 0 ? undefined : { split: splits }
+      const splitOutput = () => (splits.length === 0 ? undefined : { split: splits })
       const firstAnswers = splitAs(change.criteria)
 
       // The implementer re-binds the reproducing check when it renamed or moved the test.
@@ -701,7 +715,7 @@ const build = defineLoop({
           summary: change.summary,
           claims: change.claims,
           criteria: firstAnswers,
-          ...splitOutput,
+          ...splitOutput(),
           revision: head.revision,
           tree: head.tree,
           ...(reverted ? { reverted: true } : undefined)
@@ -772,6 +786,20 @@ const build = defineLoop({
         claims = again.claims
       }
 
+      // A split a person approved after implement, at a fix Step say, moves its criteria too.
+      const later = filesSplits ? laterSplits(splits, (yield* taskSplit('split:filed')).taskSplit ?? []) : []
+
+      if (later.length > 0) {
+        const stated = answerClaims(answers, cases)
+
+        splits = [...splits, ...later]
+        split = { ...split, moved: movedCriteria(splits) }
+
+        for (const criterion of split.moved.keys()) unsplit.delete(criterion)
+        answers = splitAnswers(answers, split)
+        claims = [...claims.filter(claim => !stated.includes(claim)), ...answerClaims(answers, cases)]
+      }
+
       const minors = minorsOf(last.settled, last.outOfScope)
 
       const filed = yield* filedMinors({
@@ -807,7 +835,7 @@ const build = defineLoop({
 
       let built: Built = {
         ...gate.found,
-        ...splitOutput,
+        ...splitOutput(),
         ...(filed.followUp === undefined ? undefined : { followUp: filed.followUp }),
         ...(approval === undefined ? undefined : { approval })
       }

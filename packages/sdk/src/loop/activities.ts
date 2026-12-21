@@ -868,6 +868,26 @@ export const TaskCriteria = Schema.Struct({ acceptanceCriteria: Schema.optionalK
 
 export type TaskCriteria = typeof TaskCriteria.Type
 
+/**
+ * What splits did to the Run's Task's acceptance criteria when the Step runs: each split-off Task's share of them, and
+ * those a split Question named that no Task took. Absent for a Run without a Task, or whose Task moved to a Team the
+ * Workspace cannot see; an entry of a Team Kitman may not name has no id or key.
+ */
+export const TaskSplit = Schema.Struct({
+  taskSplit: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        criteria: Schema.Array(Schema.String),
+        taskId: Schema.optionalKey(Schema.String),
+        taskKey: Schema.optionalKey(Schema.String)
+      })
+    )
+  ),
+  taskSplitAsked: Schema.optionalKey(Schema.Array(Schema.String))
+})
+
+export type TaskSplit = typeof TaskSplit.Type
+
 export const ChangeRequestStep = defineStep({
   id: 'changeRequest',
   kind: 'change_request',
@@ -1848,6 +1868,15 @@ export const TaskCriteriaStep = defineStep({
   double: () => Effect.succeed({})
 })
 
+export const TaskSplitStep = defineStep({
+  id: 'taskSplit',
+  kind: 'task_split',
+  capability: undefined,
+  request: Schema.Struct({}),
+  result: TaskSplit,
+  double: () => Effect.succeed({})
+})
+
 /** Every Step Kitman performs for a Loop; a Runner and `testLoop` provide each one's service. */
 export const hostSteps = [
   ChangeRequestStep,
@@ -1887,6 +1916,7 @@ export const hostSteps = [
   LiveBranchesStep,
   RecordRevertStep,
   TaskCriteriaStep,
+  TaskSplitStep,
   ProposalStep,
   ReadEventsStep,
   ListMissionsStep,
@@ -2149,6 +2179,9 @@ export const liveBranches = LiveBranchesStep.step
 
 /** The Run's Task's acceptance criteria, read when the Step runs, so they show edits a person made since the Run started. */
 export const taskCriteria = (name: string) => TaskCriteriaStep.step(name, {})
+
+/** Reads what splits did to the Run's Task's acceptance criteria now, with any a person approved since the Run started. */
+export const taskSplit = (name: string) => TaskSplitStep.step(name, {})
 
 /**
  * The Missions of a Vision, or the one Mission, that the Run's Delivery Owner may see, read when the Step runs, with

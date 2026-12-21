@@ -5890,7 +5890,7 @@ describe('build, of a Task whose criteria serve more than one promise', () => {
       })
     ))
 
-  it('does not ask, and files nothing, from words, after reproducing a bug, with an earlier split, or without taskSplit', () =>
+  it('does not ask, and files nothing, from words, with an earlier split, or without taskSplit', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const cases: readonly Partial<TestLoopScript>[] = [
@@ -5903,15 +5903,7 @@ describe('build, of a Task whose criteria serve more than one promise', () => {
               taskSplit: [{ criteria: ['Mails'], taskKey: 'KIT-8' }]
             }
           },
-          { input: { taskId: 'task-1', outcome: 'feature', land: false } },
-          {
-            input: { taskId: 'task-1', outcome: 'bug', land: false, taskSplit: [] },
-            outputs: { 'reproduced/reproduce': { check: regression, summary: 'Added a failing test' } },
-            verifications: {
-              'reproduced/verify': verified('r0', [check('regression', 'failed')]),
-              'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
-            }
-          }
+          { input: { taskId: 'task-1', outcome: 'feature', land: false } }
         ]
 
         for (const script of cases) {
@@ -5923,10 +5915,6 @@ describe('build, of a Task whose criteria serve more than one promise', () => {
             { criteria: [movedText], taskId: 'task-split', taskKey: 'KIT-9' }
           ])
         }
-
-        const reproducedRun = yield* building(cases[3])
-
-        expect(reproducedRun.run.visits[0]).toMatchObject({ name: 'reproduced', outcome: 'Reproduced' })
       })
     ))
 
@@ -5955,6 +5943,129 @@ describe('build, of a Task whose criteria serve more than one promise', () => {
         expect(requests).toEqual([])
         expect(output(run).unsettled).toContain(`Criterion not met: ${movedText} (${moved.detail})`)
         expect(reviewInput(run)).toMatchObject({ unsplitCriteria: [movedText] })
+      })
+    ))
+
+  it('files the split a person approved at implement of a bug, so Review counts it split and nobody asks again', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, requests } = yield* building({
+          input: { taskId: 'task-1', outcome: 'bug', land: false, taskSplit: [] },
+          outputs: { 'reproduced/reproduce': { check: regression, summary: 'Added a failing test' } },
+          verifications: {
+            'reproduced/verify': verified('r0', [check('regression', 'failed')]),
+            'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
+          }
+        })
+
+        expect(run.visits[0]).toMatchObject({ name: 'reproduced', outcome: 'Reproduced' })
+        expect(promptOf(run)).toContain(asks)
+        expect(requests).toEqual([{ criteria: [movedText], body: entry.body, outcome: 'bug' }])
+        expect(output(run)).toMatchObject({
+          unsettled: [],
+          split: [{ criteria: [movedText], taskId: 'task-split', taskKey: 'KIT-9' }]
+        })
+        // Review is given nothing about the moved criterion to flag, so no fix Step asks about it again.
+        expect(listsOf(reviewInput(run))).not.toContain(movedText)
+      })
+    ))
+
+  it('continuing a ChangeRequest, finds the split a person approved there and never has Review judge it unsplit', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, requests } = yield* building({
+          context: {
+            continuing: {
+              changeRequestId: 'cr-1',
+              number: '7',
+              url: 'https://code.example/acme/app/pull/7',
+              branch: 'kitman/KIT-2/run-1',
+              targetBranch: 'main',
+              lastRunId: 'run-1',
+              lastRunStatus: 'failed'
+            }
+          },
+          input: { taskId: 'task-1', outcome: 'feature', land: false, changeRequestId: 'cr-1', taskSplit: [] }
+        })
+
+        expect(promptOf(run)).not.toContain(asks)
+        expect(requests).toEqual([{ criteria: [movedText], body: entry.body, outcome: 'feature' }])
+        expect(output(run)).toMatchObject({
+          unsettled: [],
+          split: [{ criteria: [movedText], taskId: 'task-split', taskKey: 'KIT-9' }]
+        })
+        expect(listsOf(reviewInput(run))).not.toContain(movedText)
+      })
+    ))
+
+  const filedOnAnswer = {
+    'split:filed': {
+      taskSplit: [{ criteria: [movedText], taskId: 'task-split', taskKey: 'KIT-9' }],
+      taskSplitAsked: []
+    }
+  }
+
+  it('counts a split a person approved at a fix Step, or without the implementer restating it, as split, and asks nothing again', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const askedToSplit = { criterion: movedText, status: 'not_met', detail: 'asked the person to split it off' }
+        const stillUnmet = { 'implemented/criteria': { criteria: [kept, askedToSplit] } }
+
+        const cases: readonly Parameters<typeof building>[0][] = [
+          { answered: [kept, askedToSplit], entries: undefined, hostSteps: filedOnAnswer, outputs: stillUnmet },
+          { answered: [kept, moved], entries: undefined, hostSteps: filedOnAnswer },
+          {
+            answered: [kept, askedToSplit],
+            entries: undefined,
+            hostSteps: filedOnAnswer,
+            input: { taskId: 'task-1', outcome: 'bug', land: false, taskSplit: [] },
+            outputs: { ...stillUnmet, 'reproduced/reproduce': { check: regression, summary: 'Added a failing test' } },
+            verifications: {
+              'reproduced/verify': verified('r0', [check('regression', 'failed')]),
+              'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
+            }
+          }
+        ]
+
+        for (const script of cases) {
+          const { run, opened, requests } = yield* building(script)
+
+          expect(requests).toEqual([])
+          expect(output(run)).toMatchObject({
+            settled: true,
+            unsettled: [],
+            split: [{ criteria: [movedText], taskId: 'task-split', taskKey: 'KIT-9' }]
+          })
+          expect(output(run).criteria).toContainEqual(
+            expect.objectContaining({ criterion: movedText, status: 'split' })
+          )
+          expect(opened[0]?.body).toContain(`${movedText}: split off to KIT-9`)
+          expect(run.questions).toEqual([])
+        }
+      })
+    ))
+
+  it('adds a split a person approved during the Build to the one the Task had when it started', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const earlier = { criteria: ['Mails'], taskKey: 'KIT-8' }
+
+        const { run, requests } = yield* building({
+          input: { taskId: 'task-1', outcome: 'feature', land: false, taskSplit: [earlier] },
+          entries: undefined,
+          hostSteps: {
+            'split:filed': {
+              taskSplit: [earlier, { criteria: [movedText], taskId: 'task-split', taskKey: 'KIT-9' }],
+              taskSplitAsked: []
+            }
+          }
+        })
+
+        expect(requests).toEqual([])
+        expect(output(run)).toMatchObject({
+          unsettled: [],
+          split: [earlier, { criteria: [movedText], taskId: 'task-split', taskKey: 'KIT-9' }]
+        })
       })
     ))
 

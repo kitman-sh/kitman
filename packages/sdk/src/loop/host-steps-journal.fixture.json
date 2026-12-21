@@ -257,6 +257,10 @@
           "acceptanceCriteria": []
         }
       },
+      "task_split/split/1": {
+        "_tag": "Success",
+        "value": {}
+      },
       "proposal/proposal/1": {
         "_tag": "Success",
         "value": {
@@ -688,6 +692,7 @@
     "criteria": {
       "acceptanceCriteria": []
     },
+    "split": {},
     "missionProposal": {
       "proposalId": "proposal-1",
       "visionId": "vision",
@@ -1201,6 +1206,12 @@
       "result": {
         "acceptanceCriteria": []
       }
+    },
+    {
+      "name": "split",
+      "kind": "task_split",
+      "status": "succeeded",
+      "result": {}
     },
     {
       "name": "proposal",

@@ -48,6 +48,7 @@ import { teamDelivery } from '../team-delivery'
 import { approveVerificationIn, refuseSuggestedCommandIn } from '../verification.store'
 import { announceQuestionApprovalIn, reviewThroughQuestionIn } from '../approval-questions'
 import { humanOnlyClass } from './human-only'
+import { planTasksStore } from './plan-tasks'
 import { endLapsedPmTurnsIn, lapsingPmTurnWhere, noticeAfterPmTurnIn, pmTurnLimitMillis } from './pm-turn'
 import {
   type ProgramLease,
@@ -798,6 +799,10 @@ export const questionsStore = ({ db, noticed, ...context }: StoreContext): Quest
 
       // Its own transaction, after the answer's, in the order an Event's delivery takes its locks.
       yield* db.transaction(tx => announceQuestionApprovalIn(tx, answered)).pipe(noticed)
+
+      // After the answer commits, so a retry with its idempotency key files what a failure here left unfiled.
+      if (answered.split !== undefined)
+        yield* planTasksStore({ db, noticed, ...context }).fileApprovedSplit(answered.id)
 
       return answered
     }),

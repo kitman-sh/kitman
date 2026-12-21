@@ -922,6 +922,18 @@ describe('Runner RPC group', () => {
             answer: { acceptanceCriteria: ['Prints totals'] },
             result: { acceptanceCriteria: ['Prints totals'] }
           },
+          taskSplit: {
+            request: {},
+            reaches: ['taskSplit'],
+            answer: {
+              taskSplit: [{ criteria: ['Emails totals'], taskId: 'task-2', taskKey: 'KIT-2' }],
+              taskSplitAsked: []
+            },
+            result: {
+              taskSplit: [{ criteria: ['Emails totals'], taskId: 'task-2', taskKey: 'KIT-2' }],
+              taskSplitAsked: []
+            }
+          },
           proposal: {
             request: { proposalId: 'proposal-1', revision: 2 },
             reaches: ['missionProposal', { proposalId: 'proposal-1', revision: 2 }],

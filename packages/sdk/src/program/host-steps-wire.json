@@ -2875,6 +2875,55 @@
       "definitions": {}
     }
   },
+  "taskSplit": {
+    "request": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "not": {
+          "type": "null"
+        }
+      },
+      "definitions": {}
+    },
+    "result": {
+      "dialect": "draft-2020-12",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "taskSplit": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "criteria": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "taskId": {
+                  "type": "string"
+                },
+                "taskKey": {
+                  "type": "string"
+                }
+              },
+              "required": ["criteria"],
+              "additionalProperties": true
+            }
+          },
+          "taskSplitAsked": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "definitions": {}
+    }
+  },
   "nextEvents": {
     "request": {
       "dialect": "draft-2020-12",
