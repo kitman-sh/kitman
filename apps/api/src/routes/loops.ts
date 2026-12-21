@@ -1121,6 +1121,7 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
                   runId: params.runId,
                   actionId: params.actionId,
                   overrideBlockers: body?.overrideBlockers,
+                  fresh: body?.fresh,
                   actor: actorRef(actor),
                   requestedByUserId
                 })

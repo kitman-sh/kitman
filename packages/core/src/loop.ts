@@ -1494,8 +1494,9 @@ export const RunStart = Schema.Struct({
     Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000))).check(Schema.isMaxLength(20))
   ),
   /**
-   * Starts on a new branch even when the Task has an open ChangeRequest an earlier Run left, which this Run's own then
-   * replaces; without it, the Run continues that ChangeRequest.
+   * Starts a new Build even when the Task has an unsettled Build, which a start returns otherwise, and on a new
+   * branch even when the Task has an open ChangeRequest an earlier Run left, which this Run's own then replaces; without
+   * it, the Run continues that ChangeRequest.
    */
   fresh: Schema.optionalKey(Schema.Boolean),
   /** Starts this one Run though the Task's blockers are open. A person or their delegated agent may ask. */
@@ -1505,12 +1506,18 @@ export const RunStart = Schema.Struct({
 export type RunStart = (typeof RunStart)['Type']
 
 /** Takes a Run's offered action; `overrideBlockers` as on `RunStart`. */
-export const RunActionTake = Schema.Struct({ overrideBlockers: Schema.optionalKey(Schema.Boolean) })
+export const RunActionTake = Schema.Struct({
+  overrideBlockers: Schema.optionalKey(Schema.Boolean),
+  /** Starts an offered Build though the Task has an unsettled Build, which the offer returns otherwise. */
+  fresh: Schema.optionalKey(Schema.Boolean)
+})
 
 export type RunActionTake = (typeof RunActionTake)['Type']
 
 export const RunStarted = Schema.Struct({
   run: Run,
+  /** The Task's unsettled Build, returned instead of starting a second; `fresh` starts one anyway. */
+  reused: Schema.optionalKey(Schema.Boolean),
   task: Schema.optionalKey(Schema.Struct({ id: Id, taskKey: Schema.String })),
   inferred: Schema.Struct({
     repoBindingId: Schema.optionalKey(Id),
@@ -2082,7 +2089,12 @@ export const RunChildList = Schema.Struct({ items: Schema.Array(RunChild) })
 
 export type RunChildList = (typeof RunChildList)['Type']
 
-export const RunActionTaken = Schema.Struct({ action: Schema.String, run: Run })
+export const RunActionTaken = Schema.Struct({
+  action: Schema.String,
+  run: Run,
+  /** The Task's unsettled Build, returned instead of starting a second; `fresh` starts one anyway. */
+  reused: Schema.optionalKey(Schema.Boolean)
+})
 
 export type RunActionTaken = (typeof RunActionTaken)['Type']
 

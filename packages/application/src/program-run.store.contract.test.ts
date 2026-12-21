@@ -8405,6 +8405,11 @@ contract('ProgramRunStore journal against Postgres', () => {
   const startFor = (...args: Parameters<typeof forTask>) =>
     withOperations(operations => operations.start({ ...forTask(...args), actor, requestedByUserId: 'user-1' }))
 
+  const freshStartFor = (...args: Parameters<typeof forTask>) =>
+    withOperations(operations =>
+      operations.start({ ...forTask(...args), fresh: true, actor, requestedByUserId: 'user-1' })
+    )
+
   const previewFor = (...args: Parameters<typeof forTask>) =>
     withOperations(operations => operations.preview(forTask(...args)))
 
@@ -9359,7 +9364,7 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
-  it.live('refuses to start a second Build on a Task whose first has not settled, naming it, and starts none', () =>
+  it.live('refuses a fresh second Build on a Task whose first has not settled, naming it, and starts none', () =>
     Effect.gen(function* () {
       const taskId = `${id}-task-second-start`
 
@@ -9375,6 +9380,7 @@ contract('ProgramRunStore journal against Postgres', () => {
           loop: 'build',
           context: {},
           input: { taskId },
+          fresh: true,
           authorize: () => Effect.void,
           actor,
           requestedByUserId: 'user-1'
@@ -9383,7 +9389,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
       expect(yield* run(Effect.flip(byInput))).toMatchObject({ code: 'task_run_unsettled' })
 
-      const refused = yield* run(Effect.flip(startFor('build', 'GRT-10331')))
+      const refused = yield* run(Effect.flip(freshStartFor('build', 'GRT-10331')))
 
       expect(refused).toMatchObject({
         code: 'task_run_unsettled',
@@ -9405,7 +9411,7 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
-  it.live('refuses an offer to start Build again while its other Run has not settled', () =>
+  it.live('refuses an offer taken fresh to start Build again while its other Run has not settled', () =>
     Effect.gen(function* () {
       const taskId = `${id}-task-offered-again`
 
@@ -9419,7 +9425,13 @@ contract('ProgramRunStore journal against Postgres', () => {
       const second = yield* run(startFor('build', taskId))
 
       const buildAgain = withOperations(operations =>
-        operations.action({ runId: first.run.id, actionId: 'build-again', actor, requestedByUserId: 'user-1' })
+        operations.action({
+          runId: first.run.id,
+          actionId: 'build-again',
+          fresh: true,
+          actor,
+          requestedByUserId: 'user-1'
+        })
       )
 
       expect(yield* run(Effect.flip(buildAgain))).toMatchObject({
@@ -9468,6 +9480,7 @@ contract('ProgramRunStore journal against Postgres', () => {
           withOperations(operations =>
             operations.start({
               ...forTask('build', taskId),
+              fresh: true,
               context: { teamId: other },
               actor,
               requestedByUserId: 'user-1',
@@ -9502,7 +9515,7 @@ contract('ProgramRunStore journal against Postgres', () => {
       yield* run(withDb(db => db.update(runs).set({ teamId: privateId }).where(eq(runs.id, first.run.id))))
 
       const refused = yield* run(
-        Effect.flip(startFor('build', taskId)).pipe(Effect.provideService(TeamReader, { person: 'user-2' }))
+        Effect.flip(freshStartFor('build', taskId)).pipe(Effect.provideService(TeamReader, { person: 'user-2' }))
       )
 
       expect(refused).toMatchObject({ code: 'task_run_unsettled' })
@@ -9778,7 +9791,18 @@ contract('ProgramRunStore journal against Postgres', () => {
       })
 
       const first = yield* run(startFor(taskReaderSlug, taskId))
-      const second = yield* run(startFor(taskReaderSlug, 'GRT-8703'))
+
+      const second = yield* run(
+        withOperations(operations =>
+          operations.start({
+            ...forTask(taskReaderSlug, 'GRT-8703'),
+            fresh: true,
+            actor,
+            requestedByUserId: 'user-1'
+          })
+        )
+      )
+
       const claimed = yield* run(claimAs(second.run.id, { wholeWorkspace: true }))
 
       if (claimed === undefined) return yield* Effect.die('the Run was not claimed')

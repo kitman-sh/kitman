@@ -299,7 +299,9 @@ export interface RunOperationsValue {
     readonly actor: Actor
     readonly requestedByUserId: string
     readonly overrideBlockers?: boolean | undefined
-  }) => Effect.Effect<{ readonly action: string; readonly run: Run }, Error>
+    /** Starts an offered Build though its Task has an unsettled Build, which the offer returns as `reused` otherwise. */
+    readonly fresh?: boolean | undefined
+  }) => Effect.Effect<{ readonly action: string; readonly run: Run; readonly reused?: boolean }, Error>
   /** The Runs of the Task an id or any key names, newest first. */
   readonly forTask: (input: { readonly workspaceId: string; readonly task: string }) => Effect.Effect<TaskRuns, Error>
   readonly latestForTasks: (input: {
@@ -1727,23 +1729,85 @@ export const RunOperationsLive = Layer.effect(
         ]
       })
 
-    /** Refuses a Task's second agent; the Task's row lock keeps two assignments from both passing. */
-    const refuseSecondAgent = (task: { readonly id: string; readonly taskKey: string }) =>
+    const newestUnsettledOn = (taskId: string, loop?: string) =>
+      db
+        .select()
+        .from(runs)
+        .where(
+          and(
+            eq(runs.taskId, taskId),
+            isNull(runs.parentRunId),
+            inArray(runs.status, unsettled),
+            loop === undefined ? undefined : eq(runs.loopId, loop)
+          )
+        )
+        .orderBy(desc(runs.createdAt), desc(runs.id))
+        .limit(1)
+        .pipe(Effect.map(([found]) => found))
+
+    /** Takes the Task's row lock, so two starts on it cannot both miss the other's Run. */
+    const lockTask = (taskId: string) =>
+      db.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, taskId)).for('no key update')
+
+    /** Whether the requester may read the Run: a Task moved out of a private Team leaves its Runs there. */
+    const readableBy = (runId: string, requestedByUserId: string) =>
+      db
+        .select({ id: runs.id })
+        .from(runs)
+        .where(and(eq(runs.id, runId), readableRun({ person: requestedByUserId })))
+        .limit(1)
+        .pipe(Effect.map(([readable]) => readable !== undefined))
+
+    /**
+     * The Task's unsettled Build a manual Build start returns instead of a second, unless the start asks `fresh`; it
+     * refuses a requester who cannot read that Build, saying what `instead` that route can do.
+     */
+    const reusedBuild = (taskId: string, requested: { readonly requestedByUserId: string; readonly instead: string }) =>
       Effect.gen(function* () {
-        yield* db.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, task.id)).for('no key update')
+        const going = yield* newestUnsettledOn(taskId, buildLoopId)
 
-        const [working] = yield* db
-          .select({ id: runs.id, loopId: runs.loopId, status: runs.status })
-          .from(runs)
-          .where(and(eq(runs.taskId, task.id), isNull(runs.parentRunId), inArray(runs.status, unsettled)))
-          .orderBy(desc(runs.createdAt), desc(runs.id))
-          .limit(1)
+        if (going === undefined) return undefined
 
-        if (working !== undefined)
+        if (!(yield* readableBy(going.id, requested.requestedByUserId)))
           return yield* new ApplicationError(
             'task_agent_active',
-            `${task.taskKey} already has an agent: Run ${working.id} of ${working.loopId} is ${working.status}. Stop it before assigning another Loop.`
+            `This Task already has a Build going in a Team you cannot see. ${requested.instead}`
           )
+
+        return going
+      })
+
+    /** What the reused Run started with, not what the start that found it asked for. */
+    const inferredOfRun = (run: typeof runs.$inferSelect, task: { readonly taskKey: string }) => {
+      const changeRequestId = RuntimeType.isJsonObject(run.inputJson) ? run.inputJson['changeRequestId'] : undefined
+
+      return {
+        ...(run.repoBindingId === null ? undefined : { repoBindingId: run.repoBindingId }),
+        ...(run.branch === null ? undefined : { branch: run.branch }),
+        ...(RuntimeType.isString(changeRequestId) ? { changeRequestId } : undefined),
+        trackerKeys: [task.taskKey]
+      }
+    }
+
+    /** Refuses a Task's second agent, naming it only to a requester who may read it. */
+    const refuseSecondAgent = (
+      task: { readonly taskKey: string },
+      working: { readonly id: string; readonly loopId: string; readonly status: string } | undefined,
+      requestedByUserId: string
+    ) =>
+      Effect.gen(function* () {
+        if (working === undefined) return
+
+        if (!(yield* readableBy(working.id, requestedByUserId)))
+          return yield* new ApplicationError(
+            'task_agent_active',
+            `${task.taskKey} already has an agent in a Team you cannot see. It must stop before another Loop is assigned.`
+          )
+
+        return yield* new ApplicationError(
+          'task_agent_active',
+          `${task.taskKey} already has an agent: Run ${working.id} of ${working.loopId} is ${working.status}. Stop it before assigning another Loop.`
+        )
       })
 
     /**
@@ -1814,7 +1878,10 @@ export const RunOperationsLive = Layer.effect(
         ? Effect.void
         : Effect.fail(new ApplicationError('forbidden', 'Only a person or their delegated agent can override blockers'))
 
-    /** Assignment also excludes other unsettled top-level Runs on the Task. */
+    /**
+     * Starts a Run. A Build returns the Task's unsettled top-level Build as `reused` instead, unless `fresh` asks for a
+     * new one or a review asks for its changes; `alone` refuses it while the Task has any other unsettled top-level Run.
+     */
     const start = (
       input: RunStart & {
         readonly actor: Actor
@@ -1876,7 +1943,26 @@ export const RunOperationsLive = Layer.effect(
             if (schema.required.includes('taskId') && task === undefined && !('taskId' in launch.input))
               return yield* inputMissing(loop, ['taskId'])
 
-            if (task !== undefined && alone) yield* refuseSecondAgent(task)
+            if (task !== undefined) yield* lockTask(task.id)
+
+            // A review's requested changes need a Run started for that review.
+            const reused =
+              task !== undefined &&
+              loop === buildLoopId &&
+              input.fresh !== true &&
+              input.devVersionId === undefined &&
+              input.review === undefined
+                ? yield* reusedBuild(task.id, {
+                    requestedByUserId: input.requestedByUserId,
+                    instead: alone ? 'It must stop before another starts.' : 'Ask fresh to start another.'
+                  })
+                : undefined
+
+            if (task !== undefined && reused !== undefined)
+              return { run: runFromRow(reused), reused: true, task, inferred: inferredOfRun(reused, task) }
+
+            if (alone && task !== undefined)
+              yield* refuseSecondAgent(task, yield* newestUnsettledOn(task.id), input.requestedByUserId)
 
             const run = yield* admit({
               workspaceId: input.workspaceId,
@@ -2647,24 +2733,44 @@ export const RunOperationsLive = Layer.effect(
 
               if (missing.length > 0) return yield* inputMissing(loop, missing)
 
+              const taskId = from.taskId
               const rerun = loop === from.loopId
 
-              return {
-                action: action.id,
-                run: yield* admit({
-                  ...(loop === buildLoopId ? { buildExcept: rerun ? yield* ancestryOf(db, from) : [] } : undefined),
-                  workspaceId: from.workspaceId,
-                  teamId,
-                  loop,
-                  input: launch.input,
-                  ...(from.taskId === null ? undefined : { taskId: from.taskId }),
-                  actor: input.actor,
-                  requestedByUserId: input.requestedByUserId,
-                  overrideBlockers: input.overrideBlockers,
-                  // A rerun of a failed Child Run is its parent's Child Run when that parent awaits it with `childRetried`.
-                  ...(rerun ? { retries: from.id } : undefined)
+              // A Child Run's rerun is its parent's to take, not a second top-level Build.
+              const reuses =
+                taskId !== null && loop === buildLoopId && from.parentRunId === null && input.fresh !== true
+
+              return yield* db.transaction(() =>
+                Effect.gen(function* () {
+                  if (taskId !== null) yield* lockTask(taskId)
+
+                  const reused = reuses
+                    ? yield* reusedBuild(taskId, {
+                        requestedByUserId: input.requestedByUserId,
+                        instead: 'Take it fresh to start another.'
+                      })
+                    : undefined
+
+                  if (reused !== undefined) return { action: action.id, run: runFromRow(reused), reused: true }
+
+                  return {
+                    action: action.id,
+                    run: yield* admit({
+                      ...(loop === buildLoopId ? { buildExcept: rerun ? yield* ancestryOf(db, from) : [] } : undefined),
+                      workspaceId: from.workspaceId,
+                      teamId,
+                      loop,
+                      input: launch.input,
+                      ...(taskId === null ? undefined : { taskId }),
+                      actor: input.actor,
+                      requestedByUserId: input.requestedByUserId,
+                      overrideBlockers: input.overrideBlockers,
+                      // A rerun of a failed Child Run is its parent's Child Run when that parent awaits it with `childRetried`.
+                      ...(rerun ? { retries: from.id } : undefined)
+                    })
+                  }
                 })
-              }
+              )
             }
           }
         })

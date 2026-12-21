@@ -4665,6 +4665,11 @@ function assignTask(client: KitmanEffectClient, command: ParsedCommand) {
     if ((to === undefined) === (loop === undefined))
       return yield* new CliError({ message: 'task assign takes one of --to <person> or --loop <loop>' })
 
+    if (command.flags.fresh === true)
+      return yield* new CliError({
+        message: 'task assign takes no --fresh; start a second Build with kitman run start build <task> --fresh'
+      })
+
     const workspaceId = yield* activeWorkspaceId(command.flags)
     const task = yield* client.getTeamTask(workspaceId, requiredArg(command, 'task'))
 
@@ -4681,7 +4686,13 @@ function assignTask(client: KitmanEffectClient, command: ParsedCommand) {
         ...(yield* blockerOverride(command.flags))
       })
 
-      return yield* json ? printJson(started) : Console.log(`Started Run ${started.run.id} of ${loop} for ${task.key}`)
+      return yield* json
+        ? printJson(started)
+        : Console.log(
+            started.reused === true
+              ? `${task.key} already has Run ${started.run.id} of ${loop} going; no second Run started`
+              : `Started Run ${started.run.id} of ${loop} for ${task.key}`
+          )
     }
 
     const team = yield* client.getTeam(workspaceId, task.team.id)
@@ -6155,7 +6166,9 @@ function runCommand(args: readonly string[]): CliEffect {
       })
 
       yield* print(started, value => [
-        `Started Run ${value.run.id} of ${loop}`,
+        value.reused === true
+          ? `Reused Run ${value.run.id} of ${loop}, already going on its Task; pass --fresh to start another`
+          : `Started Run ${value.run.id} of ${loop}`,
         ...(value.task === undefined ? [] : [`Task ${value.task.taskKey}`]),
         ...(value.run.continuesRunId === undefined
           ? []
@@ -6530,8 +6543,15 @@ function runCommand(args: readonly string[]): CliEffect {
         if (actionId === undefined) return yield* new CliError({ message: 'run action requires an action' })
 
         return yield* print(
-          yield* client.takeRunAction(runId, actionId, yield* blockerOverride(command.flags)),
-          taken => [`${taken.action}: Run ${taken.run.id} ${taken.run.status}`]
+          yield* client.takeRunAction(runId, actionId, {
+            ...(yield* blockerOverride(command.flags)),
+            ...(command.flags.fresh === true ? { fresh: true } : undefined)
+          }),
+          taken => [
+            taken.reused === true
+              ? `${taken.action}: Reused Build ${taken.run.id}, already going on its Task; pass --fresh to start another`
+              : `${taken.action}: Run ${taken.run.id} ${taken.run.status}`
+          ]
         )
       }
 

@@ -1,5 +1,14 @@
 import type { JsonObject } from '@kitman/core/runtime-type'
-import type { ProgramLoopList, Run, RunDisplay, RunStart, RunStartPreview, TaskAgent, TaskRuns } from '@kitman/core'
+import type {
+  ProgramLoopList,
+  Run,
+  RunDisplay,
+  RunStart,
+  RunStarted,
+  RunStartPreview,
+  TaskAgent,
+  TaskRuns
+} from '@kitman/core'
 import { runStatus } from './run-status'
 
 export type StartRunMain = { readonly kind: 'start'; readonly loop: string } | { readonly kind: 'choose' }
@@ -25,6 +34,7 @@ export type LaunchFilled = {
   readonly context?: RunStart['context']
   readonly input?: JsonObject
   readonly overrideBlockers?: boolean
+  readonly fresh?: boolean
 }
 
 /** Without `loop`, the Run starts the Task Type's default Loop. */
@@ -39,6 +49,22 @@ export const taskLaunch = (
   task: taskId,
   ...filled
 })
+
+/** Why a start that reused a Run started no second one. */
+export const reusedDescription = (runId: string) => `Run ${runId} was already working on it, so no second Run started.`
+
+/** What a start's toast says: a Run started, or the one already going on the Task, which no second one joined. */
+export const startedNotice = (
+  loopTitle: string,
+  taskKey: string,
+  started: { readonly run: Pick<RunStarted['run'], 'id'>; readonly reused?: RunStarted['reused'] }
+) =>
+  started.reused === true
+    ? {
+        title: `${loopTitle} is already running on ${taskKey}`,
+        description: reusedDescription(started.run.id)
+      }
+    : { title: `${loopTitle} started for ${taskKey}` }
 
 /** The Loops the menu offers beside the main action, by title. */
 export const otherLoops = (loops: ProgramLoopList['items'], mainLoop: string) =>
