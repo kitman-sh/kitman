@@ -607,6 +607,48 @@ const failureOf = <E>(cause: Cause.Cause<E>) => {
 const messageOf = (error: Error) => error.message.slice(0, 500)
 
 /**
+ * Settles an effect the forge refused as applied when its lookup finds it made anyway: `applied` then, `unread` when
+ * the lookup itself failed, and `absent` otherwise, leaving it unknown.
+ */
+const confirmedAfterRefusal = (
+  ledger: ExternalEffectLedgerValue,
+  effect: ExternalEffect,
+  input: {
+    readonly ownerId: string
+    readonly now: string
+    readonly lookup: Effect.Effect<{ readonly id: string } | null, Error>
+  }
+) =>
+  Effect.gen(function* () {
+    const looked = yield* Effect.exit(input.lookup)
+
+    if (Exit.isFailure(looked)) return 'unread' as const
+    const found = looked.value
+
+    if (found === null) return 'absent' as const
+
+    const unknown = yield* ledger.getEffect(effect.id)
+
+    const reservation = yield* ledger.beginEffectReconciliation({
+      effectId: effect.id,
+      ownerId: input.ownerId,
+      now: input.now,
+      leaseDurationSeconds: 30
+    })
+
+    const reconciled = yield* settleReconciledExternalEffect(ledger, {
+      effect: unknown,
+      reservation,
+      now: input.now,
+      classification: 'found_same',
+      observation: found,
+      safeData: { id: found.id }
+    })
+
+    return reconciled.disposition === 'reconciled_applied' ? ('applied' as const) : ('absent' as const)
+  }).pipe(Effect.orElseSucceed(() => 'absent' as const))
+
+/**
  * Drives one effect through the ledger. An applied effect is not made again, and one whose outcome is unknown is
  * looked up by its marker before it is retried.
  */
@@ -618,6 +660,8 @@ const throughLedger = (
     readonly now: string
     readonly execute: Effect.Effect<{ readonly id: string }, Error>
     readonly lookup: Effect.Effect<{ readonly id: string } | null, Error>
+    /** The forge can refuse a write it made, as GitLab answers 403 or 405 to a merge that landed. */
+    readonly lookupRefused?: boolean
   }
 ): Effect.Effect<Performed, Error> =>
   Effect.gen(function* () {
@@ -697,7 +741,13 @@ const throughLedger = (
         safeData: { message }
       })
 
-      return rejection(error) ? { rejected: message } : { unknown: message, recorded: true }
+      if (!rejection(error)) return { unknown: message, recorded: true }
+
+      const confirmed = input.lookupRefused === true ? yield* confirmedAfterRefusal(ledger, effect, input) : 'absent'
+
+      if (confirmed === 'applied') return 'applied'
+
+      return confirmed === 'unread' ? { unknown: message, recorded: true } : { rejected: message }
     }
 
     yield* settleExecutedExternalEffect(ledger, {
@@ -1291,7 +1341,8 @@ export const HostEffectsLive = Layer.effect(
               return { id: merged.status === 'merged' ? merged.revision : merged.status }
             }
           ),
-          lookup: Effect.map(writer.findMerge({ number }), found => (found === null ? null : { id: found.revision }))
+          lookup: Effect.map(writer.findMerge({ number }), found => (found === null ? null : { id: found.revision })),
+          lookupRefused: true
         })
 
         if (performed !== 'applied')

@@ -818,6 +818,61 @@ describe('DeliveryForge on GitLab', () => {
         })
     )
 
+    /**
+     * A merge request level with `main` that GitLab merges as `C` and still answers the merge call with `status`, as it
+     * did for two ticket merges into one integration branch at once; `lands` false refuses without merging.
+     */
+    const landedThenRefused = (status: number, lands = true) => {
+      let merged = false
+
+      return (request: Sent) => {
+        if (at(request, '/merge_requests/7/merge') || at(request, '/merge_requests/7/rebase')) {
+          merged ||= lands && request.url.pathname.endsWith('/merge')
+
+          return response({ message: `${status} Refused` }, status)
+        }
+
+        if (at(request, ''))
+          return { id: 42, path_with_namespace: 'group/kitman', merge_method: 'merge', squash_option: 'never' }
+
+        return (
+          branches({ main: merged ? C : A })(request) ??
+          (at(request, '/merge_requests/7')
+            ? mergeRequest(
+                merged
+                  ? { ...unmarked, state: 'merged', merge_commit_sha: C, detailed_merge_status: 'not_open' }
+                  : { ...unmarked, detailed_merge_status: lands ? 'mergeable' : 'conflict', has_conflicts: !lands }
+              )
+            : undefined)
+        )
+      }
+    }
+
+    // KIT-1060
+    it.live('takes a merge GitLab made and then refused with 403 or 405 as merged, rebasing or not', () =>
+      Effect.gen(function* () {
+        for (const status of [403, 405])
+          for (const rebase of [false, true]) {
+            const { forge, sent } = gitlab(landedThenRefused(status))
+
+            expect(yield* mergeOn(forge, '7', B, rebase, { pause: 0, attempts: 3 })).toEqual({
+              status: 'merged',
+              revision: C
+            })
+            expect(puts(sent).filter(path => path.endsWith('/merge'))).toHaveLength(1)
+          }
+      })
+    )
+
+    it.live('still hands a merge GitLab refused with 405 and did not make back as a conflict', () =>
+      Effect.gen(function* () {
+        expect(yield* mergeOn(gitlab(landedThenRefused(405, false)).forge, '7', B, false, { pause: 0 })).toEqual({
+          status: 'conflict',
+          reason: 'conflicts'
+        })
+      })
+    )
+
     it.live('merges a ticket a person rebased before the Run resumed, once it is the checked head replayed', () =>
       Effect.gen(function* () {
         const { forge, sent } = gitlab(behind({ ...unmarked, rebased: true }))

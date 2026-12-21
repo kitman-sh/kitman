@@ -137,6 +137,12 @@ interface ForgeBehaviour {
   unavailable: boolean
   lookupStatus: number | undefined
   refuseMerge: boolean
+  /** GitLab merges the ChangeRequest, then answers the merge call with this HTTP status. */
+  refuseLandedMerge: number | undefined
+  /** GitLab answers the merge call with this HTTP status without merging. */
+  refuseMergeWith: number | undefined
+  /** Reading whether a ChangeRequest merged fails, as when GitLab is briefly down. */
+  unreadableMerge: boolean
   repositoryId: string
   /** Another Run opens the same ChangeRequest just before the next open, which GitLab then refuses. */
   racedOpen: boolean
@@ -172,6 +178,9 @@ const forge = () => {
     /** The HTTP status GitLab answers ChangeRequest lookups with, as behind its proxy while it is down. */
     lookupStatus: undefined,
     refuseMerge: false,
+    refuseLandedMerge: undefined,
+    refuseMergeWith: undefined,
+    unreadableMerge: false,
     repositoryId: forgeRepositoryId,
     racedOpen: false
   }
@@ -423,9 +432,17 @@ const forge = () => {
       }),
     includes: input => Effect.sync(() => branches.get(input.source) === branches.get(input.target)),
     merge: input =>
-      Effect.suspend((): Effect.Effect<MergeOutcome, TestFailure> => {
+      Effect.suspend((): Effect.Effect<MergeOutcome, TestFailure | ForgeProviderError> => {
         if (behaviour.refuseMerge)
           return Effect.fail(new TestFailure({ message: 'GITLAB_HTTP_422: GitLab refused it' }))
+
+        if (behaviour.refuseMergeWith !== undefined)
+          return Effect.fail(
+            new ForgeProviderError(
+              `GITLAB_HTTP_${behaviour.refuseMergeWith}`,
+              `GitLab rejected the delivery operation (${behaviour.refuseMergeWith})`
+            )
+          )
 
         if (behaviour.loseResponse)
           return Effect.fail(new TestFailure({ message: 'The connection closed before GitLab answered' }))
@@ -450,6 +467,14 @@ const forge = () => {
         branches.set(request.targetBranch, revision)
         merged.set(input.number, revision)
 
+        if (behaviour.refuseLandedMerge !== undefined)
+          return Effect.fail(
+            new ForgeProviderError(
+              `GITLAB_HTTP_${behaviour.refuseLandedMerge}`,
+              `GitLab rejected the delivery operation (${behaviour.refuseLandedMerge})`
+            )
+          )
+
         return Effect.succeed({
           status: 'merged' as const,
           revision,
@@ -457,10 +482,12 @@ const forge = () => {
         })
       }),
     findMerge: input =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
+        if (behaviour.unreadableMerge)
+          return Effect.fail(new TestFailure({ message: 'GitLab did not answer the ChangeRequest read' }))
         const revision = merged.get(input.number)
 
-        return revision === undefined ? null : { revision }
+        return Effect.succeed(revision === undefined ? null : { revision })
       }),
     pipeline: input =>
       Effect.sync(() => {
@@ -3548,6 +3575,91 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       yield* run(Effect.flatMap(KitmanDb, db => renewEffectWindows(db, runId, 'merge_change_request', [step], now)))
 
       expect(yield* merge).toEqual(Exit.succeed({ status: 'merged', revision: `develop-merged-${opened?.number}` }))
+    })
+  )
+
+  // KIT-1060: GitLab merged a ticket's ChangeRequest and still answered the merge call with 403.
+  it.effect('takes a merge the forge made and then refused with 403 or 405 as merged', () =>
+    Effect.gen(function* () {
+      for (const status of [403, 405]) {
+        const builds = yield* build()
+        const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+        const { lease } = yield* plan()
+        const number = opened?.number ?? ''
+
+        host.behaviour.refuseLandedMerge = status
+
+        const merged = yield* run(
+          Effect.exit(
+            Effect.flatMap(HostEffects, effects =>
+              effects.merge(lease, { step: `merge:landed:${status}`, changeRequestId: opened?.id ?? '' })
+            )
+          )
+        )
+
+        host.behaviour.refuseLandedMerge = undefined
+
+        expect(merged).toEqual(Exit.succeed({ status: 'merged', revision: host.merged.get(number) }))
+        expect(
+          yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .select({ status: changeRequests.status })
+                .from(changeRequests)
+                .where(eq(changeRequests.id, opened?.id ?? ''))
+            )
+          )
+        ).toEqual([{ status: 'merged' }])
+      }
+    })
+  )
+
+  it.effect('fails a merge the forge refused with 403 or 405 and did not make, with its refusal', () =>
+    Effect.gen(function* () {
+      for (const status of [403, 405]) {
+        const builds = yield* build()
+        const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+        const { lease } = yield* plan()
+
+        host.behaviour.refuseMergeWith = status
+
+        const refused = yield* run(
+          Effect.flip(
+            Effect.flatMap(HostEffects, effects =>
+              effects.merge(lease, { step: `merge:refused:${status}`, changeRequestId: opened?.id ?? '' })
+            )
+          )
+        )
+
+        host.behaviour.refuseMergeWith = undefined
+
+        expect(refused.message).toContain(`GITLAB_HTTP_${status}`)
+        expect(refused).not.toMatchObject({ code: 'effect_unconfirmed' })
+        expect(host.merged.has(opened?.number ?? '')).toBe(false)
+      }
+    })
+  )
+
+  it.effect('leaves a refused merge unconfirmed while it cannot read whether the forge made it', () =>
+    Effect.gen(function* () {
+      const builds = yield* build()
+      const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+      const { lease } = yield* plan()
+
+      host.behaviour.refuseLandedMerge = 403
+      host.behaviour.unreadableMerge = true
+
+      const merge = Effect.flatMap(HostEffects, effects =>
+        effects.merge(lease, { step: 'merge:unread', changeRequestId: opened?.id ?? '' })
+      )
+
+      const unread = yield* run(Effect.flip(merge))
+
+      host.behaviour.refuseLandedMerge = undefined
+      host.behaviour.unreadableMerge = false
+
+      expect(unread).toMatchObject({ code: 'effect_unconfirmed', recordedUnknown: true })
+      expect(yield* run(merge)).toEqual({ status: 'merged', revision: host.merged.get(opened?.number ?? '') })
     })
   )
 
