@@ -534,6 +534,17 @@
                     }
                   ]
                 },
+                "priority": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": ["none", "urgent", "high", "medium", "low"]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "hold": {
                   "type": "boolean"
                 }

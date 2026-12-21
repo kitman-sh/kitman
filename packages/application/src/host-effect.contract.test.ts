@@ -1948,6 +1948,101 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     })
   )
 
+  it.effect("gives a plan's Tasks the plan Task's priority unless a ticket names its own", () =>
+    Effect.gen(function* () {
+      const { lease } = yield* plan()
+
+      yield* run(Effect.flatMap(KitmanDb, db => db.update(tasks).set({ priority: 1 }).where(eq(tasks.id, taskId))))
+
+      const made = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.createPlanTasks(lease, [
+            { key: 'urgent-api', title: 'Add the SSO API', body: '', acceptanceCriteria: [], blockedBy: [] },
+            {
+              key: 'low-docs',
+              title: 'Document SSO',
+              body: '',
+              acceptanceCriteria: [],
+              blockedBy: [],
+              priority: 'low'
+            },
+            { key: 'none-spike', title: 'Spike', body: '', acceptanceCriteria: [], blockedBy: [], priority: 'none' }
+          ])
+        )
+      )
+
+      const rows = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({ id: tasks.id, priority: tasks.priority })
+            .from(tasks)
+            .where(
+              inArray(
+                tasks.id,
+                made.map(entry => entry.taskId)
+              )
+            )
+        )
+      )
+
+      const priorityOf = (key: string) =>
+        rows.find(row => row.id === made.find(entry => entry.key === key)?.taskId)?.priority
+
+      expect([priorityOf('urgent-api'), priorityOf('low-docs'), priorityOf('none-spike')]).toEqual([1, 4, 0])
+    }).pipe(
+      Effect.ensuring(
+        run(Effect.flatMap(KitmanDb, db => db.update(tasks).set({ priority: 0 }).where(eq(tasks.id, taskId)))).pipe(
+          Effect.orDie
+        )
+      )
+    )
+  )
+
+  it.effect("gives a plan's Tasks no priority when its Run has no Task", () =>
+    Effect.gen(function* () {
+      const { lease, runId } = yield* plan()
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.gen(function* () {
+            yield* db.update(tasks).set({ priority: 1 }).where(eq(tasks.id, taskId))
+            yield* db.update(runs).set({ taskId: null }).where(eq(runs.id, runId))
+          })
+        )
+      )
+
+      const made = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.createPlanTasks(lease, [
+            { key: 'mission-api', title: 'Add the SSO API', body: '', acceptanceCriteria: [], blockedBy: [] }
+          ])
+        )
+      )
+
+      expect(
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({ priority: tasks.priority })
+              .from(tasks)
+              .where(
+                inArray(
+                  tasks.id,
+                  made.map(entry => entry.taskId)
+                )
+              )
+          )
+        )
+      ).toEqual([{ priority: 0 }])
+    }).pipe(
+      Effect.ensuring(
+        run(Effect.flatMap(KitmanDb, db => db.update(tasks).set({ priority: 0 }).where(eq(tasks.id, taskId)))).pipe(
+          Effect.orDie
+        )
+      )
+    )
+  )
+
   it.effect("files an alert in the Team whose Run it is, not the requester's usual Team", () =>
     Effect.gen(function* () {
       const opsTeam = `${id}-oncall`

@@ -21,7 +21,17 @@ import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import { ApplicationError } from '../errors'
 import type { Transaction } from '../program-journal'
-import { priorityValue, MilestoneId, MissionId, TaskId, TeamId, UserId, WorkflowStateId } from '@kitman/tasks/domain'
+import {
+  priorityFromValue,
+  priorityValue,
+  type Priority,
+  MilestoneId,
+  MissionId,
+  TaskId,
+  TeamId,
+  UserId,
+  WorkflowStateId
+} from '@kitman/tasks/domain'
 import { allRead, readersOf } from '../release-trigger'
 import { splitKind, splitOffsOf } from '../split-offs'
 import { postRunNote } from './artifacts'
@@ -51,6 +61,8 @@ export interface PlanTasksStore {
       readonly repoBindingId?: string
       /** Files the Task in Backlog, never picked up. */
       readonly hold?: boolean
+      /** The plan Task's priority when left out. */
+      readonly priority?: Priority | undefined
     }[],
     /** The Project the Tasks land in; the Project of the Run's Task when left out. */
     projectId?: string,
@@ -1056,7 +1068,16 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
                 `Team ${home.teamId} has no Backlog or Triage state to hold a held ticket in`
               )
 
-            for (const ticket of missing)
+            const [planTask] =
+              run.taskId === null
+                ? []
+                : yield* tx.select({ priority: tasks.priority }).from(tasks).where(eq(tasks.id, run.taskId)).limit(1)
+
+            const planPriority = planTask === undefined ? 'none' : priorityFromValue(planTask.priority)
+
+            for (const ticket of missing) {
+              const priority = ticket.priority ?? planPriority
+
               yield* taskCommands.create({
                 workspaceId: run.workspaceId,
                 teamId: home.teamId,
@@ -1067,6 +1088,7 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
                 ...(ticket.outOfScope === undefined ? undefined : { outOfScope: ticket.outOfScope }),
                 ...(ticket.domain === undefined ? undefined : { domain: ticket.domain }),
                 ...(ticket.outcome === undefined ? undefined : { outcome: ticket.outcome }),
+                ...(priority === 'none' ? undefined : { priority }),
                 ...(project === undefined ? undefined : { projectId: MissionId.make(project) }),
                 ...(held(ticket) && holding !== undefined ? { stateId: WorkflowStateId.make(holding.id) } : undefined),
                 ...(ticket.repoBindingId !== undefined && repositories.has(ticket.repoBindingId)
@@ -1083,6 +1105,7 @@ export const planTasksStore = ({ db, taskCommands, missionGate }: StoreContext):
                 ...(RuntimeType.isString(launcher) ? { launchedBy: UserId.make(launcher) } : undefined),
                 launching: true
               })
+            }
           }
 
           const made = yield* madeFromTickets()

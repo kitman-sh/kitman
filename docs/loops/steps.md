@@ -85,7 +85,7 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `tickets` | `({ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain? })[]` | yes |  |
+| `tickets` | `({ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain?, priority? })[]` | yes |  |
 | `missionId` | `string` | no | The Mission the Tasks are in. |
 
 | Outcome | Kind | Carries |
@@ -1490,7 +1490,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `tickets` | `({ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain? })[]` | yes |  |
+| `tickets` | `({ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain?, priority? })[]` | yes |  |
 | `revision` | `number` | yes |  |
 | `missionId` | `string` | no | The Mission the Tasks land in. |
 | `afterMerge` | `string[]` | no | Outcomes only visible once the work merges, which the Mission's gate Task gains as criteria. |
@@ -1506,7 +1506,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain? }` | yes |  |
+| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain?, priority? }` | yes |  |
 | `head` | `{ repoBindingId, branch, revision, created? }` | yes | The integration branch and head it builds from. |
 | `taskId` | `string` | no | The ticket's Task; none when it got none. |
 | `steer` | `string` | no | A person's words for a retry of a failed ticket. |
@@ -1543,7 +1543,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain? }` | yes |  |
+| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain?, priority? }` | yes |  |
 | `head` | `{ repoBindingId, branch, revision, created? }` | yes | The integration branch and head it builds from. |
 | `taskId` | `string` | no | The ticket's Task; none when it got none. |
 | `steer` | `string` | no | A person's words for a retry of a failed ticket. |
@@ -1579,7 +1579,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain? }` | yes |  |
+| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain?, priority? }` | yes |  |
 | `failure` | `Failed` | yes |  |
 | `repoBindingId` | `string` | no | The ticket's RepoBinding; the Team's default when left out. |
 | `taskId` | `string` | no | The ticket's Task; none when it got none. |

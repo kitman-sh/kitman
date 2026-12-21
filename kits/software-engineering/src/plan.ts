@@ -372,14 +372,15 @@ const storePlan = (
       kind: 'plan_tickets',
       title: `Tickets for ${plan.title}`,
       text: plan.tickets.map(ticketText).join('\n\n'),
-      data: plan.tickets.map(({ repoBindingId, outcome, domain, ...ticket }) => ({
+      data: plan.tickets.map(({ repoBindingId, outcome, domain, priority, ...ticket }) => ({
         ...ticket,
         acceptanceCriteria: [...ticket.acceptanceCriteria],
         blockedBy: [...ticket.blockedBy],
         outOfScope: [...ticket.outOfScope],
         ...(repoBindingId === undefined ? undefined : { repoBindingId }),
         ...(outcome === undefined ? undefined : { outcome }),
-        ...(domain === undefined ? undefined : { domain })
+        ...(domain === undefined ? undefined : { domain }),
+        ...(priority === undefined ? undefined : { priority })
       }))
     })
     yield* artifact('document', {
