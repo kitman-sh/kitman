@@ -223,6 +223,96 @@ describe('runDisplay', () => {
     })
   })
 
+  describe('a running Run waiting on a Child Run', () => {
+    const place = (position: number): Extract<RunWaiting, { readonly kind: 'queue' }> => ({
+      kind: 'queue',
+      name: 'pin',
+      workUnitId: `pin-${position}`,
+      rank: 'in_progress',
+      position,
+      reason: 'behind 1 Run already in progress'
+    })
+
+    const waitsOn = (...names: readonly string[]): RunWaiting[] =>
+      names.map(name => ({ kind: 'child', name, runId: `child-${name}` }))
+
+    test("is queued, with the Child Run's place, when the Child Run waits for a Runner slot", () => {
+      expect(
+        runDisplay(
+          input(run('running'), {
+            children: [child('review', 'running')],
+            waiting: waitsOn('review'),
+            queuedChildren: new Map([['child-review', [place(10)]]])
+          })
+        )
+      ).toEqual({
+        state: 'queued',
+        retried: false,
+        summary: '#10 in the queue, behind 1 Run already in progress; In review'
+      })
+    })
+
+    test('names the first place of its queued Child Runs and its own', () => {
+      expect(
+        runDisplay(
+          input(run('running'), {
+            steps: [step('pin', 'waiting')],
+            waiting: [...waitsOn('review', 'judge'), { kind: 'step', name: 'pin', stepAttemptId: 'pin-12' }, place(12)],
+            queuedChildren: new Map([
+              ['child-review', [place(10)]],
+              ['child-judge', [place(4)]]
+            ])
+          })
+        )
+      ).toMatchObject({
+        state: 'queued',
+        summary: '#4 in the queue, behind 1 Run already in progress; In review, judge, pin'
+      })
+    })
+
+    test('is running, and still names the place, while another Child Run it waits on is not queued', () => {
+      expect(
+        runDisplay(
+          input(run('running'), {
+            waiting: waitsOn('review', 'judge'),
+            queuedChildren: new Map([['child-review', [place(10)]]])
+          })
+        )
+      ).toEqual({
+        state: 'running',
+        retried: false,
+        summary: 'In review, judge; #10 in the queue, behind 1 Run already in progress'
+      })
+    })
+
+    test('is running, and still names the place, while its own work moves or it waits on more than a slot', () => {
+      const queuedChildren = new Map([['child-review', [place(10)]]])
+      const placed = expect.stringMatching(/^In .*review.*; #10 in the queue, behind 1 Run already in progress$/)
+
+      expect(
+        runDisplay(input(run('running'), { waiting: waitsOn('review'), queuedChildren, working: true }))
+      ).toMatchObject({ state: 'running', summary: placed })
+
+      expect(
+        runDisplay(
+          input(run('running'), { steps: [step('fix', 'running')], waiting: waitsOn('review'), queuedChildren })
+        )
+      ).toMatchObject({ state: 'running', summary: placed })
+
+      expect(
+        runDisplay(
+          input(run('running'), {
+            waiting: [
+              ...waitsOn('review'),
+              { kind: 'event', name: 'ci', event: 'pipeline.finished', timesOutAt: '2026-10-09T12:00:00.000Z' }
+            ],
+            queuedChildren
+          })
+        )
+      ).toMatchObject({ state: 'running', summary: placed })
+    })
+  })
+
   test('a Run whose queued work no online Runner can run says so and why, ahead of its other places', () => {
     expect(
       runDisplay(

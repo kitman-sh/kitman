@@ -26,7 +26,7 @@ import { and, asc, count, desc, eq, exists, gt, inArray, isNotNull, isNull, lte,
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
-import { attachedWork, leaseHolderServes, unpausedRun } from '../runner-eligibility'
+import { attachedWork, leaseHolderServes, resolvesRevisions, runsBesideSlots, unpausedRun } from '../runner-eligibility'
 import { KitmanDb, type KitmanDbValue } from '../db'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { servedProtocolVersions } from '../kit.store'
@@ -137,7 +137,7 @@ export const noLease = {
 } as const
 
 /**
- * Whether the RunnerReplica can take another lease, counted from the leases it holds now. The lock on its row makes
+ * Whether the RunnerReplica can take another lease, counted from the leases that hold its slots now. The lock on its row makes
  * claims racing on its slots count one at a time, so call this before choosing a Work Unit to lease.
  */
 export const replicaHasRoom = (tx: Transaction, runnerReplicaId: string, now: Date) =>
@@ -163,7 +163,8 @@ export const replicaHasRoom = (tx: Transaction, runnerReplicaId: string, now: Da
           sql`${workUnits.status} = 'active'`,
           isNotNull(workUnits.leaseId),
           eq(workUnits.leaseRunnerReplicaId, runnerReplicaId),
-          gt(workUnits.leaseExpiresAt, now)
+          gt(workUnits.leaseExpiresAt, now),
+          not(runsBesideSlots(workUnits.id, workUnits.leaseRunnerReplicaId))
         )
       )
 
@@ -409,8 +410,8 @@ export const queuedForSlot = (unit: string, run: string, now: Date) => {
 
 /**
  * `QueueThroughput.queued` in SQL: the Work Unit's Workspace's live Work Units queued for a slot at `now` no later
- * than it (excluding paused Runs, completed Runs' Judgements, and agent Steps parked on an open Question) that every
- * reader of the Work Unit may read.
+ * than it (excluding paused Runs, completed Runs' Judgements, agent Steps parked on an open Question, and other
+ * `resolveRevisions` Steps, which need no slot) that every reader of the Work Unit may read.
  */
 export const claimQueued = (now: Date) =>
   sql<number>`(
@@ -419,12 +420,13 @@ export const claimQueued = (now: Date) =>
   WHERE queued.workspace_id = ${workUnits.workspaceId}
     AND ${queuedForSlot('queued', 'queued_run', now)}
     AND queued.created_at <= ${workUnits.createdAt}
+    AND (queued.id = ${workUnits.id} OR NOT ${resolvesRevisions(sql`queued.id`)})
     AND ${runReadByEveryReaderOf('queued_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
 )`.mapWith(Number)
 
 /**
- * `QueueThroughput.served` in SQL: the Work Unit's Workspace's Work Units settled in the window before `now` that
- * every reader of the Work Unit may read.
+ * `QueueThroughput.served` in SQL: the Work Unit's Workspace's Work Units that held a slot and settled in the window
+ * before `now`, that every reader of the Work Unit may read.
  */
 export const claimServed = (now: Date) =>
   sql<number>`(
@@ -433,6 +435,7 @@ export const claimServed = (now: Date) =>
   WHERE served.workspace_id = ${workUnits.workspaceId} AND served.status IN ('completed', 'failed')
     AND served.settled_at > ${now.toISOString()}::timestamp - make_interval(hours => ${sql.raw(String(ThroughputWindowHours))})
     AND served.settled_at <= ${now.toISOString()}::timestamp
+    AND NOT ${resolvesRevisions(sql`served.id`)}
     AND ${runReadByEveryReaderOf('served_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
 )`.mapWith(Number)
 
@@ -446,6 +449,7 @@ export const claimLatestOverdue = (now: Date) =>
   JOIN ${runs} AS recorded_run ON recorded_run.id = recorded.run_id
   WHERE recorded.workspace_id = ${workUnits.workspaceId}
     AND recorded.overdue_since IS NOT NULL
+    AND NOT ${resolvesRevisions(sql`recorded.id`)}
     AND ${queuedForSlot('recorded', 'recorded_run', now)}
     AND ${runReadByEveryReaderOf('recorded_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
 )`.mapWith(workUnits.createdAt)

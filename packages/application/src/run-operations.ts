@@ -138,6 +138,7 @@ import {
   readableQuestions,
   runDisplays,
   runsBelow,
+  slotWaitsOf,
   stepFallback,
   stepsOf,
   unsettledBelow,
@@ -2302,6 +2303,7 @@ export const RunOperationsLive = Layer.effect(
             waiting,
             claimed,
             runnerOnline,
+            slotWaitOf,
             graph,
             header
           } = yield* Effect.all(
@@ -2367,6 +2369,7 @@ export const RunOperationsLive = Layer.effect(
                 .limit(1)
                 .pipe(Effect.map(leased => leased.length > 0)),
               runnerOnline: Effect.flatMap(currentDate, now => eligibleRunnerOnline(db, run, now)),
+              slotWaitOf: Effect.flatMap(currentDate, now => slotWaitsOf(db, store, [runId], now)),
               graph: Effect.flatMap(currentDate, now => runGraphOf(db, store, run, now)),
               header: runHeaderOf(db, run)
             },
@@ -2444,14 +2447,17 @@ export const RunOperationsLive = Layer.effect(
           const tokensWithChildRuns = tokenTotal([runTokens, descendants.tokens])
 
           const asksBelow = below.get(runId) ?? []
+          const slotWait = slotWaitOf(runId)
 
           return {
             ...shown,
             questionsBelow: asksBelow,
+            queuedBelow: [...slotWait.queuedChildren.values()].flat(),
             runsBelow: descendants.runs,
             header,
             display: runDisplay({
               ...shown,
+              ...slotWait,
               claimed,
               runnerOnline,
               failedChecks: failedChecks.map(check => check.step),

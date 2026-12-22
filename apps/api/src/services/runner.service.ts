@@ -156,7 +156,7 @@ import {
   runVerifications,
   tasks
 } from '@kitman/db'
-import { and, asc, desc, eq, exists, gt, inArray, isNotNull, ne, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, ne, not, or, sql, type SQL } from 'drizzle-orm'
 import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
 import * as Deferred from 'effect/Deferred'
@@ -224,6 +224,7 @@ import {
   stepAttemptFromRow,
   drainWaits,
   notifyRunnerPeople as notifyRunnerPeopleOf,
+  runsBesideSlots,
   runsHeldBy,
   stepAttemptSummaryColumns,
   workspaceReleaseChannel
@@ -2737,6 +2738,8 @@ export const RunnerServiceLive = Layer.effect(
           },
           measures: runner.capabilities.measure === true,
           resolves: runner.capabilities.resolve === true,
+          /** Its slots' claims take a `resolveRevisions` Step; a Runner that resolves beside its slots claims it apart. */
+          slotsResolve: runner.capabilities.resolve === true && runner.capabilities.resolveBesideSlots !== true,
           deploys: runner.capabilities.deploy === true,
           readsVersions: runner.capabilities.versions === true,
           compares: runner.capabilities.compare === true,
@@ -2920,7 +2923,14 @@ export const RunnerServiceLive = Layer.effect(
             .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
             .innerJoin(runRecords, eq(runRecords.id, runVerifications.runId))
             .leftJoin(tasks, eq(tasks.id, runRecords.taskId))
-            .where(and(leasedNow, eq(workUnits.kind, 'verification'), eq(runVerifications.status, 'waiting')))
+            .where(
+              and(
+                leasedNow,
+                eq(workUnits.kind, 'verification'),
+                eq(runVerifications.status, 'waiting'),
+                not(runsBesideSlots(workUnits.id, workUnits.leaseRunnerReplicaId))
+              )
+            )
             .orderBy(asc(runVerifications.createdAt), asc(runVerifications.id))
 
           const runnerOf = new Map(replicaRows.map(replica => [replica.id, replica.runnerId]))
@@ -4503,13 +4513,17 @@ export const RunnerServiceLive = Layer.effect(
             reach,
             capabilities,
             measures,
-            resolves,
+            resolves: canResolve,
+            slotsResolve,
             deploys,
             readsVersions,
             compares,
             runsCommands,
             readsProfiles
           } = yield* claimantOf(runnerRow, input.teamId)
+
+          const resolveOnly = input.resolveOnly === true
+          const resolves = resolveOnly ? canResolve : slotsResolve
 
           if (programs !== undefined) {
             const claimant = {
@@ -4519,6 +4533,7 @@ export const RunnerServiceLive = Layer.effect(
               capacitySlot: input.capacitySlot,
               idempotencyKey: input.idempotencyKey,
               ...(input.heldOnly === true ? { heldOnly: true } : undefined),
+              ...(resolveOnly ? { resolveOnly } : undefined),
               ...(input.leaseDurationSeconds === undefined
                 ? undefined
                 : { leaseDurationSeconds: input.leaseDurationSeconds })
@@ -4631,7 +4646,7 @@ export const RunnerServiceLive = Layer.effect(
                   reach,
                   capabilities,
                   measures,
-                  resolves,
+                  slotsResolve,
                   deploys,
                   readsVersions,
                   compares,
@@ -4641,7 +4656,7 @@ export const RunnerServiceLive = Layer.effect(
                   ...reach,
                   ...capabilities,
                   measures,
-                  resolves,
+                  resolves: slotsResolve,
                   deploys,
                   readsVersions,
                   compares,

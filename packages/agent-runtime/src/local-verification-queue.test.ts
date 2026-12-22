@@ -11,8 +11,11 @@ import * as Exit from 'effect/Exit'
 import * as Schedule from 'effect/Schedule'
 import * as FileSystem from 'effect/FileSystem'
 import * as Scope from 'effect/Scope'
+import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import { runCommand } from './command'
 import { listening, portOf } from './half-close.test-support'
 import {
+  defaultLocalVerificationExecutor,
   localVerificationQueueClient,
   makeLocalVerificationQueue,
   startLocalVerificationQueueServer,
@@ -373,6 +376,51 @@ describe.skipIf(!unixSocketsAllowed)('the local verification queue on a Unix soc
       )
 
       expect(oversized.status).toBe(413)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('kitman verify run on a check that needs a Postgres', () => {
+  it.live("starts the Postgres in the Runner's slice", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+      const checkout = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-postgres-' })
+      const dockerRuns: (readonly string[])[] = []
+
+      yield* fs.writeFileString(
+        `${checkout}/package.json`,
+        '{ "name": "verify-fixture", "workspaces": ["fixture"], "scripts": { "test": "true" } }'
+      )
+      yield* fs.makeDirectory(`${checkout}/fixture`)
+      yield* fs.writeFileString(`${checkout}/fixture/package.json`, '{ "name": "fixture" }')
+      yield* fs.writeFileString(
+        `${checkout}/bun.lock`,
+        '{ "lockfileVersion": 2, "configVersion": 1, "workspaces": { "": { "name": "verify-fixture" }, "fixture": { "name": "fixture" } }, "packages": { "fixture": ["fixture@workspace:fixture"] } }'
+      )
+      yield* fs.makeDirectory(`${checkout}/.kitman`)
+      yield* fs.writeFileString(`${checkout}/.kitman/checks.json`, '{ "services": ["postgres"], "checks": ["test"] }')
+      yield* runCommand('git', ['-C', checkout, 'init', '--initial-branch', 'main'])
+
+      // Every docker command fails, so the Postgres stops at its `docker run`.
+      const withoutDocker = ChildProcessSpawner.make(command => {
+        if (!ChildProcess.isStandardCommand(command) || command.command !== 'docker') return spawner.spawn(command)
+
+        if (command.args[0] === 'run') dockerRuns.push(command.args.map(String))
+
+        return spawner.spawn(ChildProcess.make('false', []))
+      })
+
+      yield* defaultLocalVerificationExecutor({
+        platform: effect =>
+          effect.pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, withoutDocker),
+            Effect.provide(BunServices.layer)
+          ),
+        cgroupParent: Effect.succeed('kitman-runner.slice')
+      })({ input: { checkout }, onCheck: () => Effect.void, onOutput: () => Effect.void }).pipe(Effect.exit)
+
+      expect(dockerRuns).toEqual([expect.arrayContaining(['--cgroup-parent', 'kitman-runner.slice'])])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

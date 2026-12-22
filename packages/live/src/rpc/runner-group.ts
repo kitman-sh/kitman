@@ -429,7 +429,7 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       extra: Schema.optionalKey(Schema.Array(ApprovedCheck)),
       /** Runs a check again whose evidence at the tree failed, rather than reusing that failure; passed evidence is still reused. */
       rerunFailed: Schema.optionalKey(Schema.Boolean),
-      /** Runs with no other Verification beside it on its Runner process. */
+      /** Runs with no other Verification but `resolveRevisions` beside it on its Runner process. */
       isolated: Schema.optionalKey(Schema.Boolean),
       /** A benchmark against `base` (the Run's base branch head when left out) in place of checks. */
       measure: Schema.optionalKey(

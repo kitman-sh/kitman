@@ -180,6 +180,21 @@ describe('host-pressure', () => {
     expect(externalCpuShare(before, { busyTicks: 3400, totalTicks: 6400, runnerUsec: 0 })).toBeUndefined()
   })
 
+  it("counts the CPU time of the Runner's containers under a root Docker daemon as its own", () => {
+    const before = { busyTicks: 1000, totalTicks: 4000, runnerUsec: 5_000_000, containersUsec: 1_000_000 }
+    const after = { busyTicks: 3400, totalTicks: 6400, runnerUsec: 5_000_000 }
+
+    // 2400 of 2400 ticks busy, 1800 of them the containers' (18 s of CPU time).
+    expect(externalCpuShare(before, { ...after, containersUsec: 19_000_000 })).toBe(0.25)
+    // Its first container started since the last sample.
+    expect(externalCpuShare({ ...before, containersUsec: undefined }, { ...after, containersUsec: 18_000_000 })).toBe(
+      0.25
+    )
+    // Their slice went, or started its counter again: no reading rather than one that blames other processes.
+    expect(externalCpuShare(before, after)).toBeUndefined()
+    expect(externalCpuShare(before, { ...after, containersUsec: 0 })).toBeUndefined()
+  })
+
   it('throttles checks to one while other processes contend for the CPU, lifts when they ease, and never holds agent Steps', () => {
     const cpu = (busyTicks: number, totalTicks: number, runnerUsec: number) => ({ busyTicks, totalTicks, runnerUsec })
     const contended = { avg10: 35, avg60: 20, avg300: 5 }
@@ -276,7 +291,7 @@ describe('host-pressure', () => {
     expect(readHostPressureSample({ platform: 'darwin', read }).cpuPsi).toBeUndefined()
   })
 
-  it('finds the Runner slice outside it from the user manager it runs under', () => {
+  it("finds the Runner slice outside it from the user manager it runs under, and its containers' in the system slice", () => {
     const slice = runnerSliceName('runner-1')
 
     const read = (path: string) =>
@@ -284,14 +299,17 @@ describe('host-pressure', () => {
         ? '0::/user.slice/user-1000.slice/user@1000.service/app.slice/kitman-runner.service\n'
         : path === `/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/${slice}/cpu.stat`
           ? 'usage_usec 42\n'
-          : path === '/proc/stat'
-            ? 'cpu  10 0 0 90 0 0 0 0 0 0\n'
-            : undefined
+          : path === '/sys/fs/cgroup/system.slice/system-kitman\\x2drunner\\x2drunner\\x2d1.slice/cpu.stat'
+            ? 'usage_usec 7\n'
+            : path === '/proc/stat'
+              ? 'cpu  10 0 0 90 0 0 0 0 0 0\n'
+              : undefined
 
     expect(readHostPressureSample({ platform: 'linux', read, runnerId: 'runner-1' }).cpu).toEqual({
       busyTicks: 10,
       totalTicks: 100,
-      runnerUsec: 42
+      runnerUsec: 42,
+      containersUsec: 7
     })
     expect(readHostPressureSample({ platform: 'linux', read }).cpu).toBeUndefined()
   })

@@ -422,6 +422,8 @@ export const RunnerCapabilities = Schema.Struct({
   measure: Schema.optionalKey(Schema.Boolean),
   /** It resolves a verification's revisions to commits; a Runner without it is offered none. */
   resolve: Schema.optionalKey(Schema.Boolean),
+  /** It claims `resolveRevisions` Steps beside its slots, so its slots' claims are offered none. */
+  resolveBesideSlots: Schema.optionalKey(Schema.Boolean),
   /** It looks for a repository's `.kitman/deploy` for a tag, and runs it when it is the Run owner's personal Runner. */
   deploy: Schema.optionalKey(Schema.Boolean),
   /** It reads a repository's tags and their ancestry for a verification's versions; a Runner without it is offered none. */
@@ -436,8 +438,8 @@ export const RunnerCapabilities = Schema.Struct({
    */
   profile: Schema.optionalKey(Schema.Boolean),
   /**
-   * It runs an `isolated` verify with no other Verification or agent Step beside it on its process; a Runner without it
-   * is offered none, since it would run one beside other work.
+   * It runs an `isolated` verify with no agent Step or other Verification but `resolveRevisions` beside it on its
+   * process; a Runner without it is offered none, since it would run one beside other work.
    */
   isolate: Schema.optionalKey(Schema.Boolean),
   /** It cherry-picks or reverts a merged change for an `applyChange` Step; a Runner without it is offered none. */

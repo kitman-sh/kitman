@@ -273,6 +273,24 @@ describe('which online Runners hold work back under host pressure', () => {
     expect(heldBackByHostPressure([degraded], { ...work, teamId: 'team-1' }, check)).toEqual([degraded])
   })
 
+  test('under pressure it holds back no resolveRevisions Step it claims beside its slots', () => {
+    const resolve = { kind: 'verification', capability: 'resolve' } as const
+    const inTeam = { ...work, teamId: 'team-1' }
+
+    const runner = (capabilities: Parameters<typeof personal>[1]) => ({
+      ...personal('ada', capabilities),
+      hostPressure: cpu,
+      takesVerifications: false
+    })
+
+    const older = runner({ resolve: true })
+    const besideSlots = runner({ resolve: true, resolveBesideSlots: true })
+
+    expect(heldBackByHostPressure([besideSlots], inTeam, resolve)).toEqual([])
+    expect(heldBackByHostPressure([besideSlots], inTeam, check)).toEqual([besideSlots])
+    expect(heldBackByHostPressure([older], inTeam, resolve)).toEqual([older])
+  })
+
   test('draining under pressure it holds back every kind of work', () => {
     expect(heldBackByHostPressure([draining], work, step)).toEqual([draining])
     expect(heldBackByHostPressure([draining], work, { kind: 'orchestration', openNetwork: false })).toEqual([draining])

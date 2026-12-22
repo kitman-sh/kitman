@@ -49,6 +49,7 @@ import { homedir } from 'node:os'
 import { catchUpReport } from './catch-up'
 import { runCommand } from './command'
 import { preparing } from './checks-under-way'
+import { conflictMarker, conflictRegions, reformatsMergedLines } from './conflict-resolution'
 import { appliedMessage, authorOf, changeSpan, needsNothing, type Git } from './merged-change'
 import { harnessAdapter } from './harness-adapters'
 import { dockerHome } from './docker-sandbox'
@@ -1188,21 +1189,43 @@ const markedPaths = (worktree: string, git: Git, paths: readonly string[], ...fr
   Effect.gen(function* () {
     const bySize = yield* pathsByMarkerSize(worktree, paths)
 
-    const found = yield* Effect.forEach([...bySize], ([size, sized]) => {
-      // Two renames to one path nest markers one longer than its own.
-      const marker = `^(${'<'.repeat(size)}<?|${'>'.repeat(size)}>?)( |$)`
-
-      return git('grep', ...from, '-l', '-z', '-E', marker, '--', ...sized.map(path => `:(literal,top)${path}`)).pipe(
+    const found = yield* Effect.forEach([...bySize], ([size, sized]) =>
+      git(
+        'grep',
+        ...from,
+        '-l',
+        '-z',
+        '-E',
+        conflictMarker(size),
+        '--',
+        ...sized.map(path => `:(literal,top)${path}`)
+      ).pipe(
         // grep exits 1 when nothing matches.
         Effect.catchIf(
           error => error.reason === 'exit code 1',
           () => Effect.succeed('')
         )
       )
-    })
+    )
 
     return found.flatMap(out => out.split('\0').filter(Boolean))
   })
+
+/** The entries of git's NUL-delimited output, each its fields and the path after the first tab, which may hold more. */
+const entriesOf = (out: string) =>
+  out
+    .split('\0')
+    .filter(Boolean)
+    .map(entry => {
+      const tab = entry.indexOf('\t')
+
+      return { fields: entry.slice(0, tab).split(' '), path: entry.slice(tab + 1) }
+    })
+
+const unmergedEntries = (git: Git) =>
+  Effect.map(git('ls-files', '-u', '-z'), out =>
+    entriesOf(out).map(({ fields: [mode = '', blob = '', stage = ''], path }) => ({ path, mode, blob, stage }))
+  )
 
 const nothingStaged = (git: Git) => Effect.map(Effect.exit(git('diff', '--cached', '--quiet', 'HEAD')), Exit.isSuccess)
 
@@ -1212,16 +1235,12 @@ const backToHead = (git: Git) =>
 const list = (paths: readonly string[]) => paths.join(', ')
 
 /** What each conflicted path holds, for the paths git could not mark: a deleted side or a file it cannot diff. */
-const unmarkedConflicts = (worktree: string, conflicted: readonly string[], marked: readonly string[]) =>
+const unmarkedConflicts = (git: Git, conflicted: readonly string[], marked: readonly string[]) =>
   Effect.gen(function* () {
     const stages = new Map<string, Set<string>>()
 
-    for (const entry of (yield* runCommand('git', ['-C', worktree, 'ls-files', '-u', '-z'])).split('\0')) {
-      const [info, path] = entry.split('\t')
-      const stage = info?.split(' ')[2]
-
-      if (path !== undefined && stage !== undefined) stages.set(path, (stages.get(path) ?? new Set()).add(stage))
-    }
+    for (const { path, stage } of yield* unmergedEntries(git))
+      stages.set(path, (stages.get(path) ?? new Set()).add(stage))
 
     const unmarked = conflicted.filter(path => !marked.includes(path))
     const targetDeleted = unmarked.filter(path => stages.get(path)?.has('3') === false)
@@ -1241,6 +1260,109 @@ const unmarkedConflicts = (worktree: string, conflicted: readonly string[], mark
           ]),
       ...(other.length === 0 ? [] : [`${list(other)}: git could not mark it, and this branch's version is in place`])
     ]
+  })
+
+/** A file as the merge left it for the agent; `otherSide` is the blob git left out of one it could not mark. */
+type MergedFile = {
+  readonly path: string
+  readonly blob: string
+  readonly markerSize?: number
+  readonly otherSide?: string
+}
+
+/** The mode and blob of each path in `git ls-files -s -z` or `git ls-tree -r -z` output. */
+const blobsByPath = (out: string, blobField: number) =>
+  new Map(
+    entriesOf(out).map(({ fields, path }) => [path, { mode: fields[0] ?? '', blob: fields[blobField] ?? '' }] as const)
+  )
+
+const isRegularFile = (mode: string) => mode === '100644' || mode === '100755'
+
+/**
+ * The `conflicted` paths as the merge left them, before the agent edits anything: the `marked` ones as git wrote them,
+ * kept in the object store, the others as the side git put in place.
+ */
+const conflictedAsMerged = (worktree: string, git: Git, conflicted: readonly string[], marked: readonly string[]) =>
+  Effect.gen(function* () {
+    const bySize = marked.length === 0 ? new Map<number, string[]>() : yield* pathsByMarkerSize(worktree, marked)
+
+    const markedFiles = yield* Effect.forEach([...bySize], ([markerSize, paths]) =>
+      Effect.map(git('hash-object', '-w', '--', ...paths), out =>
+        out
+          .trim()
+          .split('\n')
+          .map((blob, index): MergedFile => ({ path: paths[index] ?? '', blob, markerSize }))
+      )
+    ).pipe(Effect.map(files => files.flat()))
+
+    const unmerged = yield* unmergedEntries(git)
+
+    const stage = (path: string, number: string) =>
+      unmerged.find(entry => entry.path === path && entry.stage === number && isRegularFile(entry.mode))
+
+    // The side in place is this branch's, or the target's where this branch deleted the file.
+    const unmarkedFiles = conflicted
+      .filter(path => !marked.includes(path))
+      .flatMap((path): MergedFile[] => {
+        const [branch, target] = [stage(path, '2'), stage(path, '3')]
+
+        if (branch === undefined) return target === undefined ? [] : [{ path, blob: target.blob }]
+
+        return [{ path, blob: branch.blob, ...(target === undefined ? undefined : { otherSide: target.blob }) }]
+      })
+
+    return [...markedFiles, ...unmarkedFiles]
+  })
+
+/**
+ * The staged files in which the agent laid out again a line git merged: outside the conflicts of a conflicted file, or
+ * anywhere in one git merged cleanly into `automerged`. A file the agent added or deleted reformatted nothing.
+ */
+const reformattedOutsideConflicts = (
+  git: Git,
+  opened: { readonly asMerged?: readonly MergedFile[]; readonly automerged?: string }
+) =>
+  Effect.gen(function* () {
+    const staged = blobsByPath(yield* git('ls-files', '-s', '-z'), 1)
+
+    const automerged =
+      opened.automerged === undefined
+        ? new Map<string, { readonly mode: string; readonly blob: string }>()
+        : blobsByPath(yield* git('ls-tree', '-r', '-z', opened.automerged), 2)
+
+    const asMerged = new Map((opened.asMerged ?? []).map(file => [file.path, file]))
+    const reformatted: string[] = []
+
+    for (const [path, { mode, blob }] of staged) {
+      const clean = automerged.get(path)
+
+      const before: MergedFile | undefined =
+        asMerged.get(path) ??
+        (clean !== undefined && isRegularFile(clean.mode) ? { path, blob: clean.blob } : undefined)
+
+      if (!isRegularFile(mode) || before === undefined || before.blob === blob) continue
+
+      const diff = yield* git('diff', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', before.blob, blob)
+
+      if (!diff.includes('\n@@ ')) continue
+
+      const merged = yield* git('cat-file', 'blob', before.blob)
+
+      const reformats = reformatsMergedLines({
+        path,
+        merged,
+        conflicts: before.markerSize === undefined ? [] : conflictRegions(merged, before.markerSize),
+        resolved: yield* git('cat-file', 'blob', blob),
+        diff,
+        ...(before.otherSide === undefined
+          ? undefined
+          : { otherSide: yield* git('cat-file', 'blob', before.otherSide) })
+      })
+
+      if (reformats) reformatted.push(path)
+    }
+
+    return reformatted
   })
 
 /** The tree git merged without the conflicted paths, before the agent edits anything. */
@@ -1474,7 +1596,7 @@ const mergeTarget = (worktree: string, target: string, afterMerge: AfterMergeCom
     if (conflicted.length === 0) return yield* Effect.failCause(merged.cause)
 
     const marked = yield* markedPaths(worktree, git, conflicted)
-    const unmarked = yield* unmarkedConflicts(worktree, conflicted, marked)
+    const unmarked = yield* unmarkedConflicts(git, conflicted, marked)
 
     const conflicts = [...(marked.length === 0 ? [] : [`${list(marked)}: it holds conflict markers`]), ...unmarked]
 
@@ -1482,11 +1604,13 @@ const mergeTarget = (worktree: string, target: string, afterMerge: AfterMergeCom
       from: before.trim(),
       target: targetCommit,
       conflicted,
+      asMerged: yield* conflictedAsMerged(worktree, git, conflicted, marked),
       automerged: yield* automergedTree(worktree, conflicted),
       note: [
         `${subject}: it conflicts, and the merge stays open until you answer.`,
         ...conflicts.map(conflict => `- ${conflict}.`),
         'Answer merged and Kitman commits these files as you leave them, a file you deleted as deleted; answer conflict and Kitman aborts the merge.',
+        "Change outside the conflicts only what settling them needs, such as an import, and reformat nothing: Kitman aborts a merge that reformats a line git merged. Format only with the repository's own formatter.",
         ...(afterMerge === undefined
           ? []
           : [
@@ -1547,7 +1671,7 @@ const applyChange = <R>(
     }
 
     const marked = yield* markedPaths(worktree, git, conflicted)
-    const unmarked = yield* unmarkedConflicts(worktree, conflicted, marked)
+    const unmarked = yield* unmarkedConflicts(git, conflicted, marked)
     const conflicts = [...(marked.length === 0 ? [] : [`${list(marked)}: it holds conflict markers`]), ...unmarked]
 
     return {
@@ -1607,10 +1731,19 @@ const concludeApply = (
 
 /**
  * Ends the merge `mergeTarget` left open as the agent answered: committed on `merged`, aborted on anything else, so
- * the branch is as it was. A `merged` that left a conflict marker is aborted too, and is what the attempt fails with.
+ * the branch is as it was. A `merged` that left a conflict marker, or reformatted a line git merged, is aborted too, and
+ * is what the attempt fails with.
  * It reads the staged blobs, so a symlink the agent left is never followed.
  */
-const concludeMerge = (worktree: string, conflicted: readonly string[], answeredMerged: boolean) =>
+const concludeMerge = (
+  worktree: string,
+  opened: {
+    readonly conflicted: readonly string[]
+    readonly asMerged?: readonly MergedFile[]
+    readonly automerged?: string
+  },
+  answeredMerged: boolean
+) =>
   Effect.gen(function* () {
     const git = (...args: readonly string[]) => runCommand('git', ['-C', worktree, ...noHooks, ...gitIdentity, ...args])
 
@@ -1628,17 +1761,25 @@ const concludeMerge = (worktree: string, conflicted: readonly string[], answered
 
     yield* stageAll(worktree, git)
 
-    const marked = yield* markedPaths(worktree, git, conflicted, '--cached')
+    const marked = yield* markedPaths(worktree, git, opened.conflicted, '--cached')
 
-    if (marked.length === 0) {
-      yield* git('commit', '--no-verify', '--no-edit')
+    if (marked.length > 0) {
+      yield* abort
 
-      return undefined
+      return `The agent answered merged but left conflict markers in ${list(marked)}, so Kitman aborted the merge`
     }
 
-    yield* abort
+    const reformatted = yield* reformattedOutsideConflicts(git, opened)
 
-    return `The agent answered merged but left conflict markers in ${list(marked)}, so Kitman aborted the merge`
+    if (reformatted.length > 0) {
+      yield* abort
+
+      return `The agent answered merged but reformatted lines git merged in ${list(reformatted)}, so Kitman aborted the merge`
+    }
+
+    yield* git('commit', '--no-verify', '--no-edit')
+
+    return undefined
   })
 
 /** What a base sync's `after-merge` command came to: its exit code, undefined when it did not exit in time, and output. */
@@ -2617,7 +2758,7 @@ const stepAttempt =
         return { status: 'completed', ...spent } satisfies WorkUnitOutcome
 
       const unmerged =
-        merge === undefined ? undefined : yield* concludeMerge(worktree, merge.conflicted, state.outputMerged === true)
+        merge === undefined ? undefined : yield* concludeMerge(worktree, merge, state.outputMerged === true)
 
       if (unmerged !== undefined)
         return { status: 'failed', failureSummary: unmerged, ...spent } satisfies WorkUnitOutcome

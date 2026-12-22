@@ -442,6 +442,13 @@ const reasonFor = (ahead: ReadonlyMap<AheadKind, number>) => {
   return parts.length === 0 ? 'next in line for a free Runner slot' : `behind ${parts.join(', ')}`
 }
 
+/** Why work a Runner claims beside its slots still waits: no slot has to come free, so aging gives it none. */
+export const reasonBesideSlots = (position: number) => {
+  const ahead = position - 1
+
+  return `${ahead === 0 ? 'next in line' : `behind ${ahead} ${ahead === 1 ? 'Run' : 'Runs'}`}, needing no Runner slot`
+}
+
 /**
  * Each queued Work Unit's place in the claim order at `now`, which other Runs have work ahead of it, and when waiting
  * takes it ahead of one of them.

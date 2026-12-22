@@ -397,6 +397,21 @@ describe('runGraph', () => {
     })
   })
 
+  test('shows a running Child Run that waits only for a Runner slot as queued, but not one that waits on a person', () => {
+    const queued = { ...child('review', 1), waitsOnlyForSlot: true }
+
+    const asking: RunGraphStep = {
+      ...child('judge', 1),
+      child: { runId: 'run-judge', loopTitle: 'Judge', display: { state: 'needs_you', retried: false } },
+      waitsOnlyForSlot: true
+    }
+
+    const graph = runGraph(running, [queued, child('build', 1), asking])
+
+    expect(graph.columns[0]?.map(node => node.status)).toEqual(['queued', 'running', 'needs_you'])
+    expect(runMiniGraph(runGraph(running, [queued]))).toEqual(['queued'])
+  })
+
   test('keeps a still-running Step’s column open, so a Step starting after it joins it', () => {
     const graph = runGraph(running, [
       agent('implement', 0, 10),

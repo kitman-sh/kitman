@@ -139,6 +139,7 @@ import type {
   RepositoryReached,
   RunnerContainers,
   RunnerReplicaControl,
+  RunningKind,
   StepContainers,
   StepScopes
 } from '@kitman/agent-runtime'
@@ -2934,7 +2935,7 @@ export const RunnerDiskSpaceMeter = Context.Reference<
 })
 
 /** Samples host CPU and memory pressure; tests substitute a healthy host, so the machine running tests cannot pause claims. */
-export const RunnerHostPressureReader = Context.Reference<(() => HostPressureSample) | undefined>(
+export const RunnerHostPressureReader = Context.Reference<((runnerId: string) => HostPressureSample) | undefined>(
   'kitman/cli/RunnerHostPressureReader',
   {
     defaultValue: () => undefined
@@ -3171,6 +3172,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       rpcStepCheckpoints,
       runCheckouts,
       runnerStepAttemptFromAgentStep,
+      runningKindOf,
+      runVerificationAmong,
       superviseReplica,
       defaultLocalVerificationExecutor,
       startLocalVerificationQueueServer,
@@ -3526,10 +3529,10 @@ function startCanonicalHerdrRunnerCommand(input: {
     }
 
     const verificationSystemdScope = { scoped: stepProcesses.scoped, runnerId: input.runnerId }
-    const pressureReader = yield* RunnerHostPressureReader
+    const readPressure = (yield* RunnerHostPressureReader) ?? (runnerId => readHostPressureSample({ runnerId }))
 
     const pressureMonitor = makeHostPressureMonitor({
-      readSample: pressureReader ?? (() => readHostPressureSample({ runnerId: input.runnerId }))
+      readSample: () => readPressure(input.runnerId)
     })
 
     const uid = process.getuid?.()
@@ -3611,6 +3614,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     )
 
     const activeSlots = new Set<string>()
+    const activeResolves = new Set<string>()
     const activeCheckSlots = new Set<string>()
     let claimsInFlight = 0
     let releaseChannel = runner.releaseChannel
@@ -3619,7 +3623,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       apiUrl: input.apiUrl,
       runnerId: input.runnerId,
       platform: process.platform,
-      inFlight: Effect.sync(() => activeSlots.size + claimsInFlight),
+      inFlight: Effect.sync(() => activeSlots.size + activeResolves.size + claimsInFlight),
       checksInFlight: Effect.sync(() => activeCheckSlots.size > 0),
       ...(version === undefined ? undefined : { version }),
       releaseChannel: () => releaseChannel
@@ -3773,6 +3777,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               budget: currentVerificationBudget,
               systemdScope: verificationSystemdScope,
               hostDocker,
+              ...inSlice,
               sandbox: () => {
                 const active = checkSandbox()
 
@@ -3822,7 +3827,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           const activeRunCounts = new Map<string, number>()
           const activeRunIds = () => new Set(activeRunCounts.keys())
-          const runningWork = new Map<string, WorkUnit['kind']>()
+          const runningWork = new Map<string, RunningKind>()
           const isRunnerIdle = () => runningWork.size === 0
 
           const configuredDockerImages = () => [
@@ -4168,7 +4173,6 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           const runVerification = (work: VerificationWorkUnit) => {
             const sandbox = checkSandbox()
-            const permitted = work.isolated === true ? verifications.isolated : verifications.shared
 
             const execution = verificationExecutor({
               rootDir: layout.root,
@@ -4200,9 +4204,10 @@ function startCanonicalHerdrRunnerCommand(input: {
                 : { sandbox: { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts } })
             })(work)
 
-            return permitted(
-              withVerificationEnvironment(work, { machine, running: Effect.succeed(runningWork) })(execution)
-            )
+            return runVerificationAmong(
+              verifications,
+              work
+            )(withVerificationEnvironment(work, { machine, running: Effect.succeed(runningWork) })(execution))
           }
 
           const control = (capacitySlot: string): RunnerReplicaControl => {
@@ -4226,7 +4231,9 @@ function startCanonicalHerdrRunnerCommand(input: {
                       Effect.tap(result =>
                         Effect.sync(() => {
                           if (result.workUnit !== undefined) {
-                            activeSlots.add(capacitySlot)
+                            const active = runningKindOf(result.workUnit) === 'resolve' ? activeResolves : activeSlots
+
+                            active.add(capacitySlot)
 
                             if (holdsUpdateDrain(result.workUnit)) activeCheckSlots.add(capacitySlot)
                           }
@@ -4239,6 +4246,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               finished: () =>
                 Effect.sync(() => {
                   activeSlots.delete(capacitySlot)
+                  activeResolves.delete(capacitySlot)
                   activeCheckSlots.delete(capacitySlot)
                 }),
               heartbeatReplica: () =>
@@ -4332,13 +4340,14 @@ function startCanonicalHerdrRunnerCommand(input: {
           const supervised = superviseReplica({
             concurrency: Effect.sync(() => appliedRunnerSettings().concurrency),
             verifications,
+            resolvesBesideSlots: true,
             control,
             executor: {
               execute: work =>
                 Effect.acquireUseRelease(
                   Effect.sync(() => {
                     reapedAttempts.delete(work.id)
-                    runningWork.set(work.id, work.kind)
+                    runningWork.set(work.id, runningKindOf(work))
                     activeRunCounts.set(work.runId, (activeRunCounts.get(work.runId) ?? 0) + 1)
                   }),
                   () => executeWork(work),

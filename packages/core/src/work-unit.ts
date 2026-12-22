@@ -259,7 +259,7 @@ export const VerifyRequest = Schema.Struct({
   checks: Schema.optionalKey(Schema.Array(CheckName)),
   suggested: Schema.optionalKey(Schema.Array(ApprovedCheck)),
   extra: Schema.optionalKey(Schema.Array(ApprovedCheck)),
-  /** Runs with no other Verification beside it on its Runner process. */
+  /** Runs with no other Verification but `resolveRevisions` beside it on its Runner process. */
   isolated: Schema.optionalKey(Schema.Literal(true))
 })
 
@@ -623,7 +623,7 @@ export const VerificationWorkUnit = Schema.Struct({
   versions: Schema.optionalKey(VersionsSpec),
   compare: Schema.optionalKey(CompareSpec),
   command: Schema.optionalKey(CommandWork),
-  /** Runs with no other Verification beside it on its Runner process. */
+  /** Runs with no other Verification but `resolveRevisions` beside it on its Runner process. */
   isolated: Schema.optionalKey(Schema.Literal(true)),
   /**
    * How many files its checks leave may be kept beyond their logs: the room the Run has under its file limit, less a
@@ -654,7 +654,9 @@ export const WorkUnitClaimInput = Schema.Struct({
   /** `false` while the Runner's host CPU is overloaded: this claim is offered no agent Step, so checks keep moving. */
   takesAgentSteps: Schema.optionalKey(Schema.Boolean),
   /** `true` to take back only a lease this idempotency key already holds, and no new work. */
-  heldOnly: Schema.optionalKey(Schema.Boolean)
+  heldOnly: Schema.optionalKey(Schema.Boolean),
+  /** `true` to take only a `resolveRevisions` Step, which holds none of the Runner's slots. */
+  resolveOnly: Schema.optionalKey(Schema.Boolean)
 })
 
 /** Canonical lease-renewal payload for any externally executed Work Unit. */
@@ -777,7 +779,7 @@ export const RunnerLoad = Schema.Struct({
   /** The machine's 1, 5 and 15 minute load averages. */
   loadAverage: Schema.Array(Schema.Finite).check(Schema.isMaxLength(3)),
   freeMemoryMb: Count,
-  /** The Work Units besides this one its Runner process ran, by kind. */
+  /** The Work Units besides this one its Runner process ran, by kind, save `resolveRevisions` Steps. */
   otherWork: Schema.Struct({ verifications: Count, agentSteps: Count, programs: Count })
 })
 
@@ -785,7 +787,7 @@ export const RunnerLoad = Schema.Struct({
 export const VerificationEnvironment = Schema.Struct({
   cores: Count,
   totalMemoryMb: Count,
-  /** It ran with no other Verification beside it. */
+  /** It ran with no other Verification but `resolveRevisions` beside it. */
   isolated: Schema.Boolean,
   started: RunnerLoad,
   finished: RunnerLoad

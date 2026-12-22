@@ -27,6 +27,7 @@ import { runCommand } from './command'
 import { readLocalChecks } from './repository-profile'
 import type { VerificationBudget, VerificationSystemdOptions } from './resource-budget'
 import type { VerificationPermits } from './runner-replica'
+import type { CgroupParent } from './runner-slice'
 import { runLocalChecks, type HostDocker, type VerificationSandbox } from './verification-executor'
 
 /** Runner-provided environment variable pointing Step-invoked `kitman verify` at the Runner's local queue. */
@@ -419,6 +420,8 @@ export const defaultLocalVerificationExecutor =
     readonly budget?: () => VerificationBudget | undefined
     readonly systemdScope?: VerificationSystemdOptions | undefined
     readonly hostDocker?: HostDocker | undefined
+    /** Of the checks' Postgres, which `hostDocker` does not place. */
+    readonly cgroupParent: CgroupParent | undefined
   }) =>
   (request: LocalVerificationRunRequest): Effect.Effect<LocalVerificationRunOutcome, { readonly message: string }> =>
     options.platform(
@@ -460,7 +463,11 @@ export const defaultLocalVerificationExecutor =
           network: resolved.network,
           secrets: input.secrets ?? {},
           repositoryHost: remoteHost(origin),
-          postgres: dockerCheckPostgres('kitman-verify-run', SecureRandom.uuidV4Unsafe()),
+          postgres: dockerCheckPostgres(
+            'kitman-verify-run',
+            SecureRandom.uuidV4Unsafe(),
+            options.cgroupParent === undefined ? {} : { cgroupParent: options.cgroupParent }
+          ),
           ...(activeSandbox === undefined ? undefined : { sandbox: activeSandbox }),
           ...(activeBudget === undefined ? undefined : { budget: activeBudget }),
           ...(options.systemdScope === undefined ? undefined : { systemdScope: options.systemdScope }),

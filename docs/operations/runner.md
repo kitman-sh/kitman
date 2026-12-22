@@ -147,14 +147,26 @@ cgroup and those above it, so 3.5 CPUs gives 2 Verifications. A Runner running a
 so a CPU limit set on the slice counts too.
 
 A `verify` Step that asks to run `isolated`, as the Release gate's retry does, is offered only to a Runner that reports
-the `isolate` capability, and runs alone on the process that claims it: that process claims no new work of any kind,
+the `isolate` capability, and runs alone on the process that claims it: that process claims no new work for its slots,
 only leases it already holds, while the isolated one waits or runs; the isolated one starts once the Verifications and
-agent Steps the process was running end; and a Verification or agent Step it had claimed but not started waits for it
-to finish. Orchestration already running keeps running. An agent Step waiting on a person's answer keeps the isolated one
+agent Steps the process was running end; and a Verification or agent Step it had claimed but not started waits for it to
+finish. Orchestration already running keeps running. An agent Step waiting on a person's answer keeps the isolated one
 waiting too. Each wait ends at once when its lease is lost, its Run is stopped or the Runner stops. Other replicas, and
-other Runners on the same machine, are not held back. Each Verification's result holds the `environment` it ran in: the
-machine's cores, memory and load averages, which other processes' work shows in, and the other Work Units its process
-ran, as they were when it started and when it finished.
+other Runners on the same machine, are not held back, and neither is a `resolveRevisions` Step (below). Each
+Verification's result holds the `environment` it ran in: the machine's cores, memory and load averages, which other
+processes' work shows in, and the other Work Units its process ran, as they were when it started and when it finished.
+
+A `resolveRevisions` Step, such as the `pin` a Review starts with, only reads which commits revisions name, so it holds
+none of these slots. A Runner that reports the `resolveBesideSlots` capability keeps one more claim open per process, as
+capacity slot `resolve-1`, `resolve-2` and so on, with `resolveOnly: true`: Kitman offers that claim only these Steps,
+however many leases the replica holds, and offers its slots none. The process runs up to its `concurrency` of them at
+once, and at least 4, since a first clone or an unreachable forge can keep one busy for minutes. Those of one repository
+take turns at its clone, and each keeps its place while it waits, so enough of them behind a slow first clone hold back
+another repository's until it ends. Neither its slots, `verificationConcurrency`, CPU pressure nor an isolated
+Verification holds them back, and a Verification's `environment` does not count them as other work. Memory pressure, a
+low disk and an update hold them like every other claim. Kitman leaves them out of the leases it counts against
+`concurrency` and out of the queue throughput that ages other work. An older Runner still takes them in its slots, as
+Verifications, and there they count against its `concurrency`.
 
 ### Priority and the Runner's slice
 
@@ -175,6 +187,11 @@ which holds the slice; there the Runner gives each container it starts `--cgroup
 checks and deploy scripts reach Docker through the Runner's Docker proxy, which sets the parent on every container they
 create, and on the build containers of a build through Docker's classic builder, over any they set, so a kind cluster or a Postgres an agent starts counts against the slice, and what runs inside those
 containers, such as a check's Docker daemon's own containers, does too.
+
+A root daemon on the Runner's machine, with systemd's cgroup driver on cgroup v2, cannot use that slice, so the Runner
+gives its containers a slice of the system's systemd instead, `system-kitman\x2drunner\x2d<runner-id with each - as
+\x2d>.slice`, inside `system.slice`, also over any parent they set, whose limits then do not apply. The Runner only reads that slice's CPU time, to count it as its own under CPU
+pressure; Priority and the limits set on its user slice do not reach it.
 
 Each replica reports what its slice does not limit, and why, in `appliedSettings.containersOutsideSlice`, and the
 Runner's page shows the reports of its live replicas:
@@ -283,17 +300,18 @@ memory recovers.
 
 CPU pressure counts only contention the Runner did not cause. Between two readings it takes the host's busy CPU time
 from `/proc/stat` and subtracts the CPU time of the Runner's slice (`usage_usec` in its `cpu.stat`), which holds its
-service, its Verifications and its Step scopes. When other processes use at least half of the host's CPU time, and
+service, its Verifications and its Step scopes, and of its slice in `system.slice`, which holds its containers under a
+root Docker daemon. When other processes use at least half of the host's CPU time, and
 `/proc/pressure/cpu` `some` avg10 is at least 20% so tasks really wait for it, the Runner runs its Verifications one
 at a time. The limit lifts when other processes use 30% or less, or once `some` avg10 is 5% or less and avg60 10% or
-less. CPU pressure never holds agent Steps: they mostly wait on their model's API, and the Runner's own checks
-keeping every core busy is not pressure at all. The load average is not read: it counts the Runner's own work, and
+less. CPU pressure never holds a `resolveRevisions` Step, which runs no check, or agent Steps: they mostly wait on
+their model's API, and the Runner's own checks keeping every core busy is not pressure at all. The load average is not read: it counts the Runner's own work, and
 processes waiting on disk, and lags by minutes.
 
 The Runner finds its slice from its own cgroup when its service runs in it, and otherwise beside the systemd user
 manager it runs under. Without one, as on macOS or a machine without a systemd user manager, it cannot tell its own
-CPU time from other processes', and applies no CPU limit. Docker containers its Steps and checks start outside its
-slice, as with a root Docker daemon, count as other processes.
+CPU time from other processes', and applies no CPU limit. Docker containers its Steps and checks start outside both
+slices, and builds BuildKit runs inside the daemon, count as other processes.
 
 While either pressure lasts the Runner reports it as a Runner Problem, `memory_pressure` or `host_overloaded`, with
 what it measured, such as `9% RAM free` or `other processes use 62% of the host CPU, CPU PSI some=31.0%`. A Run

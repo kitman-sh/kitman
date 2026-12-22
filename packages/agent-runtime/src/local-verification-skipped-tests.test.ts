@@ -32,7 +32,8 @@ describe('kitman verify run on a check whose real-Postgres tests skipped', () =>
       yield* runCommand('git', ['-C', checkout, 'init', '--initial-branch', 'main'])
 
       const outcome = yield* defaultLocalVerificationExecutor({
-        platform: effect => effect.pipe(Effect.provide(BunServices.layer))
+        platform: effect => effect.pipe(Effect.provide(BunServices.layer)),
+        cgroupParent: undefined
       })({ input: { checkout }, onCheck: () => Effect.void, onOutput: () => Effect.void })
 
       const [result] = outcome.results

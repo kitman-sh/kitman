@@ -271,7 +271,7 @@ export type VerificationLaunch = Launch & {
   readonly extra?: readonly SuggestedVerification[]
   /** Runs a check again whose evidence at the tree failed, rather than reusing that failure; passed evidence is still reused. */
   readonly rerunFailed?: boolean
-  /** Runs with no other Verification beside it on its Runner process. */
+  /** Runs with no other Verification but `resolveRevisions` beside it on its Runner process. */
   readonly isolated?: boolean
   /** Benchmarks the revision against `base` (the Run's base branch head when left out) in place of checks. */
   readonly measure?: MeasureLaunch
@@ -1247,8 +1247,8 @@ export const verify = (
     /** Runs a check again whose evidence at the tree failed, rather than reusing that failure; passed evidence is still reused. */
     readonly rerunFailed?: boolean
     /**
-     * Runs with no other Verification beside it on its Runner process, which waits for those running to end first: a
-     * check that fails only beside others failed on their contention.
+     * Runs with no other Verification but `resolveRevisions` beside it on its Runner process, which waits for those
+     * running to end first: a check that fails only beside others failed on their contention.
      */
     readonly isolated?: boolean
   }

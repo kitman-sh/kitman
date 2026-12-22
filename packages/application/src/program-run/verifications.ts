@@ -39,14 +39,14 @@ import {
   verificationEvidence,
   workUnits
 } from '@kitman/db'
-import { and, asc, eq, inArray, isNotNull, isNull, lte, notExists, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, lte, not, notExists, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from '../db'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { rootRunCreatedAt, settleDeferred, settleWorkUnit, type Transaction } from '../program-journal'
 import { boundaryReachedIn } from '../oversight'
 import { deliveryOwnerOf, notify, resolveRun } from '../notifications'
-import { claimableRun, unpausedRun } from '../runner-eligibility'
+import { claimableRun, resolvesRevisions, unpausedRun } from '../runner-eligibility'
 import { personalDeployRunnerOnline } from '../run-displays'
 import {
   type ProgramLease,
@@ -111,7 +111,7 @@ export interface VerificationsStore {
       readonly extra?: readonly ApprovedCheck[]
       /** Runs a check again whose evidence at the tree failed, and records its new evidence over the failure. */
       readonly rerunFailed?: boolean
-      /** Runs with no other Verification beside it on its Runner process. */
+      /** Runs with no other Verification but `resolveRevisions` beside it on its Runner process. */
       readonly isolated?: boolean
       /** Benchmarks the revision against `base`, the Run's base branch head when left out, in place of checks. */
       readonly measure?: Omit<MeasureSpec, 'base'> & { readonly base?: string }
@@ -162,6 +162,8 @@ export interface VerificationsStore {
     readonly readsProfiles?: boolean
     /** The Runner reports it runs a verify isolated; otherwise it is offered no isolated verify. */
     readonly isolates?: boolean
+    /** Offered only a `resolveRevisions` Step, however many leases its replica holds. */
+    readonly resolveOnly?: boolean
     /** Takes back only a lease this claim already holds, never offered work. */
     readonly heldOnly?: boolean
   }) => Effect.Effect<VerificationClaim | undefined, Error>
@@ -354,6 +356,7 @@ export const offeredVerification = (
     readonly personalOwnerUserId?: string | undefined
     readonly measures?: boolean | undefined
     readonly resolves?: boolean | undefined
+    readonly resolveOnly?: boolean | undefined
     readonly deploys?: boolean | undefined
     readonly readsVersions?: boolean | undefined
     readonly compares?: boolean | undefined
@@ -383,6 +386,7 @@ export const offeredVerification = (
     claimableRun(q, workUnits.runId, input),
     unpausedRun(workUnits.runId),
     or(isNull(workUnits.leaseExpiresAt), lte(workUnits.leaseExpiresAt, now)),
+    input.resolveOnly === true ? resolvesRevisions(workUnits.id) : undefined,
     // A Runner from before measures would decode the Work Unit as one with no checks, and fail it.
     input.measures === true
       ? undefined
@@ -393,14 +397,7 @@ export const offeredVerification = (
             .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.measureJson)))
         ),
     // A Runner from before resolves would run it as a verification with no checks, and report no commits.
-    input.resolves === true
-      ? undefined
-      : notExists(
-          q
-            .select({ id: runVerifications.id })
-            .from(runVerifications)
-            .where(and(eq(runVerifications.id, workUnits.id), isNotNull(runVerifications.resolveJson)))
-        ),
+    input.resolves === true ? undefined : not(resolvesRevisions(workUnits.id)),
     // A Runner from before versions would run it as a verification with no checks, and report no tags.
     input.readsVersions === true
       ? undefined
@@ -734,7 +731,9 @@ export const verificationsStore = ({
               const [held] = yield* leased().where(heldWhere).limit(1)
 
               const [offered] =
-                held === undefined && input.heldOnly !== true && (yield* replicaHasRoom(tx, input.runnerReplicaId, now))
+                held === undefined &&
+                input.heldOnly !== true &&
+                (input.resolveOnly === true || (yield* replicaHasRoom(tx, input.runnerReplicaId, now)))
                   ? yield* leased()
                       .where(offeredWhere(tx))
                       .orderBy(...claimOrderBy(now))

@@ -2740,6 +2740,92 @@ contract('Runner RPC group against Postgres', () => {
     })
   )
 
+  it.live('hands a full Runner a resolveRevisions Step beside its slots, and its slots only checks', () =>
+    Effect.gen(function* () {
+      const mine = yield* claimedRun(`${id}-resolve-beside`, true)
+
+      const reports = (more: Partial<RunnerCapabilities>) =>
+        inRuntime(
+          Effect.flatMap(Db, db =>
+            db
+              .update(runners)
+              .set({ capabilitiesJson: { ...capabilities, resolve: true, ...more } })
+              .where(eq(runners.id, mine.runner.runnerId))
+          )
+        )
+
+      yield* inRuntime(
+        Effect.gen(function* () {
+          const store = yield* ProgramRunStore
+
+          yield* store.startVerification(mine.lease, {
+            step: 'pin',
+            deferredName: 'resolve/pin',
+            resolve: { revisions: ['origin/main'] }
+          })
+
+          for (const step of ['first', 'second', 'third'])
+            yield* store.startVerification(mine.lease, { step, deferredName: `verify/${step}`, revision: 'head-1' })
+          yield* store.suspend(mine.lease)
+        })
+      )
+      yield* reports({ resolveBesideSlots: true })
+
+      const claim = (capacitySlot: string, options: { readonly resolveOnly?: true } = {}) =>
+        Effect.map(
+          mine.as(
+            mine.rpc.Claim({
+              runnerReplicaId: mine.runner.replicaId,
+              capacitySlot,
+              idempotencyKey: createId(),
+              ...(options.resolveOnly === undefined
+                ? undefined
+                : { resolveOnly: true, takesVerifications: false, takesAgentSteps: false })
+            })
+          ),
+          ({ workUnit }) => (workUnit?.kind === 'verification' ? workUnit.stepKey : workUnit?.kind)
+        )
+
+      // The older resolve is passed over by both slots, which fill the replica.
+      expect([yield* claim('slot-1'), yield* claim('slot-2'), yield* claim('slot-3')]).toEqual([
+        'first',
+        'second',
+        undefined
+      ])
+      expect(yield* claim('resolve-1', { resolveOnly: true })).toBe('pin')
+      expect(yield* claim('resolve-1', { resolveOnly: true })).toBeUndefined()
+    })
+  )
+
+  it.live('still hands a Runner from before resolveOnly a resolveRevisions Step in a slot', () =>
+    Effect.gen(function* () {
+      const mine = yield* claimedRun(`${id}-resolve-in-slot`, true)
+
+      yield* inRuntime(
+        Effect.gen(function* () {
+          const store = yield* ProgramRunStore
+
+          yield* (yield* Db)
+            .update(runners)
+            .set({ capabilitiesJson: { ...capabilities, resolve: true } })
+            .where(eq(runners.id, mine.runner.runnerId))
+          yield* store.startVerification(mine.lease, {
+            step: 'pin',
+            deferredName: 'resolve/pin',
+            resolve: { revisions: ['origin/main'] }
+          })
+          yield* store.suspend(mine.lease)
+        })
+      )
+
+      const { workUnit } = yield* mine.as(
+        mine.rpc.Claim({ runnerReplicaId: mine.runner.replicaId, capacitySlot: 'slot-1', idempotencyKey: createId() })
+      )
+
+      expect(workUnit).toMatchObject({ kind: 'verification', resolve: { revisions: ['origin/main'] } })
+    })
+  )
+
   it.live(
     "keeps a file under a verification's lease as its check's, for the Runner and not for a program credential",
     () =>

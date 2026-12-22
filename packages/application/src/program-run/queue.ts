@@ -10,6 +10,7 @@ import {
 import {
   claimRankOf,
   queuePlaces,
+  reasonBesideSlots,
   reasonWithSlotsHeld,
   slotsHeld,
   diskLowWords,
@@ -17,7 +18,8 @@ import {
   updateDrainWords,
   unseenWorkWords,
   type FullRunner,
-  type HeldSlots
+  type HeldSlots,
+  type QueuePlace
 } from '@kitman/core/run-queue'
 import {
   kitVersions,
@@ -65,6 +67,7 @@ import {
   drainWaits,
   onlineRunnersIn,
   runsHeldBy,
+  takesBesideSlots,
   takesNeed,
   unrunnable,
   verificationNeed,
@@ -384,6 +387,13 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       )
     }
 
+    /** Whether a Runner that takes work would claim `row` beside its slots, so it waits for none and holds none back. */
+    const needsNoSlot = (row: Queued) => {
+      const need = workNeed(row)
+
+      return ableOf(row).some(runner => runner.takesWork && takesBesideSlots(runner, need))
+    }
+
     const sameLane = (row: Queued, other: Queued) =>
       row.workspaceId === other.workspaceId &&
       row.teamId === other.teamId &&
@@ -402,8 +412,8 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
 
     const competes = (row: Queued, other: Queued) =>
       other.id === row.id ||
-      (sameLane(row, other) && quotaUntilOf(other) === undefined) ||
-      sharesClaimingRunner(row, other)
+      (needsNoSlot(row) === needsNoSlot(other) &&
+        ((sameLane(row, other) && quotaUntilOf(other) === undefined) || sharesClaimingRunner(row, other)))
 
     // As a claim names its holder: in another Workspace only to its members, and in a private Team only to its own.
     const seenBy = (row: Queued, other: Queued) =>
@@ -553,6 +563,7 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
     const fullRunnersOf = (
       row: Queued
     ): readonly { readonly id: string; readonly name: string; readonly held: HeldSlots }[] => {
+      if (needsNoSlot(row)) return []
       const need = workNeed(row)
 
       const taking = ableRunners(onlineIn.get(row.workspaceId) ?? [], row, need).filter(runner =>
@@ -613,7 +624,9 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
 
       if (place === undefined) continue
 
-      const { movesUpAt, slotByAgingAt, ...placed } = place
+      const { movesUpAt, slotByAgingAt, ...placed }: QueuePlace = needsNoSlot(row)
+        ? { position: place.position, reason: reasonBesideSlots(place.position) }
+        : place
 
       const entry: QueueEntry = {
         kind: 'queue',

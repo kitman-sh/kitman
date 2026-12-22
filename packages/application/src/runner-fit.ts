@@ -20,12 +20,18 @@ import { runnerReplicas, runnerTeamGrants, runners, runs, runVerifications, task
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
-import { and, asc, eq, gt, gte, inArray, isNotNull, ne, or, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, gte, inArray, isNotNull, ne, not, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
 import type { Transaction } from './program-journal'
 import { runRequester } from './program-run/shared'
-import { attachedToWorkspace, ownerReadsTeam, takesVerifications, takesWork } from './runner-eligibility'
+import {
+  attachedToWorkspace,
+  ownerReadsTeam,
+  runsBesideSlots,
+  takesVerifications,
+  takesWork
+} from './runner-eligibility'
 
 /** A replica that has not heartbeated for this long is not online. */
 const replicaStaleMillis = 120_000
@@ -468,9 +474,13 @@ export const heldBackByHostPressure = (
   )
 }
 
+/** Whether the Runner claims work that needs `need` beside its slots, so neither they nor its CPU gate hold it back. */
+export const takesBesideSlots = (runner: OnlineRunner, need: WorkNeed) =>
+  need.kind === 'verification' && need.capability === 'resolve' && runner.capabilities.resolveBesideSlots === true
+
 /** Whether a claim of the Runner takes work that needs `need` now; host pressure only ever holds back Verifications alone. */
 export const takesNeed = (runner: OnlineRunner, need: WorkNeed) =>
-  need.kind === 'verification' ? runner.takesVerifications : runner.takesWork
+  need.kind === 'verification' && !takesBesideSlots(runner, need) ? runner.takesVerifications : runner.takesWork
 
 /**
  * The `online` Runners that reach work that needs `need` and can run it, whether or not they take work now; `heldIn` is
@@ -492,7 +502,7 @@ export const ableRunners = (
   )
 }
 
-/** The replicas of each of `runnerIds` that take work at `now`, with the Runs whose Work Units hold a live lease on them. */
+/** The replicas of each of `runnerIds` that take work at `now`, with the Runs whose Work Units hold their slots. */
 export const acceptingReplicasOf = (
   db: Pick<KitmanDb['Service'] | Transaction, 'select'>,
   runnerIds: readonly string[],
@@ -527,7 +537,8 @@ export const acceptingReplicasOf = (
                       workUnits.leaseRunnerReplicaId,
                       replicas.map(replica => replica.id)
                     ),
-                    gt(workUnits.leaseExpiresAt, now)
+                    gt(workUnits.leaseExpiresAt, now),
+                    not(runsBesideSlots(workUnits.id, workUnits.leaseRunnerReplicaId))
                   )
                 )
 

@@ -827,6 +827,32 @@ const RunTrigger = Schema.Struct({
   metadata: LoopSafeMetadata
 })
 
+/** Work of the Run that waits for a Runner slot: its place in its Team's claim order, and what is ahead. */
+export const RunQueuePlace = Schema.Struct({
+  kind: Schema.Literal('queue'),
+  name: Schema.String.check(Schema.isMinLength(1)),
+  workUnitId: Id,
+  rank: Schema.Literals(ClaimRanks),
+  position: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  reason: Schema.String,
+  /** When waiting first takes it ahead of a Run that is ahead of it now, as its Team ages queued work. */
+  movesUpAt: Schema.optionalKey(Schema.String),
+  /** When aging gives it a slot: once it is overdue and every Run overdue before it has had one at the release rate. */
+  slotByAgingAt: Schema.optionalKey(Schema.String),
+  /** Why no online Runner that reaches it can run it, such as a Runner on a kitman from before its kind. */
+  unrunnable: Schema.optionalKey(Schema.String),
+  /** When the Step's quota wait ends: none of its Agent's choices can be launched until then, on any Runner or on those online. */
+  quotaUntil: Schema.optionalKey(Timestamp),
+  /** Why every Runner that could run it takes no work while it drains for an update, and the Runs it waits for. */
+  updating: Schema.optionalKey(Schema.String),
+  /** Why every Runner that could run it paused claiming because its disk is low. */
+  diskLow: Schema.optionalKey(Schema.String),
+  /** Why every Runner that could run it holds it back under host pressure, naming the pressure. */
+  hostPressure: Schema.optionalKey(Schema.String)
+})
+
+export type RunQueuePlace = (typeof RunQueuePlace)['Type']
+
 /** Why a program Run is waiting, derived from its open deferreds. */
 export const RunWaiting = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('question'), name: Schema.String.check(Schema.isMinLength(1)), questionId: Id }),
@@ -875,29 +901,7 @@ export const RunWaiting = Schema.Union([
       })
     )
   }),
-  /** Work of the Run that waits for a Runner slot: its place in its Team's claim order, and what is ahead. */
-  Schema.Struct({
-    kind: Schema.Literal('queue'),
-    name: Schema.String.check(Schema.isMinLength(1)),
-    workUnitId: Id,
-    rank: Schema.Literals(ClaimRanks),
-    position: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-    reason: Schema.String,
-    /** When waiting first takes it ahead of a Run that is ahead of it now, as its Team ages queued work. */
-    movesUpAt: Schema.optionalKey(Schema.String),
-    /** When aging gives it a slot: once it is overdue and every Run overdue before it has had one at the release rate. */
-    slotByAgingAt: Schema.optionalKey(Schema.String),
-    /** Why no online Runner that reaches it can run it, such as a Runner on a kitman from before its kind. */
-    unrunnable: Schema.optionalKey(Schema.String),
-    /** When the Step's quota wait ends: none of its Agent's choices can be launched until then, on any Runner or on those online. */
-    quotaUntil: Schema.optionalKey(Timestamp),
-    /** Why every Runner that could run it takes no work while it drains for an update, and the Runs it waits for. */
-    updating: Schema.optionalKey(Schema.String),
-    /** Why every Runner that could run it paused claiming because its disk is low. */
-    diskLow: Schema.optionalKey(Schema.String),
-    /** Why every Runner that could run it holds it back under host pressure, naming the pressure. */
-    hostPressure: Schema.optionalKey(Schema.String)
-  })
+  RunQueuePlace
 ])
 
 /** A check a Runner ran at a tree for one of the Run's `verify` Steps. Evidence, unlike an Output's claims. */
@@ -1833,6 +1837,11 @@ export const RunShow = Schema.Struct({
   questions: Schema.Array(Question),
   /** Open Questions of unsettled Runs below it the reader may read, oldest first; answer each at its own Run. */
   questionsBelow: Schema.optionalKey(Schema.Array(QuestionBelow)),
+  /**
+   * The places in the queue of the Child Runs it waits on that wait for nothing but a Runner slot, each named from the
+   * Child Run down, such as `review › pin`.
+   */
+  queuedBelow: Schema.optionalKey(Schema.Array(RunQueuePlace)),
   /** The Child Runs at any depth reached only through Runs the reader may read, which `tokensWithChildRuns` counts. */
   runsBelow: Schema.optionalKey(Schema.Array(Schema.Struct({ runId: Id, parentRunId: Id }))),
   children: Schema.Array(

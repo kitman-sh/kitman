@@ -1,6 +1,7 @@
 import type {
   AttemptTokens,
   ProgramCrash,
+  VerificationWorkUnit,
   WorkUnit,
   WorkUnitClaimInput,
   WorkUnitClaimResult,
@@ -115,7 +116,13 @@ export const failedWhenUnrun =
   }
 
 /** What a claim asks of the control plane besides a slot's work. */
-export type ClaimOptions = Pick<WorkUnitClaimInput, 'takesVerifications' | 'takesAgentSteps' | 'heldOnly'>
+export type ClaimOptions = Pick<
+  WorkUnitClaimInput,
+  'takesVerifications' | 'takesAgentSteps' | 'heldOnly' | 'resolveOnly'
+>
+
+/** A Kitman from before `resolveOnly` ignores it, so the claim also turns down checks and agent Steps. */
+const resolveClaim: ClaimOptions = { resolveOnly: true, takesVerifications: false, takesAgentSteps: false }
 
 export type RunnerReplicaControl = {
   /** The idempotency key stays stable if this claim retries after a lost reply. */
@@ -598,7 +605,7 @@ export type VerificationPermits = {
    * process takes no Verifications now.
    */
   readonly full: Effect.Effect<boolean>
-  /** An isolated Verification waits or runs: this process claims no new work of any kind. */
+  /** An isolated Verification waits or runs: this process claims no new work for its slots. */
   readonly isolating: Effect.Effect<boolean>
   /** Takes a permit for a claim that may take a Verification, when one is free. */
   readonly take: Effect.Effect<VerificationPermit | undefined>
@@ -738,6 +745,16 @@ export const verificationPermits = (
   }
 }
 
+/** Runs a claimed Verification among the others: an isolated one alone, and a resolve at once, whatever else runs. */
+export const runVerificationAmong =
+  (permits: VerificationPermits, work: Pick<VerificationWorkUnit, 'resolve' | 'isolated'>) =>
+  <A, E, R>(verification: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    work.resolve !== undefined
+      ? verification
+      : work.isolated === true
+        ? permits.isolated(verification)
+        : permits.shared(verification)
+
 /**
  * Runs every capacity slot until interrupted. A slot that is idle or fails
  * backs off on its own; only a rejected runner credential stops the replica.
@@ -750,6 +767,8 @@ export function superviseReplica(
     readonly signals?: ReplicaSignals
     /** The Verifications this process runs at once; any number without it. */
     readonly verifications?: VerificationPermits
+    /** Also claims `resolveRevisions` Steps, several at a time, outside its slots and `verifications`. */
+    readonly resolvesBesideSlots?: boolean
   } & (
     | { readonly slots: readonly string[]; readonly concurrency?: undefined }
     | {
@@ -858,7 +877,12 @@ export function superviseReplica(
     }
   }
 
-  const runSlot = (capacitySlot: string, demand?: SlotDemand) =>
+  const resolveControl = (control: RunnerReplicaControl): RunnerReplicaControl => ({
+    ...control,
+    claim: idempotencyKey => control.claim(idempotencyKey, resolveClaim)
+  })
+
+  const runSlot = (capacitySlot: string, demand?: SlotDemand, resolves = false) =>
     Effect.gen(function* () {
       let idleIterations = 0
       // A slot that just finished work, or just started for it, claims at once, since more may have queued meanwhile;
@@ -873,10 +897,13 @@ export function superviseReplica(
         const control =
           demand === undefined ? input.control(capacitySlot) : demand.claiming(input.control(capacitySlot))
 
-        const gate = input.verifications === undefined ? undefined : verificationGate(input.verifications)
+        const gate = input.verifications === undefined || resolves ? undefined : verificationGate(input.verifications)
 
-        const claiming =
-          signals !== undefined && woken ? wokenControl(control, gate, signals, demand) : gatedControl(control, gate)
+        const claiming = resolves
+          ? resolveControl(control)
+          : signals !== undefined && woken
+            ? wokenControl(control, gate, signals, demand)
+            : gatedControl(control, gate)
 
         const exit = yield* Effect.exit(
           runReplica(claiming, input.executor, signals).pipe(Effect.ensuring(gate?.free ?? Effect.void))
@@ -951,10 +978,18 @@ export function superviseReplica(
   const slots =
     input.concurrency === undefined
       ? Effect.forEach(input.slots, slot => runSlot(slot), { concurrency: 'unbounded', discard: true })
-      : slotsOnDemand(input.concurrency)
+      : slotsOnDemand({ concurrency: input.concurrency, nameOf: slotName })
 
   // One idle slot looks for work at a time; a slot that claims some starts the next.
-  function slotsOnDemand(concurrency: Effect.Effect<number>) {
+  function slotsOnDemand({
+    concurrency,
+    nameOf,
+    resolves = false
+  }: {
+    readonly concurrency: Effect.Effect<number>
+    readonly nameOf: (index: number) => string
+    readonly resolves?: boolean
+  }) {
     return Effect.scoped(
       Effect.gen(function* () {
         const fibers = yield* FiberSet.make<void, RunnerReplicaError>()
@@ -978,7 +1013,9 @@ export function superviseReplica(
 
           yield* FiberSet.run(
             fibers,
-            runSlot(slotName(index), slotDemand(index)).pipe(Effect.ensuring(Effect.sync(() => started.delete(index))))
+            runSlot(nameOf(index), slotDemand(index), resolves).pipe(
+              Effect.ensuring(Effect.sync(() => started.delete(index)))
+            )
           )
         })
 
@@ -1070,11 +1107,27 @@ export function superviseReplica(
     )
   }
 
-  return Effect.all([replicaHeartbeat, slots], {
+  // At least as many as the slots could run, so a slow clone or an unreachable forge leaves lanes for other
+  // repositories; resolves of one repository wait for its clone in their lanes, and enough of them fill every lane.
+  const resolving =
+    input.resolvesBesideSlots === true
+      ? slotsOnDemand({
+          concurrency: Effect.map(input.concurrency ?? Effect.succeed(input.slots.length), slotCount =>
+            Math.max(MinResolvesAtOnce, slotCount)
+          ),
+          nameOf: index => `resolve-${index + 1}`,
+          resolves: true
+        })
+      : Effect.void
+
+  return Effect.all([replicaHeartbeat, slots, resolving], {
     concurrency: 'unbounded',
     discard: true
   }).pipe(Effect.andThen(Effect.never))
 }
+
+/** How many `resolveRevisions` Steps a process with few slots still runs at once. */
+const MinResolvesAtOnce = 4
 
 /** RunnerReplica leases expire independently from Work Unit leases, so the replica renews more often than either. */
 const ReplicaHeartbeatInterval = Duration.seconds(10)
