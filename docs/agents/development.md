@@ -47,7 +47,6 @@ It leaves out what it cannot reach or fit, so a gain in these needs its own meas
 - The real-Postgres tests, which skip here, and five sixths of the other vitest files.
 - Job setup, and anything that only pays across jobs, such as vitest's module cache.
 
-
 ## Checks benchmark
 
 [`scripts/benchmark-checks.ts`](../../scripts/benchmark-checks.ts) measures the checks a Build runs, each alone, so contention from another lane cannot hide a gain. A sample takes about 45 seconds, with no network, Docker or Postgres. Run `mise exec bun@1.4.4 -- bun scripts/benchmark-checks.ts --prepare` once per checkout, and again after changing tracked files, then the same command without `--prepare` for each sample. Its last line is the metrics. It refuses any Bun but the gate's, which is the version of `bun-types`, and a Runner's own Bun can be older.

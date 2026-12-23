@@ -41,7 +41,7 @@ jobs:
           docker run -d --name postgres -p 5432:5432
           -e POSTGRES_USER=kitman -e POSTGRES_PASSWORD=kitman -e POSTGRES_DB=kitman
           -e POSTGRES_INITDB_ARGS='--locale=C --encoding=UTF8'
-          pgvector/pgvector:0.8.7-pg16@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a
+          pgvector/pgvector:0.8.7-pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
           postgres -c max_connections=400 -c fsync=off -c full_page_writes=off
       # The Bun version the project pins.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -82,3 +82,19 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+
+  # A pushed branch is public before this runs, so it stops a private term from reaching master, not from being seen.
+  private-terms:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: scripts/check-private-terms.sh "origin/${GITHUB_BASE_REF}"
+        env:
+          PRIVATE_TERMS: ${{ secrets.PRIVATE_TERMS }}
+          TEXT: ${{ github.event.pull_request.title }} ${{ github.event.pull_request.body }}
