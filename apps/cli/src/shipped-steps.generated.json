@@ -231,6 +231,11 @@
       "exported": "steps.mergeTried"
     },
     {
+      "name": "ticketCaughtUp",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.ticketCaughtUp"
+    },
+    {
       "name": "retried",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.retried"

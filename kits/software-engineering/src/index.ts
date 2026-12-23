@@ -72,6 +72,7 @@ import plan, {
   MergeAgain,
   Merged,
   mergeTried,
+  NotCaughtUp,
   PlanApproved,
   planReviewed,
   Rebuild,
@@ -83,7 +84,8 @@ import plan, {
   Steer,
   StopHere,
   Stopped,
-  ticketBuilt
+  ticketBuilt,
+  ticketCaughtUp
 } from './plan'
 import missionUpdate, { posted, written } from './mission-update'
 import pm, { PmSubjectMissing } from './pm'
@@ -288,6 +290,7 @@ export const steps = {
   retried,
   standing,
   ticketBuilt,
+  ticketCaughtUp,
   listed,
   assessed,
   batched,
@@ -495,6 +498,7 @@ export {
   MergeAgain,
   Merged,
   mergeTried,
+  NotCaughtUp,
   PlanApproved,
   planReviewed,
   Rebuild,
@@ -506,7 +510,8 @@ export {
   Steer,
   StopHere,
   Stopped,
-  ticketBuilt
+  ticketBuilt,
+  ticketCaughtUp
 }
 
 /** What Shepherd's Steps end in, and what they carry, for a Layer that replaces one. */

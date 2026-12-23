@@ -135,6 +135,8 @@ const shepherdOn = (
       readonly head?: string
       readonly maxCycles?: number
       readonly notRun?: readonly string[]
+      readonly notRunAccepted?: boolean
+      readonly unattended?: boolean
       readonly branch?: string
       readonly releaseTrigger?: 'merge' | 'milestone' | 'mission' | 'manual'
       readonly deliveryTarget?: 'default_branch' | 'epic_branch'
@@ -1691,9 +1693,9 @@ describe('shepherd', () => {
   describe('a head with no approval', () => {
     const released = { status: 'deployed', reason: 'v1.4.0 deployed', tag: 'v1.4.0' }
 
-    const skippedNew = (head: string) => ({
+    const skippedNew = (head: string, tree = 't') => ({
       revision: head,
-      tree: 't',
+      tree,
       passed: true,
       checks: [
         {
@@ -1753,6 +1755,85 @@ describe('shepherd', () => {
         }
       ])
       expect(merged.merges).toEqual([{ changeRequestId: 'cr-1', head: before }])
+    })
+
+    describe('unattended, in a gated Team', () => {
+      const unattended = { merge: true, level: true, unattended: true, branch: 'main' }
+      const notRun = ['test skipped 1 new test on the tree t, so verify never ran them: docker.test.ts > waits']
+
+      const mergeable = Object.fromEntries(
+        ['looked', 'looked#2', 'looked#3', 'looked#4'].map(look => [`${look}/mergeable`, landed['looked/mergeable']])
+      )
+
+      it('reviews a head nobody approved, catches it up and merges it, asking nothing', async () => {
+        const run = await Effect.runPromise(
+          shepherdOn(
+            [
+              green(before),
+              { ...green(before), behind: true },
+              { ...green(before), approved: before },
+              { ...green(after), approved: after, behind: false }
+            ],
+            {
+              input: unattended,
+              outputs: { 'looked#2/caughtUp/level/sync': caughtUp({}) },
+              children: { 'looked/headReviewed/approved/review': reviewed([]), 'released/release': released },
+              events: mergeable
+            }
+          )
+        )
+
+        expect(output(run.result)).toMatchObject({ status: 'merged' })
+        expect(run.questions.filter(asked => asked.step.startsWith('looked'))).toEqual([])
+        expect(run.merges.map(merge => merge.head)).toEqual([after])
+      })
+
+      it('merges a caught-up head whose unrun tests a person accepted already, asking nothing', async () => {
+        const run = await Effect.runPromise(
+          shepherdOn(
+            [
+              { ...green(before), approved: before },
+              { ...green(after), approved: before, behind: false }
+            ],
+            {
+              input: { ...unattended, notRun, notRunAccepted: true },
+              outputs: { 'looked/caughtUp/level/sync': caughtUp({ changed: ['src/b.ts'] }) },
+              verifications: { 'looked#2/headReviewed/approved/verify': skippedNew(after, 't2') },
+              children: { 'looked#2/headReviewed/approved/review': reviewed([]), 'released/release': released },
+              events: { ...mergeable, 'looked/mergeable': unmergeable }
+            }
+          )
+        )
+
+        expect(output(run.result)).toMatchObject({ status: 'merged' })
+        expect(run.questions.filter(asked => asked.step.startsWith('looked'))).toEqual([])
+        expect(run.approvals.map(approval => approval.head)).toEqual([after])
+        expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: after }])
+      })
+
+      it.each([
+        ['none', {}],
+        ['others', { notRun: ['e2e: not configured'], notRunAccepted: true }]
+      ])(
+        'stops as needs you, asking and waiting on nobody, at unrun tests when a person accepted %s',
+        async (_, input) => {
+          const run = await Effect.runPromise(
+            shepherdOn([green(before)], {
+              input: { ...unattended, ...input },
+              verifications: { 'looked/headReviewed/approved/verify': skippedNew(before) },
+              children: { 'looked/headReviewed/approved/review': reviewed([]) },
+              events: mergeable
+            })
+          )
+
+          expect(output(run.result)).toMatchObject({
+            status: 'needs_you',
+            reason: expect.stringContaining(`verify never ran some of its tests: ${notRun[0]}`)
+          })
+          expect(run.questions).toEqual([])
+          expect(run.merges).toEqual([])
+        }
+      )
     })
 
     it('reviews a head it pushed itself in full auto, approves it and merges with nobody asked', async () => {

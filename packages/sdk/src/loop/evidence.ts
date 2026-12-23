@@ -146,6 +146,14 @@ export const testsNotRunReasons = (result: VerifyResult) =>
         ])
   ])
 
+/** Those of `notRun` that `accepted` does not hold, naming the same tests on whatever tree. */
+export const notRunBeyond = (notRun: readonly string[], accepted: readonly string[]) => {
+  const onAnyTree = (reason: string) => reason.replace(/ on the tree [^\s,]+/u, '')
+  const known = new Set(accepted.map(onAnyTree))
+
+  return notRun.filter(reason => !known.has(onAnyTree(reason)))
+}
+
 const allPass = (side: 'base' | 'head', result: VerifyResult | undefined) => {
   if (result === undefined) return [missing(side)]
 

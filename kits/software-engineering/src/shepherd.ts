@@ -20,6 +20,7 @@ import {
   MergedFinding,
   mergeTurnResource,
   note,
+  notRunBeyond,
   PipelineCanceled,
   PipelineFailed,
   pipelineMoved,
@@ -134,6 +135,14 @@ const Input = Schema.Struct({
   }),
   notRun: Schema.optional(Schema.Array(Schema.String)).annotate({
     description: 'Why each test verify never ran is unverified, for the person asked whether to merge.'
+  }),
+  notRunAccepted: Schema.optional(Schema.Boolean).annotate({
+    description:
+      'A person already said to merge it with the tests `notRun` names unrun, so with `merge` only others verify never ran hold it back.'
+  }),
+  unattended: Schema.optional(Schema.Boolean).annotate({
+    description:
+      'With `merge`, for a Loop that waits on it: has Kitman review a head nobody approved without asking, and stops as needs you, rather than ask, at a head with tests verify never ran.'
   }),
   branch: Schema.optional(Schema.String).annotate({
     description: "The target branch, for merging it in on a conflict, when Kitman does not say the ChangeRequest's own."
@@ -340,6 +349,8 @@ export const Charge = Schema.Struct({
   head: Schema.optionalKey(Schema.String),
   taskId: Schema.optional(Schema.String),
   notRun: Schema.optional(Schema.Array(Schema.String)),
+  notRunAccepted: Schema.optionalKey(Schema.Boolean),
+  unattended: Schema.optionalKey(Schema.Boolean),
   maxCycles: Schema.Int,
   releaseWhen: ResolvedReleaseTrigger,
   deliversTo: Schema.optional(ResolvedDeliveryTarget)
@@ -1750,6 +1761,7 @@ export const headReviewed = step('headReviewed', {
       const { head } = pipeline
       // Only what changed since the last approved head is unreviewed; the rest was approved as it stands.
       const since = pipeline.approved === undefined || pipeline.approved === head ? undefined : pipeline.approved
+      const reviewsUnasked = charge.unattended === true || (since !== undefined && unasked === true)
       const passed = yield* passTurn(before)
 
       if (passed.leftToPerson.includes(head)) return new Left({ at: passed })
@@ -1759,7 +1771,8 @@ export const headReviewed = step('headReviewed', {
         head,
         target: charge.target,
         which,
-        ...(since === undefined ? undefined : { approved: since, ...(unasked === true ? { unasked } : undefined) }),
+        ...(since === undefined ? undefined : { approved: since }),
+        ...(reviewsUnasked ? { unasked: true } : undefined),
         ...(charge.notRun === undefined ? undefined : { notRun: charge.notRun }),
         ...(passed.headFindings.length === 0 ? undefined : { earlier: passed.headFindings }),
         ...(passed.headFindingsAt === undefined ? undefined : { reviewed: passed.headFindingsAt }),
@@ -2888,7 +2901,15 @@ export const looked = step('looked', {
 
       const unapproved = unranOf(at, head)
       const notRun = unapproved?.notRun ?? charge.notRun ?? []
-      const mergesUnasked = charge.merge && notRun.length === 0
+      const unaccepted = charge.notRunAccepted === true ? notRunBeyond(notRun, charge.notRun ?? []) : notRun
+      const mergesUnasked = charge.merge && unaccepted.length === 0
+
+      if (!mergesUnasked && charge.unattended === true)
+        return new NeedsYou({
+          at: yield* passTurn(at),
+          reason: `Reviewed, green and mergeable at ${head}, but verify never ran some of its tests: ${unaccepted.join('; ')}`
+        })
+
       // The merge takes the turn again.
       const asking = mergesUnasked ? at : yield* passTurnToAsk(at, notRun.length === 0)
 
@@ -3023,6 +3044,8 @@ export default defineLoop({
         merge: input.merge === true,
         ...(input.level === true ? { level: true } : undefined),
         ...(input.head === undefined ? undefined : { head: input.head.toLowerCase() }),
+        ...(input.notRunAccepted === true ? { notRunAccepted: true } : undefined),
+        ...(input.merge === true && input.unattended === true ? { unattended: true } : undefined),
         taskId: input.taskId,
         notRun: input.notRun,
         maxCycles: input.maxCycles ?? 20,

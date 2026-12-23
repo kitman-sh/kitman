@@ -395,7 +395,8 @@ describe('DeliveryForge on GitLab', () => {
    * onto `main`'s head. `moves` sibling merges land on `main` right after each rebase; `rewritten` rebases a head
    * someone else pushed in the meantime, and `amended` one with other changes under the same message and author.
    * `lag` is how many looks GitLab is still rebasing for, and `stuck` the merge status it keeps once rebased.
-   * `rebased` has it rebased onto `main` already, as a person or an earlier attempt left it.
+   * `rebased` has it rebased onto `main` already, as a person or an earlier attempt left it. `fails` has GitLab give up
+   * each rebase, finding a conflict with `main` too or none, and `synced` has its head merge its target in.
    */
   const behind = (
     options: {
@@ -409,10 +410,20 @@ describe('DeliveryForge on GitLab', () => {
       readonly stuck?: string
       readonly title?: string
       readonly rebased?: boolean
+      readonly fails?: 'conflicting' | 'clean'
+      readonly synced?: boolean
     } = {}
   ) => {
+    let failed = false
+
     const opened = (fields: JsonObject) =>
-      mergeRequest({ ...fields, ...(options.title === undefined ? undefined : { title: options.title }) })
+      mergeRequest({
+        ...fields,
+        ...(options.title === undefined ? undefined : { title: options.title }),
+        ...(failed
+          ? { merge_error: 'Rebase failed: Rebase locally, resolve all conflicts, then push the branch.' }
+          : undefined)
+      })
 
     const sha = (prefix: string, n: number) => `${prefix}${n}`.padEnd(40, '0')
 
@@ -426,7 +437,7 @@ describe('DeliveryForge on GitLab', () => {
 
     const commit = (id: string, parent: string) => ({
       id,
-      parent_ids: [parent],
+      parent_ids: options.synced === true && id === B ? [parent, D] : [parent],
       message: id === head && options.rewritten === true && rebases > 0 ? 'Someone else' : 'Task change',
       author_name: 'Kitman',
       author_email: 'kitman@example.test',
@@ -435,6 +446,12 @@ describe('DeliveryForge on GitLab', () => {
 
     return (request: Sent) => {
       if (at(request, '/merge_requests/7/rebase')) {
+        if (options.fails !== undefined) {
+          failed = true
+
+          return { rebase_in_progress: true }
+        }
+
         rebases++
         head = sha('c', rebases)
         base = main
@@ -513,7 +530,7 @@ describe('DeliveryForge on GitLab', () => {
                   : base === main && rebases > 0
                     ? (options.stuck ?? 'mergeable')
                     : 'need_rebase',
-              has_conflicts: options.conflicts === true
+              has_conflicts: options.conflicts === true || (failed && options.fails === 'conflicting')
             })
           : undefined)
       )
@@ -940,6 +957,31 @@ describe('DeliveryForge on GitLab', () => {
 
         expect(yield* mergeOn(forge, '7', B, true, { pause: 0 })).toEqual({ status: 'conflict', reason: 'conflicts' })
       })
+    )
+
+    it.live('stops at a rebase GitLab gives up, and says whether the ChangeRequest conflicts or is only behind', () =>
+      Effect.gen(function* () {
+        for (const [fails, reason] of [
+          ['clean', 'behind'],
+          ['conflicting', 'conflicts']
+        ] as const) {
+          const { forge, sent } = gitlab(behind({ ...unmarked, fails }))
+
+          expect(yield* mergeOn(forge, '7', B, true, { pause: 0 })).toEqual({ status: 'conflict', reason })
+          expect(puts(sent)).toEqual(['/merge_requests/7/rebase'])
+        }
+      })
+    )
+
+    it.live(
+      'leaves a ChangeRequest that merged its target in unrebased, as a rebase drops what that merge settled',
+      () =>
+        Effect.gen(function* () {
+          const { forge, sent } = gitlab(behind({ ...unmarked, synced: true }))
+
+          expect(yield* mergeOn(forge, '7', B, true, { pause: 0 })).toEqual({ status: 'conflict', reason: 'behind' })
+          expect(puts(sent)).toEqual([])
+        })
     )
 
     it.live('fails a merge GitLab never answers completely, without merging it', () =>
