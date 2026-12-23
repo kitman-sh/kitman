@@ -117,6 +117,21 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 | --- | --- | --- |
 | `Reanswered` | result | `criteria` |
 
+### `setUp`
+
+Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../kits/software-engineering/src/set-up.ts) calls it. Called by Build, Hillclimb.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `prompt` | `string` | yes | What the checkout lacks, and how to set it up. |
+| `run` | `{ check, revision?, checks?, suggested?, extra? }` | yes | The check to run again, and where. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `RanAgain` | result | `verified` |
+| `RerunFailed` | result | `reason` |
+| `NotSetUp` | result |  |
+
 ### `implemented`
 
 `steps.implemented` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/implemented.ts`](../../kits/software-engineering/src/implemented.ts). Called by Build.
@@ -129,7 +144,7 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 | `domain` | `'frontend' \| 'design' \| 'backend' \| 'devops' \| 'performance' \| 'general'` | no | Primary work domain override for dynamic model routing. |
 | `continuing` | `{ changeRequestId, number, url, branch, targetBranch, defaultBranch?, revision?, lastRunId?, lastRunStatus?, lastRunSummary? }` | no | The earlier Run whose branch this one continues. |
 | `cases` | `string[]` | no | The Task's Out of scope list, which the implementer does not build. |
-| `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, which runs one test: the implementer re-binds it when that test is renamed or moved, it must run that test on the workspace written, and the implementer's checks may not take its name for another command. |
+| `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, which runs one test: the implementer re-binds it when that test is renamed or moved, it must run that test on the workspace written, a person is asked to set the checkout up when it lacks the test runner, and the implementer's checks may not take its name for another command. |
 | `planReviewed` | `boolean` | no | Plan review passed the Task and this is its first implementation: the `planned-implementer` makes it. |
 | `offersSplit` | `boolean` | no | The implementer may ask whether to split a Task whose criteria serve more than one promise. |
 | `taskSplit` | `({ criteria, taskId?, taskKey? })[]` | no | The Task's criteria that moved to another Task, which the implementer builds none of. |
@@ -993,7 +1008,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 | `claims` | `string[]` | yes | What the change is claimed to do so far, for Review to check. |
 | `suggested` | `({ name, command, workingDirectory? })[]` | yes | Checks to run when the repository has none approved. |
 | `extra` | `({ name, command, workingDirectory? })[]` | no | Checks to run on every head besides the approved ones, such as a bug's reproducing check. |
-| `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, and on a head where it runs no test the fixer is asked to re-bind it once before the round is refused. |
+| `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, on a head where it runs no test the fixer is asked to re-bind it once before the round is refused, and where the checkout lacks its test runner a person is asked to set it up. |
 | `fixer` | `string` | yes | The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in. |
 | `reviewed` | `string` | no | The head an earlier review read, whose fix the first round reviews. |
 | `earlier` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats? })[]` | no | That earlier review's open findings, which the first round checks. |
@@ -1027,7 +1042,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 | `fixer` | `string` | yes | The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in. |
 | `prompt` | `string` | yes |  |
 | `rebuts` | `boolean` | yes | Whether the fixer may rebut a finding instead of fixing it. |
-| `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, and on a head where it runs no test the fixer is asked to re-bind it once before the round is refused. |
+| `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, on a head where it runs no test the fixer is asked to re-bind it once before the round is refused, and where the checkout lacks its test runner a person is asked to set it up. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -1058,7 +1073,7 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `claims` | `string[]` | yes | What the change is claimed to do so far, for Review to check. |
 | `suggested` | `({ name, command, workingDirectory? })[]` | yes | Checks to run when the repository has none approved. |
 | `extra` | `({ name, command, workingDirectory? })[]` | no | Checks to run on every head besides the approved ones, such as a bug's reproducing check. |
-| `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, and on a head where it runs no test the fixer is asked to re-bind it once before the round is refused. |
+| `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, on a head where it runs no test the fixer is asked to re-bind it once before the round is refused, and where the checkout lacks its test runner a person is asked to set it up. |
 | `fixer` | `string` | yes | The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in. |
 | `reviewed` | `string` | no | The head an earlier review read, whose fix the first round reviews. |
 | `earlier` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats? })[]` | no | That earlier review's open findings, which the first round checks. |

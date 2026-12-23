@@ -4,7 +4,17 @@ import * as Schema from 'effect/Schema'
 import { implementer } from './agents'
 import { taskOf } from './build-schemas'
 import { withoutOutput } from './change-request-body'
-import { BoundTest, boundCheck, boundTest, Rebinding, unboundRefusal } from './reproducing-test'
+import {
+  BoundTest,
+  boundCheck,
+  boundTest,
+  changedCheck,
+  Rebinding,
+  setUpWith,
+  started,
+  startFailure,
+  unboundRefusal
+} from './reproducing-test'
 import { refusedCheck, Renamed, renamedChecks, renamePrompt, SuggestedCheck, unstartedRefusal } from './suggested-check'
 import { ChangeRequestSummary } from './text-limits'
 
@@ -74,7 +84,8 @@ const reproducedBy = (check: typeof SuggestedCheck.Type, base: VerifyResult) => 
 const renameReproducingPrompt = (reason: string, check: typeof SuggestedCheck.Type) =>
   [
     renamePrompt(reason, [check]),
-    "A command you give must still run only the test reproducing the bug, naming the test's file and filtering on its exact title."
+    "A command you give must still run only the test reproducing the bug, naming the test's file and filtering on its exact title.",
+    'If the command is right and only the checkout lacks the program it runs, such as packages that are not installed, give no command: Kitman then asks a person to set the checkout up.'
   ].join('\n\n')
 
 /**
@@ -114,33 +125,61 @@ export const reproduced = step('reproduced', {
         implementer('bind', { prompt, output: Rebinding, ...(domain === undefined ? undefined : { domain }) })
       )
 
-      // A reproducing check bound to no single test, or that did not start, has not shown the bug, so it is refused.
-      const verifyAt = (name: string, reproducing: typeof SuggestedCheck.Type, revision = named) =>
+      const runAt = (revision: string | undefined) => (name: string, reproducing: typeof SuggestedCheck.Type) =>
         boundTest(reproducing) === undefined
           ? Effect.fail(unboundRefusal('reproduced', reproducing))
-          : verify(name, { ...(revision === undefined ? undefined : { revision }), extra: [reproducing] }).pipe(
-              Effect.flatMap(base => {
-                const refusal = unstartedRefusal(name, base, [reproducing])
+          : verify(name, { ...(revision === undefined ? undefined : { revision }), extra: [reproducing] })
 
-                return refusal === undefined ? reproducedBy(reproducing, base) : Effect.fail(refusal)
-              })
-            )
+      // A reproducing check bound to no single test, or that did not start, has not shown the bug, so it is refused.
+      const provenBy = (
+        name: string,
+        reproducing: typeof SuggestedCheck.Type,
+        verified: VerifyResult,
+        revision = named
+      ) =>
+        Effect.gen(function* () {
+          const base = yield* started(
+            'reproduced',
+            reproducing,
+            'the tree before the fix',
+            verified,
+            setUpWith(revision === undefined ? {} : { revision })
+          )
 
-      const found = yield* verifyAt('verify', check).pipe(
+          const refusal = unstartedRefusal(name, base, [reproducing])
+
+          return yield* refusal === undefined ? reproducedBy(reproducing, base) : Effect.fail(refusal)
+        })
+
+      const runNamed = runAt(named)
+
+      /** The check corrected once by its agent; one that could not start and is right as it is waits for its setup. */
+      const corrected = (reason: string, verified?: VerifyResult) =>
+        Effect.gen(function* () {
+          const renamed = yield* implementer('rename', {
+            prompt: renameReproducingPrompt(reason, check),
+            output: Renamed
+          })
+
+          const [reproducing = check] = renamedChecks([check], renamed)
+
+          return verified !== undefined &&
+            startFailure(verified, check) !== undefined &&
+            changedCheck(check, reproducing) === undefined
+            ? yield* provenBy('verify', check, verified)
+            : yield* provenBy('verify-renamed', reproducing, yield* runNamed('verify-renamed', reproducing))
+        })
+
+      const found = yield* runNamed('verify', check).pipe(
+        Effect.map(base => () => {
+          const refusal = unstartedRefusal('verify', base, [check])
+
+          return refusal === undefined ? provenBy('verify', check, base) : corrected(refusal.reason, base)
+        }),
         Effect.catchTag('StepFailed', error =>
-          refusedCheck(error)
-            ? Effect.gen(function* () {
-                const renamed = yield* implementer('rename', {
-                  prompt: renameReproducingPrompt(error.reason, check),
-                  output: Renamed
-                })
-
-                const [reproducing = check] = renamedChecks([check], renamed)
-
-                return yield* verifyAt('verify-renamed', reproducing)
-              })
-            : Effect.fail(error)
-        )
+          refusedCheck(error) ? Effect.succeed(() => corrected(error.reason)) : Effect.fail(error)
+        ),
+        Effect.flatMap(next => next())
       )
 
       // Continuing, a check that passes on the head it ran on proves nothing: the earlier Run's fix may be there.
@@ -156,6 +195,8 @@ export const reproduced = step('reproduced', {
         output: ReproducingRevision
       })
 
-      return revision === undefined ? found : yield* verifyAt('verify-before', found.check, revision)
+      return revision === undefined
+        ? found
+        : yield* provenBy('verify-before', found.check, yield* runAt(revision)('verify-before', found.check), revision)
     })
 })

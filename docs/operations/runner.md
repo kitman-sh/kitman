@@ -854,7 +854,8 @@ A program's `verify` Step is claimed as a `verification` Work Unit by any Replic
 revision and the repository's approved checks as Kitman held them when the Step launched; nothing in the
 checkout adds to them. The Replica checks out the revision and the head of the baseline under
 `runs/<runId>/`, asks Kitman (`KnownEvidence`) which checks those trees already have evidence for, and runs
-the rest with `sh -c` in the checkout (or the check's working directory), each with a 30-minute limit, in the
+the rest, and again those whose evidence is of a check that could not start or of a checkout set up by another
+`setup` command. They run with `sh -c` in the checkout (or the check's working directory), each with a 30-minute limit, in the
 Runner's SandboxBackend: a personal Runner's `sandbox` setting, `srt` unless set, and a shared Runner's
 `docker`, else `srt`. A check in srt reads what an agent there reads, but no Harness login, gets the same few variables
 of the Runner's environment and its own, writes only its checkout and caches, and reaches

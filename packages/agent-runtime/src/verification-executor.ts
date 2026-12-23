@@ -39,7 +39,8 @@ import {
   type VersionsSpec,
   type CompareSpec,
   type VerificationEvidence,
-  type WorkUnitOutcome
+  type WorkUnitOutcome,
+  missingDirectoryOutput
 } from '@kitman/core'
 import { checkServices, checkServicesFile, serviceChecks } from '@kitman/core/check-scripts'
 import * as Arr from 'effect/Array'
@@ -145,6 +146,8 @@ export type KnownEvidence = {
   readonly tree: string
   readonly name: string
   readonly command: string
+  /** A digest of the setup it ran under; absent when that is not known. */
+  readonly setup?: string
   /** A failure no fresh service has judged, so a check that uses one runs again at the head. */
   readonly unjudgedFailure?: boolean
 }
@@ -1200,7 +1203,7 @@ const runCheck = <E, R>(
               reaped: true,
               ...(stallAfter === undefined ? undefined : { stallAfter })
             })
-          : { exitCode: 127, output: `No directory ${check.workingDirectory ?? '.'} in this checkout` }
+          : { exitCode: 127, output: missingDirectoryOutput(check.workingDirectory ?? '.') }
 
     const durationMs = (yield* Clock.currentTimeMillis) - startedAt
 
@@ -1316,6 +1319,10 @@ const heldSecrets = (check: RepositoryCheck, secrets: CheckSecrets | undefined) 
     }
   })
 
+/** Names how a checkout is set up: by the repository's `setup` command, or by what Kitman installs without one. */
+const setupKeyOf = (setup: SetupStep | undefined) =>
+  setup === undefined ? 'default' : `${setup.workingDirectory ?? '.'}:${setup.command}`
+
 const runChecks = <E, R>(
   worktree: string,
   checks: VerificationWorkUnit['checks'],
@@ -1334,7 +1341,7 @@ const runChecks = <E, R>(
 
     if (due.length === 0) return []
 
-    const setupKey = setup === undefined ? 'default' : `${setup.workingDirectory ?? '.'}:${setup.command}`
+    const setupKey = setupKeyOf(setup)
     const seeded = warmBase?.checkouts.seededInfo(worktree)
     const exactSeeded = seeded?.seeded === true && seeded.exact && seeded.setupKey === setupKey
 
@@ -2857,7 +2864,12 @@ export const verificationExecutor =
             const headTree = yield* treeOf(head)
             const baselineTree = yield* treeOf(baseline)
             const trees = headTree === baselineTree ? [headTree] : [headTree, baselineTree]
-            const known = yield* input.known(work, trees)
+            const setup = testDigest(setupKeyOf(atBase.setup))
+
+            // What a check showed in a checkout set up another way may not hold in this one.
+            const known = (yield* input.known(work, trees)).filter(
+              entry => entry.setup === undefined || entry.setup === setup
+            )
 
             const sandbox = input.sandbox
 
@@ -3061,6 +3073,7 @@ export const verificationExecutor =
                 head: {
                   revision: headRevision,
                   tree: headTree,
+                  setup,
                   checks: headChecks
                 },
                 ...(baselineRevision === undefined
@@ -3069,6 +3082,7 @@ export const verificationExecutor =
                       baseline: {
                         revision: baselineRevision,
                         tree: baselineTree,
+                        setup,
                         checks: baselineChecks
                       }
                     })
@@ -3092,6 +3106,7 @@ export const verificationExecutor =
               failureSummary: redactCommandError(work.command, error.message)
             })
       ),
+      Effect.map((outcome): WorkUnitOutcome => outcome),
       Effect.scoped
     )
 

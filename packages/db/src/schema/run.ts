@@ -959,6 +959,8 @@ export const verificationEvidence = pgTable(
       .notNull(),
     /** What the check's JUnit reports said of its tests; absent from older Runners. */
     testsJson: jsonb('tests_json').$type<CheckTests>(),
+    /** A digest of how the checkout was set up for the check; absent from older Runners. */
+    setupDigest: text('setup_digest'),
     /** What the check found holds only for the target it read, so the row belongs to its verification alone. */
     readsTarget: boolean('reads_target').notNull().default(false),
     ...immutableTimestamps

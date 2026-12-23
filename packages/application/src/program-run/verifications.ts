@@ -20,6 +20,7 @@ import {
   type VerificationEvidence,
   type VerificationEnvironment,
   journalSuccess,
+  lackedProgram,
   ranNoTests,
   storableTests,
   testsNotRun,
@@ -186,6 +187,7 @@ export interface VerificationsStore {
       readonly tree: string
       readonly name: string
       readonly command: string
+      readonly setup?: string
       readonly unjudgedFailure?: boolean
     }[],
     Error
@@ -899,6 +901,10 @@ export const verificationsStore = ({
             command: verificationEvidence.command,
             workingDirectory: verificationEvidence.workingDirectory,
             status: verificationEvidence.status,
+            exitCode: verificationEvidence.exitCode,
+            outputTail: verificationEvidence.outputTail,
+            testsJson: verificationEvidence.testsJson,
+            setupDigest: verificationEvidence.setupDigest,
             environmentJudged: sql<boolean>`coalesce((${verificationEvidence.testsJson}->>'environmentJudged')::boolean, false)`
           })
           .from(verificationEvidence)
@@ -912,13 +918,23 @@ export const verificationsStore = ({
 
         // A pipeline can fail on its network or services, so its failure is run again rather than reused.
         // Evidence of a check of this name and command from another directory is not this check's.
-        return known.flatMap(({ status, environmentJudged, workingDirectory, ...entry }) =>
-          readsTarget(verification, entry) ||
-          (status === 'failed' && reruns(verification, entry)) ||
-          workingDirectory !== directoryOf(verification, entry)
+        // A check that could not start may start once the checkout is set up, so it runs again.
+        return known.flatMap(({ environmentJudged, ...stored }) => {
+          const entry = { tree: stored.tree, name: stored.name, command: stored.command }
+
+          return readsTarget(verification, entry) ||
+            (stored.status === 'failed' && reruns(verification, entry)) ||
+            couldNotStart(stored) ||
+            stored.workingDirectory !== directoryOf(verification, entry)
             ? []
-            : [status === 'failed' && !environmentJudged ? { ...entry, unjudgedFailure: true } : entry]
-        )
+            : [
+                {
+                  ...entry,
+                  ...(stored.setupDigest === null ? undefined : { setup: stored.setupDigest }),
+                  ...(stored.status === 'failed' && !environmentJudged ? { unjudgedFailure: true } : undefined)
+                }
+              ]
+        })
       })
     ),
   completeVerification: (lease, reported) =>
@@ -1464,8 +1480,45 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
       outputTail: check.outputTail,
       verificationId: verification.id,
       fileIds: [...(check.fileIds ?? [])],
-      ...(check.tests === undefined ? undefined : { testsJson: check.tests })
+      ...(check.tests === undefined ? undefined : { testsJson: check.tests }),
+      ...(evidence.setup === undefined ? undefined : { setupDigest: evidence.setup })
     }))
+
+    if (rows.length === 0) return
+
+    const stored = yield* tx
+      .select({
+        id: verificationEvidence.id,
+        status: verificationEvidence.status,
+        exitCode: verificationEvidence.exitCode,
+        outputTail: verificationEvidence.outputTail,
+        testsJson: verificationEvidence.testsJson,
+        setupDigest: verificationEvidence.setupDigest
+      })
+      .from(verificationEvidence)
+      .where(
+        and(
+          eq(verificationEvidence.repoBindingId, verification.repoBindingId),
+          eq(verificationEvidence.treeFingerprint, evidence.tree),
+          inArray(
+            verificationEvidence.name,
+            rows.map(row => row.name)
+          ),
+          sql`${verificationEvidence.readsTarget} = false`
+        )
+      )
+
+    // A check that could not start, or ran in a checkout set up another way, shows nothing that still holds of the tree.
+    const outdated = inArray(
+      verificationEvidence.id,
+      stored
+        .filter(
+          row =>
+            couldNotStart(row) ||
+            (row.setupDigest !== null && evidence.setup !== undefined && row.setupDigest !== evidence.setup)
+        )
+        .map(row => row.id)
+    )
 
     const ofTarget = rows.filter(row => readsTarget(verification, row)).map(row => ({ ...row, readsTarget: true }))
 
@@ -1476,12 +1529,10 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
     const rerun = rows.filter(row => !readsTarget(verification, row) && replaces(row))
     const others = rows.filter(row => !readsTarget(verification, row) && !replaces(row))
 
-    if (others.length > 0) yield* tx.insert(verificationEvidence).values(others).onConflictDoNothing()
-
-    if (rerun.length > 0)
-      yield* tx
+    const recordOver = (recorded: typeof rows, storedWhere: SQL) =>
+      tx
         .insert(verificationEvidence)
-        .values(rerun)
+        .values(recorded)
         .onConflictDoUpdate({
           target: [
             verificationEvidence.repoBindingId,
@@ -1499,22 +1550,34 @@ const recordEvidence = (tx: Transaction, verification: Verification, evidence: T
             outputTail: sql`excluded.output_tail`,
             verificationId: sql`excluded.verification_id`,
             fileIds: sql`excluded.file_ids`,
-            testsJson: sql`excluded.tests_json`
+            testsJson: sql`excluded.tests_json`,
+            setupDigest: sql`excluded.setup_digest`
           },
-          setWhere: eq(verificationEvidence.status, 'failed')
+          setWhere: storedWhere
         })
+
+    if (others.length > 0) yield* recordOver(others, outdated)
+
+    if (rerun.length > 0) yield* recordOver(rerun, sql`(${eq(verificationEvidence.status, 'failed')} OR ${outdated})`)
 
     if (ofTarget.length > 0) yield* tx.insert(verificationEvidence).values(ofTarget)
   })
 
-// A shell exits 126 for a command it cannot execute and 127 for one it cannot find.
-const couldNotStart = (evidence: Pick<typeof verificationEvidence.$inferSelect, 'exitCode'>) =>
-  evidence.exitCode === 126 || evidence.exitCode === 127
+type RanCheck = Pick<typeof verificationEvidence.$inferSelect, 'status' | 'exitCode' | 'outputTail' | 'testsJson'>
+
+/** The check failed before its program ran, for want of the program: the checkout is not set up for it. */
+const lacksProgram = (evidence: RanCheck) =>
+  evidence.status === 'failed' &&
+  lackedProgram({ exitCode: evidence.exitCode, outputTail: evidence.outputTail, tests: evidence.testsJson })
+
+// The Runner records a directory the checkout lacks as a shell's exit for a missing command.
+const exitedUnstarted = (evidence: Pick<RanCheck, 'exitCode'>) => evidence.exitCode === 126 || evidence.exitCode === 127
+
+const couldNotStart = (evidence: RanCheck) => exitedUnstarted(evidence) || lacksProgram(evidence)
 
 // A check an agent named ran no test when it could not start, or its runner ran none, whether or not it exited 0.
-const notStarted = (
-  evidence: Pick<typeof verificationEvidence.$inferSelect, 'exitCode' | 'outputTail' | 'testsJson'>
-) => couldNotStart(evidence) || ranNoTests({ outputTail: evidence.outputTail, tests: evidence.testsJson })
+const notStarted = (evidence: RanCheck) =>
+  couldNotStart(evidence) || ranNoTests({ outputTail: evidence.outputTail, tests: evidence.testsJson })
 
 export type VerificationChecksOptions = {
   /** Include the TOAST `output_tail` column; false avoids detoasting when only metadata/status is needed. */
@@ -1562,6 +1625,7 @@ const verificationEvidenceSelection = (options?: VerificationChecksOptions) => {
     verificationId: verificationEvidence.verificationId,
     fileIds: verificationEvidence.fileIds,
     testsJson: testsJsonSelection(includeTests),
+    setupDigest: verificationEvidence.setupDigest,
     readsTarget: verificationEvidence.readsTarget,
     createdAt: verificationEvidence.createdAt
   }
@@ -1599,7 +1663,7 @@ const matchVerificationChecks = (
     return {
       check,
       head,
-      preExisting: head?.status === 'failed' && baseline?.status === 'failed' && !couldNotStart(baseline),
+      preExisting: head?.status === 'failed' && baseline?.status === 'failed' && !exitedUnstarted(baseline),
       ...(baseline === undefined ? undefined : { baseline: baseline.status }),
       notRun: testsNotRun(head?.testsJson ?? undefined, baseline?.testsJson ?? undefined, ranAtHead)
     }
@@ -1715,6 +1779,7 @@ const verifyResult = (
               ...(check.suggested === true && notStarted(head)
                 ? { notStarted: true, outputTail: head.outputTail }
                 : undefined),
+              ...(check.suggested === true && lacksProgram(head) ? { couldNotStart: true } : undefined),
               ...notRunFields(notRun)
             }
           ]

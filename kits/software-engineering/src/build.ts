@@ -580,7 +580,7 @@ const outputOf = (
  */
 const build = defineLoop({
   id: 'build',
-  version: '4.5.0',
+  version: '4.6.0',
   title: 'Build',
   intent: 'task',
   reviewsScope: true,
@@ -603,7 +603,8 @@ const build = defineLoop({
     'post_comment',
     'approve_change_request',
     'create_tasks',
-    'call'
+    'call',
+    'ask'
   ],
   calls: (): readonly CalledLoop[] => [review, shepherd, build],
   run: input =>

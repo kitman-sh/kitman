@@ -761,6 +761,34 @@ process.exit(ran.exitCode)
 `
 
 describe('verificationExecutor', () => {
+  it.effect('runs a check again whose evidence is from a checkout set up another way (KIT-1238)', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const host = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const check = { name: 'test', command: 'echo ok' }
+
+      const verified = (setup: string | undefined) =>
+        Effect.map(
+          verificationExecutor({
+            rootDir,
+            known: (_, trees) =>
+              Effect.succeed(trees.map(tree => ({ tree, ...check, ...(setup === undefined ? undefined : { setup }) })))
+          })({ ...work(host.origin, host.revision), checks: [check] }),
+          ({ evidence }) => ({
+            checks: evidence?.head.checks,
+            setup: evidence !== undefined && 'setup' in evidence.head ? evidence.head.setup : undefined
+          })
+        )
+
+      const again = yield* verified('another setup')
+
+      expect(again.checks).toMatchObject([{ name: 'test', status: 'passed' }])
+      expect((yield* verified(again.setup)).checks).toEqual([])
+      expect((yield* verified(undefined)).checks).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.effect(
     'records a check whose directory a checkout lacks, or is a file there, as one that could not start, and runs the rest (KIT-444)',
     () =>

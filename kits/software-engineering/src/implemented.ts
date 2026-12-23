@@ -12,7 +12,7 @@ import * as Schema from 'effect/Schema'
 import { implementer, plannedImplementer } from './agents'
 import { CriterionAnswer, taskOf } from './build-schemas'
 import { caseOf, numberedCases } from './out-of-scope'
-import { changedCheck, Rebinding, rebindPrompt, rebound, runningCheck } from './reproducing-test'
+import { changedCheck, Rebinding, rebindPrompt, rebound, runningCheck, setUpWith } from './reproducing-test'
 import { splitOffTo, TaskSplitEntry } from './task-split'
 import {
   clashingChecks,
@@ -272,7 +272,7 @@ export const implemented = step('implemented', {
     }),
     reproducing: Schema.optional(SuggestedCheck).annotate({
       description:
-        "The bug's reproducing check, which runs one test: the implementer re-binds it when that test is renamed or moved, it must run that test on the workspace written, and the implementer's checks may not take its name for another command."
+        "The bug's reproducing check, which runs one test: the implementer re-binds it when that test is renamed or moved, it must run that test on the workspace written, a person is asked to set the checkout up when it lacks the test runner, and the implementer's checks may not take its name for another command."
     }),
     planReviewed: Schema.optional(Schema.Boolean).annotate({
       description:
@@ -352,7 +352,8 @@ export const implemented = step('implemented', {
               (name, prompt) =>
                 implementer(name, { prompt, output: Rebinding, ...(domain === undefined ? undefined : { domain }) }),
               (attempt, check) =>
-                verify(attempt === 'first' ? 'reproducing' : 'reproducing-rebound', { checks: [], extra: [check] })
+                verify(attempt === 'first' ? 'reproducing' : 'reproducing-rebound', { checks: [], extra: [check] }),
+              setUpWith({ checks: [] })
             )
 
       const reproducingNow = changedCheck(reproducing, running)

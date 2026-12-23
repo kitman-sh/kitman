@@ -38,7 +38,16 @@ import { isCriterionOf, sameCriteria } from './current-criteria'
 import { OutOfScopeFinding } from './out-of-scope'
 import review, { basisNote } from './review'
 import { ReviewedScope } from './reviewed-scope'
-import { changedCheck, ranNoTest, Rebinding, rebindPrompt, rebound, relocated, runningCheck } from './reproducing-test'
+import {
+  changedCheck,
+  ranNoTest,
+  Rebinding,
+  rebindPrompt,
+  rebound,
+  relocated,
+  runningCheck,
+  setUpWith
+} from './reproducing-test'
 import { SuggestedCheck } from './suggested-check'
 import { ChangeRequestSummary, OneSentence, Reason, ShortStatement } from './text-limits'
 
@@ -182,7 +191,7 @@ const given = {
   }),
   reproducing: Schema.optional(SuggestedCheck).annotate({
     description:
-      "The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, and on a head where it runs no test the fixer is asked to re-bind it once before the round is refused."
+      "The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, on a head where it runs no test the fixer is asked to re-bind it once before the round is refused, and where the checkout lacks its test runner a person is asked to set it up."
   }),
   fixer: Schema.String.annotate({
     description: "The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in."
@@ -283,17 +292,35 @@ const isSameEvidence = ({ head: before, shown }: typeof Known.Type, now: VerifyR
 
 type Check = typeof SuggestedCheck.Type
 
-/** The head with its reproducing check re-bound by the fixer to its one test, when it ran no test there. */
-const reboundHead = (head: VerifyResult, reproducing: Check, fixer: string) =>
+/**
+ * The head with its reproducing check re-bound by the fixer to its one test, or verified again with its `others` once
+ * set up, when it ran no test there.
+ */
+const reboundHead = (
+  verifiedHead: VerifyResult,
+  reproducing: Check,
+  fixer: string,
+  others: { readonly suggested: readonly Check[]; readonly extra?: readonly Check[] }
+) =>
   Effect.gen(function* () {
-    if (!ranNoTest(head, reproducing)) return { head, rebound: undefined }
+    if (!ranNoTest(verifiedHead, reproducing)) return { head: verifiedHead, rebound: undefined }
+
+    let head = verifiedHead
+    const setUpHead = setUpWith({ revision: head.revision, ...others })
 
     const { check, verified } = yield* relocated(
       'reviewed',
       reproducing,
       `the head tree ${head.tree}`,
+      head,
       (name, prompt) => agent(fixer)(name, { prompt, output: Rebinding }),
-      (_, again) => verify('verify-rebound', { revision: head.revision, checks: [], extra: [again] })
+      (_, again) => verify('verify-rebound', { revision: head.revision, checks: [], extra: [again] }),
+      (prompt, again) =>
+        Effect.tap(setUpHead(prompt, again), ran =>
+          Effect.sync(() => {
+            if (ran._tag === 'RanAgain') head = ran.verified
+          })
+        )
     )
 
     const run = verified.checks.find(entry => entry.name === check.name)
@@ -301,7 +328,7 @@ const reboundHead = (head: VerifyResult, reproducing: Check, fixer: string) =>
 
     return {
       head: { ...head, checks, passed: checks.every(entry => entry.status === 'passed' || entry.preExisting) },
-      rebound: check
+      rebound: changedCheck(reproducing, check)
     }
   })
 
@@ -364,7 +391,10 @@ export const reviewed = step('reviewed', {
 
       const { head, rebound } =
         verified === undefined && reproducing !== undefined
-          ? yield* reboundHead(verifiedHead, reproducing, fixer)
+          ? yield* reboundHead(verifiedHead, reproducing, fixer, {
+              suggested,
+              ...(extra === undefined ? undefined : { extra })
+            })
           : { head: verifiedHead, rebound: undefined }
 
       const found = {
@@ -475,7 +505,8 @@ export const fixed = step('fixed', {
             answered.reproducing === undefined ? reproducing : rebound(reproducing, answered.reproducing),
             (name, rebinding) => fix(name, { prompt: rebinding, output: Rebinding }),
             (attempt, ran) =>
-              verify(attempt === 'first' ? 'reproducing' : 'reproducing-rebound', { checks: [], extra: [ran] })
+              verify(attempt === 'first' ? 'reproducing' : 'reproducing-rebound', { checks: [], extra: [ran] }),
+            setUpWith({ checks: [] })
           )
         )
 

@@ -195,6 +195,19 @@ describe("the length limits on the implementer's agent-written text", () => {
     ))
 })
 
+/** What verify found when the checkout lacks the runner the reproducing check starts. */
+const lackingRunner = (command: string) =>
+  verified('r1', [
+    {
+      ...check('regression', 'failed'),
+      command,
+      outputTail: 'bash: line 1: vitest: command not found',
+      suggested: true,
+      notStarted: true,
+      couldNotStart: true
+    }
+  ])
+
 describe('build', () => {
   it('runs no bun or npm command on a Go repository: it runs its checks by name and prompts with no stack tool', () =>
     Effect.runPromise(
@@ -2191,6 +2204,203 @@ describe('build', () => {
           code: 'step_refused',
           reason: expect.stringContaining('ran no test on the workspace, nor did it re-bound')
         })
+      })
+    ))
+
+  it('reports a reproducing check whose test runner is missing as a setup problem and does not queue it again, KIT-1238', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const missingRunner = verified('r1', [
+          {
+            ...check('regression', 'failed'),
+            ...regression,
+            outputTail: 'bash: line 1: vitest: command not found',
+            suggested: true,
+            notStarted: true,
+            couldNotStart: true
+          }
+        ])
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'bug' },
+          outputs: {
+            ...synced,
+            'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
+            'implemented/implement': implemented,
+            'implemented/relocate': { command: regression.command, workingDirectory: '.' }
+          },
+          verifications: {
+            'reproduced/verify': verified('r0', [check('test', 'failed'), check('regression', 'failed')]),
+            'implemented/reproducing': missingRunner,
+            'implemented/reproducing-rebound': missingRunner
+          }
+        })
+
+        const failure = Exit.isFailure(run.result) ? String(Cause.squash(run.result.cause)) : ''
+        const told = [failure, ...run.questions.map(question => question.prompt)].join('\n')
+
+        expect(told).not.toContain('the test moved or is gone')
+        expect(told).toContain('vitest: command not found')
+        expect(told).toContain('kitman.config.ts')
+        expect(run.agentLaunches.map(launch => launch.step)).not.toContain('implemented/relocate')
+        expect(run.verifyLaunches.map(launch => launch.step)).toEqual(['reproduced/verify', 'implemented/reproducing'])
+      })
+    ))
+
+  it('runs a reproducing check again once its checkout is set up, keeping the implementation, KIT-1238', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'bug' },
+          outputs: {
+            ...synced,
+            'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
+            'implemented/implement': implemented
+          },
+          answers: { 'implemented/setUp/ask': 'Run it again' },
+          verifications: {
+            'reproduced/verify': verified('r0', [check('test', 'failed'), check('regression', 'failed')]),
+            'implemented/reproducing': verified('r1', [
+              {
+                ...check('regression', 'failed'),
+                ...regression,
+                outputTail: 'bash: line 1: vitest: command not found',
+                suggested: true,
+                notStarted: true,
+                couldNotStart: true
+              }
+            ]),
+            'implemented/setUp/verify': verified('r1', [{ ...check('regression', 'passed'), ...regression }])
+          }
+        })
+
+        expect(run.questions.map(question => question.prompt).join('\n')).toContain('kitman.config.ts')
+        expect(run.agentLaunches.filter(launch => launch.step === 'implemented/implement')).toHaveLength(1)
+        expect(run.agentLaunches.map(launch => launch.step)).not.toContain('implemented/relocate')
+        expect(run.verifyLaunches.map(launch => launch.step)).toContain('implemented/setUp/verify')
+        expect(run.verifyLaunches.map(launch => launch.step)).not.toContain('implemented/reproducing-rebound')
+      })
+    ))
+
+  it('asks again, keeping the implementation, when the new setup itself fails, KIT-1238', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const setupFailed = "`make setup` failed, so nothing could run in the checkout: No rule to make target 'setup'"
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'bug' },
+          outputs: {
+            ...synced,
+            'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
+            'implemented/implement': implemented
+          },
+          answers: { 'implemented/setUp/ask': 'Run it again', 'implemented/setUp#2/ask': 'Run it again' },
+          verifications: {
+            'reproduced/verify': verified('r0', [check('regression', 'failed')]),
+            'implemented/reproducing': lackingRunner(regression.command),
+            'implemented/setUp/verify': scriptedFailure(setupFailed),
+            'implemented/setUp#2/verify': verified('r1', [check('regression', 'passed')]),
+            'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
+          },
+          children: { 'rallied/reviewed/review': review([]) }
+        })
+
+        expect(run.questions.map(question => question.step)).toEqual([
+          'implemented/setUp/ask',
+          'implemented/setUp#2/ask'
+        ])
+        expect(run.questions[1]?.prompt).toContain(setupFailed)
+        expect(run.agentLaunches.filter(launch => launch.step === 'implemented/implement')).toHaveLength(1)
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true })
+      })
+    ))
+
+  it('waits for a person when nobody attends a Run whose checkout lacks the test runner, KIT-1238', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'bug' },
+          outputs: {
+            ...synced,
+            'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
+            'implemented/implement': implemented
+          },
+          verifications: {
+            'reproduced/verify': verified('r0', [check('regression', 'failed')]),
+            'implemented/reproducing': lackingRunner(regression.command)
+          }
+        })
+
+        expect(run.questions.map(question => question.step)).toEqual(['implemented/setUp/ask'])
+        expect(run.questions[0]).not.toHaveProperty('default')
+        expect(run.questions[0]).toMatchObject({ humanOnly: true })
+        expect(run.answers).toEqual([])
+      })
+    ))
+
+  it('asks for a setup, not another command, when the reproducing check lacks its runner before the fix, KIT-1238', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'bug' },
+          outputs: {
+            ...synced,
+            'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
+            'reproduced/rename': { renamed: {} },
+            'implemented/implement': implemented
+          },
+          answers: { 'reproduced/setUp/ask': 'Run it again' },
+          verifications: {
+            'reproduced/verify': lackingRunner(regression.command),
+            'reproduced/setUp/verify': verified('r0', [check('regression', 'failed')]),
+            'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
+          },
+          children: { 'rallied/reviewed/review': review([]) }
+        })
+
+        expect(run.questions[0]?.prompt).toContain('kitman.config.ts')
+        expect(run.verifyLaunches.map(launch => launch.step)).toEqual([
+          'reproduced/verify',
+          'reproduced/setUp/verify',
+          'implemented/reproducing',
+          'rallied/reviewed/verify'
+        ])
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true })
+      })
+    ))
+
+  it('has a mistyped runner of the reproducing check corrected, asking no person, KIT-1238', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const mistyped = { ...regression, command: "vitst src/regression.test.ts -t 'totals keep their currency'" }
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'bug' },
+          outputs: {
+            ...synced,
+            'reproduced/reproduce': { check: mistyped, summary: 'Added a failing test' },
+            'reproduced/rename': { renamed: {}, commands: { '1': { command: regression.command } } },
+            'implemented/implement': implemented
+          },
+          verifications: {
+            'reproduced/verify': lackingRunner(mistyped.command),
+            'reproduced/verify-renamed': verified('r0', [check('regression', 'failed')]),
+            'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
+          },
+          children: { 'rallied/reviewed/review': review([]) }
+        })
+
+        expect(run.questions).toEqual([])
+        expect(run.verifyLaunches.map(launch => launch.step).slice(0, 2)).toEqual([
+          'reproduced/verify',
+          'reproduced/verify-renamed'
+        ])
       })
     ))
 

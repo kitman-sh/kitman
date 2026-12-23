@@ -1,6 +1,7 @@
 import { StepFailed, type VerifyResult } from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
+import { type NotSetUp, type RanAgain, type RerunFailed, setUp } from './set-up'
 import { SuggestedCheck } from './suggested-check'
 
 type Check = typeof SuggestedCheck.Type
@@ -319,9 +320,93 @@ export const boundCheck = <E, R>(
         return boundTest(again) === undefined ? Effect.fail(unboundRefusal(step, again)) : Effect.succeed(again)
       })
 
-/** The check ran no test on the tree verified: its title or file matched none. */
+/** The check ran no test on the tree verified: its command could not start, or its title or file matched none. */
 export const ranNoTest = (result: VerifyResult, check: Check) =>
   result.checks.some(entry => entry.name === check.name && entry.notStarted === true)
+
+/** The check's result on the tree verified when the checkout lacks the program it runs, so it ran no test of any kind. */
+export const startFailure = (result: VerifyResult, check: Check) =>
+  result.checks.find(entry => entry.name === check.name && entry.couldNotStart === true)
+
+type Failure = NonNullable<ReturnType<typeof startFailure>>
+
+const shownLength = 500
+
+const namesMissing =
+  /cannot (?:find|be found)|could not|couldn't|not (?:found|recognized|installed)|no such|no version is set|permission denied|seem to (?:have been|be)|no module named|failed to load|missing|mise error/iu
+
+/** The command a package runner echoes before it runs it, whose test title may hold any words. */
+const echoedCommand = /^(?:[^|]{1,300} \| |\S+ [\w:.-]+: )?[$>] /u
+
+/** The part of what a check printed that names what is missing, which a long stack trace may follow; else its end. */
+const shownOutput = (output: string) => {
+  const printed = output.trim()
+  const lines = printed.split('\n')
+  const missing = lines.findIndex(line => !echoedCommand.test(line) && namesMissing.test(line))
+
+  return printed.length <= shownLength || missing === -1
+    ? printed.slice(-shownLength)
+    : lines.slice(missing).join('\n').slice(0, shownLength)
+}
+
+const couldNotStartOn = (check: Check, failure: Failure, where: string) =>
+  `The reproducing check ${shownCheck(check)} could not start on ${where}, so it ran no test: it printed ${JSON.stringify(shownOutput(failure.outputTail ?? ''))}. Its test did not move: the checkout lacks what the command runs, such as its packages`
+
+const setupGuidance =
+  "Give the repository a `setup` command that installs what the check needs, in `commands` of the kitman.config.ts at the head of the Run's base branch. Kitman runs it in this Run's checkout before the check, and that checkout lacks files the base branch gained since, so write the install itself there, such as `npm ci --prefix web`, not the name of a script or task you add with it."
+
+/** What the checkout lacks, and why the last run again never reached the check, when it did not. */
+const setupProblem = (check: Check, failure: Failure, where: string, rerunFailed: string | undefined) =>
+  [
+    `${couldNotStartOn(check, failure, where)}.`,
+    ...(rerunFailed === undefined ? [] : [`Running it again failed before the check started: ${rerunFailed}`]),
+    setupGuidance
+  ].join('\n\n')
+
+const setupPrompt = (problem: string) =>
+  `${problem} Then run the check again: the Run keeps the work done so far, and runs only the check and the checks verified with it.`
+
+const setupRefusal = (step: string, problem: string) =>
+  new StepFailed({ step, code: 'check_not_started', reason: problem })
+
+/** Has a person set the checkout up as `prompt` says and the check run again. */
+export type SetUp<E, R> = (prompt: string, check: Check) => Effect.Effect<RanAgain | RerunFailed | NotSetUp, E, R>
+
+/** `setUp` with the check run where its caller verified it. */
+export const setUpWith =
+  (where: {
+    readonly revision?: string
+    readonly checks?: readonly string[]
+    readonly suggested?: readonly Check[]
+    readonly extra?: readonly Check[]
+  }) =>
+  (prompt: string, check: Check) =>
+    setUp({ prompt, run: { check, ...where } })
+
+/** What verify found once the check started; until then a person is asked to set the checkout up, and may stop. */
+export const started = <E, R>(
+  step: string,
+  check: Check,
+  where: string,
+  verified: VerifyResult,
+  setUpFor: SetUp<E, R>
+): Effect.Effect<VerifyResult, E | StepFailed, R> =>
+  Effect.gen(function* () {
+    let found = verified
+    let rerunFailed: string | undefined
+
+    for (let failure = startFailure(found, check); failure !== undefined; failure = startFailure(found, check)) {
+      const problem = setupProblem(check, failure, where, rerunFailed)
+      const again = yield* setUpFor(setupPrompt(problem), check)
+
+      if (again._tag === 'NotSetUp') return yield* setupRefusal(step, problem)
+
+      if (again._tag === 'RanAgain') found = again.verified
+      rerunFailed = again._tag === 'RerunFailed' ? again.reason : undefined
+    }
+
+    return found
+  })
 
 const ranNone = (check: Check, where: string) => `The reproducing check ${shownCheck(check)} ran no test on ${where}`
 
@@ -343,26 +428,33 @@ type Ask<E, R> = (name: 'rebind' | 'relocate', prompt: string) => Effect.Effect<
 type Run<E, R> = (attempt: 'first' | 'again', check: Check) => Effect.Effect<VerifyResult, E, R>
 
 /**
- * The reproducing check re-bound by the agent asked once after it ran no test on `where`, and what verify found running
- * it there; refused with the reason when it still runs no single test, so the check never weakens to run more than it.
+ * The reproducing check re-bound by the agent asked once after `found` shows it ran no test on `where`, and what verify
+ * found running it there; refused with the reason when it still runs no single test, so the check never weakens to run
+ * more than it. A check that could not start there did not move: a person is asked to set the checkout up instead.
  */
-export const relocated = <E, R, F, S>(
+export const relocated = <E, R, F, S, G, T>(
   step: string,
   check: Check,
   where: string,
-  ask: Ask<E, R>,
-  run: Run<F, S>
-): Effect.Effect<{ readonly check: Check; readonly verified: VerifyResult }, E | F | StepFailed, R | S> =>
-  Effect.flatMap(ask('relocate', relocatePrompt(check, where)), given => {
-    const again = rebound(check, given)
+  found: VerifyResult,
+  agent: Ask<E, R>,
+  run: Run<F, S>,
+  setUpFor: SetUp<G, T>
+): Effect.Effect<{ readonly check: Check; readonly verified: VerifyResult }, E | F | G | StepFailed, R | S | T> =>
+  Effect.gen(function* () {
+    const verified = yield* started(step, check, where, found, setUpFor)
 
-    return boundTest(again) === undefined
-      ? Effect.fail(unboundRefusal(step, again))
-      : Effect.flatMap(run('again', again), verified =>
-          ranNoTest(verified, again)
-            ? Effect.fail(goneRefusal(step, check, again, where))
-            : Effect.succeed({ check: again, verified })
-        )
+    if (!ranNoTest(verified, check)) return { check, verified }
+
+    const again = rebound(check, yield* agent('relocate', relocatePrompt(check, where)))
+
+    if (boundTest(again) === undefined) return yield* unboundRefusal(step, again)
+
+    const verifiedAgain = yield* started(step, again, where, yield* run('again', again), setUpFor)
+
+    return ranNoTest(verifiedAgain, again)
+      ? yield* goneRefusal(step, check, again, where)
+      : { check: again, verified: verifiedAgain }
   })
 
 /**
@@ -370,18 +462,18 @@ export const relocated = <E, R, F, S>(
  * names none or its test ran there no more; refused with the reason otherwise, so a renamed, moved or deleted test is
  * caught where it is written. A workspace back at the base tree keeps it, since the base never had its test.
  */
-export const runningCheck = <E, R, F, S>(
+export const runningCheck = <E, R, F, S, G, T>(
   step: string,
   check: Check,
-  ask: Ask<E, R>,
-  run: Run<F, S>
-): Effect.Effect<Check, E | F | StepFailed, R | S> =>
-  Effect.flatMap(
-    boundCheck(step, check, prompt => ask('rebind', prompt)),
-    bound =>
-      Effect.flatMap(run('first', bound), verified =>
-        verified.unchanged !== true && ranNoTest(verified, bound)
-          ? Effect.map(relocated(step, bound, 'the workspace', ask, run), ({ check: again }) => again)
-          : Effect.succeed(bound)
-      )
-  )
+  agent: Ask<E, R>,
+  run: Run<F, S>,
+  setUpFor: SetUp<G, T>
+): Effect.Effect<Check, E | F | G | StepFailed, R | S | T> =>
+  Effect.gen(function* () {
+    const bound = yield* boundCheck(step, check, prompt => agent('rebind', prompt))
+    const verified = yield* run('first', bound)
+
+    return verified.unchanged !== true && ranNoTest(verified, bound)
+      ? (yield* relocated(step, bound, 'the workspace', verified, agent, run, setUpFor)).check
+      : bound
+  })

@@ -756,6 +756,8 @@ export const CheckEvidence = Schema.Struct({
 export const TreeEvidence = Schema.Struct({
   revision: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240)),
   tree: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
+  /** A digest of how the checkout was set up for its checks; absent from older Runners. */
+  setup: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
   checks: Schema.Array(CheckEvidence).check(Schema.isMaxLength(50))
 })
 

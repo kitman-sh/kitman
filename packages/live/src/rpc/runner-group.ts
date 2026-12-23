@@ -297,6 +297,8 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
         tree: Schema.String,
         name: Schema.String,
         command: Schema.String,
+        /** A digest of the setup it ran under; absent when that is not known. */
+        setup: Schema.optionalKey(Schema.String),
         /** A failure no fresh service judged, so a check that uses one runs again at the head. */
         unjudgedFailure: Schema.optionalKey(Schema.Boolean)
       })

@@ -23,6 +23,8 @@ export const EvidenceCheck = Schema.Struct({
   suggested: Schema.optionalKey(Schema.Boolean),
   /** An agent named it and it ran no test on this tree: its command could not start, or its runner found no test. */
   notStarted: Schema.optionalKey(Schema.Boolean),
+  /** An agent named it and the program it runs is missing from the checkout, so it needs a setup, not another test. */
+  couldNotStart: Schema.optionalKey(Schema.Boolean),
   /** Tests its JUnit reports show ran on the baseline and were skipped on this tree. */
   skippedSinceBaseline: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Tests new on this tree that its JUnit reports show skipped, so they never ran. */
