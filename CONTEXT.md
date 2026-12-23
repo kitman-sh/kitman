@@ -404,7 +404,7 @@ What was true of a Run when Kitman admitted it, which its Loop reads with `yield
 
 ## Input Default
 
-Values for a Loop's Input fields that the Workspace, a Team or a Mission sets for every Run of that Loop there, or only for the Runs one When Clause starts, named by the clause's name. A Run's Input resolves one field at a time, most specific first: the Run's own Input; the Mission's default for the When Clause that started it, then for the Loop; the Team's, the same way; the Workspace's; the Kit's When Clause `values`; the schema's default. The Mission is the Run's Task's, and a Child Run's Input from its parent is its own Input. Any field the Loop's Input declares may have one. It is checked against the Loop's Input schema when set and again at admission, where one the current schema refuses starts nothing and says why. The Run keeps the layer each Input field came from. A layer's Input Default for a When Clause can also turn that clause off for itself.
+Values for a Loop's Input fields that the Workspace, a Team or a Mission sets for every Run of that Loop there, or only for the Runs one When Clause starts, named by the clause's name. A Run's Input resolves one field at a time, most specific first: the Run's own Input; the Mission's default for the When Clause that started it, then for the Loop; the Team's, the same way; the Workspace's; the Kit's When Clause `values`; the schema's default. The Mission is the one the Run's own Input names in `missionId`, else the Run's Task's, and a Child Run's Input from its parent is its own Input. Any field the Loop's Input declares may have one. It is checked against the Loop's Input schema when set and again at admission, where one the current schema refuses starts nothing and says why. The Run keeps the layer each Input field came from. A layer's Input Default for a When Clause can also turn that clause off for itself.
 
 _Avoid_: Loop setting, typed setting per Input
 
@@ -579,6 +579,20 @@ The software-engineering Kit's Loop a monitoring Connection's alert starts throu
 
 The software-engineering Kit's Loop for the investigation Outcome, and the Investigation Task Type's default. An agent using the `research` skill investigates the Task's question against primary sources and writes a report that cites them. Kitman attaches the report to the Task and posts its summary to the Task's timeline. The Research Loop needs no Mission, and reads the Task's repository when it has one. It uses only Steps a user's Loop can use.
 
+## Design
+
+The approved picture of what a plan's UI work should look like: one self-contained HTML [Run File](#run-file) that shows every affected screen on desktop and mobile, with its empty, loading and error states, and names any change to the design system itself. The Run File is the design; a claude.ai artifact of it is a private copy for viewing and comments. A Design has revisions, and only an approved one is carried by tickets ([ADR-0123](docs/adr/0123-design-before-the-tickets-and-approve-the-design-in-kitman.md)).
+
+_Avoid_: mockup, preview, prototype (for an approved Design), artifact (without "claude.ai")
+
+## Design Loop
+
+The software-engineering Kit's Loop that makes a [Design](#design) and gets it approved. Plan calls it as a Child Run when the spec's UI work needs a design, before it writes the tickets, and a person can start it on its own. It makes one proposal, or variants when asked, and revises until the Design is approved or someone chooses to continue without one ([ADR-0123](docs/adr/0123-design-before-the-tickets-and-approve-the-design-in-kitman.md)).
+
+## Design Approval
+
+The decision that makes a proposed Design the approved one: approve, request changes, or continue without a design. Its mode says who decides: `person`, the default, waits for a person with no timeout and no default answer; `pm` lets the [PM](#pm) answer and hands on to a person when it cannot; `auto` approves the proposal without asking. The mode is an Input of the Design Loop, so a Run, Mission, Team or Workspace can each set it ([Input Default](#input-default)).
+
 ## PM Loop
 
 The software-engineering Kit's Loop a [PM](#pm) runs as: one Run for a Vision, or for a Mission driven on its own, that waits until an Event needs it, such as a Run failing, asking a Question or going idle, a Task completing, a Release finishing or a Vision measure moving, and drives each active Mission as a Child Run. A non-converging Task is narrowed and rebuilt once, then taken over by a further Child Run if a person asked for it, or parked in Backlog with a note if not, where it stays until someone moves it on; the PM never edits code itself. It uses only Steps a user's Loop can use.
@@ -667,7 +681,7 @@ _Avoid_: Flue package Step
 
 ## Workspace Model Routing Policy
 
-A Workspace's policy for Dynamic Model Selection, stored under `modelRouting` in `organizations.metadata` ([ADR-0114](docs/adr/0114-route-agent-steps-dynamically-across-enabled-harnesses-and-models.md)). With zero configuration, every Runner-enabled Harness participates using `@kitman/core`'s curated Model Catalogue, `best` posture, and cross-vendor review enabled. Workspace admins may disable Harnesses or models, add custom/BYO models, set the posture (`best`, `balanced`, `budget`), toggle cross-vendor review, or declare explicit `role` / `role:domain` overrides that take precedence over Kit pins.
+A Workspace's policy for Dynamic Model Selection, stored under `modelRouting` in `organizations.metadata` ([ADR-0114](docs/adr/0114-route-agent-steps-dynamically-across-enabled-harnesses-and-models.md)). With zero configuration, every Runner-enabled Harness participates using `@kitman/core`'s curated Model Catalogue, `best` posture, and cross-vendor review enabled. Workspace admins may disable Harnesses or models, add custom/BYO models, set the posture (`best`, `balanced`, `budget`), toggle cross-vendor review, or declare explicit `role` / `role:domain` overrides that take precedence over Kit pins. An override for `planner` also covers `pm`, and one for `reviewer` also covers `plan-reviewer`, unless that role has its own. A model belongs to a family, such as Opus, whatever subscription or version serves it; cross-vendor review prefers another vendor only among models of the same tier ([ADR-0122](docs/adr/0122-build-with-the-family-a-subscription-gives-most-of-and-keep-the-planning-model-for-planning.md)).
 
 ## Harness Hold
 
