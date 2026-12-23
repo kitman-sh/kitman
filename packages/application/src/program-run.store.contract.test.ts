@@ -3302,6 +3302,97 @@ contract('ProgramRunStore journal against Postgres', () => {
       })
     )
 
+    it.live('leaves a designer Step waiting while a Runner holds its every flagship', () =>
+      Effect.gen(function* () {
+        const { runId, stepAttemptId } = yield* launchAs({ role: 'designer' })
+        const flagships = (yield* launchOf(stepAttemptId))?.choices ?? []
+        const harnesses = ['claude', 'antigravity', 'codex', 'pi', 'opencode']
+        const holdingRunner = `${id}-holding`
+
+        expect(flagships.map(({ harness, model, effort }) => `${harness}/${model} ${effort}`)).toEqual([
+          'claude/opus high',
+          'antigravity/claude-opus-5-5 high',
+          'codex/gpt-6.3-astra high',
+          'pi/openai-codex/gpt-6.3-astra high',
+          'antigravity/gemini-4-neon high'
+        ])
+
+        const until = toDate(wallClockMillis() + 86_400_000)
+
+        yield* run(
+          withDb(db =>
+            Effect.gen(function* () {
+              const [runner] = yield* db.select().from(runners).where(eq(runners.id, runnerId))
+
+              if (runner === undefined) return yield* new TestFailure({ message: 'no Runner' })
+              yield* db.insert(runners).values({ ...runner, id: holdingRunner })
+              yield* db.insert(runnerHarnessHolds).values(
+                flagships.map(({ harness = '', model = '' }) => ({
+                  runnerId: holdingRunner,
+                  workspaceId,
+                  harness,
+                  model,
+                  reason: 'out_of_quota' as const,
+                  until
+                }))
+              )
+            })
+          )
+        )
+
+        for (let tries = 0; tries < 20; tries++) {
+          const claimed = yield* run(claimStep({ harnesses, runner: holdingRunner }))
+
+          if (claimed === undefined) break
+          expect(claimed.run.id).not.toBe(runId)
+        }
+
+        const [waiting] = yield* run(
+          withDb(db => db.select().from(stepAttempts).where(eq(stepAttempts.id, stepAttemptId)))
+        )
+
+        expect(waiting?.status).toBe('waiting')
+      })
+    )
+
+    it.live('fails a designer Step when the Workspace’s policy leaves no flagship', () =>
+      Effect.gen(function* () {
+        const setMetadata = (metadata: string | null) =>
+          run(withDb(db => db.update(organizations).set({ metadata }).where(eq(organizations.id, workspaceId))))
+
+        const admitted = yield* run(admit())
+        const agentId = yield* run(declareAgent(admitted.id, { role: 'designer' }))
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+
+        yield* setMetadata(
+          encodeJsonStringSync({
+            modelRouting: { disabledHarnesses: ['antigravity', 'codex', 'pi'], disabledModels: ['claude/opus'] }
+          })
+        )
+
+        const failure = yield* run(
+          Effect.flip(
+            withStore(store =>
+              store.startAgentStep(lease, {
+                step: 'design',
+                deferredName: 'agent_work/design',
+                role: 'designer',
+                agentId,
+                prompt: 'Design it',
+                outputSchema: { type: 'object' }
+              })
+            )
+          )
+        ).pipe(Effect.ensuring(setMetadata(null)))
+
+        expect(failure).toMatchObject({
+          code: 'no_harness_for_step',
+          message: expect.stringContaining('no flagship is enabled')
+        })
+        expect(yield* listed(admitted.id)).toEqual([])
+      })
+    )
+
     it.live('resolves declared fallbacks in order, and ignores malformed entries', () =>
       Effect.gen(function* () {
         const admitted = yield* run(admit())

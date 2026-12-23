@@ -100,7 +100,7 @@ import {
   type TeamReach
 } from './shared'
 import { manifestOf } from './admission'
-import { resolveRunStepRouting, runnerMeetsFleetBestForAttempt } from './model-routing'
+import { resolveRunStepRouting, routedThatCanRun, runnerMeetsFleetBestForAttempt } from './model-routing'
 import {
   firstPassedOver,
   hasUntriedChoice,
@@ -550,7 +550,7 @@ export const agentStepsStore = ({
                   agentId: launch.agentId,
                   role: launch.role,
                   explicitDomain: launch.domain
-                }),
+                }).pipe(Effect.flatMap(routed => routedThatCanRun(launch.agentId, routed, {}))),
                 result => ({
                   choices: result.choices,
                   domain: result.provenance.domain,

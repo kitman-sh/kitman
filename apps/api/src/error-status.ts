@@ -130,6 +130,7 @@ const ApplicationBadRequestCodes = new Set([
   'loop_not_deployed',
   'not_a_program_run',
   'step_refused',
+  'no_harness_for_step',
   'gate_not_ready',
   'gate_start_not_allowed',
   'no_pickup_state',
