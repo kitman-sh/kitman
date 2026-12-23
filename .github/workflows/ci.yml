@@ -82,3 +82,19 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+
+  # A pushed branch is public before this runs, so it stops a private term from reaching master, not from being seen.
+  private-terms:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: scripts/check-private-terms.sh "origin/${GITHUB_BASE_REF}"
+        env:
+          PRIVATE_TERMS: ${{ secrets.PRIVATE_TERMS }}
+          TEXT: ${{ github.event.pull_request.title }} ${{ github.event.pull_request.body }}
