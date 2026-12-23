@@ -406,7 +406,8 @@ export const runnerRpcLayer = Effect.gen(function* () {
                 ? offer(
                     UpdateAvailable.make({
                       version: notification.updateVersion,
-                      ...(notification.updateNow === true ? { now: true } : undefined)
+                      ...(notification.updateNow === true ? { now: true } : undefined),
+                      ...(notification.updateRequested === true ? { requested: true } : undefined)
                     })
                   )
                 : Effect.void

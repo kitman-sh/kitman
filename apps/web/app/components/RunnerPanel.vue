@@ -254,7 +254,7 @@ async function updateNow() {
     updateStatus.value =
       switchingNow === true
         ? `Told ${props.runner.name} to switch to kitman ${version} now. The work it still runs goes back to the queue for a Runner to take.`
-        : `Told ${props.runner.name} to update to kitman ${version} once its work in flight finishes, or after 30 minutes.`
+        : `Told ${props.runner.name} to update to kitman ${version}. It takes no new work, and switches once its work in flight finishes; after 5 minutes it waits only for running checks and deploy commands.`
   } catch {
     // The mutation error renders beside the button.
   }
@@ -294,20 +294,31 @@ async function remove() {
             <p class="text-muted">{{ problem.fix }}</p>
           </li>
         </ul>
-        <template v-if="updateDrain">
-          <p class="text-sm">{{ updateDrain.text }}</p>
-          <ul v-if="updateDrain.waitingFor.length > 0 || updateDrain.others" class="list-disc pl-5 text-sm">
-            <li v-for="run in updateDrain.waitingFor" :key="run.runId">
-              <NuxtLink :to="`/runs/${run.runId}`" class="underline">{{ run.label }}</NuxtLink>
-            </li>
-            <li v-if="updateDrain.others">{{ updateDrain.others }}</li>
-          </ul>
-          <template v-if="updateDrain.switchNow && canManage">
-            <p v-if="!updateStatus" class="text-sm text-muted">
+        <template v-if="updateDrain || updateOffer">
+          <template v-if="updateDrain">
+            <p class="text-sm">{{ updateDrain.text }}</p>
+            <ul v-if="updateDrain.waitingFor.length > 0 || updateDrain.others" class="list-disc pl-5 text-sm">
+              <li v-for="run in updateDrain.waitingFor" :key="run.runId">
+                <NuxtLink :to="`/runs/${run.runId}`" class="underline">{{ run.label }}</NuxtLink>
+              </li>
+              <li v-if="updateDrain.others">{{ updateDrain.others }}</li>
+            </ul>
+          </template>
+          <p v-if="updateOffer" class="text-sm">{{ updateOffer.text }}</p>
+          <UButton
+            v-if="updateOffer?.updateNow && canManage && !updateStatus"
+            label="Update now"
+            icon="i-lucide-download"
+            color="neutral"
+            variant="outline"
+            :loading="mutations.requestUpdate.isPending.value"
+            @click="updateNow"
+          />
+          <template v-if="(updateDrain?.switchNow || updateOffer?.switchNow) && canManage && !updateStatus">
+            <p class="text-sm text-muted">
               Switching now stops the work it still runs and puts it back in the queue for a Runner to take.
             </p>
             <UButton
-              v-if="!updateStatus"
               label="Switch now"
               icon="i-lucide-download"
               color="neutral"
@@ -316,20 +327,6 @@ async function remove() {
               @click="updateNow"
             />
           </template>
-          <p v-if="mutations.requestUpdate.error.value" role="alert" class="text-sm text-error">{{ mutations.requestUpdate.error.value.message }}</p>
-          <p v-else-if="updateStatus" role="status" class="text-sm text-success">{{ updateStatus }}</p>
-        </template>
-        <template v-if="updateOffer">
-          <p class="text-sm">{{ updateOffer.text }}</p>
-          <UButton
-            v-if="updateOffer.updateNow && canManage && !updateStatus"
-            label="Update now"
-            icon="i-lucide-download"
-            color="neutral"
-            variant="outline"
-            :loading="mutations.requestUpdate.isPending.value"
-            @click="updateNow"
-          />
           <p v-if="mutations.requestUpdate.error.value" role="alert" class="text-sm text-error">{{ mutations.requestUpdate.error.value.message }}</p>
           <p v-else-if="updateStatus" role="status" class="text-sm text-success">{{ updateStatus }}</p>
         </template>
@@ -457,7 +454,7 @@ async function remove() {
             :disabled="!canManage"
             :loading="mutations.setAutomaticUpdates.isPending.value"
             label="Update automatically"
-            description="It moves to each newer release on its channel this control plane serves once its work in flight finishes, or after 30 minutes."
+            description="It moves to each newer release on its channel this control plane serves at a moment when no Step runs on it, and keeps taking queued work until then."
             @update:model-value="setAutomaticUpdates"
           />
           <p v-if="mutations.setAutomaticUpdates.error.value" role="alert" class="text-sm text-error">

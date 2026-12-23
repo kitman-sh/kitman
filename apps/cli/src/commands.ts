@@ -3622,19 +3622,27 @@ function startCanonicalHerdrRunnerCommand(input: {
     const activeWork = new Map<string, WorkUnit>()
     let claimsInFlight = 0
     let releaseChannel = runner.releaseChannel
+    let automaticUpdates = runner.automaticUpdates
 
     const updater = runnerUpdater({
       apiUrl: input.apiUrl,
       runnerId: input.runnerId,
       platform: process.platform,
       inFlight: Effect.sync(() => activeWork.size + claimsInFlight),
+      steps: () => ({
+        running: [...activeWork.values()].filter(work => work.kind !== 'orchestration').length,
+        claims: claimsInFlight
+      }),
       checksInFlight: Effect.sync(() => [...activeWork.values()].some(holdsUpdateDrain)),
       ...(version === undefined ? undefined : { version }),
-      releaseChannel: () => releaseChannel
+      releaseChannel: () => releaseChannel,
+      automaticUpdates: () => automaticUpdates
     })
 
-    /** Keeps the channel each heartbeat names, and remembers it for a start Kitman refuses. */
-    const followReleaseChannel = (heartbeat: Runner) => {
+    /** Keeps the update settings each heartbeat names, and remembers the channel for a start Kitman refuses. */
+    const followUpdateSettings = (heartbeat: Runner) => {
+      automaticUpdates = heartbeat.automaticUpdates
+
       if (heartbeat.releaseChannel === releaseChannel) return Effect.void
       releaseChannel = heartbeat.releaseChannel
 
@@ -3663,7 +3671,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               ...appliedSettingsReport()
             })
           ).pipe(
-            Effect.tap(followReleaseChannel),
+            Effect.tap(followUpdateSettings),
             Effect.andThen(
               controlPlane.client.heartbeatRunnerReplica(input.runnerId, replica.id, {
                 healthStatus: 'healthy',
@@ -3916,8 +3924,8 @@ function startCanonicalHerdrRunnerCommand(input: {
             activeRunIds,
             sweepEvery: '5 minutes',
             reconnectAfter: '2 seconds',
-            update: (version, { now }) =>
-              container ? updater.cannotUpdate(version) : startUpdate(updater.update(version, { now }))
+            update: (version, options) =>
+              container ? updater.cannotUpdate(version) : startUpdate(updater.update(version, options))
           }).pipe(Effect.forkScoped)
 
           // A shared Runner runs programs and verifications only where it runs agents: in docker or srt.
@@ -4275,7 +4283,7 @@ function startCanonicalHerdrRunnerCommand(input: {
                       ...updateDrainReport(updater.updateDrain())
                     })
                 ).pipe(
-                  Effect.tap(followReleaseChannel),
+                  Effect.tap(followUpdateSettings),
                   Effect.flatMap(heartbeat => applySettings(heartbeat.settings, heartbeat.explicitSettings)),
                   Effect.flatMap(() => {
                     const capacity = live.settings.concurrency

@@ -3343,9 +3343,9 @@ describe('agentStepExecutor', () => {
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
-  it.live("hears an update while a settled Run's checkouts are still being dropped", () =>
+  it.live("hears a requested update while a settled Run's checkouts are still being dropped", () =>
     Effect.gen(function* () {
-      const offered = yield* Deferred.make<string>()
+      const offered = yield* Deferred.make<{ version: string; now: boolean; requested: boolean }>()
 
       // SAFETY: test doubles; listening reads only these.
       const checkouts = {
@@ -3362,7 +3362,7 @@ describe('agentStepExecutor', () => {
           Effect.andThen(
             Effect.andThen(
               onSignal(RunSettled.make({ runId: 'run-2' })),
-              onSignal(UpdateAvailable.make({ version: '2.0.0' }))
+              onSignal(UpdateAvailable.make({ version: '2.0.0', requested: true }))
             ),
             Effect.never
           )
@@ -3375,11 +3375,15 @@ describe('agentStepExecutor', () => {
           signals: yield* makeReplicaSignals,
           checkouts,
           reconnectAfter: '1 millis',
-          update: version => Deferred.succeed(offered, version).pipe(Effect.asVoid)
+          update: (version, options) => Deferred.succeed(offered, { version, ...options }).pipe(Effect.asVoid)
         })
       )
 
-      expect(yield* Deferred.await(offered).pipe(Effect.timeout('5 seconds'))).toBe('2.0.0')
+      expect(yield* Deferred.await(offered).pipe(Effect.timeout('5 seconds'))).toEqual({
+        version: '2.0.0',
+        now: false,
+        requested: true
+      })
       yield* Fiber.interrupt(listening)
     }).pipe(Effect.scoped, Effect.provide(services))
   )

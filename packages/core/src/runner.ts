@@ -839,7 +839,7 @@ export const RunnerUpdate = Schema.Struct({
 /** The version a Runner's replicas were told to update to. */
 export const RunnerUpdateRequested = Schema.Struct({
   version: RunnerVersion,
-  /** It was already draining for the update, and was told to switch without waiting for its work. */
+  /** It updates automatically or was already draining, so it was told to switch without waiting for its work. */
   switchingNow: Schema.optionalKey(Schema.Boolean)
 })
 

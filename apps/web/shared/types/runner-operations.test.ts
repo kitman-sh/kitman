@@ -122,8 +122,8 @@ describe('runnerUpdateOffer', () => {
       })
   })
 
-  test('offers nothing to update by hand while automatic updates are on', () => {
-    expect(runnerUpdateOffer(runner(behind))).toMatchObject({ updateNow: false })
+  test('offers "Switch now" while automatic updates are on, since the Runner waits for a moment when no Step runs', () => {
+    expect(runnerUpdateOffer(runner(behind))).toMatchObject({ updateNow: false, switchNow: true })
   })
 
   test('says nothing while the Runner runs the version its control plane serves', () => {

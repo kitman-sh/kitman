@@ -345,23 +345,36 @@ When its control plane serves a stable release (`MAJOR.MINOR.PATCH`) newer than 
 protocol change, Kitman sends the replica an `UpdateAvailable` signal when it connects. A release candidate or dev
 build is never offered, and neither is an older release, as an API task mid-deploy can serve. A Runner on a release
 candidate counts as older than its release, and one on a dev build (`X.Y.Z-N-gSHA`) as newer than X.Y.Z. The Runner then downloads
-that `kitman` and checks its sha256, checks that it starts, stops claiming, lets its work in flight finish for up to 5
-minutes (and waits past that for any running Verification, its checks, command or deploy, unless told to switch now, so an update never makes checks start over), points `~/.local/bin/kitman` at the new version and exits non-zero, so its service restarts on it. At 5
+that `kitman` and checks its sha256, checks that it starts, and keeps claiming queued work until a moment when it runs
+no agent Step or Verification and has no claim awaiting a reply. Then it stops claiming, waits up to a minute for its
+programs, which replay from their journal elsewhere, points `~/.local/bin/kitman` at the new version and exits
+non-zero, so its service restarts on it. It looks for that moment before each claim too, so with one Step at a time it
+switches between two Steps even while Runs are queued. With more, its slots seldom free up together while Runs are queued,
+and it waits for as long as that lasts: an update never stops its claims or cuts a Step by itself. It reports no drain while
+it waits, so Kitman offers it work as usual, and `UpdateAvailable` with `now` switches it at once. While automatic
+updates are off, or its Workspace's channel no longer offers the release it has ready, it does not switch by itself; for the
+channel it looks every 2 minutes for a release that channel offers. If Kitman starts refusing its client protocol, or a
+person requests the update, it drains instead: it stops claiming, lets its work in flight finish for up to 5
+minutes (and waits past that for any running Verification, its checks, command or deploy, unless told to switch now, so an update never makes checks start over), then switches and exits the same way. At 5
 minutes it releases any agent Step still running, even one an isolated Verification waits behind, so a Runner takes it and
 an agent Step resumes from its last checkpoint; a Step without one starts again. Its systemd unit sets `TimeoutStopSec=infinity`, so a stop never kills it while it hands back its
 checks and removes their containers; a Runner started as a unit Kitman wrote without it adds it and reloads, without a
 restart, whatever slice it runs in, and leaves a unit that sets its own; `kitman init` run again over such a running
-unit does the same. A release offered while it drains joins that update: the Runner downloads and checks it during the
-drain, and switches once, to the newest. While it drains, its heartbeat reports the release it will switch to, when it
+unit does the same. A release offered while an update waits or drains joins that update: the Runner downloads and checks it
+meanwhile, and switches once, to the newest. While it drains, its heartbeat reports the release it will switch to, when it
 started draining and the time its agent Steps hand over (`updateDrain`), when it switches at the latest unless a Verification still runs; `kitman runner show` gives the same. The Runner's view shows that drain with the Runs whose work it holds,
-and work queued only for Runners that drain says so, naming those Runs, instead of its place in the queue. "Update now" on
-a draining Runner sends `UpdateAvailable` with `now`, which ends the drain at once. If any step before the switch fails, the Runner keeps
+and work queued only for Runners that drain says so, naming those Runs, instead of its place in the queue. "Switch now" on
+a Runner that drains, or on one with automatic updates that waits, sends `UpdateAvailable` with `now`, which switches it at once. If any step before the switch fails, the Runner keeps
 running and claiming on its current version and reports an `update_failed` Runner Problem naming the version and the
-step. It does not try that version again until it restarts; `kitman runner restart <runner-id>` tries again. If the
+step. It does not try that version again by itself until it restarts; `kitman runner restart <runner-id>`, "Switch now" and "Update now" try again. If the
 release it downloads is not newer than its own, as mid-deploy, it keeps claiming and checks again every 2 minutes.
 
 Automatic updates are on by default. A personal Runner's owner, or a Workspace admin, can turn them off on the Runner's
-panel. The panel then shows the update and an "Update now" button that signals the Runner once.
+panel. The panel then shows the update and an "Update now" button that signals the Runner once, with `UpdateAvailable`
+and `requested`. The Runner drains for a requested update at once, as above, and reports the drain, so "Switch now"
+switches it at once.
+`UpdateAvailable` with `now` that arrives before the release is ready, while it downloads it or waits for Kitman to serve
+it, still switches it as soon as it is ready.
 
 A Runner in a container, or one started from a credential file, never updates itself. Offered a newer release, it
 reports an `update_required` Runner Problem naming the release to run its image with, and keeps claiming on its

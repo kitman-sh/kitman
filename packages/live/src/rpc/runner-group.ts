@@ -92,12 +92,14 @@ export const Steer = Schema.TaggedStruct('Steer', {
 export const SessionUpdated = Schema.TaggedStruct('SessionUpdated', { workUnitId: Schema.String })
 
 /**
- * The control plane serves another `kitman` version; update to it once the work in flight finishes, or, with `now`,
- * end a drain for it already under way without waiting for that work.
+ * The control plane serves another `kitman` version; update to it at a moment when no Step runs, or, with `requested`,
+ * which a person asked for on a Runner without automatic updates, drain for it at once. With `now`, switch without
+ * waiting for the work in flight.
  */
 export const UpdateAvailable = Schema.TaggedStruct('UpdateAvailable', {
   version: Schema.String,
-  now: Schema.optionalKey(Schema.Boolean)
+  now: Schema.optionalKey(Schema.Boolean),
+  requested: Schema.optionalKey(Schema.Boolean)
 })
 
 /** What the control plane pushes to a replica through its Signals stream. */

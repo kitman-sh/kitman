@@ -2679,7 +2679,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runners', 'requestUpdate'],
     tags: ['runners'],
     summary:
-      "Tell a Runner to update to the version this control plane serves, after its work in flight: a personal Runner's owner, or a Workspace admin."
+      "Tell a Runner to update to the version this control plane serves: a personal Runner's owner, or a Workspace admin. One without automatic updates stops taking work and drains first; one with them, or already draining, switches at once, and its running work goes back to the queue."
   },
   {
     name: 'removeRunner',

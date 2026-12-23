@@ -1865,13 +1865,21 @@ export const RunnerServiceLive = Layer.effect(
         return yield* runnerViews(db, rows, byRunner, workspaceId)
       })
 
-    /** Tells the Runner's replicas to update to `version`; `now` ends a drain for it without waiting for its work. */
-    const signalUpdate = (runner: Runner, version: string, now = false) => {
+    /**
+     * Tells the Runner's replicas to update to `version`; `now` switches at once, ending a drain or a wait for a quiet
+     * moment. `requested`: a person asked for it on a Runner without automatic updates, so it drains at once.
+     */
+    const signalUpdate = (
+      runner: Runner,
+      version: string,
+      options: { readonly now?: boolean; readonly requested?: boolean } = {}
+    ) => {
       const notification = {
         workspaceId: runner.workspaceId,
         runnerId: runner.id,
         updateVersion: version,
-        ...(now ? { updateNow: true } : undefined)
+        ...(options.now === true ? { updateNow: true } : undefined),
+        ...(options.requested === true ? { updateRequested: true } : undefined)
       }
 
       return db.execute(sql`SELECT pg_notify('kitman_work_signal_fanout', ${encodeJsonStringSync(notification)})`)
@@ -3254,7 +3262,7 @@ export const RunnerServiceLive = Layer.effect(
           const runner = yield* runnerView(db, row)
 
           if (runner.updateDrain !== undefined && !runner.container) {
-            yield* signalUpdate(runner, runner.updateDrain.version, true)
+            yield* signalUpdate(runner, runner.updateDrain.version, { now: true })
 
             return { version: runner.updateDrain.version, switchingNow: true }
           }
@@ -3271,7 +3279,14 @@ export const RunnerServiceLive = Layer.effect(
               `${runner.name} runs in a container and does not update itself; run it from an image with kitman ${update.version}.`
             )
 
-          yield* signalUpdate(runner, update.version)
+          // It already waits for a moment when no Step runs, so asking again means switch now.
+          if (update.how === 'automatic') {
+            yield* signalUpdate(runner, update.version, { now: true })
+
+            return { version: update.version, switchingNow: true }
+          }
+
+          yield* signalUpdate(runner, update.version, { requested: true })
 
           return { version: update.version }
         }),

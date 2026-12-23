@@ -708,7 +708,10 @@ export const listenForSignals = (input: {
   /** How often to sweep held workspaces for orphaned terminal Runs or expired retained workspaces. */
   readonly sweepEvery?: Duration.Input
   /** Called on UpdateAvailable; it must not wait for the update, which waits for the replica's work. */
-  readonly update?: (version: string, options: { readonly now: boolean }) => Effect.Effect<void>
+  readonly update?: (
+    version: string,
+    options: { readonly now: boolean; readonly requested: boolean }
+  ) => Effect.Effect<void>
 }) => {
   // A stream that opens again after one dropped has reconnected once the API sends it a signal; it sends one at once.
   let dropped = false
@@ -799,7 +802,8 @@ export const listenForSignals = (input: {
       Effect.andThen(
         reconnected,
         isUpdateAvailable(signal)
-          ? (input.update?.(signal.version, { now: signal.now === true }) ?? Effect.void)
+          ? (input.update?.(signal.version, { now: signal.now === true, requested: signal.requested === true }) ??
+              Effect.void)
           : isRunSettled(signal)
             ? reconcileSettled([signal.runId])
             : input.signals.push(signal)

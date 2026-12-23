@@ -1850,6 +1850,8 @@ contract('Runner RPC group against Postgres', () => {
   const updateTriggers = [
     {
       trigger: '"Update now"',
+      // A person asked for it, so the Runner drains at once whatever automatic-updates setting it last heard.
+      signal: UpdateAvailable.make({ version: '1.1.0', requested: true }),
       request: (
         service: RunnerService['Service'],
         owner: ActorContext,
@@ -1861,6 +1863,7 @@ contract('Runner RPC group against Postgres', () => {
     },
     {
       trigger: 'turning automatic updates back on',
+      signal: UpdateAvailable.make({ version: '1.1.0' }),
       request: (
         service: RunnerService['Service'],
         owner: ActorContext,
@@ -1872,6 +1875,7 @@ contract('Runner RPC group against Postgres', () => {
     },
     {
       trigger: "changing its Workspace's release channel",
+      signal: UpdateAvailable.make({ version: '1.1.0' }),
       request: (
         service: RunnerService['Service'],
         owner: ActorContext,
@@ -1902,7 +1906,7 @@ contract('Runner RPC group against Postgres', () => {
     }
   ]
 
-  for (const { trigger, request } of updateTriggers)
+  for (const { trigger, signal, request } of updateTriggers)
     it.live(
       `${trigger} for a connected, outdated Runner sends UpdateAvailable to its replica once`,
       () =>
@@ -1949,14 +1953,60 @@ contract('Runner RPC group against Postgres', () => {
           yield* Effect.sleep('300 millis')
           yield* inRuntime(wake(runner.workspaceId))
 
-          expect(yield* Fiber.join(signals)).toEqual([
-            WorkAvailable.make({}),
-            UpdateAvailable.make({ version: '1.1.0' }),
-            WorkAvailable.make({})
-          ])
+          expect(yield* Fiber.join(signals)).toEqual([WorkAvailable.make({}), signal, WorkAvailable.make({})])
         }),
       20_000
     )
+
+  it.live(
+    '"Switch now" for a Runner with automatic updates, waiting to update, tells its replica to switch now',
+    () =>
+      Effect.gen(function* () {
+        const { runner } = yield* connected('update-waiting', 'workspace')
+        const rpc = yield* rpcClient
+        const owner = { actorType: 'human', actorId: runner.ownerId, userId: runner.ownerId } as const
+
+        yield* inRuntime(
+          Effect.flatMap(RunnerService, service =>
+            service.heartbeat(
+              {
+                actorType: 'agent',
+                actorId: runner.agentId,
+                agentId: runner.agentId,
+                runnerId: runner.runnerId,
+                workspaceId: runner.workspaceId,
+                activeWorkspaceId: runner.workspaceId
+              },
+              runner.runnerId,
+              { version: '1.0.0', container: false }
+            )
+          )
+        )
+
+        const signals = yield* RpcClient.withHeaders(
+          Stream.runCollect(Stream.take(rpc.Signals({ runnerReplicaId: runner.replicaId }), 3)),
+          { authorization: `Bearer agent:${runner.agentId}`, 'x-kitman-runner-id': runner.runnerId, ...protocol }
+        ).pipe(Effect.timeout('10 seconds'), Effect.forkChild)
+
+        yield* Effect.sleep('300 millis')
+
+        const requested = yield* inRuntime(
+          Effect.flatMap(RunnerService, service =>
+            service.requestUpdate === undefined
+              ? Effect.die('requestUpdate is missing')
+              : service.requestUpdate(owner, runner.runnerId)
+          )
+        )
+
+        expect(requested).toEqual({ version: '1.1.0', switchingNow: true })
+        expect(yield* Fiber.join(signals)).toEqual([
+          WorkAvailable.make({}),
+          UpdateAvailable.make({ version: '1.1.0' }),
+          UpdateAvailable.make({ version: '1.1.0', now: true })
+        ])
+      }),
+    20_000
+  )
 
   it.live(
     '"Update now" for a Runner draining for the update shows the drain on it and tells its replica to switch now',
