@@ -854,6 +854,24 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
+  it.live('keeps the crashes in a row of a program given back unstarted', () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      const claimLease = Effect.map(claimRun(admitted.id), leaseOf)
+
+      const crash = Effect.flatMap(claimLease, lease =>
+        withStore(store => store.release(lease, { reason: 'it exited with code 2' }))
+      )
+
+      for (let crashes = 0; crashes < 4; crashes++) expect((yield* run(crash)).exhausted).toBe(false)
+      yield* run(
+        Effect.flatMap(claimLease, lease => withStore(store => store.releaseUnstarted(lease, 'orchestration')))
+      )
+
+      expect((yield* run(crash)).exhausted).toBe(true)
+    })
+  )
+
   it.live('fails a Run whose program crashed five times in a row, and tells its Delivery Owner', () =>
     Effect.gen(function* () {
       const admitted = yield* run(admit())
@@ -11161,6 +11179,30 @@ contract('ProgramRunStore journal against Postgres', () => {
       expect(yield* run(steersOf(admitted.id))).toEqual([
         { text: 'Keep the public API unchanged', delivery: 'delivered', step: 'draft' }
       ])
+    })
+  )
+
+  it.live('gives a steer again to a claim asked again, and to the next claim of a Step given back unstarted', () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      const lease = leaseOf(yield* run(claimRun(admitted.id)))
+      const text = 'Keep the public API unchanged'
+      yield* run(steer(admitted.id, text))
+      yield* run(launchStep(lease, 'draft'))
+      yield* run(withStore(store => store.suspend(lease)))
+
+      const first = yield* run(claimStepOf(admitted.id))
+
+      const askedAgain = yield* run(claimStep({ idempotencyKey: first.unit.claimIdempotencyKey ?? '' }))
+
+      expect(askedAgain?.unit.leaseId).toBe(first.unit.leaseId)
+      expect(askedAgain?.steering).toEqual([text])
+
+      yield* run(withStore(store => store.releaseUnstarted(stepLease(first), 'agent_step')))
+
+      expect(yield* run(steersOf(admitted.id))).toEqual([{ text, delivery: 'queued' }])
+      expect((yield* run(claimStepOf(admitted.id))).steering).toEqual([text])
+      expect(yield* run(steersOf(admitted.id))).toEqual([{ text, delivery: 'delivered', step: 'draft' }])
     })
   )
 

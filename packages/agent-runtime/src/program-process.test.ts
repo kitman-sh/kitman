@@ -171,6 +171,7 @@ describe('a Kit Run as its own process', () => {
         claim: () => Effect.succeed({ workUnit: work }),
         heartbeatWork: () => Effect.void,
         complete: () => Effect.void,
+        releaseUnstarted: () => Effect.void,
         release: (workUnitId, _lease, crashed) =>
           Effect.sync(() => {
             released.push(workUnitId)

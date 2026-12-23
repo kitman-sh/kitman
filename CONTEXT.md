@@ -989,7 +989,7 @@ health and waiting state without session content or connection details.
 
 One live worker process, service, container, or pod replica of an Runner. RunnerReplicas heartbeat independently, advertise observed per-replica capacity and cache hints, and own the leases for work they have claimed.
 
-A claim for a slot counts the live leases that hold a RunnerReplica's slots against its capacity, under a lock on its row, so claims racing on its slots cannot pass it. A full RunnerReplica is told there is no work for its slots. A `resolveRevisions` Step it claims beside its slots is not counted, and a full RunnerReplica is still given one. The active Work Units it reports on a heartbeat are for people to read, and no claim depends on them.
+A claim for a slot counts the slots a RunnerReplica's live leases fill against its capacity, under a lock on its row, so claims racing on its slots cannot pass it. A slot counts once however many leases name it, and the slot that asks fills none. A claim that finds no work for its slot because the RunnerReplica is full is told so. A `resolveRevisions` Step it claims beside its slots is not counted, and a full RunnerReplica is still given one. The active Work Units it reports on a heartbeat are for people to read, and no claim depends on them.
 
 RunnerReplica is not an authorization principal and is not a separate runner installation. It is the replica-level liveness, capacity, lease ownership, and telemetry member of a logical Runner.
 

@@ -78,6 +78,8 @@ export { withSourceResolutionCache } from './source-resolver'
 
 export * from './runner-replica'
 
+export * from './claim-watch'
+
 export * from './runner-environment'
 
 export * from './native-extensions'

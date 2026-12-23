@@ -21,6 +21,7 @@ import {
   heldByClaim,
   queuedForSlot,
   replicaHasRoom,
+  replicaLooksFull,
   runRequester,
   type ProgramLease,
   type StoreContext,
@@ -130,6 +131,8 @@ export interface ClaimOrderStore {
    * can run: what waits on its version, the oldest 20 of each kind in the claim order. None for a Runner with every capability.
    */
   readonly workWaitingOnRunner: (claimant: Claimant) => Effect.Effect<readonly WorkWaitingOnRunner[], Error>
+  /** Whether the replica's live leases fill every slot it reported, so it is offered no new work. */
+  readonly replicaFull: (runnerReplicaId: string) => Effect.Effect<boolean, Error>
   /**
    * Records when queued work went past its overdue bound, as `claimOverdueSince` reads it now, so its place among
    * overdue work holds however its bound moves after. How many Work Units it recorded.
@@ -213,6 +216,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
 
       return claimedKinds(judgement.length > 0 ? [...kinds, 'finished_judgement'] : kinds, input)
     }),
+  replicaFull: runnerReplicaId => Effect.flatMap(currentDate, now => replicaLooksFull(db, runnerReplicaId, now)),
   workWaitingOnRunner: claimant =>
     Effect.gen(function* () {
       const has = capabilityOf(claimant)

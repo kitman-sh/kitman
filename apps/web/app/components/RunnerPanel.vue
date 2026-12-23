@@ -289,7 +289,7 @@ async function remove() {
         <h3 id="runner-state-heading" class="text-base font-semibold text-highlighted" :title="runnerStateExactTime(runner)">{{ stateLabel }}</h3>
         <p class="text-sm text-muted">{{ runnerCredentialLabel(runner) }}</p>
         <ul v-if="runner.state.kind === 'needs_attention'" class="space-y-2">
-          <li v-for="problem in runner.state.problems" :key="problem.code" class="text-sm">
+          <li v-for="problem in runner.state.problems" :key="`${problem.code}:${problem.runnerReplicaId ?? ''}`" class="text-sm">
             <p class="text-error">{{ problem.message }}</p>
             <p class="text-muted">{{ problem.fix }}</p>
           </li>

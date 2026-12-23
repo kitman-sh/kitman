@@ -503,6 +503,21 @@ heartbeat.
 On each heartbeat the Runner measures the filesystems holding its work root, its temp directory and Docker's root
 directory, and reports `disk_nearly_full` while one has less free than 10 GiB, or a tenth of its size if that is less.
 
+A slot runs one Work Unit, so a replica's capacity counts the slots its live leases fill, however many leases name one,
+and a slot asking for work fills none of them with the leases it held before. A claim Kitman has not answered for
+20 seconds is sent again under its idempotency key, with the same Verification permit, and again every 20 seconds until
+one request is answered; each request is waited for up to 5 minutes, so a slow answer still counts. Kitman reads the
+lease a claim already holds under the replica's lock, so of two requests at once one leases work and the other takes the
+same lease back. A later answer that still leases other work gives it back as never started: it is offered again as if
+never claimed, a command included, with its time budget unspent. While a slot looks for work, the Runner reports `claims_stalled` once Kitman
+has granted it none for 3 minutes though it signalled work, because it left the claims unanswered, or though it counted
+every slot of the replica as filled. A signal stays open for each kind of work until a claim that takes that kind finds
+none waiting. The Problem names the replica it is of, and another replica's heartbeat leaves it open. The Runner logs each claim
+Kitman grants (`runner_claim_granted`), counts full (`runner_claim_replica_full`), answers after 10 seconds
+(`runner_claim_slow`) or leaves unanswered for a minute (`runner_claim_unanswered`); Kitman logs a claim
+still open after 10 seconds (`runner_claim_open`), and how and after how long every claim ended, interrupted ones
+included (`runner_claim_ended`).
+
 
 ### SandboxBackend
 

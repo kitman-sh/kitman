@@ -400,6 +400,7 @@ describe('Runner core contracts', () => {
       'container',
       'readsAutoSettings',
       'problems',
+      'runnerReplicaId',
       'capabilities',
       'labels',
       'environmentSettings',

@@ -489,6 +489,7 @@ const measure = (scope: string) =>
         heartbeatWork: () => Effect.succeed({ settled: false }),
         complete: completion => Effect.sync(() => void outcomes.set(completion.workUnitId, completion.outcome)),
         release: () => Effect.void,
+        releaseUnstarted: () => Effect.void,
         finished: () => (claimed === undefined ? Effect.void : unitEnded(claimed))
       }
     }

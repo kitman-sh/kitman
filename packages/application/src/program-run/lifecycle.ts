@@ -58,9 +58,10 @@ import {
   heartbeatLease,
   leaseWorkUnit,
   maxProgramCrashes,
-  replicaHasRoom,
+  heldOrOffered,
   noLease,
   releaseLease,
+  releaseUnstartedLease,
   requireLease,
   requireRunLease,
   lockParent,
@@ -76,7 +77,7 @@ import {
 import { readJournal } from './journal'
 import { cancelOpenQuestionsIn } from './questions'
 import { queuedWork } from './queue'
-import { lockExpiredAgentSteps, retryIfAbandoned } from './agent-steps'
+import { lockExpiredAgentSteps, releaseUnstartedStep, retryIfAbandoned } from './agent-steps'
 import { expireVerificationLease, lockExpiredVerifications } from './verifications'
 
 /** A claimed orchestration Work Unit; `kitLoop` names the Run's Loop, whose bundle the Runner spawns. */
@@ -136,6 +137,8 @@ export interface LifecycleStore {
     lease: ProgramLease,
     crashed?: ProgramCrash
   ) => Effect.Effect<{ readonly exhausted: boolean; readonly failureSummary?: string }, Error>
+  /** Gives back work of any kind that never started under the lease: it is offered again as if never claimed. */
+  readonly releaseUnstarted: (lease: ProgramLease, kind: WorkUnitKind) => Effect.Effect<void, Error>
   /**
    * Offers again the work whose Runner stopped renewing its lease: an agent Step is retried as a new attempt, a
    * verification's attempt is counted, and an orchestration lease is cleared. Each write wakes the replicas.
@@ -442,20 +445,23 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
 
             return yield* db.transaction(tx =>
               Effect.gen(function* () {
-                const [held] = yield* tx.select().from(workUnits).where(heldWhere).limit(1)
-
-                const [offered] =
-                  held === undefined &&
-                  input.heldOnly !== true &&
-                  (yield* replicaHasRoom(tx, input.runnerReplicaId, now))
-                    ? yield* tx
+                const { held, offered } = yield* heldOrOffered(tx, input, now, {
+                  held: Effect.suspend(() =>
+                    Effect.map(tx.select().from(workUnits).where(heldWhere).limit(1), ([unit]) => unit)
+                  ),
+                  offered: Effect.suspend(() =>
+                    Effect.map(
+                      tx
                         .select()
                         .from(workUnits)
                         .where(offeredWhere(tx))
                         .orderBy(...claimOrderBy(now))
                         .for('update', { skipLocked: true })
-                        .limit(1)
-                    : [undefined]
+                        .limit(1),
+                      ([unit]) => unit
+                    )
+                  )
+                })
 
                 const unit = held ?? (offered === undefined ? undefined : yield* leaseWorkUnit(tx, offered, input, now))
 
@@ -541,6 +547,16 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
         if (released.refused !== undefined) return { exhausted: true, failureSummary: released.refused }
 
         return { exhausted: true, failureSummary: yield* crashSummary(released.runId, crashed) }
+      }),
+    releaseUnstarted: (lease, kind) =>
+      Effect.gen(function* () {
+        const { runId } = yield* db.transaction(tx =>
+          kind === 'agent_step' ? releaseUnstartedStep(tx, lease) : releaseUnstartedLease(tx, lease, kind)
+        )
+
+        // Its own transaction, after the Work Unit's, as in `release`.
+        if (kind === 'orchestration')
+          yield* db.transaction(tx => Effect.flatMap(currentDate, now => occupationEnded(tx, runId, now))).pipe(noticed)
       }),
     waiting: runId => Effect.map(waitingOf([runId]), waiting => waiting.get(runId) ?? []),
     waitingOf,

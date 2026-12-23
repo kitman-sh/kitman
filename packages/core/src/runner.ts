@@ -60,7 +60,8 @@ export const RunnerProblemCodes = [
   'disk_low',
   'service_outside_slice',
   'host_overloaded',
-  'memory_pressure'
+  'memory_pressure',
+  'claims_stalled'
 ] as const
 
 const RunnerProblemText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))
@@ -71,7 +72,9 @@ export const RunnerProblemReport = Schema.Struct({
   message: RunnerProblemText,
   fix: RunnerProblemText,
   /** What the Runner measured, for a Problem that holds work back under host pressure, such as `9% RAM free`. */
-  reading: Schema.optionalKey(RunnerProblemText)
+  reading: Schema.optionalKey(RunnerProblemText),
+  /** The RunnerReplica it is a Problem of, for one only that replica can see, such as its claims stalling. */
+  runnerReplicaId: Schema.optionalKey(Id)
 })
 
 export const RunnerProblem = Schema.Struct({ ...RunnerProblemReport.fields, startedAt: Timestamp })
@@ -1036,8 +1039,13 @@ export const RunnerHeartbeatInput = Schema.Struct({
   container: Schema.optionalKey(Schema.Boolean),
   /** It reads verification concurrency `auto` and concurrency above 32; a Runner without it gets `legacyRunnerSettings`. */
   readsAutoSettings: Schema.optionalKey(Schema.Literal(true)),
-  /** The Runner's open Problems, replacing those it reported before; empty clears them. */
+  /**
+   * The Runner's open Problems, replacing those it reported before; empty clears them. Those of another live
+   * RunnerReplica stay until that replica reports again.
+   */
   problems: Schema.optionalKey(Schema.Array(RunnerProblemReport).check(Schema.isMaxLength(RunnerProblemCodes.length))),
+  /** The RunnerReplica that sends it, whose own Problems its `problems` replace. */
+  runnerReplicaId: Schema.optionalKey(Id),
   capabilities: Schema.optionalKey(RunnerCapabilities),
   labels: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMaxLength(50))),
   /** The settings its environment variables still give, adopted for each one nobody has set. */

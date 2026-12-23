@@ -637,7 +637,11 @@ export const VerificationWorkUnit = Schema.Struct({
 
 export const WorkUnit = Schema.Union([OrchestrationWorkUnit, AgentStepWorkUnit, VerificationWorkUnit])
 
-export const WorkUnitClaimResult = Schema.Struct({ workUnit: Schema.optionalKey(WorkUnit) })
+export const WorkUnitClaimResult = Schema.Struct({
+  workUnit: Schema.optionalKey(WorkUnit),
+  /** No Work Unit, though work waits for this Runner: Kitman counts every slot of the replica as filled. */
+  replicaFull: Schema.optionalKey(Schema.Literal(true))
+})
 
 /** Runner-supplied lease identity for an immediate claim. */
 export const WorkUnitClaimInput = Schema.Struct({
@@ -722,6 +726,8 @@ export const WorkUnitReleaseInput = Schema.Struct({
   lease: WorkUnitLeaseInput,
   /** The Runner gives it back because it could not run it: a program crashed, or an executor failed. */
   crashed: Schema.optionalKey(ProgramCrash),
+  /** The Runner never started it: it is offered again as if never claimed, a command included. */
+  unstarted: Schema.optionalKey(Schema.Literal(true)),
   /** What a parked agent Step's Harness reported it spent before the Runner gave it back. */
   tokens: Schema.optionalKey(AttemptTokens),
   /** The model an agent Step's Harness ran, as its session named it. */

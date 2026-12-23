@@ -116,6 +116,7 @@ describe('the Runner updater', () => {
               }),
             heartbeatWork: () => Effect.void,
             complete: () => Effect.void,
+            releaseUnstarted: () => Effect.void,
             release: workUnitId => Effect.sync(() => void queue.push(queuedUnit(workUnitId)))
           })
 
@@ -435,6 +436,7 @@ describe('the Runner updater', () => {
               }),
             heartbeatWork: () => Effect.void,
             complete: completion => settled(completion.workUnitId, 'completed'),
+            releaseUnstarted: () => Effect.void,
             release: workUnitId => settled(workUnitId, 'released')
           })
 
@@ -580,6 +582,7 @@ describe('the Runner updater', () => {
 
                   if (completion.outcome.status === 'completed') deployed = true
                 }),
+              releaseUnstarted: () => Effect.void,
               release: workUnitId =>
                 Effect.sync(() => {
                   runningDeploys.delete(workUnitId)

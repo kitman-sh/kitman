@@ -1265,18 +1265,43 @@ function updateRequiredProblem(
   }
 }
 
-/** The Problems a Runner reported, each keeping when it started if it was already open. */
+/** How long after its last heartbeat a RunnerReplica's own Problems stay open, as long as its leases stay live. */
+const ReplicaProblemsLiveFor = 120_000
+
+/** A Problem's identity: its code, and the RunnerReplica it is of when only that replica sees it. */
+const problemKey = (problem: Pick<RunnerProblemReport, 'code' | 'runnerReplicaId'>) =>
+  problem.runnerReplicaId === undefined ? problem.code : `${problem.code}:${problem.runnerReplicaId}`
+
+/**
+ * The Problems a Runner reported, each keeping when it started if it was already open. A report replaces the Runner's
+ * Problems and those of the replica that sent it; another replica's stay while that replica is live.
+ */
 function reportedProblems(
   open: readonly RunnerProblem[],
   reports: readonly RunnerProblemReport[],
-  now: Date
+  now: Date,
+  sender: { readonly runnerReplicaId?: string; readonly liveReplicaIds: ReadonlySet<string> } = {
+    liveReplicaIds: new Set()
+  }
 ): RunnerProblem[] {
-  const startedAt = new Map(open.map(problem => [problem.code, problem.startedAt]))
+  const startedAt = new Map(open.map(problem => [problemKey(problem), problem.startedAt]))
 
-  return [...new Map(reports.map(report => [report.code, report])).values()].map(report => ({
+  const othersOpen = open.filter(
+    ({ runnerReplicaId }) =>
+      runnerReplicaId !== undefined &&
+      runnerReplicaId !== sender.runnerReplicaId &&
+      sender.liveReplicaIds.has(runnerReplicaId)
+  )
+
+  const reported = [...new Map(reports.map(report => [problemKey(report), report])).values()].map(report => ({
     ...report,
-    startedAt: startedAt.get(report.code) ?? now.toISOString()
+    startedAt: startedAt.get(problemKey(report)) ?? now.toISOString()
   }))
+
+  return [
+    ...othersOpen.filter(problem => !reported.some(next => problemKey(next) === problemKey(problem))),
+    ...reported
+  ]
 }
 
 /** Whether a heartbeat's `next` value differs from the stored one; an absent value keeps it. */
@@ -1675,7 +1700,9 @@ export const RunnerServiceLive = Layer.effect(
       before: readonly RunnerProblem[]
     ) =>
       Effect.gen(function* () {
-        const opened = runner.problemsJson.filter(problem => !before.some(open => open.code === problem.code))
+        const opened = runner.problemsJson.filter(
+          problem => !before.some(open => problemKey(open) === problemKey(problem))
+        )
 
         for (const problem of opened) yield* notifyProblem(database, runner, problem)
       })
@@ -4171,10 +4198,30 @@ export const RunnerServiceLive = Layer.effect(
                   ? lockedRunner.problemsJson.filter(({ code }) => code === 'update_required')
                   : []
 
+              const liveReplicaIds =
+                input.problems === undefined ||
+                !lockedRunner.problemsJson.some(open => open.runnerReplicaId !== undefined)
+                  ? new Set<string>()
+                  : new Set(
+                      (yield* transactionDb
+                        .select({ id: runnerReplicas.id })
+                        .from(runnerReplicas)
+                        .where(
+                          and(
+                            eq(runnerReplicas.runnerId, runnerId),
+                            inArray(runnerReplicas.status, ['active', 'draining']),
+                            gt(runnerReplicas.lastHeartbeatAt, toDate(now.getTime() - ReplicaProblemsLiveFor))
+                          )
+                        )).map(replica => replica.id)
+                    )
+
               const problems =
                 input.problems === undefined
                   ? lockedRunner.problemsJson
-                  : reportedProblems(lockedRunner.problemsJson, [...input.problems, ...kept], now)
+                  : reportedProblems(lockedRunner.problemsJson, [...input.problems, ...kept], now, {
+                      ...(input.runnerReplicaId === undefined ? undefined : { runnerReplicaId: input.runnerReplicaId }),
+                      liveReplicaIds
+                    })
 
               const adopted =
                 input.environmentSettings === undefined
@@ -4592,7 +4639,7 @@ export const RunnerServiceLive = Layer.effect(
               verification: claimVerification
             }
 
-            const order = yield* programs.claimOrder({
+            const asking = {
               ...claimant,
               ...capabilities,
               measures,
@@ -4606,15 +4653,40 @@ export const RunnerServiceLive = Layer.effect(
                 ? undefined
                 : { takesVerifications: asked.takesVerifications }),
               ...(asked.takesAgentSteps === undefined ? undefined : { takesAgentSteps: asked.takesAgentSteps })
-            })
+            }
+
+            const order = yield* programs.claimOrder(asking)
 
             // A kind whose head another slot took a moment ago falls through to the next.
-            for (const kind of order) {
-              if (kind !== 'orchestration' && kind !== 'verification' && !runnerTakesAgentSteps(runner.capabilities))
-                continue
-              const workUnit = yield* claims[kind]
+            const claimFirst = (kinds: typeof order) =>
+              Effect.gen(function* () {
+                for (const kind of kinds) {
+                  if (
+                    kind !== 'orchestration' &&
+                    kind !== 'verification' &&
+                    !runnerTakesAgentSteps(runner.capabilities)
+                  )
+                    continue
+                  const workUnit = yield* claims[kind]
 
-              if (workUnit !== undefined) return { workUnit }
+                  if (workUnit !== undefined) return workUnit
+                }
+
+                return undefined
+              })
+
+            const workUnit = yield* claimFirst(order)
+
+            if (workUnit !== undefined) return { workUnit }
+
+            if (order.length > 0 && input.heldOnly !== true) {
+              // An overlapping request of this claim may have leased work of a kind this one had already passed.
+              const heldMeanwhile = yield* claimFirst(yield* programs.claimOrder({ ...asking, heldOnly: true }))
+
+              if (heldMeanwhile !== undefined) return { workUnit: heldMeanwhile }
+
+              if (!resolveOnly && (yield* programs.replicaFull(input.runnerReplicaId)))
+                return { replicaFull: true as const }
             }
           }
 
@@ -4853,6 +4925,16 @@ export const RunnerServiceLive = Layer.effect(
           yield* requireRunnerRunOf(runner, unit)
           const lease = { ...input.lease, workUnitId: input.workUnitId, leaseOwnerId: runner.id }
 
+          const staleIgnored = (release: Effect.Effect<void, Error>) =>
+            release.pipe(
+              Effect.catchIf(
+                error => error instanceof ApplicationError && error.code === 'stale_lease',
+                () => Effect.void
+              )
+            )
+
+          if (input.unstarted === true) return yield* programs.releaseUnstarted(lease, unit.kind).pipe(staleIgnored)
+
           if (unit.kind === 'orchestration') {
             if (unit.status !== 'active') return
             const { failureSummary } = yield* programs.release(lease, input.crashed)
@@ -4868,12 +4950,7 @@ export const RunnerServiceLive = Layer.effect(
             unit.kind === 'agent_step'
               ? programs.releaseAgentStep(lease, input.tokens, input.ranModel)
               : programs.releaseVerification(lease, input.crashed)
-          ).pipe(
-            Effect.catchIf(
-              error => error instanceof ApplicationError && error.code === 'stale_lease',
-              () => Effect.void
-            )
-          )
+          ).pipe(staleIgnored)
         }),
       pendingSteers: (actor, runnerId, workUnitId) =>
         Effect.gen(function* () {

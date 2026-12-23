@@ -53,7 +53,7 @@ import {
   type StoreContext,
   heartbeatLease,
   leaseWorkUnit,
-  replicaHasRoom,
+  heldOrOffered,
   noLease,
   maxProgramCrashes,
   releaseLease,
@@ -728,18 +728,19 @@ export const verificationsStore = ({
                   .from(runVerifications)
                   .innerJoin(workUnits, eq(workUnits.id, runVerifications.id))
 
-              const [held] = yield* leased().where(heldWhere).limit(1)
-
-              const [offered] =
-                held === undefined &&
-                input.heldOnly !== true &&
-                (input.resolveOnly === true || (yield* replicaHasRoom(tx, input.runnerReplicaId, now)))
-                  ? yield* leased()
+              const { held, offered } = yield* heldOrOffered(tx, input, now, {
+                held: Effect.suspend(() => Effect.map(leased().where(heldWhere).limit(1), ([unit]) => unit)),
+                offered: Effect.suspend(() =>
+                  Effect.map(
+                    leased()
                       .where(offeredWhere(tx))
                       .orderBy(...claimOrderBy(now))
                       .for('update', { skipLocked: true })
-                      .limit(1)
-                  : [undefined]
+                      .limit(1),
+                    ([unit]) => unit
+                  )
+                )
+              })
 
               const candidate = held ?? offered
 

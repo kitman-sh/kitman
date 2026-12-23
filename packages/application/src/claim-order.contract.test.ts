@@ -396,6 +396,16 @@ const agentStep = (
     return attemptId
   })
 
+// A slot runs one Work Unit, so each claim comes from a slot of its own, and a retry from the slot that sent it.
+const slots = new Map<string, string>()
+
+const slotOf = (idempotencyKey: string) => {
+  const slot = slots.get(idempotencyKey) ?? `slot-${slots.size + 1}`
+  slots.set(idempotencyKey, slot)
+
+  return slot
+}
+
 const runner = (
   space: Workspace,
   overrides: {
@@ -404,7 +414,7 @@ const runner = (
     readonly teamIds?: readonly string[]
   } = {}
 ) => {
-  const claimant = {
+  const slotless = {
     workspaceId: space.id,
     teamIds: overrides.teamIds ?? [space.teamId],
     runnerId: `${space.id}-runner`,
@@ -426,10 +436,12 @@ const runner = (
       readonly takesVerifications?: boolean
       readonly resolves?: boolean
       readonly resolveOnly?: boolean
-    } = {}
+    } = {},
+    capacitySlot = slotOf(idempotencyKey)
   ) =>
     Effect.gen(function* () {
       const store = yield* ProgramRunStore
+      const claimant = { ...slotless, capacitySlot }
 
       const order = yield* store.claimOrder({
         ...claimant,
@@ -473,7 +485,7 @@ const runner = (
       return undefined
     })
 
-  return { claimant, claim }
+  return { claimant: { ...slotless, capacitySlot: 'slot-1' }, claim }
 }
 
 const limitReplica = (space: Workspace, maxConcurrentRuns: number) =>
@@ -984,6 +996,253 @@ contract('Claiming the oldest Run first', () => {
       )
 
       expect(yield* run(claim())).toBeDefined()
+    })
+  )
+
+  it.live('does not count the leases of the slot asking for work, which has stopped running them', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+
+      for (let hours = 3; hours > 0; hours--)
+        yield* run(orchestrate(space, yield* run(openRun(space, hoursAgo(hours)))))
+      yield* run(limitReplica(space, 1))
+
+      const { claim } = runner(space)
+      const first = yield* run(claim(createId(), undefined, {}, 'slot-2'))
+
+      expect(yield* run(claim(createId(), undefined, {}, 'slot-3'))).toBeUndefined()
+
+      const second = yield* run(claim(createId(), undefined, {}, 'slot-2'))
+
+      expect(second).toBeDefined()
+      expect(second?.id).not.toBe(first?.id)
+    })
+  )
+
+  it.live('counts a slot once however many live leases name it', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+
+      for (let hours = 3; hours > 0; hours--)
+        yield* run(orchestrate(space, yield* run(openRun(space, hoursAgo(hours)))))
+      yield* run(limitReplica(space, 2))
+
+      const { claim } = runner(space)
+      const first = yield* run(claim())
+      const second = yield* run(claim())
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .update(workUnits)
+            .set({ capacitySlot: 'slot-2' })
+            .where(inArray(workUnits.id, [first?.id ?? '', second?.id ?? '']))
+        )
+      )
+
+      expect(yield* run(Effect.flatMap(ProgramRunStore, store => store.replicaFull(`${space.id}-replica`)))).toBe(false)
+      expect(yield* run(claim())).toBeDefined()
+      expect(yield* run(Effect.flatMap(ProgramRunStore, store => store.replicaFull(`${space.id}-replica`)))).toBe(true)
+    })
+  )
+
+  /** Runs `claims` together, each past its reads without a lock before any of them gets the replica's. */
+  const overlapping = <A>(space: Workspace, claims: readonly Effect.Effect<A>[]) =>
+    Effect.gen(function* () {
+      const replicaHeld = yield* Deferred.make<number>()
+      const claimsWait = yield* Deferred.make<void>()
+
+      const holder = yield* Effect.forkChild(
+        run(
+          Effect.flatMap(KitmanDb, db =>
+            db.transaction(tx =>
+              Effect.gen(function* () {
+                const [backend] = yield* tx
+                  .select({ pid: sql<number>`pg_backend_pid()` })
+                  .from(runnerReplicas)
+                  .where(eq(runnerReplicas.id, `${space.id}-replica`))
+                  .for('no key update')
+
+                yield* Deferred.succeed(replicaHeld, backend?.pid ?? 0)
+                yield* Deferred.await(claimsWait)
+              })
+            )
+          )
+        )
+      )
+
+      const pid = yield* Deferred.await(replicaHeld)
+      const claiming = yield* Effect.forkChild(Effect.all(claims, { concurrency: 'unbounded' }))
+
+      // A second waiter for a row's lock can queue behind the first rather than its holder.
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({
+              waiting: sql<number>`(
+                with recursive waits(pid) as (
+                  select ${pid}::int
+                  union
+                  select a.pid from pg_stat_activity a join waits w on w.pid = any(pg_blocking_pids(a.pid))
+                )
+                select count(*)::int - 1 from waits
+              )`
+            })
+            .from(runnerReplicas)
+            .where(eq(runnerReplicas.id, `${space.id}-replica`))
+        )
+      ).pipe(
+        Effect.repeat({
+          until: ([row]) => row?.waiting === claims.length,
+          schedule: Schedule.spaced('20 millis')
+        }),
+        Effect.timeout('10 seconds')
+      )
+      yield* Deferred.succeed(claimsWait, undefined)
+      yield* Fiber.join(holder)
+
+      return yield* Fiber.join(claiming)
+    })
+
+  it.live('leases one Work Unit for two overlapping requests of one claim, and gives it to both', () =>
+    Effect.gen(function* () {
+      for (const queue of [
+        (space: Workspace, runId: string) => Effect.asVoid(orchestrate(space, runId)),
+        (space: Workspace, runId: string) => Effect.asVoid(agentStep(space, runId))
+      ]) {
+        const space = yield* run(workspace)
+
+        for (const hours of [2, 1]) yield* run(queue(space, yield* run(openRun(space, hoursAgo(hours)))))
+        yield* run(limitReplica(space, 1))
+        const { claim } = runner(space)
+        const key = createId()
+
+        const [first, second] = yield* overlapping(space, [run(claim(key)), run(claim(key))])
+
+        expect(first).toBeDefined()
+        expect(second?.id).toBe(first?.id)
+        expect(yield* run(leasesOn(space))).toHaveLength(1)
+      }
+    })
+  )
+
+  it.live('leases one Work Unit for overlapping requests of one claim that ask for different kinds', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      yield* run(orchestrate(space, yield* run(openRun(space, hoursAgo(2)))))
+      yield* run(agentStep(space, yield* run(openRun(space, hoursAgo(1)))))
+      const { claimant } = runner(space)
+      const idempotencyKey = createId()
+
+      const claims = yield* overlapping(space, [
+        run(
+          Effect.flatMap(ProgramRunStore, store =>
+            Effect.map(
+              store.claimOrchestration({ ...claimant, idempotencyKey, sandboxBackends: ['host'] }),
+              unit => unit !== undefined
+            )
+          )
+        ),
+        run(
+          Effect.flatMap(ProgramRunStore, store =>
+            Effect.map(
+              store.claimAgentStep({ ...claimant, idempotencyKey, harnesses: ['pi'], sandboxBackends: ['host'] }),
+              unit => unit !== undefined
+            )
+          )
+        )
+      ])
+
+      expect(claims.filter(leased => leased)).toHaveLength(1)
+      expect(yield* run(leasesOn(space))).toHaveLength(1)
+    })
+  )
+
+  it.live('leases one resolveRevisions Step for overlapping requests of one claim, while the slots are full', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      yield* run(verifying(space, hoursAgo(3)))
+
+      for (const hours of [2, 1]) yield* run(verifying(space, hoursAgo(hours), { resolve: true }))
+      yield* run(offersResolvesBesideSlots(space))
+      yield* run(limitReplica(space, 1))
+      const { claim } = runner(space)
+      const key = createId()
+      const resolving = claim(key, false, { resolves: true, resolveOnly: true })
+
+      expect(yield* run(claim(createId(), false, { resolves: false }))).toBeDefined()
+
+      const [first, second] = yield* overlapping(space, [run(resolving), run(resolving)])
+
+      expect(first).toBeDefined()
+      expect(second?.id).toBe(first?.id)
+      expect(yield* run(leasesOn(space))).toHaveLength(2)
+    })
+  )
+
+  it.live('offers an agent Step given back unstarted as if never claimed', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const runId = yield* run(openRun(space, hoursAgo(1)))
+
+      const stepId = yield* run(
+        agentStep(space, runId, { timeoutMillis: 60_000, choices: [{ harness: 'pi' }, { harness: 'codex' }] })
+      )
+
+      const stored = Effect.flatMap(KitmanDb, db =>
+        Effect.map(
+          db
+            .select({
+              startedAt: stepAttempts.startedAt,
+              deadlineAt: stepAttempts.deadlineAt,
+              briefJson: stepAttempts.briefJson,
+              harness: sql<string>`${stepAttempts.launchJson} ->> 'harness'`
+            })
+            .from(stepAttempts)
+            .where(eq(stepAttempts.id, stepId)),
+          ([step]) => step
+        )
+      )
+
+      const claimWith = (harness: string) =>
+        run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.claimAgentStep({
+              ...runner(space).claimant,
+              idempotencyKey: createId(),
+              harnesses: [harness],
+              sandboxBackends: ['host']
+            })
+          )
+        )
+
+      const first = yield* claimWith('codex')
+
+      expect(yield* run(stored)).toMatchObject({ startedAt: expect.any(Date), harness: 'codex' })
+
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.releaseUnstarted(
+            {
+              workUnitId: stepId,
+              leaseOwnerId: `${space.id}-runner`,
+              runnerReplicaId: `${space.id}-replica`,
+              leaseId: first?.unit.leaseId ?? '',
+              attempt: 1,
+              fencingToken: first?.unit.fencingToken ?? '',
+              capacitySlot: first?.unit.capacitySlot ?? ''
+            },
+            'agent_step'
+          )
+        )
+      )
+
+      expect(yield* run(stored)).toEqual({ startedAt: null, deadlineAt: null, briefJson: null, harness: 'pi' })
+
+      const again = yield* claimWith('pi')
+
+      expect(again?.attempt).toMatchObject({ id: stepId, attempt: 1 })
+      expect(again?.attempt.deadlineAt?.getTime()).toBe((again?.attempt.startedAt?.getTime() ?? 0) + 60_000)
     })
   )
 

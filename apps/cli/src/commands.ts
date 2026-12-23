@@ -3176,6 +3176,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       runningKindOf,
       runVerificationAmong,
       superviseReplica,
+      claimWatch,
+      loggedClaim,
       defaultLocalVerificationExecutor,
       startLocalVerificationQueueServer,
       verificationExecutor,
@@ -3616,9 +3618,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       Layer.provide(BunServices.layer)
     )
 
-    const activeSlots = new Set<string>()
-    const activeResolves = new Set<string>()
-    const activeCheckSlots = new Set<string>()
+    /** By lease: a late answer may lease again a Work Unit that already runs under a newer one. */
+    const activeWork = new Map<string, WorkUnit>()
     let claimsInFlight = 0
     let releaseChannel = runner.releaseChannel
 
@@ -3626,8 +3627,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       apiUrl: input.apiUrl,
       runnerId: input.runnerId,
       platform: process.platform,
-      inFlight: Effect.sync(() => activeSlots.size + activeResolves.size + claimsInFlight),
-      checksInFlight: Effect.sync(() => activeCheckSlots.size > 0),
+      inFlight: Effect.sync(() => activeWork.size + claimsInFlight),
+      checksInFlight: Effect.sync(() => [...activeWork.values()].some(holdsUpdateDrain)),
       ...(version === undefined ? undefined : { version }),
       releaseChannel: () => releaseChannel
     })
@@ -4216,6 +4217,8 @@ function startCanonicalHerdrRunnerCommand(input: {
             )(withVerificationEnvironment(work, { machine, running: Effect.succeed(runningWork) })(execution))
           }
 
+          const claims = claimWatch(signals.generation)
+
           const control = (capacitySlot: string): RunnerReplicaControl => {
             return {
               claim: (idempotencyKey, options) =>
@@ -4225,52 +4228,52 @@ function startCanonicalHerdrRunnerCommand(input: {
                     return Effect.succeed({})
                   claimsInFlight += 1
 
-                  return rpc
-                    .claim({
-                      ...options,
-                      ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
-                      runnerReplicaId: replica.id,
-                      capacitySlot,
-                      idempotencyKey: `${replica.id}:${idempotencyKey}`
-                    })
+                  return claims
+                    .watch(
+                      options,
+                      loggedClaim(
+                        capacitySlot,
+                        rpc.claim({
+                          ...options,
+                          ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
+                          runnerReplicaId: replica.id,
+                          capacitySlot,
+                          idempotencyKey: `${replica.id}:${idempotencyKey}`
+                        })
+                      )
+                    )
                     .pipe(
                       Effect.tap(result =>
                         Effect.sync(() => {
-                          if (result.workUnit !== undefined) {
-                            const active = runningKindOf(result.workUnit) === 'resolve' ? activeResolves : activeSlots
-
-                            active.add(capacitySlot)
-
-                            if (holdsUpdateDrain(result.workUnit)) activeCheckSlots.add(capacitySlot)
-                          }
+                          if (result.workUnit !== undefined)
+                            activeWork.set(result.workUnit.lease.leaseId, result.workUnit)
                         })
                       ),
                       Effect.ensuring(Effect.sync(() => (claimsInFlight -= 1))),
                       Effect.tapError(onProtocolRefusal)
                     )
                 }),
-              finished: () =>
-                Effect.sync(() => {
-                  activeSlots.delete(capacitySlot)
-                  activeResolves.delete(capacitySlot)
-                  activeCheckSlots.delete(capacitySlot)
-                }),
+              finished: (_workUnitId, leaseId) => Effect.sync(() => void activeWork.delete(leaseId)),
               heartbeatReplica: () =>
-                Effect.flatMap(Effect.all([stepProcesses.problems, diskProblems]), ([unreaped, disk]) =>
-                  controlPlane.client.heartbeatRunner(input.runnerId, {
-                    ...reported,
-                    problems: [
-                      ...problemsNow(),
-                      ...updater.problems(),
-                      ...unreaped,
-                      ...disk,
-                      ...hostPressureProblems(pressureMonitor.current(), currentVerificationCap())
-                    ],
-                    capabilities: capabilitiesNow(),
-                    labels: runner.labels,
-                    ...appliedSettingsReport(),
-                    ...updateDrainReport(updater.updateDrain())
-                  })
+                Effect.flatMap(
+                  Effect.all([stepProcesses.problems, diskProblems, claims.problems]),
+                  ([unreaped, disk, stalled]) =>
+                    controlPlane.client.heartbeatRunner(input.runnerId, {
+                      ...reported,
+                      runnerReplicaId: replica.id,
+                      problems: [
+                        ...problemsNow(),
+                        ...updater.problems(),
+                        ...unreaped,
+                        ...disk,
+                        ...stalled.map(problem => ({ ...problem, runnerReplicaId: replica.id })),
+                        ...hostPressureProblems(pressureMonitor.current(), currentVerificationCap())
+                      ],
+                      capabilities: capabilitiesNow(),
+                      labels: runner.labels,
+                      ...appliedSettingsReport(),
+                      ...updateDrainReport(updater.updateDrain())
+                    })
                 ).pipe(
                   Effect.tap(followReleaseChannel),
                   Effect.flatMap(heartbeat => applySettings(heartbeat.settings, heartbeat.explicitSettings)),
@@ -4287,7 +4290,10 @@ function startCanonicalHerdrRunnerCommand(input: {
                             ? 'accepting'
                             : 'draining',
                         capacity: { maxConcurrentRuns: capacity },
-                        telemetry: { activeWorkUnits: activeSlots.size }
+                        telemetry: {
+                          activeWorkUnits: [...activeWork.values()].filter(work => runningKindOf(work) !== 'resolve')
+                            .length
+                        }
                       })
                       .pipe(Effect.andThen(Effect.sync(() => (replicaCapacity = capacity))))
                   }),
@@ -4303,7 +4309,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                   ...(crashed === undefined ? undefined : { crashed }),
                   ...(tokens === undefined ? undefined : { tokens }),
                   ...(ranModel === undefined ? undefined : { ranModel })
-                })
+                }),
+              releaseUnstarted: (workUnitId, lease) => rpc.release({ workUnitId, lease, unstarted: true })
             }
           }
 

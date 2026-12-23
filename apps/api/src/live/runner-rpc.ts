@@ -3,6 +3,8 @@ import {
   questionAdvice,
   runnerUpdate,
   type WorkUnit,
+  type WorkUnitClaimInput,
+  type WorkUnitClaimResult,
   type WorkUnitLeaseInput
 } from '@kitman/core'
 import { checkpointSessionFile } from '@kitman/core/run-file'
@@ -34,6 +36,7 @@ import { currentDate, parseDate, toDate } from '@kitman/core/time'
 import * as Cause from 'effect/Cause'
 import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
+import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
@@ -74,6 +77,43 @@ type RunnerCaller = {
   /** Why it may claim no more work: it speaks an outdated protocol, and may only finish what it holds. */
   readonly claimRefusal?: RunnerRpcError
 }
+
+/** A claim still open after this is logged, since one that hangs may never end. */
+const SlowClaim = Duration.seconds(10)
+
+const claimOutcome = (exit: Exit.Exit<WorkUnitClaimResult, RunnerRpcError>) => {
+  if (Exit.isFailure(exit))
+    return Cause.hasInterruptsOnly(exit.cause)
+      ? { outcome: 'interrupted' as const }
+      : { outcome: 'failed' as const, error: loggedFailure(exit.cause) }
+  const { workUnit, replicaFull } = exit.value
+
+  if (workUnit !== undefined) return { outcome: 'granted' as const, kind: workUnit.kind, workUnitId: workUnit.id }
+
+  return { outcome: replicaFull === true ? ('replica_full' as const) : ('empty' as const) }
+}
+
+/** Logs how each claim ended and after how long, so a Runner that stops claiming shows why. */
+export const loggedClaim =
+  (runnerId: string, input: Pick<WorkUnitClaimInput, 'runnerReplicaId' | 'capacitySlot'>) =>
+  <R>(claim: Effect.Effect<WorkUnitClaimResult, RunnerRpcError, R>) =>
+    Effect.gen(function* () {
+      const startedAt = yield* Clock.currentTimeMillis
+      const claimant = { runnerId, runnerReplicaId: input.runnerReplicaId, capacitySlot: input.capacitySlot }
+
+      const stillOpen = Effect.andThen(
+        Effect.sleep(SlowClaim),
+        Effect.logWarning('runner_claim_open', { ...claimant, waitedMs: Duration.toMillis(SlowClaim) })
+      )
+
+      return yield* Effect.scoped(Effect.andThen(Effect.forkScoped(stillOpen), claim)).pipe(
+        Effect.onExit(exit =>
+          Effect.flatMap(Clock.currentTimeMillis, now =>
+            Effect.logInfo('runner_claim_ended', { ...claimant, ...claimOutcome(exit), tookMs: now - startedAt })
+          )
+        )
+      )
+    })
 
 /** A program process the Runner spawned; it calls only program procedures, for its own lease. */
 type ProgramProcess = { readonly runnerId: string; readonly programCredential: string }
@@ -441,7 +481,11 @@ export const runnerRpcLayer = Effect.gen(function* () {
 
         if (runner.claimRefusal !== undefined) return yield* runner.claimRefusal
         const claim = yield* required(runners.claimWorkUnit)
-        const result = yield* call(claim(runner.actor, runner.runnerId, input))
+
+        const result = yield* call(claim(runner.actor, runner.runnerId, input)).pipe(
+          loggedClaim(runner.runnerId, input)
+        )
+
         const work = result.workUnit
 
         if (work !== undefined)
@@ -483,7 +527,10 @@ export const runnerRpcLayer = Effect.gen(function* () {
         const runner = yield* caller(client.id)
         const release = yield* required(runners.releaseWorkUnit)
         yield* call(release(runner.actor, runner.runnerId, input))
-        runner.held.delete(input.workUnitId)
+
+        // The connection may have claimed the Work Unit again since the lease it gives back.
+        if (runner.held.get(input.workUnitId)?.lease.leaseId === input.lease.leaseId)
+          runner.held.delete(input.workUnitId)
       }),
     Signals: ({ runnerReplicaId }, { client }) =>
       Stream.unwrap(Effect.map(caller(client.id), runner => signals(client.id, runner, runnerReplicaId))),

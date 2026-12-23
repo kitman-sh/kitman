@@ -78,17 +78,18 @@ import {
 import { failedRunner, recordLoss } from './lost-runners'
 import { intentBriefIn, isBaseSync, isChangeApply, isJudgement, judgementPrefix } from '../oversight'
 import { claimableRun, unpausedRun } from '../runner-eligibility'
-import { failPendingSteers, pendingSteers, recordSteerDelivery, takeQueuedSteers } from '../steering'
+import { failPendingSteers, pendingSteers, recordSteerDelivery, returnTakenSteers, takeQueuedSteers } from '../steering'
 import {
   type ProgramLease,
   type StoreContext,
   staleLease,
   heartbeatLease,
   leaseWorkUnit,
-  replicaHasRoom,
+  heldOrOffered,
   claimOf,
   lockWorkUnit,
   releaseLease,
+  releaseUnstartedLease,
   requireLease,
   requireGranted,
   anyRow,
@@ -685,18 +686,12 @@ export const agentStepsStore = ({
               .from(stepAttempts)
               .innerJoin(workUnits, eq(workUnits.id, stepAttempts.id))
 
-          const [held] = yield* leased().where(heldWhere).limit(1)
-
-          const ownHolds = held === undefined ? yield* liveHolds(tx, [input.runnerId], now) : []
-
-          let offered: LeasedAgentStep | undefined
+          let ownHolds: Effect.Success<ReturnType<typeof liveHolds>> = []
           let effectiveDisabledModels = input.disabledModels
 
-          if (
-            held === undefined &&
-            input.heldOnly !== true &&
-            (yield* replicaHasRoom(tx, input.runnerReplicaId, now))
-          ) {
+          const firstOffered = Effect.gen(function* () {
+            ownHolds = yield* liveHolds(tx, [input.runnerId], now)
+
             const candidates = yield* leased()
               .where(offeredWhere(tx))
               .orderBy(...claimOrderBy(now))
@@ -730,12 +725,16 @@ export const agentStepsStore = ({
                 .for('update', { skipLocked: true })
                 .limit(1)
 
-              if (locked !== undefined) {
-                offered = locked
-                break
-              }
+              if (locked !== undefined) return locked
             }
-          }
+
+            return undefined
+          })
+
+          const { held, offered } = yield* heldOrOffered(tx, input, now, {
+            held: Effect.suspend(() => Effect.map(leased().where(heldWhere).limit(1), ([step]) => step)),
+            offered: firstOffered
+          })
 
           const candidate = held ?? (offered === undefined ? undefined : yield* retryIfAbandoned(tx, offered, now))
 
@@ -861,7 +860,7 @@ export const agentStepsStore = ({
             steering:
               judge || isBaseSync(attempt) || isChangeApply(attempt)
                 ? []
-                : yield* takeQueuedSteers(tx, attempt.runId, attempt.id),
+                : yield* takeQueuedSteers(tx, attempt.runId, { stepAttemptId: attempt.id, leaseId: unit.leaseId }),
             ...(asked === undefined
               ? undefined
               : {
@@ -1522,6 +1521,44 @@ export const requireStepLease = (tx: Transaction, lease: ProgramLease) =>
     yield* requireLease(tx, lease, 'agent_step')
 
     return attempt
+  })
+
+/**
+ * Gives back an agent Step whose Harness never started under the lease, undoing what the claim wrote: the steers it
+ * took, and, where it was the attempt's first claim, its start, time budget, choice of Harness and brief.
+ */
+export const releaseUnstartedStep = (tx: Transaction, lease: ProgramLease) =>
+  Effect.gen(function* () {
+    const attempt = yield* requireStepLease(tx, lease)
+    const unit = yield* releaseUnstartedLease(tx, lease, 'agent_step')
+    // Never renewed, the lease still shows when it was granted.
+    const claimedAt = unit.lastHeartbeatAt?.getTime()
+    const launch = attempt.launchJson
+
+    const budgeted =
+      claimedAt !== undefined &&
+      launch?.timeoutMillis !== undefined &&
+      attempt.deadlineAt?.getTime() === claimedAt + launch.timeoutMillis
+
+    const firstClaim = claimedAt !== undefined && attempt.startedAt?.getTime() === claimedAt
+
+    yield* tx
+      .update(stepAttempts)
+      .set({
+        ...(budgeted ? { deadlineAt: null } : undefined),
+        ...(firstClaim
+          ? {
+              startedAt: null,
+              briefJson: null,
+              launchJson: launch === null ? null : withChoice(launch, firstChoice(launchChoices(launch)))
+            }
+          : undefined),
+        updatedAt: yield* currentDate
+      })
+      .where(eq(stepAttempts.id, attempt.id))
+    yield* returnTakenSteers(tx, attempt.runId, { stepAttemptId: attempt.id, leaseId: lease.leaseId })
+
+    return unit
   })
 
 export const overdueAgentStepWhere = (now: Date) =>

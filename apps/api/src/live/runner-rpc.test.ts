@@ -55,7 +55,7 @@ import { toApiError } from '../http-error'
 import { AgentSessionCacheTtlMs } from '../plugins/actor'
 import { RunnerService, type RunnerServiceValue } from '../services/runner.service'
 import type { WorkSignalFanoutNotification } from '../services/live-event-fanout.service'
-import { createRunnerWebSocketHandlers, runnerRpcLayer } from './runner-rpc'
+import { createRunnerWebSocketHandlers, loggedClaim, runnerRpcLayer } from './runner-rpc'
 
 type ProgramHostEffects = Effect.Success<ReturnType<NonNullable<RunnerServiceValue['programHostEffects']>>>
 
@@ -2314,5 +2314,48 @@ describe('Runner RPC group', () => {
         ])
       }).pipe(Effect.scoped)
     )
+  })
+})
+
+describe('A claim in the log', () => {
+  const claimant = { runnerId: 'runner-1', runnerReplicaId: 'replica-1', capacitySlot: 'slot-1' }
+
+  const capture = () => {
+    const logged: unknown[] = []
+
+    return { logged, layer: Logger.layer([Logger.make<unknown, void>(({ message }) => void logged.push(message))]) }
+  }
+
+  it.effect('shows while it is still open, and when the Runner gives it up', () => {
+    const { logged, layer } = capture()
+
+    return Effect.gen(function* () {
+      const claim = yield* Effect.forkChild(loggedClaim('runner-1', claimant)(Effect.never))
+      yield* TestClock.adjust('10 seconds')
+
+      expect(logged).toEqual([['runner_claim_open', { ...claimant, waitedMs: 10_000 }]])
+
+      yield* TestClock.adjust('5 seconds')
+      yield* Fiber.interrupt(claim)
+
+      expect(logged.slice(1)).toEqual([['runner_claim_ended', { ...claimant, outcome: 'interrupted', tookMs: 15_000 }]])
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect('says why it failed, and only once when it is quick', () => {
+    const { logged, layer } = capture()
+
+    return Effect.gen(function* () {
+      const refused = new RunnerRpcError({ code: 'refused', message: 'The replica is draining', status: 409 })
+      yield* Effect.exit(loggedClaim('runner-1', claimant)(Effect.fail(refused)))
+      yield* TestClock.adjust('1 minute')
+
+      expect(logged).toEqual([
+        [
+          'runner_claim_ended',
+          { ...claimant, outcome: 'failed', error: expect.stringContaining('The replica is draining'), tookMs: 0 }
+        ]
+      ])
+    }).pipe(Effect.provide(layer))
   })
 })

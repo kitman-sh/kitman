@@ -22,7 +22,7 @@ import {
   type WorkUnitKind
 } from '@kitman/db'
 import { runReadByEveryReaderOf } from '@kitman/db/team-reader'
-import { and, asc, count, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, not, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, not, or, sql } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -136,26 +136,26 @@ export const noLease = {
   claimIdempotencyKey: null
 } as const
 
-/**
- * Whether the RunnerReplica can take another lease, counted from the leases that hold its slots now. The lock on its row makes
- * claims racing on its slots count one at a time, so call this before choosing a Work Unit to lease.
- */
-export const replicaHasRoom = (tx: Transaction, runnerReplicaId: string, now: Date) =>
-  Effect.gen(function* () {
-    const [replica] = yield* tx
+/** The capacity a RunnerReplica reported, read under a lock on its row so claims racing on its slots count one at a time. */
+const lockedReplicaLimit = (tx: Transaction, runnerReplicaId: string) =>
+  Effect.map(
+    tx
       .select({ capacity: runnerReplicas.capacityJson })
       .from(runnerReplicas)
       .where(eq(runnerReplicas.id, runnerReplicaId))
       .for('no key update')
-      .limit(1)
+      .limit(1),
+    ([replica]) => (replica === undefined ? undefined : { limit: replica.capacity?.maxConcurrentRuns })
+  )
 
-    if (replica === undefined) return false
-    const limit = replica.capacity?.maxConcurrentRuns
-
-    if (limit === undefined) return true
-
-    const [leases] = yield* tx
-      .select({ held: count() })
+/**
+ * A slot runs one Work Unit at a time, so the replica's live leases fill as many of its slots as they name; `asking`,
+ * a slot asking for work, has stopped running what it leased before, so it fills none.
+ */
+const filledSlots = (q: Pick<Transaction, 'select'>, runnerReplicaId: string, now: Date, asking?: string) =>
+  Effect.map(
+    q
+      .select({ filled: sql<number>`count(DISTINCT coalesce(${workUnits.capacitySlot}, ${workUnits.id}))::int` })
       .from(workUnits)
       .where(
         // The status is a literal so a cached plan still reads the partial lease index, not every row.
@@ -164,11 +164,90 @@ export const replicaHasRoom = (tx: Transaction, runnerReplicaId: string, now: Da
           isNotNull(workUnits.leaseId),
           eq(workUnits.leaseRunnerReplicaId, runnerReplicaId),
           gt(workUnits.leaseExpiresAt, now),
-          not(runsBesideSlots(workUnits.id, workUnits.leaseRunnerReplicaId))
+          not(runsBesideSlots(workUnits.id, workUnits.leaseRunnerReplicaId)),
+          asking === undefined ? undefined : sql`${workUnits.capacitySlot} IS DISTINCT FROM ${asking}`
         )
-      )
+      ),
+    ([slots]) => slots?.filled ?? 0
+  )
 
-    return (leases?.held ?? 0) < limit
+/**
+ * Whether the RunnerReplica can take another lease, counted from the slots its leases fill now. The lock on its row
+ * makes claims racing on its slots count one at a time, so call this before choosing a Work Unit to lease.
+ */
+export const replicaHasRoom = (tx: Transaction, runnerReplicaId: string, now: Date) =>
+  Effect.gen(function* () {
+    const replica = yield* lockedReplicaLimit(tx, runnerReplicaId)
+
+    if (replica === undefined) return false
+
+    if (replica.limit === undefined) return true
+
+    return (yield* filledSlots(tx, runnerReplicaId, now)) < replica.limit
+  })
+
+/** As `replicaHasRoom`, read without the lock, for saying why a claim found nothing. */
+export const replicaLooksFull = (q: Pick<Transaction, 'select'>, runnerReplicaId: string, now: Date) =>
+  Effect.gen(function* () {
+    const [replica] = yield* q
+      .select({ capacity: runnerReplicas.capacityJson })
+      .from(runnerReplicas)
+      .where(eq(runnerReplicas.id, runnerReplicaId))
+      .limit(1)
+
+    const limit = replica?.capacity?.maxConcurrentRuns
+
+    return limit !== undefined && (yield* filledSlots(q, runnerReplicaId, now)) >= limit
+  })
+
+type SlotClaim = {
+  readonly runnerId: string
+  readonly runnerReplicaId: string
+  readonly capacitySlot: string
+  readonly idempotencyKey: string
+  readonly heldOnly?: boolean
+  /** It asks for work that runs beside the slots, so full slots do not hold it back. */
+  readonly resolveOnly?: boolean
+}
+
+const slotHasRoom = (tx: Transaction, claim: SlotClaim, now: Date) =>
+  Effect.gen(function* () {
+    const replica = yield* lockedReplicaLimit(tx, claim.runnerReplicaId)
+
+    if (replica === undefined) return false
+
+    if (replica.limit === undefined || claim.resolveOnly === true) return true
+
+    return (yield* filledSlots(tx, claim.runnerReplicaId, now, claim.capacitySlot)) < replica.limit
+  })
+
+/**
+ * The Work Unit the claim already holds, else one offered to it. Requests of one claim may overlap, so what it holds is
+ * read again under the replica's lock: only the first of them leases new work. One that finds the claim holding work of
+ * another kind gets neither.
+ */
+export const heldOrOffered = <Row, HeldError, HeldServices, OfferedError, OfferedServices>(
+  tx: Transaction,
+  claim: SlotClaim,
+  now: Date,
+  read: {
+    readonly held: Effect.Effect<Row | undefined, HeldError, HeldServices>
+    readonly offered: Effect.Effect<Row | undefined, OfferedError, OfferedServices>
+  }
+) =>
+  Effect.gen(function* () {
+    const held = yield* read.held
+
+    if (held !== undefined || claim.heldOnly === true) return { held, offered: undefined }
+
+    const room = yield* slotHasRoom(tx, claim, now)
+    const heldMeanwhile = yield* read.held
+
+    if (heldMeanwhile !== undefined || !room) return { held: heldMeanwhile, offered: undefined }
+
+    const [otherKind] = yield* tx.select({ id: workUnits.id }).from(workUnits).where(heldByClaim(claim, now)).limit(1)
+
+    return { held: undefined, offered: otherKind === undefined ? yield* read.offered : undefined }
   })
 
 export const leaseWorkUnit = (
@@ -293,6 +372,19 @@ export const releaseLease = (db: KitmanDbValue, lease: ProgramLease, kind: WorkU
       return { exhausted, refused, runId: unit.runId }
     })
   )
+
+/** Clears the lease of a Work Unit that never started under it, leaving its crashes in a row as they were. */
+export const releaseUnstartedLease = (tx: Transaction, lease: ProgramLease, kind: WorkUnitKind) =>
+  Effect.gen(function* () {
+    const unit = yield* requireLease(tx, lease, kind)
+
+    yield* tx
+      .update(workUnits)
+      .set({ ...noLease, updatedAt: yield* currentDate })
+      .where(eq(workUnits.id, lease.workUnitId))
+
+    return unit
+  })
 
 /** Locks a Child Run's parent, before any of the Child's rows: stopping the parent takes them in that order. */
 export const lockParent = (tx: Transaction, parentRunId: string | null) =>

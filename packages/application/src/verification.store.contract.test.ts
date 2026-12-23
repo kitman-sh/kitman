@@ -3696,6 +3696,29 @@ contract('Evidence against Postgres', () => {
       })
     )
 
+    it.live('is offered again, not ended, when its Runner gives it back unstarted', () =>
+      Effect.gen(function* () {
+        yield* approveIn('unstarted', './unstarted.sh', 'command')
+        const { run: admitted, lease } = yield* commander()
+
+        yield* startCommand(lease, 'unstarted', { run: 'unstarted' })
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+        const first = yield* claimCommand(admitted.id)
+
+        if (first === undefined) return yield* Effect.die('the command was not offered')
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store => store.releaseUnstarted(verificationLease(first), 'verification'))
+        )
+
+        expect(yield* settledAs(admitted.id, 'command/unstarted')).toBeUndefined()
+
+        const again = yield* claimCommand(admitted.id)
+
+        expect(again?.verification).toMatchObject({ id: first.verification.id, attempt: first.verification.attempt })
+      })
+    )
+
     it.live('ends interrupted, and is not offered again, when its Runner stops while it runs', () =>
       Effect.gen(function* () {
         yield* approveIn('smoke', './smoke.sh', 'command')

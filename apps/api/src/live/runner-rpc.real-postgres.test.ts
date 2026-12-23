@@ -461,13 +461,19 @@ contract('Runner RPC group against Postgres', () => {
         const rpc = yield* rpcClient
         const authorized = <A, E, R>(effect: Effect.Effect<A, E, R>) => RpcClient.withHeaders(effect, headers)
 
-        const claimed = yield* authorized(
-          rpc.Claim({
-            runnerReplicaId: replicaId,
-            capacitySlot: 'slot-1',
-            idempotencyKey: `${id}-claim`
-          })
-        )
+        const ask = (key: string) =>
+          authorized(rpc.Claim({ runnerReplicaId: replicaId, capacitySlot: 'slot-1', idempotencyKey: `${id}-${key}` }))
+
+        const untaken = (yield* ask('untaken')).workUnit
+
+        if (untaken === undefined) return yield* new TestFailure({ message: 'expected a Work Unit to give back' })
+        const { leaseExpiresAt: _expires, lastHeartbeatAt: _heartbeat, ...untakenLease } = untaken.lease
+        const giveBack = authorized(rpc.Release({ workUnitId: untaken.id, lease: untakenLease, unstarted: true }))
+        yield* giveBack
+
+        const claimed = yield* ask('claim')
+        // Its lease has ended, so giving it back again leaves the new one alone.
+        yield* giveBack
 
         const work = claimed.workUnit
 
@@ -2197,18 +2203,18 @@ contract('Runner RPC group against Postgres', () => {
               ...protocol
             })
 
-          const claim = (leaseDurationSeconds: number) =>
-            Effect.map(
-              as(
-                rpc.Claim({
-                  runnerReplicaId: replicaId,
-                  capacitySlot: 'slot-1',
-                  idempotencyKey: createId(),
-                  leaseDurationSeconds
-                })
-              ),
-              claimed => claimed.workUnit?.id
+          const answer = (leaseDurationSeconds: number, capacitySlot = 'slot-1') =>
+            as(
+              rpc.Claim({
+                runnerReplicaId: replicaId,
+                capacitySlot,
+                idempotencyKey: createId(),
+                leaseDurationSeconds
+              })
             )
+
+          const claim = (leaseDurationSeconds: number, capacitySlot?: string) =>
+            Effect.map(answer(leaseDurationSeconds, capacitySlot), claimed => claimed.workUnit?.id)
 
           /** The signals up to the first `tag` for a Work Unit, collected while `change` is made. */
           const signalsUntil = <E>(tag: 'LeaseRevoked' | 'Settled', change: Effect.Effect<unknown, E>) =>
@@ -2225,7 +2231,7 @@ contract('Runner RPC group against Postgres', () => {
               return yield* Fiber.join(stream)
             })
 
-          return { claim, signalsUntil }
+          return { answer, claim, signalsUntil }
         })
 
       const admitNewer = inRuntime(
@@ -2286,7 +2292,8 @@ contract('Runner RPC group against Postgres', () => {
         )
 
         expect(yield* holder.claim(60)).toBe(verificationId)
-        expect(yield* holder.claim(60)).toBeUndefined()
+        // Work waits, so the answer says the replica is full rather than that none waits.
+        expect(yield* holder.answer(60, 'slot-2')).toEqual({ replicaFull: true })
       }).pipe(Effect.scoped),
     30_000
   )
