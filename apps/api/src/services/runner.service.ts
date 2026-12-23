@@ -8,6 +8,7 @@ import { currentDate, toDate } from '@kitman/core/time'
 import { RunnerRpcProtocolVersion } from '@kitman/live/rpc/runner'
 import { kitSecretNames, SetupArchive } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
+import type { ClaimTurn } from '@kitman/core/run-queue'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import {
   claimCapabilities,
@@ -215,7 +216,9 @@ import {
   type RunFileStoreValue,
   type StepQuestion,
   type WorkWaitingOnRunner,
+  type ClaimKind,
   ApplicationError,
+  claimInOrder,
   holdConfigConstraintsIn,
   attachedToWorkspace,
   attachedWork,
@@ -4601,9 +4604,10 @@ export const RunnerServiceLive = Layer.effect(
                 : { leaseDurationSeconds: input.leaseDurationSeconds })
             }
 
-            const claimOrchestration = Effect.gen(function* () {
+            const claimOrchestration = Effect.fnUntraced(function* (turn: ClaimTurn | undefined) {
               const orchestration = yield* programs.claimOrchestration({
                 ...claimant,
+                turn,
                 sandboxBackends: capabilities.sandboxBackends
               })
 
@@ -4619,21 +4623,22 @@ export const RunnerServiceLive = Layer.effect(
               return { ...work, program: { loopId: kitLoop, credential } }
             })
 
-            const claimAgentStep = Effect.gen(function* () {
-              const step = yield* programs.claimAgentStep({ ...claimant, ...capabilities })
+            const claimAgentStep = Effect.fnUntraced(function* (turn: ClaimTurn | undefined) {
+              const step = yield* programs.claimAgentStep({ ...claimant, ...capabilities, turn })
 
               return step === undefined ? undefined : yield* agentStepWorkUnit(programs, step)
             })
 
-            const claimFinishedJudgement = Effect.gen(function* () {
+            const claimFinishedJudgement = Effect.fnUntraced(function* () {
               const step = yield* programs.claimAgentStep({ ...claimant, ...capabilities, finishedJudgement: true })
 
               return step === undefined ? undefined : yield* agentStepWorkUnit(programs, step)
             })
 
-            const claimVerification = Effect.gen(function* () {
+            const claimVerification = Effect.fnUntraced(function* (turn: ClaimTurn | undefined) {
               const verification = yield* programs.claimVerification({
                 ...claimant,
+                turn,
                 isolates: capabilities.isolates,
                 measures,
                 resolves,
@@ -4670,33 +4675,24 @@ export const RunnerServiceLive = Layer.effect(
               ...(asked.takesAgentSteps === undefined ? undefined : { takesAgentSteps: asked.takesAgentSteps })
             }
 
-            const order = yield* programs.claimOrder(asking)
+            const claimKind = (
+              kind: ClaimKind,
+              turn: ClaimTurn | undefined
+            ): Effect.Effect<WorkUnitClaimResult['workUnit'], Error> =>
+              kind === 'orchestration' || kind === 'verification' || runnerTakesAgentSteps(runner.capabilities)
+                ? claims[kind](turn)
+                : Effect.undefined
 
-            // A kind whose head another slot took a moment ago falls through to the next.
-            const claimFirst = (kinds: typeof order) =>
-              Effect.gen(function* () {
-                for (const kind of kinds) {
-                  if (
-                    kind !== 'orchestration' &&
-                    kind !== 'verification' &&
-                    !runnerTakesAgentSteps(runner.capabilities)
-                  )
-                    continue
-                  const workUnit = yield* claims[kind]
+            const { kinds, work } = yield* claimInOrder(programs.claimOrder(asking), claimKind)
 
-                  if (workUnit !== undefined) return workUnit
-                }
+            if (work !== undefined) return { workUnit: work }
 
-                return undefined
-              })
-
-            const workUnit = yield* claimFirst(order)
-
-            if (workUnit !== undefined) return { workUnit }
-
-            if (order.length > 0 && input.heldOnly !== true) {
+            if (kinds.length > 0 && input.heldOnly !== true) {
               // An overlapping request of this claim may have leased work of a kind this one had already passed.
-              const heldMeanwhile = yield* claimFirst(yield* programs.claimOrder({ ...asking, heldOnly: true }))
+              const { work: heldMeanwhile } = yield* claimInOrder(
+                programs.claimOrder({ ...asking, heldOnly: true }),
+                claimKind
+              )
 
               if (heldMeanwhile !== undefined) return { workUnit: heldMeanwhile }
 

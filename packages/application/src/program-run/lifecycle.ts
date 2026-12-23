@@ -11,6 +11,7 @@ import {
 } from '@kitman/core'
 import { storableText } from '@kitman/core/json'
 import { awaitsRetry, JournalChildFailed, journalFailure } from '@kitman/core/run-journal'
+import type { ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
 import {
   kitVersions,
@@ -104,6 +105,8 @@ export interface LifecycleStore {
     readonly leaseDurationSeconds?: number
     /** Takes back only a lease this claim already holds, never offered work. */
     readonly heldOnly?: boolean
+    /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
+    readonly turn?: ClaimTurn | undefined
     readonly now?: Date
   }) => Effect.Effect<ClaimedOrchestration | undefined, Error>
   readonly workUnit: (workUnitId: string) => Effect.Effect<
@@ -449,18 +452,17 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
                   held: Effect.suspend(() =>
                     Effect.map(tx.select().from(workUnits).where(heldWhere).limit(1), ([unit]) => unit)
                   ),
-                  offered: Effect.suspend(() =>
+                  offered: turn =>
                     Effect.map(
                       tx
                         .select()
                         .from(workUnits)
                         .where(offeredWhere(tx))
-                        .orderBy(...claimOrderBy(now))
+                        .orderBy(...claimOrderBy(now, turn))
                         .for('update', { skipLocked: true })
                         .limit(1),
                       ([unit]) => unit
                     )
-                  )
                 })
 
                 const unit = held ?? (offered === undefined ? undefined : yield* leaseWorkUnit(tx, offered, input, now))

@@ -25,6 +25,7 @@ import {
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
+import type { ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate, toDate } from '@kitman/core/time'
 import {
   approvedVerifications,
@@ -199,6 +200,8 @@ export interface AgentStepsStore {
     readonly finishedJudgement?: boolean
     /** Takes back only a lease this claim already holds, never offered work. */
     readonly heldOnly?: boolean
+    /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
+    readonly turn?: ClaimTurn | undefined
     readonly now?: Date
   }) => Effect.Effect<ClaimedAgentStep | undefined, Error>
   readonly heartbeatAgentStep: (
@@ -689,12 +692,12 @@ export const agentStepsStore = ({
           let ownHolds: Effect.Success<ReturnType<typeof liveHolds>> = []
           let effectiveDisabledModels = input.disabledModels
 
-          const firstOffered = Effect.gen(function* () {
+          const firstOffered = Effect.fnUntraced(function* (turn: ClaimTurn) {
             ownHolds = yield* liveHolds(tx, [input.runnerId], now)
 
             const candidates = yield* leased()
               .where(offeredWhere(tx))
-              .orderBy(...claimOrderBy(now))
+              .orderBy(...claimOrderBy(now, turn))
               .limit(20)
 
             for (const candidateRow of candidates) {

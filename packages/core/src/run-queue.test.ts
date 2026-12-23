@@ -1,9 +1,12 @@
 import { describe, expect, test } from 'vitest'
 import {
   agedUrgency,
+  claimSequence,
   compareClaimOrder,
   DefaultHoursPerPriorityLevel,
   overdueAfterMillis,
+  nextClaimTurn,
+  passedBoundAt,
   queuePlaces,
   queueWords,
   reasonWithSlotsHeld,
@@ -12,6 +15,7 @@ import {
   diskLowWords,
   hostPressureWords,
   updateDrainWords,
+  type ClaimTurn,
   type QueuedWork
 } from './run-queue'
 
@@ -386,6 +390,249 @@ describe('the claim order', () => {
   })
 })
 
+describe('overdue work and Runs in progress', () => {
+  const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000)
+  // A slot frees every 10 min, 36 in the 6 h window, and 8 Work Units wait: overdue after 160 min.
+  const throughput = { queued: 8, served: 36 }
+  const recorded = (hours: number) => ({ overdueSince: hoursAgo(hours), throughput })
+
+  const inProgress = (id: string, fields: Partial<QueuedWork> = {}) =>
+    work(id, { rank: 'in_progress', throughput, ...fields })
+
+  const order = (queue: readonly QueuedWork[], turn?: ClaimTurn) => [...queuePlaces(now, queue, turn).keys()]
+
+  test('claims an overdue new or finishing Run ahead of work in progress that is not overdue, at every other claim', () => {
+    const queue = [
+      inProgress('step-1', { priority: 1 }),
+      inProgress('step-2', { priority: 2 }),
+      inProgress('step-3', { priority: 3 }),
+      work('new', recorded(2)),
+      work('shepherd', { rank: 'finishing', ...recorded(1) }),
+      work('fresh-shepherd', { rank: 'finishing', priority: 1, throughput }),
+      work('fresh-new', { priority: 1, throughput })
+    ]
+
+    expect(order(queue)).toEqual(['new', 'step-1', 'shepherd', 'step-2', 'step-3', 'fresh-shepherd', 'fresh-new'])
+    expect(order(queue, 'in_progress')).toEqual([
+      'step-1',
+      'new',
+      'step-2',
+      'shepherd',
+      'step-3',
+      'fresh-shepherd',
+      'fresh-new'
+    ])
+  })
+
+  test('claims overdue work in the order it went past its bound whatever its rank, and shipping work before it', () => {
+    const queue = [
+      work('new', recorded(1)),
+      inProgress('overdue-step', recorded(2)),
+      inProgress('step', { priority: 1 }),
+      work('release', { rank: 'shipping', throughput })
+    ]
+
+    expect(order(queue)).toEqual(['release', 'overdue-step', 'new', 'step'])
+  })
+
+  test('claims overdue Runs one after another while nothing in progress waits', () => {
+    const queue = [work('second', recorded(1)), work('first', recorded(2)), work('fresh', { priority: 1, throughput })]
+
+    expect(order(queue)).toEqual(['first', 'second', 'fresh'])
+    expect(order(queue, 'in_progress')).toEqual(['first', 'second', 'fresh'])
+  })
+
+  test('finds the first work in progress of any kind once overdue work went ahead', () => {
+    const queue = [
+      { ...work('new', recorded(2)), kind: 'orchestration' },
+      { ...work('newer', recorded(1)), kind: 'orchestration' },
+      { ...inProgress('program', { priority: 3 }), kind: 'orchestration' },
+      { ...inProgress('check', { priority: 1 }), kind: 'verification' }
+    ].map(entry => ({ ...entry, urgency: entry.priority }))
+
+    expect(claimSequence(queue).map(entry => entry.id)).toEqual(['new', 'check', 'newer', 'program'])
+  })
+
+  test('passes the turn on only when overdue work crosses, and back only when work in progress is claimed', () => {
+    expect(nextClaimTurn('overdue', work('new', recorded(1)))).toBe('in_progress')
+    expect(nextClaimTurn('overdue', work('shepherd', { rank: 'finishing', ...recorded(1) }))).toBe('in_progress')
+    expect(nextClaimTurn('overdue', inProgress('step', recorded(1)))).toBe('overdue')
+    expect(nextClaimTurn('in_progress', inProgress('step'))).toBe('overdue')
+    expect(nextClaimTurn('in_progress', work('fresh'))).toBe('in_progress')
+    expect(nextClaimTurn('in_progress', work('release', { rank: 'shipping', ...recorded(1) }))).toBe('in_progress')
+    expect(nextClaimTurn('overdue', work('release', { rank: 'shipping', ...recorded(1) }))).toBe('overdue')
+  })
+
+  /** Claims one Work Unit every 10 min while `arriving` keeps the queue full, and says when each was claimed. */
+  const serve = (
+    waiting: readonly QueuedWork[],
+    arriving: (minutes: number) => readonly QueuedWork[],
+    hours: number
+  ) => {
+    const queue = [...waiting]
+    const claimed: { readonly id: string; readonly minutes: number }[] = []
+    let turn: ClaimTurn = 'overdue'
+
+    for (let minutes = 0; minutes <= hours * 60; minutes += 10) {
+      queue.push(...arriving(minutes))
+      const time = at(minutes)
+      const first = [...queuePlaces(time, queue, turn).keys()][0]
+
+      const [entry] = queue.splice(
+        queue.findIndex(each => each.id === first),
+        1
+      )
+
+      if (entry === undefined) break
+      claimed.push({ id: entry.id, minutes })
+      turn = nextClaimTurn(turn, { ...entry, overdueSince: passedBoundAt(entry, time) })
+    }
+
+    return claimed
+  }
+
+  test('starts a new Run and a Shepherd within their bound while two Plans keep starting Builds', () => {
+    // KIT-1261: a new Plan and a Shepherd waited nine and six hours behind two Plans' waves of urgent Builds.
+    const build = (plan: string, minutes: number) =>
+      inProgress(`${plan}-build-${minutes}`, {
+        priority: 1,
+        rootRunCreatedAt: hoursAgo(12),
+        createdAt: at(minutes),
+        hoursPerPriorityLevel: DefaultHoursPerPriorityLevel
+      })
+
+    const queued = { hoursPerPriorityLevel: DefaultHoursPerPriorityLevel, throughput }
+
+    const waiting = [
+      work('new-plan', { createdAt: at(-30), ...queued }),
+      work('shepherd', { rank: 'finishing', createdAt: at(-60), ...queued }),
+      ...['plan-a', 'plan-b'].flatMap(plan => [-3, -2, -1].map(minutes => build(plan, minutes)))
+    ]
+
+    const places = queuePlaces(now, waiting)
+    // One Build arrives for each slot that frees, from each Plan in turn, so Builds always wait.
+    const claimed = serve(waiting, minutes => [build(minutes % 20 === 0 ? 'plan-a' : 'plan-b', minutes)], 6)
+    const startOf = (id: string) => claimed.find(entry => entry.id === id)?.minutes
+
+    // Each starts at its own bound, 160 min after it was queued, as its place said.
+    expect(startOf('shepherd')).toBe(100)
+    expect(startOf('new-plan')).toBe(130)
+    expect(places.get('shepherd')?.slotByAgingAt).toEqual(at(100))
+    expect(places.get('new-plan')?.slotByAgingAt).toEqual(at(130))
+  })
+
+  test('starts the second of two Runs overdue at once two claims after the first, as its place says', () => {
+    const waiting = [
+      work('new', { createdAt: now, throughput }),
+      work('shepherd', { rank: 'finishing', createdAt: now, throughput }),
+      inProgress('step')
+    ]
+
+    const places = queuePlaces(now, waiting)
+    const claimed = serve(waiting, minutes => [inProgress(`step-${minutes}`, { createdAt: at(minutes) })], 4)
+
+    expect(claimed.filter(entry => !entry.id.startsWith('step'))).toEqual([
+      { id: 'shepherd', minutes: 160 },
+      { id: 'new', minutes: 180 }
+    ])
+    expect(places.get('shepherd')?.slotByAgingAt).toEqual(at(160))
+    expect(places.get('new')?.slotByAgingAt).toEqual(at(180))
+  })
+
+  test('counts the claim a Run in progress has first on its turn before the slot aging gives', () => {
+    const queueWithBoundIn = (minutes: number) => [
+      inProgress('step-1', { createdAt: now }),
+      inProgress('step-2', { createdAt: now }),
+      work('new', { createdAt: at(minutes - 160), throughput })
+    ]
+
+    const slotOn = (turn: ClaimTurn, minutes: number) => queuePlaces(now, queueWithBoundIn(minutes), turn).get('new')
+
+    expect(slotOn('overdue', 5)).toMatchObject({
+      reason: expect.stringMatching(/aging gives it the next free slot in 5 min$/),
+      slotByAgingAt: at(5)
+    })
+    expect(slotOn('in_progress', 5)).toMatchObject({
+      reason: expect.stringMatching(/aging gives it a slot in 10 min$/),
+      slotByAgingAt: at(10)
+    })
+    // The Run in progress has had its claim before the bound.
+    expect(slotOn('in_progress', 60)).toMatchObject({
+      reason: expect.stringMatching(/aging gives it the next free slot in 1 h$/),
+      slotByAgingAt: at(60)
+    })
+  })
+
+  test('keeps giving Runs in progress every other claim, however many new Runs are overdue', () => {
+    const overdue = Array.from({ length: 30 }, (_, index) => work(`new-${index}`, recorded(1)))
+    const claimed = serve(overdue, minutes => [inProgress(`step-${minutes}`, { createdAt: at(minutes) })], 2)
+
+    expect(claimed.map(entry => entry.id.split('-')[0])).toEqual(
+      Array.from({ length: 13 }, (_, index) => (index % 2 === 0 ? 'new' : 'step'))
+    )
+  })
+
+  test('says when its bound takes a waiting Run ahead of Runs in progress', () => {
+    const queue = [
+      inProgress('step-1', { createdAt: now }),
+      inProgress('step-2', { createdAt: now }),
+      work('new', { createdAt: at(-60), throughput }),
+      work('shepherd', { rank: 'finishing', createdAt: at(-30), throughput })
+    ]
+
+    expect(queuePlaces(now, queue).get('new')).toEqual({
+      position: 4,
+      reason:
+        'behind 2 Runs already in progress, 1 Run finishing a ChangeRequest; in 1 h 40 min its bound takes it ahead of Runs in progress not past theirs; aging gives it the next free slot in 1 h 40 min',
+      movesUpAt: at(100),
+      slotByAgingAt: at(100)
+    })
+    // The new Run is overdue first, and a Run in progress is claimed between the two.
+    expect(queuePlaces(now, queue).get('shepherd')).toMatchObject({
+      reason:
+        'behind 2 Runs already in progress; in 2 h 10 min its bound takes it ahead of Runs in progress not past theirs; aging gives it a slot in 2 h 10 min, after the Run overdue before it',
+      slotByAgingAt: at(130)
+    })
+    expect(queuePlaces(now, queue).get('step-1')?.reason).not.toContain('its bound')
+  })
+
+  test('says its bound takes it ahead of Runs in progress while merged work ships first', () => {
+    const queue = [
+      work('release', { rank: 'shipping', throughput }),
+      inProgress('step', { createdAt: now }),
+      work('new', { createdAt: now, throughput })
+    ]
+
+    expect(queuePlaces(now, queue).get('new')).toMatchObject({
+      reason:
+        'behind 1 Run shipping merged work, 1 Run already in progress; in 2 h 40 min its bound takes it ahead of Runs in progress not past theirs'
+    })
+  })
+
+  test('says that overdue work waits its turn, and names overdue work ahead of a Run in progress', () => {
+    const queue = [
+      inProgress('step', { createdAt: now }),
+      work('first', { rank: 'finishing', ...recorded(2) }),
+      work('second', recorded(1))
+    ]
+
+    expect(queuePlaces(now, queue).get('second')).toEqual({
+      position: 3,
+      reason:
+        'behind 1 Run already in progress, 1 Run that waited past its bound; past its bound, it goes ahead of Runs in progress not past theirs at every other claim'
+    })
+    expect(queuePlaces(now, queue).get('step')).toMatchObject({
+      position: 2,
+      reason: expect.stringMatching(/^behind 1 Run that waited past its bound/)
+    })
+    expect(queuePlaces(now, queue, 'in_progress').get('first')).toMatchObject({
+      position: 2,
+      reason:
+        'behind 1 Run already in progress; past its bound, it goes ahead of Runs in progress not past theirs at every other claim'
+    })
+  })
+})
+
 describe('the slot aging gives a waiting Run', () => {
   // A slot is released every 10 min: 36 in the 6 h window. 8 wait, so a Run is overdue 160 min after it is queued.
   const throughput = { queued: 8, served: 36 }
@@ -435,12 +682,13 @@ describe('a place in the queue', () => {
     expect(places.get('mine')).toEqual({
       position: 6,
       reason:
-        'behind 2 Runs already in progress, 1 Run finishing a ChangeRequest, 1 Run of a more urgent Task, 1 Run queued earlier'
+        'behind 2 Runs already in progress, 1 Run finishing a ChangeRequest, 1 Run of a more urgent Task, 1 Run queued earlier; in 119 h its bound takes it ahead of Runs in progress not past theirs; aging gives it a slot in 119 h, after the 4 Runs overdue before it',
+      slotByAgingAt: hoursAgo(-119)
     })
     expect(places.get('step-1')).toEqual({ position: 1, reason: 'next in line for a free Runner slot' })
     expect(places.get('step-2')).toEqual({
       position: 2,
-      reason: 'behind 1 Run queued earlier; aging gives it a slot in 119 h 30 min, after the Run overdue before it',
+      reason: 'behind 1 Run queued earlier; aging gives it a slot in 119 h 30 min, after the 2 Runs overdue before it',
       slotByAgingAt: hoursAgo(-119.5)
     })
   })
@@ -457,7 +705,9 @@ describe('a place in the queue', () => {
 
     expect(places.get('mine')).toEqual({
       position: 3,
-      reason: 'behind 1 Run already in progress, 1 Run of a more urgent Task'
+      reason:
+        'behind 1 Run already in progress, 1 Run of a more urgent Task; in 119 h its bound takes it ahead of Runs in progress not past theirs; aging gives it a slot in 119 h, after the 2 Runs overdue before it',
+      slotByAgingAt: hoursAgo(-119)
     })
     expect(places.get('build-docs')).toEqual({ position: 1, reason: 'next in line for a free Runner slot' })
   })

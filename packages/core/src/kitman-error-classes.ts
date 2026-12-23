@@ -40,6 +40,7 @@ export const kitmanErrorClasses = [
   'CheckpointBehindBranch',
   'ChecksFailed',
   'ChildFailed',
+  'ClaimTurnPassed',
   'ClaudeTrustNotRecorded',
   'CliError',
   'ClientProtocolOutdated',

@@ -516,6 +516,7 @@ export const acceptingReplicasOf = (
             id: runnerReplicas.id,
             runnerId: runnerReplicas.runnerId,
             capacity: runnerReplicas.capacityJson,
+            turn: runnerReplicas.claimTurn,
             settings: runners.appliedSettingsJson,
             problems: runners.problemsJson
           })
@@ -557,6 +558,7 @@ export const acceptingReplicasOf = (
               verificationSlots,
               ...(verificationSlots !== configured ? { cpuThrottled: true as const } : undefined),
               runs: held.map(lease => lease.runId),
+              turn: replica.turn,
               verificationRuns: held.flatMap(lease => (lease.kind === 'verification' ? [lease.runId] : []))
             }
           ])

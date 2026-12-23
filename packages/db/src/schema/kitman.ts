@@ -1,6 +1,7 @@
 import type { JsonValue } from '@kitman/core/runtime-type'
 import type { RunKitPin } from '@kitman/core/kit-setup'
 import type { LoopRole } from '@kitman/core/kit-declarations'
+import type { ClaimTurn } from '@kitman/core/run-queue'
 import type { AnswerSchema } from '@kitman/core/question-answer'
 import { sql } from 'drizzle-orm'
 import {
@@ -1572,6 +1573,8 @@ export const runnerReplicas = pgTable(
     cacheHintsJson: jsonb('cache_hints_json').$type<readonly RunnerReplicaCacheHint[]>().default([]).notNull(),
     placementJson: jsonb('placement_json').$type<RunnerReplicaPlacement | null>().default(null),
     telemetryJson: jsonb('telemetry_json').$type<RunnerReplicaTelemetry>().default({}).notNull(),
+    /** What its next claim takes first, after shipping work. */
+    claimTurn: text('claim_turn').$type<ClaimTurn>().default('overdue').notNull(),
     lastHeartbeatAt: timestamp('last_heartbeat_at'),
     ...timestamps
   },

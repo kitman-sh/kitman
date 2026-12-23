@@ -1,4 +1,4 @@
-import { claimRankOf, compareClaimOrder, type RunnerCapability } from '@kitman/core/run-queue'
+import { claimRankOf, compareClaimOrder, type ClaimTurn, type RunnerCapability } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
 import { claimedKinds, type WorkUnitClaimInput } from '@kitman/core'
 import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
@@ -18,8 +18,10 @@ import {
   claimPriority,
   claimShips,
   claimUrgency,
+  ClaimTurnPassed,
   heldByClaim,
   queuedForSlot,
+  replicaClaimTurn,
   replicaHasRoom,
   replicaLooksFull,
   runRequester,
@@ -110,22 +112,50 @@ const needsCapability: Record<VerificationCapability, SQL | undefined> = {
   isolate: sql`(${runVerifications.requestJson} ->> 'isolated') = 'true'`
 }
 
+/** The kinds to claim, first to last, and the replica's turn that order was read on, when the order depends on it. */
+export interface ClaimOrder {
+  readonly kinds: readonly ClaimKind[]
+  readonly turn?: ClaimTurn
+}
+
+/**
+ * Claims the first of the order's kinds that gives work: one whose head another slot took a moment ago falls through to
+ * the next. The order is read again each time another slot's claim passed the replica's turn on meanwhile, so racing
+ * claims alternate across kinds.
+ */
+export const claimInOrder = <Work>(
+  order: Effect.Effect<ClaimOrder, Error>,
+  claim: (kind: ClaimKind, turn: ClaimTurn | undefined) => Effect.Effect<Work | undefined, Error>
+) =>
+  Effect.gen(function* () {
+    const { kinds, turn } = yield* order
+
+    for (const kind of kinds) {
+      const work = yield* claim(kind, turn)
+
+      if (work !== undefined) return { kinds, work }
+    }
+
+    return { kinds, work: undefined }
+  }).pipe(Effect.retry({ while: error => error instanceof ClaimTurnPassed }))
+
 export interface ClaimOrderStore {
   /**
    * What to claim, in turn, for this Runner: the kind of the first work in the claim order (`compareClaimOrder`)
    * comes first, whatever the kind, and a completed Run's Judgement after all that moves a Run forward. A lease the
    * claim already holds, from a retry, is the only kind: claiming anything else would take a second Work Unit for the
    * slot, and it comes back whatever kinds the claim takes. With `heldOnly` there is no other. With `resolveOnly` the
-   * only work is a `resolveRevisions` Step, whatever kinds the claim takes.
+   * only work is a `resolveRevisions` Step, whatever kinds the claim takes. Claim by it with `claimInOrder`.
    */
   readonly claimOrder: (
     input: Claimant &
       Pick<WorkUnitClaimInput, 'takesVerifications' | 'takesAgentSteps'> & {
+        readonly runnerReplicaId: string
         readonly idempotencyKey: string
         readonly heldOnly?: boolean | undefined
         readonly resolveOnly?: boolean | undefined
       }
-  ) => Effect.Effect<readonly ClaimKind[], Error>
+  ) => Effect.Effect<ClaimOrder, Error>
   /**
    * The work this Runner would be offered if it had every capability, that needs one it lacks and that no online Runner
    * can run: what waits on its version, the oldest 20 of each kind in the claim order. None for a Runner with every capability.
@@ -168,25 +198,31 @@ const units = (q: Pick<Transaction, 'select'>, now: Date) =>
     })
     .from(workUnits)
 
-const oldest = (q: Pick<Transaction, 'select'>, now: Date, where: SQL | undefined) =>
+const oldest = (q: Pick<Transaction, 'select'>, now: Date, turn: ClaimTurn, where: SQL | undefined) =>
   units(q, now)
     .where(where)
-    .orderBy(...claimOrderBy(now))
+    .orderBy(...claimOrderBy(now, turn))
     .limit(1)
 
-const oldestStep = (q: Pick<Transaction, 'select'>, now: Date, where: SQL | undefined) =>
+const oldestStep = (q: Pick<Transaction, 'select'>, now: Date, turn: ClaimTurn, where: SQL | undefined) =>
   units(q, now)
     .innerJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
     .where(where)
-    .orderBy(...claimOrderBy(now))
+    .orderBy(...claimOrderBy(now, turn))
     .limit(1)
 
 /** The first Work Unit of each kind that moves a Run forward and that this Runner can claim. */
-const liveHeads = (q: Pick<Transaction, 'select'>, input: Claimant, now: Date, options: TakesVerifications = {}) =>
+const liveHeads = (
+  q: Pick<Transaction, 'select'>,
+  input: Claimant,
+  now: Date,
+  turn: ClaimTurn,
+  options: TakesVerifications = {}
+) =>
   Effect.all([
-    oldest(q, now, offeredOrchestration(q, input, now)),
-    oldestStep(q, now, offeredStep(q, input, now)),
-    options.takesVerifications === false ? Effect.succeed([]) : oldest(q, now, offeredVerification(q, input, now))
+    oldest(q, now, turn, offeredOrchestration(q, input, now)),
+    oldestStep(q, now, turn, offeredStep(q, input, now)),
+    options.takesVerifications === false ? Effect.succeed([]) : oldest(q, now, turn, offeredVerification(q, input, now))
   ])
 
 export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore => ({
@@ -196,25 +232,27 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
 
       const [held] = yield* db.select({ kind: workUnits.kind }).from(workUnits).where(heldByClaim(input, now)).limit(1)
 
-      if (held !== undefined) return [held.kind]
+      if (held !== undefined) return { kinds: [held.kind] }
 
-      if (input.heldOnly === true) return []
+      if (input.heldOnly === true) return { kinds: [] }
+
+      const turn = yield* replicaClaimTurn(db, input.runnerReplicaId)
 
       if (input.resolveOnly === true)
-        return (yield* oldest(db, now, offeredVerification(db, input, now))).map(head => head.kind)
+        return { kinds: (yield* oldest(db, now, turn, offeredVerification(db, input, now))).map(head => head.kind) }
 
       const [[orchestration, step, verification], judgement] = yield* Effect.all([
-        liveHeads(db, input, now, input),
-        oldestStep(db, now, offeredFinishedJudgement(db, input, now))
+        liveHeads(db, input, now, turn, input),
+        oldestStep(db, now, turn, offeredFinishedJudgement(db, input, now))
       ])
 
       const heads = [...orchestration, ...step, ...verification]
         .map(head => ({ ...head, rank: claimRankOf(head.claimRank, head.ships) }))
-        .toSorted(compareClaimOrder)
+        .toSorted((a, b) => compareClaimOrder(a, b, turn))
 
       const kinds: readonly ClaimKind[] = heads.map(head => head.kind)
 
-      return claimedKinds(judgement.length > 0 ? [...kinds, 'finished_judgement'] : kinds, input)
+      return { kinds: claimedKinds(judgement.length > 0 ? [...kinds, 'finished_judgement'] : kinds, input), turn }
     }),
   replicaFull: runnerReplicaId => Effect.flatMap(currentDate, now => replicaLooksFull(db, runnerReplicaId, now)),
   workWaitingOnRunner: claimant =>
@@ -261,7 +299,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                   or(...lacked.map(capability => needsCapability[capability]))
                 )
               )
-              .orderBy(...claimOrderBy(now))
+              .orderBy(...claimOrderBy(now, 'overdue'))
               .limit(20)
 
       const steps =
@@ -285,7 +323,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                   sql`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`
                 )
               )
-              .orderBy(...claimOrderBy(now))
+              .orderBy(...claimOrderBy(now, 'overdue'))
               .limit(20)
 
       const waiting = [
@@ -414,7 +452,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
         Effect.gen(function* () {
           if (yield* replicaHasRoom(tx, lease.runnerReplicaId, now)) return false
 
-          if ((yield* liveHeads(tx, input, now, options)).every(heads => heads.length === 0)) return false
+          if ((yield* liveHeads(tx, input, now, 'overdue', options)).every(heads => heads.length === 0)) return false
 
           // It may have settled since the read above; the heartbeat then says so.
           const attempt = yield* requireStepLease(tx, lease).pipe(

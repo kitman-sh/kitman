@@ -5,7 +5,7 @@ import { Compression } from '@kitman/core/compression'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { agentHosts, agents, organizations, runnerReplicas } from '@kitman/db'
+import { agentHosts, agents, organizations } from '@kitman/db'
 import { databaseBefore, Migrations } from '@kitman/db/migration-test-support'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { TasksLive } from '@kitman/tasks/infrastructure'
@@ -89,7 +89,7 @@ contract('keeping checkpoint sessions as Run Files', () => {
               createdAt: now,
               updatedAt: now
             })
-            // Raw rows: later migrations rename columns the typed schema already names by their new names.
+            // Raw rows: later migrations rename or add columns the typed schema already names.
             yield* sql`INSERT INTO runners (id, workspace_id, agent_identity_id, name, status, capabilities_json, created_at, updated_at)
               VALUES (${lease.leaseOwnerId}, 'workspace', 'agent', 'Runner', 'active', ${encodeJsonStringSync({
                 harnesses: [],
@@ -100,14 +100,8 @@ contract('keeping checkpoint sessions as Run Files', () => {
                 secretProviderTypes: [],
                 resourceLimits: {}
               })}::jsonb, now(), now())`
-            yield* db.insert(runnerReplicas).values({
-              id: lease.runnerReplicaId,
-              workspaceId: 'workspace',
-              runnerId: lease.leaseOwnerId,
-              name: 'replica',
-              createdAt: now,
-              updatedAt: now
-            })
+            yield* sql`INSERT INTO runner_replicas (id, workspace_id, runner_id, name, created_at, updated_at)
+              VALUES (${lease.runnerReplicaId}, 'workspace', ${lease.leaseOwnerId}, 'replica', now(), now())`
             yield* sql`INSERT INTO runs (id, workspace_id, loop_id, trigger_json, state_json, status, resource_version, claimable)
               VALUES ('run', 'workspace', 'loop', '{}'::jsonb, '{}'::jsonb, 'running', 1, false)`
 

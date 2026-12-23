@@ -42,7 +42,7 @@ export { recordMergeIn } from './program-run/forge-effects'
 
 export type { ClaimedOrchestration } from './program-run/lifecycle'
 
-export type { WorkWaitingOnRunner } from './program-run/claim-order'
+export { claimInOrder, type ClaimKind, type WorkWaitingOnRunner } from './program-run/claim-order'
 
 export type { ProgramOutcome } from './program-run/journal'
 

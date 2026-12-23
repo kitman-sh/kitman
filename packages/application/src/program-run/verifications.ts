@@ -29,6 +29,7 @@ import {
   type ProgramCrash,
   type WorkUnitFailureClass
 } from '@kitman/core'
+import type { ClaimTurn } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
 import { encodeUnknownJsonStringSync, storable } from '@kitman/core/json'
 import {
@@ -167,6 +168,8 @@ export interface VerificationsStore {
     readonly resolveOnly?: boolean
     /** Takes back only a lease this claim already holds, never offered work. */
     readonly heldOnly?: boolean
+    /** The turn the claim's order was read on: it fails with `ClaimTurnPassed` once the replica is on another. */
+    readonly turn?: ClaimTurn | undefined
   }) => Effect.Effect<VerificationClaim | undefined, Error>
   readonly heartbeatVerification: (
     lease: ProgramLease,
@@ -732,16 +735,15 @@ export const verificationsStore = ({
 
               const { held, offered } = yield* heldOrOffered(tx, input, now, {
                 held: Effect.suspend(() => Effect.map(leased().where(heldWhere).limit(1), ([unit]) => unit)),
-                offered: Effect.suspend(() =>
+                offered: turn =>
                   Effect.map(
                     leased()
                       .where(offeredWhere(tx))
-                      .orderBy(...claimOrderBy(now))
+                      .orderBy(...claimOrderBy(now, turn))
                       .for('update', { skipLocked: true })
                       .limit(1),
                     ([unit]) => unit
                   )
-                )
               })
 
               const candidate = held ?? offered

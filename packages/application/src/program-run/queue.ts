@@ -17,6 +17,7 @@ import {
   hostPressureWords,
   updateDrainWords,
   unseenWorkWords,
+  type ClaimTurn,
   type FullRunner,
   type HeldSlots,
   type QueuePlace
@@ -560,6 +561,13 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
 
     const acceptingReplicas = yield* acceptingReplicasOf(db, onlineIds, now)
 
+    /** What the next claim of the Runners that would claim `row` takes first: overdue work, while any of them would. */
+    const turnFor = (row: Queued): ClaimTurn => {
+      const turns = ableOf(row).flatMap(runner => (acceptingReplicas.get(runner.id) ?? []).map(replica => replica.turn))
+
+      return turns.length > 0 && turns.every(turn => turn === 'in_progress') ? 'in_progress' : 'overdue'
+    }
+
     const fullRunnersOf = (
       row: Queued
     ): readonly { readonly id: string; readonly name: string; readonly held: HeldSlots }[] => {
@@ -611,12 +619,11 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       const quotaUntil = quotaUntilOf(row)
       const competitors = competitorsOf(row)
 
-      const lane = competitors
-        .map(other => other.id)
-        .toSorted()
-        .join(' ')
+      const turn = turnFor(row)
 
-      const places = placesByLane.get(lane) ?? queuePlaces(now, competitors)
+      const lane = [turn, ...competitors.map(other => other.id).toSorted()].join(' ')
+
+      const places = placesByLane.get(lane) ?? queuePlaces(now, competitors, turn)
 
       placesByLane.set(lane, places)
 
