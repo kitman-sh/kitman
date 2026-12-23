@@ -3120,6 +3120,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       dockerCheckPostgres,
       liveReplicaIds,
       removeCheckDocker,
+      removeAbandonedCheckPostgresEvery,
       removeCheckPostgres,
       removeLeftJobVolumesEvery,
       leftJobVolumesSweepInterval,
@@ -3774,10 +3775,10 @@ function startCanonicalHerdrRunnerCommand(input: {
             pausedReason: () => pressureMonitor.current().summary,
             execute: defaultLocalVerificationExecutor({
               platform: effect => effect.pipe(Effect.provideContext(platform)),
+              postgres: dockerCheckPostgres(input.runnerId, replica.id, inSlice),
               budget: currentVerificationBudget,
               systemdScope: verificationSystemdScope,
               hostDocker,
-              ...inSlice,
               sandbox: () => {
                 const active = checkSandbox()
 
@@ -4142,6 +4143,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           )
 
           yield* Effect.forkScoped(removeLeftJobVolumesEvery(leftJobVolumesSweepInterval))
+          yield* Effect.forkScoped(removeAbandonedCheckPostgresEvery(checkPostgresSweepInterval))
           yield* removeOrphanedCheckPostgres
           // A Replica that crashed and restarted at once still looks live at start, so sweep again once it is stale.
           yield* removeOrphanedCheckPostgres.pipe(

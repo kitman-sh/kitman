@@ -22,12 +22,11 @@ import { chmodSync, realpathSync } from 'node:fs'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Bun's fetch skips a proxy for a loopback host srt lists in NO_PROXY
 import { request as httpRequest } from 'node:http'
 import { changedFilesInCheckout, selectChangedChecks } from './changed-checks'
-import { dockerCheckPostgres } from './check-postgres'
+import type { StartCheckPostgres } from './check-postgres'
 import { runCommand } from './command'
 import { readLocalChecks } from './repository-profile'
 import type { VerificationBudget, VerificationSystemdOptions } from './resource-budget'
 import type { VerificationPermits } from './runner-replica'
-import type { CgroupParent } from './runner-slice'
 import { runLocalChecks, type HostDocker, type VerificationSandbox } from './verification-executor'
 
 /** Runner-provided environment variable pointing Step-invoked `kitman verify` at the Runner's local queue. */
@@ -416,12 +415,12 @@ export const defaultLocalVerificationExecutor =
         FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
       >
     ) => Effect.Effect<LocalVerificationRunOutcome, { readonly message: string }>
+    /** Starts the checks' Postgres, in the Runner's slice where it has one: `hostDocker` does not place it. */
+    readonly postgres: StartCheckPostgres
     readonly sandbox?: () => VerificationSandbox | undefined
     readonly budget?: () => VerificationBudget | undefined
     readonly systemdScope?: VerificationSystemdOptions | undefined
     readonly hostDocker?: HostDocker | undefined
-    /** Of the checks' Postgres, which `hostDocker` does not place. */
-    readonly cgroupParent: CgroupParent | undefined
   }) =>
   (request: LocalVerificationRunRequest): Effect.Effect<LocalVerificationRunOutcome, { readonly message: string }> =>
     options.platform(
@@ -463,11 +462,7 @@ export const defaultLocalVerificationExecutor =
           network: resolved.network,
           secrets: input.secrets ?? {},
           repositoryHost: remoteHost(origin),
-          postgres: dockerCheckPostgres(
-            'kitman-verify-run',
-            SecureRandom.uuidV4Unsafe(),
-            options.cgroupParent === undefined ? {} : { cgroupParent: options.cgroupParent }
-          ),
+          postgres: options.postgres,
           ...(activeSandbox === undefined ? undefined : { sandbox: activeSandbox }),
           ...(activeBudget === undefined ? undefined : { budget: activeBudget }),
           ...(options.systemdScope === undefined ? undefined : { systemdScope: options.systemdScope }),

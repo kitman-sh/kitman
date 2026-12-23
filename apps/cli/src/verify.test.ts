@@ -12,8 +12,10 @@ import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import { fileURLToPath } from 'node:url'
 import { runEffect } from './commands'
 import { chdirScoped, cliTest, exists, failureMessage, logged, makeDir, writeText } from './test-support'
 
@@ -55,6 +57,90 @@ const twoChecks = {
     "{ checks: { test: 'touch test-ran', lint: 'touch lint-ran && echo lint is broken && exit 3' } }"
   )
 }
+
+const cliEntry = fileURLToPath(new URL('./index.ts', import.meta.url))
+
+/** A `docker` that keeps each container as a file beside it, and records any call it does not know in `unsupported`. */
+const fakeDocker = `#!/usr/bin/env bun
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+
+const containers = import.meta.dir + '/containers'
+const [verb, ...args] = process.argv.slice(2)
+
+const unsupported = what => {
+  appendFileSync(import.meta.dir + '/unsupported', what + ': ' + [verb, ...args].join(' ') + '\\n')
+  console.error('unsupported ' + what)
+  process.exit(1)
+}
+
+const valuesOf = (...flags) =>
+  args.flatMap((arg, index) =>
+    flags.includes(arg) ? [args[index + 1]] : flags.filter(flag => arg.startsWith(flag + '=')).map(flag => arg.slice(flag.length + 1))
+  )
+
+const all = () =>
+  readdirSync(containers).flatMap(name => {
+    try {
+      return [JSON.parse(readFileSync(containers + '/' + name, 'utf8'))]
+    } catch {
+      return []
+    }
+  })
+
+const matches = container => filter => {
+  const [kind, key, ...value] = filter.split('=')
+  if (kind === 'name') return container.name.includes(key)
+  if (kind === 'label') return key in container.labels && (value.length === 0 || container.labels[key] === value.join('='))
+  return unsupported('filter')
+}
+
+const field = container => (_, expression) => {
+  const label = /^\\.Label "(.+)"$/.exec(expression)
+  if (label !== null) return container.labels[label[1]] ?? ''
+  if (expression === '.ID') return container.id
+  if (expression === '.Names') return container.name
+  if (expression === '.Labels') return Object.entries(container.labels).map(label => label.join('=')).join(',')
+  return unsupported('format')
+}
+
+mkdirSync(containers, { recursive: true })
+
+if (verb === 'run') {
+  const [name] = valuesOf('--name')
+  const id = crypto.randomUUID().replaceAll('-', '').slice(0, 12)
+  const labels = Object.fromEntries(valuesOf('--label').map(label => [label.split('=')[0], label.split('=').slice(1).join('=')]))
+  writeFileSync(containers + '/' + name, JSON.stringify({ id, name, labels }))
+  console.log(id)
+} else if (verb === 'port') console.log('127.0.0.1:5432')
+else if (verb === 'ps') {
+  const found = all().filter(container => valuesOf('--filter', '-f').every(matches(container)))
+  const [format = '{{.ID}}'] = valuesOf('--format')
+  for (const container of found) console.log(format.replaceAll('\\\\t', '\\t').replace(/{{\\s*(.+?)\\s*}}/g, field(container)))
+} else if (verb === 'rm') {
+  for (const { id, name } of all()) if (args.includes(id) || args.includes(name)) rmSync(containers + '/' + name, { force: true })
+} else if (verb !== 'exec') unsupported('command')
+`
+
+/** Starts `kitman verify run` in `repo` as its own process, which finds `docker` in `bin` first. */
+const verifyRunProcess = (root: string, repo: string, bin: string) =>
+  Effect.flatMap(ChildProcessSpawner.ChildProcessSpawner, spawner =>
+    spawner.spawn(
+      ChildProcess.make('sh', ['-c', 'PATH="$0:$PATH" exec bun "$@"', bin, cliEntry, 'verify', 'run'], {
+        cwd: repo,
+        stdin: 'ignore',
+        stdout: 'ignore',
+        stderr: 'ignore',
+        extendEnv: true,
+        env: {
+          HOME: root,
+          XDG_CONFIG_HOME: root,
+          [stepAttemptVariable]: undefined,
+          [verifyQueueUrlVariable]: undefined,
+          [verifyQueueTokenVariable]: undefined
+        }
+      })
+    )
+  )
 
 describe('kitman verify run', () => {
   it.live('runs every resolved check and fails naming the one that failed', () =>
@@ -523,5 +609,70 @@ describe('kitman verify queued through Runner', () => {
         expect(yield* logged).toContain('queue position 1; paused: host_overloaded (load 14.00/12.00 on 8 cores)')
       })
     )
+  )
+})
+
+describe('the Postgres container of a kitman verify run', () => {
+  it.live(
+    'is removed by a later run once its own run was killed, and kept while its own run is still going',
+    () =>
+      cliTest(root =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem
+          const bin = `${root}/bin`
+
+          yield* makeDir(bin)
+          yield* writeText(`${bin}/docker`, fakeDocker, { mode: 0o755 })
+
+          const containers = fs.readDirectory(`${bin}/containers`).pipe(Effect.orElseSucceed((): string[] => []))
+
+          const until = <E, R>(condition: Effect.Effect<boolean, E, R>, tries: number) =>
+            condition.pipe(Effect.repeat({ schedule: Schedule.spaced('100 millis'), times: tries, until: met => met }))
+
+          const repository = (name: string) =>
+            checkout(`${root}/${name}`, {
+              Makefile: 'test:\n\ttouch started; while [ -e hold ]; do sleep 0.1; done\n',
+              '.kitman/checks.json': '{"services":["postgres"]}'
+            })
+
+          /** A run whose check goes on until `hold` is removed, and the container it started. */
+          const heldRun = (name: string) =>
+            Effect.gen(function* () {
+              const repo = yield* repository(name)
+              const before = yield* containers
+
+              yield* writeText(`${repo}/hold`, '')
+              const run = yield* verifyRunProcess(root, repo, bin)
+
+              yield* until(exists(`${repo}/started`), 300)
+              expect(yield* exists(`${repo}/started`)).toBe(true)
+
+              const started = (yield* containers).filter(container => !before.includes(container))
+
+              expect(started).toHaveLength(1)
+
+              return { repo, run, started }
+            })
+
+          const going = yield* heldRun('going')
+          const killed = yield* heldRun('killed')
+
+          yield* killed.run.kill({ killSignal: 'SIGKILL' })
+          yield* fs.remove(`${killed.repo}/hold`)
+
+          const later = yield* verifyRunProcess(root, yield* repository('later'), bin)
+
+          expect(yield* later.exitCode).toBe(0)
+          yield* until(
+            Effect.map(containers, left => !killed.started.some(container => left.includes(container))),
+            50
+          )
+
+          expect(yield* exists(`${bin}/unsupported`)).toBe(false)
+          expect(yield* going.run.isRunning).toBe(true)
+          expect(yield* containers).toEqual(going.started)
+        })
+      ),
+    120_000
   )
 })

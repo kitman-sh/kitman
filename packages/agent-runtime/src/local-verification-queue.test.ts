@@ -12,6 +12,7 @@ import * as Schedule from 'effect/Schedule'
 import * as FileSystem from 'effect/FileSystem'
 import * as Scope from 'effect/Scope'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import { dockerCheckPostgres } from './check-postgres'
 import { runCommand } from './command'
 import { listening, portOf } from './half-close.test-support'
 import {
@@ -417,7 +418,9 @@ describe('kitman verify run on a check that needs a Postgres', () => {
             Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, withoutDocker),
             Effect.provide(BunServices.layer)
           ),
-        cgroupParent: Effect.succeed('kitman-runner.slice')
+        postgres: dockerCheckPostgres('runner-test', 'replica-test', {
+          cgroupParent: Effect.succeed('kitman-runner.slice')
+        })
       })({ input: { checkout }, onCheck: () => Effect.void, onOutput: () => Effect.void }).pipe(Effect.exit)
 
       expect(dockerRuns).toEqual([expect.arrayContaining(['--cgroup-parent', 'kitman-runner.slice'])])

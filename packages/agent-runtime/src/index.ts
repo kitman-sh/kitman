@@ -64,6 +64,8 @@ export * from './check-docker'
 
 export * from './check-postgres'
 
+export * from './process-identity'
+
 export * from './herdr-capabilities'
 
 export * from './harness-detection'

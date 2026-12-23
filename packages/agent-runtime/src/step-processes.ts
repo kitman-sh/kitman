@@ -82,8 +82,8 @@ export type ProcessTable = {
 const signalProcess = (pid: number, signal: 'SIGTERM' | 'SIGKILL') =>
   Effect.ignore(Effect.try(() => process.kill(pid, signal)))
 
-// EPERM means it runs, as someone else's.
-const signalled = (pid: number) =>
+/** Whether `pid` can be signalled, a zombie too. EPERM means it runs, as someone else's. */
+export const signalled = (pid: number) =>
   Effect.try(() => process.kill(pid, 0)).pipe(
     Effect.as(true),
     Effect.catch(error => Effect.succeed(Predicate.hasProperty(error.cause, 'code') && error.cause.code === 'EPERM'))
