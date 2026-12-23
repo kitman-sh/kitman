@@ -104,7 +104,7 @@ import {
 import { startHalfCloseDecoder } from './half-close-relay'
 import { helperScriptPath } from './helper-scripts'
 import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
-import { runCommand, runProcess, withoutPreloads, type OutputSink, type ProcessResult } from './command'
+import { runCommand, runProcess, commandEnvironment, type OutputSink, type ProcessResult } from './command'
 import type { DockerSandbox } from './docker-sandbox'
 import { runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } from './sandbox-command'
@@ -122,6 +122,7 @@ import {
   type VerificationBudget,
   type VerificationSystemdOptions
 } from './resource-budget'
+import { reservedSecretRefusal } from './reserved-secrets'
 import { threadBudgetCollision, threadBudgetEnvironment } from './thread-budget'
 import { jsonFromJsonc } from './jsonc'
 import { setupSteps, type SetupStep } from './repository-conventions'
@@ -292,7 +293,7 @@ const dockerRoute = (backend: 'srt' | 'docker', docker: CheckDaemon | undefined,
 /** What a check on the Runner's host keeps of its environment; a pipeline check's daemon is its only Docker. */
 const hostCheckEnvironment = (docker: CheckDaemon | undefined) => {
   // A Runner's own POSTGRES_URL may be a database the suite drops tables in; a check reaches only its own.
-  const { POSTGRES_URL: _runnerDatabase, ...runner } = withoutPreloads()
+  const { POSTGRES_URL: _runnerDatabase, ...runner } = commandEnvironment()
 
   if (docker === undefined) return runner
 
@@ -1280,6 +1281,10 @@ const heldSecrets = (check: RepositoryCheck, secrets: CheckSecrets | undefined) 
 
     if (names.length === 0) return {}
 
+    const reserved = reservedSecretRefusal(names)
+
+    if (reserved !== undefined) return { failed: reserved }
+
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const missing = names.filter(name => secrets?.values[name] === undefined)
@@ -1293,9 +1298,6 @@ const heldSecrets = (check: RepositoryCheck, secrets: CheckSecrets | undefined) 
       }
 
     const values = Object.fromEntries(names.map(name => [name, secrets.values[name] ?? '']))
-    const reserved = threadBudgetCollision('Secrets', names)
-
-    if (reserved !== undefined) return { failed: reserved }
 
     if ('fromEnvironment' in secrets) return { env: values, exposed: Object.values(values) }
 
@@ -2312,7 +2314,7 @@ const runApprovedCommand = <E, R>(
 
       const reserved =
         threadBudgetCollision('variables', Object.keys(command.env ?? {})) ??
-        threadBudgetCollision('Secrets', Object.keys(secretValues))
+        reservedSecretRefusal(Object.keys(secretValues))
 
       if (reserved !== undefined) return commandRan({ failed: reserved })
 

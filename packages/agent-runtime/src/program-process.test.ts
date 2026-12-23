@@ -362,7 +362,11 @@ describe('a Kit Run as its own process', () => {
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(
           ConfigProvider.ConfigProvider,
-          ConfigProvider.fromUnknown({ PATH: '/usr/bin', AWS_SECRET_ACCESS_KEY: 'parent-credential' })
+          ConfigProvider.fromUnknown({
+            PATH: '/usr/bin',
+            AWS_SECRET_ACCESS_KEY: 'parent-credential',
+            CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-planted'
+          })
         ),
         Effect.exit
       )

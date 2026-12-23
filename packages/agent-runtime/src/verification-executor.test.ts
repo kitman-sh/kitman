@@ -2500,6 +2500,32 @@ describe('verificationExecutor', () => {
     })
   })
 
+  describe('when the Runner has a Claude subscription', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    it.effect('runs checks without it', () => {
+      vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', 'sk-ant-oat01-planted')
+
+      return Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const host = yield* forge
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+        const main = (yield* runCommand('git', ['-C', host.origin, 'rev-parse', 'main'])).trim()
+
+        const unit = {
+          ...work(host.origin, main),
+          checks: [{ name: 'env', command: 'echo "${CLAUDE_CODE_OAUTH_TOKEN-unset}"' }]
+        }
+
+        const outcome = yield* verificationExecutor({ rootDir, known: () => Effect.succeed([]) })(unit)
+
+        expect(outcome.evidence?.head.checks.map(check => check.outputTail)).toEqual(['unset\n'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    })
+  })
+
   it.effect('verifying the default branch itself needs no separate baseline', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -3737,6 +3763,34 @@ describe("the base branch's Repository Profile", () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
+  it.live.each(['host', 'srt'] as const)('refuses a check a Claude subscription as a Secret on %s', backend =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const tokenCheck = config("{ checks: { token: { command: 'echo ran', secrets: ['CLAUDE_CODE_OAUTH_TOKEN'] } } }")
+
+      const host = yield* configured({ main: { 'kitman.config.ts': tokenCheck }, feature: {} })
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const srt = yield* recordingSrtStep(rootDir)
+
+      const outcome = yield* verificationExecutor({
+        rootDir,
+        known: () => Effect.succeed([]),
+        ...(backend === 'srt' ? { sandbox: srt.sandbox } : undefined),
+        resolveChecks: selectingAll({
+          secretValues: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-planted' },
+          secretDestinations: { CLAUDE_CODE_OAUTH_TOKEN: apiTokenAt }
+        }).resolveChecks
+      })(work(host.origin, host.revision))
+
+      const [check] = outcome.evidence?.head.checks ?? []
+
+      expect(check).toMatchObject({ name: 'token', status: 'failed' })
+      expect(check?.outputTail).toContain('CLAUDE_CODE_OAUTH_TOKEN is a Claude subscription login')
+      expect(check?.outputTail).not.toContain('ran\n')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.live('redacts the values of the Secrets a check holds on a Runner with no sandbox from what it reports', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -4532,6 +4586,22 @@ describe('running a command', () => {
 
       expect(outcome.status).toBe('failed')
       expect(outcome.failureSummary).toContain('GOMAXPROCS name a thread budget variable')
+      expect(created).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('fails, running nothing, a command whose Secret is a Claude subscription', () =>
+    Effect.gen(function* () {
+      const { outcome, created } = yield* commanding(yield* commandForge, {
+        run: 'changelog',
+        command: '.kitman/changelog',
+        secrets: ['CLAUDE_CODE_OAUTH_TOKEN'],
+        secretValues: { CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-planted' },
+        secretDestinations: { CLAUDE_CODE_OAUTH_TOKEN: apiTokenAt }
+      })
+
+      expect(outcome.status).toBe('failed')
+      expect(outcome.failureSummary).toContain('CLAUDE_CODE_OAUTH_TOKEN is a Claude subscription login')
       expect(created).toEqual([])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )

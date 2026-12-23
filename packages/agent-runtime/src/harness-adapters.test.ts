@@ -118,24 +118,9 @@ describe('harness adapters', () => {
           CLAUDE_CODE_SANDBOXED: '1',
           MCP_TOOL_TIMEOUT: '86400000',
           CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: '86400000',
-          CLAUDE_SECURESTORAGE_CONFIG_DIR: '/run/kitman/login',
           CLAUDE_CODE_TMPDIR: '/run/kitman/tmp'
         },
         files: [],
-        renewedLogin: {
-          path: '/run/kitman/login',
-          source: '/home/r/.claude/.credentials.json',
-          format: 'claude',
-          binary: 'claude',
-          hosts: { claudeAiOauth: ['api.anthropic.com', 'console.anthropic.com', 'claude.ai'] },
-          referenceName: 'claude-code-login',
-          linksDirectory: true,
-          refresh: {
-            args: ['-p', '/usage', '--setting-sources', '', '--no-session-persistence'],
-            env: {},
-            within: '4 minutes'
-          }
-        },
         sandboxed: {
           env: {},
           globalConfig: {

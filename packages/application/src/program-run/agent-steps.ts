@@ -1899,7 +1899,7 @@ const restartPlan = (restart: StepRestart, launch: ProgramStepLaunch | null): Re
           ? undefined
           : {
               again: {
-                prefix: 'The Harness lost its login while it ran, so Kitman started the Step again on a fresh login: ',
+                prefix: 'The Harness lost its login while it ran, so Kitman started the Step again: ',
                 launch: { loginRestarts: restarts + 1 }
               }
             }),

@@ -4827,7 +4827,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         })
       )
 
-      it.live('starts a Step whose Harness lost its login again on a fresh login, a few times at most', () =>
+      it.live('starts a Step whose Harness lost its login again, a few times at most', () =>
         Effect.gen(function* () {
           const model = ownModel()
           const { runId, stepAttemptId } = yield* launchAs({ harness: 'claude', model })
@@ -4852,7 +4852,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
           expect(failed).toMatchObject({ id: stepAttemptId, status: 'failed' })
           expect(failed?.failureSummary).toBe(
-            `The Harness lost its login while it ran, so Kitman started the Step again on a fresh login: ${revoked}`
+            `The Harness lost its login while it ran, so Kitman started the Step again: ${revoked}`
           )
           expect(retried).toMatchObject({ attempt: 2, status: 'waiting', retryOfAttemptId: stepAttemptId })
           expect(retried?.launchJson).toMatchObject({ loginRestarts: 1 })
@@ -5120,7 +5120,7 @@ contract('ProgramRunStore journal against Postgres', () => {
           })
       )
 
-      it.live('passes a choice over once its fresh logins are used up', () =>
+      it.live('passes a choice over once its lost login has restarted the Step a few times', () =>
         Effect.gen(function* () {
           const model = ownModel()
           const { runId } = yield* launchAs({ harness: 'claude', model, fallbacks: [{ harness: 'pi', model }] })

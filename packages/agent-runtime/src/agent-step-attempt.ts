@@ -175,9 +175,7 @@ export const stepSandboxPolicy = (input: {
           input.adapter.agentDir.login.file,
           ...(input.adapter.agentDir.providers === undefined ? [] : [input.adapter.agentDir.providers])
         ].map(file => `~/${input.adapter.agentDir?.operatorDir}/${file}`)),
-    ...(input.adapter.renewedLogin === undefined
-      ? []
-      : [`~/${input.adapter.renewedLogin.operatorDir}/${input.adapter.renewedLogin.file}`]),
+    ...(input.adapter.deniedLoginFiles ?? []),
     // Beside its `auth.json`, OpenCode 2.x's database holds the login.
     ...(input.adapter.sandboxHome === undefined
       ? []
@@ -271,7 +269,7 @@ export const prepareHarness = (input: {
       }
     }
 
-    const resolved = resolveHarnessLaunch({
+    const launch = resolveHarnessLaunch({
       adapter: input.binary === undefined ? adapter : { ...adapter, binary: input.binary },
       ...(RuntimeType.isString(model) ? { model } : undefined),
       ...(effort === undefined ? undefined : { effort }),
@@ -296,7 +294,6 @@ export const prepareHarness = (input: {
           })
     })
 
-    const launch = yield* withCopyableLogin(adapter, resolved)
     const reachable = yield* Effect.exit(input.agent.preflight(mcp))
 
     if (Exit.isFailure(reachable))
@@ -312,23 +309,6 @@ export const prepareHarness = (input: {
       configDir,
       ...(kitSetup === undefined ? undefined : { kitSetup })
     } satisfies PreparedHarness
-  })
-
-/**
- * The launch without its renewed login where the operator's file holds none to copy, such as a Claude Code login kept
- * only in the macOS Keychain, which the login's variable would hide from the Harness.
- */
-export const withCopyableLogin = (adapter: HarnessAdapter, launch: HarnessLaunch) =>
-  Effect.gen(function* () {
-    const login = launch.renewedLogin
-
-    if (login === undefined || adapter.renewedLogin === undefined || (yield* stepLogin(login)) !== undefined)
-      return launch
-    yield* Effect.logWarning('harness_login_not_copied', login.source)
-    const { [adapter.renewedLogin.variable]: _hidden, ...env } = launch.env
-    const { renewedLogin: _copied, ...rest } = launch
-
-    return { ...rest, env }
   })
 
 /** The operator's settings reduced to `keys`; unreadable settings carry nothing. */
@@ -358,19 +338,26 @@ const credentialsIn = (source: string) =>
     return RuntimeType.isJsonObject(credentials) ? credentials : undefined
   })
 
-/** The operator's login as its Harness keeps it: OpenCode's through its `binary`, the others' in `source`. */
-const loginCredentials = (login: Pick<RenewedLogin, 'source' | 'format' | 'binary'>) =>
-  login.format === 'opencode'
-    ? Effect.map(readOpenCodeLogin(login.binary, login.source), read => read?.credentials)
-    : credentialsIn(login.source)
-
-/** Later than any Step runs, so a Harness never renews a login the Runner renews for it. */
-const neverExpires = 253_402_300_799_000
-
 const isOAuth = (credential: JsonValue | undefined): credential is JsonObject =>
   RuntimeType.isJsonObject(credential) && credential.type === 'oauth'
 
-const claudeOAuth = 'claudeAiOauth'
+/** `credentials` without a Claude subscription, which only Claude Code may use; an Anthropic API key stays. */
+const withoutClaudeSubscription = (credentials: JsonObject): JsonObject =>
+  Object.fromEntries(
+    Object.entries(credentials).filter(([provider, credential]) => provider !== 'anthropic' || !isOAuth(credential))
+  )
+
+/** The operator's login a Step may have, as its Harness keeps it: OpenCode's through its `binary`, Pi's in `source`. */
+const loginCredentials = (login: Pick<RenewedLogin, 'source' | 'format' | 'binary'>) =>
+  Effect.map(
+    login.format === 'opencode'
+      ? Effect.map(readOpenCodeLogin(login.binary, login.source), read => read?.credentials)
+      : credentialsIn(login.source),
+    credentials => (credentials === undefined ? undefined : withoutClaudeSubscription(credentials))
+  )
+
+/** Later than any Step runs, so a Harness never renews a login the Runner renews for it. */
+const neverExpires = 253_402_300_799_000
 
 const piVariable = /\$(?:([$!])|\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))?/g
 
@@ -533,14 +520,10 @@ const loginFormats: Record<
   {
     readonly expiry: (credentials: JsonObject | undefined, provider: string) => number | undefined
     /** The login a Step needs with its refresh tokens blanked, which fails at the provider without spending the operator's. */
-    readonly withoutRefresh: (credentials: JsonObject) => JsonObject | undefined
+    readonly withoutRefresh: (credentials: JsonObject) => JsonObject
     /** The login with placeholders for its tokens, which the proxy swaps back only toward each token's hosts. */
-    readonly byReference: (
-      credentials: JsonObject,
-      login: RenewedLogin,
-      reference: ReferenceName
-    ) => HeldLogin | undefined
-    /** Claude Code's `/usage` exits 0 whatever its call did, so only a later expiry shows it renewed. */
+    readonly byReference: (credentials: JsonObject, login: RenewedLogin, reference: ReferenceName) => HeldLogin
+    /** Whether a renewal that succeeds is enough, or only a later expiry shows it renewed. */
     readonly exitMeansRenewed: boolean
   }
 > = {
@@ -559,38 +542,6 @@ const loginFormats: Record<
       ),
     byReference: perProviderPlaceholders({ oauth: 'access', api_key: 'key' }, piKey, isPiCommand),
     exitMeansRenewed: true
-  },
-  claude: {
-    expiry: (credentials, provider) => {
-      const credential = provider === claudeOAuth ? credentials?.[provider] : undefined
-
-      return RuntimeType.isJsonObject(credential) && RuntimeType.isNumber(credential.expiresAt)
-        ? credential.expiresAt
-        : undefined
-    },
-    // The rest of the file holds the operator's MCP servers' logins, which a Step's Claude Code never uses.
-    withoutRefresh: credentials => {
-      const credential = credentials[claudeOAuth]
-
-      return RuntimeType.isJsonObject(credential)
-        ? { [claudeOAuth]: Object.assign({}, credential, { refreshToken: '' }) }
-        : undefined
-    },
-    // Claude Code takes a plain reference for its access token.
-    byReference: (credentials, login, reference) => {
-      const credential = credentials[claudeOAuth]
-      const hosts = login.hosts[claudeOAuth]
-
-      if (!RuntimeType.isJsonObject(credential) || !RuntimeType.isString(credential.accessToken) || hosts === undefined)
-        return undefined
-      const name = reference(login.referenceName)
-
-      return {
-        held: { [claudeOAuth]: Object.assign({}, credential, { accessToken: name, refreshToken: '' }) },
-        tokens: { [name]: { value: credential.accessToken, hosts } }
-      }
-    },
-    exitMeansRenewed: false
   },
   // The Runner renews OpenCode's OAuth logins itself, on the host, and the Step's copy never expires.
   opencode: {
@@ -702,15 +653,12 @@ const stepLogin = (login: RenewedLogin, reference?: ReferenceName) =>
     if (credentials === undefined) return undefined
     const format = loginFormats[login.format]
 
-    if (reference === undefined) {
-      const held = format.withoutRefresh(credentials)
+    if (reference === undefined)
+      return { content: encodeUnknownJsonStringSync(format.withoutRefresh(credentials)), tokens: {} }
 
-      return held === undefined ? undefined : { content: encodeUnknownJsonStringSync(held), tokens: {} }
-    }
+    const { held, tokens } = format.byReference(credentials, login, reference)
 
-    const held = format.byReference(credentials, login, reference)
-
-    return held === undefined ? undefined : { content: encodeUnknownJsonStringSync(held.held), tokens: held.tokens }
+    return { content: encodeUnknownJsonStringSync(held), tokens }
   })
 
 /** A Step that holds its logins by reference: `reference` names each token, and `hold` gives the proxy the tokens. */
@@ -1136,7 +1084,7 @@ export const writeHarnessFiles = (input: {
 
     if (renewed === undefined || login === undefined || !login.isPublished()) return
     yield* fs.makeDirectory(path.dirname(renewed.path), { recursive: true }).pipe(
-      Effect.andThen(fs.symlink(renewed.linksDirectory === true ? login.directory : login.file, renewed.path)),
+      Effect.andThen(fs.symlink(login.file, renewed.path)),
       Effect.mapError(() => unwritable)
     )
 

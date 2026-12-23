@@ -548,8 +548,8 @@ directory. It cannot read the home directory, except toolchain installs (`~/.loc
 and mise's config in `~/.config/mise`, without which its shims drop every tool from `PATH`; keep secrets out of its
 `[env]`),
 the directories on the Runner's `PATH`, the `kitman` it starts, and its own Harness's login files: Claude Code's
-`~/.claude.json`, and nothing for Pi and OpenCode. Claude Code and Pi run on a copy of the login that the Runner renews,
-below, and OpenCode on a copy of its own. SSH keys,
+`~/.claude.json`, and nothing for Pi and OpenCode. Pi and OpenCode run on a copy of their login that the Runner renews,
+below, and Claude Code on a key or token from the Runner's environment. SSH keys,
 cloud and registry credentials, GPG keys, keyrings, browser profiles, the Kitman login, the Runner's state, other
 Harnesses' logins and every Harness's sessions and history are all out of reach. The terminal keeps only `PATH`,
 `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, the locale and `TZ` of the Runner's environment, `TERM` and `COLORTERM`,
@@ -582,32 +582,31 @@ the host, warm caches: `bun install` 2 s, `bun run lint` 9 s both ways, `bun run
 `bun run test` 46 s both ways, all passing. In srt the real herdr-core, installed Pi and installed Codex tests skip, and
 without `github.com` the npm-release tests fail to fetch their pinned Kit sources.
 
-A Claude Code Step does not read `~/.claude/.credentials.json`, which holds the refresh token the operator's own
-sessions also use. When two holders of one login refresh it, the provider can revoke the other's tokens, and Claude Code
-then stops with `OAuth token revoked · Please run /login`. Instead, `CLAUDE_SECURESTORAGE_CONFIG_DIR` points the Step's
-Claude Code at a copy of the file's `claudeAiOauth` login with the refresh token blanked; the rest of the file, such as
-the logins of the operator's MCP servers, is left out. The copy sits in a directory of the Runner's outside the agent's
-writable paths, and the attempt's config directory links to it. Claude Code rereads the file when it changes, so the
-Runner keeps the copy current:
+Kitman never copies, swaps or renews a Claude subscription login: Anthropic's terms do not allow it
+([ADR-0117](../adr/0117-pass-a-claude-subscription-login-unchanged-to-claude-code-alone.md)). To run Claude Code Steps on a
+subscription, run `claude setup-token` and set `CLAUDE_CODE_OAUTH_TOKEN` to its token in the Runner's environment:
 
-- It watches the operator's file and copies it again as soon as it changes, and every 5 seconds besides, so a token one
-  of their sessions refreshed reaches the Step within milliseconds. Claude Code gives a revoked token only about two
-  quick retries before it asks to `/login`.
-- Every minute it checks the token. With under 4 minutes left, it runs the operator's own
-  `claude -p /usage --setting-sources '' --no-session-persistence`, which refreshes the login under Claude Code's
-  usual lock and spends no model tokens. It counts the refresh only if the saved expiry moved. Otherwise it logs
-  `harness_login_near_expiry` and tries again a minute later. The copy never waits on this command: the watch copies
-  the new token while it still runs.
+- A Claude Code Step in srt or on `host` gets the token under the same name and unchanged. Checks, Commands, Loop programs
+  and other Harnesses never get it. A check or Command whose Secrets include that name fails before it runs, in every
+  sandbox, and so does an agent Step outside docker, with `secret_name_reserved`.
+- Pi and OpenCode run on a copy of their login without a Claude subscription. OpenCode on `host` gets no copy: it reads
+  the owner's own login in place, so log its Claude subscription out there if OpenCode Steps must not use it.
+- The agent can read the token, and so can what it runs. Someone who steals it can spend the subscription until it
+  expires, a year after it was made, or is revoked. Use an API key where that is not acceptable.
+- In srt, connections to `anthropic.com`, `claude.ai`, `claude.com` and their subdomains pass without TLS termination
+  in that Step. The host allowlist still applies.
+- With `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` also set, the Step gets only that key, in srt as a reference.
+- When the token expires, make another and restart the Runner.
 
-In srt the copy holds `secret://runner/claude-code-login` in place of the access token, and the Step's proxy, below,
-swaps the token in on the way to Claude Code's model provider hosts, so the agent can read neither token. On `host` the
-copy holds the access token. With `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN` in the
-Runner's environment, Claude Code signs in with that instead, as before, and in srt it too is a reference.
+srt denies `~/.claude/.credentials.json`. On Linux, a Runner whose agents run in srt and that has only that file does not
+offer Claude Code, nor does one with no login at all: `kitman runner doctor` and the Runners page say it has no login it
+can use, and to run `claude setup-token` and set `CLAUDE_CODE_OAUTH_TOKEN` for the Runner. On `host`, Claude Code uses the owner's own login
+in place.
 
 #### Secret references in srt
 
 In srt an agent never holds a Secret's value, a Harness provider key from the Runner's environment, or a token from
-the operator's Claude Code, Pi or OpenCode login. It holds a reference: `secret://team/<NAME>` or `secret://workspace/<NAME>` for a Step's Secrets and its
+the operator's Pi or OpenCode login. The one exception is a Claude subscription's token, above. It holds a reference: `secret://team/<NAME>` or `secret://workspace/<NAME>` for a Step's Secrets and its
 Kits' MCP Secrets, and `secret://runner/<NAME>` for what the Runner holds. The values go to a registry in
 `~/.cache/kitman/step-secrets/<attempt>`, which only the Runner's user may read and the srt settings deny, and the terminal runs
 `kitman srt-step --settings <file> --secrets <registry> -- <harness argv>` in place of `srt`. That is the pinned srt,
@@ -622,7 +621,8 @@ filter swaps the whole placeholder as it does a reference. Each provider's token
 such as `chatgpt.com` for Pi's `openai-codex`, or for a provider of the operator's `models.json` to its `baseUrl` host
 and its models'. OpenCode sends GitHub Copilot's OAuth `refresh` token itself, so that one is a placeholder too, for
 Copilot's hosts and `api.github.com`; every other refresh token is blanked. A provider Kitman knows no hosts for is left
-out of the Step's copy, so the Step cannot sign in with it. Pi's `models.json` keys and header values, on a provider,
+out of the Step's copy, so the Step cannot sign in with it. So is a Claude subscription, an `anthropic` entry of type
+`oauth`, which only Claude Code may use; an Anthropic API key stays. Pi's `models.json` keys and header values, on a provider,
 on each of its `models` and on each `modelOverrides` entry, become placeholders for the provider's `baseUrl` host, or
 a model's own; the provider's, which its models inherit, also for its models' hosts. A `$NAME` or `${NAME}` variable
 Pi reads itself stays as it is, in `models.json` and in an `auth.json` key alike. A leading `!command` would run inside
@@ -642,9 +642,10 @@ copy instead, in its config directory under `CLAUDE_CONFIG_DIR`, with that key a
 `mcpServers` and each project's, whose headers and env hold their logins; a Step runs its Kit's. The copy's `projects` links to
 `~/.claude/projects`, so the Step's sessions stay where they were, and the Runner records the trust of the workspace, and of the
 attempt's config directory when Claude Code is given it with `--add-dir`, in the copy. In srt a Step whose Harness can carry a login always runs under `kitman srt-step`, so a login the operator makes
-as it starts is held as placeholders too.
+as it starts is held as placeholders too. A Step on `CLAUDE_CODE_OAUTH_TOKEN` gets no Console key: the proxy does not open
+its TLS to Anthropic, so it could not swap the placeholder.
 
-The Runner renews OpenCode's OAuth logins for Anthropic, OpenAI, GitHub Copilot, xAI and OpenCode Console itself, on
+The Runner renews OpenCode's OAuth logins for OpenAI, GitHub Copilot, xAI and OpenCode Console itself, on
 the host, 10 minutes before they expire, so a Step outlives its token whether or not the operator uses OpenCode. It
 calls the provider's token endpoint as OpenCode does and saves the result where the operator's OpenCode reads it,
 rotated refresh token included. The Runner renews one login at a time, so its Steps never spend the same refresh token
@@ -672,7 +673,9 @@ Copilot's chat fallback model instead, as OpenCode does whenever `/auto` fails.
   refuses the whole request. The Runner logs `secret_reference_refused` with the reference, host and reason, and the
   Step's Transcript records the same. Neither ever holds a value.
 - A tunnel the filter cannot see into, a SOCKS connection or a CONNECT that carries no TLS, is refused and logged the
-  same way, without a reference. So SSH through the proxy, such as `GIT_SSH_COMMAND`, does not work in these Steps.
+  same way, without a reference. So SSH through the proxy, such as `GIT_SSH_COMMAND`, does not work in these Steps. A
+  Step on `CLAUDE_CODE_OAUTH_TOKEN` is the exception: srt cannot refuse such tunnels for some hosts only, so there they
+  reach the hosts on its allowlist. A reference in one is never swapped.
 - Each refusal is recorded once per reference, host and reason, and the log is read a last time as the attempt ends.
 - Every 30 seconds the Runner sends Kitman, with the Work Unit's heartbeat, each Secret the Step holds and the version it
   was given. Kitman answers those whose version was deleted or replaced, even if other Steps of the Run have the new one,
@@ -689,18 +692,15 @@ Limits: a client that pins certificates or brings its own trust store, rather th
 in a header, so a Harness that sends its token in a request body cannot sign in that way. A `docker` Step's references
 are swapped by the same filter; see [docker](#docker).
 
-On macOS, Claude Code usually keeps its login only in the Keychain, so `~/.claude/.credentials.json` does not exist.
-The Runner then has nothing to copy, logs `harness_login_not_copied` and leaves `CLAUDE_SECURESTORAGE_CONFIG_DIR`
-unset, since the variable would also hide the Keychain login. The Step uses the operator's Keychain login, which Claude
-Code shares between sessions under its own lock, as it did before this copy existed. To give such a Runner's Steps a
-login of their own, put a `claude setup-token` token in `CLAUDE_CODE_OAUTH_TOKEN` in the Runner's environment.
+On macOS, Claude Code usually keeps its login only in the Keychain. Without a key or token in the Runner's environment,
+the Step uses that login in place, which Claude Code shares between sessions under its own lock.
 
 If a Harness loses its login while a Step runs anyway, the Runner stops it and Kitman starts the Step again from its
-last checkpoint, on a fresh login. The Runner sees this in Claude Code's session (an `authentication_failed` API
+last checkpoint. The Runner sees this in Claude Code's session (an `authentication_failed` API
 error) or on a screen asking to `/login`. The failed attempt says `The Harness lost its login while it ran, so Kitman
-started the Step again on a fresh login:` followed by what the Harness said. A Step starts again this way 3 times at
-most. On the next loss the Step passes the choice over, as one whose login was refused, and starts on the Agent's next
-choice, failing once it has none left. In docker, where a fresh login reuses the Step's own Secrets, the Step passes the
+started the Step again:` followed by what the Harness said. A Step starts again this way 3 times at most, with the same
+`CLAUDE_CODE_OAUTH_TOKEN` or key where it signs in with one. On the next loss the Step passes the choice over, as one
+whose login was refused, and starts on the Agent's next choice, failing once it has none left. In docker, where the Step signs in with its own Secrets, the Step passes the
 choice over at the first loss.
 
 An Agent with `network: 'open'` cannot run in `srt`, which has no unrestricted network; its Step is refused
