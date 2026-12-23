@@ -45,6 +45,10 @@ When nothing will move a running Run any more, with no Step, Question, wait, Chi
 
 A Run waiting on a `converse` Step is not idle: it waits for the person who started it. They read the Step's prompt, Agent and Output schema with `runs.converse.open`, claim it with `runs.converse.claim`, which gives a lease that `runs.converse.renew` extends, and complete it with `runs.converse.complete` and that lease, with an Output or `ended: true`. A claim while a lease is live is refused unless it takes over, which makes the old lease useless; an expired lease leaves the Step open to be claimed again. `runs.converse.end` ends a Step no session holds.
 
+## Files a Step's agent opens
+
+A Step's agent keeps a file on its Run with the step tool `attach_file`, and opens one another Step or Run made with `run_file({ id })`, such as a page to revise or a screenshot to check. `run_file` saves the file to the Step's temp directory and answers with its path, media type, size and caption, not its contents. It opens the files of every Run under the same root Run, a settled one too, as long as everyone who may read the agent's Run may read that Run. Any other id is not found, and a file that expired, was evicted or was removed is refused with that reason. Each read is audited.
+
 ## Reviewing a plan
 
 Before you are asked to approve a plan, a plan reviewer checks each of its tickets: one Promise with its Out of scope list, small enough for one agent session, no design decision left open, and the right blockers. When it has concerns, the planner revises the plan once and the reviewer checks it again. What it still disputes is listed at the end of the plan under **Still disputed**, with the planner's reason when it gave one. Each revision you ask for is checked the same way.

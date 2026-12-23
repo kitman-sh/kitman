@@ -99,6 +99,7 @@ const ApplicationConflictCodes = new Set([
   'deploy_binding_exists',
   'owner_taken',
   'release_plan_changed',
+  'run_file_unavailable',
   'release_repository_moved'
 ])
 

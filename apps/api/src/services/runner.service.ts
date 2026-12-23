@@ -114,6 +114,7 @@ import {
   type Question,
   type StepBrief,
   type StepCheckOutput,
+  type StepRunFile,
   type StepFailedCheck,
   type StepOutputSubmissionResult,
   mintProgramCredential,
@@ -771,6 +772,12 @@ export interface RunnerServiceValue {
     credential: string,
     evidenceId: string
   ) => Effect.Effect<StepCheckOutput, Error>
+  /** A Run File under the same root Run as the StepAttempt's, as a presigned URL whose issue is audited. */
+  readonly stepRunFile?: (
+    stepAttemptId: string,
+    credential: string,
+    fileId: string
+  ) => Effect.Effect<StepRunFile, Error>
   readonly recordStepSessionUpdate?: (
     stepAttemptId: string,
     credential: string,
@@ -2870,6 +2877,33 @@ export const RunnerServiceLive = Layer.effect(
 
     const authorizeProgramLease = (caller: ProgramCaller, runnerId: string, lease: ProgramLease) =>
       Effect.map(authorizedProgramLease(caller, runnerId, lease), authorized => authorized.programs)
+
+    /** Presigns a Run File for the StepAttempt's agent, and audits it as the agent of the Runner that holds its lease. */
+    const issueStepFileUrl = (
+      store: RunFileStoreValue,
+      stepAttemptId: string,
+      file: { readonly workspaceId: string; readonly runId: string; readonly fileId: string }
+    ) =>
+      Effect.gen(function* () {
+        const [presigned] = yield* store.urls({ workspaceId: file.workspaceId, runId: file.runId }, [file.fileId])
+
+        if (presigned === undefined) return undefined
+        const { lease } = yield* runs.getStepAttempt(stepAttemptId)
+
+        if (lease === undefined) return yield* new ApplicationError('stale_lease', 'StepAttempt is no longer running')
+        const runner = yield* findRunner(lease.ownerId)
+
+        yield* recordAuditEvent(db, {
+          actor: { actorType: 'agent', actorId: runner.agentIdentityId },
+          workspaceId: file.workspaceId,
+          action: 'run_file_urls_issued',
+          entityType: 'run',
+          entityId: file.runId,
+          metadata: { fileIds: [file.fileId], use: 'view', stepAttemptId, runnerId: runner.id }
+        })
+
+        return presigned
+      })
 
     return RunnerService.of({
       list: (actor, workspaceId, options = {}) =>
@@ -5429,28 +5463,42 @@ export const RunnerServiceLive = Layer.effect(
 
           if (log === undefined) return output
 
-          const [presigned] = yield* runFileStore.urls({ workspaceId, runId: log.runId }, [log.id])
+          const presigned = yield* issueStepFileUrl(runFileStore, stepAttemptId, {
+            workspaceId,
+            runId: log.runId,
+            fileId: log.id
+          })
 
           if (presigned === undefined) return { ...output, logMissing: 'Its log was removed.' }
-
-          const { lease } = yield* runs.getStepAttempt(stepAttemptId)
-
-          if (lease === undefined) return yield* new ApplicationError('stale_lease', 'StepAttempt is no longer running')
-          const runner = yield* findRunner(lease.ownerId)
-
-          yield* recordAuditEvent(db, {
-            actor: { actorType: 'agent', actorId: runner.agentIdentityId },
-            workspaceId,
-            action: 'run_file_urls_issued',
-            entityType: 'run',
-            entityId: log.runId,
-            metadata: { fileIds: [log.id], use: 'view', stepAttemptId, runnerId: runner.id }
-          })
 
           return {
             ...output,
             log: { url: presigned.url, byteSize: log.byteSize, expiresAt: presigned.expiresAt.toISOString() }
           }
+        }),
+      stepRunFile: (stepAttemptId, credential, fileId) =>
+        Effect.gen(function* () {
+          if (runFileStore === undefined || runs.stepFileScope === undefined)
+            return yield* new InternalError({ message: 'Run Files are not available' })
+
+          const scope = yield* runs.stepFileScope({
+            attemptId: stepAttemptId,
+            credential,
+            secret: yield* stepCredentialSecret
+          })
+
+          yield* runFileStore.requireLive(scope)
+          const file = yield* runFileStore.underRoot(scope, fileId)
+
+          const presigned = yield* issueStepFileUrl(runFileStore, stepAttemptId, {
+            workspaceId: scope.workspaceId,
+            runId: file.runId,
+            fileId: file.id
+          })
+
+          if (presigned === undefined) return yield* new NotFoundError('Run File not found')
+
+          return { file, url: presigned.url, expiresAt: presigned.expiresAt.toISOString() }
         }),
       stepBrief: (stepAttemptId, credential) =>
         Effect.gen(function* () {

@@ -1,11 +1,11 @@
-import { isRunFileRefusalReason, runFileRefusalWords, type StepFailedCheck } from '@kitman/core'
+import type { StepFailedCheck } from '@kitman/core'
 import { runFiles, runs, runVerifications, verificationEvidence } from '@kitman/db'
 import { and, desc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationNotFoundError } from './errors'
 import { failedTestsField, verificationChecksBatch } from './program-run.store'
-import { expiredReason, prunedReason } from './workspace-storage'
+import { runFileNotKept, type UnkeptFile } from './run-file-not-kept'
 
 const failedChecksListed = 50
 
@@ -143,45 +143,7 @@ export const shownLog = <File extends { readonly id: string; readonly name: stri
     .find(file => file !== undefined)
 }
 
-type LogFile = {
-  readonly id: string
-  readonly name: string
-  readonly status: string
-  readonly reason: string | null
-  readonly removedBy: string | null
-  readonly refusedLimit: number | null
-  readonly refusedActual: number | null
-}
-
-/** Why Kitman holds no available copy of a log file, or nothing when the file says no more. */
-const notKept = (file: LogFile) => {
-  switch (file.status) {
-    case 'removing':
-    case 'expired':
-    case 'removed':
-      return file.reason === prunedReason
-        ? 'Kitman expired its log to make room for newer Run Files once Workspace storage was full.'
-        : file.removedBy === null && file.reason === expiredReason
-          ? "Its log expired with the Workspace's retention for Run Files."
-          : 'Its log was removed.'
-    case 'uploading':
-      return 'Kitman did not keep its log: its upload never finished.'
-    case 'rejected':
-      return file.reason === 'discarded'
-        ? 'Kitman did not keep its log: its Run settled before the upload finished.'
-        : 'Kitman did not keep its log: the upload did not match what the Runner declared.'
-    case 'refused':
-      return file.reason !== null && isRunFileRefusalReason(file.reason)
-        ? `Kitman did not keep its log: ${runFileRefusalWords({
-            reason: file.reason,
-            ...(file.refusedLimit === null ? undefined : { limit: file.refusedLimit }),
-            ...(file.refusedActual === null ? undefined : { actual: file.refusedActual })
-          })}.`
-        : undefined
-    default:
-      return undefined
-  }
-}
+type LogFile = UnkeptFile & { readonly id: string; readonly name: string }
 
 /** Why a check's evidence has no log to read, from the verification's log files whatever their status, newest first. */
 export const missingLog = (
@@ -194,7 +156,7 @@ export const missingLog = (
       .map(name => files.find(file => file.name === name && file.status !== 'available'))
       .find(file => file !== undefined)
 
-  return (unkept === undefined ? undefined : notKept(unkept)) ?? 'Kitman holds no log of it.'
+  return (unkept === undefined ? undefined : runFileNotKept(unkept, 'its log')) ?? 'Kitman holds no log of it.'
 }
 
 /**

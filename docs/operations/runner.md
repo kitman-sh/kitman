@@ -456,7 +456,7 @@ selects (claude, codex, pi or opencode) in a herdr-core terminal with auto permi
 `KITMAN_STEP_CREDENTIAL` environment variable. The agent reads its brief with the `step_brief` tool and submits
 its Output with `submit_output`; the Runner never reads a result from terminal output. Where that variable is set,
 `kitman mcp run` serves the StepAttempt tools alone (`step_brief`, `submit_output`, `session_update`, `ask`,
-`skills`, `check_output`, `attach_file`) and never reads the auth store, so a Step reaches Kitman only with its own credential and has no Code
+`skills`, `search_run_files`, `test_failures`, `check_output`, `run_file`, `attach_file`) and never reads the auth store, so a Step reaches Kitman only with its own credential and has no Code
 Mode.
 
 Before starting the Harness, the Runner checks that Kitman MCP answers with the brief; if it cannot, the
@@ -984,3 +984,9 @@ the Runs in its lineage that work on the same branch, such as the Build a rebuil
 ChangeRequest it continues. The tool downloads the kept log
 to the agent's temp directory and shows its end, and Kitman audits each presigned URL it issues for one. A log that is
 no longer kept leaves the recorded end of the output.
+
+With `run_file` the agent saves a Run File, by its id, to the same temp directory, under its own name and decompressed,
+whichever SandboxBackend it runs in. The file may belong to any Run under the same root Run: its own, one above or below
+it, or a sibling and its Child Runs, settled or not. Every reader of the Step's Run must be able to read that Run. Any
+other id answers as not found, and a file that expired, was evicted or was removed answers with that reason. The step
+credential authorizes the read while its lease is live, and Kitman audits it as it does a log's.
