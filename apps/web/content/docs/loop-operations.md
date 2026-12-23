@@ -129,13 +129,17 @@ An Input Default gives a Loop's Input fields values for its Runs in the Workspac
 A Run takes each field from the first of these that sets it:
 
 1. the Run's own Input, from whoever started it, the Event's bound fields, or the parent Run that called it;
-2. its Mission's default for the When Clause that started it, then its Mission's for the Loop; the Mission is the Run's Task's;
+2. its Mission's default for the When Clause that started it, then its Mission's for the Loop; the Mission is the one the Run's own Input names in `missionId`, else its Task's;
 3. its Team's, the same way;
 4. the Workspace's, the same way;
 5. the `values` the Kit gives the When Clause;
 6. the schema's default.
 
-A default for one When Clause reaches only the Runs that clause starts, never one a person, a Schedule, another clause or a parent Run started; a Run started from another Run's offered action takes that Run's own Input, not the defaults it took. A Loop-wide default fills a required field for a person's start too, so they need not give it. A Release that names no Task takes its Mission's defaults only when Kitman's own `release.due` Event started it. The Run page and `kitman run show` name the layer each Input field came from.
+A default for one When Clause reaches only the Runs that clause starts, never one a person, a Schedule, another clause or a parent Run started; a Run started from another Run's offered action takes that Run's own Input, not the defaults it took. A Loop-wide default fills a required field for a person's start too, so they need not give it.
+
+A Loop whose Input declares `missionId`, such as Plan, takes the defaults of the Mission you name there, whether or not its Task is in it: `kitman run start plan --input missionId=<mission id>` takes what that Mission sets, and a When Clause that Mission turned off starts nothing. A Mission of another Workspace, or a private one the person the Run acts for is not in, gives no Mission default, not even its Task's Mission's. A `missionId` that itself comes from an Input Default does not choose the Mission.
+
+A Release that names no Task takes its Mission's defaults only when Kitman's own `release.due` Event started it. The Run page and `kitman run show` name the layer each Input field came from.
 
 Set them on the Loop's page under Input Defaults, picking the layer, on a Mission's page, or in Settings > Delivery and releases for the selected Team. The form shows each field's description and, under it, the value it inherits and the layer that sets it; leave a field empty to inherit. From a terminal:
 

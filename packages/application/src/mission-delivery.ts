@@ -847,6 +847,7 @@ export const releaseMission = (
             loop: matching.loop,
             manifest: matching.manifest,
             input: own,
+            requestedByUserId: request.requestedByUserId,
             when: picked.clause.when,
             event: start.event
           })

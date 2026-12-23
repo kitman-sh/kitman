@@ -1408,7 +1408,10 @@ export const planLaunch = (
             workspaceId: input.workspaceId,
             teamId: defaultsTeamId,
             taskId: worksOn?.id,
-            loop
+            loop,
+            schema: manifest.input,
+            input: launch.input,
+            requestedByUserId: input.requestedByUserId
           })
 
     const missing = [
@@ -2730,7 +2733,10 @@ export const RunOperationsLive = Layer.effect(
                 workspaceId: from.workspaceId,
                 teamId,
                 taskId: from.taskId ?? undefined,
-                loop
+                loop,
+                schema: manifest.input,
+                input: launch.input,
+                requestedByUserId: input.requestedByUserId
               })
 
               const missing = launch.missing.filter(
