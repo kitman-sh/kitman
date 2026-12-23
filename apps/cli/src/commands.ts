@@ -3378,6 +3378,8 @@ function startCanonicalHerdrRunnerCommand(input: {
           .pipe(Effect.tap(() => Effect.sync(() => void reapedAttempts.add(attemptId))))
     }
 
+    const reapProcesses = (id: string) => Effect.asVoid(stepProcessesBase.reapAttempt(input.runnerId, id))
+
     const slicePlacement = stepProcesses.scoped ? placement : undefined
 
     const unready = yield* startupStep(
@@ -3779,6 +3781,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               budget: currentVerificationBudget,
               systemdScope: verificationSystemdScope,
               hostDocker,
+              reapProcesses,
               sandbox: () => {
                 const active = checkSandbox()
 
@@ -4196,6 +4199,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               systemdScope: verificationSystemdScope,
               hostDocker,
               checksUnderWay,
+              reapProcesses,
               checkHistory,
               revokedSecrets: (unit, secrets) =>
                 rpc
@@ -4383,11 +4387,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               reap: work =>
                 work.kind === 'orchestration'
                   ? Effect.void
-                  : Effect.suspend(() =>
-                      reapedAttempts.delete(work.id)
-                        ? Effect.void
-                        : Effect.asVoid(stepProcessesBase.reapAttempt(input.runnerId, work.id))
-                    ),
+                  : Effect.suspend(() => (reapedAttempts.delete(work.id) ? Effect.void : reapProcesses(work.id))),
               checksRunning: work => checksRunning(work.id)
             },
             signals

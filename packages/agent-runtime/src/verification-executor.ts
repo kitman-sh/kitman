@@ -110,7 +110,7 @@ import { runSandboxCommand, type SandboxCommand, type SandboxSecretRegistry } fr
 import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { isJsonObject, type JsonValue } from '@kitman/core/runtime-type'
 import { inheritedEnvironment, srtCacheEnvironment, srtInheritedEnv, type SrtCommand } from './srt-sandbox'
-import { workUnitProcessEnvironment } from './step-processes'
+import { reapByEnvironment, stepScopeUnit, workUnitProcessEnvironment, type ReapProcesses } from './step-processes'
 import { runnerPackageCacheEnvironment } from './package-cache'
 import { programLease, rpcRunFiles, uploadRunFile } from '@kitman-sh/sdk/program'
 import { tempDirectoryScoped } from './temp-directory'
@@ -213,6 +213,8 @@ type CheckCall = {
   readonly docker?: CheckDaemon
   /** Keeps the Runner user's git config, whose credential or `insteadOf` a deploy script clones the repository with. */
   readonly runnerGitConfig?: boolean
+  /** Stops every process the command started once it ends. What a setup starts instead may serve the checks after it. */
+  readonly reaped?: boolean
 }
 
 /**
@@ -397,7 +399,8 @@ const checkRunner =
     budget?: VerificationBudget,
     systemdScope?: VerificationSystemdOptions,
     packageCacheDir?: string,
-    checksUnderWay?: ChecksUnderWay
+    checksUnderWay?: ChecksUnderWay,
+    reapProcesses?: ReapProcesses
   ) =>
   (checkout: string) =>
   ({
@@ -411,7 +414,8 @@ const checkRunner =
     stallAfter,
     postgres,
     docker,
-    runnerGitConfig
+    runnerGitConfig,
+    reaped = false
   }: CheckCall) =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -421,6 +425,14 @@ const checkRunner =
           declaredTmp ?? (yield* tempDirectoryScoped(yield* FileSystem.FileSystem, { prefix: 'kitman-check-tmp-' }))
 
         const ownTmp = declaredTmp === undefined ? checkTmp : undefined
+        const processesId = reaped ? `check-${SecureRandom.uuidV4Unsafe()}` : work.id
+
+        if (reaped) {
+          const reap = reapProcesses ?? (yield* reapByEnvironment)
+
+          yield* Effect.addFinalizer(() => reap(processesId))
+        }
+
         const gitEnvironment = runnerGitConfig === true ? { GIT_TERMINAL_PROMPT: '0' } : checkGitEnvironment
         const onHost = sandbox === undefined || sandbox.backend === undefined
         const hostEnv = onHost ? hostCheckEnvironment(docker) : undefined
@@ -437,7 +449,7 @@ const checkRunner =
           ...declared,
           ...budgetEnv,
           ...gitEnvironment,
-          ...workUnitProcessEnvironment(work.id),
+          ...workUnitProcessEnvironment(processesId, workUnitProcessEnvironment(work.id)),
           KITMAN_RUN_FILES_DIR: filesDir
         }
 
@@ -461,7 +473,15 @@ const checkRunner =
 
         if (onHost) {
           const placedDocker = docker === undefined && hostDocker !== undefined ? yield* hostDocker(work.id) : {}
-          const argv = wrapArgvWithSystemdBudget(['sh', '-c', command], budget, systemdScope)
+
+          const unit =
+            systemdScope?.runnerId === undefined ? undefined : yield* stepScopeUnit(systemdScope.runnerId, processesId)
+
+          const argv = wrapArgvWithSystemdBudget(
+            ['sh', '-c', command],
+            budget,
+            systemdScope === undefined ? undefined : { ...systemdScope, unit }
+          )
 
           return yield* asCheck(
             runProcess(argv, {
@@ -1177,6 +1197,7 @@ const runCheck = <E, R>(
               ...(database === undefined ? undefined : { postgres: database }),
               ...(check.pipeline === true ? { docker: yield* pipelineDaemon(services, check.name) } : undefined),
               onOutput: chunk => sink.writeAll(chunk),
+              reaped: true,
               ...(stallAfter === undefined ? undefined : { stallAfter })
             })
           : { exitCode: 127, output: `No directory ${check.workingDirectory ?? '.'} in this checkout` }
@@ -1390,6 +1411,8 @@ export const runLocalChecks = (input: {
   readonly budget?: VerificationBudget | undefined
   readonly systemdScope?: VerificationSystemdOptions | undefined
   readonly hostDocker?: HostDocker | undefined
+  /** Stops what a check, and at the end the setup, left running; found by their environment alone by default. */
+  readonly reapProcesses?: ReapProcesses | undefined
   readonly onCheck?: (check: RepositoryCheck) => Effect.Effect<void>
   /** Each command's output as it prints it, with the `secrets` values replaced. */
   readonly onOutput?: (text: string) => Effect.Effect<void>
@@ -1401,6 +1424,10 @@ export const runLocalChecks = (input: {
     const inherited = yield* inheritedEnvironment(srtInheritedEnv)
     const work = { id, repoBinding: { id: 'local', host: input.repositoryHost }, hosts: input.network }
 
+    const reapProcesses = input.reapProcesses ?? (yield* reapByEnvironment)
+
+    yield* Effect.addFinalizer(() => reapProcesses(id))
+
     const run = checkRunner(
       work,
       input.sandbox,
@@ -1409,7 +1436,10 @@ export const runLocalChecks = (input: {
       input.threadBudget,
       input.hostDocker,
       input.budget,
-      input.systemdScope
+      input.systemdScope,
+      undefined,
+      undefined,
+      reapProcesses
     )(input.checkout)
 
     const { onOutput } = input
@@ -2549,6 +2579,8 @@ export const verificationExecutor =
     readonly packageCacheDir?: string
     /** Watches a Verification that runs checks, and each check process it runs while that runs. */
     readonly checksUnderWay?: ChecksUnderWay
+    /** Stops what a check left running once it ends; found by its environment alone by default. */
+    readonly reapProcesses?: ReapProcesses
     /** How long checks have taken on this Runner, which bounds how long one may make no progress; none, unbounded. */
     readonly checkHistory?: CheckHistory
   }) =>
@@ -2578,7 +2610,8 @@ export const verificationExecutor =
           input.budget,
           input.systemdScope,
           input.packageCacheDir,
-          input.checksUnderWay
+          input.checksUnderWay,
+          input.reapProcesses
         )
 
       const checkouts = runCheckouts(input.rootDir, input.gitCredentials)

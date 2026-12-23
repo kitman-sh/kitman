@@ -27,6 +27,7 @@ import { runCommand } from './command'
 import { readLocalChecks } from './repository-profile'
 import type { VerificationBudget, VerificationSystemdOptions } from './resource-budget'
 import type { VerificationPermits } from './runner-replica'
+import type { ReapProcesses } from './step-processes'
 import { runLocalChecks, type HostDocker, type VerificationSandbox } from './verification-executor'
 
 /** Runner-provided environment variable pointing Step-invoked `kitman verify` at the Runner's local queue. */
@@ -421,6 +422,7 @@ export const defaultLocalVerificationExecutor =
     readonly budget?: () => VerificationBudget | undefined
     readonly systemdScope?: VerificationSystemdOptions | undefined
     readonly hostDocker?: HostDocker | undefined
+    readonly reapProcesses?: ReapProcesses | undefined
   }) =>
   (request: LocalVerificationRunRequest): Effect.Effect<LocalVerificationRunOutcome, { readonly message: string }> =>
     options.platform(
@@ -467,6 +469,7 @@ export const defaultLocalVerificationExecutor =
           ...(activeBudget === undefined ? undefined : { budget: activeBudget }),
           ...(options.systemdScope === undefined ? undefined : { systemdScope: options.systemdScope }),
           ...(options.hostDocker === undefined ? undefined : { hostDocker: options.hostDocker }),
+          ...(options.reapProcesses === undefined ? undefined : { reapProcesses: options.reapProcesses }),
           onCheck: check => request.onCheck(check.name, check.command),
           onOutput: request.onOutput
         })

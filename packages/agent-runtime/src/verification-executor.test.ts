@@ -37,6 +37,7 @@ import { dockerCheckDaemon, type StartCheckDocker } from './check-docker'
 import { CheckPostgresUnavailable, type StartCheckPostgres } from './check-postgres'
 import { makeChecksUnderWay } from './checks-under-way'
 import { CheckStalled, makeCheckHistory } from './check-stall'
+import { processAlive, startsDetachedSleep, stopProcess } from './detached-process.test-support'
 import { freePort, lateDockerDaemon, portOf } from './half-close.test-support'
 import { commandHostProbe, probeSandboxHost } from './sandbox-host'
 import { unixSocketsAllowed } from './unix-sockets.test-support'
@@ -46,6 +47,7 @@ import {
   commandFile,
   type CommandRevocations,
   redactingSecrets,
+  runLocalChecks,
   sampleMetrics,
   verificationExecutor,
   type CheckRunFiles,
@@ -4880,6 +4882,54 @@ describe("running a base sync's after-merge", () => {
 
       expect(refused.message).toBe('A shared Runner runs commands only in `srt` or `docker`.')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+describe('what a local check leaves running', () => {
+  it.live(
+    'ends with the check, and what the setup started only once every check ran',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const checkout = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-left-running-' })
+        const starts = (name: string) => `'${process.execPath}' detach.cjs > ${name}.pid`
+
+        const pidOf = (name: string) =>
+          fs.readFileString(`${checkout}/${name}.pid`).pipe(Effect.map(Number), Effect.orDie)
+
+        yield* fs.writeFileString(`${checkout}/detach.cjs`, startsDetachedSleep)
+        yield* Effect.addFinalizer(() =>
+          Effect.forEach(['setup', 'first'], name => Effect.map(pidOf(name), stopProcess), { discard: true })
+        )
+
+        const alive: Record<string, readonly boolean[]> = {}
+
+        const ran = yield* runLocalChecks({
+          checkout,
+          checks: [
+            { name: 'first', command: starts('first') },
+            { name: 'second', command: 'true' }
+          ],
+          setup: { command: starts('setup') },
+          network: [],
+          secrets: {},
+          repositoryHost: undefined,
+          onCheck: ({ name }) =>
+            name === 'first'
+              ? Effect.void
+              : Effect.map(Effect.all([pidOf('setup'), pidOf('first')]), pids => {
+                  alive[name] = pids.map(processAlive)
+                })
+        })
+
+        expect(ran.map(({ name, status }) => [name, status])).toEqual([
+          ['first', 'passed'],
+          ['second', 'passed']
+        ])
+        expect(alive).toEqual({ second: [true, false] })
+        expect(processAlive(yield* pidOf('setup'))).toBe(false)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    30_000
   )
 })
 

@@ -22,6 +22,7 @@ import * as Context from 'effect/Context'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Logger from 'effect/Logger'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import { CliError } from './errors'
@@ -348,7 +349,8 @@ const waitForQueuedJob = (
 /**
  * `kitman verify run [names…] [--changed] [--sandbox] [--async] [--wait-timeout <seconds>] [--json]`:
  * runs the checks the working tree resolves, or the ones named. Inside a Runner Step, routes through the Runner's
- * local verification queue (respecting `verificationConcurrency`) with non-blocking/resumable execution.
+ * local verification queue (respecting `verificationConcurrency`) with non-blocking/resumable execution. Logs go to
+ * stderr: stdout holds only the results.
  */
 export const verifyRunCommand = <
   E1 extends { readonly message: string },
@@ -540,7 +542,7 @@ export const verifyRunCommand = <
         message: `${failed.length} of ${results.length} checks failed: ${failed.map(result => result.name).join(', ')}`,
         details: { checks: results, ...(skippedNames.length === 0 ? undefined : { skipped: skippedNames }) }
       })
-  })
+  }).pipe(Effect.provideService(Logger.LogToStderr, true))
 
 const requireRunnerQueue = Effect.gen(function* () {
   const queue = yield* runnerQueueConfig

@@ -6,12 +6,14 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Layer from 'effect/Layer'
 import * as Path from 'effect/Path'
 import * as Schema from 'effect/Schema'
+import * as Stdio from 'effect/Stdio'
+import * as Stream from 'effect/Stream'
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http'
 
 /**
  * An npm registry serving the directory at argv[2], read on each request: `<name>.json` lists a package's latest
  * and next versions and each version's `dist` but its tarball, `<name>@<version>.tgz` its tarball, names URI-encoded. Prints `{"port":…}`
- * once listening.
+ * once listening, and exits when its stdin closes, as the pipe to the test process does however that process ends.
  */
 const directory = process.argv[2] ?? ''
 
@@ -72,10 +74,16 @@ const listening = Effect.gen(function* () {
   yield* Effect.sync(() => process.stdout.write(`${line}\n`))
 }).pipe(Layer.effectDiscard)
 
-HttpRouter.serve(HttpRouter.add('GET', '/*', serve), { disableLogger: true, disableListenLog: true }).pipe(
+const served = HttpRouter.serve(HttpRouter.add('GET', '/*', serve), {
+  disableLogger: true,
+  disableListenLog: true
+}).pipe(
   Layer.merge(listening),
   Layer.provide(BunHttpServer.layer({ port: 0, hostname: '127.0.0.1' })),
   Layer.provide(BunServices.layer),
-  Layer.launch,
-  BunRuntime.runMain
+  Layer.launch
 )
+
+const stdinClosed = Effect.flatMap(Stdio.Stdio, ({ stdin }) => Effect.ignore(Stream.runDrain(stdin)))
+
+Effect.raceFirst(served, stdinClosed).pipe(Effect.provide(BunServices.layer), BunRuntime.runMain)

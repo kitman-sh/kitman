@@ -467,6 +467,14 @@ outside Linux, the Runner shows the standing `processes_uncontained` Runner Prob
 another user, such as one started through `sudo`. Outside a scope it never lists one; in a scope it lists one as
 `processes_unreaped`, to stop with `sudo kill -9`.
 
+A check is held the same way: `KITMAN_WORK_UNIT` lists its Verification's id and the check's own, and where the Runner
+runs checks on `host` in a systemd user scope, the scope is named as a Step's is, with the check's id. When a check ends,
+however it ends, the Runner stops every process it started, including one whose parent was killed, before the next check
+starts. What the setup command started, such as a service the checks use, is stopped once the Verification or
+`kitman verify run` ends. A `kitman verify run` outside a Runner finds these processes by their environment alone. A
+Runner that starts again after a crash finds what its checks left only through their scopes, so without a systemd user
+manager those processes stay.
+
 herdr-core runs its core and terminal holders as systemd services, outside the scope of whoever starts them, but they
 keep that caller's environment. So a herdr-core session an agent starts for itself, such as one to try a Runner by hand,
 is stopped with its programs by the environment.

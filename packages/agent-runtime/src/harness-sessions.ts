@@ -657,7 +657,12 @@ const conversationTooLarge = new ConversationNotKept({ reason: 'it is larger tha
  */
 export const packConversation = (
   adapter: HarnessAdapter,
-  place: { readonly home: string; readonly confinedTo?: string; readonly id: string }
+  place: {
+    readonly home: string
+    readonly confinedTo?: string
+    readonly id: string
+    readonly maxEntries?: number
+  }
 ): Effect.Effect<Uint8Array, ConversationNotKept, FileSystem.FileSystem | Path.Path | Compression> =>
   Effect.gen(function* () {
     const files = conversationFiles(adapter, place.id)
@@ -689,7 +694,7 @@ export const packConversation = (
       }
 
     const limit: WalkLimit = {
-      entriesLeft: maxConversationEntries,
+      entriesLeft: place.maxEntries ?? maxConversationEntries,
       directoryBytes: maxConfinedDirectoryBytes,
       cut: false
     }

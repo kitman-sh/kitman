@@ -483,15 +483,19 @@ describe('harness sessions', () => {
         const fs = yield* FileSystem.FileSystem
         const first = yield* machine
         yield* stoppedConversation(first.home)
-        yield* Effect.forEach(
-          Array.from({ length: 8192 }, (_, step) => step),
-          step => fs.writeFileString(`${brain(first.home)}/scratch/${step}.md`, ''),
-          { concurrency: 64 }
-        )
+        const maxEntries = (yield* fs.readDirectory(brain(first.home), { recursive: true })).length
 
-        const packed = yield* Effect.flip(
-          packConversation(adapter('antigravity'), { home: first.home, confinedTo: first.home, id })
-        )
+        const pack = packConversation(adapter('antigravity'), {
+          home: first.home,
+          confinedTo: first.home,
+          id,
+          maxEntries
+        })
+
+        expect((yield* pack).length).toBeGreaterThan(0)
+
+        yield* fs.writeFileString(`${brain(first.home)}/scratch/one-more.md`, '')
+        const packed = yield* Effect.flip(pack)
 
         expect(packed.reason).toContain('could not be walked whole')
       }).pipe(Effect.scoped, Effect.provide(services))

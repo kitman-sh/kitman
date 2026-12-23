@@ -31,8 +31,8 @@ export const stepAttemptVariable = 'KITMAN_STEP_ATTEMPT'
 export const stepRunnerVariable = 'KITMAN_STEP_RUNNER'
 
 /**
- * Lists, as `KITMAN_STEP_ATTEMPT` does, the Work Units whose checks started a process, so a Work Unit's end finds
- * them. Not `KITMAN_STEP_ATTEMPT`, which tells `kitman verify` it runs inside an agent Step.
+ * Lists, as `KITMAN_STEP_ATTEMPT` does, the Work Units and the checks that started a process, so the end of either finds
+ * it. Not `KITMAN_STEP_ATTEMPT`, which tells `kitman verify` it runs inside an agent Step.
  */
 export const workUnitVariable = 'KITMAN_WORK_UNIT'
 
@@ -54,7 +54,7 @@ export const stepProcessEnvironment = (
   [stepAttemptVariable]: listing(outer[stepAttemptVariable], attemptId)
 })
 
-/** What a Work Unit's check is given so its processes can be found once the Work Unit ends. */
+/** What a Work Unit's command is given so its processes can be found once the Work Unit, or its check, ends. */
 export const workUnitProcessEnvironment = (
   workUnitId: string,
   outer: Readonly<Record<string, string | undefined>> = process.env
@@ -258,6 +258,10 @@ const unitSuffix = SecureRandom.SecureRandom.pipe(
   Effect.provide(SecureRandom.layerWebCrypto)
 )
 
+/** A new systemd scope for the StepAttempt, Work Unit or check `id`, by a name its end finds. */
+export const stepScopeUnit = (runnerId: string, id: string) =>
+  Effect.map(unitSuffix, suffix => `${unitPrefix(runnerId, id)}${suffix}.scope`)
+
 const busVariables = ['XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'] as const
 
 /**
@@ -305,9 +309,7 @@ export const systemdScopes: Effect.Effect<
 
   return {
     contain: (runnerId, attemptId, argv) =>
-      Effect.map(unitSuffix, suffix => {
-        const unit = `${unitPrefix(runnerId, attemptId)}${suffix}.scope`
-
+      Effect.map(stepScopeUnit(runnerId, attemptId), unit => {
         const scoped = [
           'systemd-run',
           '--user',
@@ -367,8 +369,8 @@ export type StepProcessesValue = {
     attemptId: string
   ) => Effect.Effect<Readonly<Record<string, string>>, never, Scope.Scope>
   /**
-   * Stops every process the attempt, or the Work Unit of that id, started and removes what it created through Docker;
-   * the processes left.
+   * Stops every process the attempt, or the Work Unit or check of that id, started and removes what it created through
+   * Docker; the processes left.
    */
   readonly reapAttempt: (runnerId: string, attemptId: string) => Effect.Effect<readonly StepProcess[]>
   /** Whether a process the attempt, or the Work Unit of that id, started still runs. */
@@ -578,6 +580,16 @@ export const makeStepProcesses = (
     problems
   }
 }
+
+/** Stops every process the Work Unit or check of an id started, including one reparented away from it. */
+export type ReapProcesses = (id: string) => Effect.Effect<void>
+
+/** Finds the processes by their environment alone, as where no Runner gives the systemd scopes it runs them in. */
+export const reapByEnvironment = Effect.map(systemProcessTable, (table): ReapProcesses => {
+  const processes = makeStepProcesses(table)
+
+  return id => Effect.asVoid(processes.reapAttempt('', id))
+})
 
 /**
  * The Runner Problem for a Runner whose agents can start a process its Steps' end cannot find: one that leaves its

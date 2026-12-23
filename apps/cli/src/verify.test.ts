@@ -7,7 +7,7 @@ import {
 import { stepAttemptVariable } from '@kitman/agent-runtime/step-processes'
 import { verificationPermits } from '@kitman/agent-runtime/runner-replica'
 import { GitSourceLocation } from '@kitman-sh/sdk/build'
-import { decodeJsonStringSync } from '@kitman/core/json'
+import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
 import * as ConfigProvider from 'effect/ConfigProvider'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
@@ -17,7 +17,16 @@ import * as Schema from 'effect/Schema'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { fileURLToPath } from 'node:url'
 import { runEffect } from './commands'
-import { chdirScoped, cliTest, exists, failureMessage, logged, makeDir, writeText } from './test-support'
+import {
+  chdirScoped,
+  cliTest,
+  exists,
+  failureMessage,
+  logged,
+  loggedErrorLines,
+  makeDir,
+  writeText
+} from './test-support'
 
 const repositoryConfig = (value: string) =>
   `import { defineRepository } from '@kitman-sh/sdk/repository'\nexport default defineRepository(${value})\n`
@@ -317,6 +326,30 @@ describe('kitman verify run', () => {
           expect(printed).not.toContain('s3cret')
         }),
       { TEST_TOKEN: 's3cret' }
+    )
+  )
+
+  it.live('prints only JSON on stdout when it stops what the setup and a check left running', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        // Ends once the process it leaves has a session of its own, which the end of the command's group misses.
+        const leaving = (detached: string) =>
+          `setsid sh -c 'touch ${detached}; sleep 300; true' </dev/null >/dev/null 2>&1 & until [ -e ${detached} ]; do sleep 0.05; done`
+
+        const repo = yield* checkout(`${root}/repo`, {
+          'kitman.config.ts': repositoryConfig(
+            encodeJsonStringSync({ commands: { setup: leaving('setup-left') }, checks: { test: leaving('test-left') } })
+          )
+        })
+
+        yield* kitmanIn(repo, ['verify', 'run', '--json'])
+
+        expect(decodeJsonStringSync(yield* logged)).toMatchObject({ checks: [{ name: 'test', status: 'passed' }] })
+
+        const reaps = (yield* loggedErrorLines).filter(line => line === 'step_processes_reaped')
+
+        expect(reaps).toHaveLength(2)
+      })
     )
   )
 

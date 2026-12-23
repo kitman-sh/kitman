@@ -127,6 +127,9 @@ describe('resource-budget', () => {
       '--'
     ])
 
+    expect(systemdBudgetArgs(budget, { scoped: true, unit: 'check.scope', platform: 'linux' })).toContain(
+      '--unit=check.scope'
+    )
     expect(systemdBudgetArgs(budget, { scoped: false, runnerId: 'r-1', platform: 'linux' })).toBeUndefined()
     expect(systemdBudgetArgs(budget, { scoped: true, runnerId: 'r-1', platform: 'darwin' })).toBeUndefined()
 

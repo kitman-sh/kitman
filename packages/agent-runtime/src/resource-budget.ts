@@ -208,6 +208,8 @@ export type VerificationSystemdOptions = {
   readonly scoped: boolean
   /** Optional Runner id so verification scopes nest inside `kitman-runner-<id>.slice`. */
   readonly runnerId?: string | undefined
+  /** The scope's unit name; systemd's own choice by default. */
+  readonly unit?: string | undefined
   readonly platform?: NodeJS.Platform | undefined
 }
 
@@ -227,6 +229,7 @@ export const systemdBudgetArgs = (
     '--scope',
     '--quiet',
     '--collect',
+    ...(options.unit === undefined ? [] : [`--unit=${options.unit}`]),
     ...(options.runnerId === undefined ? [] : [`--slice=${runnerSliceName(options.runnerId)}`]),
     `--property=CPUQuota=${budget.cpuQuotaPercent}%`,
     `--property=MemoryHigh=${budget.memoryHighBytes}`,
