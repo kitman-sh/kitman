@@ -394,6 +394,7 @@ export const judgeLauncherOn = (tx: Transaction) =>
                 workspaceId: run.workspaceId,
                 teamId: run.teamId,
                 runId: run.id,
+                launchJson: null,
                 createdAt: now
               })
 

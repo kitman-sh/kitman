@@ -18,7 +18,7 @@ import {
 } from '@kitman/agent-runtime/herdr-core-connection'
 import { makeFakeHerdrCore } from '@kitman/agent-runtime/herdr-core-connection.test-support'
 import { makeRealWork } from '@kitman/agent-runtime/real-work.test-support'
-import { claimedKinds, type AgentStepWorkUnit, type RunnerPriority, type VerificationWorkUnit } from '@kitman/core'
+import { type AgentStepWorkUnit, type RunnerPriority, type VerificationWorkUnit } from '@kitman/core'
 import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
 import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import * as ConfigProvider from 'effect/ConfigProvider'
@@ -86,7 +86,8 @@ const personalRunner = {
 }
 
 const defaultSettings = {
-  concurrency: 1,
+  ioConcurrency: 1,
+  computeConcurrency: 1,
   priority: 'normal',
   sandbox: 'srt',
   dockerImage: null,
@@ -101,7 +102,7 @@ const withSettings = (settings: (nth: number) => Partial<typeof defaultSettings>
     ? Response.json({ ...personalRunner, settings: { ...defaultSettings, ...settings(nth) } })
     : undefined
 
-const ReplicaHeartbeatBody = Schema.Struct({ capacity: Schema.Struct({ maxConcurrentRuns: Schema.Finite }) })
+const ReplicaHeartbeatBody = Schema.Struct({ capacity: Schema.Struct({ ioConcurrency: Schema.Finite }) })
 
 /** The capacity each replica heartbeat in `calls` reported. */
 const replicaCapacities = (calls: readonly Call[]) =>
@@ -110,11 +111,11 @@ const replicaCapacities = (calls: readonly Call[]) =>
     .flatMap(call =>
       Option.match(Schema.decodeUnknownOption(ReplicaHeartbeatBody)(call.body), {
         onNone: () => [],
-        onSome: body => [body.capacity.maxConcurrentRuns]
+        onSome: body => [body.capacity.ioConcurrency]
       })
     )
 
-const AppliedConcurrency = Schema.Struct({ appliedSettings: Schema.Struct({ concurrency: Schema.Finite }) })
+const AppliedConcurrency = Schema.Struct({ appliedSettings: Schema.Struct({ ioConcurrency: Schema.Finite }) })
 
 const AppliedPriority = Schema.Struct({
   appliedSettings: Schema.Struct({
@@ -951,7 +952,7 @@ describe('kitman runner start', () => {
       cliTest(
         () =>
           Effect.gen(function* () {
-            const kitman = fakeKitman(withSettings(() => ({ concurrency: 2 })))
+            const kitman = fakeKitman(withSettings(() => ({ ioConcurrency: 2 })))
             yield* storeRunnerCredential
 
             yield* failureMessage(start(kitman.fetch))
@@ -959,13 +960,13 @@ describe('kitman runner start', () => {
             expect(kitman.calls[0]?.body).not.toHaveProperty('environmentSettings')
             expect(kitman.calls[1]).toMatchObject({
               route: 'POST /v1/runners/runner-1/heartbeat',
-              body: { environmentSettings: { concurrency: 3, checkHosts: ['registry.npmjs.org'] } }
+              body: { environmentSettings: { ioConcurrency: 8, checkHosts: ['registry.npmjs.org'] } }
             })
 
             const printed = yield* loggedErrors
 
             expect(printed).toContain('KITMAN_RUNNER_CONCURRENCY is deprecated and ignored')
-            expect(printed).toContain("this Runner's concurrency (2)")
+            expect(printed).toContain("this Runner's ioConcurrency (2)")
             expect(printed).toContain('KITMAN_RUNNER_CHECK_HOSTS is deprecated and ignored')
           }),
         { KITMAN_RUNNER_CONCURRENCY: '3', KITMAN_RUNNER_CHECK_HOSTS: 'registry.npmjs.org' }
@@ -991,7 +992,7 @@ describe('kitman runner start', () => {
           }
 
           expect(kitman.calls.find(call => call.route === 'POST /v1/runners/runner-1/replicas')?.body).toMatchObject({
-            capacity: { maxConcurrentRuns: 3 }
+            capacity: { ioConcurrency: 8 }
           })
           expect(yield* loggedErrors).not.toContain('deprecated')
         }),
@@ -1098,10 +1099,12 @@ const prompt = 'Draft the plan'
 
 const agentStep: AgentStepWorkUnit = {
   kind: 'agent_step',
+  workspaceId: 'workspace-1',
   id: 'attempt-1',
   teamId: 'team-1',
   runId: 'run-1',
   stepKey: 'draft',
+  resourceClass: 'io',
   attempt: 1,
   lease: {
     leaseOwnerId: 'runner-1',
@@ -1121,9 +1124,11 @@ const agentStep: AgentStepWorkUnit = {
 /** A Verification of its own repository, whose clone asks Kitman for that repository's credential first. */
 const verification = (id: string, capacitySlot: string): VerificationWorkUnit => ({
   kind: 'verification',
+  workspaceId: 'workspace-1',
   id,
   runId: `run-${id}`,
   stepKey: id,
+  resourceClass: 'compute',
   lease: { ...agentStep.lease, leaseId: `lease-${id}`, capacitySlot },
   repoBinding: {
     id: `repo-${id}`,
@@ -1462,7 +1467,7 @@ describe('kitman runner start on herdr-core', () => {
 
         const rpc = yield* fakeRunnerRpc(undefined)
         // Its startup heartbeats read concurrency 1; each later one reads 3.
-        const kitman = fakeKitman(withSettings(nth => ({ concurrency: nth <= 2 ? 1 : 3 })))
+        const kitman = fakeKitman(withSettings(nth => ({ ioConcurrency: nth <= 2 ? 1 : 3 })))
         const runner = yield* Effect.forkChild(start(kitman.fetch, rpc.open).pipe(onCore(core)))
 
         const capacities = () => replicaCapacities(kitman.calls)
@@ -1478,7 +1483,7 @@ describe('kitman runner start on herdr-core', () => {
         const applied = kitman.calls.flatMap(call =>
           Option.match(Schema.decodeUnknownOption(AppliedConcurrency)(call.body), {
             onNone: () => [],
-            onSome: body => [body.appliedSettings.concurrency]
+            onSome: body => [body.appliedSettings.ioConcurrency]
           })
         )
 
@@ -1544,7 +1549,7 @@ describe('kitman runner start on herdr-core', () => {
         yield* storeRunnerCredential
 
         const rpc = yield* fakeRunnerRpc(undefined)
-        const kitman = fakeKitman(withSettings(nth => ({ concurrency: nth <= 2 ? 1 : 3 })))
+        const kitman = fakeKitman(withSettings(nth => ({ ioConcurrency: nth <= 2 ? 1 : 3 })))
 
         const runner = yield* Effect.forkChild(
           start(kitman.fetch, rpc.open).pipe(
@@ -1959,7 +1964,7 @@ describe('kitman runner start on herdr-core', () => {
       )
 
     /**
-     * `kitman runner start` as its service, its unit file `unit`, until it first heartbeats: in its slice, or with the
+     * `kitman runner start` as its service, its unit file `unit`, until it registers its replica: in its slice, or with the
      * `/proc/self/cgroup` `cgroup` and systemd showing `shown` beside its fragment.
      */
     const startAsService = (
@@ -1997,9 +2002,10 @@ describe('kitman runner start on herdr-core', () => {
           )
         )
 
+        // It looks at its unit after its first heartbeat, so one that has only sent that may not have changed it yet.
         yield* Effect.sleep('100 millis').pipe(
           Effect.repeat({
-            until: () => kitman.calls.some(({ route }) => route === 'POST /v1/runners/runner-1/heartbeat'),
+            until: () => kitman.calls.some(({ route }) => route === 'POST /v1/runners/runner-1/replicas'),
             times: 400
           })
         )
@@ -2514,12 +2520,12 @@ describe('the active Work Units a replica reports', () => {
     cliTest(() =>
       Effect.gen(function* () {
         yield* storeRunnerCredential
-        const kitman = fakeKitman(withSettings(() => ({ concurrency: 1 })))
+        const kitman = fakeKitman(withSettings(() => ({ ioConcurrency: 1 })))
         const rpc = yield* fakeRunnerRpc(undefined)
         const cloning = new Set<string>()
 
         const queued = [
-          verification('check', 'slot-1'),
+          verification('check', 'compute-1'),
           { ...verification('pin', 'resolve-1'), resolve: { revisions: ['main'] } }
         ]
 
@@ -2565,7 +2571,7 @@ describe('the active Work Units a replica reports', () => {
         expect([...cloning].toSorted()).toEqual(['repo-check', 'repo-pin'])
         expect(reports().length).toBeGreaterThan(before)
         expect(reports().at(-1)?.body).toMatchObject({
-          capacity: { maxConcurrentRuns: 1 },
+          capacity: { ioConcurrency: 1, computeConcurrency: 1 },
           telemetry: { activeWorkUnits: 1 }
         })
       })
@@ -2743,7 +2749,7 @@ describe('kitman runner start under host CPU pressure', () => {
 
         const resolving = () => claims.filter(claim => claim.resolveOnly === true)
 
-        for (let seconds = 0; seconds < 60 && (claims.length < 2 || resolving().length === 0); seconds += 1) {
+        for (let seconds = 0; seconds < 60 && (claims.length < 3 || resolving().length === 0); seconds += 1) {
           yield* settle
           yield* TestClock.adjust('1 second')
         }
@@ -2751,7 +2757,10 @@ describe('kitman runner start under host CPU pressure', () => {
         yield* Fiber.interrupt(runner)
 
         expect(resolving()).toMatchObject([{ capacitySlot: 'resolve-1' }])
-        expect(claims.flatMap(claim => (claim.resolveOnly === true ? [] : [claim.capacitySlot]))).toEqual(['slot-1'])
+        expect(claims.flatMap(claim => (claim.resolveOnly === true ? [] : [claim.capacitySlot])).toSorted()).toEqual([
+          'compute-1',
+          'io-1'
+        ])
       })
     )
   )
@@ -2769,7 +2778,9 @@ describe('kitman runner start under host CPU pressure', () => {
             ...client,
             claim: input =>
               Effect.andThen(
-                Effect.sync(() => (claim ??= input)),
+                Effect.sync(() => {
+                  if (input.pool === 'io' && input.resolveOnly !== true) claim ??= input
+                }),
                 Effect.never
               )
           }))
@@ -2800,11 +2811,8 @@ describe('kitman runner start under host CPU pressure', () => {
 
         yield* Fiber.interrupt(runner)
 
-        // Kitman, holding an older agent Step and a queued verification, hands this claim the older agent Step.
-        expect(claim === undefined ? undefined : claimedKinds(['agent_step', 'verification'], claim)[0]).toBe(
-          'agent_step'
-        )
-        expect(claim?.takesAgentSteps).toBeUndefined()
+        expect(claim).toBeDefined()
+        expect(claim?.heldOnly).toBeUndefined()
 
         // Kitman offers a degraded or draining replica no Verification: a contended CPU leaves it healthy and accepting.
         expect(replicaHeartbeats()[0]?.body).toMatchObject({ healthStatus: 'healthy', drainState: 'accepting' })

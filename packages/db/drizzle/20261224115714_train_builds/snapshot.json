@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "559bf2a2-cfc6-4f99-8ef5-5aa5144ededd",
+  "prevIds": [
+    "05b9dc55-b132-4507-b008-cd22feb88f87"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run_verifications",
+        "train_json"
+      ],
+      "writes": [
+        "s|col|public.run_verifications.train_json",
+        "n|col|public.run_verifications.train_json",
+        "e|col|public.run_verifications.train_json"
+      ],
+      "reads": [
+        "n|tbl|public.run_verifications",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run_verifications",
+        "name": "train_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

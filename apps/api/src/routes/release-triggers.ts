@@ -93,7 +93,7 @@ const inProject = <A, E, R>(
 
 /**
  * When Release runs, by layer: the Workspace sets the default, a Team overrides it and a Project overrides its Team.
- * A Run of Shepherd or Release may override what it resolves to with its own `releaseTrigger`. Beside it, the branch a
+ * A Run of Conductor or Release may override what it resolves to with its own `releaseTrigger`. Beside it, the branch a
  * Project's, a Milestone's or a Task's work merges into.
  */
 export const ReleaseTriggerRoutes = new Elysia({ tags: ['ReleaseTriggers'] })
@@ -121,7 +121,7 @@ export const ReleaseTriggerRoutes = new Elysia({ tags: ['ReleaseTriggers'] })
         Effect.gen(function* () {
           yield* requireWorkspaceOwnerOrAdminForActor(yield* WorkspaceAccessService, actor, params.workspaceId)
 
-          return yield* (yield* ReleaseTriggers).setWorkspace(params.workspaceId, body.trigger)
+          return yield* (yield* ReleaseTriggers).setWorkspace(params.workspaceId, body)
         })
       )
     },
@@ -147,7 +147,7 @@ export const ReleaseTriggerRoutes = new Elysia({ tags: ['ReleaseTriggers'] })
 
       return run(
         inTeam(actor, params.teamId, workspaceId =>
-          Effect.flatMap(ReleaseTriggers, triggers => triggers.setTeam(workspaceId, params.teamId, body.trigger))
+          Effect.flatMap(ReleaseTriggers, triggers => triggers.setTeam(workspaceId, params.teamId, body))
         )
       )
     },
@@ -182,9 +182,7 @@ export const ReleaseTriggerRoutes = new Elysia({ tags: ['ReleaseTriggers'] })
 
       return run(
         inProject(actor, params, () =>
-          Effect.flatMap(ReleaseTriggers, triggers =>
-            triggers.setMission(params.workspaceId, params.missionId, body.trigger)
-          )
+          Effect.flatMap(ReleaseTriggers, triggers => triggers.setMission(params.workspaceId, params.missionId, body))
         )
       )
     },

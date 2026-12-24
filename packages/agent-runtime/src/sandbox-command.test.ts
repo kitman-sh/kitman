@@ -21,6 +21,8 @@ import { renewOpenCodeLogin } from './opencode-login'
 
 const work = (runId: string): AgentStepWorkUnit => ({
   kind: 'agent_step',
+  resourceClass: 'io',
+  workspaceId: 'workspace-1',
   id: `attempt-${runId}`,
   runId,
   stepKey: 'draft',

@@ -292,6 +292,13 @@ const isSameEvidence = ({ head: before, shown }: typeof Known.Type, now: VerifyR
 
 type Check = typeof SuggestedCheck.Type
 
+/** What a Review is told of the checks on its head: what they found, or that they run beside it. */
+type Checked = {
+  readonly failing?: readonly string[]
+  readonly notRun?: readonly string[]
+  readonly verifying?: true
+}
+
 /**
  * The head with its reproducing check re-bound by the fixer to its one test, or verified again with its `others` once
  * set up, when it ran no test there.
@@ -306,7 +313,7 @@ const reboundHead = (
     if (!ranNoTest(verifiedHead, reproducing)) return { head: verifiedHead, rebound: undefined }
 
     let head = verifiedHead
-    const setUpHead = setUpWith({ revision: head.revision, ...others })
+    const setUpHead = setUpWith({ tier: 'inner', revision: head.revision, ...others })
 
     const { check, verified } = yield* relocated(
       'reviewed',
@@ -332,7 +339,12 @@ const reboundHead = (
     }
   })
 
-/** One round of a rally before its fix: merges the target in, verifies the head and has it reviewed. */
+/**
+ * One round of a rally before its fix: merges the target in, then verifies the head and has it reviewed side by side.
+ * The Review waits for the checks only on a head the Runner did not name, or that the last round read, whose evidence
+ * decides whether there is anything to review. It runs the repository's `inner` checks alone: its pipeline and other
+ * `gate` checks run once, before the change lands.
+ */
 export const reviewed = step('reviewed', {
   payload: {
     ...given,
@@ -382,82 +394,120 @@ export const reviewed = step('reviewed', {
               : 'A head the caller verified is reviewed with no target merged in, so it needs a base to review against'
         })
 
-      const verifiedHead =
-        verified ?? (yield* verify('verify', { suggested, ...(extra === undefined ? undefined : { extra }) }))
+      const reviewing = (head: string, checked: Checked) =>
+        Effect.gen(function* () {
+          // A person may edit the Task's criteria while the rally runs, so the Review judges them as the Task has them now.
+          const criteria =
+            answeredCriteria === undefined && judgedCriteria === undefined
+              ? undefined
+              : (yield* taskCriteria('criteria')).acceptanceCriteria
+
+          const answersEdited =
+            criteria !== undefined && answeredCriteria !== undefined && !sameCriteria(answeredCriteria, criteria)
+
+          const judgedEdited =
+            criteria !== undefined && judgedCriteria !== undefined && !sameCriteria(judgedCriteria, criteria)
+
+          const current = (named: readonly string[] = []) =>
+            criteria === undefined || !answersEdited ? named : named.filter(item => isCriterionOf(criteria, item))
+
+          const unmetCriteria = current(payload.unmetCriteria)
+          const metCriteria = current(payload.metCriteria)
+          const afterMergeCriteria = current(payload.afterMergeCriteria)
+          const unsplitCriteria = current(payload.unsplitCriteria)
+          const judged = judgedEdited ? undefined : payload.scope
+
+          const { findings, verdicts, scope, ...apart } = yield* call('review', review, {
+            base: reviewBase,
+            head,
+            ...(deliveredBy === undefined ? undefined : { deliveredBy }),
+            ...(rebuttals.length === 0 ? undefined : { rebuttals }),
+            ...(earlier.length === 0 ? undefined : { earlier }),
+            ...(payload.reviewed === undefined ? undefined : { reviewed: payload.reviewed }),
+            ...(outOfScopeFindings.length === 0 ? undefined : { outOfScopeFindings }),
+            ...(unmetCriteria.length === 0 ? undefined : { unmetCriteria }),
+            ...(metCriteria.length === 0 ? undefined : { metCriteria }),
+            ...(afterMergeCriteria.length === 0 ? undefined : { afterMergeCriteria }),
+            ...(unsplitCriteria.length === 0 ? undefined : { unsplitCriteria }),
+            ...(judged === undefined ? undefined : { scope: judged }),
+            ...(answersEdited || judgedEdited ? { criteriaEdited: true } : undefined),
+            ...(outcome === undefined ? undefined : { outcome }),
+            ...checked,
+            claims
+          })
+
+          return {
+            findings,
+            verdicts,
+            ...(scope === undefined ? undefined : { scope }),
+            ...(apart.outOfScopeFindings === undefined ? undefined : { outOfScopeFindings: apart.outOfScopeFindings }),
+            ...(criteria === undefined ? undefined : { criteria })
+          }
+        })
+
+      const verifying = verify('verify', {
+        tier: 'inner',
+        ...(synced?.head === undefined ? undefined : { revision: synced.head }),
+        suggested,
+        ...(extra === undefined ? undefined : { extra })
+      })
+
+      const provenOn = (verifiedHead: VerifyResult) =>
+        verified === undefined && reproducing !== undefined
+          ? reboundHead(verifiedHead, reproducing, fixer, {
+              suggested,
+              ...(extra === undefined ? undefined : { extra })
+            })
+          : Effect.succeed({ head: verifiedHead, rebound: undefined })
+
+      const foundOn = ({ head, rebound }: Effect.Success<ReturnType<typeof provenOn>>) => ({
+        head,
+        ...(rebound === undefined ? undefined : { rebound }),
+        ...(synced?.status === 'conflict' ? { conflict: { files: synced.files, reason: synced.reason } } : undefined)
+      })
+
+      const seenBefore = (head: VerifyResult) => payload.known !== undefined && isSameEvidence(payload.known, head)
+
+      const reviewsBeside =
+        synced?.head !== undefined && synced.head !== reviewBase && synced.head !== payload.known?.head.revision
+
+      // The checks and the Review read one commit, so neither waits for the other, and one fix round gets what both find.
+      if (reviewsBeside) {
+        const [proven, judged] = yield* Effect.all(
+          [
+            Effect.result(Effect.flatMap(verifying, provenOn)),
+            Effect.result(reviewing(synced.head, { verifying: true }))
+          ],
+          { concurrency: 'unbounded' }
+        )
+
+        const found = foundOn(yield* Effect.fromResult(proven))
+
+        // A new commit with the tree the last round reviewed.
+        if (seenBefore(found.head)) return new SameEvidence(found)
+
+        return new Reviewed({ ...found, ...(yield* Effect.fromResult(judged)), review: yield* stepName('review') })
+      }
+
+      const verifiedHead = verified ?? (yield* verifying)
 
       // A head back on the base has no reproducing test to re-bind, as when a fix reverted the branch.
       if (verifiedHead.revision === reviewBase)
         return new Unchanged({ head: verifiedHead, reverted: payload.round > 1 })
 
-      const { head, rebound } =
-        verified === undefined && reproducing !== undefined
-          ? yield* reboundHead(verifiedHead, reproducing, fixer, {
-              suggested,
-              ...(extra === undefined ? undefined : { extra })
-            })
-          : { head: verifiedHead, rebound: undefined }
+      const found = foundOn(yield* provenOn(verifiedHead))
 
-      const found = {
-        head,
-        ...(rebound === undefined ? undefined : { rebound }),
-        ...(synced?.status === 'conflict' ? { conflict: { files: synced.files, reason: synced.reason } } : undefined)
-      }
+      if (seenBefore(found.head)) return new SameEvidence(found)
 
-      if (payload.known !== undefined && isSameEvidence(payload.known, head)) return new SameEvidence(found)
+      const failing = brokenChecks(found.head).map(check => check.name)
+      const notRun = testsNotRunReasons(found.head)
 
-      const failing = brokenChecks(head).map(check => check.name)
-      const notRun = testsNotRunReasons(head)
-
-      // A person may edit the Task's criteria while the rally runs, so the Review judges them as the Task has them now.
-      const criteria =
-        answeredCriteria === undefined && judgedCriteria === undefined
-          ? undefined
-          : (yield* taskCriteria('criteria')).acceptanceCriteria
-
-      const answersEdited =
-        criteria !== undefined && answeredCriteria !== undefined && !sameCriteria(answeredCriteria, criteria)
-
-      const judgedEdited =
-        criteria !== undefined && judgedCriteria !== undefined && !sameCriteria(judgedCriteria, criteria)
-
-      const current = (named: readonly string[] = []) =>
-        criteria === undefined || !answersEdited ? named : named.filter(item => isCriterionOf(criteria, item))
-
-      const unmetCriteria = current(payload.unmetCriteria)
-      const metCriteria = current(payload.metCriteria)
-      const afterMergeCriteria = current(payload.afterMergeCriteria)
-      const unsplitCriteria = current(payload.unsplitCriteria)
-      const judged = judgedEdited ? undefined : payload.scope
-
-      const { findings, verdicts, scope, ...apart } = yield* call('review', review, {
-        base: reviewBase,
-        head: head.revision,
-        ...(deliveredBy === undefined ? undefined : { deliveredBy }),
-        ...(rebuttals.length === 0 ? undefined : { rebuttals }),
-        ...(earlier.length === 0 ? undefined : { earlier }),
-        ...(payload.reviewed === undefined ? undefined : { reviewed: payload.reviewed }),
-        ...(outOfScopeFindings.length === 0 ? undefined : { outOfScopeFindings }),
-        ...(unmetCriteria.length === 0 ? undefined : { unmetCriteria }),
-        ...(metCriteria.length === 0 ? undefined : { metCriteria }),
-        ...(afterMergeCriteria.length === 0 ? undefined : { afterMergeCriteria }),
-        ...(unsplitCriteria.length === 0 ? undefined : { unsplitCriteria }),
-        ...(judged === undefined ? undefined : { scope: judged }),
-        ...(answersEdited || judgedEdited ? { criteriaEdited: true } : undefined),
-        ...(outcome === undefined ? undefined : { outcome }),
+      const judged = yield* reviewing(found.head.revision, {
         ...(failing.length === 0 ? undefined : { failing }),
-        ...(notRun.length === 0 ? undefined : { notRun }),
-        claims
+        ...(notRun.length === 0 ? undefined : { notRun })
       })
 
-      return new Reviewed({
-        ...found,
-        findings,
-        verdicts,
-        ...(scope === undefined ? undefined : { scope }),
-        ...(apart.outOfScopeFindings === undefined ? undefined : { outOfScopeFindings: apart.outOfScopeFindings }),
-        ...(criteria === undefined ? undefined : { criteria }),
-        review: yield* stepName('review')
-      })
+      return new Reviewed({ ...found, ...judged, review: yield* stepName('review') })
     })
 })
 

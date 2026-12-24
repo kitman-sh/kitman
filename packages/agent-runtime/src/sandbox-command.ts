@@ -1,4 +1,5 @@
 import type { AgentSandboxPolicy } from '@kitman/core'
+import type { ResourcePool } from '@kitman/core/resource-class'
 import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
@@ -61,6 +62,8 @@ export type SandboxCommandInput = {
       readonly runnerId: string
       /** Names and labels the container, as a StepAttempt's id does. */
       readonly id: string
+      /** The resource pool whose share of a contended CPU the container gets. */
+      readonly pool?: ResourcePool
       readonly readOnlyPaths?: readonly string[]
       readonly services?: readonly DockerService[]
     }
@@ -133,6 +136,7 @@ export const runSandboxCommand = (input: SandboxCommandInput) =>
           policy: { ...input.policy, writablePaths: [...input.policy.writablePaths, configDir] },
           workspace: command.cwd,
           configDir,
+          ...(input.pool === undefined ? undefined : { pool: input.pool }),
           ...(input.readOnlyPaths === undefined ? undefined : { readOnlyPaths: input.readOnlyPaths }),
           ...(input.services === undefined ? undefined : { services: input.services }),
           ...(secretProxy === undefined ? undefined : { secretProxy })

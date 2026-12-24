@@ -108,6 +108,27 @@
           "closed": true
         }
       },
+      "branch_pipeline/branchChecks/1": {
+        "_tag": "Success",
+        "value": {
+          "head": "branch-head",
+          "status": "none",
+          "jobs": []
+        }
+      },
+      "merge_queue/queue/1": {
+        "_tag": "Success",
+        "value": {
+          "available": false,
+          "queued": false
+        }
+      },
+      "enqueue_change_request/enqueued/1": {
+        "_tag": "Success",
+        "value": {
+          "status": "queued"
+        }
+      },
       "rerun_pipeline/rerun/1": {
         "_tag": "Success",
         "value": {
@@ -241,6 +262,12 @@
         "_tag": "Success",
         "value": {
           "branches": []
+        }
+      },
+      "claim_offers/line/1": {
+        "_tag": "Success",
+        "value": {
+          "waiting": []
         }
       },
       "record_revert/reverted/1": {
@@ -606,6 +633,18 @@
     "closed": {
       "closed": true
     },
+    "branchChecks": {
+      "head": "branch-head",
+      "status": "none",
+      "jobs": []
+    },
+    "queue": {
+      "available": false,
+      "queued": false
+    },
+    "enqueued": {
+      "status": "queued"
+    },
     "rerun": {
       "head": "head",
       "pipelines": 1
@@ -689,6 +728,9 @@
     },
     "live": {
       "branches": []
+    },
+    "line": {
+      "waiting": []
     },
     "reverted": {
       "revertedAt": "2026-01-01T00:00:00.000Z",
@@ -1030,6 +1072,33 @@
       }
     },
     {
+      "name": "branchChecks",
+      "kind": "branch_pipeline",
+      "status": "succeeded",
+      "result": {
+        "head": "branch-head",
+        "status": "none",
+        "jobs": []
+      }
+    },
+    {
+      "name": "queue",
+      "kind": "merge_queue",
+      "status": "succeeded",
+      "result": {
+        "available": false,
+        "queued": false
+      }
+    },
+    {
+      "name": "enqueued",
+      "kind": "enqueue_change_request",
+      "status": "succeeded",
+      "result": {
+        "status": "queued"
+      }
+    },
+    {
       "name": "rerun",
       "kind": "rerun_pipeline",
       "status": "succeeded",
@@ -1196,6 +1265,14 @@
       "status": "succeeded",
       "result": {
         "branches": []
+      }
+    },
+    {
+      "name": "line",
+      "kind": "claim_offers",
+      "status": "succeeded",
+      "result": {
+        "waiting": []
       }
     },
     {

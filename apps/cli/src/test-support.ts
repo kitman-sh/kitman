@@ -31,7 +31,7 @@ import {
 } from './commands'
 import { OpenHerdrCore, UpdateHerdrCore } from './runner-startup'
 
-type CliTestServices = BunServices.BunServices | Scope.Scope
+export type CliTestServices = BunServices.BunServices | Scope.Scope
 
 /**
  * Runs a CLI test in a fresh temp directory that is both HOME and XDG_CONFIG_HOME. `env` is the whole

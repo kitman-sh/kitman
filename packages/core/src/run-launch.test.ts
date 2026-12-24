@@ -263,7 +263,7 @@ describe('inferLaunch', () => {
   })
 
   describe("a Task's open ChangeRequests", () => {
-    const shepherdInput = {
+    const conductorInput = {
       type: 'object',
       properties: { taskId: { type: 'string' }, changeRequestId: { type: 'string' } },
       required: ['changeRequestId']
@@ -285,7 +285,7 @@ describe('inferLaunch', () => {
 
     test('fill a required changeRequestId from the only one', () => {
       expect(
-        inferLaunch({ context: {}, loop: { input: shepherdInput }, candidates, taskChangeRequests: [first] })
+        inferLaunch({ context: {}, loop: { input: conductorInput }, candidates, taskChangeRequests: [first] })
       ).toMatchObject({ changeRequestId: 'cr-1', input: { changeRequestId: 'cr-1' }, missing: [] })
     })
 
@@ -293,7 +293,7 @@ describe('inferLaunch', () => {
       expect(
         inferLaunch({
           context: { repoBindingId: 'binding-web' },
-          loop: { input: shepherdInput },
+          loop: { input: conductorInput },
           candidates,
           taskChangeRequests: [first]
         })
@@ -303,7 +303,7 @@ describe('inferLaunch', () => {
     test('leave the field missing and offer the choices when there are several', () => {
       const launch = inferLaunch({
         context: {},
-        loop: { input: shepherdInput },
+        loop: { input: conductorInput },
         candidates,
         taskChangeRequests: [first, second]
       })
@@ -315,7 +315,7 @@ describe('inferLaunch', () => {
     test('offer the choices when the launch has words, rather than filling the field with them', () => {
       const launch = inferLaunch({
         context: { words: 'ENG-142' },
-        loop: { input: shepherdInput },
+        loop: { input: conductorInput },
         candidates,
         taskChangeRequests: [first, second]
       })
@@ -325,7 +325,7 @@ describe('inferLaunch', () => {
     })
 
     test('leave the field missing when the words fill no ChangeRequest', () => {
-      const launch = inferLaunch({ context: { words: 'ENG-142' }, loop: { input: shepherdInput }, candidates })
+      const launch = inferLaunch({ context: { words: 'ENG-142' }, loop: { input: conductorInput }, candidates })
 
       expect(launch).toMatchObject({ input: {}, missing: ['changeRequestId'] })
     })
@@ -334,7 +334,7 @@ describe('inferLaunch', () => {
       for (const words of ['!99', 'ENG-142 !99 please']) {
         const launch = inferLaunch({
           context: { remoteUrl: 'https://gitlab.com/acme/api', words },
-          loop: { input: shepherdInput },
+          loop: { input: conductorInput },
           candidates,
           taskChangeRequests: [first]
         })
@@ -360,7 +360,7 @@ describe('inferLaunch', () => {
       expect(
         inferLaunch({
           context: { remoteUrl: 'https://gitlab.com/acme/api', branch: 'eng-142-fix-login' },
-          loop: { input: shepherdInput },
+          loop: { input: conductorInput },
           candidates,
           taskChangeRequests: [first, second]
         })
@@ -370,7 +370,7 @@ describe('inferLaunch', () => {
     test('give way to the given Input', () => {
       const launch = inferLaunch({
         context: {},
-        loop: { input: shepherdInput },
+        loop: { input: conductorInput },
         candidates,
         taskChangeRequests: [first, second],
         given: { changeRequestId: 'cr-2' }

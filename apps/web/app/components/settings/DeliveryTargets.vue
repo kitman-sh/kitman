@@ -13,7 +13,7 @@ defineProps<{ workspaceId: string; teamId?: string; workspaceAdmin: boolean }>()
         <p>
           On the Task's, Milestone's or {{ missionCopy.noun }}'s target branch, else the default branch, or on an epic branch: each sub-task's ChangeRequest targets its epic's branch, and the
           epic's ChangeRequest goes to the default branch, and on to Release, once every sub-task is done. A {{ missionCopy.noun }}
-          inherits its Team's choice, and a Team the Workspace's; a Build, Review, Shepherd or Release Run can still
+          inherits its Team's choice, and a Team the Workspace's; a Build, Review, Conductor or Release Run can still
           override it for itself: its own default branch target ships a hotfix to the default branch.
         </p>
       </div>
