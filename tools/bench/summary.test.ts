@@ -46,6 +46,18 @@ test('counts the bun tests of the ci-job suite, whose lines carry no package lab
   expect(parseTestSummary(log)).toMatchObject({ bun_tests_passed: 9, bun_tests_failed: 6 })
 })
 
+test('counts the bun tests that share a runner with vitest', () => {
+  const runners = 'bun run test:runners |'
+  const log = `${runners}  1183 pass\n${runners}  2 skip\n${runners}  1 fail\n${runners}       Tests  7 passed (7)\n`
+
+  expect(parseTestSummary(log)).toMatchObject({
+    bun_tests_passed: 1183,
+    bun_tests_skipped: 2,
+    bun_tests_failed: 1,
+    vitest_tests_passed: 7
+  })
+})
+
 test('counts failures in a log whose summary lines are interleaved with error output', async () => {
   expect(parseTestSummary(await fixture('quality-08c-failing.txt'))).toMatchObject({
     vitest_files_failed: 114,

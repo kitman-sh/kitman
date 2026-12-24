@@ -1,3 +1,5 @@
+import { Compression } from '@kitman/core/compression'
+import { scannedPart, scanTar } from '@kitman/core/tar'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -40,11 +42,31 @@ const run = (command: string, args: readonly string[]) =>
     Effect.catchTag('PlatformError', error => Effect.fail(new PublishFailed({ reason: error.message })))
   )
 
-const manifestOf = (tarball: string) =>
-  run('tar', ['-xzOf', tarball, 'package/package.json']).pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Manifest))),
-    Effect.mapError(error => new PublishFailed({ reason: `${tarball}: ${error.message}` }))
-  )
+const manifestOf = (tarball: string) => {
+  const failed = (reason: string) => new PublishFailed({ reason: `${tarball}: ${reason}` })
+
+  const reading = <A>(read: () => Promise<A>) =>
+    Effect.tryPromise({ try: read, catch: error => failed(error instanceof Error ? error.message : String(error)) })
+
+  return Effect.gen(function* () {
+    const compression = yield* Compression
+    const bytes = yield* reading(() => Bun.file(tarball).bytes())
+    const tar = yield* compression.gzip.decompress(bytes).pipe(Effect.mapError(error => failed(error.message)))
+    const entries = scanTar(tar, { verifyChecksums: true })
+
+    if (entries === undefined) return yield* failed('a tar header is invalid')
+
+    const manifest = yield* reading(async () =>
+      (await new Bun.Archive(scannedPart(tar, entries)).files()).get('package/package.json')?.text()
+    )
+
+    if (manifest === undefined) return yield* failed('missing package/package.json')
+
+    return yield* Schema.decodeEffect(Schema.fromJsonString(Manifest))(manifest).pipe(
+      Effect.mapError(error => failed(error.message))
+    )
+  }).pipe(Effect.provide(Compression.layer))
+}
 
 /** Whether `registry` has `name@version`; fails on any answer but found or not found. */
 const isPublished = (registry: string, name: string, version: string) =>

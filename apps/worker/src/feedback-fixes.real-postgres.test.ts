@@ -65,7 +65,7 @@ const answerStatus = (request: Request) => {
   return settledStatus(receiptId, after, wallClockMillis() + statusWaitMs)
 }
 
-const server = Bun.serve({ port: 0, fetch: answerStatus })
+const server = Bun.serve({ development: false, port: 0, fetch: answerStatus })
 
 const settings = ConfigProvider.layer(
   ConfigProvider.fromUnknown({

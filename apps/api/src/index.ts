@@ -117,7 +117,13 @@ const serve = Effect.gen(function* () {
   // Drained on shutdown, before the layers close the pool the requests in flight use.
   yield* Effect.acquireRelease(
     Effect.sync(
-      () => app.listen({ port: config.port, maxRequestBodySize: maxRequestBodySize(storage), idleTimeout: 120 }).server
+      () =>
+        app.listen({
+          development: false,
+          port: config.port,
+          maxRequestBodySize: maxRequestBodySize(storage),
+          idleTimeout: 120
+        }).server
     ),
     server =>
       server === null

@@ -1575,7 +1575,12 @@ describe('Runner RPC group', () => {
         const frames: string[] = []
 
         const ws = {
-          raw: { send: (frame: string) => frames.push(frame), close: () => undefined },
+          raw: {
+            pause: () => undefined,
+            resume: () => undefined,
+            send: (frame: string) => frames.push(frame),
+            close: () => undefined
+          },
           data: { request: new Request('http://kitman/rpc', { headers: connection }) }
         }
 

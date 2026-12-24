@@ -4,13 +4,14 @@
   "type": "module",
   "scripts": {
     "pack": "bun src/main.ts",
-    "typecheck": "bun ../../scripts/with-threads.ts bun check --no-script",
+    "typecheck": "bun ../../scripts/with-threads.ts bun check -i --no-script",
     "test": "../../scripts/bun-test.sh npm-release --timeout 600000 --preload ./src/kit-source-mirror.test-support.ts"
   },
   "dependencies": {
     "@effect/platform-bun": "4.1.2",
     "@kitman-sh/sdk": "workspace:*",
     "@kitman/core": "workspace:*",
-    "effect": "4.1.2"
+    "effect": "4.1.2",
+    "oxc-parser": "^0.157.0"
   }
 }

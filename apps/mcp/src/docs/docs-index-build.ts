@@ -156,7 +156,7 @@ function sdkTypeSections(module: string, file: string, source: string): DocSecti
       path,
       title: `${module} › ${name}`,
       level: 2,
-      link: `https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/${file}.d.ts`,
+      link: `https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/${file}.d.ts`,
       text
     })
   }

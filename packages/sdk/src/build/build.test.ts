@@ -17,7 +17,7 @@ const buildError = (name: string) => Effect.flip(Effect.flatMap(fixture('package
 
 describe('buildKit', () => {
   it.live(
-    'bundles a Kit with an npm dependency into one module that runs its Loop with nothing but bun',
+    'bundles a Kit with an npm dependency into one module that runs its Loop with bun and reads NODE_ENV at runtime',
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
@@ -66,7 +66,7 @@ describe('buildKit', () => {
         expect(exitCode).toBe(0)
         expect(calls.map(call => call.rpc)).toEqual(['RecordActivity', 'FinishProgram'])
         expect(calls.at(-1)?.payload).toMatchObject({
-          outcome: { status: 'completed', output: { greeting: 'HELLO ADA!' } }
+          outcome: { status: 'completed', output: { greeting: 'HELLO ADA!', mode: 'development' } }
         })
 
         for (const { headers } of calls)

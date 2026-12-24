@@ -1,4 +1,5 @@
 import { buildKit, writeKit } from '@kitman-sh/sdk/build'
+import { parseSync, Visitor } from 'oxc-parser'
 import { builtinModules } from 'node:module'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
@@ -106,6 +107,32 @@ export const importedPackages = (source: string) =>
       return pkg === undefined ? [] : [pkg]
     })
   )
+
+const versionKey = 'globalThis.KITMAN_CLI_VERSION'
+
+export const withReleaseVersion = (source: string, version: string) => {
+  if (!source.includes('KITMAN_CLI_VERSION')) return source
+
+  const reads: Array<{ start: number; end: number }> = []
+  new Visitor({
+    MemberExpression: node => {
+      if (node.object.type === 'Identifier' && source.slice(node.start, node.end) === versionKey) reads.push(node)
+    }
+  }).visit(parseSync('source.ts', source).program)
+
+  for (const { start, end } of reads.reverse())
+    source = source.slice(0, start) + JSON.stringify(version) + source.slice(end)
+
+  return source
+}
+
+const scanner = new Bun.Transpiler({ loader: 'ts' })
+
+export const aotEntry = (source: string, specifier: string) => {
+  const hasDefault = scanner.scan(source).exports.includes('default')
+
+  return `export * from '${specifier}'\n${hasDefault ? `export { default } from '${specifier}'\n` : ''}`
+}
 
 export const run = (command: string, args: readonly string[], cwd: string) =>
   Effect.gen(function* () {
@@ -224,12 +251,6 @@ export const packPublicPackages = (input: { readonly root: string; readonly vers
         return yield* new PackFailed({ reason: `no version of ${dependency} to depend on` })
       })
 
-    const listFiles = (directory: string): Effect.Effect<readonly string[], PackFailed> =>
-      fs.readDirectory(directory, { recursive: true }).pipe(
-        Effect.map(entries => entries.map(entry => path.join(directory, entry))),
-        Effect.mapError(error => new PackFailed({ reason: error.message }))
-      )
-
     const stageRoot = path.join(input.out, 'stage')
     yield* fs.remove(stageRoot, { recursive: true, force: true })
     yield* fs.makeDirectory(stageRoot, { recursive: true })
@@ -242,24 +263,40 @@ export const packPublicPackages = (input: { readonly root: string; readonly vers
       const source = path.join(input.root, spec.directory)
       const inlined = closure(name, spec.published)
       const dist = path.join(stage, 'dist')
+      const root = path.join(source, 'src')
+      const sources = new Set<string>()
 
       /** What the bundle imports from outside it, as the bundler resolved it. */
       const imported = new Set<string>()
+
+      const define = {
+        [versionKey]: JSON.stringify(input.version),
+        'process.env.NODE_ENV': 'process.env.NODE_ENV'
+      }
 
       const built = yield* Effect.tryPromise({
         try: () =>
           Bun.build({
             entrypoints: Object.values(spec.entries).map(entry => path.join(source, entry)),
-            root: path.join(source, 'src'),
+            root,
             outdir: dist,
             target: 'bun',
             format: 'esm',
             splitting: true,
-            define: { 'globalThis.KITMAN_CLI_VERSION': JSON.stringify(input.version) },
+            dts: spec.types,
+            throw: false,
+            define,
             plugins: [
               {
                 name: 'inline-private-workspace',
                 setup: build => {
+                  if (spec.types)
+                    build.onLoad({ filter: /\.ts$/ }, args => {
+                      sources.add(args.path)
+
+                      return undefined
+                    })
+
                   build.onResolve({ filter: /^[^./]/ }, args => {
                     const pkg = packageOf(args.path)
 
@@ -284,33 +321,9 @@ export const packPublicPackages = (input: { readonly root: string; readonly vers
           .copyFile(path.join(input.root, from), path.join(dist, target))
           .pipe(Effect.mapError(error => new PackFailed({ reason: `copy ${from}: ${error.message}` })))
 
-      const emitted: string[] = []
-
       if (spec.types) {
-        const types = path.join(stage, 'types')
-        // Beside the sources, so the compiler finds the package's own type libraries.
-        const config = path.join(source, '.kitman-pack.tsconfig.json')
-
-        yield* Effect.acquireUseRelease(
-          fs.writeFileString(
-            config,
-            JSON.stringify({
-              extends: path.join(input.root, 'tsconfig.base.json'),
-              compilerOptions: {
-                noEmit: false,
-                declaration: true,
-                emitDeclarationOnly: true,
-                outDir: types,
-                rootDir: input.root,
-                lib: ['ES2023', 'DOM']
-              },
-              files: Object.values(spec.entries).map(entry => path.join(source, entry))
-            })
-          ),
-          () => run('bun', ['x', 'tsc', '-p', config], input.root),
-          () => Effect.ignore(fs.remove(config))
-        )
-
+        // Bun encodes each parent outside the build root as _.._ in dist.
+        const outputOf = (file: string) => path.relative(root, file).replaceAll('../', '_.._/')
         const targets = new Map<string, string>()
         // Subpath patterns (`./*`): a specifier with the pattern's prefix maps to its target with `*` filled in.
         const patterns: Array<readonly [prefix: string, target: string]> = []
@@ -321,7 +334,8 @@ export const packPublicPackages = (input: { readonly root: string; readonly vers
           for (const [subpath, file] of Object.entries(entry?.manifest.exports ?? {})) {
             if (!Predicate.isString(file)) continue
             const specifier = subpath === '.' ? pkg : `${pkg}/${subpath.slice(2)}`
-            const target = path.join(types, entry?.directory ?? '', file.replace(/\.ts$/, ''))
+
+            const target = outputOf(path.join(input.root, entry?.directory ?? '', file))
 
             if (specifier.endsWith('*')) patterns.push([specifier.slice(0, -1), target])
             else targets.set(specifier, target)
@@ -337,29 +351,65 @@ export const packPublicPackages = (input: { readonly root: string; readonly vers
           return pattern?.[1].replace('*', specifier.slice(pattern[0].length))
         }
 
-        for (const file of yield* listFiles(types)) {
-          if (!file.endsWith('.d.ts')) continue
-          const text = yield* fs.readFileString(file)
+        const specifierOf = (from: string, to: string) => {
+          const relative = path.relative(path.dirname(from), to)
 
-          const rewritten = text.replace(/(["'])(@kitman\/[^"']+)\1/g, (whole, quote: string, specifier: string) => {
+          return relative.startsWith('.') ? relative : `./${relative}`
+        }
+
+        const rewrite = (text: string, file: string, directory: string) =>
+          text.replace(importPattern, (whole, specifier: string) => {
+            if (!specifier.startsWith('@kitman/')) return whole
             const target = targetOf(specifier)
 
-            if (target === undefined) return whole
-            const relative = path.relative(path.dirname(file), target)
+            if (target === undefined) {
+              imported.add(specifier)
 
-            return `${quote}${relative.startsWith('.') ? relative : `./${relative}`}${quote}`
+              return whole
+            }
+
+            const module = directory === dist ? target.replace(/\.ts$/, '.js') : target
+
+            return whole.replace(specifier, specifierOf(file, path.join(directory, module)))
           })
 
-          yield* fs.writeFileString(file, rewritten)
-          emitted.push(file)
+        for (const { path: file, kind } of built.outputs) {
+          if (kind !== 'declaration' && kind !== 'aot-source') continue
+          const text = yield* fs.readFileString(file)
+          const rewritten = rewrite(text, file, dist)
+
+          if (rewritten !== text) yield* fs.writeFileString(file, rewritten)
+
+          for (const pkg of importedPackages(rewritten)) imported.add(pkg)
+        }
+
+        // Bun 1.5.0 drops all AOT outputs when its generated test-loop chunk fails to parse.
+        if (!built.outputs.some(output => output.kind === 'aot-source')) {
+          const directory = path.join(dist, 'aot')
+
+          for (const sourceFile of sources) {
+            const file = path.join(directory, outputOf(sourceFile))
+
+            const text = rewrite(
+              withReleaseVersion(yield* fs.readFileString(sourceFile), input.version),
+              file,
+              directory
+            )
+
+            yield* fs.makeDirectory(path.dirname(file), { recursive: true })
+            yield* fs.writeFileString(file, text)
+          }
+
+          for (const entry of Object.values(spec.entries)) {
+            const relative = path.relative('src', entry)
+            const file = path.join(dist, relative.replace(/\.ts$/, '.aot.ts'))
+            const specifier = specifierOf(file, path.join(directory, relative))
+            yield* fs.writeFileString(file, aotEntry(yield* fs.readFileString(path.join(source, entry)), specifier))
+          }
         }
       }
 
-      for (const file of emitted)
-        if (file.endsWith('.d.ts'))
-          for (const pkg of importedPackages(yield* fs.readFileString(file))) imported.add(pkg)
-
-      const privateLeft = [...imported].filter(pkg => inlined.has(pkg))
+      const privateLeft = [...imported].filter(pkg => inlined.has(pkg) || pkg.startsWith('@kitman/'))
 
       if (privateLeft.length > 0)
         return yield* new PackFailed({ reason: `${name} still imports ${privateLeft.join(', ')}` })
@@ -369,9 +419,8 @@ export const packPublicPackages = (input: { readonly root: string; readonly vers
       for (const pkg of [...imported].sort())
         dependencies[pkg] = spec.published.includes(pkg) ? input.version : yield* rangeOf(pkg, inlined, imported)
 
-      const jsOf = (entry: string) => `./dist/${path.relative('src', entry).replace(/\.ts$/, '.js')}`
-
-      const typesOf = (entry: string) => `./types/${spec.directory}/${entry.replace(/\.ts$/, '.d.ts')}`
+      const output = (entry: string, extension: string) =>
+        `./dist/${path.relative('src', entry).replace(/\.ts$/, extension)}`
 
       const manifest = {
         name,
@@ -384,14 +433,16 @@ export const packPublicPackages = (input: { readonly root: string; readonly vers
                 ...Object.fromEntries(
                   Object.entries(spec.entries).map(([subpath, entry]) => [
                     subpath,
-                    spec.types ? { types: typesOf(entry), default: jsOf(entry) } : jsOf(entry)
+                    spec.types
+                      ? { aot: output(entry, '.aot.ts'), types: output(entry, '.d.ts'), default: output(entry, '.js') }
+                      : output(entry, '.js')
                   ])
                 ),
                 './package.json': './package.json'
               }
             }
-          : { bin: { [spec.bin]: jsOf(Object.values(spec.entries)[0] ?? '') } }),
-        files: ['dist', ...(spec.types ? ['types'] : []), 'LICENSE.md'],
+          : { bin: { [spec.bin]: output(Object.values(spec.entries)[0] ?? '', '.js') } }),
+        files: ['dist', 'LICENSE.md'],
         dependencies
       }
 

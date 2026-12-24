@@ -15,8 +15,8 @@ export const RunnerLabel = 'kitman.runner'
 
 export const StepAttemptLabel = 'kitman.step-attempt'
 
-/** Bun 1.4.4 on Alpine, which runs the egress proxy. */
-export const EgressProxyImage = 'oven/bun@sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a'
+/** Bun 1.5.0 on Alpine, which runs the egress proxy. */
+export const EgressProxyImage = 'oven/bun@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645'
 
 const egressProxyAddress = 'http://kitman-egress:3128'
 

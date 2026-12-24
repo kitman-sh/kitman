@@ -197,6 +197,15 @@ const withFakeTimers = <A, E>(effect: Effect.Effect<A, E>) =>
     () => Effect.sync(() => vi.useRealTimers())
   )
 
+/** Lets the fibers other fibers started run until they wait on a timer or a test's Deferred. */
+const settle = Effect.gen(function* () {
+  for (let turn = 0; turn < 20; turn += 1) yield* Effect.yieldNow
+})
+
+/** bun test's own advance fires only timers already set, and returns before the fibers it wakes have run. */
+const advanceTimers = (ms: number) =>
+  settle.pipe(Effect.andThen(Effect.promise(() => vi.advanceTimersByTimeAsync(ms))), Effect.andThen(settle))
+
 describe('KitmanLiveRoot.authenticate', () => {
   it.effect('authenticates scoped web live tokens with Workspace membership', () =>
     Effect.gen(function* () {
@@ -703,9 +712,9 @@ describe('KitmanLiveSession', () => {
         expect(calls.sessionLookups).toBe(2)
         browserAuthSessions.splice(0, browserAuthSessions.length)
 
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(LiveSubscriptionWatchdogIntervalMsForTest - 1))
+        yield* advanceTimers(LiveSubscriptionWatchdogIntervalMsForTest - 1)
         expect(disposeCount).toBe(0)
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(1))
+        yield* advanceTimers(1)
 
         yield* Effect.promise(() =>
           expect(deliveredSink?.deliver(liveEvent())).rejects.toMatchObject({
@@ -782,7 +791,7 @@ describe('KitmanLiveSession', () => {
         expect(workspaceActors.length).toBe(subscribed)
 
         membershipError = new ForbiddenError('Workspace membership required')
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(LiveSubscriptionWatchdogIntervalMsForTest))
+        yield* advanceTimers(LiveSubscriptionWatchdogIntervalMsForTest)
         expect(workspaceActors.length).toBe(subscribed + 1)
         expect(disposeCount).toBe(1)
 
@@ -839,7 +848,7 @@ describe('KitmanLiveSession', () => {
         yield* Effect.promise(() => session.subscribeWeb({ scope: taskScope }, { deliverFrame: () => undefined }))
 
         membershipDefect = new Error('bug')
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(LiveSubscriptionWatchdogIntervalMsForTest))
+        yield* advanceTimers(LiveSubscriptionWatchdogIntervalMsForTest)
         expect(disposeCount).toBe(1)
       })
     )
@@ -909,6 +918,7 @@ describe('KitmanLiveSession', () => {
 
         // The session's one watchdog refreshes at the tick; a replay whose cached session went stale meanwhile
         // refreshes too, and waits for the watchdog's refresh to finish.
+        yield* settle
         const tick = vi.advanceTimersByTimeAsync(LiveSubscriptionWatchdogIntervalMsForTest)
 
         for (let attempt = 0; attempt < 10 && calls.sessionLookups < 4; attempt += 1) yield* Effect.yieldNow
@@ -1060,7 +1070,7 @@ describe('KitmanLiveSession', () => {
         expect(deliveryStarted).toBe(true)
 
         browserAuthSessions.splice(0, browserAuthSessions.length)
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(LiveSubscriptionWatchdogIntervalMsForTest))
+        yield* advanceTimers(LiveSubscriptionWatchdogIntervalMsForTest)
         expect(disposeCount).toBe(1)
         yield* Deferred.succeed(delivery, undefined)
         yield* Effect.promise(() => expect(deliveryPromise).resolves.toBeUndefined())
@@ -1188,17 +1198,17 @@ describe('KitmanLiveSession', () => {
           yield* Effect.promise(() => session.subscribeWeb({ scope: taskScope }, { deliverFrame: () => undefined }))
         const subscribed = calls.sessionLookups
 
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(LiveSubscriptionWatchdogIntervalMsForTest))
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(LiveSubscriptionWatchdogIntervalMsForTest))
+        yield* advanceTimers(LiveSubscriptionWatchdogIntervalMsForTest)
+        yield* advanceTimers(LiveSubscriptionWatchdogIntervalMsForTest)
         expect(calls.sessionLookups - subscribed).toBe(2)
         expect(disposed).toEqual([])
 
         browserAuthSessions.splice(0, browserAuthSessions.length)
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(LiveSubscriptionWatchdogIntervalMsForTest))
+        yield* advanceTimers(LiveSubscriptionWatchdogIntervalMsForTest)
         expect(calls.sessionLookups - subscribed).toBe(3)
         expect(disposed.toSorted()).toEqual(['shared-sub-1', 'shared-sub-2', 'shared-sub-3'])
 
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(LiveSubscriptionWatchdogIntervalMsForTest * 2))
+        yield* advanceTimers(LiveSubscriptionWatchdogIntervalMsForTest * 2)
         expect(calls.sessionLookups - subscribed).toBe(3)
       })
     )
@@ -1252,7 +1262,7 @@ describe('KitmanLiveSession', () => {
 
         expect(calls.sessionLookups).toBe(2)
         yield* Effect.promise(() => subscription.dispose())
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(10_000))
+        yield* advanceTimers(10_000)
         expect(calls.sessionLookups).toBe(2)
         expect(disposeCount).toBe(1)
       })
@@ -1319,7 +1329,7 @@ describe('KitmanLiveSession', () => {
         presence[Symbol.dispose]()
         yield* Effect.promise(() => durable.dispose())
         yield* Effect.promise(() => presence.dispose())
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(10_000))
+        yield* advanceTimers(10_000)
 
         expect(calls.sessionLookups).toBe(3)
         expect(durableDisposeCount).toBe(1)

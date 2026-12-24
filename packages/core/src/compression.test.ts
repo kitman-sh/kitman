@@ -195,6 +195,20 @@ describe('Compression', () => {
     })
   })
 
+  it.effect('round-trips bytes through brotli and records both calls', () =>
+    Effect.gen(function* () {
+      const { brotli } = yield* Compression
+      const content = new Uint8Array([0, 1, 128, 255])
+      const packed = yield* brotli.compress(content, { level: 4 })
+
+      expect(yield* brotli.decompress(packed)).toEqual(content)
+      expect(yield* (yield* CompressionCalls).calls).toMatchObject([
+        { format: 'brotli', operation: 'compress' },
+        { format: 'brotli', operation: 'decompress' }
+      ])
+    }).pipe(Effect.provide(Compression.layerTest))
+  )
+
   describe('gzip', () => {
     it.effect('fails an option zlib throws on with a CompressionError, not a defect', () =>
       Effect.gen(function* () {

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # container-closure: api
-ARG BUN_IMAGE=oven/bun@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d
+ARG BUN_IMAGE=oven/bun@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8
 # cc, not base: the secure-exec sidecar links libgcc.
 ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian12@sha256:e5d81ddde149641e2a9ba55be4545bc125c67de07508b03ba4c22e6eb0ded5aa
 # Only scripts/check-migrate-out.sh sets it.
@@ -9,6 +9,7 @@ ARG MIGRATE_BUILD_PLATFORM
 FROM scratch AS manifests
 WORKDIR /app
 COPY package.json bun.lock bunfig.toml tsconfig.base.json ./
+COPY patches patches
 COPY apps/api/package.json apps/api/package.json
 COPY apps/cli/package.json apps/cli/package.json
 COPY apps/mcp/package.json apps/mcp/package.json
@@ -59,36 +60,57 @@ ENTRYPOINT ["bun", "--watch", "apps/api/src/index.ts"]
 
 FROM dev AS test
 USER 0
+ENV NODE_ENV=test
 RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ignore-scripts
+# A test reads the root .gitattributes and merges with git.
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+COPY .gitattributes ./
+# scripts/test.ts, scripts/with-threads.ts and what they import.
+COPY scripts/test.ts scripts/test-plan.ts scripts/test-preload.ts scripts/test-workspaces.ts scripts/with-threads.ts scripts/thread-budget.ts scripts/script.ts scripts/
 RUN bun --filter @kitman/api test && bun --filter @kitman/api typecheck
 
-FROM --platform=$BUILDPLATFORM ${BUN_IMAGE} AS build
+# On the target platform, not $BUILDPLATFORM: bun compile does not cross-compile (ADR 0116). deps installed this
+# platform's optional packages, so the binary embeds its own secure-exec sidecar.
+# Not --disallow-code-generation-from-strings=strict: tried with Bun 1.5.0, the API exits at start-up with an EvalError
+# because Elysia compiles its handlers with new Function.
+FROM deps AS api-build
 ARG TARGETARCH
+COPY --from=source /app ./
+COPY scripts/compile-kitman.ts scripts/
+RUN case "${TARGETARCH}" in amd64) target=bun-linux-x64 ;; arm64) target=bun-linux-arm64 ;; *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; esac \
+  && ln -s /app/node_modules /tmp/node_modules && cd /tmp \
+  && bun /app/scripts/compile-kitman.ts /app/apps/api/src/index.ts "$target" /out/kitman-api --aot
+
+# The Runner cross-compiles every platform from the build host; it is never trimmed, so BUN_BE_BUN=1 keeps the Bun CLI.
+# Each is laid out by the start-ups a native Runner, compiled first, records.
+FROM --platform=$BUILDPLATFORM ${BUN_IMAGE} AS runner-build
 WORKDIR /app
 ENV BUN_CONFIG_NO_UPDATE_NOTIFIER=1 BUN_INSTALL_CACHE_DIR=/tmp/bun-cache CI=1
 COPY --from=manifests /app ./
 # Every platform's optional packages, so each binary below embeds its own secure-exec sidecar.
 RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ignore-scripts --os='*' --cpu='*'
 COPY --from=source /app ./
-COPY scripts/compile-kitman.ts scripts/
-RUN case "${TARGETARCH}" in amd64) target=bun-linux-x64 ;; arm64) target=bun-linux-arm64 ;; *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; esac \
-  && ln -s /app/node_modules /tmp/node_modules && cd /tmp \
-  && bun /app/scripts/compile-kitman.ts /app/apps/api/src/index.ts "$target" /out/kitman-api
+COPY scripts/compile-kitman.ts scripts/record-runner-bytecode-order.ts scripts/
 COPY --from=runner-source /app ./
 ARG KITMAN_VERSION=0.0.0-dev
 RUN printf 'export const kitmanVersion: string | undefined = "%s"\n' "$KITMAN_VERSION" > /app/apps/cli/src/kitman-version.ts \
-  && cd /tmp && for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do \
+  && cd /tmp \
+  && bun /app/scripts/compile-kitman.ts /app/apps/cli/src/index.ts "$(bun -p '"bun-" + process.platform + "-" + process.arch')" \
+    /tmp/recording/kitman --helper-scripts \
+  && order="$(bun /app/scripts/record-runner-bytecode-order.ts /tmp/recording/kitman /tmp/recording)" \
+  && for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do \
     bun /app/scripts/compile-kitman.ts /app/apps/cli/src/index.ts "bun-$(echo "$platform" | sed 's/amd64/x64/')" \
-      "/out/runner/kitman-${platform}" --helper-scripts || exit 1; \
+      "/out/runner/kitman-${platform}" --helper-scripts --bytecode-order="$order" || exit 1; \
   done \
+  && rm -r /tmp/recording \
   && cd /out/runner && sha256sum kitman-* > SHA256SUMS && echo "$KITMAN_VERSION" > VERSION
 
 FROM ${RUNTIME_IMAGE} AS runtime
 ARG KITMAN_VERSION=0.0.0-dev
 ARG KITMAN_COMMIT
 WORKDIR /app
-COPY --from=build --chown=1000:1000 /out/kitman-api /app/kitman-api
-COPY --from=build --chown=1000:1000 /out/runner /app/runner
+COPY --from=api-build --chown=1000:1000 /out/kitman-api /app/kitman-api
+COPY --from=runner-build --chown=1000:1000 /out/runner /app/runner
 ENV NODE_ENV=production KITMAN_RUNNER_BINARIES_DIR=/app/runner KITMAN_VERSION=${KITMAN_VERSION} KITMAN_COMMIT=${KITMAN_COMMIT}
 # Code Mode extracts its sandbox here; user 1000 has no home to cache it in.
 ENV XDG_CACHE_HOME=/tmp/cache
@@ -111,7 +133,7 @@ COPY kits kits
 RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ignore-scripts --filter @kitman/api --filter './kits/*' \
   && KITMAN_VERSION="$KITMAN_VERSION" bun apps/api/scripts/build-kits.ts \
   && for entry in packages/db/src/migrate.main.ts apps/api/scripts/store-kits.ts packages/application/src/rewrap-secrets.main.ts packages/application/src/redact-failure-summaries.main.ts; do \
-    bun build --target=bun --format=esm "$entry" --outfile="/out/${entry%.ts}.js" || exit 1; \
+    bun build --production --keep-names --target=bun --format=esm "$entry" --outfile="/out/${entry%.ts}.js" || exit 1; \
   done \
   && cp -r packages/db/drizzle /out/packages/db/drizzle \
   && cp -r apps/api/dist /out/apps/api/dist

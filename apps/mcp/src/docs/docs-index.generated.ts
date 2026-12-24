@@ -860,147 +860,147 @@ export const docsIndex: readonly DocSection[] = [
     "path": "sdk/loop/config#AgentInstructions",
     "title": "@kitman-sh/sdk/loop › AgentInstructions",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/config.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/config.d.ts",
     "text": "```ts\n/** Agent instructions inline, or a Markdown file in the Kit's repository, read at build. */\nexport type AgentInstructions = string | { readonly file: string }\n```"
   },
   {
     "path": "sdk/loop/config#AgentConfig",
     "title": "@kitman-sh/sdk/loop › AgentConfig",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/config.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/config.d.ts",
     "text": "```ts\nexport type AgentConfig = {\n  /** The Agent this one extends. */\n  readonly extends?: string\n  readonly instructions?: AgentInstructions\n  /** Semantic routing role for dynamic model selection. */\n  readonly role?: RoutingRole\n  /** Inherent work domain for dynamic model selection. */\n  readonly domain?: WorkDomain\n  readonly harness?: string\n  readonly model?: string\n  /** How hard its harness thinks; a harness without the control ignores it. */\n  readonly effort?: 'low' | 'medium' | 'high' | 'xhigh'\n  /**\n   * Harnesses to launch on, in order, when a Runner does not offer this one. A fallback with no effort uses this\n   * Agent's; one with no model uses the Harness's own, not this Agent's.\n   */\n  readonly fallbacks?: readonly {\n    readonly harness: string\n    readonly model?: string\n    readonly effort?: 'low' | 'medium' | 'high' | 'xhigh'\n  }[]\n  /** Tools its Steps get beyond the base ones; a list replaces an inherited one and `[]` clears it. */\n  readonly tools?: readonly ('web' | 'subagents' | 'artifacts' | 'browser')[]\n  /** The skills its Steps list; the Run's other Kit skills are loaded by name. A list replaces, `[]` clears. */\n  readonly skills?: readonly string[]\n  /** Hosts its sandboxed Steps may reach beyond the defaults, or `open` for an Agent that browses. */\n  readonly network?: { readonly hosts: readonly string[] } | 'open'\n  /** Runs its Steps only on Runners that run agents in docker, for services or a team image. */\n  readonly sandbox?: 'docker'\n}\n```"
   },
   {
     "path": "sdk/loop/config#KitSetupConfig",
     "title": "@kitman-sh/sdk/loop › KitSetupConfig",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/config.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/config.d.ts",
     "text": "```ts\n/**\n * What the Kit's agents get. Each skill and plugin comes from a local path in the Kit, a git repository or an npm\n * package, and `instructions` is a Markdown file in the Kit; the build copies them all in.\n */\nexport type KitSetupConfig = KitSetup\n```"
   },
   {
     "path": "sdk/loop/config#KitLoop",
     "title": "@kitman-sh/sdk/loop › KitLoop",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/config.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/config.d.ts",
     "text": "```ts\nexport type KitLoop = LoopDefinition<unknown, unknown, unknown>\n```"
   },
   {
     "path": "sdk/loop/config#KitConfig",
     "title": "@kitman-sh/sdk/loop › KitConfig",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/config.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/config.d.ts",
     "text": "```ts\n/** A Kit's `kitman.config.ts` default export. */\nexport type KitConfig = {\n  readonly loops: readonly KitLoop[]\n  readonly agents?: { readonly [id: string]: AgentConfig }\n  readonly schedules?: { readonly [key: string]: ScheduleDeclaration }\n  readonly setup?: KitSetupConfig\n  readonly extends?: readonly KitConfig[]\n}\n```"
   },
   {
     "path": "sdk/loop/config#defineKit",
     "title": "@kitman-sh/sdk/loop › defineKit",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/config.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/config.d.ts",
     "text": "```ts\n/** Declares a Kit: its Loops, its Agents keyed by id, the setup its agents get, and the Kits it extends. */\nexport const defineKit = <const L extends readonly unknown[] = []>(config: {\n  readonly loops?: L & Loops<L>\n  readonly agents?: { readonly [id: string]: AgentConfig }\n  /** Recurring starts of a Loop, keyed; only the Kit a repository deploys may declare them. */\n  readonly schedules?: { readonly [key: string]: ScheduleDeclaration }\n  readonly setup?: KitSetupConfig\n  /**\n   * Imported Kits this one builds in, like Nuxt layers: this Kit's entries replace theirs by name, and an earlier\n   * entry's replace a later one's.\n   */\n  readonly extends?: readonly KitConfig[]\n}): KitConfig =>\n  // SAFETY: each Loop only ever receives values its own schemas decoded, so its type arguments can be erased.\n  ({ ...config, loops: config.loops ?? [] }) as KitConfig\n```"
   },
   {
     "path": "sdk/loop/define#LoopCapability",
     "title": "@kitman-sh/sdk/loop › LoopCapability",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/define.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/define.d.ts",
     "text": "```ts\n/** What a Loop's program may ask Kitman for; the control plane checks each request against them. */\nexport type LoopCapability = (typeof LoopCapabilities)[number]\n```"
   },
   {
     "path": "sdk/loop/define#LoopOutcome",
     "title": "@kitman-sh/sdk/loop › LoopOutcome",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/define.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/define.d.ts",
     "text": "```ts\nexport const LoopOutcome = Schema.Literals([\n  'feature',\n  'bug',\n  'refactor',\n  'investigation',\n  'docs',\n  'migration',\n  'performance'\n])\n```\n\n```ts\nexport type LoopOutcome = typeof LoopOutcome.Type\n```"
   },
   {
     "path": "sdk/loop/define#LoopCheckout",
     "title": "@kitman-sh/sdk/loop › LoopCheckout",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/define.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/define.d.ts",
     "text": "```ts\nexport type LoopCheckout = 'none' | 'read' | 'write'\n```"
   },
   {
     "path": "sdk/loop/define#EventFilter",
     "title": "@kitman-sh/sdk/loop › EventFilter",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/define.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/define.d.ts",
     "text": "```ts\n/** Matched by the control plane against Event payload paths: a value, or any of several. */\nexport type EventFilter = { readonly [path: string]: EventFilterValue | readonly EventFilterValue[] }\n```"
   },
   {
     "path": "sdk/loop/define#WhenClause",
     "title": "@kitman-sh/sdk/loop › WhenClause",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/define.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/define.d.ts",
     "text": "```ts\n/**\n * Starts a Run on a matching Event, binding Event payload paths into the Loop Input. `values` are Input fields every\n * such Run gets, so the Kit that declares the Loop for a Team sets them for that Team.\n */\nexport type WhenClause = {\n  /**\n   * Kebab-case and unique in its Loop, such as `milestone-done`; settings for this clause name it. Left out, it is the\n   * Event type in kebab-case, which a Loop with two clauses of one Event type must not leave to both.\n   */\n  readonly name?: string\n  readonly event: string\n  readonly filter?: EventFilter\n  readonly input: { readonly [inputField: string]: string }\n  readonly values?: { readonly [inputField: string]: Schema.Json }\n  /** Starts no Run in a Team until the Team turns it on. */\n  readonly optIn?: boolean\n  /** What a Team gets when it turns it on, in a sentence. */\n  readonly description?: string\n}\n```"
   },
   {
     "path": "sdk/loop/define#LoopOffer",
     "title": "@kitman-sh/sdk/loop › LoopOffer",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/define.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/define.d.ts",
     "text": "```ts\n/**\n * A Loop the settled Run offers to start, with the Run's Input fields it declares. With `from`, the offer is built from\n * the Output: it shows only when the Output has that field, an object whose fields are given to the offered Loop too.\n */\nexport type LoopOffer = { readonly id: string; readonly title: string; readonly loop: string; readonly from?: string }\n```"
   },
   {
     "path": "sdk/loop/define#LoopServices",
     "title": "@kitman-sh/sdk/loop › LoopServices",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/define.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/define.d.ts",
     "text": "```ts\n/** The services a Loop's program runs with; a Runner or `testLoop` provides them. */\nexport type LoopServices =\n  | LoopRun\n  | LoopRunContext\n  | LoopHost\n  | HostStepServices<KitmanHostStep>\n  | WorkflowEngine.WorkflowEngine\n  | WorkflowEngine.WorkflowInstance\n```"
   },
   {
     "path": "sdk/loop/define#LoopSchema",
     "title": "@kitman-sh/sdk/loop › LoopSchema",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/define.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/define.d.ts",
     "text": "```ts\n/** A schema a Loop can decode and encode with no services. */\nexport type LoopSchema<T> = Schema.Codec<T, unknown>\n```"
   },
   {
     "path": "sdk/loop/define#LoopDefinition",
     "title": "@kitman-sh/sdk/loop › LoopDefinition",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/define.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/define.d.ts",
     "text": "```ts\nexport type LoopDefinition<In, Out, E> = {\n  readonly id: string\n  readonly title: string\n  /** Semver, shown under the title: bump major for a changed input, output or behaviour people rely on. */\n  readonly version?: string\n  /** What the Loop does, in one line of at most 160 characters, shown where a person picks a Loop. */\n  readonly description?: string\n  readonly input: LoopSchema<In>\n  readonly output: LoopSchema<Out>\n  readonly outcome?: LoopOutcome\n  /**\n   * What a top-level Run is held to: `task` takes the goal and done-when list from the Run's Task; otherwise the\n   * declared non-blank goal and list. Left out, the goal is `Run the <id> Loop`.\n   */\n  readonly intent?: 'task' | { readonly goal: string; readonly doneWhen?: readonly string[] }\n  /**\n   * Whenever the Loop's own review judged the Task's scope, its Output holds that review's scope, unchanged, as `scope`\n   * and the head the Run delivered as `revision`. Only beside `intent: 'task'`.\n   */\n  readonly reviewsScope?: boolean\n  /**\n   * The role it plays, whose powers the control plane gives any Loop that declares it: `review` approves a\n   * ChangeRequest's head, is reused and covers a fix, as Kitman's Review does; `release` delivers a Project, as\n   * Kitman's Release does. Its Input and Output carry the role's fields, such as `ReviewRoleInput` and\n   * `ReviewRoleOutput`.\n   */\n  readonly role?: LoopRole\n  /** Agent ids by the Loop's own name for each, which `agent` takes. */\n  readonly agents: { readonly [role: string]: string }\n  readonly checkout: LoopCheckout\n  readonly when?: readonly WhenClause[]\n  readonly offers?: readonly LoopOffer[]\n  readonly capabilities: readonly LoopCapability[]\n  /**\n   * The Loops it runs as Child Runs with `call`. A Child Run is granted no more than its parent, so the manifest\n   * declares their capabilities, and `call`, besides the Loop's own.\n   */\n  readonly calls?: () => readonly CalledLoop[]\n  /** What it grants the Loops it calls by id, which `calls` cannot name; not counted as its own. */\n  readonly lends?: readonly LoopCapability[]\n  /** The Secrets the program reads with `Config.Redacted`, and an agent Step may put into a Step's sandbox. */\n  readonly secrets?: readonly string[]\n  /**\n   * The hosts the program calls besides Kitman, or `open` for any; a shared Runner refuses the rest. An `open` Loop\n   * runs only on a Runner with `docker`, or a personal Runner.\n   */\n  readonly network?: { readonly hosts: readonly string[] } | 'open'\n  /** A Schedule a Workspace can turn on in one click; off until someone does. */\n  readonly schedule?: { readonly rule: ScheduleRule; readonly timezone: string }\n  readonly run: (input: In) => Effect.Effect<Out, E, LoopServices>\n  /** Replaces defined Steps wherever `run` calls them, as `green.layer(run)` gives; a fork keeps the rest. */\n  readonly provide?: Layer.Layer<never> | readonly Layer.Layer<never>[]\n  /** Scripts a build runs twice, the second time from the journal; not part of the manifest. */\n  readonly checks?: readonly LoopCheck[]\n}\n```"
   },
   {
     "path": "sdk/loop/define#CalledLoop",
     "title": "@kitman-sh/sdk/loop › CalledLoop",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/define.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/define.d.ts",
     "text": "```ts\n/** What a parent needs of a Loop it calls. A function, so Loops that call each other can name each other. */\nexport type CalledLoop = {\n  readonly capabilities: readonly LoopCapability[]\n  readonly calls?: () => readonly CalledLoop[]\n  readonly lends?: readonly LoopCapability[]\n}\n```"
   },
   {
     "path": "sdk/loop/define#capabilitiesOf",
     "title": "@kitman-sh/sdk/loop › capabilitiesOf",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/define.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/define.d.ts",
     "text": "```ts\n/** A Loop's own capabilities, and those of every Loop it calls, however deep. */\nexport const capabilitiesOf = (loop: CalledLoop): readonly LoopCapability[] => {\n  const seen = new Set<CalledLoop>()\n  const granted = new Set<LoopCapability>()\n\n  const visit = (current: CalledLoop) => {\n    if (seen.has(current)) return\n    seen.add(current)\n\n    for (const capability of [...current.capabilities, ...(current.lends ?? [])]) granted.add(capability)\n\n    const called = current.calls?.() ?? []\n\n    if (called.length > 0 || (current.lends ?? []).length > 0) granted.add('call')\n\n    for (const child of called) visit(child)\n  }\n\n  visit(loop)\n\n  return [...granted]\n}\n```"
   },
   {
     "path": "sdk/loop/define#defineLoop",
     "title": "@kitman-sh/sdk/loop › defineLoop",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/define.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/define.d.ts",
     "text": "```ts\n/** A Loop module's default export. The definition keeps its shape, so a fork spreads it. */\nexport const defineLoop = <In, Out, E>(definition: LoopDefinition<In, Out, E>): LoopDefinition<In, Out, E> => definition\n```"
   },
   {
     "path": "sdk/loop/define#ManifestInvalid",
     "title": "@kitman-sh/sdk/loop › ManifestInvalid",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/define.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/define.d.ts",
     "text": "```ts\nexport class ManifestInvalid extends Schema.TaggedError<ManifestInvalid>()('ManifestInvalid', {\n  loop: Schema.String,\n  message: Schema.String\n}) {}\n```"
   },
   {
     "path": "sdk/loop/define#jsonSchemaOf",
     "title": "@kitman-sh/sdk/loop › jsonSchemaOf",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/define.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/define.d.ts",
     "text": "```ts\nexport const jsonSchemaOf = (loop: string, schema: Schema.Top) =>\n  Effect.try({\n    try: () => Schema.toJsonSchemaDocument(schema),\n    catch: error => new ManifestInvalid({ loop, message: `Schema has no JSON Schema: ${String(error)}` })\n  }).pipe(\n    Effect.flatMap(document =>\n      Schema.decodeUnknownEffect(JsonObjectSchema)({ ...document.schema, $defs: document.definitions }).pipe(\n        Effect.mapError(error => new ManifestInvalid({ loop, message: error.message }))\n      )\n    )\n  )\n```"
   },
   {
     "path": "sdk/loop/define#loopManifest",
     "title": "@kitman-sh/sdk/loop › loopManifest",
     "level": 2,
-    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/define.d.ts",
+    "link": "https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/define.d.ts",
     "text": "```ts\n/** The data the control plane reads from a Loop, made without calling `run`. */\nexport const loopManifest = <In, Out, E>(\n  definition: LoopDefinition<In, Out, E>\n): Effect.Effect<LoopManifest, ManifestInvalid> =>\n  Effect.gen(function* () {\n    yield* declarationsAreData(definition)\n\n    if (definition.version !== undefined && !Schema.is(LoopVersion)(definition.version))\n      return yield* new ManifestInvalid({\n        loop: definition.id,\n        message: `version \"${String(definition.version)}\" is not semver, such as 2.0.0`\n      })\n\n    if (definition.description !== undefined && !Schema.is(LoopDescription)(definition.description))\n      return yield* new ManifestInvalid({\n        loop: definition.id,\n        message: 'description must be one line of 1 to 160 characters'\n      })\n\n    const intent = yield* declaredIntent(definition)\n\n    const input = yield* jsonSchemaOf(definition.id, definition.input)\n    const output = yield* jsonSchemaOf(definition.id, definition.output)\n\n    if (definition.role !== undefined) yield* carriesRole(definition.id, definition.role, { input, output })\n\n    if (definition.reviewsScope !== undefined) yield* holdsReviewedScope(definition, intent, output)\n\n    return {\n      id: definition.id,\n      title: definition.title,\n      ...(definition.version === undefined ? undefined : { version: definition.version }),\n      ...(definition.description === undefined ? undefined : { description: definition.description }),\n      input,\n      output,\n      ...(definition.outcome === undefined ? undefined : { outcome: definition.outcome }),\n      ...(definition.role === undefined ? undefined : { role: definition.role }),\n      intent,\n      ...(definition.reviewsScope === undefined ? undefined : { reviewsScope: definition.reviewsScope }),\n      agents: definition.agents,\n      checkout: definition.checkout,\n      when: yield* namedWhenClauses(definition.id, definition.when ?? []),\n      offers: definition.offers ?? [],\n      capabilities: capabilitiesOf(definition),\n      ...((definition.calls?.() ?? []).length === 0 && (definition.lends ?? []).length === 0\n        ? undefined\n        : { ownCapabilities: definition.capabilities }),\n      ...(definition.secrets === undefined ? undefined : { secrets: definition.secrets }),\n      ...(definition.network === undefined ? undefined : { network: definition.network }),\n      ...(definition.schedule === undefined ? undefined : { schedule: definition.schedule })\n    }\n  })\n```"
   }
 ]

@@ -1892,7 +1892,10 @@ contract('Claiming the oldest Run first', () => {
       const shepherd = yield* run(openRun(space, hoursAgo(1), { input: { changeRequestId: 'change-request-1' } }))
       const going = yield* run(openRun(space, hoursAgo(0.5)))
 
-      for (const runId of [normal, urgent, shepherd]) yield* run(orchestrate(space, runId))
+      const queuedAt = wallClockMillis()
+
+      for (const [index, runId] of [normal, urgent, shepherd].entries())
+        yield* run(orchestrate(space, runId, space.teamId, toDate(queuedAt - (2 - index) * 5_000)))
       const step = yield* run(agentStep(space, going))
 
       const queued = (runId: string) =>

@@ -43,7 +43,7 @@ export const parseTestSummary = (output: string) => {
       continue
     }
 
-    const count = /\btest(?::|:ci-job\s*\|)\s+(\d+) (pass|fail|skip|todo)$/.exec(line)
+    const count = /\btest(?::|:(?:ci-job|runners)\s*\|)\s+(\d+) (pass|fail|skip|todo)$/.exec(line)
 
     if (count !== null) {
       addCounts('bun_tests')

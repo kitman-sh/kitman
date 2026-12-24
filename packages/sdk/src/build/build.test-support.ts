@@ -100,6 +100,7 @@ export const runBundle = (bundle: Uint8Array, loop: string) =>
         cwd: directory,
         env: {
           PATH: yield* Config.String('PATH'),
+          NODE_ENV: 'development',
           KITMAN_LOOP_ID: loop,
           KITMAN_API_URL: `http://127.0.0.1:${listening.port}`,
           KITMAN_PROGRAM_CREDENTIAL: 'program-credential'

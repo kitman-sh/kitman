@@ -9,8 +9,8 @@
   },
   "scripts": {
     "build": "tsc --noEmit",
-    "typecheck": "bun ../../scripts/with-threads.ts bun check --no-script",
-    "test": "vitest run"
+    "typecheck": "bun ../../scripts/with-threads.ts bun check -i --no-script",
+    "test": "BUN_OPTIONS=--no-env-file bun ../../scripts/test.ts ."
   },
   "dependencies": {
     "@effect/sql-pg": "4.1.2",

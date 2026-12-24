@@ -21,7 +21,7 @@ POSTGRES_URL=postgres://kitman:kitman@localhost:5432/kitman bun run test
 
 `docker compose up -d postgres` starts a database for the tests. They drop tables, so never point `POSTGRES_URL` at one you care about.
 
-The [development guide](docs/agents/development.md) covers package boundaries, generated contracts and the formatter: format with `bun run format` (oxfmt), never prettier.
+The [development guide](docs/agents/development.md) covers package boundaries, generated contracts and the formatter: format with `bun run format` (`bun fmt`), never prettier.
 
 ## Security issues
 

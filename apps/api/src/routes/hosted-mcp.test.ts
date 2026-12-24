@@ -791,7 +791,7 @@ describe('Hosted MCP route', { timeout: 30_000 }, () => {
         )
 
         const server = yield* Effect.acquireRelease(
-          Effect.sync(() => Bun.serve({ port: 0, fetch: request => app.handle(request) })),
+          Effect.sync(() => Bun.serve({ development: false, port: 0, fetch: request => app.handle(request) })),
           server => Effect.promise(() => server.stop(true))
         )
 

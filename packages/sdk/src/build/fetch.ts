@@ -1,4 +1,6 @@
+import { Compression } from '@kitman/core/compression'
 import { Packument, tarballMatches } from '@kitman/core/npm-registry'
+import { scanTar } from '@kitman/core/tar'
 import * as Config from 'effect/Config'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -10,6 +12,7 @@ import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import * as HttpClient from 'effect/http/HttpClient'
 import * as HttpClientResponse from 'effect/http/HttpClientResponse'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import { planExtraction } from './tar-extraction'
 
 export class DeclarationsInvalid extends Schema.TaggedError<DeclarationsInvalid>()('DeclarationsInvalid', {
   reason: Schema.String
@@ -117,11 +120,92 @@ export const fetchGit = (declared: GitLocation, what: string) =>
     return checkout
   })
 
+/** Makes the directory `names` lead to under `root`; false, going no further, where a link is on the way. */
+const makeRealDirectory = (root: string, names: readonly string[]) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+
+    let directory = root
+
+    for (const name of names) {
+      directory = path.join(directory, name)
+      yield* fs.makeDirectory(directory, { recursive: true })
+
+      if ((yield* fs.realPath(directory)) !== directory) return false
+    }
+
+    return true
+  })
+
+/** Removes what a link replaces: a file, a link or an empty directory. */
+const makeWay = (file: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+
+    const isEmptyDirectory = yield* fs.readDirectory(file).pipe(
+      Effect.map(names => names.length === 0),
+      Effect.orElseSucceed(() => false)
+    )
+
+    yield* fs.remove(file, { force: true, recursive: isEmptyDirectory })
+  })
+
+/** `invalid` names an archive that does not extract. */
+const extractTarball = <E>(tarball: Uint8Array, directory: string, what: string, invalid: (reason: string) => E) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const compression = yield* Compression
+    const tar = yield* compression.gzip.decompress(tarball).pipe(Effect.mapError(error => invalid(error.message)))
+    const entries = scanTar(tar, { verifyChecksums: true })
+
+    if (entries === undefined) return yield* Effect.fail(invalid('a tar header is invalid'))
+
+    const plan = planExtraction(entries)
+
+    if ('escaping' in plan)
+      return yield* new DeclarationsInvalid({ reason: `${what}: ${plan.escaping} links outside its source` })
+
+    if ('blocked' in plan) return yield* Effect.fail(invalid(`${plan.blocked}: ${plan.reason}`))
+
+    const root = yield* fs.realPath(directory).pipe(Effect.mapError(error => invalid(error.message)))
+
+    for (const step of plan.steps) {
+      if (step.kind === 'files') {
+        yield* Effect.tryPromise({
+          try: () => new Bun.Archive(tar.subarray(step.start, step.end)).extract(root),
+          catch: error => invalid(error instanceof Error ? error.message : String(error))
+        })
+        continue
+      }
+
+      const file = path.join(root, step.path)
+
+      const unmade = (error: { readonly message: string }) => invalid(`${step.path.slice(1)}: ${error.message}`)
+      const isReal = yield* makeRealDirectory(root, step.path.split('/').slice(1, -1)).pipe(Effect.mapError(unmade))
+
+      if (!isReal) return yield* Effect.fail(unmade({ message: 'a link stands in for its directory' }))
+
+      yield* Effect.gen(function* () {
+        if (step.kind === 'remove') return yield* fs.remove(file)
+
+        if (step.kind === 'hardlink') {
+          yield* fs.stat(path.join(root, step.target))
+
+          if (step.target === step.path) return
+        }
+
+        yield* makeWay(file)
+        yield* step.kind === 'symlink' ? fs.symlink(step.target, file) : fs.link(path.join(root, step.target), file)
+      }).pipe(Effect.mapError(unmade))
+    }
+  }).pipe(Effect.provide(Compression.layer))
+
 /** An npm package's files at the exact version or dist-tag `wanted`, its tarball checked against npm's integrity. */
 export const fetchNpm = (name: string, wanted: string, what: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const path = yield* Path.Path
 
     const registry = yield* Config.String('NPM_CONFIG_REGISTRY').pipe(
       Config.withDefault('https://registry.npmjs.org'),
@@ -152,10 +236,7 @@ export const fetchNpm = (name: string, wanted: string, what: string) =>
 
     const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-npm-' })
 
-    yield* fs.writeFile(path.join(directory, 'package.tgz'), tarball).pipe(Effect.orDie)
-    const extracted = yield* run('tar', ['-xzf', 'package.tgz'], directory)
-
-    if (!extracted.ok) return yield* failed(`the tarball does not extract: ${failure(extracted)}`)
+    yield* extractTarball(tarball, directory, what, reason => failed(`the tarball does not extract: ${reason}`))
 
     return yield* confined(directory, 'package', what)
   }).pipe(Effect.provide(FetchHttpClient.layer))

@@ -78,6 +78,10 @@ export default defineNuxtConfig({
 
   compatibilityDate: '2024-07-11',
 
+  // .vue files stay on scripts/vue-tsc.cjs, not `bun check --runExternalCode` with @golar/vue as a contentMappers entry:
+  // @golar/vue 0.1.11 declares no `typescript.contentMapper` in its package.json, so Bun 1.5.0 refuses it (TS18078),
+  // types every .vue import from app/vue-shim.d.ts, and misses type errors in both script setup and templates.
+
   hooks: {
     'build:done': () => {
       const result = verifyBrowserImportBoundary(undefined, {

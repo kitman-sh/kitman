@@ -1,19 +1,36 @@
-import { acceptsGzip } from '@kitman/core/accept-encoding'
+import { negotiateEncoding } from '@kitman/core/accept-encoding'
 import { Compression } from '@kitman/core/compression'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import * as Effect from 'effect/Effect'
 
-const gzipped = (text: string) =>
+const offered = ['zstd', 'br', 'gzip'] as const
+
+type Encoding = (typeof offered)[number]
+
+const compressed = (text: string, encoding: Encoding) =>
   Effect.runPromise(
     Effect.gen(function* () {
-      return yield* (yield* Compression).gzip.compress(new TextEncoder().encode(text))
+      const compression = yield* Compression
+      const bytes = new TextEncoder().encode(text)
+
+      switch (encoding) {
+        case 'zstd':
+          return yield* compression.zstd.compress(bytes, { level: 3 })
+        case 'br':
+          return yield* compression.brotli.compress(bytes, { level: 4 })
+        case 'gzip':
+          return yield* compression.gzip.compress(bytes)
+      }
     }).pipe(Effect.provide(Compression.layer))
   )
 
-/** Below this, gzip's framing costs about what it saves. */
+/** Below this, compression's framing costs about what it saves. */
 const MinCompressedLength = 1_024
 
-/** Gzips server-rendered pages, since nothing in front of the web server compresses; assets are precompressed at build. */
+/**
+ * Compresses server-rendered pages with the best coding the client accepts, since nothing in front of the web server
+ * compresses; assets are precompressed at build.
+ */
 export default defineNitroPlugin(nitroApp => {
   nitroApp.hooks.hook('render:response', async (response, { event }) => {
     if (!RuntimeType.isString(response.body) || response.body.length < MinCompressedLength) return
@@ -21,14 +38,16 @@ export default defineNitroPlugin(nitroApp => {
     // Nuxt's error handler fetches this render and reads it as text before sending it on.
     if (event.context?.nuxt?.['~rendering-error']) return
 
-    if (!acceptsGzip(getRequestHeader(event, 'accept-encoding'))) return
+    const encoding = negotiateEncoding(getRequestHeader(event, 'accept-encoding'), offered)
+
+    if (!encoding) return
 
     const vary = response.headers?.vary
 
-    response.body = await gzipped(response.body)
+    response.body = await compressed(response.body, encoding)
     response.headers = {
       ...response.headers,
-      'content-encoding': 'gzip',
+      'content-encoding': encoding,
       vary: vary === undefined ? 'accept-encoding' : `${vary}, accept-encoding`
     }
   })

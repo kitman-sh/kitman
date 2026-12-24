@@ -339,8 +339,9 @@ export const systemdScopes: Effect.Effect<
           .filter(unit => unit.endsWith('.scope'))
 
         const pids = yield* Effect.forEach(units, unit =>
-          Effect.flatMap(systemd('systemctl', ['--user', 'show', '--property=ControlGroup', '--value', unit]), cgroup =>
-            cgroup.trim() === '' ? Effect.succeed([]) : cgroupProcesses(cgroup.trim())
+          Effect.flatMap(
+            systemd('systemctl', ['--user', 'show', '--property=ControlGroup', '--value', unit]),
+            cgroup => (cgroup.trim() === '' ? Effect.succeed([]) : cgroupProcesses(cgroup.trim()))
           )
         )
 

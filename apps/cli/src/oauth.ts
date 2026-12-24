@@ -138,6 +138,7 @@ export function startLoopbackServer(input: { state: string; timeout?: `${number}
     const server = yield* Effect.acquireRelease(
       Effect.sync(() =>
         Bun.serve({
+          development: false,
           hostname: '127.0.0.1',
           port: 0,
           fetch(request) {

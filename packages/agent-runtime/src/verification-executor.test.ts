@@ -755,6 +755,10 @@ for (; at < args.length; at++) {
   if (process.env[name] !== undefined) env[name] = process.env[name]
 }
 const ran = Bun.spawnSync(['sh', '-c', args.at(-1)], { env, stdout: 'inherit', stderr: 'inherit' })
+if (ran.exitCode === null) {
+  console.error(\`command terminated by signal \${ran.signalCode ?? 'unknown'}\`)
+  process.exit(1)
+}
 process.exit(ran.exitCode)
 `
 

@@ -20,7 +20,7 @@
   },
   "scripts": {
     "build": "tsc --noEmit",
-    "typecheck": "bun ../../scripts/with-threads.ts bun check --no-script",
+    "typecheck": "bun ../../scripts/with-threads.ts bun check -i --no-script",
     "test": "vitest run",
     "db:generate": "bun --bun drizzle-kit generate --config drizzle.config.ts",
     "db:migrate": "bun src/migrate.main.ts",

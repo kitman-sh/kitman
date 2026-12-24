@@ -35,7 +35,8 @@ const writeExecutable = (file: string, text: string) =>
 /** Runs the tests `command` names; a filter that matches none exits 0 under vitest, so how many passed counts too. */
 const expectPasses = (command: string[], passed: RegExp, atLeast: number, env: Record<string, string> = {}) => {
   const ran = Bun.spawnSync(command, { cwd: root, env: { ...callerEnv, NO_COLOR: '1', ...env } })
-  const output = `${ran.stdout.toString()}\n${ran.stderr.toString()}`
+  const signal = ran.exitCode === null ? `\nsignal: ${ran.signalCode ?? 'unknown'}` : ''
+  const output = `${ran.stdout.toString()}\n${ran.stderr.toString()}${signal}`
 
   expect(ran.exitCode, output).toBe(0)
   expect(Number(passed.exec(output)?.[1] ?? 0), output).toBeGreaterThanOrEqual(atLeast)

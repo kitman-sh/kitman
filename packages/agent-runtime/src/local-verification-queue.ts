@@ -721,7 +721,7 @@ export const startLocalVerificationQueueServer = (options: {
 
     const server = yield* Effect.acquireRelease(
       Effect.try({
-        try: () => Bun.serve({ hostname: '127.0.0.1', port: 0, fetch }),
+        try: () => Bun.serve({ development: false, hostname: '127.0.0.1', port: 0, fetch }),
         catch: error => startFailure(error instanceof Error ? error : String(error))
       }),
       started => Effect.sync(() => void started.stop(true))
@@ -754,7 +754,7 @@ export const startLocalVerificationQueueServer = (options: {
           Effect.acquireRelease(
             Effect.try({
               try: () => {
-                const served = Bun.serve({ unix: path, fetch })
+                const served = Bun.serve({ development: false, unix: path, fetch })
 
                 // Restrict to owner read/write so other local users cannot connect to the Runner's queue socket.
                 chmodSync(path, 0o600)

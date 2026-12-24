@@ -89,6 +89,8 @@ export type KitOverride = {
   readonly replaced: string
 }
 
+const runtimeNodeEnv = '--define=process.env.NODE_ENV:process.env.NODE_ENV'
+
 const RepositoryText = Schema.Union([Schema.String, Schema.Struct({ file: Schema.String })])
 
 const ConfigAgents = Schema.Record(
@@ -398,7 +400,7 @@ const kitModules = (root: string) =>
         visited.add(file)
 
         // Transpiled, so imports erased with their types are not followed.
-        const transpiled = yield* run('bun', ['build', '--no-bundle', file], root).pipe(
+        const transpiled = yield* run('bun', ['build', '--no-bundle', runtimeNodeEnv, file], root).pipe(
           Effect.map(result => (result.ok ? result.stdout : '')),
           Effect.orElseSucceed(() => '')
         )
@@ -543,7 +545,11 @@ export const buildKit = (
     const out = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-kit-' })
     const bundleFile = path.join(out, 'bundle.js')
 
-    const bundled = yield* run('bun', ['build', entry, '--target=bun', '--format=esm', '--outfile', bundleFile], root)
+    const bundled = yield* run(
+      'bun',
+      ['build', entry, runtimeNodeEnv, '--target=bun', '--format=esm', '--outfile', bundleFile],
+      root
+    )
 
     if (!bundled.ok)
       return yield* failure(bundled).includes('"defineConfig"')

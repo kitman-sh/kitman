@@ -219,8 +219,8 @@ export function runnerSettingsSavedStatus(
 
   const limited = RunnerSettingNames.filter(setting => setting !== 'priority' && neverApplied(setting)).map(label)
 
-  const atHeartbeat = (['concurrency', 'verificationConcurrency', 'priority', 'checkHosts'] as const).flatMap(setting =>
-    neverApplied(setting) ? [] : [label(setting)]
+  const atHeartbeat = (['concurrency', 'verificationConcurrency', 'priority', 'checkHosts'] as const).flatMap(
+    setting => (neverApplied(setting) ? [] : [label(setting)])
   )
 
   return [

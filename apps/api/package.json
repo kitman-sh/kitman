@@ -6,10 +6,9 @@
     "generate:code-mode-contracts": "bun scripts/generate-code-mode-contracts.ts",
     "dev": "bun --watch src/index.ts",
     "build": "tsc --noEmit",
-    "typecheck": "bun ../../scripts/with-threads.ts bun check --no-script",
-    "test": "bun scripts/generate-code-mode-contracts.ts --check && vitest run",
-    "test:bun": "../../scripts/bun-test.sh api-bun ./src/routes/provider-webhooks.bun_test.ts",
-    "test:postgres": "bun scripts/generate-code-mode-contracts.ts --check && vitest run --no-file-parallelism"
+    "typecheck": "bun ../../scripts/with-threads.ts bun check -i --no-script",
+    "test": "bun scripts/generate-code-mode-contracts.ts --check && BUN_OPTIONS=--no-env-file bun ../../scripts/test.ts .",
+    "test:postgres": "bun scripts/generate-code-mode-contracts.ts --check && BUN_OPTIONS=--no-env-file bun ../../scripts/test.ts . --parallel=1"
   },
   "dependencies": {
     "@better-auth/agent-auth": "^0.6.2",

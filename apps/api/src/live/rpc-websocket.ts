@@ -13,13 +13,27 @@ import * as Scope from 'effect/Scope'
 import { RpcSerialization, RpcServer } from 'effect/rpc'
 import type { FromClientEncoded, FromServerEncoded, RequestEncoded } from 'effect/rpc/RpcMessage'
 
+// Elysia 1.4.31 omits Bun 1.5.0's read controls from its raw socket declaration.
+declare module 'elysia/ws/bun' {
+  interface ServerWebSocket<T> {
+    pause(): void
+    resume(): void
+  }
+}
+
 /** Periodic WebSocket control-frame ping interval, well below Cloudflare Tunnel's 100 s idle timeout. */
 export const DefaultWebSocketPingIntervalMs = 25_000
+
+const PauseAtPendingMessages = 64
+
+const ResumeAtPendingMessages = 16
 
 type RawWebSocket = {
   /** Bun's: 0 when the message was dropped, as it is once the client has stopped reading 16 MB ago. */
   readonly send: (message: string) => number
   readonly close: (code?: number, reason?: string) => void
+  readonly pause: () => void
+  readonly resume: () => void
   readonly ping?: (data?: string | Uint8Array) => number
 }
 
@@ -30,6 +44,8 @@ type ElysiaWebSocket = {
 
 type Client = {
   readonly id: number
+  pending: number
+  paused: boolean
   readonly socket: RawWebSocket
   readonly parser: ReturnType<RpcSerialization.RpcSerialization['Service']['makeUnsafe']>
   readonly headers: ReadonlyArray<[string, string]>
@@ -101,6 +117,8 @@ export const makeWebSocketRpcProtocol = (options: {
         const client: Client = {
           id: nextClientId++,
           socket: ws.raw,
+          pending: 0,
+          paused: false,
           parser: serialization.makeUnsafe(),
           headers: [...(ws.data?.request?.headers.entries() ?? [])].map(([name, value]) => [name.toLowerCase(), value])
         }
@@ -110,12 +128,8 @@ export const makeWebSocketRpcProtocol = (options: {
         activeWebSockets.add(ws.raw)
       })
 
-    const message = <Data>(ws: ElysiaWebSocket, data: Data) =>
+    const handleMessage = <Data>(client: Client, data: Data) =>
       Effect.suspend(() => {
-        const client = sockets.get(ws.raw)
-
-        if (client === undefined) return Effect.void
-
         // SAFETY: the JSON parser returns the protocol messages the RPC client encoded.
         const decoded = client.parser.decode(rawMessage(data)) as ReadonlyArray<FromClientEncoded>
 
@@ -134,6 +148,33 @@ export const makeWebSocketRpcProtocol = (options: {
             )
           },
           { discard: true }
+        )
+      })
+
+    const message = <Data>(ws: ElysiaWebSocket, data: Data) =>
+      Effect.suspend(() => {
+        const client = sockets.get(ws.raw)
+
+        if (client === undefined) return Effect.void
+
+        client.pending += 1
+
+        if (!client.paused && client.pending >= PauseAtPendingMessages) {
+          client.paused = true
+          client.socket.pause()
+        }
+
+        return Effect.ensuring(
+          handleMessage(client, data),
+          Effect.sync(() => {
+            if (sockets.get(ws.raw) !== client) return
+            client.pending -= 1
+
+            if (client.paused && client.pending <= ResumeAtPendingMessages) {
+              client.paused = false
+              client.socket.resume()
+            }
+          })
         )
       })
 

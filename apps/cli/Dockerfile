@@ -1,11 +1,12 @@
 # syntax=docker/dockerfile:1.7
 # container-closure: cli
-ARG BUN_IMAGE=oven/bun@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d
+ARG BUN_IMAGE=oven/bun@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8
 
 FROM ${BUN_IMAGE} AS deps
 WORKDIR /app
 ENV BUN_CONFIG_NO_UPDATE_NOTIFIER=1 BUN_INSTALL_CACHE_DIR=/tmp/bun-cache CI=1
 COPY package.json bun.lock bunfig.toml tsconfig.base.json ./
+COPY patches patches
 COPY apps/api/package.json apps/api/package.json
 COPY apps/cli/package.json apps/cli/package.json
 COPY apps/mcp/package.json apps/mcp/package.json
@@ -60,12 +61,14 @@ COPY --chown=1000:1000 packages/oversight packages/oversight
 COPY --chown=1000:1000 packages/sdk packages/sdk
 COPY --chown=1000:1000 packages/tasks packages/tasks
 COPY --chown=1000:1000 release/runner release/runner
-COPY --chown=1000:1000 scripts/compile-kitman.ts scripts/
+COPY --chown=1000:1000 scripts/compile-kitman.ts scripts/record-runner-bytecode-order.ts scripts/
 ARG RUNNER_OS=linux
 ARG RUNNER_ARCH
 ENV RUNNER_OS=${RUNNER_OS} RUNNER_ARCH=${RUNNER_ARCH}
-# The target's secure-exec sidecar, which the compiled kitman embeds.
+# Every platform's secure-exec sidecar: the build compiles a Runner for this host to record on, and one for the target.
 RUN --mount=type=cache,target=/tmp/bun-cache bun install --frozen-lockfile --ignore-scripts --production \
-  --filter @kitman-sh/cli --os="$RUNNER_OS" --cpu="$(echo "$RUNNER_ARCH" | sed 's/amd64/x64/')"
+  --filter @kitman-sh/cli --os='*' --cpu='*'
+# A cross-compile downloads the target's Bun into the working directory first.
+RUN chown 1000:1000 /app
 USER 1000:1000
 ENTRYPOINT ["bun", "run", "release/runner/build-package.ts"]

@@ -8,14 +8,15 @@ export default defineLoop({
   id: 'greet',
   title: 'Greet',
   input: Schema.Struct({ name: Schema.String }),
-  output: Schema.Struct({ greeting: Schema.String }),
+  output: Schema.Struct({ greeting: Schema.String, mode: Schema.String }),
   agents: { writer: 'writer' },
   checkout: 'none',
   capabilities: [],
   run: ({ name }) =>
     Effect.map(
       Activity.make({ name: 'shout', success: Schema.String, execute: Effect.sync(() => shout(`hello ${name}`)) }),
-      greeting => ({ greeting })
+      // oxlint-disable-next-line effecttsgo/process-env -- The fixture tests Bun's substitution of this exact expression.
+      greeting => ({ greeting, mode: process.env.NODE_ENV ?? 'unset' })
     ),
   checks: [{ name: 'greets', script: { input: { name: 'ada' } } }]
 })

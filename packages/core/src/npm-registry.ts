@@ -12,6 +12,7 @@ import { Compression } from './compression'
 import { digestSha256, digestSha512, digestWith } from './crypto'
 import { KitDigest } from './kit'
 import { newerKitmanVersion, type ReleaseChannel } from './release-channel'
+import { scannedPart, scanTar } from './tar'
 
 /** The `kitman` field `kitman kit build` writes into a Kit's `package.json`: its built files, by path in the package. */
 export const KitManifest = Schema.Struct({
@@ -90,44 +91,6 @@ const gunzip = (bytes: Uint8Array) =>
     return yield* (yield* Compression).gzip.decompress(bytes)
   }).pipe(Effect.provide(Compression.layer))
 
-const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes).replace(/\0.*$/su, '')
-
-/**
- * A tar archive's regular files by path, with npm's leading `package/` removed; undefined for an archive whose header
- * gives a size that is not a whole number of bytes or runs past its end.
- */
-const untar = (tar: Uint8Array) => {
-  const files = new Map<string, Uint8Array>()
-  let longName: string | undefined
-
-  for (let offset = 0; offset + 512 <= tar.length;) {
-    const header = tar.subarray(offset, offset + 512)
-
-    if (header.every(byte => byte === 0)) break
-
-    const size = Number.parseInt(text(header.subarray(124, 136)).trim() || '0', 8)
-
-    if (!Number.isSafeInteger(size) || size < 0 || offset + 512 + size > tar.length) return undefined
-
-    const type = String.fromCharCode(header[156] ?? 0)
-    const prefix = text(header.subarray(345, 500))
-    const body = tar.subarray(offset + 512, offset + 512 + size)
-
-    const name =
-      longName ?? (prefix === '' ? text(header.subarray(0, 100)) : `${prefix}/${text(header.subarray(0, 100))}`)
-
-    longName = undefined
-
-    if (type === 'x') longName = /(?:^|\n)\d+ path=([^\n]*)\n/u.exec(new TextDecoder().decode(body))?.[1]
-    else if (type === 'L') longName = text(body)
-    else if (type === '0' || type === '\0') files.set(name.replace(/^[^/]*\//u, ''), body)
-
-    offset += 512 + Math.ceil(size / 512) * 512
-  }
-
-  return files
-}
-
 const registryUrl = Config.String('NPM_CONFIG_REGISTRY').pipe(Config.withDefault('https://registry.npmjs.org'))
 
 const newerOf = (latest: string | undefined, next: string | undefined) =>
@@ -205,9 +168,24 @@ export const npmRegistryAt = (url: string | Config.Config<string> = registryUrl)
           message: `${name}@${version} is not a Kitman Kit: add \`kitman kit build\` to its prepack and publish again`
         })
 
-        const files = untar(yield* gunzip(tarball).pipe(Effect.mapError(() => notAKit)))
+        const tar = yield* gunzip(tarball).pipe(Effect.mapError(() => notAKit))
 
-        if (files === undefined) return yield* notAKit
+        const entries = scanTar(tar)
+
+        // Bun.Archive reads a link or directory entry whose size runs past the end.
+        if (entries === undefined) return yield* notAKit
+
+        const files = yield* Effect.tryPromise({
+          try: async () => {
+            const files = new Map<string, Uint8Array>()
+
+            for (const [path, entry] of await new Bun.Archive(scannedPart(tar, entries)).files())
+              files.set(path.replace(/^[^/]*\//u, ''), await entry.bytes())
+
+            return files
+          },
+          catch: () => notAKit
+        })
 
         const file = (path: string) => Option.fromUndefinedOr(files.get(path.replace(/^\.\//u, '')))
 

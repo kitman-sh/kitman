@@ -180,7 +180,7 @@ describe('wait_run on a Bun server', () => {
         })
 
         const server = yield* Effect.acquireRelease(
-          Effect.sync(() => Bun.serve({ port: 0, fetch: handler })),
+          Effect.sync(() => Bun.serve({ development: false, port: 0, fetch: handler })),
           server => Effect.promise(() => server.stop(true))
         )
 

@@ -32,30 +32,58 @@ const renderHook = Effect.gen(function* () {
 })
 
 describe('server-rendered page compression', () => {
-  it.effect('gzips a page the client accepts gzip for, keeping its other headers', () =>
+  it.effect('sends a page as the best coding the client accepts, keeping its other headers', () =>
     Effect.gen(function* () {
       const hook = yield* renderHook
-      const response: RenderResponse = { body: page, headers: { 'content-type': 'text/html', vary: 'origin' } }
 
-      yield* Effect.promise(() => Promise.resolve(hook(response, { event: { acceptEncoding: 'gzip, br' } })))
+      for (const [acceptEncoding, encoding] of [
+        ['gzip, deflate, br, zstd', 'zstd'],
+        ['gzip, br', 'br'],
+        ['gzip', 'gzip'],
+        ['x-gzip', 'gzip'],
+        ['zstd;q=0.5, br;q=0.8, gzip', 'gzip'],
+        ['zstd;q=0, br;q=0.9, gzip;q=0.9', 'br'],
+        ['*', 'zstd']
+      ] as const) {
+        const response: RenderResponse = { body: page, headers: { 'content-type': 'text/html', vary: 'origin' } }
 
-      expect(response.headers).toEqual({
-        'content-type': 'text/html',
-        'content-encoding': 'gzip',
-        vary: 'origin, accept-encoding'
-      })
-      expect(yield* gunzipText(response.body)).toBe(page)
+        yield* Effect.promise(() => Promise.resolve(hook(response, { event: { acceptEncoding } })))
+
+        expect({ acceptEncoding, headers: response.headers }).toEqual({
+          acceptEncoding,
+          headers: { 'content-type': 'text/html', 'content-encoding': encoding, vary: 'origin, accept-encoding' }
+        })
+        expect({ acceptEncoding, html: yield* decompressedText(response.body, encoding) }).toEqual({
+          acceptEncoding,
+          html: page
+        })
+      }
     })
   )
 
-  it.effect('sends small pages and pages for clients without gzip as they are', () =>
+  it.effect('adds Vary accept-encoding when the page has no Vary', () =>
+    Effect.gen(function* () {
+      const hook = yield* renderHook
+      const response: RenderResponse = { body: page }
+
+      yield* Effect.promise(() => Promise.resolve(hook(response, { event: { acceptEncoding: 'br' } })))
+
+      expect(response.headers).toEqual({ 'content-encoding': 'br', vary: 'accept-encoding' })
+      expect(yield* decompressedText(response.body, 'br')).toBe(page)
+    })
+  )
+
+  it.effect('sends small pages and pages for clients accepting none of zstd, br or gzip as they are', () =>
     Effect.gen(function* () {
       const hook = yield* renderHook
 
       for (const [body, acceptEncoding] of [
-        ['<p>small</p>', 'gzip'],
+        ['<p>small</p>', 'zstd, br, gzip'],
         [page, undefined],
-        [page, 'br']
+        [page, 'deflate'],
+        [page, 'identity'],
+        [page, 'zstd;q=0, br;q=0, gzip;q=0'],
+        [page, '*;q=0']
       ] as const) {
         const response: RenderResponse = { body, headers: { 'content-type': 'text/html' } }
 
@@ -63,7 +91,10 @@ describe('server-rendered page compression', () => {
           Promise.resolve(hook(response, { event: acceptEncoding === undefined ? {} : { acceptEncoding } }))
         )
 
-        expect(response).toEqual({ body, headers: { 'content-type': 'text/html' } })
+        expect({ acceptEncoding, response }).toEqual({
+          acceptEncoding,
+          response: { body, headers: { 'content-type': 'text/html' } }
+        })
       }
     })
   )
@@ -76,7 +107,9 @@ describe('server-rendered page compression', () => {
       // Nuxt's error handler renders the page through localFetch, forwarding the client's headers.
       yield* Effect.promise(() =>
         Promise.resolve(
-          hook(response, { event: { acceptEncoding: 'gzip, br', context: { nuxt: { '~rendering-error': true } } } })
+          hook(response, {
+            event: { acceptEncoding: 'zstd, br, gzip', context: { nuxt: { '~rendering-error': true } } }
+          })
         )
       )
 
@@ -87,10 +120,11 @@ describe('server-rendered page compression', () => {
   )
 })
 
-function gunzipText(body: string | Uint8Array) {
+function decompressedText(body: string | Uint8Array, encoding: 'zstd' | 'br' | 'gzip') {
   return Effect.gen(function* () {
     const bytes = RuntimeType.isString(body) ? new TextEncoder().encode(body) : body
+    const compression = yield* Compression
 
-    return new TextDecoder().decode(yield* (yield* Compression).gzip.decompress(bytes))
+    return new TextDecoder().decode(yield* compression[encoding === 'br' ? 'brotli' : encoding].decompress(bytes))
   }).pipe(Effect.provide(Compression.layer))
 }

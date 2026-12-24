@@ -9,6 +9,8 @@ import * as Ref from 'effect/Ref'
 import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 import {
+  brotliCompress,
+  brotliDecompress,
   constants,
   gunzip,
   gzip,
@@ -19,10 +21,10 @@ import { getProcessTelemetry, Telemetry, type TraceContext } from './observabili
 
 /**
  * Kitman's one way to compress bytes. zstd is what Kitman writes; gzip is read for what was stored before and for
- * formats that are gzip by definition, such as npm tarballs and HTTP bodies.
+ * formats such as npm tarballs. HTTP also supports Brotli.
  */
 
-export const CompressionFormats = ['zstd', 'gzip'] as const
+export const CompressionFormats = ['zstd', 'gzip', 'brotli'] as const
 
 export type CompressionFormat = (typeof CompressionFormats)[number]
 
@@ -115,6 +117,7 @@ export type ZstdCodec = Codec & {
 
 export type CompressionService = {
   readonly zstd: ZstdCodec
+  readonly brotli: Codec
   readonly gzip: Codec
   /** Decodes zstd or gzip, told apart by their magic bytes. */
   readonly decompress: (data: Uint8Array) => Effect.Effect<Bytes, CompressionError>
@@ -191,24 +194,23 @@ const bytesOf = (buffer: Uint8Array): Uint8Array<ArrayBuffer> =>
 const failure = (operation: CompressionOperation, format: CompressionFormat | 'unknown') => (cause: unknown) =>
   new CompressionError({ operation, format, cause })
 
+type ZlibOptions = { level?: number; params?: Record<number, number> }
+
 const zlibCall =
   (
-    call: (
-      data: Uint8Array,
-      options: { level?: number },
-      done: (error: Error | null, result: Uint8Array) => void
-    ) => void,
+    call: (data: Uint8Array, options: ZlibOptions, done: (error: Error | null, result: Uint8Array) => void) => void,
     operation: CompressionOperation,
-    options: CompressionLevel = {}
+    format: CompressionFormat,
+    options: ZlibOptions = {}
   ) =>
   (data: Uint8Array) =>
     Effect.callback<Bytes, CompressionError>(resume => {
       try {
-        call(data, options.level === undefined ? {} : { level: options.level }, (error, result) =>
-          resume(error === null ? Effect.succeed(bytesOf(result)) : Effect.fail(failure(operation, 'gzip')(error)))
+        call(data, options, (error, result) =>
+          resume(error === null ? Effect.succeed(bytesOf(result)) : Effect.fail(failure(operation, format)(error)))
         )
       } catch (error) {
-        resume(Effect.fail(failure(operation, 'gzip')(error)))
+        resume(Effect.fail(failure(operation, format)(error)))
       }
     })
 
@@ -547,10 +549,16 @@ export const makeCompression = ({
     decompress: measured('decompress', 'zstd', telemetry, observe)(zstdDecompress)
   }
 
+  const measuredZlib = (
+    call: Parameters<typeof zlibCall>[0],
+    operation: CompressionOperation,
+    format: CompressionFormat,
+    options?: ZlibOptions
+  ) => measured(operation, format, telemetry, observe)(zlibCall(call, operation, format, options))
+
   const gzipCodec: Codec = {
-    compress: (data, options) =>
-      measured('compress', 'gzip', telemetry, observe)(zlibCall(gzip, 'compress', options))(data),
-    decompress: measured('decompress', 'gzip', telemetry, observe)(zlibCall(gunzip, 'decompress'))
+    compress: (data, options) => measuredZlib(gzip, 'compress', 'gzip', options)(data),
+    decompress: measuredZlib(gunzip, 'decompress', 'gzip')
   }
 
   const readFramed = <E>(source: FramedSource<E>, index: FrameIndex, offset: number, length: number) =>
@@ -615,6 +623,14 @@ export const makeCompression = ({
       readFramed
     },
     gzip: gzipCodec,
+    brotli: {
+      compress: (data, { level } = {}) => {
+        const options = level === undefined ? {} : { params: { [constants.BROTLI_PARAM_QUALITY]: level } }
+
+        return measuredZlib(brotliCompress, 'compress', 'brotli', options)(data)
+      },
+      decompress: measuredZlib(brotliDecompress, 'decompress', 'brotli')
+    },
     decompress: data => {
       const format = sniffCompression(data)
 
@@ -635,7 +651,7 @@ export class CompressionCalls extends Context.Service<
 export class Compression extends Context.Service<Compression, CompressionService>()(
   '@kitman/core/compression/Compression'
 ) {
-  /** Bun's zstd and zlib's gzip, recording a span and metrics for each call through the process Telemetry. */
+  /** Zstd, gzip and Brotli, recording a span and metrics for each call through the process Telemetry. */
   static readonly layer = Layer.sync(Compression, () => Compression.of(makeCompression()))
 
   /** The live codecs with their spans and metrics in a Telemetry of their own, recording each call in {@link CompressionCalls}. */

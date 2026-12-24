@@ -3,17 +3,83 @@ import { TestFailure } from '@kitman/core/test-failure'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
+import * as Queue from 'effect/Queue'
 import * as Scope from 'effect/Scope'
 import * as RpcMessage from 'effect/rpc/RpcMessage'
 import { closeActiveWebSockets, createRpcWebSocketHandlers, makeWebSocketRpcProtocol } from './rpc-websocket'
 
+const blockedSocket = Effect.gen(function* () {
+  const events: string[] = []
+
+  const raw = {
+    send: () => 1,
+    close: () => undefined,
+    pause: () => void events.push('pause'),
+    resume: () => void events.push('resume')
+  }
+
+  const bridge = yield* makeWebSocketRpcProtocol({})
+  const writes = yield* Queue.make<void>()
+  yield* Effect.forkChild(
+    bridge.protocol.run(() => Queue.take(writes)),
+    { startImmediately: true }
+  )
+  yield* bridge.open({ raw })
+
+  const send = Effect.forkChild(bridge.message({ raw }, RpcMessage.constPing), { startImmediately: true })
+
+  return { bridge, raw, events, send, writes }
+})
+
 describe('makeWebSocketRpcProtocol', () => {
+  it.effect('pauses at 64 pending messages and resumes only when 16 remain', () =>
+    Effect.gen(function* () {
+      const { bridge, raw, events, send, writes } = yield* blockedSocket
+      const pending = yield* Effect.replicateEffect(send, 63)
+      expect(events).toEqual([])
+      const last = yield* send
+      expect(events).toEqual(['pause'])
+
+      yield* Effect.replicateEffect(Queue.offer(writes, undefined), 47)
+      yield* Fiber.joinAll(pending.slice(0, 47))
+      expect(events).toEqual(['pause'])
+      yield* Queue.offer(writes, undefined)
+      yield* Fiber.joinAll(pending.slice(47, 48))
+      expect(events).toEqual(['pause', 'resume'])
+
+      yield* Effect.replicateEffect(Queue.offer(writes, undefined), 16)
+      yield* Fiber.join(last)
+      expect(events).toEqual(['pause', 'resume'])
+      yield* bridge.close({ raw })
+    })
+  )
+
+  it.effect('drops pending messages on close and starts the next client at zero', () =>
+    Effect.gen(function* () {
+      const { bridge, raw, events, send } = yield* blockedSocket
+      const old = yield* Effect.replicateEffect(send, 64)
+      yield* bridge.close({ raw })
+      yield* bridge.open({ raw })
+      yield* Effect.replicateEffect(send, 63)
+      expect(events).toEqual(['pause'])
+      yield* send
+      expect(events).toEqual(['pause', 'pause'])
+
+      yield* Fiber.interruptAll(old)
+      expect(events).toEqual(['pause', 'pause'])
+      yield* bridge.close({ raw })
+    })
+  )
+
   it.effect('closes a socket whose frame was dropped, so its client reconnects instead of waiting on it', () =>
     Effect.gen(function* () {
       const closes: (number | undefined)[] = []
       let accepted = true
 
       const raw = {
+        pause: () => undefined,
+        resume: () => undefined,
         send: () => (accepted ? 1 : 0),
         close: (code?: number) => void closes.push(code)
       }
@@ -39,6 +105,8 @@ describe('makeWebSocketRpcProtocol', () => {
       const closes: { readonly code: number | undefined; readonly reason: string | undefined }[] = []
 
       const raw = {
+        pause: () => undefined,
+        resume: () => undefined,
         send: () => 1,
         ping: () => {
           pings += 1
@@ -84,6 +152,8 @@ describe('makeWebSocketRpcProtocol', () => {
       let pings = 0
 
       const raw = {
+        pause: () => undefined,
+        resume: () => undefined,
         send: () => 1,
         ping: () => ++pings,
         close: () => undefined

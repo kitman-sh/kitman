@@ -1,3 +1,5 @@
+// Must run on Bun, as the API does: there Elysia parses a JSON body before the handler and locks the stream a webhook
+// route reads raw. Under Node the stream stays readable, so a test there cannot see the difference.
 import { encodeJsonStringSync } from '@kitman/core/json'
 import type { ChangeRequestProviderWebhookReceipt } from '@kitman/core'
 import * as Context from 'effect/Context'
@@ -187,6 +189,34 @@ describe('provider webhook routes', () => {
       expect(response.status).toBe(400)
       expect(calls).toEqual([])
     })
+  )
+
+  const gitlabBinding = {
+    workspaceId: 'ws-1',
+    provider: 'gitlab' as const,
+    host: 'gitlab.com',
+    connectionId: 'c-1',
+    secret: 's'
+  }
+
+  it.effect.each(['/repo-bindings/b-1/gitlab-events', '/workspaces/ws-1/connections/gitlab/events'])(
+    '%s reads a JSON delivery that Elysia would otherwise have parsed first',
+    path =>
+      Effect.gen(function* () {
+        const app = yield* createTestApp([], gitlabBinding)
+
+        const response = yield* Effect.promise(() =>
+          app.handle(
+            new Request(`http://localhost/v1${path}`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', 'x-gitlab-event': 'Push Hook' },
+              body: '{"object_kind":"push"}'
+            })
+          )
+        )
+
+        expect(response.status).toBe(200)
+      })
   )
 
   const forgejoBinding = {

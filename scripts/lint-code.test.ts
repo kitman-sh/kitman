@@ -199,7 +199,7 @@ test('format:check checks the same files as format, through the thread budget wr
     )
 
     expect(scripts['format:check']).toBe(
-      `bun scripts/with-threads.ts ${scripts.format.replace(/^oxfmt /, 'oxfmt --check ')}`
+      `bun scripts/with-threads.ts ${scripts.format.replace(/^bun fmt /, 'bun fmt --check ')}`
     )
   }).pipe(Effect.provide(BunServices.layer), Effect.runPromise))
 

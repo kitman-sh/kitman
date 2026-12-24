@@ -42,10 +42,8 @@ const gitCommit: SourceResolverService['gitCommit'] = (url, ref) =>
     const names =
       ref === undefined ? ['HEAD'] : ref.startsWith('refs/') ? [ref] : [`refs/heads/${ref}`, `refs/tags/${ref}`]
 
-    const commit = (
-      lines.find(([, name]) => names.some(candidate => name === `${candidate}^{}`)) ??
-      lines.find(([, name]) => names.includes(name ?? ''))
-    )?.[0]
+    const commit = (lines.find(([, name]) => names.some(candidate => name === `${candidate}^{}`)) ??
+      lines.find(([, name]) => names.includes(name ?? '')))?.[0]
 
     if (!isCommitHash(commit))
       return yield* new SourceResolutionFailed({ reason: `${url} has no ${ref ?? 'default branch'}` })

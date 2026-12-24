@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as BunServices from '@effect/platform-bun/BunServices'
+import { Compression, type Codec, type CompressionError } from '@kitman/core/compression'
 import * as Effect from 'effect/Effect'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { bunPublish, PublishFailed, publishTarballs } from './publish'
@@ -11,6 +12,7 @@ import { bunPublish, PublishFailed, publishTarballs } from './publish'
 const answers = new Map<string, number>()
 
 const server = Bun.serve({
+  development: false,
   port: 0,
   fetch: request => {
     const { pathname } = new URL(request.url)
@@ -31,10 +33,21 @@ const tarball = (name: string, version: string) => {
   mkdirSync(join(root, 'package'))
   writeFileSync(join(root, 'package', 'package.json'), JSON.stringify({ name, version }))
   const file = join(directory, `${name.replace('/', '-')}-${version}.tgz`)
-  Bun.spawnSync(['tar', '-czf', file, '-C', root, 'package'])
+  const tar = Bun.spawnSync(['tar', '-czf', file, '-C', root, 'package'])
+
+  if (tar.exitCode !== 0) {
+    const signal = tar.exitCode === null ? ` (signal ${tar.signalCode ?? 'unknown'})` : ''
+
+    throw new Error(`tar failed${signal}: ${tar.stderr.toString()}`)
+  }
 
   return file
 }
+
+const gzip = (use: (codec: Codec) => Effect.Effect<Uint8Array, CompressionError>) =>
+  Effect.runPromise(
+    Effect.flatMap(Compression, compression => use(compression.gzip)).pipe(Effect.provide(Compression.layer))
+  )
 
 beforeAll(() => {
   directory = mkdtempSync(join(tmpdir(), 'npm-publish-'))
@@ -71,6 +84,52 @@ it('publishes the versions npm does not have yet and skips the ones it already h
 
   expect(result._tag).toBe('Success')
   expect(result._tag === 'Success' && result.success).toEqual([cli])
+})
+
+it('reads the packed version without tar on PATH', async () => {
+  const file = tarball('fixture', '1.2.3')
+  answers.set('fixture@1.2.3', 200)
+  const path = process.env.PATH
+
+  try {
+    process.env.PATH = directory
+    expect(await run([file])).toMatchObject({ _tag: 'Success', success: [] })
+  } finally {
+    process.env.PATH = path
+  }
+})
+
+it('says why a tarball does not read', async () => {
+  const root = mkdtempSync(join(directory, 'package-'))
+  mkdirSync(join(root, 'package'))
+  writeFileSync(join(root, 'package', 'README.md'), 'no manifest')
+  const empty = join(directory, 'empty.tgz')
+  expect(Bun.spawnSync(['tar', '-czf', empty, '-C', root, 'package']).exitCode).toBe(0)
+  const corrupt = join(directory, 'corrupt.tgz')
+  writeFileSync(corrupt, 'not a tarball')
+
+  const manifest = tarball('damaged', '1.0.0')
+  const plain = join(directory, 'plain.tgz')
+  const tar = await gzip(codec => codec.decompress(readFileSync(manifest)))
+  writeFileSync(plain, tar)
+  const damaged = join(directory, 'damaged.tgz')
+  const entry = tar.subarray(0, 1024)
+  const unsound = Uint8Array.from(entry, (byte, index) => (index === 0 ? byte + 1 : byte))
+  writeFileSync(damaged, await gzip(codec => codec.compress(Buffer.concat([unsound, tar]))))
+  answers.set('damaged@1.0.0', 200)
+
+  for (const [file, reason] of [
+    [plain, `${plain}: Could not decompress gzip`],
+    [damaged, `${damaged}: a tar header is invalid`],
+    [empty, 'missing package/package.json'],
+    [corrupt, `${corrupt}: Could not decompress gzip`]
+  ] as const) {
+    const result = await run([file])
+
+    expect(result._tag).toBe('Failure')
+    expect(result._tag === 'Failure' && result.failure.reason).toContain(reason)
+    expect(result._tag === 'Failure' && result.failure.reason).not.toContain('Effect.tryPromise')
+  }
 })
 
 it('fails when a publish fails', async () => {

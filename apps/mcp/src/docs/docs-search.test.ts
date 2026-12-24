@@ -112,11 +112,9 @@ describe('docs read', () => {
   })
 
   test('links an SDK type at the released SDK version, and a checkout at the newest', () => {
-    const link = 'https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/types/packages/sdk/src/loop/config.d.ts'
+    const link = 'https://cdn.jsdelivr.net/npm/@kitman-sh/sdk/dist/loop/config.d.ts'
 
-    expect(pinnedLink(link, '0.11.7')).toBe(
-      'https://cdn.jsdelivr.net/npm/@kitman-sh/sdk@0.11.7/types/packages/sdk/src/loop/config.d.ts'
-    )
+    expect(pinnedLink(link, '0.11.7')).toBe('https://cdn.jsdelivr.net/npm/@kitman-sh/sdk@0.11.7/dist/loop/config.d.ts')
     expect(pinnedLink(link, undefined)).toBe(link)
     expect(pinnedLink('https://kitman.sh/knowledge/docs/kits', '0.11.7')).toBe('https://kitman.sh/knowledge/docs/kits')
   })

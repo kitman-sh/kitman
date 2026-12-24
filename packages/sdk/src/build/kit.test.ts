@@ -1,5 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
+import { Compression } from '@kitman/core/compression'
 import { digestSha256 } from '@kitman/core/crypto'
 import { SetupArchive } from '@kitman/core/kit-setup'
 import * as ConfigProvider from 'effect/ConfigProvider'
@@ -10,7 +11,9 @@ import * as Path from 'effect/Path'
 import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import { vi } from 'vitest'
 import { fixture, kitBuildTimeout, runBundle, sdk } from './build.test-support'
+import { fetchNpm } from './fetch'
 import { buildKit, DeclarationsInvalid, type KitBuild } from './index'
 
 /** The setup archive the build carries for `kit`, decoded. */
@@ -54,20 +57,41 @@ const upstream = Effect.gen(function* () {
   return { repository, first }
 })
 
+const tarEntry = (name: string, type: '0' | '1' | '2' | '5', value: string) => {
+  const block = Buffer.alloc(type === '0' ? 1024 : 512)
+  block.write(name)
+  block.write('0000644', 100)
+  block.write((type === '0' ? Buffer.byteLength(value) : 0).toString(8).padStart(11, '0'), 124)
+  block.fill(32, 148, 156)
+  block.write(type, 156)
+  block.write(value, type === '0' ? 512 : 157)
+  block.write('ustar', 257)
+  const checksum = block.subarray(0, 512).reduce((sum, byte) => sum + byte, 0)
+  block.write(checksum.toString(8).padStart(6, '0') + '\0 ', 148)
+
+  return block
+}
+
 /**
- * An npm registry on localhost serving the fixture `name` as `name`@1.0.0, with its integrity; its `package` entry is
- * a symlink to `linkedTo` when given.
+ * An npm registry on localhost serving `name`@1.0.0 with its integrity: the fixture `name`, a `package` entry that is a
+ * symlink to `source`, or `source`'s tar entries.
  */
-const registry = (name: string, linkedTo?: string) =>
+const registry = (name: string, source?: string | Buffer[]) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const staging = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-npm-' })
 
-    yield* linkedTo === undefined
-      ? fs.copy(path.join(yield* sdk, 'fixtures/kits', name), path.join(staging, 'package'))
-      : fs.symlink(linkedTo, path.join(staging, 'package'))
-    yield* run('tar', ['-czf', 'package.tgz', 'package'], staging)
+    if (Array.isArray(source)) {
+      const compression = yield* Compression.pipe(Effect.provide(Compression.layer))
+      const bytes = yield* compression.gzip.compress(Buffer.concat([...source, Buffer.alloc(1024)]))
+      yield* fs.writeFile(path.join(staging, 'package.tgz'), bytes)
+    } else {
+      yield* source === undefined
+        ? fs.copy(path.join(yield* sdk, 'fixtures/kits', name), path.join(staging, 'package'))
+        : fs.symlink(source, path.join(staging, 'package'))
+      yield* run('tar', ['-czf', 'package.tgz', 'package'], staging)
+    }
 
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
@@ -117,6 +141,264 @@ export default defineKit({
 `
 
 const buildError = (name: string) => Effect.flip(Effect.flatMap(fixture('kits', name), buildKit))
+
+const fetchSkills = (url: string) =>
+  fetchNpm('npm-skills', '1.0.0', 'skills').pipe(
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({ NPM_CONFIG_REGISTRY: url }))
+  )
+
+describe('fetchNpm', () => {
+  it.live('keeps ../ entries inside the extraction directory and reads internal links without tar on PATH', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const url = yield* registry('npm-skills', [
+        tarEntry('../package/LICENSE', '0', 'npm license.\n'),
+        tarEntry('package/link', '2', 'LICENSE'),
+        tarEntry('../package/parent-link', '2', 'LICENSE')
+      ])
+
+      yield* Effect.acquireRelease(
+        Effect.sync(() => vi.stubEnv('PATH', '')),
+        () => Effect.sync(() => vi.unstubAllEnvs())
+      )
+
+      const root = yield* fetchSkills(url)
+
+      expect(yield* fs.readFileString(`${root}/LICENSE`)).toBe('npm license.\n')
+      expect(yield* fs.readFileString(`${root}/link`)).toBe('npm license.\n')
+      expect(yield* fs.readFileString(`${root}/parent-link`)).toBe('npm license.\n')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('extracts a hard link under package as its target', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const url = yield* registry('npm-skills', [
+        tarEntry('package/LICENSE', '0', 'npm license.\n'),
+        tarEntry('package/link', '1', 'package/LICENSE'),
+        tarEntry('package/skills/review/SKILL.md', '0', 'review')
+      ])
+
+      yield* Effect.acquireRelease(
+        Effect.sync(() => vi.stubEnv('PATH', '')),
+        () => Effect.sync(() => vi.unstubAllEnvs())
+      )
+
+      const root = yield* fetchSkills(url)
+
+      expect(yield* fs.readFileString(`${root}/LICENSE`)).toBe('npm license.\n')
+      expect(yield* fs.readFileString(`${root}/link`)).toBe('npm license.\n')
+      expect(yield* fs.readFileString(`${root}/skills/review/SKILL.md`)).toContain('review')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('keeps the original hard link bytes and honors later replacements at either name', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const root = yield* fetchSkills(
+        yield* registry('npm-skills', [
+          tarEntry('package/a', '0', 'A'),
+          tarEntry('package/b', '1', 'package/a'),
+          tarEntry('package/c', '1', 'package/b'),
+          tarEntry('package/d', '1', 'package/a'),
+          tarEntry('package/b', '0', 'B'),
+          tarEntry('package/a', '0', 'C'),
+          tarEntry('package/d', '2', 'b')
+        ])
+      )
+
+      expect(yield* fs.readFileString(`${root}/b`)).toBe('B')
+      expect(yield* fs.readFileString(`${root}/c`)).toBe('A')
+      expect(yield* fs.readFileString(`${root}/d`)).toBe('B')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('rejects a hard link before its target exists', () =>
+    Effect.gen(function* () {
+      const url = yield* registry('npm-skills', [
+        tarEntry('package/b', '1', 'package/a'),
+        tarEntry('package/a', '0', 'A')
+      ])
+
+      expect((yield* Effect.flip(fetchSkills(url))).message).toContain('does not extract')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('resolves a hard-linked symlink relative to each parent', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const root = yield* fetchSkills(
+        yield* registry('npm-skills', [
+          tarEntry('package/a', '0', 'A'),
+          tarEntry('package/sub/a', '0', 'B'),
+          tarEntry('package/s', '2', 'a'),
+          tarEntry('package/sub/s', '1', 'package/s')
+        ])
+      )
+
+      expect(yield* fs.readFileString(`${root}/sub/s`)).toBe('B')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('refuses a hard-linked symlink that escapes from its new parent', () =>
+    Effect.gen(function* () {
+      const url = yield* registry('npm-skills', [
+        tarEntry('package/a', '0', 'A'),
+        tarEntry('package/sub/deep/s', '2', '../../a'),
+        tarEntry('package/link', '1', 'package/sub/deep/s')
+      ])
+
+      const error = yield* Effect.flip(fetchSkills(url))
+      expect(error).toBeInstanceOf(DeclarationsInvalid)
+      expect(error.message).toContain('package/link links outside its source')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('makes symlinks that climb and descend within the package', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const root = yield* fetchSkills(
+        yield* registry('npm-skills', [
+          tarEntry('package/a', '0', 'A'),
+          tarEntry('package/dir/sub/file', '0', 'F'),
+          tarEntry('package/one', '2', 'dir/../a'),
+          tarEntry('package/two', '2', './dir/../a'),
+          tarEntry('package/three', '2', 'dir/sub/../../a'),
+          tarEntry('package/four', '1', 'package/three'),
+          tarEntry('package/current', '2', 'dir'),
+          tarEntry('package/current/through', '0', 'T'),
+          tarEntry('package/five', '2', 'current/sub/../../a')
+        ])
+      )
+
+      for (const name of ['one', 'two', 'three', 'four', 'five'])
+        expect(yield* fs.readFileString(`${root}/${name}`)).toBe('A')
+
+      expect(yield* fs.readLink(`${root}/three`)).toBe('dir/sub/../../a')
+      expect(yield* fs.readFileString(`${root}/dir/through`)).toBe('T')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('fails on an entry that a symlink out of its directory stands in the way of', () =>
+    Effect.gen(function* () {
+      const url = yield* registry('npm-skills', [
+        tarEntry('package/dir/file', '0', 'F'),
+        tarEntry('package/link', '2', '../package/dir'),
+        tarEntry('package/link/file', '0', 'G')
+      ])
+
+      expect((yield* Effect.flip(fetchSkills(url))).message).toContain('does not extract: package/link')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('writes nothing outside when a later symlink replaces the directory of one that climbs', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const temporary = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-escape-' })
+      const victim = path.join(temporary, 'victim')
+      yield* fs.makeDirectory(victim)
+      yield* fs.writeFileString(path.join(victim, 'pwned'), 'untouched')
+
+      const swapped = [
+        tarEntry('package/a', '0', 'A'),
+        tarEntry('package/e/x', '2', '../../victim'),
+        tarEntry('package/e', '2', '.')
+      ]
+
+      yield* Effect.acquireRelease(
+        Effect.sync(() => vi.stubEnv('TMPDIR', temporary)),
+        () => Effect.sync(() => vi.unstubAllEnvs())
+      )
+
+      for (const entries of [swapped, [...swapped, tarEntry('package/x/pwned', '2', '../a')]]) {
+        const error = yield* Effect.flip(fetchSkills(yield* registry('npm-skills', entries)))
+
+        expect(error.message).toContain('does not extract: package/e: a link cannot replace a directory')
+        expect(yield* fs.readDirectory(victim)).toEqual(['pwned'])
+        expect(yield* fs.readFileString(path.join(victim, 'pwned'))).toBe('untouched')
+      }
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('replaces an empty directory with a link, but not one that holds a file', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const file = tarEntry('package/z', '0', 'Z')
+
+      for (const [type, target] of [
+        ['2', 'z'],
+        ['1', 'package/z']
+      ] as const) {
+        const link = tarEntry('package/a', type, target)
+        const root = yield* fetchSkills(yield* registry('npm-skills', [file, tarEntry('package/a/', '5', ''), link]))
+
+        expect(yield* fs.readFileString(`${root}/a`)).toBe('Z')
+
+        const url = yield* registry('npm-skills', [file, tarEntry('package/a/held', '0', 'H'), link])
+
+        expect((yield* Effect.flip(fetchSkills(url))).message).toContain('does not extract: package/a')
+      }
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('refuses a chain of links that each look internal but lead out', () =>
+    Effect.gen(function* () {
+      const url = yield* registry('npm-skills', [
+        tarEntry('package/a', '0', 'A'),
+        tarEntry('package/x/y/z/up', '2', '../../..'),
+        tarEntry('package/out', '2', 'x/y/z/up/../..'),
+        tarEntry('package/out/made/a', '1', 'package/a')
+      ])
+
+      const error = yield* Effect.flip(fetchSkills(url))
+      expect(error).toBeInstanceOf(DeclarationsInvalid)
+      expect(error.message).toContain('package/out links outside its source')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  for (const [kind, type, value] of [
+    ['file', '0', 'B'],
+    ['symlink', '2', 'a'],
+    ['hardlink', '1', 'package/a']
+  ] as const) {
+    it.live(`fails on a ${kind} whose header does not match its checksum`, () =>
+      Effect.gen(function* () {
+        const damaged = tarEntry('package/b', type, value)
+        damaged.write('c', 'package/'.length)
+
+        const url = yield* registry('npm-skills', [
+          tarEntry('package/a', '0', 'A'),
+          damaged,
+          tarEntry('package/d', '0', 'D')
+        ])
+
+        expect((yield* Effect.flip(fetchSkills(url))).message).toContain('does not extract: a tar header is invalid')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+  }
+
+  for (const kind of ['symlink', 'hardlink'] as const) {
+    it.live(`refuses an escaping ${kind} under package`, () =>
+      Effect.gen(function* () {
+        const url = yield* registry('npm-skills', [
+          kind === 'symlink'
+            ? tarEntry('package/link', '2', '../../outside')
+            : tarEntry('package/link', '1', '../package/LICENSE')
+        ])
+
+        const error = yield* Effect.flip(fetchSkills(url))
+        expect(error).toBeInstanceOf(DeclarationsInvalid)
+        expect(error.message).toContain('package/link links outside its source')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+  }
+})
 
 describe('buildKit', () => {
   it.live(

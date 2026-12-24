@@ -8,7 +8,7 @@ import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { KitManifest } from '@kitman/core/npm-registry'
-import { readdirSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { fromKitSourceMirror } from './kit-source-mirror.test-support'
 import { kitSources, packPublicPackages, publicPackages } from './pack'
 
@@ -105,9 +105,28 @@ beforeAll(() =>
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
       out = yield* fs.makeTempDirectory({ prefix: 'kitman-npm-' })
-      tarballs = yield* packPublicPackages({ root: path.resolve(import.meta.dir, '../../..'), version, out }).pipe(
-        fromKitSourceMirror
+      const originalPath = process.env.PATH ?? ''
+      // Also block bun x tsc, which can resolve TypeScript outside PATH.
+      const bun = path.join(out, 'bun')
+      yield* fs.writeFileString(
+        bun,
+        `#!/bin/sh
+if [ "$1" = x ] && [ "$2" = tsc ]; then exit 1; fi
+exec "${process.execPath}" "$@"
+`
       )
+      yield* fs.chmod(bun, 0o755)
+      process.env.PATH = [out, ...originalPath.split(':').filter(dir => !existsSync(path.join(dir, 'tsc')))].join(':')
+
+      try {
+        expect(Bun.which('tsc', { PATH: process.env.PATH })).toBeNull()
+        tarballs = yield* packPublicPackages({ root: path.resolve(import.meta.dir, '../../..'), version, out }).pipe(
+          fromKitSourceMirror
+        )
+      } finally {
+        process.env.PATH = originalPath
+      }
+
       // Three of the concurrent tests share this install.
       yield* fromTarballs(path.join(out, 'cli'), { '@kitman-sh/cli': version })
     })
@@ -117,6 +136,105 @@ beforeAll(() =>
 afterAll(() => services(Effect.flatMap(FileSystem.FileSystem, fs => fs.remove(out, { recursive: true }))))
 
 describe('the public npm packages', () => {
+  it('checks a consumer of the packed SDK and CLI and compiles it from the SDK AOT sources', () =>
+    services(
+      Effect.gen(function* () {
+        const path = yield* Path.Path
+        const fs = yield* FileSystem.FileSystem
+        const directory = path.join(out, 'consumer')
+        yield* fromTarballs(directory, { '@kitman-sh/sdk': version, '@kitman-sh/cli': version })
+        yield* fs.writeFileString(
+          path.join(directory, 'index.ts'),
+          [
+            "import { defineKit } from '@kitman-sh/sdk/loop'",
+            "import type * as Build from '@kitman-sh/sdk/build'",
+            "import type * as Program from '@kitman-sh/sdk/program'",
+            "import type * as Repository from '@kitman-sh/sdk/repository'",
+            'console.log(defineKit({}).loops.length)',
+            '// @ts-expect-error Loops must be an array.',
+            'defineKit({ loops: 1 })'
+          ].join('\n')
+        )
+        yield* fs.writeFileString(
+          path.join(directory, 'tsconfig.json'),
+          JSON.stringify({
+            compilerOptions: { strict: true, module: 'Preserve' }
+          })
+        )
+        yield* succeeds('bun', ['check', '--no-script'], directory)
+
+        const resolved = yield* succeeds(
+          'bun',
+          ['--conditions=aot', '-e', "console.log(import.meta.resolve('@kitman-sh/sdk/loop'))"],
+          directory
+        )
+
+        expect(resolved.trim()).toEndWith('/dist/loop/index.aot.ts')
+        yield* succeeds('bun', ['compile', './index.ts', '--outfile', 'consumer'], directory)
+        expect((yield* succeeds('./consumer', [], directory)).trim()).toBe('0')
+      })
+    ))
+
+  it('carries the release version into a Kit compiled from the SDK AOT sources', () =>
+    services(
+      Effect.gen(function* () {
+        const path = yield* Path.Path
+        const fs = yield* FileSystem.FileSystem
+        const directory = path.join(out, 'compiled-kit')
+        yield* fromTarballs(directory, { '@kitman-sh/sdk': version })
+        yield* fs.writeFileString(
+          path.join(directory, 'index.ts'),
+          [
+            "import * as Effect from 'effect/Effect'",
+            "import * as Schema from 'effect/Schema'",
+            "import { defineKit, defineLoop } from '@kitman-sh/sdk/loop'",
+            "import { runKit } from '@kitman-sh/sdk/program'",
+            'const loop = defineLoop({',
+            "  id: 'loop', title: 'Loop', input: Schema.Struct({}), output: Schema.Struct({}),",
+            "  agents: {}, checkout: 'none', capabilities: [], run: () => Effect.succeed({})",
+            '})',
+            "runKit(defineKit({ loops: [loop] }), { name: 'kit', version: '1.0.0' }, [])"
+          ].join('\n')
+        )
+        yield* succeeds('bun', ['compile', './index.ts', '--outfile', 'kit'], directory)
+
+        const described = JSON.parse(yield* succeeds('./kit', ['--kitman-describe'], directory))
+
+        expect(described.kits[0].loops[0].requires.kitman).toBe(version)
+      })
+    ))
+
+  it('keeps private workspace imports out of packed declarations and AOT sources', () =>
+    services(
+      Effect.gen(function* () {
+        for (const name of tarballs.keys()) {
+          const files = (yield* succeeds('tar', ['-tzf', tarball(name)], out)).split('\n')
+
+          const types = files.filter(file =>
+            name === '@kitman-sh/sdk' ? file.endsWith('.ts') : file.endsWith('.d.ts') || file.endsWith('.aot.ts')
+          )
+
+          if (name !== '@kitman-sh/sdk') expect(types.some(file => file.endsWith('.aot.ts'))).toBe(false)
+
+          if (types.length === 0) continue
+          const source = yield* succeeds('tar', ['-xzOf', tarball(name), ...types], out)
+          expect(source).not.toMatch(/(?:from\s*|import\s*(?:\(\s*)?|require\s*\(\s*)["']@kitman\//)
+        }
+      })
+    ))
+
+  it('ships AOT sources beside every SDK entry for bun compile', () =>
+    services(
+      Effect.gen(function* () {
+        const files = (yield* succeeds('tar', ['-tzf', tarball('@kitman-sh/sdk')], out)).split('\n')
+
+        for (const entry of ['loop', 'program', 'build', 'repository']) {
+          expect(files).toContain(`package/dist/${entry}/index.d.ts`)
+          expect(files).toContain(`package/dist/${entry}/index.aot.ts`)
+        }
+      })
+    ))
+
   it('each packs at the release version with no workspace or private dependency', () =>
     services(
       Effect.gen(function* () {

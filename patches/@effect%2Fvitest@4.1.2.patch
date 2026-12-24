@@ -1,0 +1,90 @@
+diff --git a/dist/internal/internal.js b/dist/internal/internal.js
+index 6c1b1c18bef7e0954d6b338cdbc46408f9415c1f..73297ce328ede7c90f6034f01628a10e52289f73 100644
+--- a/dist/internal/internal.js
++++ b/dist/internal/internal.js
+@@ -14,7 +14,8 @@ import * as Scope from "effect/Scope";
+ import * as TestClock from "effect/testing/TestClock";
+ import * as TestConsole from "effect/testing/TestConsole";
+ import * as V from "vitest";
+-const getCurrentSuite = V.TestRunner.getCurrentSuite;
++// bun test's vitest module has no getCurrentSuite.
++const getCurrentSuite = V.TestRunner?.getCurrentSuite;
+ const runPromise = (effect, ctx) => Effect.runPromise(
+ // Only the test is interruptible: once the signal aborts, the fiber stops
+ // at its next interruptible step, which would skip reporting the defects
+@@ -78,7 +79,9 @@ const runCheck = (ctx, arbitrary, property, options) => runTest(ctx)(Effect.flat
+ const withFixturesOf = (source, f) => Object.defineProperty(f, "toString", {
+   value: () => source.toString()
+ });
+-const runHook = (fn, run) => withFixturesOf(fn, (...args) => {
++// bun test refuses a beforeAll whose own source names a first parameter that is not destructured, so it declares none.
++const runHook = (fn, run) => withFixturesOf(fn, function () {
++  const args = Array.from(arguments);
+   const result = fn(...args);
+   if (!Effect.isEffect(result)) {
+     return result;
+@@ -112,18 +115,30 @@ export const beforeEach = (fn, timeout) => V.beforeEach(runHook(fn, ([ctx], effe
+ // The scope closes when Vitest runs the hook's cleanup after the test,
+ // and the next test waits for it even if that cleanup times out.
+ runTest(ctx)(effect).then(() => () => settleOnAbort(ctx, closeHookScope(scope)))), timeout);
+-const makeItProxy = (it, overrides) => new Proxy(it, {
+-  apply(target, thisArg, argArray) {
+-    return Reflect.apply(target, thisArg, argArray);
+-  },
+-  get(target, property, receiver) {
+-    if (Object.hasOwn(overrides, property)) {
+-      return Reflect.get(overrides, property);
++// bun test's `it` and its modifiers, such as `it.skip`, require `this` to be the real function, not its proxy.
++const makeItProxy = (it, overrides, toReceiver = thisArg => thisArg) => {
++  const methods = new WeakMap();
++  const proxy = new Proxy(it, {
++    apply(target, thisArg, argArray) {
++      return Reflect.apply(target, toReceiver(thisArg), argArray);
++    },
++    get(target, property) {
++      if (Object.hasOwn(overrides, property)) {
++        return Reflect.get(overrides, property);
++      }
++      const value = Reflect.get(target, property, target);
++      if (typeof value !== "function") {
++        return value;
++      }
++      // do not bind: binding would strip vitest's static helpers (e.g. `describe.each`)
++      if (!methods.has(value)) {
++        methods.set(value, makeItProxy(value, {}, thisArg => thisArg === proxy ? target : thisArg));
++      }
++      return methods.get(value);
+     }
+-    // do not bind: binding would strip vitest's static helpers (e.g. `describe.each`)
+-    return Reflect.get(target, property, receiver);
+-  }
+-});
++  });
++  return proxy;
++};
+ const collectTasks = (tasks, acc = []) => {
+   for (let i = 0; i < tasks.length; i++) {
+     const task = tasks[i];
+@@ -153,7 +168,8 @@ const makeTester = (mapEffect, it) => {
+     skip: register(it.skip),
+     skipIf: condition => register(it.skipIf(condition)),
+     runIf: condition => register(it.runIf(condition)),
+-    only: register(it.only),
++    // bun test throws on reading `it.only` under CI, so read it only when called.
++    only: (name, self, timeout) => register(it.only)(name, self, timeout),
+     each,
+     fails: register(it.fails),
+     prop
+@@ -210,6 +226,12 @@ const makeLayer = it => (layer_, options) => (...args) => {
+     return runPromise(Scope.close(scope, Exit.void));
+   };
+   const methods = makeBlockMethods(effect => Effect.flatMap(contextEffect, context => Effect.provide(effect, context)));
++  if (args.length === 1 && getCurrentSuite === undefined) {
++    // Without the suite's tasks, the context builds on the block's first test and is released with the enclosing suite.
++    args[0](methods);
++    V.afterAll(() => closeScope(), hookTimeout(options?.timeout));
++    return;
++  }
+   if (args.length === 1) {
+     const currentSuite = getCurrentSuite();
+     const previousTasks = new Set(currentSuite.tasks);

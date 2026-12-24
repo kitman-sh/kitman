@@ -1,19 +1,20 @@
-import { acceptsGzip } from '@kitman/core/accept-encoding'
+import { negotiateEncoding } from '@kitman/core/accept-encoding'
 import { Compression } from '@kitman/core/compression'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import * as Effect from 'effect/Effect'
 import Elysia, { ElysiaCustomStatusResponse } from 'elysia'
 
-/** Below this, gzip's framing costs about what it saves. */
 const MinCompressedLength = 1_024
 
-/** Level 4 balances compression ratio and CPU cost while running asynchronously off the event loop. */
-const CompressionLevel = 4
+const offered = ['zstd', 'br', 'gzip'] as const
 
-const gzipped = (text: string) =>
+const compress = (body: Uint8Array, encoding: (typeof offered)[number]) =>
   Effect.runPromise(
     Effect.gen(function* () {
-      return yield* (yield* Compression).gzip.compress(new TextEncoder().encode(text), { level: CompressionLevel })
+      const compression = yield* Compression
+      const codec = compression[encoding === 'br' ? 'brotli' : encoding]
+
+      return yield* codec.compress(body, { level: encoding === 'zstd' ? 3 : 4 })
     }).pipe(Effect.provide(Compression.layer))
   )
 
@@ -34,25 +35,30 @@ const unchanged = <Value>(value: Value) =>
   // SAFETY: Elysia maps any value a mapResponse hook returns as it maps a handler's, not only a Response.
   value as Response
 
-/** Gzips JSON bodies for clients that accept gzip, since nothing in front of the API compresses. */
+/** Negotiates compression for JSON responses. */
 export const compressionPlugin = new Elysia({ name: 'kitman/compression' }).mapResponse(
   { as: 'global' },
   ({ request, responseValue, set }) => {
-    if (!acceptsGzip(request.headers.get('accept-encoding'))) return unchanged(responseValue)
-
     const custom = responseValue instanceof ElysiaCustomStatusResponse ? responseValue : undefined
     const body = custom === undefined ? responseValue : custom.response
 
     if (!isJsonBody(body)) return unchanged(responseValue)
 
-    const text = JSON.stringify(body)
-
-    if (text.length < MinCompressedLength) return unchanged(responseValue)
-
-    set.headers['content-type'] = 'application/json;charset=utf-8'
-    set.headers['content-encoding'] = 'gzip'
     set.headers.vary = set.headers.vary === undefined ? 'accept-encoding' : `${set.headers.vary}, accept-encoding`
 
-    return gzipped(text).then(compressed => new Response(compressed, { status: custom?.code ?? set.status }))
+    const encoding = negotiateEncoding(request.headers.get('accept-encoding'), offered)
+
+    if (!encoding) return unchanged(responseValue)
+
+    const bytes = new TextEncoder().encode(JSON.stringify(body))
+
+    if (bytes.length < MinCompressedLength) return unchanged(responseValue)
+
+    set.headers['content-type'] = 'application/json;charset=utf-8'
+    set.headers['content-encoding'] = encoding
+
+    return compress(bytes, encoding).then(
+      compressed => new Response(compressed, { status: custom?.code ?? set.status })
+    )
   }
 )

@@ -1,3 +1,23 @@
 # Never fetch a missing package at run time: the lockfile installs everything, and a test outside node_modules must see it missing.
 [install]
 auto = "disable"
+
+[fmt]
+# The prettier flavor reflows union types and parenthesised expressions that oxfmt kept.
+flavor = "oxfmt"
+printWidth = 120
+singleQuote = true
+semi = false
+trailingComma = "none"
+arrowParens = "avoid"
+bracketSpacing = true
+ignorePatterns = [
+  "**/*.generated.ts",
+  # bun fmt 1.5.0 breaks .vue files: it drops the comma of a generic arrow (<A,>) that eslint-plugin-vue needs,
+  # and splits multi-statement handlers onto lines without semicolons, which Vue's template compiler rejects.
+  "**/*.vue",
+  "packages/db/drizzle/**",
+  "packages/skill/**",
+  "apps/web/.nuxt/**",
+  "apps/web/.output/**"
+]

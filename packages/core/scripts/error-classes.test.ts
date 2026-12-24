@@ -31,17 +31,11 @@ const staleCatalogFailure = () => {
 
     const { KITMAN_RUN_FILES_DIR: _, ...env } = process.env
 
-    const run = spawnSync(
-      'bun',
-      [
-        '--bun',
-        join(repositoryRoot, 'node_modules', '.bin', 'vitest'),
-        'run',
-        '--testNamePattern=kitman_error_classes',
-        'src/bug-evidence.test.ts'
-      ],
-      { cwd: copiedCore, encoding: 'utf8', env: { ...env, BUN_OPTIONS: '--no-env-file', NO_COLOR: '1' } }
-    )
+    const run = spawnSync('bun', ['test', '--test-name-pattern=kitman_error_classes', './src/bug-evidence.test.ts'], {
+      cwd: copiedCore,
+      encoding: 'utf8',
+      env: { ...env, BUN_OPTIONS: '--no-env-file', NO_COLOR: '1' }
+    })
 
     return { status: run.status, output: `${run.stdout}${run.stderr}` }
   } finally {

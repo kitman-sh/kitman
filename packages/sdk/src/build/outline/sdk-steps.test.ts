@@ -61,6 +61,7 @@ describe('sdkSteps', () => {
           root: path.resolve(directory, '..'),
           outdir: path.join(sdk, 'dist'),
           target: 'bun',
+          define: { 'process.env.NODE_ENV': 'process.env.NODE_ENV' },
           format: 'esm',
           splitting: true,
           packages: 'external'

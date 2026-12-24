@@ -61,6 +61,7 @@ const answerStatus = (request: Request) => {
 }
 
 const server = Bun.serve({
+  development: false,
   port: 0,
   fetch: request =>
     request.method === 'POST'

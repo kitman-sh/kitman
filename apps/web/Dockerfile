@@ -1,10 +1,11 @@
 # syntax=docker/dockerfile:1.7
 # container-closure: web
-ARG BUN_IMAGE=oven/bun@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d
+ARG BUN_IMAGE=oven/bun@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8
 
 FROM scratch AS manifests
 WORKDIR /app
 COPY package.json bun.lock bunfig.toml tsconfig.base.json ./
+COPY patches patches
 COPY apps/api/package.json apps/api/package.json
 COPY apps/cli/package.json apps/cli/package.json
 COPY apps/mcp/package.json apps/mcp/package.json
@@ -58,10 +59,18 @@ COPY --from=source /app ./
 ENV NODE_ENV=production
 RUN bun --filter @kitman/web build
 
+# bun compile cannot cross-compile, so only this stage runs on the target platform.
+FROM ${BUN_IMAGE} AS compile
+WORKDIR /app/.output
+COPY --from=build /app/apps/web/.output ./
+# Nitro reads public from ../public beside import.meta.url, which in the binary is /$bunfs/root, so public is embedded.
+RUN bun compile --trim --production --keep-names --asset public server/index.mjs --outfile /out/kitman-web
+
+# The smoke drives GET /login with this image's bun.
 FROM ${BUN_IMAGE} AS runtime
 WORKDIR /app
 ENV NODE_ENV=production NITRO_HOST=0.0.0.0 NITRO_PORT=3000
-COPY --from=build --chown=1000:1000 /app/apps/web/.output /app/.output
+COPY --from=compile --chown=1000:1000 /out/kitman-web /app/kitman-web
 EXPOSE 3000
 USER 1000:1000
-ENTRYPOINT ["bun", ".output/server/index.mjs"]
+ENTRYPOINT ["/app/kitman-web"]

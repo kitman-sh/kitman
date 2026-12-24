@@ -207,7 +207,7 @@ const proveFocused = (name: string, command: readonly string[]) =>
       return yield* missed(command.join(' '), [focusedSeed], output)
   })
 
-/** Beside the sources, as `pack.ts` writes them, with the options it uses. */
+/** Beside the sources, with the options of the `bun x tsc` emit `pack.ts` used before `Bun.build` `dts`. */
 const declarationConfigs = Effect.gen(function* () {
   const path = yield* Path.Path
   const { root, declarations } = yield* layout

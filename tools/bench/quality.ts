@@ -76,7 +76,11 @@ const run = async (name: string, argv: string[], env: Record<string, string>) =>
 const docker = (...args: string[]) => {
   const result = Bun.spawnSync(['docker', ...args], { stderr: 'pipe' })
 
-  if (result.exitCode !== 0) throw new Error(`docker ${args[0]} failed: ${result.stderr.toString()}`)
+  if (result.exitCode !== 0) {
+    const signal = result.exitCode === null ? ` (signal ${result.signalCode ?? 'unknown'})` : ''
+
+    throw new Error(`docker ${args[0]} failed${signal}: ${result.stderr.toString()}`)
+  }
 
   return result.stdout.toString().trim()
 }

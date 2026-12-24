@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitest/config'
+import { bunTestWorkspaces } from './scripts/test-workspaces.ts'
 import { threadBudget } from './scripts/thread-budget.ts'
 
 // `vitest` alone starts under `node`, which is Bun in the CI image and real Node on a Runner, so a test could pass one and fail the other.
@@ -15,7 +16,14 @@ const runFiles = process.env.KITMAN_RUN_FILES_DIR
 export default defineConfig({
   test: {
     maxWorkers: threadBudget(process.env.VITEST_MAX_WORKERS) ?? 8,
-    projects: ['apps/*', 'packages/*', '!packages/npm-release', '!packages/loop-docs'],
+    projects: [
+      'apps/*',
+      'packages/*',
+      '!packages/npm-release',
+      '!packages/loop-docs',
+      // scripts/test.ts runs these under bun test.
+      ...bunTestWorkspaces.map(dir => `!${dir}`)
+    ],
     ...(runFiles === undefined || runFiles === ''
       ? undefined
       : { reporters: ['default', 'junit'], outputFile: { junit: `${runFiles}/vitest-junit.xml` } })

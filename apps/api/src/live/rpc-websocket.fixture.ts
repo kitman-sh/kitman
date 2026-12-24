@@ -9,7 +9,12 @@ type Handlers = {
   readonly close: (ws: { readonly raw: ServerSocket }, code: number, reason: string) => void
 }
 
-type ServerSocket = { readonly send: (message: string) => number; readonly close: (code?: number) => void }
+type ServerSocket = {
+  readonly pause: () => void
+  readonly resume: () => void
+  readonly send: (message: string) => number
+  readonly close: (code?: number) => void
+}
 
 type Listener = (event: { readonly data?: string; readonly code?: number; readonly reason?: string }) => void
 
@@ -28,6 +33,8 @@ export function inProcessRpcSockets(handlers: Handlers, request: () => Request) 
       listeners.get(type)?.forEach(listener => listener(event))
 
     const server: ServerSocket = {
+      pause: () => undefined,
+      resume: () => undefined,
       send: message => {
         queueMicrotask(() => open && emit('message', { data: message }))
 

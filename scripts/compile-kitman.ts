@@ -14,12 +14,38 @@ const SidecarPackages = new Map([
 
 const HelperScriptsFlag = '--helper-scripts'
 
+const AotFlag = '--aot'
+
+const BytecodeOrderFlag = '--bytecode-order='
+
 const args = process.argv.slice(2)
 
-const [entrypoint, target, outfile] = args.filter(arg => arg !== HelperScriptsFlag)
+const bytecodeOrder = args.filter(arg => arg.startsWith(BytecodeOrderFlag))
+
+const [entrypoint, target, outfile] = args.filter(
+  arg => arg !== HelperScriptsFlag && arg !== AotFlag && !arg.startsWith(BytecodeOrderFlag)
+)
 
 if (entrypoint === undefined || target === undefined || outfile === undefined)
-  throw new Error(`usage: compile-kitman.ts <entrypoint> <bun-target> <outfile> [${HelperScriptsFlag}]`)
+  throw new Error(
+    `usage: compile-kitman.ts <entrypoint> <bun-target> <outfile> [${HelperScriptsFlag}] [${AotFlag} | ${BytecodeOrderFlag}<files>]`
+  )
+
+const aot = args.includes(AotFlag)
+
+if (aot && bytecodeOrder.length > 0)
+  throw new Error(`--bytecode-order cannot be used with ${AotFlag}: it orders the bytecode of bun build`)
+
+// Bun compiles unordered, without a warning, when the flag names no file.
+if (bytecodeOrder.includes(BytecodeOrderFlag))
+  throw new Error('--bytecode-order needs the order files, most important first')
+
+const hostTarget = `bun-${process.platform}-${process.arch}`
+
+if (aot && target !== hostTarget)
+  throw new Error(
+    `${AotFlag} cannot build ${target} on ${hostTarget}: bun compile does not cross-compile, so build it on its own platform`
+  )
 
 const sidecarPackage = SidecarPackages.get(target)
 
@@ -74,10 +100,12 @@ try {
   const compile = Bun.spawnSync({
     cmd: [
       'bun',
-      'build',
-      '--compile',
-      // Precompiled bytecode: the runner, and each step MCP server it starts, answers in ~95 ms instead of ~220 ms.
-      '--bytecode',
+      ...(aot
+        ? ['compile', '--trim']
+        : // Precompiled bytecode: the runner, and each step MCP server it starts, answers in ~95 ms instead of ~220 ms.
+          ['build', '--compile', '--bytecode', ...bytecodeOrder]),
+      '--production',
+      '--keep-names',
       '--format=esm',
       '--no-compile-autoload-bunfig',
       `--target=${target}`,
@@ -93,7 +121,12 @@ try {
     stderr: 'inherit'
   })
 
-  process.exitCode = compile.exitCode
+  if (compile.exitCode === null) {
+    process.stderr.write(`bun build terminated by signal ${compile.signalCode ?? 'unknown'}\n`)
+    process.exitCode = 1
+  } else {
+    process.exitCode = compile.exitCode
+  }
 } finally {
   if (helperScriptDirectory !== undefined) rmSync(helperScriptDirectory, { recursive: true, force: true })
 }

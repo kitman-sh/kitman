@@ -60,6 +60,8 @@ export const LocalAssetRoutes = new Elysia({ tags: ['Local Assets'] })
     },
     {
       params: standard(Schema.Struct({ token: Schema.String })),
+      // Otherwise Elysia parses a text, JSON or binary body first and leaves the stream locked.
+      parse: 'none',
       response: { 204: standardResponse(Schema.Void) }
     }
   )
