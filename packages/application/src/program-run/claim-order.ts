@@ -30,7 +30,7 @@ import {
   type StoreContext,
   type TeamReach
 } from './shared'
-import { offeredVerification } from './verifications'
+import { offeredVerification, readsBaseProfile } from './verifications'
 
 /** At most this many Work Units are recorded overdue at once, the earliest overdue first. */
 const overdueRecordBatch = 200
@@ -106,7 +106,7 @@ const needsCapability: Record<VerificationCapability, SQL | undefined> = {
   resolve: isNotNull(runVerifications.resolveJson),
   versions: isNotNull(runVerifications.versionsJson),
   command: isNotNull(runVerifications.commandJson),
-  profile: or(isNotNull(runVerifications.requestJson), isNotNull(runVerifications.commandJson)),
+  profile: readsBaseProfile,
   isolate: eq(workUnits.resourceClass, 'exclusive')
 }
 

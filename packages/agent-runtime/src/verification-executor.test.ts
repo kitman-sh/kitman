@@ -3665,7 +3665,7 @@ describe("the base branch's Repository Profile", () => {
       Effect.sync((): ResolvedChecks => {
         given.push(profile)
 
-        return { checks: profile?.checks ?? work.checks, ...secrets }
+        return { checks: profile?.file === undefined ? work.checks : profile.checks, ...secrets }
       })
 
     return { resolveChecks, given }
@@ -3751,27 +3751,29 @@ describe("the base branch's Repository Profile", () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.live('asks Kitman with no Profile when the base branch has no kitman.config.ts, though the branch adds one', () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
+  it.live(
+    'tells Kitman the base branch declares no checks when it has no kitman.config.ts, though the branch adds one',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
 
-      const host = yield* configured({
-        main: {},
-        feature: { 'kitman.config.ts': config("{ checks: { greet: 'printf head' } }") }
-      })
+        const host = yield* configured({
+          main: {},
+          feature: { 'kitman.config.ts': config("{ checks: { greet: 'printf head' } }") }
+        })
 
-      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
-      const kitman = selectingAll()
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+        const kitman = selectingAll()
 
-      const outcome = yield* verificationExecutor({
-        rootDir,
-        known: () => Effect.succeed([]),
-        resolveChecks: kitman.resolveChecks
-      })({ ...work(host.origin, host.revision), checks: [{ name: 'approved', command: 'printf approved' }] })
+        const outcome = yield* verificationExecutor({
+          rootDir,
+          known: () => Effect.succeed([]),
+          resolveChecks: kitman.resolveChecks
+        })({ ...work(host.origin, host.revision), checks: [{ name: 'approved', command: 'printf approved' }] })
 
-      expect(kitman.given).toEqual([undefined])
-      expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'approved', outputTail: 'approved' }])
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+        expect(kitman.given).toEqual([{ checks: [], ...readAtMain }])
+        expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'approved', outputTail: 'approved' }])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
   /** Stand-ins for a stack's tools, first on PATH, each a shell script. */
@@ -3876,7 +3878,7 @@ describe("the base branch's Repository Profile", () => {
         resolveChecks: kitman.resolveChecks
       })({ ...work(host.origin, host.revision), checks: [{ name: 'approved', command: 'cat fetched' }] })
 
-      expect(kitman.given).toEqual([undefined])
+      expect(kitman.given).toEqual([{ checks: [], ...readAtMain }])
       expect(outcome.evidence?.head.checks).toMatchObject([{ name: 'approved', outputTail: 'fetch --locked' }])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
@@ -3917,12 +3919,16 @@ describe("the base branch's Repository Profile", () => {
       })
 
       const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const kitman = selectingAll()
 
       const outcome = yield* verificationExecutor({
         rootDir,
         known: () => Effect.succeed([]),
-        resolveChecks: selectingAll().resolveChecks
+        resolveChecks: kitman.resolveChecks
       })({ ...work(host.origin, host.revision), checks: [{ name: 'approved', command: 'cat prepared' }] })
+
+      // Conventional tasks without a check still say where they were read.
+      expect(kitman.given).toEqual([{ checks: [], ...readAtMain }])
 
       expect(outcome).toMatchObject({ evidence: { head: { checks: [{ name: 'approved', outputTail: 'made' }] } } })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))

@@ -347,7 +347,7 @@ function createDb(input: {
     }),
     selectDistinctOn: () => ({
       from: <TableType>(table: TableType) => ({
-        where: () => ({ orderBy: () => Effect.sync(() => rowsFor(table)) })
+        innerJoin: () => ({ where: () => ({ orderBy: () => Effect.sync(() => rowsFor(table)) }) })
       })
     }),
     selectDistinct: () => ({

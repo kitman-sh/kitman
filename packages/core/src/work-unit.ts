@@ -313,7 +313,8 @@ export type GateProof = (typeof GateProof)['Type']
 
 /** The checks of the Repository Profile a Runner read at the Run's base branch head, from `file`. */
 export const ProfileChecks = Schema.Struct({
-  file: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
+  /** Left out when the repository declares no checks there: no kitman.config.ts, and no conventional check. */
+  file: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
   checks: Schema.Array(RepositoryCheck).check(Schema.isMaxLength(200)),
   /** Read from the repository's task runners, as it has no kitman.config.ts. */
   conventional: Schema.optionalKey(Schema.Literal(true)),

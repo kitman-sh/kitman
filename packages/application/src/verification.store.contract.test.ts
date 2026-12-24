@@ -72,7 +72,11 @@ import {
 } from './program-run.store'
 import { runBaseRevisionIn } from './program-run/agent-steps'
 import { offeredVerification } from './program-run/verifications'
-import { repositoryProfileChecksAt } from './repository-profile-checks'
+import {
+  repositoryProfileChecks,
+  repositoryProfileChecksAt,
+  repositoryProfileChecksOn
+} from './repository-profile-checks'
 import { RunFileStore, runFileStoreLayer, type RunFileScope } from './run-file.store'
 import { RunOperations, RunOperationsLive } from './run-operations'
 import { deployedLoop } from './deployed-loop.test-support'
@@ -1174,7 +1178,11 @@ contract('Evidence against Postgres', () => {
         yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
 
         /** The Run's deploys a claimant is offered now. */
-        const offeredTo = (claimant: { readonly deploys: boolean; readonly personalOwnerUserId?: string }) =>
+        const offeredTo = (claimant: {
+          readonly deploys: boolean
+          readonly personalOwnerUserId?: string
+          readonly readsProfiles?: boolean
+        }) =>
           Effect.map(
             run(
               Effect.flatMap(KitmanDb, db =>
@@ -1187,7 +1195,15 @@ contract('Evidence against Postgres', () => {
                       eq(workUnits.runId, admitted.id),
                       offeredVerification(
                         db,
-                        { workspaceId, teamIds: [teamId], runnerId, measures: true, resolves: true, ...claimant },
+                        {
+                          workspaceId,
+                          teamIds: [teamId],
+                          runnerId,
+                          measures: true,
+                          resolves: true,
+                          readsProfiles: true,
+                          ...claimant
+                        },
                         toDate(wallClockMillis())
                       )
                     )
@@ -1259,6 +1275,8 @@ contract('Evidence against Postgres', () => {
 
         // A Runner that does not deploy is offered neither; any that does is offered both, a shared one too.
         expect(yield* offeredTo({ deploys: false, personalOwnerUserId: 'user-1' })).toEqual([])
+        // One from before Repository Profiles would run a script the repository's kitman.config.ts does not declare.
+        expect(yield* offeredTo({ deploys: true, personalOwnerUserId: 'user-1', readsProfiles: false })).toEqual([])
         expect(yield* offeredTo({ deploys: true })).toEqual(['deploy/other-deploy', 'deploy/run-deploy'])
         expect(yield* offeredTo({ deploys: true, personalOwnerUserId: 'user-2' })).toEqual([
           'deploy/other-deploy',
@@ -1591,6 +1609,55 @@ contract('Evidence against Postgres', () => {
         expect(yield* at({ branch: 'main', revision })).toBeUndefined()
         expect(yield* at({ branch, revision: '1234567890abcdef1234567890abcdef12345678' })).toBeUndefined()
       })
+  )
+
+  it.live("forgets a branch's checks once its head declares none, and never takes another branch's for them", () =>
+    Effect.gen(function* () {
+      const checks = [{ name: 'test', command: 'bun run test', pipeline: true }]
+      const revisions = { declared: 'a'.repeat(40), removed: 'b'.repeat(40), elsewhere: 'c'.repeat(40) }
+
+      const readBy = (step: string, profile: ProfileChecks) =>
+        run(
+          Effect.gen(function* () {
+            const admitted = yield* orchestrate(loopSlug, { repoBindingId: bareRepoBindingId })
+
+            yield* Effect.flatMap(ProgramRunStore, store =>
+              store.startVerification(admitted.lease, { step, deferredName: `verify/${step}`, revision: 'head-x' })
+            )
+            yield* resolvedChecksOf(admitted.run.id, profile)
+            yield* Effect.flatMap(ProgramRunStore, store => store.stop(admitted.run.id))
+          })
+        )
+
+      const known = run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.all({
+            repository: Effect.map(repositoryProfileChecks(db, [bareRepoBindingId]), read =>
+              read.get(bareRepoBindingId)
+            ),
+            main: repositoryProfileChecksOn(db, { repoBindingId: bareRepoBindingId, branch: 'main' })
+          })
+        )
+      )
+
+      yield* readBy('declared', { file: 'kitman.config.ts', checks, branch: 'main', revision: revisions.declared })
+      yield* readBy('elsewhere', { checks: [], branch: 'release/next', revision: revisions.elsewhere })
+      expect(yield* known).toEqual({ repository: checks, main: checks })
+
+      yield* readBy('removed', { checks: [], branch: 'main', revision: revisions.removed })
+      expect(yield* known).toEqual({ repository: [], main: [] })
+      expect(
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            repositoryProfileChecksAt(db, {
+              repoBindingId: bareRepoBindingId,
+              branch: 'main',
+              revision: revisions.removed
+            })
+          )
+        )
+      ).toEqual([])
+    })
   )
 
   it.live(

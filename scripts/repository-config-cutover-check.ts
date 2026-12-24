@@ -12,7 +12,7 @@ import {
   repositoryConfigCutoverCheck,
   thawRepositorySettings
 } from '@kitman/db/repository-config-cutover'
-import { evaluateDeclaredProfile } from './repository-config-evaluator'
+import { readDeclaredProfile } from './repository-config-evaluator'
 
 /**
  * `bun run db:repository-config-cutover-check [--freeze | --thaw]` against the control plane's POSTGRES_URL. Read-only
@@ -40,7 +40,7 @@ Effect.gen(function* () {
 
   if (flag === '--freeze') yield* freezeRepositorySettings.pipe(Effect.provide(database))
 
-  const probe = yield* gitRepositoryProbe(evaluateDeclaredProfile)
+  const probe = yield* gitRepositoryProbe(readDeclaredProfile)
   const { ok, lines } = yield* repositoryConfigCutoverCheck(probe).pipe(Effect.provide(database))
 
   yield* Effect.forEach(lines, line => Console.log(line), { discard: true })

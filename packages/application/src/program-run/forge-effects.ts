@@ -318,11 +318,12 @@ export interface ForgeEffectsStore {
   readonly targetChecks: (on: ProfileBranch) => Effect.Effect<readonly string[], Error>
   /**
    * Checks the lease and `verify`, and reads the Run's completed `verify` Step `step` on `repoBindingId` as a pipeline
-   * at the commit it checked: one job per check, with the end of its output.
+   * at the commit it checked: one job per check, with the end of its output. Refused unless its checks came from the
+   * Repository Profile of `branch`.
    */
   readonly verifiedPipeline: (
     lease: ProgramLease,
-    request: { readonly step: string; readonly repoBindingId: string }
+    request: { readonly step: string } & ProfileBranch
   ) => Effect.Effect<{ readonly head: string; readonly result: ReportedPipeline }, Error>
   /**
    * Checks the lease and `merge_change_request`, and records that the Run merged a ChangeRequest as `revision`, so the
@@ -819,6 +820,12 @@ export const forgeEffectsStore = ({ db, noticed }: StoreContext): ForgeEffectsSt
           return yield* new ApplicationError(
             'step_refused',
             `The verify Step "${request.step}" checked another repository than the ChangeRequest's`
+          )
+
+        if (verification.profileBranch !== request.branch)
+          return yield* new ApplicationError(
+            'step_refused',
+            `The verify Step "${request.step}" took its checks from ${verification.profileBranch ?? 'no known branch'}, not from the ChangeRequest's target branch ${request.branch}`
           )
 
         // The pipeline of the Repository Profile it ran with.

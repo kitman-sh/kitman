@@ -110,7 +110,7 @@ kitman kit add @acme/research --me
 kitman kit remove @acme/research
 ```
 
-Each `run`, `loop`, `agent`, `verify`, `constraint`, `secret`, `deploy`, `dev` and `kit` command takes `--json`. See [Handing work to agents](/docs/handing-work-to-agents) and the [Loop Operations Guide](/docs/loop-operations).
+Each `run`, `loop`, `agent`, `verify`, `secret`, `deploy`, `dev` and `kit` command takes `--json`. See [Handing work to agents](/docs/handing-work-to-agents) and the [Loop Operations Guide](/docs/loop-operations).
 
 ## Search the docs
 
