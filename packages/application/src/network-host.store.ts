@@ -1,6 +1,6 @@
 import { createId, type NetworkHostQuery, type NetworkHostScope, type NetworkHostSummary } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
-import { auditEvents, networkHosts, repoBindings, teamMembers, teams } from '@kitman/db'
+import { auditEvents, networkHosts, repoBindings } from '@kitman/db'
 import { and, asc, eq, getTableColumns, or, sql } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -8,18 +8,12 @@ import * as Layer from 'effect/Layer'
 import { KitmanDb, type KitmanDbValue } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
 import type { Transaction } from './program-journal'
-import type { SecretActor } from './secret.store'
-
-/** Who changes a network host: the actor's person, their Workspace role and the Private Teams they cannot see. */
-export type NetworkHostActor = SecretActor & {
-  readonly userId?: string
-  readonly hiddenTeamIds?: ReadonlySet<string>
-}
+import { managesWorkspace, requireTeamResourceChangeable, type TeamResourceActor } from './team-resource'
 
 export type NetworkHostChange = NetworkHostScope & {
   readonly workspaceId: string
   readonly host: string
-  readonly actor: NetworkHostActor
+  readonly actor: TeamResourceActor
 }
 
 export interface NetworkHostStoreValue {
@@ -83,7 +77,7 @@ const inScope = (scope: NetworkHostScope & { readonly workspaceId: string }, hos
 const auditIn = (
   tx: Transaction,
   row: typeof networkHosts.$inferSelect,
-  actor: NetworkHostActor,
+  actor: TeamResourceActor,
   action: 'network_host.added' | 'network_host.removed'
 ) =>
   tx.insert(auditEvents).values({
@@ -106,42 +100,13 @@ export const NetworkHostStoreLive = Layer.effect(
   Effect.gen(function* () {
     const db = yield* KitmanDb
 
-    const workspaceManager = (actor: NetworkHostActor) =>
-      actor.workspaceRole === 'owner' || actor.workspaceRole === 'admin'
-
-    const requireTeamMember = (teamId: string, actor: NetworkHostActor) =>
-      Effect.gen(function* () {
-        if (workspaceManager(actor)) return
-
-        const [membership] =
-          actor.userId === undefined
-            ? []
-            : yield* db
-                .select({ id: teamMembers.id })
-                .from(teamMembers)
-                .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, actor.userId)))
-
-        if (membership === undefined)
-          return yield* new ApplicationError(
-            'forbidden',
-            "Only a member of the Team, or a Workspace owner or admin, may change the Team's network hosts"
-          )
-      })
+    const requireTeamChangeable = (teamId: string, { workspaceId, actor }: NetworkHostChange) =>
+      requireTeamResourceChangeable(db, { workspaceId, teamId, actor }, 'network hosts')
 
     /** Fails unless the scope is in the Workspace and the actor may change it. */
     const requireChangeable = (input: NetworkHostChange) =>
       Effect.gen(function* () {
-        if ('teamId' in input) {
-          const [team] = yield* db
-            .select({ id: teams.id })
-            .from(teams)
-            .where(and(eq(teams.id, input.teamId), eq(teams.organizationId, input.workspaceId)))
-
-          if (team === undefined || input.actor.hiddenTeamIds?.has(team.id) === true)
-            return yield* new ApplicationNotFoundError('Team not found')
-
-          return yield* requireTeamMember(team.id, input.actor)
-        }
+        if ('teamId' in input) return yield* requireTeamChangeable(input.teamId, input)
 
         const [binding] = yield* db
           .select({ teamId: repoBindings.teamId })
@@ -154,9 +119,9 @@ export const NetworkHostStoreLive = Layer.effect(
         )
           return yield* new ApplicationNotFoundError('Repository not found')
 
-        if (binding.teamId !== null) return yield* requireTeamMember(binding.teamId, input.actor)
+        if (binding.teamId !== null) return yield* requireTeamChangeable(binding.teamId, input)
 
-        if (!workspaceManager(input.actor))
+        if (!managesWorkspace(input.actor))
           return yield* new ApplicationError(
             'forbidden',
             "Only a Workspace owner or admin may change the network hosts of the Workspace's repositories"

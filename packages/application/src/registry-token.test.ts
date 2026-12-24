@@ -61,19 +61,31 @@ describe('requestPushToken', () => {
     })
   )
 
-  it.effect('says why a host may not be called', () =>
+  it.effect.each([
+    { named: 'the registry', refusedHost: 'registry.example.com' },
+    { named: 'its token endpoint', refusedHost: 'auth.internal' }
+  ])('says that $named may not be called, without the address it resolves to', ({ refusedHost }) =>
     Effect.gen(function* () {
-      const client = HttpClient.make(request =>
-        Effect.fail(
-          new HttpClientError.HttpClientError({
-            reason: new HttpClientError.InvalidUrlError({ request, description: 'it resolves to a non-public address' })
-          })
-        )
+      const registry = challenging('Bearer realm="https://auth.internal/token",service="registry"')
+
+      const client = HttpClient.make((request, url) =>
+        url.hostname === refusedHost
+          ? Effect.fail(
+              new HttpClientError.HttpClientError({
+                reason: new HttpClientError.InvalidUrlError({
+                  request,
+                  description: `${url.hostname} resolves to a non-public address (10.0.0.7)`
+                })
+              })
+            )
+          : registry.client.execute(request)
       )
 
-      expect(yield* Effect.flip(requestPushToken(client, login('registry.internal'), 'acme/app'))).toMatchObject({
+      const refused = yield* Effect.flip(requestPushToken(client, login('registry.example.com'), 'acme/app'))
+
+      expect(refused).toMatchObject({
         code: 'registry_unreachable',
-        message: 'Kitman could not reach registry.internal: it resolves to a non-public address'
+        message: `Kitman could not reach ${refusedHost}: it calls a registry only over HTTPS, at a public address or a private host an operator allows`
       })
     })
   )

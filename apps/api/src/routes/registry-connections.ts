@@ -17,8 +17,8 @@ import type { ActorContext } from '../auth/actor-context'
 import { NotFoundError } from '../http-error'
 import type { RunEffect } from '../plugins/effect'
 import { rawQuery } from '../raw-query'
+import { teamResourceActor } from '../services/team-resource-actor'
 import type { WorkspaceAccessService } from '../services/workspace-access.service'
-import { teamResourceActor } from './network-hosts'
 import { createAuthenticatedRouteContextParser, routeContextCandidates } from './route-context'
 
 type RegistryConnectionRouteContext = {

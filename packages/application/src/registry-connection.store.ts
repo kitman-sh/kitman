@@ -6,7 +6,7 @@ import {
   type RegistryConnectionSummary
 } from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
-import { auditEvents, registryConnections, teamMembers, teams } from '@kitman/db'
+import { auditEvents, registryConnections } from '@kitman/db'
 import { and, asc, eq, isNull, or } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
@@ -16,20 +16,17 @@ import * as Schema from 'effect/Schema'
 import * as HttpClient from 'effect/http/HttpClient'
 import { KitmanDb } from './db'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
-import type { NetworkHostActor } from './network-host.store'
 import type { Transaction } from './program-journal'
 import { requestPushToken, type RegistryPushToken } from './registry-token'
 import { SecretKeyring } from './secret-keyring'
 import type { SecretScopeRef } from './secret.store'
+import { managesWorkspace, requireTeamResourceChangeable, type TeamResourceActor } from './team-resource'
 
 export type { RegistryPushToken } from './registry-token'
 
-/** Who changes a Registry Connection: the actor's person, their Workspace role and the Private Teams hidden from them. */
-export type RegistryConnectionActor = NetworkHostActor
-
 type RegistryConnectionRef = SecretScopeRef & { readonly name: string }
 
-type RegistryConnectionChange = RegistryConnectionRef & { readonly actor: RegistryConnectionActor }
+type RegistryConnectionChange = RegistryConnectionRef & { readonly actor: TeamResourceActor }
 
 export interface RegistryConnectionStoreValue {
   /**
@@ -87,7 +84,7 @@ const named = (ref: RegistryConnectionRef) =>
 const auditIn = (
   tx: Transaction,
   row: Row,
-  actor: RegistryConnectionActor,
+  actor: TeamResourceActor,
   action: 'registry_connection.added' | 'registry_connection.replaced' | 'registry_connection.removed'
 ) =>
   tx.insert(auditEvents).values({
@@ -122,39 +119,13 @@ export const RegistryConnectionStoreLive = Layer.effect(
 
     const requireChangeable = ({ workspaceId, teamId, actor }: RegistryConnectionChange) =>
       Effect.gen(function* () {
-        const managesWorkspace = actor.workspaceRole === 'owner' || actor.workspaceRole === 'admin'
+        if (teamId !== undefined)
+          return yield* requireTeamResourceChangeable(db, { workspaceId, teamId, actor }, 'Registry Connections')
 
-        if (teamId === undefined) {
-          if (managesWorkspace) return
-
+        if (!managesWorkspace(actor))
           return yield* new ApplicationError(
             'forbidden',
             "Only a Workspace owner or admin may change the Workspace's Registry Connections"
-          )
-        }
-
-        const [team] = yield* db
-          .select({ id: teams.id })
-          .from(teams)
-          .where(and(eq(teams.id, teamId), eq(teams.organizationId, workspaceId)))
-
-        if (team === undefined || actor.hiddenTeamIds?.has(teamId) === true)
-          return yield* new ApplicationNotFoundError('Team not found')
-
-        if (managesWorkspace) return
-
-        const [membership] =
-          actor.userId === undefined
-            ? []
-            : yield* db
-                .select({ id: teamMembers.id })
-                .from(teamMembers)
-                .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, actor.userId)))
-
-        if (membership === undefined)
-          return yield* new ApplicationError(
-            'forbidden',
-            "Only a member of the Team, or a Workspace owner or admin, may change the Team's Registry Connections"
           )
       })
 

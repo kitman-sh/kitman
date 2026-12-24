@@ -49,12 +49,12 @@ const refused = (message: string) => new ApplicationError('registry_refused', me
 const send = (http: HttpClient.HttpClient, host: string, request: HttpClientRequest.HttpClientRequest) =>
   http.execute(request).pipe(
     Effect.mapError(error => {
-      const why = Predicate.isTagged(error.reason, 'InvalidUrlError') ? error.reason.description : undefined
+      // The refusal's description names the private IP address, which a Team member must not see.
+      const why = Predicate.isTagged(error.reason, 'InvalidUrlError')
+        ? ': it calls a registry only over HTTPS, at a public address or a private host an operator allows'
+        : ''
 
-      return new ApplicationError(
-        'registry_unreachable',
-        `Kitman could not reach ${host}${why === undefined ? '' : `: ${why}`}`
-      )
+      return new ApplicationError('registry_unreachable', `Kitman could not reach ${host}${why}`)
     })
   )
 

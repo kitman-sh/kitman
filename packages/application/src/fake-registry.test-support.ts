@@ -60,9 +60,7 @@ export const fakeRegistry = (host: string, logins: Readonly<Record<string, Login
 
   return {
     realm,
-    /** Every request it got, in order. */
     requests,
-    /** Those that reached its token endpoint. */
     tokenRequests: () => requests.filter(request => request.url.startsWith(realm)),
     client: HttpClient.make((request, url) =>
       Effect.sync(() => {
