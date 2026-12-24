@@ -504,7 +504,7 @@ What a Release contains is read from the repository, not claimed: the ChangeRequ
 
 ## Deploy Target
 
-A name in a repository for where its [Releases](#release) go, such as `production` or `staging`. Using one needs no setup. A repository may list its targets in order in its settings, which views and promotion read; a [Deploy](#deploy) to a target the list leaves out still works. What a target runs is the tag and revision of its latest Deploy that left it running one; until its first, it runs nothing Kitman knows. It is neither an [AgentEnvironment](#agentenvironment) nor a [DevelopmentEnvironment](#developmentenvironment), which are where an agent or a project runs.
+A name in a repository for where its [Releases](#release) go, such as `production` or `staging`. Using one needs no setup. A repository may list its targets in order in its settings, which views and promotion read; a [Deploy](#deploy) to a target the list leaves out still works. A target may name the [Runners](#runner) that deploy to it; each such machine also records, itself, that it accepts the repository and target, and refuses any other deploy ([ADR-0126](docs/adr/0126-give-each-work-unit-its-own-access-and-deploy-where-the-app-lives.md)). What a target runs is the tag and revision of its latest Deploy that left it running one; until its first, it runs nothing Kitman knows. It is neither an [AgentEnvironment](#agentenvironment) nor a [DevelopmentEnvironment](#developmentenvironment), which are where an agent or a project runs.
 
 ## Deploy
 
@@ -824,14 +824,49 @@ AgentSandbox belongs to the Agent runtime side of the model. Authentication and 
 
 ## SandboxBackend
 
-What a StepAttempt's Harness runs inside, enforcing its AgentSandboxPolicy. There are three:
+What a StepAttempt's Harness runs inside, enforcing its AgentSandboxPolicy. There are four:
 
 - `host`: no sandbox. The Harness runs as the Runner's user, with that user's access, its Kitman login included. Only a personal Runner whose owner sets it runs agents on `host`.
 - `srt`: an operating-system sandbox around the Harness process (bubblewrap on Linux, Seatbelt on macOS). It starts as fast as a process, runs the machine's own toolchain, writes only to the StepAttempt's workspace, and reaches only the network the policy allows.
 - `docker`: one container per StepAttempt from an image, with the workspace mounted, for project toolchains and services the machine does not have.
+- `vm`: an [Environment](#environment), a microVM that sees nothing of the machine and reaches only what is listed. A Runner setting turns it on, for checks alone or for agents too ([ADR-0125](docs/adr/0125-run-every-run-in-a-microvm-of-its-own.md)).
 
-A shared Runner runs agents only in `srt` or `docker`. SandboxBackend is not a Harness and not a local/remote split: the same Runner protocol, RepoBinding materialization, AgentEnvironment resolution, and audit apply to all three.
+A shared Runner runs agents only in `srt`, `docker` or `vm`. SandboxBackend is not a Harness and not a local/remote split: the same Runner protocol, RepoBinding materialization, AgentEnvironment resolution, and audit apply to all four.
 _Avoid_: just-bash, secure-exec (Code Mode's script isolation is not a SandboxBackend), k8s-agent-sandbox, trusted runner profile
+
+## Environment
+
+The small computer one Run works in, or one set of checks: a microVM that holds the project's code, its Docker and the Harness with all its own tools, and sees nothing of the machine it runs on. It exists until its work ends. Checks never run in the Environment an agent worked in. It is neither an [AgentEnvironment](#agentenvironment), which is how a Harness is set up, nor a [DevelopmentEnvironment](#developmentenvironment), which is what a project needs to run ([ADR-0125](docs/adr/0125-run-every-run-in-a-microvm-of-its-own.md)).
+
+_Avoid_: VM, container, sandbox, for the thing a Run works in
+
+## Engine
+
+The program beside a Runner that runs its Environments. It is a service of its own, at one pinned version, so Environments keep working while the Runner restarts.
+
+_Avoid_: hypervisor, smolvm, except where the program itself is meant
+
+## Egress
+
+The program beside a Runner that decides every connection out of an Environment and swaps Secret references for their values. It refuses what is not listed: Kitman's default list, the address of the Agent's model, and what the Run, its repository, its Team and its Workspace allow. It is a service of its own; while it is down, nothing gets out.
+
+_Avoid_: proxy, firewall
+
+## Room
+
+What a Runner may still give to work: memory, processor and model usage. Its owner sets how much memory and processor the Runner may use, or leaves both on `auto`, which leaves room for the machine's other users. Work takes the room it is expected to need, learned from earlier work of that repository and kind, or of that check. Until the owner of a Runner agrees to the switch, the set concurrency decides what starts, and Kitman only shows what Room would have started ([ADR-0127](docs/adr/0127-start-work-by-its-learned-size-and-the-room-a-runner-has.md)).
+
+_Avoid_: capacity, slots, for a Runner that starts work by its size
+
+## Network Host
+
+An address an Environment, or a sandboxed Step or check, may reach beyond Kitman's defaults, or one a Workspace or Team blocks. It is allowed for one Run, a repository, a Team or a Workspace. Allowed adds up over these levels, and blocked wins over all of them. An agent may ask for one; only a person approves it, and chooses its level.
+
+## Snapshot
+
+A prepared Environment kept on a Runner, from which that repository's next Environments start: its image, tools, packages and running services. It is built only from the base branch, holds no Secret and no login, and is never shared between repositories or Workspaces.
+
+_Avoid_: cache, golden image
 
 ## AgentSandboxPolicy
 
@@ -1049,6 +1084,10 @@ _Avoid_: Vault entry, credential
 ## Deploy Binding
 
 A Workspace owner's or admin's trust in one repository branch to deploy one Kit to one Owner from CI. The pipeline presents its CI job's OIDC token from the code host the repository's CodeHostConnection names, and Kitman accepts it only from that repository: a plan from any of its branches, a deploy only from the bound one. A deploy through it acts for the person who made it, and stops working when that person is no longer a Workspace owner or admin.
+
+## Registry Connection
+
+A Workspace's or Team's push credential for one container registry. A command that pushes holds a reference, or a short-lived token for the one repository it pushes to, and never the credential itself.
 
 ## AgentSkill
 
