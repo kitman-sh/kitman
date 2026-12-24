@@ -1,0 +1,448 @@
+{
+  "make-download": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://gitlab.com/api/v4/user/personal_access_tokens",
+        "body": {
+          "name": "token-test-download",
+          "expires_at": "2026-12-25",
+          "granular_scopes": [
+            {
+              "access": "selected_memberships",
+              "permissions": ["download_code"],
+              "project_ids": [1001]
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "id": 2001,
+          "name": "token-test-download",
+          "revoked": false,
+          "created_at": "2026-12-24T11:28:38.836Z",
+          "description": null,
+          "scopes": ["granular"],
+          "user_id": 1,
+          "last_used_at": null,
+          "last_used_ips": [],
+          "granular_scopes": [
+            {
+              "access": "selected_memberships",
+              "permissions": ["download_code"],
+              "project_id": 1001,
+              "group_id": null
+            }
+          ],
+          "active": true,
+          "granular": true,
+          "expires_at": "2026-12-25",
+          "token": "redacted"
+        }
+      }
+    }
+  ],
+  "make-push": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://gitlab.com/api/v4/user/personal_access_tokens",
+        "body": {
+          "name": "token-test-push",
+          "expires_at": "2026-12-25",
+          "granular_scopes": [
+            {
+              "access": "selected_memberships",
+              "permissions": ["push_code"],
+              "project_ids": [1001]
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "id": 2002,
+          "name": "token-test-push",
+          "revoked": false,
+          "created_at": "2026-12-24T11:28:39.225Z",
+          "description": null,
+          "scopes": ["granular"],
+          "user_id": 1,
+          "last_used_at": null,
+          "last_used_ips": [],
+          "granular_scopes": [
+            {
+              "access": "selected_memberships",
+              "permissions": ["push_code"],
+              "project_id": 1001,
+              "group_id": null
+            }
+          ],
+          "active": true,
+          "granular": true,
+          "expires_at": "2026-12-25",
+          "token": "redacted"
+        }
+      }
+    }
+  ],
+  "make-forge": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://gitlab.com/api/v4/user/personal_access_tokens",
+        "body": {
+          "name": "token-test-forge",
+          "expires_at": "2026-12-25",
+          "granular_scopes": [
+            {
+              "access": "selected_memberships",
+              "permissions": ["read_project", "download_code", "read_merge_request", "create_work_item"],
+              "project_ids": [1001]
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "id": 2003,
+          "name": "token-test-forge",
+          "revoked": false,
+          "created_at": "2026-12-24T11:28:39.594Z",
+          "description": null,
+          "scopes": ["granular"],
+          "user_id": 1,
+          "last_used_at": null,
+          "last_used_ips": [],
+          "granular_scopes": [
+            {
+              "access": "selected_memberships",
+              "permissions": ["read_project", "download_code", "read_merge_request", "create_work_item"],
+              "project_id": 1001,
+              "group_id": null
+            }
+          ],
+          "active": true,
+          "granular": true,
+          "expires_at": "2026-12-25",
+          "token": "redacted"
+        }
+      }
+    }
+  ],
+  "download-read-project-a": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001"
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "insufficient_granular_scope",
+          "error_description": "Access denied: This operation requires a fine-grained personal access token with the following project permissions: [Project: Read]."
+        }
+      }
+    }
+  ],
+  "forge-read-project-a": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "id": 1001,
+          "name": "token-test-a",
+          "path_with_namespace": "octo/token-test-a",
+          "created_at": "2026-12-24T11:28:34.352Z",
+          "default_branch": "main",
+          "http_url_to_repo": "https://gitlab.com/octo/token-test-a.git",
+          "visibility": "private",
+          "issues_enabled": true,
+          "merge_requests_enabled": true
+        }
+      }
+    }
+  ],
+  "forge-read-project-b": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1002"
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "insufficient_granular_scope",
+          "error_description": "Access denied: This operation requires a fine-grained personal access token with the following project permissions: [Project: Read]."
+        }
+      }
+    }
+  ],
+  "forge-list-merge-requests-a": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001/merge_requests"
+      },
+      "response": {
+        "status": 200,
+        "body": []
+      }
+    }
+  ],
+  "forge-create-issue-a": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://gitlab.com/api/v4/projects/1001/issues",
+        "body": {
+          "title": "token test"
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "id": 216350412,
+          "iid": 1,
+          "project_id": 1001,
+          "title": "token test",
+          "description": null,
+          "state": "opened",
+          "created_at": "2026-12-24T11:28:44.568Z",
+          "updated_at": "2026-12-24T11:28:44.568Z",
+          "closed_at": null,
+          "closed_by": null,
+          "labels": [],
+          "milestone": null,
+          "assignees": [],
+          "author": {
+            "id": 1,
+            "username": "octo",
+            "name": "Octo Example",
+            "state": "active"
+          },
+          "type": "ISSUE",
+          "assignee": null,
+          "user_notes_count": 0,
+          "merge_requests_count": 0,
+          "upvotes": 0,
+          "downvotes": 0,
+          "start_date": null,
+          "due_date": null,
+          "confidential": false,
+          "discussion_locked": null,
+          "issue_type": "issue",
+          "web_url": "https://gitlab.com/octo/token-test-a/-/work_items/1",
+          "time_stats": {
+            "time_estimate": 0,
+            "total_time_spent": 0,
+            "human_time_estimate": null,
+            "human_total_time_spent": null
+          },
+          "task_completion_status": {
+            "count": 0,
+            "completed_count": 0
+          },
+          "blocking_issues_count": 0,
+          "has_tasks": true,
+          "task_status": "",
+          "_links": {
+            "self": "https://gitlab.com/api/v4/projects/1001/issues/1",
+            "notes": "https://gitlab.com/api/v4/projects/1001/issues/1/notes",
+            "award_emoji": "https://gitlab.com/api/v4/projects/1001/issues/1/award_emoji",
+            "project": "https://gitlab.com/api/v4/projects/1001",
+            "closed_as_duplicate_of": null
+          },
+          "references": {
+            "short": "#1",
+            "relative": "#1",
+            "full": "octo/token-test-a#1"
+          },
+          "severity": "UNKNOWN",
+          "subscribed": true,
+          "moved_to_id": null,
+          "imported": false,
+          "imported_from": "none",
+          "service_desk_reply_to": null,
+          "lock_version": 0
+        }
+      }
+    }
+  ],
+  "forge-create-issue-b": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://gitlab.com/api/v4/projects/1002/issues",
+        "body": {
+          "title": "token test"
+        }
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "insufficient_granular_scope",
+          "error_description": "Access denied: This operation requires a fine-grained personal access token with the following project permissions: [Work Item: Create]."
+        }
+      }
+    }
+  ],
+  "forge-open-merge-request-a": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://gitlab.com/api/v4/projects/1001/merge_requests",
+        "body": {
+          "source_branch": "feature",
+          "target_branch": "main",
+          "title": "token test"
+        }
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "insufficient_granular_scope",
+          "error_description": "Access denied: This operation requires a fine-grained personal access token with the following project permissions: [Merge Request: Create]."
+        }
+      }
+    }
+  ],
+  "forge-read-own-user": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/user"
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "insufficient_granular_scope",
+          "error_description": "Access denied: This operation requires a fine-grained personal access token with the following user permissions: [User: Read]."
+        }
+      }
+    }
+  ],
+  "forge-revoke-itself": [
+    {
+      "request": {
+        "method": "DELETE",
+        "url": "https://gitlab.com/api/v4/personal_access_tokens/self"
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "insufficient_granular_scope",
+          "error_description": "Access denied: This operation requires a fine-grained personal access token with the following user permissions: [Personal Access Token: Revoke]."
+        }
+      }
+    }
+  ],
+  "forge-read-project-after-revoking-itself": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "id": 1001,
+          "name": "token-test-a",
+          "path_with_namespace": "octo/token-test-a",
+          "created_at": "2026-12-24T11:28:34.352Z",
+          "default_branch": "main",
+          "http_url_to_repo": "https://gitlab.com/octo/token-test-a.git",
+          "visibility": "private",
+          "issues_enabled": true,
+          "merge_requests_enabled": true
+        }
+      }
+    }
+  ],
+  "revoke-download": [
+    {
+      "request": {
+        "method": "DELETE",
+        "url": "https://gitlab.com/api/v4/personal_access_tokens/2001"
+      },
+      "response": {
+        "status": 204
+      }
+    }
+  ],
+  "revoke-push": [
+    {
+      "request": {
+        "method": "DELETE",
+        "url": "https://gitlab.com/api/v4/personal_access_tokens/2002"
+      },
+      "response": {
+        "status": 204
+      }
+    }
+  ],
+  "revoke-forge": [
+    {
+      "request": {
+        "method": "DELETE",
+        "url": "https://gitlab.com/api/v4/personal_access_tokens/2003"
+      },
+      "response": {
+        "status": 204
+      }
+    }
+  ],
+  "download-used-after-revoke": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001"
+      },
+      "response": {
+        "status": 401,
+        "body": {
+          "error": "invalid_token",
+          "error_description": "Token was revoked. You have to re-authorize from the user."
+        }
+      }
+    }
+  ],
+  "push-used-after-revoke": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001"
+      },
+      "response": {
+        "status": 401,
+        "body": {
+          "error": "invalid_token",
+          "error_description": "Token was revoked. You have to re-authorize from the user."
+        }
+      }
+    }
+  ],
+  "forge-used-after-revoke": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://gitlab.com/api/v4/projects/1001"
+      },
+      "response": {
+        "status": 401,
+        "body": {
+          "error": "invalid_token",
+          "error_description": "Token was revoked. You have to re-authorize from the user."
+        }
+      }
+    }
+  ]
+}
