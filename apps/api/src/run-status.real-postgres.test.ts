@@ -20,7 +20,7 @@ const seededTasks = {
   queued: 'PLAT-1019',
   running: 'PLAT-1011',
   needsYou: 'PLAT-1000',
-  shepherded: 'PLAT-1006'
+  conducted: 'PLAT-1006'
 } as const
 
 /** The seeded QA Workspace with its Runners kept online, as its owner reads it, and its database. */
@@ -96,7 +96,7 @@ contract('Projected status of the seeded Runs', () => {
         kind: 'needs_you',
         action: { kind: 'answer' }
       })
-      expect((yield* listed(seededTasks.shepherded)).projectedStatus).toMatchObject({
+      expect((yield* listed(seededTasks.conducted)).projectedStatus).toMatchObject({
         kind: 'succeeded',
         reason: '1 retry',
         facts: { retries: 1 }
@@ -243,7 +243,7 @@ contract('Projected status of the seeded Runs', () => {
 
   it.effect("gives an Inbox row its Run's current projection, not that of an older notification", () =>
     Effect.gen(function* () {
-      const { run, projectedStatus } = yield* listed(seededTasks.shepherded, 'shepherd')
+      const { run, projectedStatus } = yield* listed(seededTasks.conducted, 'conductor')
       const { items } = yield* qa.owner.listInbox(qa.workspaceId)
       const row = items.find(({ subject }) => subject.kind === 'run' && subject.id === run.id)
 
