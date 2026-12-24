@@ -1,4 +1,5 @@
 import * as BunServices from '@effect/platform-bun/BunServices'
+import type { ResourcePool } from '@kitman/core'
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import {
   checkTests,
@@ -60,6 +61,7 @@ import * as Redacted from 'effect/Redacted'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
 import { KitmanDb, KitmanDbLive } from './db'
+import { storeEventIn } from './event.service'
 import { stepFailedChecks } from './step-checks'
 import { TasksLive } from '@kitman/tasks/infrastructure'
 import { ApplicationError } from './errors'
@@ -206,7 +208,11 @@ const seed = Effect.gen(function* () {
     workspaceId,
     digest,
     loopSlug,
-    manifest: { id: loopSlug, capabilities: ['verify', 'measure', 'ask', 'publish_release'], checkout: 'write' },
+    manifest: {
+      id: loopSlug,
+      capabilities: ['verify', 'measure', 'ask', 'publish_release', 'merge_change_request'],
+      checkout: 'write'
+    },
     bundle: 'verifier'
   })
   yield* db.insert(repoBindings).values({
@@ -356,23 +362,28 @@ contract('Evidence against Postgres', () => {
     Effect.gen(function* () {
       const store = yield* ProgramRunStore
 
-      return yield* store.claimVerification({
-        workspaceId,
-        teamIds: [teamId],
-        runnerId,
-        runnerReplicaId: replica,
-        capacitySlot: 'slot-1',
-        idempotencyKey: createId(),
-        leaseDurationSeconds: 60,
-        measures,
-        resolves,
-        deploys,
-        readsVersions,
-        compares,
-        readsProfiles,
-        isolates,
-        ...(personalOwnerUserId === undefined ? undefined : { personalOwnerUserId })
-      })
+      const claimFrom = (pool: ResourcePool) =>
+        store.claimVerification({
+          workspaceId,
+          pool,
+          teamIds: [teamId],
+          runnerId,
+          runnerReplicaId: replica,
+          capacitySlot: 'slot-1',
+          idempotencyKey: createId(),
+          leaseDurationSeconds: 60,
+          measures,
+          resolves,
+          deploys,
+          readsVersions,
+          compares,
+          readsProfiles,
+          isolates,
+          ...(personalOwnerUserId === undefined ? undefined : { personalOwnerUserId })
+        })
+
+      // Whatever pool it waits in: checks are compute work, and a Step that only reads the repository is io work.
+      return (yield* claimFrom('compute')) ?? (yield* claimFrom('io'))
     })
 
   const claimVerification = claimVerificationAs(true)
@@ -629,6 +640,7 @@ contract('Evidence against Postgres', () => {
         Effect.flatMap(ProgramRunStore, store =>
           store.claimVerification({
             workspaceId,
+            pool: 'compute',
             teamIds: [teamId],
             runnerId,
             runnerReplicaId: replica,
@@ -671,6 +683,7 @@ contract('Evidence against Postgres', () => {
         Effect.flatMap(ProgramRunStore, store =>
           store.claimVerification({
             workspaceId,
+            pool: 'compute',
             teamIds: [teamId],
             runnerId: runner,
             runnerReplicaId: replica,
@@ -908,7 +921,7 @@ contract('Evidence against Postgres', () => {
             mergeRevision: merged,
             lastObservedAt: now,
             createdByActorType: 'agent',
-            createdByActorId: 'run:shepherd',
+            createdByActorId: 'run:conductor',
             createdAt: now,
             updatedAt: now
           })
@@ -1004,6 +1017,65 @@ contract('Evidence against Postgres', () => {
           behind: { commits: 0, changeRequests: [], unlinked: 0 }
         })
       )
+    })
+  )
+
+  it.live('settles a buildTrain Step with what its Runner built, for a Loop that may merge', () =>
+    Effect.gen(function* () {
+      const { run: admitted, lease } = yield* run(orchestrate())
+      const heads = ['a'.repeat(40), 'b'.repeat(40)]
+      const train = { branch: 'kitman/train/main', target: 'main', heads }
+      const launch = { step: 'built', deferredName: 'train/built', train }
+
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.startVerification(lease, launch)))
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+      let claimed = yield* run(claimVerification)
+
+      while (claimed !== undefined && claimed.verification.runId !== admitted.id) {
+        const leftover = claimed
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(leftover))))
+        claimed = yield* run(claimVerification)
+      }
+
+      if (claimed === undefined) return yield* Effect.die('no verification claimed')
+      const building = verificationLease(claimed)
+
+      expect(claimed.verification.trainJson).toEqual(train)
+      expect(claimed.unit.resourceClass).toBe('io')
+
+      const head = { revision: 'd'.repeat(40), tree: tree('train'), checks: [] }
+
+      const complete = (evidence: Parameters<ProgramRunStore['Service']['completeVerification']>[1]) =>
+        Effect.flatMap(ProgramRunStore, store => store.completeVerification(building, evidence))
+
+      expect(yield* failure(complete({ status: 'completed', evidence: { head } }))).toBe('evidence_missing')
+
+      const built = {
+        target: 'c'.repeat(40),
+        revision: head.revision,
+        cars: [{ head: 'a'.repeat(40), revision: head.revision }],
+        left: [{ head: 'b'.repeat(40), reason: 'conflicts' as const, files: ['shared.txt'] }]
+      }
+
+      yield* run(complete({ status: 'completed', evidence: { head, train: built } }))
+
+      const [settled] = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select()
+            .from(runJournalDeferreds)
+            .where(and(eq(runJournalDeferreds.runId, admitted.id), eq(runJournalDeferreds.name, 'train/built')))
+        )
+      )
+
+      expect(yield* Effect.orDie(decodeJournalExit(settled?.exitJson ?? null))).toEqual(Exit.succeed(built))
+
+      const other = yield* run(orchestrate(commanderSlug))
+
+      expect(
+        yield* failure(Effect.flatMap(ProgramRunStore, store => store.startVerification(other.lease, launch)))
+      ).toBe('capability_denied')
     })
   )
 
@@ -1963,7 +2035,7 @@ contract('Evidence against Postgres', () => {
       expect(yield* run(launch('verify', {}))).toEqual([pipeline])
       expect(yield* run(launch('pipeline', { checks: ['platform-quality'] }))).toEqual([pipeline])
 
-      // Beside a plain check and one Shepherd runs at the target, they cover every check Shepherd runs.
+      // Beside a plain check and one Conductor runs at the target, they cover every check Conductor runs.
       const plain = { name: 'integration', command: 'bun run test:integration' }
       const atTarget = { name: 'migrations', command: 'bun run test:migrations', readsTarget: true }
 
@@ -1974,15 +2046,15 @@ contract('Evidence against Postgres', () => {
           )
         )
 
-      const shepherdRuns = yield* run(
+      const conductorRuns = yield* run(
         Effect.flatMap(ProgramRunStore, store =>
           Effect.all([store.runnerPipeline(bareRepoBindingId), store.targetChecks(bareRepoBindingId)])
         )
       )
 
-      expect(shepherdRuns.flat()).toEqual(['platform-quality', 'migrations'])
+      expect(conductorRuns.flat()).toEqual(['platform-quality', 'migrations'])
       expect((yield* run(launch('covering', {})))?.map(check => check.name)).toEqual(
-        expect.arrayContaining(shepherdRuns.flat())
+        expect.arrayContaining(conductorRuns.flat())
       )
 
       yield* run(
@@ -2078,8 +2150,236 @@ contract('Evidence against Postgres', () => {
     })
   )
 
+  describe('the proof a gate reuses', () => {
+    const lint = { name: 'lint', command: 'bun run lint' }
+    const quality = { name: 'platform-quality', command: 'scripts/check.sh', pipeline: true }
+    const history = { name: 'migration-history', command: 'bun run test:history', readsTarget: true }
+    const profile = { file: 'kitman.config.ts', checks: [lint, quality, history] }
+    const names = (checks: readonly { readonly name: string }[]) => checks.map(check => check.name).toSorted()
+
+    /** The checks a verify's result lists, in the order the repository has them. */
+    const shown = (...checks: readonly { readonly name: string }[]) => checks.map(({ name }) => ({ name }))
+
+    type Gate = {
+      readonly tree: string
+      readonly targetHead?: string
+      readonly green?: string
+      readonly launch?: { readonly checks?: readonly string[]; readonly tier?: 'inner' }
+      /** The checks that fail when they run; the rest pass. */
+      readonly failing?: readonly string[]
+    }
+
+    /** A gate's verify, run as its Runner does: it runs what Kitman does not know, and gives back what ran. */
+    const gateAt = ({ tree: at, targetHead, green, launch = {}, failing = [] }: Gate) =>
+      Effect.gen(function* () {
+        const { run: admitted, lease } = yield* run(orchestrate())
+
+        const store = <A>(use: (store: ProgramRunStore['Service']) => Effect.Effect<A, Error>) =>
+          run(Effect.flatMap(ProgramRunStore, use))
+
+        yield* store(programs =>
+          programs.startVerification(lease, {
+            step: 'verify',
+            deferredName: 'verify/verify',
+            revision: 'landed',
+            rerunFailed: true,
+            reuseProof: true,
+            ...launch
+          })
+        )
+        yield* store(programs => programs.suspend(lease))
+
+        let claimed = yield* run(claimVerification)
+
+        while (claimed !== undefined && claimed.verification.runId !== admitted.id) {
+          const leftover = verificationLease(claimed)
+          yield* store(programs => programs.releaseVerification(leftover))
+          claimed = yield* run(claimVerification)
+        }
+
+        if (claimed === undefined) return yield* Effect.die('no verification claimed')
+        const verifying = verificationLease(claimed)
+        const resolved = yield* store(programs => programs.resolveChecks(verifying, profile))
+
+        if ('refused' in resolved) return yield* Effect.die(resolved.refused)
+        const greenCommits = yield* store(programs => programs.greenCommits(verifying))
+        const ask = store(programs => programs.knownEvidence(verifying, [tree(at)], { targetHead, green }))
+        const known = yield* ask
+
+        // Asked again under the same lease, as when the answer was lost, it says the same.
+        expect(yield* ask).toEqual(known)
+
+        const ran = resolved.checks.filter(check => !known.some(entry => entry.name === check.name))
+
+        yield* store(programs =>
+          programs.completeVerification(verifying, {
+            status: 'completed',
+            evidence: {
+              head: evidence(
+                'landed',
+                tree(at),
+                ran.map(check => (failing.includes(check.name) ? failed : passed)(check.name, check.command))
+              )
+            }
+          })
+        )
+
+        const [settled] = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.select().from(runVerifications).where(eq(runVerifications.runId, admitted.id))
+          )
+        )
+
+        return { ran: names(ran), result: settled?.resultJson, greenCommits }
+      })
+
+    /** Moves every pass at the tree `hours` into the past. */
+    const age = (at: string, hours: number) =>
+      run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .update(verificationEvidence)
+            .set({ createdAt: sql`${verificationEvidence.createdAt} - make_interval(hours => ${hours})` })
+            .where(eq(verificationEvidence.treeFingerprint, tree(at)))
+        )
+      )
+
+    it.live('runs nothing again at a tree and target it proved, and only what reads the target once that moved', () =>
+      Effect.gen(function* () {
+        const first = yield* gateAt({ tree: 'gate-1', targetHead: 'main-1' })
+        const again = yield* gateAt({ tree: 'gate-1', targetHead: 'main-1' })
+        const moved = yield* gateAt({ tree: 'gate-1', targetHead: 'main-2', failing: [history.name] })
+        const stillFailing = yield* gateAt({ tree: 'gate-1', targetHead: 'main-2' })
+        const unread = yield* gateAt({ tree: 'gate-1' })
+
+        expect(first.ran).toEqual(names(profile.checks))
+        expect(again).toMatchObject({ ran: [], result: { passed: true, checks: shown(...profile.checks) } })
+        expect(moved).toMatchObject({ ran: [history.name], result: { passed: false } })
+        expect(stillFailing).toMatchObject({ ran: [history.name], result: { passed: true } })
+        // A Runner that does not say which target it reads reuses none of it.
+        expect(unread.ran).toEqual([history.name])
+      })
+    )
+
+    it.live('runs a pass older than a day again, and the new result stands, a failure too', () =>
+      Effect.gen(function* () {
+        yield* gateAt({ tree: 'gate-2', targetHead: 'main-1' })
+        yield* age('gate-2', 23)
+        expect((yield* gateAt({ tree: 'gate-2', targetHead: 'main-1' })).ran).toEqual([])
+
+        yield* age('gate-2', 2)
+        const inner = yield* gateAt({ tree: 'gate-2', targetHead: 'main-1', launch: { tier: 'inner' } })
+        const stale = yield* gateAt({ tree: 'gate-2', targetHead: 'main-1', failing: [lint.name] })
+        const after = yield* gateAt({ tree: 'gate-2', targetHead: 'main-1' })
+
+        expect(inner.ran).toEqual([])
+        expect(stale).toMatchObject({ ran: names(profile.checks), result: { passed: false } })
+        expect(after).toMatchObject({ ran: [lint.name], result: { passed: true } })
+      })
+    )
+
+    it.live(
+      "takes the pipeline checks a Runner passed at landing as proof of the rest, but a check's own failure stands",
+      () =>
+        Effect.gen(function* () {
+          yield* gateAt({ tree: 'gate-3', targetHead: 'main-1', launch: { checks: [quality.name] } })
+          const proved = yield* gateAt({ tree: 'gate-3', targetHead: 'main-1' })
+
+          expect(proved.ran).toEqual([history.name])
+          expect(proved.result).toMatchObject({
+            passed: true,
+            checks: shown(quality, history),
+            proof: { source: 'runner', revision: 'landed', checks: [lint.name] }
+          })
+
+          yield* gateAt({ tree: 'gate-4', launch: { checks: [quality.name, lint.name] }, failing: [lint.name] })
+          const failing = yield* gateAt({ tree: 'gate-4', targetHead: 'main-1', failing: [lint.name] })
+
+          expect(failing.ran).toEqual(names([lint, history]))
+          expect(failing.result).toMatchObject({ passed: false })
+
+          yield* gateAt({ tree: 'gate-5', launch: { checks: [quality.name] } })
+          yield* age('gate-5', 25)
+          expect((yield* gateAt({ tree: 'gate-5', targetHead: 'main-1' })).ran).toEqual(names(profile.checks))
+        })
+    )
+
+    it.live("takes the forge's green pipeline as proof of every check but the one that reads the target", () =>
+      Effect.gen(function* () {
+        const proved = yield* gateAt({ tree: 'gate-6', targetHead: 'main-1', green: 'a'.repeat(40) })
+        const named = yield* gateAt({ tree: 'gate-7', green: 'a'.repeat(40), launch: { checks: [lint.name] } })
+
+        expect(proved.ran).toEqual([history.name])
+        expect(proved.result).toMatchObject({
+          passed: true,
+          proof: { source: 'forge', revision: 'a'.repeat(40), checks: [lint.name, quality.name] }
+        })
+        expect(named).toMatchObject({ ran: [lint.name], greenCommits: [] })
+      })
+    )
+
+    it.live('names the commits the forge passed the pipeline of the repository at in the last day, newest first', () =>
+      Effect.gen(function* () {
+        const pipeline = (commit: string, hoursAgo: number, data: Record<string, string | boolean>) =>
+          Effect.flatMap(KitmanDb, db =>
+            Effect.gen(function* () {
+              const at = toDate(wallClockMillis() - hoursAgo * 60 * 60 * 1000)
+
+              yield* db.transaction(tx =>
+                storeEventIn(tx, {
+                  contractVersion: 'run.v1',
+                  id: `${id}:pipeline:${commit}:${hoursAgo}`,
+                  workspaceId,
+                  sourceKind: 'domain',
+                  eventType: 'branch.pipeline',
+                  source: {
+                    kind: 'domain',
+                    producer: { kind: 'repository', id: repoBindingId },
+                    transactionId: commit,
+                    eventId: commit,
+                    aggregate: { kind: 'repository', id: repoBindingId }
+                  },
+                  auth: {
+                    mode: 'transactional_outbox',
+                    producer: { kind: 'repository', id: repoBindingId },
+                    transactionId: commit
+                  },
+                  correlation: {},
+                  occurredAt: at.toISOString(),
+                  receivedAt: at.toISOString(),
+                  ordering: { key: repoBindingId, guarantee: 'arrival', gapPolicy: 'process_arrival' },
+                  payload: {
+                    schema: { kind: 'typebox_ref', name: 'BranchPipeline', version: 'v1', sha256: tree('schema') },
+                    data: { repository: repoBindingId, branch: 'main', head: commit, passed: true, ...data },
+                    digest: digestSha256(commit, 'hex')
+                  },
+                  deduplication: {
+                    scope: 'pipeline',
+                    keyDigest: digestSha256(`${id}:${commit}:${hoursAgo}`, 'hex'),
+                    basis: 'transaction_event'
+                  },
+                  createdAt: at.toISOString()
+                })
+              )
+            })
+          )
+
+        const [older, newest, stale, red, elsewhere] = ['1', '2', '3', '4', '5'].map(digit => digit.repeat(40))
+
+        yield* run(pipeline(older ?? '', 5, {}))
+        yield* run(pipeline(newest ?? '', 1, {}))
+        yield* run(pipeline(newest ?? '', 6, {}))
+        yield* run(pipeline(stale ?? '', 25, {}))
+        yield* run(pipeline(red ?? '', 1, { passed: false }))
+        yield* run(pipeline(elsewhere ?? '', 1, { repository: bareRepoBindingId }))
+
+        expect((yield* gateAt({ tree: 'gate-8' })).greenCommits).toEqual([newest, older])
+      })
+    )
+  })
+
   it.live(
-    'never offers the evidence of a check that reads the target, and keeps what each verification found at a tree',
+    'offers no evidence of a check that reads the target to a Runner that does not name its head, and keeps what each verification found at a tree',
     () =>
       Effect.gen(function* () {
         const history = { name: 'migration-history', command: 'bun run test:migration-history', readsTarget: true }
@@ -2358,7 +2658,11 @@ contract('Evidence against Postgres', () => {
           ]
         }
 
-        const resolving = (step: string, request: { readonly checks?: readonly string[] }, at?: ProfileChecks) =>
+        const resolving = (
+          step: string,
+          request: { readonly checks?: readonly string[]; readonly tier?: 'inner' | 'gate' },
+          at?: ProfileChecks
+        ) =>
           Effect.gen(function* () {
             const { run: admitted, lease } = yield* run(orchestrate())
 
@@ -2381,6 +2685,16 @@ contract('Evidence against Postgres', () => {
 
             return { resolved, stored: stored?.checksJson }
           })
+
+        const tiered: ProfileChecks = {
+          ...profile,
+          checks: [{ name: 'test', command: 'go test ./...', affected: 'affected.sh' }, ...profile.checks.slice(2)]
+        }
+
+        const inner = yield* resolving('inner', { tier: 'inner' }, tiered)
+        const ranInner = [{ name: 'test', command: 'affected.sh', fullCommand: 'go test ./...' }]
+        expect(inner).toEqual({ resolved: { checks: ranInner }, stored: ranInner })
+        expect((yield* resolving('gate', { tier: 'gate' }, tiered)).resolved).toEqual({ checks: [profile.checks[2]] })
 
         // The Profile's command, not the approved one, and every check, its pipeline too, when none is named.
         const all = yield* resolving('profile', {}, profile)
@@ -2760,6 +3074,47 @@ contract('Evidence against Postgres', () => {
     })
   )
 
+  it.live("verifies a revision in another repository of the Workspace, against that repository's default branch", () =>
+    Effect.gen(function* () {
+      const { run: admitted, lease } = yield* run(orchestrate(loopSlug, { repoBindingId, branch: 'release/1.x' }))
+
+      const start = (step: string, request: { readonly repoBindingId: string; readonly revision?: string }) =>
+        Effect.flatMap(ProgramRunStore, store =>
+          store.startVerification(lease, { step, deferredName: `verify/${step}`, ...request })
+        )
+
+      const headless = yield* run(Effect.flip(start('headless', { repoBindingId: bareRepoBindingId })))
+      const unknown = yield* run(Effect.flip(start('unknown', { repoBindingId: 'no-such-repo', revision: 'head-9' })))
+
+      expect(headless).toMatchObject({ code: 'step_refused' })
+      expect(unknown).toMatchObject({ code: 'step_refused' })
+
+      yield* run(start('elsewhere', { repoBindingId: bareRepoBindingId, revision: 'head-9' }))
+      yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+      let claimed = yield* run(claimVerification)
+
+      while (claimed !== undefined && claimed.verification.runId !== admitted.id) {
+        const leftover = claimed
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(leftover))))
+        claimed = yield* run(claimVerification)
+      }
+
+      if (claimed === undefined) return yield* Effect.die('no verification claimed')
+
+      const held = claimed
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.completeVerification(verificationLease(held), { status: 'failed', failureSummary: 'done with it' })
+        )
+      )
+
+      expect(held.repoBinding.id).toBe(bareRepoBindingId)
+      expect(held.verification.revision).toBe('head-9')
+      expect(held.baselineBranch).toBeNull()
+    })
+  )
+
   it.live("compares a Run started on an earlier Run's work branch with that Run's base", () =>
     Effect.gen(function* () {
       const baselineOf = (branch: string) =>
@@ -2956,7 +3311,7 @@ contract('Evidence against Postgres', () => {
   )
 
   it.live(
-    "hands an isolated verify only to a Runner that runs it isolated, and gives the program the Runner's environment",
+    "hands an exclusive verify only to a Runner that runs it alone, and gives the program the Runner's environment",
     () =>
       Effect.gen(function* () {
         yield* run(approve('test', 'bun run test'))
@@ -2969,7 +3324,7 @@ contract('Evidence against Postgres', () => {
               deferredName: 'verify/retry',
               revision: 'head-isolated',
               checks: ['test'],
-              isolated: true
+              resourceClass: 'exclusive'
             })
           )
         )
@@ -2999,7 +3354,7 @@ contract('Evidence against Postgres', () => {
 
         if (claimed === undefined) return yield* Effect.die('no verification claimed')
 
-        expect(claimed.verification.requestJson).toMatchObject({ checks: ['test'], isolated: true })
+        expect(claimed.verification.requestJson).toMatchObject({ checks: ['test'] })
 
         const load = {
           at: '2026-12-10T08:00:00.000Z',
@@ -3322,6 +3677,7 @@ contract('Evidence against Postgres', () => {
       const claimLost = Effect.flatMap(ProgramRunStore, store =>
         store.claimVerification({
           workspaceId,
+          pool: 'compute',
           teamIds: [teamId],
           runnerId,
           runnerReplicaId: replica,
@@ -3556,6 +3912,7 @@ contract('Evidence against Postgres', () => {
           store.claimVerification({
             ...(personalOwnerUserId === undefined ? undefined : { personalOwnerUserId }),
             workspaceId,
+            pool: 'compute',
             teamIds: [teamId],
             runnerId,
             runnerReplicaId: replica,

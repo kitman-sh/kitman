@@ -36,7 +36,8 @@ export const lentSteps = new Map<string, LentStep>(
     resolveRevisions: named,
     versions: named,
     command: named,
-    compare: named
+    compare: named,
+    buildTrain: named
   })
 )
 

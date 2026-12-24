@@ -109,6 +109,8 @@ const forge = Effect.gen(function* () {
 
 const work = (origin: string, revision: string): VerificationWorkUnit => ({
   kind: 'verification',
+  resourceClass: 'compute',
+  workspaceId: 'workspace-1',
   id: 'verification-1',
   teamId: 'team-1',
   runId: 'run-1',
@@ -170,6 +172,93 @@ const recordingSrtStep = (rootDir: string) =>
   })
 
 const apiTokenAt = { scope: 'team' as const, hosts: ['api.example.test'], version: 'v1' }
+
+describe('building a train', () => {
+  const trained = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const host = yield* forge
+    const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-train-replica-' })
+    const clone = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-train-author-' })
+    yield* runCommand('git', ['clone', '--quiet', host.origin, clone])
+
+    const git = (...args: readonly string[]) =>
+      runCommand('git', ['-C', clone, '-c', 'user.name=Ada', '-c', 'user.email=ada@kitman.test', ...args])
+
+    /** Pushes a branch from main that writes `file`, and gives its head. */
+    const pushed = (branch: string, file: string, content: string) =>
+      Effect.gen(function* () {
+        yield* git('checkout', '--quiet', '-B', branch, 'origin/main')
+        yield* fs.writeFileString(`${clone}/${file}`, content)
+        yield* git('add', '--all')
+        yield* git('commit', '--quiet', '-m', branch)
+        yield* git('push', '--quiet', '--force', 'origin', branch)
+
+        return (yield* git('rev-parse', 'HEAD')).trim()
+      })
+
+    const build = (heads: readonly string[]) =>
+      verificationExecutor({ rootDir, known: () => Effect.die('no checks to look up') })({
+        ...work(host.origin, 'origin/main'),
+        checks: [],
+        resourceClass: 'io',
+        train: { branch: 'kitman/train/main', target: 'main', heads }
+      })
+
+    const atOrigin = (...args: readonly string[]) =>
+      Effect.map(runCommand('git', ['-C', host.origin, ...args]), text => text.trim())
+
+    return { pushed, build, atOrigin, main: yield* atOrigin('rev-parse', 'main') }
+  })
+
+  it.effect('merges the heads in order onto the target, leaves the one that conflicts, and pushes the rest', () =>
+    Effect.gen(function* () {
+      const { pushed, build, atOrigin, main } = yield* trained
+      const one = yield* pushed('one', 'shared.txt', 'one')
+      const clash = yield* pushed('clash', 'shared.txt', 'clash')
+      const two = yield* pushed('two', 'two.txt', 'two')
+      const gone = 'd'.repeat(40)
+      const outcome = yield* build([one, clash, gone, two])
+      const train = outcome.evidence?.train
+      const tip = yield* atOrigin('rev-parse', 'kitman/train/main')
+
+      expect(outcome.status).toBe('completed')
+      expect(train).toEqual({
+        target: main,
+        revision: tip,
+        cars: [
+          { head: one, revision: yield* atOrigin('rev-parse', 'kitman/train/main~1') },
+          { head: two, revision: tip }
+        ],
+        left: [
+          { head: clash, reason: 'conflicts', files: ['shared.txt'] },
+          { head: gone, reason: 'missing' }
+        ]
+      })
+      expect(yield* atOrigin('show', `${tip}:shared.txt`)).toBe('one')
+      expect(yield* atOrigin('show', `${tip}:two.txt`)).toBe('two')
+      // Only the train's own branch moved.
+      expect(yield* atOrigin('rev-parse', 'main')).toBe(main)
+      expect(yield* atOrigin('rev-parse', 'clash')).toBe(clash)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('replaces the train before it, and pushes nothing when every head was left', () =>
+    Effect.gen(function* () {
+      const { pushed, build, atOrigin, main } = yield* trained
+      yield* build([yield* pushed('one', 'one.txt', 'one')])
+      const second = yield* build([yield* pushed('two', 'two.txt', 'two')])
+      const tip = yield* atOrigin('rev-parse', 'kitman/train/main')
+
+      expect(second.evidence?.train?.revision).toBe(tip)
+      expect(yield* atOrigin('ls-tree', '--name-only', tip)).not.toContain('one.txt')
+
+      const nothing = yield* build(['e'.repeat(40)])
+
+      expect(nothing.evidence?.train).toMatchObject({ target: main, revision: main, cars: [] })
+      expect(yield* atOrigin('rev-parse', 'kitman/train/main')).toBe(tip)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
 
 describe('resolving', () => {
   const resolving = (origin: string, revisions: readonly string[]) =>
@@ -823,6 +912,57 @@ describe('verificationExecutor', () => {
           { name: 'test', status: 'failed' }
         ])
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect("names the target's head and the green commits that have the head's tree, on the forge alone or not", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const host = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+      const git = (...args: readonly string[]) => runCommand('git', ['-C', host.origin, ...args])
+      const main = (yield* git('rev-parse', 'main')).trim()
+
+      // A train's commit whose branch another train has replaced: no branch holds it, and a clone does not fetch it.
+      const train = (yield* git(
+        '-c',
+        'user.name=Kitman',
+        '-c',
+        'user.email=kitman@example.test',
+        'commit-tree',
+        host.tree,
+        '-p',
+        main,
+        '-m',
+        'train'
+      )).trim()
+
+      yield* git('config', 'uploadpack.allowAnySHA1InWant', 'true')
+
+      const asked: unknown[] = []
+
+      const proved = (greenCommits: readonly string[], checks: VerificationWorkUnit['checks']) =>
+        verificationExecutor({
+          rootDir,
+          resolveChecks: () => Effect.succeed({ checks, greenCommits }),
+          known: (_work, trees, at) =>
+            Effect.sync(() => void asked.push(at)).pipe(
+              Effect.as(checks.flatMap(({ name, command }) => trees.map(tree => ({ tree, name, command }))))
+            )
+        })({ ...work(host.origin, host.revision), baseline: 'origin/main' })
+
+      const check = { name: 'test', command: 'exit 1' }
+      const outcome = yield* proved([main, host.revision], [{ ...check, readsTarget: true }])
+
+      yield* proved(['0'.repeat(40), main, train], [check])
+      yield* proved([main], [check])
+
+      expect(asked).toEqual([{ targetHead: main, sameTree: [host.revision] }, { sameTree: [train] }, {}])
+      // Known at both trees, so nothing ran.
+      expect(outcome).toMatchObject({
+        status: 'completed',
+        evidence: { head: { tree: host.tree, checks: [] }, baseline: { checks: [] } }
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
   it.effect('records one EvidenceRef per check at the revision’s tree, and the default branch as the baseline', () =>
@@ -1857,6 +1997,97 @@ describe('verificationExecutor', () => {
 
     return { docker, started, stopped }
   }
+
+  describe('a check that runs only what the change affects', () => {
+    const affecting = (command: string, fullCommand = 'echo whole') => ({ name: 'test', command, fullCommand })
+
+    const verifying = (
+      check: ReturnType<typeof affecting>,
+      options: {
+        readonly known?: (host: { readonly tree: string; readonly baselineTree: string }) => readonly KnownEvidence[]
+        readonly revision?: string
+      } = {}
+    ) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const host = yield* forge
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+
+        const { evidence } = yield* verificationExecutor({
+          rootDir,
+          known: () => Effect.succeed(options.known?.(host) ?? [])
+        })({ ...work(host.origin, options.revision ?? host.revision), checks: [check] })
+
+        return { evidence, base: (yield* runCommand('git', ['-C', host.origin, 'rev-parse', 'main'])).trim() }
+      })
+
+    it.effect('gets the baseline commit to compare with, and runs nothing at the baseline when it passes', () =>
+      Effect.gen(function* () {
+        const { evidence, base } = yield* verifying(
+          affecting('git diff --name-only "$KITMAN_BASE_REVISION" HEAD; echo "$KITMAN_BASE_REVISION"')
+        )
+
+        expect(evidence?.head.checks).toMatchObject([{ status: 'passed', outputTail: `feature.txt\n${base}\n` }])
+        expect(evidence?.baseline).toMatchObject({ revision: base, checks: [] })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('has the whole check run at the baseline when it fails', () =>
+      Effect.gen(function* () {
+        const { evidence } = yield* verifying(affecting('exit 1', 'echo whole; exit 1'))
+
+        expect(evidence?.head.checks).toMatchObject([{ command: 'exit 1', status: 'failed' }])
+        expect(evidence?.baseline?.checks).toMatchObject([
+          {
+            command: 'echo whole; exit 1',
+            status: 'failed',
+            outputTail: 'whole\n'
+          }
+        ])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('is the whole check on a head with the tree of its baseline, where nothing is affected', () =>
+      Effect.gen(function* () {
+        const { evidence } = yield* verifying(affecting('exit 1'), { revision: 'origin/main' })
+
+        expect(evidence?.head.checks).toMatchObject([{ command: 'echo whole', status: 'passed' }])
+        expect(evidence?.baseline).toBeUndefined()
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('does not run on a tree the whole check ran on', () =>
+      Effect.gen(function* () {
+        const { evidence } = yield* verifying(affecting('exit 1', 'exit 2'), {
+          known: ({ tree, baselineTree }) => [
+            { tree, name: 'test', command: 'exit 2' },
+            { tree: baselineTree, name: 'test', command: 'exit 2' }
+          ]
+        })
+
+        expect(evidence?.head.checks).toEqual([])
+        expect(evidence?.baseline?.checks).toEqual([])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+  })
+
+  it.effect('completes a verify that has nothing to run, still naming what it would compare with', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const host = yield* forge
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-verify-replica-' })
+
+      const outcome = yield* verificationExecutor({ rootDir, known: () => Effect.succeed([]) })({
+        ...work(host.origin, host.revision),
+        checks: []
+      })
+
+      expect(outcome).toMatchObject({
+        status: 'completed',
+        evidence: { head: { tree: host.tree, checks: [] }, baseline: { tree: host.baselineTree, checks: [] } }
+      })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
 
   const pipelineCheck = {
     name: 'platform-quality',
@@ -4111,6 +4342,137 @@ describe("the base branch's Repository Profile", () => {
       ])
       expect(startedDaemons).toEqual(['verification-1', 'verification-1-baseline', 'verification-1-rerun-2'])
       expect(startedPostgres).toEqual(['verification-1', 'verification-1-baseline'])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+})
+
+/** An npm registry with one package, `counted`, that records each tarball it serves. */
+const packageRegistry = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const dir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-registry-' })
+  const manifest = { name: 'counted', version: '1.0.0', main: 'index.js' }
+
+  yield* fs.makeDirectory(`${dir}/package`)
+  yield* fs.writeFileString(`${dir}/package/package.json`, encodeJsonStringSync(manifest))
+  yield* fs.writeFileString(`${dir}/package/index.js`, 'original\n')
+  yield* runCommand('tar', ['-czf', `${dir}/counted.tgz`, '-C', dir, 'package'])
+
+  const tarball = yield* fs.readFile(`${dir}/counted.tgz`)
+  const integrity = `sha512-${new Bun.CryptoHasher('sha512').update(tarball).digest('base64')}`
+  let downloads = 0
+
+  const server = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      Bun.serve({
+        port: 0,
+        hostname: '127.0.0.1',
+        fetch: request => {
+          const url = new URL(request.url)
+
+          if (url.pathname.endsWith('.tgz')) {
+            downloads += 1
+
+            return new Response(tarball)
+          }
+
+          return Response.json({
+            name: 'counted',
+            'dist-tags': { latest: '1.0.0' },
+            versions: { '1.0.0': { ...manifest, dist: { tarball: `${url.origin}/counted.tgz`, integrity } } }
+          })
+        }
+      })
+    ),
+    running => Effect.promise(() => running.stop(true))
+  )
+
+  /** Installs `counted` from the lockfile the first install left in the fixture, as a repository's own would be. */
+  const project = `${dir}/project`
+
+  yield* fs.makeDirectory(project)
+  yield* fs.writeFileString(`${project}/package.json`, '{ "name": "app", "dependencies": { "counted": "1.0.0" } }')
+  yield* fs.writeFileString(`${project}/bunfig.toml`, `[install]\nregistry = "${server.url.origin}/"\n`)
+  yield* runCommand('sh', [
+    '-c',
+    `cd "$1" && BUN_INSTALL_CACHE_DIR="$1/.cache" "$2" install --lockfile-only`,
+    'sh',
+    project,
+    process.execPath
+  ])
+
+  return {
+    install: `cp ${project}/package.json ${project}/bunfig.toml ${project}/bun.lock . && ${process.execPath} install --frozen-lockfile`,
+    downloads: () => downloads
+  }
+})
+
+describe("the package cache of a Verification's Workspace", () => {
+  const installing = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const host = yield* forge
+    const registry = yield* packageRegistry
+    const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-cache-replica-' })
+    const packageCacheDir = `${rootDir}/cache`
+    const executor = verificationExecutor({ rootDir, packageCacheDir, known: () => Effect.succeed([]) })
+
+    /** Runs `then` in a fresh checkout after an install, and gives what it printed last. */
+    const run = (id: string, workspaceId: string, then: string) =>
+      Effect.map(
+        executor({
+          ...work(host.origin, host.revision),
+          id,
+          runId: `run-${id}`,
+          workspaceId,
+          checks: [{ name: 'install', command: `${registry.install} && ${then}` }]
+        }),
+        outcome => {
+          const [check] = outcome.evidence?.head?.checks ?? []
+
+          return { status: check?.status, last: check?.outputTail?.trim().split('\n').at(-1) }
+        }
+      )
+
+    return { fs, registry, packageCacheDir, run }
+  })
+
+  const read = 'cat node_modules/counted/index.js'
+
+  it.effect('installs a lockfile again without a download, untouched by what another Run did to its copy', () =>
+    Effect.gen(function* () {
+      const { fs, registry, packageCacheDir, run } = yield* installing
+
+      expect(yield* run('first', 'acme', `echo changed > node_modules/counted/index.js && ${read}`)).toEqual({
+        status: 'passed',
+        last: 'changed'
+      })
+      expect(registry.downloads()).toBe(1)
+      expect(yield* run('second', 'acme', read)).toEqual({ status: 'passed', last: 'original' })
+      expect(registry.downloads()).toBe(1)
+
+      const cached = (yield* fs.readDirectory(`${packageCacheDir}/acme/bun`)).find(name => name.startsWith('counted@'))
+
+      expect(yield* fs.readFileString(`${packageCacheDir}/acme/bun/${cached}/index.js`)).toBe('original\n')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect("never installs from another Workspace's cache", () =>
+    Effect.gen(function* () {
+      const { fs, registry, packageCacheDir, run } = yield* installing
+
+      expect(yield* run('ours', 'acme', read)).toEqual({ status: 'passed', last: 'original' })
+      expect(yield* run('theirs', 'globex', read)).toEqual({ status: 'passed', last: 'original' })
+      expect(registry.downloads()).toBe(2)
+      expect((yield* fs.readDirectory(packageCacheDir)).toSorted()).toEqual(['acme', 'globex'])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect('takes installs of several Verifications at once', () =>
+    Effect.gen(function* () {
+      const { run } = yield* installing
+
+      const all = yield* Effect.forEach(['a', 'b', 'c', 'd'], id => run(id, 'acme', read), { concurrency: 'unbounded' })
+
+      expect(all).toEqual(all.map(() => ({ status: 'passed', last: 'original' })))
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

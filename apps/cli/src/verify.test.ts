@@ -5,7 +5,7 @@ import {
   verifyQueueUrlVariable
 } from '@kitman/agent-runtime/local-verification-queue'
 import { stepAttemptVariable } from '@kitman/agent-runtime/step-processes'
-import { verificationPermits } from '@kitman/agent-runtime/runner-replica'
+import { computePermits } from '@kitman/agent-runtime/runner-replica'
 import { GitSourceLocation } from '@kitman-sh/sdk/build'
 import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
 import * as ConfigProvider from 'effect/ConfigProvider'
@@ -545,7 +545,7 @@ describe('kitman verify queued through Runner', () => {
         const release = yield* Deferred.make<void>()
 
         const server = yield* startLocalVerificationQueueServer({
-          permits: verificationPermits(Effect.succeed(1)),
+          permits: computePermits(Effect.succeed(1)),
           scope,
           execute: ({ onOutput }) =>
             Effect.gen(function* () {
@@ -618,7 +618,7 @@ describe('kitman verify queued through Runner', () => {
         const scope = yield* Effect.scope
 
         const server = yield* startLocalVerificationQueueServer({
-          permits: verificationPermits(Effect.succeed(1), { paused: Effect.succeed(true) }),
+          permits: computePermits(Effect.succeed(1), { paused: Effect.succeed(true) }),
           scope,
           pausedReason: () => 'host_overloaded (load 14.00/12.00 on 8 cores)',
           execute: () => Effect.succeed({ results: [], skipped: [] })

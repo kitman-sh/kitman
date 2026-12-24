@@ -753,12 +753,11 @@ describe('KitmanClient', () => {
         },
         {
           name: 'registerRunnerReplica',
-          call: client =>
-            client.registerRunnerReplica('runner-1', { name: 'local:1', capacity: { maxConcurrentRuns: 1 } }),
+          call: client => client.registerRunnerReplica('runner-1', { name: 'local:1', capacity: { ioConcurrency: 1 } }),
           response: runnerReplicaResponse(),
           url: 'https://api.kitman.test/v1/runners/runner-1/replicas',
           method: 'POST',
-          body: { name: 'local:1', capacity: { maxConcurrentRuns: 1 } }
+          body: { name: 'local:1', capacity: { ioConcurrency: 1 } }
         },
         {
           name: 'heartbeatRunnerReplica',
@@ -1482,7 +1481,7 @@ function runnerCreateInput(): Omit<RunnerCreate, 'capabilities'> & { capabilitie
         sandboxBackends: [],
         providerActions: { comment: 'dry_run', requestChanges: 'disabled', approve: 'disabled', merge: 'disabled' }
       },
-      resourceLimits: { maxConcurrentRuns: 1 }
+      resourceLimits: { ioConcurrency: 1 }
     },
     labels: ['local']
   }
@@ -1530,7 +1529,7 @@ function runnerReplicaResponse(overrides: Partial<RunnerReplica> = {}): RunnerRe
     status: 'active',
     healthStatus: 'unknown',
     drainState: 'accepting',
-    capacity: { maxConcurrentRuns: 1 },
+    capacity: { ioConcurrency: 1 },
     cacheHints: [],
     telemetry: {},
     createdAt: '2026-01-01T00:00:00.000Z',

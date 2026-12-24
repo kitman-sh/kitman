@@ -1,5 +1,6 @@
 import { CA_TRUST_VARS } from '@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js'
 import type { AgentSandboxPolicy } from '@kitman/core'
+import type { ResourcePool } from '@kitman/core/resource-class'
 import * as Data from 'effect/Data'
 import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
@@ -9,6 +10,7 @@ import { runCommand, runProcess, type CpuTime, type OutputSink, type ProcessResu
 import { dockerContainerCpuTime } from './check-stall'
 import { helperScriptPath } from './helper-scripts'
 import { egressProxyArguments } from './egress-proxy'
+import { cpuSharesArgs } from './resource-budget'
 import { type CgroupParent, cgroupParentArgs } from './runner-slice'
 import { srtCacheEnvironment } from './srt-sandbox'
 
@@ -45,6 +47,8 @@ export type ContainerRun = {
   readonly labels: readonly ContainerLabel[]
   /** The bridge network when absent. */
   readonly network?: string
+  /** The resource pool whose share of a contended CPU it gets; Docker's default when absent. */
+  readonly pool?: ResourcePool
   /** The container's name on `network`. */
   readonly alias?: string
   readonly user?: string
@@ -113,6 +117,7 @@ export const dockerContainerRunnerIn = (options: { readonly cgroupParent?: Cgrou
               'run',
               '--detach',
               ...cgroupParentArgs(cgroupParent),
+              ...cpuSharesArgs(input.pool),
               '--name',
               input.name,
               ...labelArgs(input.labels),
@@ -202,6 +207,7 @@ export const startDockerSandbox = (input: {
   readonly runnerId: string
   readonly attemptId: string
   readonly policy: AgentSandboxPolicy
+  readonly pool?: ResourcePool
   readonly workspace: string
   readonly configDir: string
   readonly readOnlyPaths?: readonly string[]
@@ -295,6 +301,7 @@ export const startDockerSandbox = (input: {
       name: agent,
       image: input.docker.image,
       labels,
+      ...(input.pool === undefined ? undefined : { pool: input.pool }),
       ...(network === undefined ? undefined : { network }),
       ...(input.docker.user === undefined ? undefined : { user: input.docker.user }),
       mounts: [

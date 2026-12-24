@@ -249,6 +249,67 @@ export const mergeOn = (
     )
   )
 
+/**
+ * A forge that answered no, as against one Kitman could not reach, sign in to or read. GitHub answers a refused GraphQL
+ * mutation with status 200 and its errors.
+ */
+const isStatedRefusal = (error: unknown): error is ForgeProviderError =>
+  error instanceof ForgeProviderError &&
+  (error.code === 'MERGE_CONFLICT' || /_HTTP_(?:200|400|405|409|422)$/.test(error.code))
+
+const queueTargetOf = (request: ChangeRequestSnapshot) => ({
+  number: request.number,
+  targetBranch: request.targetBranch,
+  sourceSha: request.sourceSha,
+  ...(request.nodeId === undefined ? undefined : { nodeId: request.nodeId })
+})
+
+const openRequest = (forge: DeliveryForge, number: string) =>
+  Effect.gen(function* () {
+    const request = yield* forge.readChangeRequest(number)
+
+    return request === null
+      ? yield* new ApplicationError('step_refused', `ChangeRequest ${number} does not exist`)
+      : request
+  })
+
+/** Whether the ChangeRequest's target lands through the forge's merge queue, and whether it is in it. */
+export const mergeQueueOn = (forge: DeliveryForge, number: string) =>
+  Effect.gen(function* () {
+    const request = yield* openRequest(forge, number)
+
+    if (!(yield* forge.client.hasMergeQueue(request.targetBranch))) return { available: false, queued: false }
+
+    return {
+      available: true,
+      queued: request.state === 'opened' && (yield* forge.client.isQueued(queueTargetOf(request)))
+    }
+  })
+
+/**
+ * Puts the ChangeRequest in its target's merge queue at `head`, which the forge pins; one already in it is `queued`. A
+ * refusal the forge answers with is `refused`, as for one that lacks what the queue asks for.
+ */
+export const enqueueOn = (forge: DeliveryForge, number: string, head: string) =>
+  Effect.gen(function* () {
+    const request = yield* openRequest(forge, number)
+
+    if (request.state === 'merged') return { status: 'merged' } as const
+
+    if (request.state !== 'opened') return { status: 'refused', reason: 'It is closed' } as const
+
+    if (request.sourceSha.toLowerCase() !== head.toLowerCase())
+      return { status: 'moved', head: request.sourceSha } as const
+    const target = queueTargetOf(request)
+
+    if (yield* forge.client.isQueued(target)) return { status: 'queued' } as const
+
+    return yield* forge.client.enqueueMerge(target).pipe(
+      Effect.as({ status: 'queued' } as const),
+      Effect.catchIf(isStatedRefusal, error => Effect.succeed({ status: 'refused', reason: error.message } as const))
+    )
+  })
+
 /** The repository's forge, with the Workspace's connected credentials for that host. */
 const forgeConnector =
   (db: DbValue, forgeConnections: ForgeConnectionService['Service']) => (repository: ChangeRequestRepository) =>
@@ -406,10 +467,12 @@ export const ForgeWritesLive = Layer.effect(
             includes: ({ source, target }) => includes(source, target),
             merge: ({ number, head, rebase }) => mergeOn(forge, number, head, rebase === true),
             findMerge: ({ number }) => findMergeOn(forge, number),
+            mergeQueue: ({ number }) => mergeQueueOn(forge, number),
+            enqueue: ({ number, head }) => enqueueOn(forge, number, head),
             pipeline: request => pipelineOn(client, request),
-            pipelineAt: ({ branch }) =>
+            pipelineAt: at =>
               Effect.gen(function* () {
-                const head = yield* client.branch(branch)
+                const head = 'revision' in at ? at.revision : yield* client.branch(at.branch)
 
                 if (head === null) return null
                 const checks = yield* client.checks(head)

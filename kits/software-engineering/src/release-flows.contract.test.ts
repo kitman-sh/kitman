@@ -353,7 +353,9 @@ contract('the release flows of the guide, deployed with the shipped Kit', () => 
   it('versioned Projects on trunk: a Milestone of a Project planned for 0.14.0 cuts 0.14.0-rc.1, and its close cuts 0.14.0', async () => {
     const { workspaceId, team, project, done, inputDefault, releases } = await workspace('Versioned')
 
-    await run(Effect.flatMap(ReleaseTriggers, triggers => triggers.setTeam(workspaceId, team.id, 'milestone')))
+    await run(
+      Effect.flatMap(ReleaseTriggers, triggers => triggers.setTeam(workspaceId, team.id, { trigger: 'milestone' }))
+    )
     await inputDefault({ teamId: team.id }, 'milestone', { scheme: 'mission-version' })
     await inputDefault({ teamId: team.id }, 'mission', { scheme: 'mission-version' })
 
@@ -382,7 +384,9 @@ contract('the release flows of the guide, deployed with the shipped Kit', () => 
   it("a release branch per Project: a Milestone's Release takes prerelease and no deploy, and the Project's close lands", async () => {
     const { workspaceId, team, project, done, inputDefault, releases } = await workspace('Branched')
 
-    await run(Effect.flatMap(ReleaseTriggers, triggers => triggers.setTeam(workspaceId, team.id, 'milestone')))
+    await run(
+      Effect.flatMap(ReleaseTriggers, triggers => triggers.setTeam(workspaceId, team.id, { trigger: 'milestone' }))
+    )
 
     const { missionId, tasks } = await project('Checkout redesign')
 
@@ -423,7 +427,9 @@ contract('the release flows of the guide, deployed with the shipped Kit', () => 
       releaseBranchPerProject
     )
 
-    await run(Effect.flatMap(ReleaseTriggers, triggers => triggers.setTeam(workspaceId, team.id, 'milestone')))
+    await run(
+      Effect.flatMap(ReleaseTriggers, triggers => triggers.setTeam(workspaceId, team.id, { trigger: 'milestone' }))
+    )
 
     const { missionId, tasks } = await project('Checkout redesign')
 
@@ -452,7 +458,9 @@ contract('the release flows of the guide, deployed with the shipped Kit', () => 
     const { workspaceId, team, repository, project, done, inputDefault, releases, releaseNow } =
       await workspace('Drained')
 
-    await run(Effect.flatMap(ReleaseTriggers, triggers => triggers.setTeam(workspaceId, team.id, 'mission')))
+    await run(
+      Effect.flatMap(ReleaseTriggers, triggers => triggers.setTeam(workspaceId, team.id, { trigger: 'mission' }))
+    )
     await inputDefault({ teamId: team.id }, 'mission', { scheme: 'mission-version' })
 
     // As the migration leaves a Project project-name released as "0.14.0 - Title".

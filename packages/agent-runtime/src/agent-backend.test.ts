@@ -1356,6 +1356,8 @@ describe('stepSandboxPolicy', () => {
 
     const work = {
       kind: 'agent_step',
+      resourceClass: 'io',
+      workspaceId: 'workspace-1',
       id: 'attempt-1',
       runId: 'run-1',
       stepKey: 'draft',

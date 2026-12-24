@@ -85,13 +85,13 @@ kitman verify list --approved
 kitman verify add test "bun run test"
 ```
 
-For a repository whose forge runs no pipeline, approve the command that runs it as its pipeline. Shepherd runs it on a Runner for each ChangeRequest head and reports the result:
+For a repository whose forge runs no pipeline, approve the command that runs it as its pipeline. Conductor runs it on a Runner for each ChangeRequest head and reports the result:
 
 ```sh
 kitman verify add quality scripts/check.sh --pipeline
 ```
 
-Approve a check that reads the target branch, such as a migration history test that compares the branch's migrations with the target's, with `--reads-target`. Kitman holds a check's result per tree and reuses it, but this one's result holds only for the target it read, so it runs at every verify. Shepherd also runs it again when the target moves while a ChangeRequest waits for a person to merge, and merges the target in when it fails:
+Approve a check that reads the target branch, such as a migration history test that compares the branch's migrations with the target's, with `--reads-target`. Kitman holds a check's result per tree and reuses it, but this one's result holds only for the target it read, so it runs at every verify. Conductor also runs it again when the target moves while a ChangeRequest waits for a person to merge, and merges the target in when it fails:
 
 ```sh
 kitman verify add migration-history bun run test:vitest packages/db/src/migration-history.test.ts --reads-target

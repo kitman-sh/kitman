@@ -727,7 +727,7 @@ const searchMatch = (
 }
 
 const hasCheckEntry = (marked: SQL) =>
-  sql`EXISTS (SELECT 1 FROM jsonb_array_elements(${runVerifications.checksJson}) AS ran(entry) WHERE ran.entry->>'name' = ${verificationEvidence.name} AND ran.entry->>'command' = ${verificationEvidence.command} AND COALESCE(ran.entry->>'workingDirectory', '') = ${verificationEvidence.workingDirectory} AND ran.entry @> ${marked})`
+  sql`EXISTS (SELECT 1 FROM jsonb_array_elements(${runVerifications.checksJson}) AS ran(entry) WHERE ran.entry->>'name' = ${verificationEvidence.name} AND ${verificationEvidence.command} IN (ran.entry->>'command', ran.entry->>'fullCommand') AND COALESCE(ran.entry->>'workingDirectory', '') = ${verificationEvidence.workingDirectory} AND ran.entry @> ${marked})`
 
 const ofVerificationChecks = and(
   eq(verificationEvidence.repoBindingId, runVerifications.repoBindingId),

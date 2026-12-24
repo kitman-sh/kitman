@@ -1670,7 +1670,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['claims', 'hold'],
     tags: ['claims'],
     summary:
-      'Holds a resource by hand with input.reason, which is audited: no Run gets it until claims.release lets it go. Holding `merge:<RepoBinding id>:<branch>` stops Shepherd merging into that branch; changeRequests.mergeThrough lets one ChangeRequest through.'
+      'Holds a resource by hand with input.reason, which is audited: no Run gets it until claims.release lets it go. Holding `merge:<RepoBinding id>:<branch>` stops Conductor merging into that branch; changeRequests.mergeThrough lets one ChangeRequest through.'
   },
   {
     name: 'uploadKitBundle',
@@ -2037,7 +2037,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['changeRequests', 'mergeThrough'],
     tags: ['change-requests'],
     summary:
-      "Lets one ChangeRequest merge while a person holds its target branch's merge turn: its Shepherd gets the turn, which stays held for every other Run. Audited. Not found when nobody holds the turn."
+      "Lets one ChangeRequest merge while a person holds its target branch's merge turn: its Conductor gets the turn, which stays held for every other Run. Audited. Not found when nobody holds the turn."
   },
   {
     name: 'recordChangeRequestReview',
@@ -2045,7 +2045,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['changeRequests', 'recordReview'],
     tags: ['change-requests'],
     summary:
-      'Review or approve a ChangeRequest. Only a person signed in as themselves can approve, naming the head they read in `headCommitSha`, and not a ChangeRequest they opened; that approval is the independent Kitman approval readiness needs, and Loops waiting on `change_request.approval`, such as Shepherd, resume on it. An agent, or a tool acting for a person such as Code Mode, is refused an approval because it may be working in the Run that wrote the change; it can still comment or request changes.'
+      'Review or approve a ChangeRequest. Only a person signed in as themselves can approve, naming the head they read in `headCommitSha`, and not a ChangeRequest they opened; that approval is the independent Kitman approval readiness needs, and Loops waiting on `change_request.approval`, such as Conductor, resume on it. An agent, or a tool acting for a person such as Code Mode, is refused an approval because it may be working in the Run that wrote the change; it can still comment or request changes.'
   },
   {
     name: 'submitChangeRequestReview',
@@ -2217,7 +2217,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['loops', 'setWhen'],
     tags: ['loops'],
     summary:
-      "Turns the Loop's When Clause on an Event type on or off for the Team. An opt-in clause, such as Shepherd on a linked ChangeRequest's failed pipeline, starts no Run until a Team turns it on."
+      "Turns the Loop's When Clause on an Event type on or off for the Team. An opt-in clause, such as Conductor on a linked ChangeRequest's failed pipeline, starts no Run until a Team turns it on."
   },
   {
     name: 'getLoopInputDefaults',

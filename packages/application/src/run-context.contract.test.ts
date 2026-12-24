@@ -629,12 +629,12 @@ contract('A Run’s context, on Postgres', () => {
     Effect.gen(function* () {
       const { workspaceId, ada, team, repoBindingId, task } = yield* workspace('Before 0.15.0')
 
-      const admitShepherd = (input: { readonly [field: string]: JsonValue }) =>
+      const admitConductor = (input: { readonly [field: string]: JsonValue }) =>
         Effect.flatMap(ProgramRunStore, store =>
           store.admit({
             workspaceId,
             teamId: team.id,
-            loop: 'shepherd',
+            loop: 'conductor',
             input: { taskId: task.id, ...input },
             taskId: task.id,
             actor: { actorType: 'human', actorId: ada },
@@ -658,10 +658,10 @@ contract('A Run’s context, on Postgres', () => {
           yield* deployedLoop({
             workspaceId,
             deployedForUserId: ada,
-            digest: digestSha256(`${workspaceId}:shepherd`, 'hex'),
-            loopSlug: 'shepherd',
+            digest: digestSha256(`${workspaceId}:conductor`, 'hex'),
+            loopSlug: 'conductor',
             manifest: {
-              id: 'shepherd',
+              id: 'conductor',
               version: '0.14.5',
               capabilities: [],
               checkout: 'write',
@@ -675,7 +675,7 @@ contract('A Run’s context, on Postgres', () => {
                 }
               }
             },
-            bundle: 'shepherd'
+            bundle: 'conductor'
           })
           yield* db.insert(changeRequests).values({
             id: changeRequestId,
@@ -703,7 +703,7 @@ contract('A Run’s context, on Postgres', () => {
       )
 
       // A caller's own `releaseWhen` never stood: Kitman resolved it.
-      const fresh = yield* run(admitShepherd({ releaseWhen: { trigger: 'manual', layer: 'run' } }))
+      const fresh = yield* run(admitConductor({ releaseWhen: { trigger: 'manual', layer: 'run' } }))
 
       expect(fresh.contextJson?.releaseTrigger).toEqual({ trigger: 'milestone', layer: 'workspace' })
       expect(fresh.inputJson).toEqual({ taskId: task.id, releaseWhen: { trigger: 'milestone', layer: 'workspace' } })
@@ -712,7 +712,7 @@ contract('A Run’s context, on Postgres', () => {
         Effect.flatMap(KitmanDb, db => db.update(runs).set({ status: 'completed' }).where(eq(runs.id, fresh.id)))
       )
 
-      const continued = yield* run(admitShepherd({ changeRequestId }))
+      const continued = yield* run(admitConductor({ changeRequestId }))
 
       expect(continued.inputJson).toMatchObject({
         releaseWhen: { trigger: 'milestone', layer: 'workspace' },
@@ -736,7 +736,7 @@ contract('A Run’s context, on Postgres', () => {
       )
 
       // It knows no fallback, so it gets the trigger the Run releases on.
-      const inNoProject = yield* run(admitShepherd({}))
+      const inNoProject = yield* run(admitConductor({}))
 
       expect(inNoProject.contextJson?.releaseTrigger).toMatchObject({ fallback: { trigger: 'merge' } })
       expect(inNoProject.inputJson).toMatchObject({ releaseWhen: { trigger: 'merge', layer: 'workspace' } })
@@ -794,7 +794,7 @@ contract('A Run’s context, on Postgres', () => {
 
           yield* db.insert(workspaceReleaseSettings).values({ workspaceId, releaseTrigger: 'manual' })
           yield* deployed('release', { releaseScope: { type: 'object' } })
-          yield* deployed('shepherd', {})
+          yield* deployed('conductor', {})
         })
       )
 
@@ -804,13 +804,13 @@ contract('A Run’s context, on Postgres', () => {
       expect(started.contextJson?.releaseTrigger).toEqual({ trigger: 'manual', layer: 'workspace' })
       expect(started.inputJson).not.toHaveProperty('releaseWhen')
 
-      // One a ready ChangeRequest starts, and a Shepherd's merge, release nothing.
+      // One a ready ChangeRequest starts, and a Conductor's merge, release nothing.
       const ready = yield* run(
         admitted('release', { event: eventOf(workspaceId, 'change_request.ready', { taskId: task.id }) })
       )
 
       expect(ready.inputJson).toMatchObject({ releaseWhen: { trigger: 'mission', layer: 'workspace' } })
-      expect((yield* run(admitted('shepherd'))).inputJson).toMatchObject({
+      expect((yield* run(admitted('conductor'))).inputJson).toMatchObject({
         releaseWhen: { trigger: 'mission', layer: 'workspace' }
       })
     })

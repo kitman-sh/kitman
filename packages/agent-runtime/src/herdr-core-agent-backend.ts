@@ -1,5 +1,6 @@
 import type { RunnerExecutionBackend } from '@kitman/core'
 import { redactCredentials } from '@kitman/core/redaction'
+import { resourcePool } from '@kitman/core/resource-class'
 import { availableParallelism, homedir, loadavg } from 'node:os'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
@@ -787,6 +788,8 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
         ? request.launch
         : { ...request.launch, secrets: referenced.references }
 
+    const pool = resourcePool(request.resourceClass ?? 'io')
+
     const prepared = yield* Effect.result(
       prepareHarness({
         attempt: request.attempt,
@@ -1016,6 +1019,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
             runnerId: request.runnerId,
             attemptId: attempt.id,
             policy,
+            pool,
             workspace,
             configDir,
             ...(secretProxy === undefined ? undefined : { secretProxy }),
@@ -1187,7 +1191,7 @@ const runAttempt = (request: AgentBackendRequest, options: AttemptOptions) =>
 
     // Each launch takes a scope of its own: a systemd scope's name cannot be used again while it is still collected.
     const launchTerminal = Effect.flatMap(
-      options.stepProcesses.contain(request.runnerId, attempt.id, command.success.argv),
+      options.stepProcesses.contain(request.runnerId, attempt.id, command.success.argv, pool),
       argv =>
         call(run(argv), connection =>
           Effect.flatMap(connection.list({ labels: { 'kitman.attempt': attempt.id }, all: true }), ([started]) =>

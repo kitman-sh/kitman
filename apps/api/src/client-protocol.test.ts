@@ -40,7 +40,7 @@ const appFor = () =>
         requireWorkspaceMember: actor => Effect.sync(() => (reached.push(actor.actorType), { workspaceRole: 'member' }))
       })
     ).pipe(
-      Context.add(HeldWorkProtocols, [4]),
+      Context.add(HeldWorkProtocols, [5]),
       Context.add(
         AgentBindings,
         AgentBindings.of({
@@ -120,7 +120,8 @@ describe('Client protocol', () => {
       ['protocol 1', { [protocolHeader]: '1' }],
       ['protocol 2, from before Projects were deliverables', { [protocolHeader]: '2' }],
       ['protocol 3, from before Teams owned what Codebases did', { [protocolHeader]: '3' }],
-      ['protocol 4, from before a Step held Secret references', { [protocolHeader]: '4' }]
+      ['protocol 4, from before a Step held Secret references', { [protocolHeader]: '4' }],
+      ['protocol 5, from before work had a resource class', { [protocolHeader]: '5' }]
     ] as const)
       it.effect(`refuses a ${caller} that sends ${sent} with 426, naming the version to install`, () =>
         Effect.gen(function* () {
@@ -129,7 +130,7 @@ describe('Client protocol', () => {
 
           expect(response.status).toBe(426)
           expect(yield* Effect.promise(() => response.json())).toMatchObject({
-            error: { code: 'client_protocol_outdated', message: expect.stringContaining('protocol 5') }
+            error: { code: 'client_protocol_outdated', message: expect.stringContaining('protocol 6') }
           })
           expect(reached).toEqual([])
         })
@@ -139,10 +140,10 @@ describe('Client protocol', () => {
     Effect.gen(function* () {
       const { call, outdated } = yield* appFor()
 
-      expect((yield* call({ ...asRunner, [protocolHeader]: '4' })).status).toBe(426)
-      expect((yield* call({ ...asCli, [protocolHeader]: '4' })).status).toBe(426)
-      expect((yield* call({ ...asRunner, [protocolHeader]: '5' })).status).toBe(200)
-      expect(outdated).toEqual([{ runnerId: 'runner-1', sent: '4' }])
+      expect((yield* call({ ...asRunner, [protocolHeader]: '5' })).status).toBe(426)
+      expect((yield* call({ ...asCli, [protocolHeader]: '5' })).status).toBe(426)
+      expect((yield* call({ ...asRunner, [protocolHeader]: '6' })).status).toBe(200)
+      expect(outdated).toEqual([{ runnerId: 'runner-1', sent: '5' }])
     })
   )
 
@@ -151,16 +152,16 @@ describe('Client protocol', () => {
     () =>
       Effect.gen(function* () {
         const { call, heartbeat, outdated, heartbeats } = yield* appFor()
-        const onOlder = { ...asRunner, [protocolHeader]: '4' }
+        const onOlder = { ...asRunner, [protocolHeader]: '5' }
 
         // The fake heartbeat answers no Runner, so a heartbeat it served fails the response schema instead.
         expect((yield* heartbeat(onOlder)).status).not.toBe(426)
         expect((yield* call(onOlder)).status).toBe(426)
-        expect((yield* heartbeat({ ...asRunner, [protocolHeader]: '3' })).status).toBe(426)
-        expect((yield* heartbeat({ ...asCli, [protocolHeader]: '4' })).status).toBe(426)
-        expect((yield* heartbeat({ ...asRunner, [protocolHeader]: '5' })).status).not.toBe(426)
+        expect((yield* heartbeat({ ...asRunner, [protocolHeader]: '4' })).status).toBe(426)
+        expect((yield* heartbeat({ ...asCli, [protocolHeader]: '5' })).status).toBe(426)
+        expect((yield* heartbeat({ ...asRunner, [protocolHeader]: '6' })).status).not.toBe(426)
         expect(heartbeats).toEqual([{ protocolOutdated: true }, { protocolOutdated: false }])
-        expect(outdated.map(({ sent }) => sent)).toEqual(['4', '4', '3'])
+        expect(outdated.map(({ sent }) => sent)).toEqual(['5', '5', '4'])
       })
   )
 
@@ -168,8 +169,8 @@ describe('Client protocol', () => {
     Effect.gen(function* () {
       const { call, reached } = yield* appFor()
 
-      expect((yield* call({ ...asCli, [protocolHeader]: '5' })).status).toBe(200)
-      expect((yield* call({ ...asRunner, [protocolHeader]: '5' })).status).toBe(200)
+      expect((yield* call({ ...asCli, [protocolHeader]: '6' })).status).toBe(200)
+      expect((yield* call({ ...asRunner, [protocolHeader]: '6' })).status).toBe(200)
       expect(reached).toEqual(['human'])
     })
   )

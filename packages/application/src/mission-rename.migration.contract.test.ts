@@ -117,6 +117,10 @@ const workUnitsOverdueSinceMigration = '20261220093444_work_units_overdue_since'
 
 const runnerReplicaClaimTurnMigration = '20261223130909_runner_replica_claim_turn'
 
+const verifyRequestMigration = '20261209164702_verify_request'
+
+const resourceClassesMigration = '20261224093630_resource_classes'
+
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
 contract('the Mission rename migration', () => {
@@ -310,7 +314,7 @@ const releaseDue = (): Event => {
 contract('the Mission rename runbook', () => {
   const { runtime, run, apply } = controlPlane()
 
-  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units and claim turns. */
+  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns and resource classes. */
   const later = [
     '20261208120000_event_sequence',
     '20261209113502_event_wait_kind',
@@ -319,7 +323,9 @@ contract('the Mission rename runbook', () => {
     runStartedByMigration,
     runRetriesMigration,
     workUnitsOverdueSinceMigration,
-    runnerReplicaClaimTurnMigration
+    runnerReplicaClaimTurnMigration,
+    verifyRequestMigration,
+    resourceClassesMigration
   ]
 
   const check = run(missionCutoverCheck([]))

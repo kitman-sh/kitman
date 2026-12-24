@@ -130,14 +130,14 @@ function remove(name: string) {
           v-model="draft.pipeline"
           class="sm:col-span-4"
           label="The repository's pipeline"
-          description="Its forge runs no pipeline, so Shepherd runs this on a ChangeRequest's head and reports it. A verify Step that names no checks runs it too."
+          description="Its forge runs no pipeline, so Conductor runs this on a ChangeRequest's head and reports it. A verify Step that names no checks runs it too."
         />
         <UCheckbox
           v-if="!draft.asCommand"
           v-model="draft.readsTarget"
           class="sm:col-span-4"
           label="Reads the target branch"
-          description="Like a migration history test, it holds only for the target it read, so it runs at every verify, and Shepherd runs it again each time the target moves while a ChangeRequest waits for a person to merge it."
+          description="Like a migration history test, it holds only for the target it read, so it runs at every verify, and Conductor runs it again each time the target moves while a ChangeRequest waits for a person to merge it."
         />
       </form>
       <UAlert v-if="failure" class="mt-3" color="error" variant="soft" title="Not saved" :description="failure" role="alert" />

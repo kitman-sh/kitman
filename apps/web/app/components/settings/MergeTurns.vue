@@ -7,7 +7,7 @@ import { readValue, readView } from '~/utils/kitman-atoms'
 import { heldMergeTurns } from '~/utils/merge-turns'
 import { claimHoldAtom, claimReleaseAtom, claimsAtom } from '~/utils/settings-atoms'
 
-/** A branch's merge turn held by hand: Shepherd merges nothing into it until it is let go. */
+/** A branch's merge turn held by hand: Conductor merges nothing into it until it is let go. */
 const props = defineProps<{ readonly workspaceId: string; readonly repoBindings: readonly RepoBinding[] }>()
 
 const claims = useAtomValue(() => claimsAtom(props.workspaceId))
@@ -56,7 +56,7 @@ async function letGo(resource: string) {
       <div>
         <h2 id="merge-turns-heading">Merge turns</h2>
         <p>
-          Hold a branch's merge turn while a candidate stabilises: Shepherd merges nothing into it, and waits saying who
+          Hold a branch's merge turn while a candidate stabilises: Conductor merges nothing into it, and waits saying who
           holds it and why, until you let it go. The oldest waiting Run merges first. Let one ChangeRequest through with
           <code>kitman cr merge-through</code>.
         </p>
