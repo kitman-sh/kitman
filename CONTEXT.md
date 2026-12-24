@@ -88,26 +88,11 @@ A directory of references to the git repositories and npm packages that hold Kit
 
 Kit Marketplace is distinct from Knowledge. The Marketplace is where a resource is found and added; Knowledge shows what a Workspace's agents already know: its Memory, Decisions and Kits, where each applies, and where agents used it.
 
-## Inbox
+## Decision Inbox
 
-Each person's home in Kitman: the Notifications that keep them in the loop on the work they are part of, and the place they act on them. Notifications about the same Task or Run show as one item, with what changed and the action it asks for. Its My Teams view shows what needs a human and what is moving across the person's Teams. That view is derived from Runs, Questions, ChangeRequests, Proposals and Runner health each time it is read ([ADR-0055](docs/adr/0055-replace-the-board-with-a-personal-inbox.md)).
+Each person's home in Kitman: the decisions that need them, and nothing else. _Needs you_ holds the open [Questions](#question) they may answer that no [PM](#pm) settled, and the Proposals waiting on their decision, ranked by the Tasks each holds, then by age. _In progress_ holds their unsettled top-level Runs with each one's Projected Status, and _Closed_ what was settled, by them or by a PM with its [Precedent](#precedent). A decision opens as a conversation with the Run that asked it. A decision reaching a person is what Kitman pushes to their devices; it records no other events for them ([ADR-0120](docs/adr/0120-replace-the-personal-inbox-with-a-decision-inbox.md)).
 
-_Avoid_: Board, Today Projection, notification center
-
-## Notification
-
-A stored record that something happened which one person should know about or act on:
-
-- a Question waits on them;
-- their Run failed or has a ChangeRequest to review;
-- their top-level Run, of any Loop, ended partial while its Task's ChangeRequest is open, until a top-level Run starts on that Task or ChangeRequest, or the ChangeRequest merges or closes;
-- a Proposal waits on their decision;
-- a Task was assigned to them, or they were mentioned;
-- a Task they follow changed state, got a comment, or reached a Run milestone.
-
-A Notification that asks for an action resolves itself when that action is taken anywhere. Its recipient can mark it read, done or snoozed, and can unsubscribe from the Task it is about. Nobody is notified of their own action.
-
-A person can also have some Notifications pushed to their devices: a waiting Question by default, and a failed or finished Run if they choose. They turn this on per device, in a browser or in Kitman installed as an app on a phone. Kitman sends the push itself with Web Push, and it carries only a short summary and a link. Several pushes about one Run within a minute become one, and a Notification resolved before its push is not pushed.
+_Avoid_: Inbox (alone, for the old notification list), Board, Today Projection, notification center, Review queue, Notification
 
 ## Task
 
@@ -196,7 +181,7 @@ _Avoid_: metric, KPI, key result
 
 ## PM
 
-The Agent that takes a Vision, or one Mission on its own, to done for the person who turned it on, with that person's authority and none that only a person holds. It shapes: it proposes Missions that serve its Vision's measures, ranked and with their Promises, and a person accepts each before it is planned. It drives: it plans accepted Missions, moves each of their Backlog Tasks to the pickup state once its blockers complete, leaving one a person parked with a Decision or that was moved back to Backlog, states the order it wants with blocks relations and priority, which the queue takes as inputs ([ADR-0110](docs/adr/0110-drive-a-vision-with-a-pm-loop-and-talk-to-it-in-a-harness.md)), and keeps the work moving to production. It answers the Questions of Runs in its Missions as their Orchestrator Agent, and drafts a Mission Update when health changes, a Milestone closes or the Mission is done. The person who turns a PM on is the Delivery Owner of its Run. Pausing the Vision or Mission it was turned on for pauses it, and completing or canceling that one ends it; pausing, completing or canceling one of its Vision's Missions pauses or ends only that Mission's Child Run. It decides what can be undone itself and asks its lead, with a recommendation, only for what is theirs: accepting a Mission or changing its scope, anything irreversible or outward-facing, approvals only a person gives, and a deadline at risk. A person talks to it in an attended Step on their own Harness, started from the Vision or Mission page or the CLI, whose results reach Kitman as Proposals, Memory and steers; between conversations it runs as the [PM Loop](#pm-loop), unattended. It holds no state of its own. A failure it can show from Run data to be Kitman's, it always files as a blocker on the Mission, and also sends as [Kitman Feedback](#kitman-feedback) when its Workspace lets agents send bugs.
+The Agent that takes a Vision, or one Mission on its own, to done for the person who turned it on, with that person's authority and none that only a person holds. It shapes: it proposes Missions that serve its Vision's measures, ranked and with their Promises, and a person accepts each before it is planned. It drives: it plans accepted Missions, moves each of their Backlog Tasks to the pickup state once its blockers complete, leaving one a person parked with a Decision or that was moved back to Backlog, states the order it wants with blocks relations and priority, which the queue takes as inputs ([ADR-0110](docs/adr/0110-drive-a-vision-with-a-pm-loop-and-talk-to-it-in-a-harness.md)), and keeps the work moving to production. It answers the Questions of Runs in its Missions as their Orchestrator Agent, and drafts a Mission Update when health changes, a Milestone closes or the Mission is done. The person who turns a PM on is the Delivery Owner of its Run. Pausing the Vision or Mission it was turned on for pauses it, and completing or canceling that one ends it; pausing, completing or canceling one of its Vision's Missions pauses or ends only that Mission's Child Run. It decides what can be undone itself and asks its lead, with a recommendation, only for what is theirs: accepting a Mission or changing its scope, anything irreversible or outward-facing, approvals only a person gives, a deadline at risk, taste with no [Precedent](#precedent), and direction: a Vision's end goal, a Mission's Promise or scope, the long-term plan. Taste it may learn from precedent; direction never. A decision goes to its Mission's PM, then its Vision's PM, then a person, and every answer a PM gives cites its precedent. After a person decides, the PM owning the subject writes the decision back. A person talks to it in an attended Step on their own Harness, started from the Vision or Mission page or the CLI, whose results reach Kitman as Proposals, Memory and steers; between conversations it runs as the [PM Loop](#pm-loop), unattended. It holds no state of its own. A failure it can show from Run data to be Kitman's, it always files as a blocker on the Mission, and also sends as [Kitman Feedback](#kitman-feedback) when its Workspace lets agents send bugs.
 
 _Avoid_: project manager, product manager, Steward, Mission Control, lead (for the agent)
 
@@ -736,7 +721,21 @@ The record that a ProposalRevision was applied, rejected, reverted, or otherwise
 
 A first-class durable record of a choice Kitman should preserve as context. A Decision captures what was chosen, rationale, alternatives considered, consequences, authority, links to the source Proposal or Task, and whether it is active, superseded, or deprecated.
 
+Every Question of a Mission's Run that is settled, by a person, a [PM](#pm), its own unanswered rule or full auto, is a Decision on its Mission, or on its Vision when the Vision's PM settled it or it is about the Vision: the question, the choice, who chose, why, its kind, the [Precedent](#precedent) a PM cited, the Decision it replaces and its [Write-backs](#write-back). These are the Mission's and the Vision's decision log, which PMs answer from. A person may overturn a PM's Decision: their choice replaces it and is written back ([ADR-0121](docs/adr/0121-route-decisions-through-the-pms-cite-precedent-and-log-every-decision.md)).
+
 Decisions are separate from Memory. Memory captures reusable facts or rules; Decisions capture choices and why those choices were made.
+
+## Precedent
+
+What a PM's answer stands on, which Kitman checks before it accepts the answer: an active Decision, an accepted Taste Memory, a section of a Surface's guide, or a part of the Mission's own text. A PM that has none hands the decision on.
+
+_Avoid_: justification, source (for a PM's answer)
+
+## Write-back
+
+A change a PM makes after a person decides, so the work stays true to it: a Mission's Problem, scope or Promise, a Vision's description, a re-planned Task, a proposed Taste Memory, or a Task for a guide or ADR change. Each is recorded on the Decision it follows from.
+
+_Avoid_: sync, follow-up (for a PM's change after a decision)
 
 ## Memory
 
@@ -745,6 +744,8 @@ Durable or proposed reusable facts, rules, or constraints used by agents and hum
 Members and agents can propose Memory, but only authorized human reviewers can approve or reject Memory. Memory written by an authorized human reviewer is accepted immediately, since they would approve it anyway. A StepAttempt cannot approve its own proposed Agent-scoped Memory or silently mutate its Agent.
 
 Accepted Memory is included in standard ContextPacks. Rejected and deprecated Memory remain part of memory review history and are not hard-deleted in MVP.
+
+A Taste Memory is Memory of what a person prefers in what people see or read. PMs read the Workspace's Taste Memories and may answer a taste question from one; overturning a PM's taste answer proposes one.
 
 ## Session
 
@@ -768,7 +769,13 @@ _Avoid_: asset (for a Run's files; Task assets are what people attach to a Task)
 
 ## Question
 
-What a Run asks a human with `ask`: a prompt and a closed set of options, each with an optional short description, a structured answer that decodes against a schema the Question declares and stores, or an answer in the human's own words. An answer that decides which way a Loop goes is one of the options or a structured answer: Kitman checks it when it is given, from the Run's page, the CLI or `runs.answer`, and refuses anything else, naming what it accepts and leaving the Question open. Free text is only ever words handed on as prose, to an agent, into notes or as a reason; a Loop never branches by matching it, its answer reaches the Loop as `Words`, and a Kit build refuses a Loop that compares one, or anything derived from one, to a string or pattern. Every Question carries the answer its asker recommends and why, except one that only asks for something the asker cannot guess, which says so; without its own default, a Question's recommendation is its default. The name is its identity across replay. An answer outside the options, one its schema does not decode, or a second answer to one already answered, is refused and starts nothing. What an answer does next is the Loop's own code. A Question blocks only its Run and is answered wherever that Run is shown. Kitman marks a Question human-only when it opens, from its declaration, an approval it asks for, or an operation Kitman refused the asking StepAttempt, and never lowers it: no agent, default or full-auto answer settles it. An agent can ask one mid-Step too: its Step is parked, holding no slot, and carries on from its session, on a Harness whose session Kitman keeps, once the Question closes. In a full-auto Team, nobody answers an agent's Question in a Run nobody attends: it takes its recommendation at once, and one with none to take ends its Step with the Question's text as the reason. A person who started the Run is still asked. A program's Question that full auto answers with its `auto` answer is marked as taken by full auto, apart from a default taken on time-out, and keeps the Review and head that answer relied on. A subagent's `ask` parks it only after the session and its subagents have gone quiet for the stall limit, because another subagent may still be working. The answers to a Run's Questions, an agent's or a program's, reach every later agent Step's brief in its lineage, with the options each declined, so a Question is not asked twice.
+What a Run asks a person with `ask`, in the shape every decision takes: the question; options, each with a consequence, an optional preview and an optional action label; the asker's recommendation and why; a body of [Question Blocks](#question-block) the asker composes; what happens if nobody answers, which is to wait, or, for a reversible choice, to apply one option at a stated time; and the Tasks it holds. Its answer is one of its options or a structured answer that decodes against a schema the Question declares; a Question with neither is refused when it opens. Kitman checks an answer when it is given, from the Decision Inbox, the CLI or `runs.answer`, and refuses anything else, naming what it accepts and leaving the Question open. A person's reply in its conversation is words for the asker, never an answer: an agent that asked answers it from its session, and a Question a Loop's code asked runs a reply Step in the asking Run. A reply from the asker may draft a new option, which only a Question whose asker can act on one accepts. A Loop never branches by matching words: words reach it as `Words`, and a Kit build refuses a Loop that compares one, or anything derived from one, to a string or pattern. Every Question carries the answer its asker recommends and why, except one that only asks for something the asker cannot guess, which says so. It closes itself as no longer needed when the Run that asked ends, a later Run replaces it, or the asker withdraws it. The name is its identity across replay. An answer outside the options, one its schema does not decode, or a second answer to one already answered, is refused and starts nothing. What an answer does next is the Loop's own code. A Question blocks only its Run and is answered wherever that Run is shown. Kitman marks a Question human-only when it opens, from its declaration, an approval it asks for, or an operation Kitman refused the asking StepAttempt, and never lowers it: no agent, default or full-auto answer settles it. An agent can ask one mid-Step too: its Step is parked, holding no slot, and carries on from its session, on a Harness whose session Kitman keeps, once the Question closes. In a full-auto Team, nobody answers an agent's Question in a Run nobody attends: it takes its recommendation at once, and one with none to take ends its Step with the Question's text as the reason. A person who started the Run is still asked. A program's Question that full auto answers with its `auto` answer is marked as taken by full auto, apart from a default taken on time-out, and keeps the Review and head that answer relied on. A subagent's `ask` parks it only after the session and its subagents have gone quiet for the stall limit, because another subagent may still be working. The answers to a Run's Questions, an agent's or a program's, reach every later agent Step's brief in its lineage, with the options each declined, so a Question is not asked twice.
+
+## Question Block
+
+A typed part of a Question's body that its asker composes, and that the Decision Inbox renders the same way everywhere: an image, a table, a chart, a before-and-after of Captures, a ChangeRequest's diff, or an artifact rendered in a sandbox. An option's preview is one too.
+
+_Avoid_: widget, card, embed
 
 ## RunMessage
 
