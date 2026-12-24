@@ -21,6 +21,7 @@ import {
 } from '@kitman/core'
 import { CarriedKit, formerWhenClauseName, whenClauseName } from '@kitman/core/kit-declarations'
 import { LoopOutline } from '@kitman/core/loop-outline'
+import { loopSteps } from '@kitman/core/run-steps'
 import type { RunKitPin } from '@kitman/core/kit-setup'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
@@ -30,7 +31,7 @@ import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
 import type { KitmanDbValue } from './db'
-import { offeredSchedule } from './loop-schedule'
+import { loopSchedules, schedulesOfLoop, schedulesWithoutLoop, type LoopsOf, type ScheduleOffer } from './loop-schedule'
 import { teamWhenClauseSwitches, whenClausesOff } from './when-clause-switches'
 import { currentDate } from '@kitman/core/time'
 import { ApplicationError, ApplicationNotFoundError } from './errors'
@@ -79,6 +80,9 @@ export const chainInstalls = (scope: KitChainScope) =>
     )
   )
 
+/** Deployed sorts before npm, so a deployed Kit wins an id an installed one also declares. */
+const kitPrecedence = [kits.source, kits.name] as const
+
 /** Each current Kit version in scope, with just the `part` of its declarations a caller reads. */
 const currentVersions = (db: Reader, scope: LoopScope, part: 'loops' | 'agents' | 'carried') =>
   db
@@ -102,8 +106,7 @@ const currentVersions = (db: Reader, scope: LoopScope, part: 'loops' | 'agents' 
         scope.teamId === undefined ? isNull(kits.teamId) : or(isNull(kits.teamId), eq(kits.teamId, scope.teamId))
       )
     )
-    // Deployed sorts before npm, so a deployed Kit wins an id an installed one also declares.
-    .orderBy(kits.source, kits.name)
+    .orderBy(...kitPrecedence)
 
 /** The Owner chain's current versions; a person's own installs reach only their sync. */
 const ownerVersions = (db: Reader, scope: LoopScope, part: 'loops' | 'agents') =>
@@ -529,21 +532,92 @@ const programLoop = (id: string, resolved: { readonly layer: LoopLayer; readonly
 const scheduleOffer = (manifest: JsonObject) =>
   Option.getOrUndefined(Schema.decodeUnknownOption(LoopManifest.fields.schedule)(manifest.schedule))
 
-/** Each Loop as it resolves for a Workspace and Team, with its layer, digest and the Schedule it offers. */
+/** The Loops of the Workspace and of each of its Teams, in one read of just their ids and the Schedules they offer. */
+const workspaceLoopsOf = (db: Reader, workspaceId: string) =>
+  Effect.gen(function* () {
+    const rows = yield* db
+      .select({
+        teamId: kits.teamId,
+        layer: kits.layer,
+        carried: sql<JsonValue | null>`${kitVersions.declarationsJson} -> 'carried'`,
+        loops: sql<
+          readonly { readonly id: JsonValue; readonly schedule: JsonValue }[] | null
+        >`(SELECT jsonb_agg(jsonb_build_object('id', loop -> 'id', 'schedule', loop -> 'schedule')) FROM jsonb_path_query(${kitVersions.declarationsJson}, '$.loops[*]') AS loop)`
+      })
+      .from(kits)
+      .innerJoin(kitVersions, and(eq(kitVersions.kitId, kits.id), sql`${kitVersions.status} = 'current'`))
+      .where(eq(kits.workspaceId, workspaceId))
+      .orderBy(...kitPrecedence)
+
+    const ownLoops = (teamId: string | null): ReadonlyMap<string, ScheduleOffer | undefined> => {
+      const owned = rows.flatMap(({ layer, loops, ...row }) =>
+        layer === 'personal' || row.teamId !== teamId
+          ? []
+          : [
+              {
+                layer,
+                carried: row.carried,
+                entries: (loops ?? []).flatMap(({ id, schedule }) =>
+                  RuntimeType.isString(id) ? [{ id, offer: scheduleOffer({ schedule }) }] : []
+                )
+              }
+            ]
+      )
+
+      return new Map(
+        highestKitCopies(owned, 'loops')
+          .flatMap(({ entries }) => entries)
+          // The first Kit to declare an id wins it, and a Map keeps the last.
+          .toReversed()
+          .map(({ id, offer }) => [id, offer])
+      )
+    }
+
+    const ofWorkspace = ownLoops(null)
+
+    const ofTeams = new Map(
+      [...new Set(rows.map(({ teamId }) => teamId))].flatMap(teamId =>
+        teamId === null ? [] : [[teamId, new Map([...ofWorkspace, ...ownLoops(teamId)])] as const]
+      )
+    )
+
+    const loopsOf: LoopsOf = teamId => (teamId === null ? undefined : ofTeams.get(teamId)) ?? ofWorkspace
+
+    return loopsOf
+  })
+
+/**
+ * Each Loop as it resolves for a Workspace and Team, with its layer, digest, the Schedule it offers with each place it is
+ * turned on, and every Schedule of it, whichever Team's the reader may see.
+ */
 export const programLoops = (db: Reader, scope: LoopScope) =>
-  Effect.map(loopListings(db, scope), listings => {
+  Effect.gen(function* () {
+    const listings = yield* loopListings(db, scope)
     const ids = [...new Set(LoopLayers.flatMap(layer => listings[layer].map(listing => listing.id)))].sort()
 
-    return ids.flatMap((id): ProgramLoopListing[] => {
-      const resolved = resolveLayered(id, listings)
+    const loops = ids.flatMap(id => {
+      const found = resolveLayered(id, listings)
 
-      if (resolved === undefined) return []
-      const { manifest, loop } = programLoop(id, resolved)
-      const schedule = scheduleOffer(manifest)
-
-      return [schedule === undefined ? loop : { ...loop, schedule }]
+      return found === undefined ? [] : [programLoop(id, found).loop]
     })
+
+    const schedules = yield* loopSchedules(db, {
+      workspaceId: scope.workspaceId,
+      teamId: scope.teamId,
+      loopIds: ids,
+      loopsOf: yield* workspaceLoopsOf(db, scope.workspaceId),
+      now: yield* currentDate
+    })
+
+    return loops.map((loop): ProgramLoopListing => ({
+      ...loop,
+      ...(schedules.get(loop.id) ?? { schedules: [] })
+    }))
   })
+
+/** The Workspace's Schedules that start no Loop their Team, or the Workspace, has. */
+export const unboundSchedules = (db: Reader, workspaceId: string) =>
+  Effect.flatMap(workspaceLoopsOf(db, workspaceId), loopsOf => schedulesWithoutLoop(db, workspaceId, loopsOf))
 
 /** Refuses a Loop that neither the Workspace nor any of its Teams has deployed. */
 export const requireDeployedLoop = (db: Reader, input: { readonly workspaceId: string; readonly loop: string }) =>
@@ -583,7 +657,6 @@ export const programLoopDetail = (db: Reader, input: LoopScope & { readonly loop
 
     if (resolved === undefined) return undefined
     const { manifest, loop } = programLoop(input.loop, resolved)
-    const offer = scheduleOffer(manifest)
     const outline = manifestOutline(manifest)
     const isOn = input.teamId === undefined ? undefined : yield* teamWhenClauseSwitches(db, input.teamId)
     const offBy = yield* whenClausesOff(db, input)
@@ -592,7 +665,7 @@ export const programLoopDetail = (db: Reader, input: LoopScope & { readonly loop
     return {
       ...loop,
       ...callableLoopOf(input.loop, manifest),
-      ...(outline === undefined ? undefined : { outline }),
+      ...(outline === undefined ? undefined : { outline, ...loopSteps(outline) }),
       when: declared.map(clause => {
         const name = whenClauseName(clause)
         const off = offBy(input.loop, name, formerWhenClauseName(clause, declared))
@@ -602,16 +675,13 @@ export const programLoopDetail = (db: Reader, input: LoopScope & { readonly loop
           ? named
           : { ...named, on: isOn({ loop: input.loop, event: clause.event, optIn: clause.optIn }) }
       }),
-      ...(offer === undefined
-        ? undefined
-        : {
-            schedule: yield* offeredSchedule(db, {
-              workspaceId: input.workspaceId,
-              loopId: input.loop,
-              offer,
-              now: yield* currentDate
-            })
-          })
+      ...(yield* schedulesOfLoop(db, {
+        workspaceId: input.workspaceId,
+        teamId: input.teamId,
+        loopId: input.loop,
+        loopsOf: yield* workspaceLoopsOf(db, input.workspaceId),
+        now: yield* currentDate
+      }))
     } satisfies NonNullable<LoopDetail['resolved']>
   })
 

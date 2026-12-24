@@ -1,4 +1,5 @@
 import type { WorkspaceModelRoutingFleet } from '@kitman/core'
+import { buildRoutingPreview } from '@kitman/core/browser'
 import { describe, expect, test } from 'vitest'
 import {
   addCustomModelToPolicy,
@@ -10,6 +11,7 @@ import {
   policiesEqual,
   PreviewRoles,
   removeCustomModelFromPolicy,
+  roleLabel,
   toggleHarnessInPolicy,
   toggleModelInPolicy
 } from './model-routing'
@@ -102,6 +104,17 @@ describe('model-routing web helpers', () => {
     expect(antigravity?.onlineRunnerCount).toBe(1)
     expect(codex?.enabled).toBe(false)
     expect(codex?.onlineRunnerCount).toBe(0)
+  })
+
+  test('lists the pm, designer and plan-reviewer roles with labels, from the server and from a draft', () => {
+    const policy = normalizeModelRoutingPolicy()
+    const serverCells = buildRoutingPreview({ policy, domain: 'design' }).cells
+
+    for (const dirty of [false, true]) {
+      const labels = livePreviewCells(policy, fleet, serverCells, dirty, 'design').map(cell => roleLabel(cell.role))
+
+      expect(labels).toEqual(expect.arrayContaining(['PM', 'Designer', 'Plan reviewer']))
+    }
   })
 
   test('computes live preview cells when draft is dirty and formats choices and badges', () => {

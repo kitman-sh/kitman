@@ -15,11 +15,13 @@ import {
   taskRelations,
   approvedVerifications,
   changeRequests,
+  taskEvidence,
   tasks,
   workflowStates,
   workSessionUpdates,
   workSessions
 } from '@kitman/db'
+import type { TaskEvidenceEntry } from '@kitman/application'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import { describe, expect, it } from '@effect/vitest'
@@ -28,6 +30,7 @@ import { BadRequestError, ForbiddenError } from '../http-error'
 import { Db } from '../infra/db'
 import { AuditService, type AuditServiceValue } from './audit.service'
 import { ContextPackService, ContextPackServiceLive } from './context-pack.service'
+import { ForgeContentAccess } from './forge-content-access.service'
 import { LiveEventService, type LiveEventServiceValue } from './live-event.service'
 import { WorkspaceAccessService } from './workspace-access.service'
 import { taskRowFixture } from '../test/task-fixtures'
@@ -65,6 +68,17 @@ const delegatedActor: ActorContext = {
 const autonomousAgent: ActorContext = { actorType: 'agent', actorId: 'agent-1', agentId: 'agent-1' }
 
 type TeamRow = { readonly id: string; readonly workspaceId: string; readonly name: string }
+
+const evidenceEntry = (overrides: Partial<TaskEvidenceEntry> = {}): TaskEvidenceEntry => ({
+  id: 'file-1',
+  runId: 'run-filing',
+  runTeamId: 'team-1',
+  name: 'before.png',
+  contentType: 'image/png',
+  kind: 'image',
+  status: 'available',
+  ...overrides
+})
 
 const teamRow = (overrides: Partial<TeamRow> = {}): TeamRow => ({
   id: 'team-1',
@@ -289,6 +303,8 @@ function createDb(input: {
   readonly labels?: readonly string[]
   /** The Task's Type, as the `taskTypeOfTask` read returns it. */
   readonly type?: { readonly name: string; readonly outcome: string | null }
+  /** The Task's evidence files, as the evidence read selects them. */
+  readonly evidence?: readonly TaskEvidenceEntry[]
 }) {
   const rowsFor = <TableType, PredicateType>(table: TableType, predicate?: PredicateType) => {
     if (table === teams) return [...(input.teams ?? [])]
@@ -319,6 +335,8 @@ function createDb(input: {
 
     if (table === contextPacks) return contextPackRowsForPredicate(input.contextPacks ?? [], predicate)
 
+    if (table === taskEvidence) return [...(input.evidence ?? [])]
+
     return []
   }
 
@@ -333,6 +351,16 @@ function createDb(input: {
     })
   }
 
+  type Joined = {
+    readonly innerJoin: () => Joined
+    readonly where: <PredicateType>(predicate: PredicateType) => ReturnType<typeof query>
+  }
+
+  const joined = <TableType>(table: TableType): Joined => ({
+    innerJoin: () => joined(table),
+    where: predicate => query(table, predicate)
+  })
+
   return {
     select: (fields?: { readonly labels?: unknown }) => ({
       from: <TableType>(table: TableType) => ({
@@ -340,7 +368,7 @@ function createDb(input: {
           fields !== undefined && 'labels' in fields
             ? Effect.succeed([{ labels: input.labels ?? [], type: input.type ?? null }])
             : query(table, predicate),
-        innerJoin: () => ({ where: <PredicateType>(predicate: PredicateType) => query(table, predicate) })
+        innerJoin: () => joined(table)
       })
     }),
     selectDistinct: () => ({
@@ -491,6 +519,8 @@ function createService(input: {
   readonly liveEvents?: LiveEvent[]
   readonly workspaceRole?: string
   readonly member?: boolean
+  /** Whether the actor may see a Run's Transcript; yes when left out. */
+  readonly transcriptReadable?: (actor: ActorContext) => boolean
 }) {
   const context = Context.empty().pipe(
     // SAFETY: test double; only the members this test exercises are provided.
@@ -510,6 +540,10 @@ function createService(input: {
       })
     ),
     Context.add(LiveEventService, LiveEventService.of(createLiveEventService(input.db, input.liveEvents ?? []))),
+    Context.add(
+      ForgeContentAccess,
+      ForgeContentAccess.of({ readable: actor => Effect.succeed(input.transcriptReadable?.(actor) ?? true) })
+    ),
     Context.add(
       WorkspaceAccessService,
       WorkspaceAccessService.of({
@@ -580,6 +614,44 @@ describe('ContextPackServiceLive', () => {
         expect(open.relevanceSummary?.readiness?.dependenciesSatisfied).toBe(false)
         expect(done.relevanceSummary?.readiness?.dependenciesSatisfied).toBe(true)
         expect(landed.relevanceSummary?.readiness?.dependenciesSatisfied).toBe(true)
+      })
+  )
+
+  it.effect(
+    "lists a follow-up Run's evidence by id and caption only when its principal may see the filing Run's Transcript",
+    () =>
+      Effect.gen(function* () {
+        const insertedContextPacks: (typeof contextPacks.$inferInsert)[] = []
+
+        const evidence: TaskEvidenceEntry[] = [
+          evidenceEntry({ id: 'file-before', caption: 'The Runs page before the fix' }),
+          evidenceEntry({ id: 'file-after', name: 'after.png' })
+        ]
+
+        const outsider: ActorContext = { actorType: 'human', actorId: 'user-2', userId: 'user-2' }
+
+        const service = yield* Effect.promise(() =>
+          createService({
+            db: createDb({ teams: [teamRow()], tasks: [taskRow()], evidence, insertedContextPacks }),
+            transcriptReadable: reader => reader.actorId !== outsider.actorId
+          })
+        )
+
+        const followUp = { runId: 'run-follow-up', loopId: 'build' }
+        const allowed = yield* service.generate(actor, 'task-1', { mode: 'implementation' }, followUp)
+        const refused = yield* service.generate(outsider, 'task-1', { mode: 'implementation' }, followUp)
+
+        expect(allowed.contentMarkdown).toContain(
+          '## Evidence\n- file-before: The Runs page before the fix\n- file-after\n\n'
+        )
+        expect(refused.contentMarkdown).toContain(
+          "## Evidence\nThis Task keeps 2 evidence files from the Run that filed it. Listing them needs access to that Run's Transcript."
+        )
+        expect(refused.contentMarkdown).not.toContain('file-before')
+        // A stored pack is read by whoever reads the Task, so it keeps only the count.
+        expect(new Set(insertedContextPacks.map(pack => pack.contentMarkdown))).toEqual(
+          new Set([refused.contentMarkdown])
+        )
       })
   )
 

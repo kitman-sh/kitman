@@ -15,6 +15,7 @@ import {
   TaskAssetUploadResponse,
   TaskDependencyList,
   TaskDetailAggregate,
+  TaskEvidence,
   TaskExecutionRecord,
   TaskExecutionRecordQuery,
   TaskLink,
@@ -37,7 +38,13 @@ import {
   createId,
   LiveEventTypes
 } from '@kitman/core'
-import { ApplicationError, ApplicationNotFoundError, ProgramRunStore } from '@kitman/application'
+import {
+  ApplicationError,
+  ApplicationNotFoundError,
+  evidenceFor,
+  ProgramRunStore,
+  RunFileStore
+} from '@kitman/application'
 import * as Effect from 'effect/Effect'
 import { Elysia } from 'elysia'
 import type { ActorContext } from '../auth/actor-context'
@@ -58,6 +65,7 @@ import { FeedbackResolution, FeedbackResolve } from '@kitman/core/kitman-feedbac
 import type { RunnerService } from '../services/runner.service'
 import { LiveEventService } from '../services/live-event.service'
 import { ContextPackService } from '../services/context-pack.service'
+import { ForgeContentAccess } from '../services/forge-content-access.service'
 import { SessionService } from '../services/session.service'
 import { RunService } from '../services/run.service'
 import {
@@ -87,6 +95,8 @@ type TaskRouteContext = {
     | WorkspaceAccessService
     | LiveEventService
     | KitmanFeedbackService
+    | RunFileStore
+    | ForgeContentAccess
   >
 }
 
@@ -211,6 +221,35 @@ export const TaskRoutes = new Elysia({ tags: ['Tasks'] })
     {
       params: standard(Schema.Struct({ taskId: Schema.String })),
       response: { 200: standardResponse(Task) }
+    }
+  )
+  .get(
+    '/tasks/:taskId/evidence',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseTaskRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const item = yield* (yield* TaskService).get(params.taskId)
+
+          yield* hideForbiddenTaskAccess(requireContentAccess(actor, item))
+
+          const access = yield* ForgeContentAccess
+          const entries = yield* (yield* RunFileStore).taskEvidence({ workspaceId: item.workspaceId, taskId: item.id })
+
+          return yield* evidenceFor(entries, source =>
+            access.readable(actor, {
+              workspaceId: item.workspaceId,
+              ...(source.teamId === null ? undefined : { teamId: source.teamId })
+            })
+          )
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ taskId: Schema.String })),
+      response: { 200: standardResponse(TaskEvidence) }
     }
   )
   .get(

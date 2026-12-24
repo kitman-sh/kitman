@@ -19,6 +19,7 @@ import {
   runners,
   runnerWorkspaceAttachments,
   runs,
+  runVerifications,
   teamMembers,
   teams
 } from '@kitman/db'
@@ -28,6 +29,19 @@ import { and, eq, exists, gte, inArray, isNotNull, ne, notExists, or, sql, type 
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
+
+/** The Work Unit `workUnitId` names is a `resolveRevisions` Step. */
+export const resolvesRevisions = (workUnitId: AnyPgColumn | SQL) => sql<boolean>`EXISTS (
+  SELECT 1 FROM ${runVerifications} WHERE ${runVerifications.id} = ${workUnitId} AND ${runVerifications.resolveJson} IS NOT NULL
+)`
+
+/** The Work Unit runs beside the slots of RunnerReplica `replicaId`; an older Runner runs a `resolveRevisions` Step in one. */
+export const runsBesideSlots = (workUnitId: AnyPgColumn | SQL, replicaId: AnyPgColumn | SQL) => sql<boolean>`(
+  ${resolvesRevisions(workUnitId)} AND EXISTS (
+    SELECT 1 FROM ${runnerReplicas} JOIN ${runners} ON ${runners.id} = ${runnerReplicas.runnerId}
+    WHERE ${runnerReplicas.id} = ${replicaId} AND (${runners.capabilitiesJson}->>'resolveBesideSlots')::boolean IS TRUE
+  )
+)`
 
 /** A personal Runner its owner attached to Workspace `workspaceId`, while the owner is a member there. */
 export const attachedToWorkspace = (tx: Pick<Transaction, 'select'>, workspaceId: string) =>
@@ -181,8 +195,8 @@ export const takesWork = (now: Date) => {
   )
 }
 
-/** Whether a claim of the replica may take a Verification at `now`: a degraded one, under host pressure, takes none. */
-export const takesVerifications = (now: Date) => and(takesWork(now), eq(runnerReplicas.healthStatus, 'healthy'))
+/** Whether a claim of the replica may take compute work at `now`: a degraded one, under host pressure, takes none. */
+export const takesCompute = (now: Date) => and(takesWork(now), eq(runnerReplicas.healthStatus, 'healthy'))
 
 /** A Runner of Workspace `workspaceId`, or attached to it, with a replica taking work at `now`. */
 const liveIn = (tx: Pick<Transaction, 'select'>, workspaceId: string, now: Date) =>

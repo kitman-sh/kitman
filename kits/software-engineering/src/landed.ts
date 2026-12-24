@@ -1,9 +1,9 @@
 import { call, DeliveryTarget, step } from '@kitman-sh/sdk/loop'
 import * as Schema from 'effect/Schema'
-import shepherd from './shepherd'
-import { ShepherdOutput } from './shepherd-output'
+import conductor from './conductor'
+import { ConductorOutput } from './conductor-output'
 
-/** Has Shepherd see a ChangeRequest through to merge. The calling Loop lists Shepherd in `calls`. */
+/** Has Conductor see a ChangeRequest through to merge. The calling Loop lists Conductor in `calls`. */
 export const landed = step('landed', {
   payload: {
     changeRequestId: Schema.String.annotate({ description: 'The open ChangeRequest to land.' }),
@@ -18,9 +18,9 @@ export const landed = step('landed', {
       description: "The Run's own delivery target, over its Mission's, Team's and Workspace's."
     })
   },
-  success: ShepherdOutput,
+  success: ConductorOutput,
   run: ({ changeRequestId, notRun, taskId, branch, deliveryTarget }) =>
-    call('land', shepherd, {
+    call('land', conductor, {
       changeRequestId,
       ...(notRun === undefined ? undefined : { notRun }),
       ...(taskId === undefined ? undefined : { taskId }),

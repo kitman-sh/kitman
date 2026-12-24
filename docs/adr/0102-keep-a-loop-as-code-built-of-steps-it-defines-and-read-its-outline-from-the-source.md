@@ -1,7 +1,7 @@
 # Keep a Loop as code, built of Steps it defines, and read its outline from the source
 
 - Status: Accepted
-- Amended by: [ADR-0104](0104-run-a-loop-an-agent-wrote-inside-the-run-that-made-it.md) (a Loop a model wrote keeps its defined Steps in its own modules, not a Kit, runs in its own sandbox and within its parent's bounds, and its outline is drawn before its Run reaches it)
+- Amended by: [ADR-0104](0104-run-a-loop-an-agent-wrote-inside-the-run-that-made-it.md) (a Loop a model wrote keeps its defined Steps in its own modules, not a Kit, runs in its own sandbox and within its parent's bounds, and its outline is drawn before its Run reaches it) and by [ADR-0118](0118-narrate-domain-data-and-show-a-run-as-the-steps-that-ran.md) (the Run page opens on the Steps that ran, with the outline behind _Show Loop outline_, and a Loop marks its phases with `phase`)
 - Date: 2026-11-22
 - Amends: [ADR-0050](0050-run-loops-as-effect-programs-on-runners.md) (what static inspection covers), [ADR-0072](0072-draw-a-run-as-the-steps-it-reached.md) (what is drawn before a Run reaches it)
 
@@ -23,7 +23,7 @@ Some of this already fits. A Loop runs as one Effect `Workflow` on a `WorkflowEn
 
 **The source can be read.** On 2026-11-15 a 70-line throwaway script parsed the 14 shipped Loops as they were, with the `oxc-parser` the repository already depends on. It followed helpers in the same file and ran no Loop code. Starting from `run`, it reached all 193 Step calls that have a literal name, and it recorded 159 branches, 17 loops and 8 fan-outs. A full reader has to add what the script missed: Steps named by a helper or a variable, such as Release's `waitFor(at('approved'), …)`, and helpers in other files, such as `verifyHead`.
 
-**An agent's session lasts one Step.** Kitman keeps a Harness session in the Step's checkpoint, and `resumePoint` (`packages/application/src/step-checkpoints.ts`) finds it by the Run and the Step's name only. A parked attempt, or one restarted after a lost login or a failed start, continues the session. A Step retried after its attempt failed starts a new one, because `forgetFailedSessions` clears the stored session. The next Step starts a new session, even with the same agent in the same Run, and so does every Step of a Child Run. What does carry between Steps comes from the Loop's code and from Kitman, not from the session:
+**An agent's session lasts one Step.** Kitman keeps a Harness session in the Step's checkpoint, and `resumePoint` (`packages/application/src/step-checkpoints.ts`) finds it by the Run and the Step's name only. A parked attempt, or one restarted after a lost login or a failed start, continues the session. A Step retried after its attempt failed starts a new one, because `forgetFailedSessions` clears the stored session; only a stored conversation, which Antigravity resumes from, is kept for the retry, unless the Harness stayed in its error state (KIT-1031). The next Step starts a new session, even with the same agent in the same Run, and so does every Step of a Child Run. What does carry between Steps comes from the Loop's code and from Kitman, not from the session:
 
 - the prompts and Outputs that the code passes on;
 - the branch and its commits;

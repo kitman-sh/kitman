@@ -9,12 +9,13 @@ import {
 } from '@kitman/core'
 import { agentRoundName, agentRoundOf } from '@kitman/core/agent-round'
 import type { JsonValue } from '@kitman/core/runtime-type'
-import { questions, runJournalDeferreds, runs, stepAttempts, workUnits } from '@kitman/db'
+import { questions, runJournalDeferreds, runs, stepAttempts, workUnits, type ProgramStepLaunch } from '@kitman/db'
 import { and, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
 import { ApplicationError } from './errors'
 import { boundaryReachedIn, isBaseSync, isChangeApply, isJudgement, judgementSettledIn } from './oversight'
+import { recordRunDisplays } from './run-display-record'
 import { occupationEnded } from './run-idle'
 import { failPendingSteers } from './steering'
 
@@ -70,6 +71,7 @@ export const insertAgentStepUnit = (
     readonly workspaceId: string
     readonly teamId: string | null
     readonly runId: string
+    readonly launchJson: Pick<ProgramStepLaunch, 'resourceClass'> | null
     readonly createdAt: Date
   },
   { fencingToken = null, wakeAt }: { readonly fencingToken?: string | null; readonly wakeAt?: Date | undefined } = {}
@@ -82,6 +84,7 @@ export const insertAgentStepUnit = (
       teamId: attempt.teamId,
       runId: attempt.runId,
       kind: 'agent_step',
+      resourceClass: attempt.launchJson?.resourceClass ?? 'io',
       fencingToken,
       ...(wakeAt === undefined ? undefined : { wakeAt }),
       rootRunCreatedAt: rootRunCreatedAt(attempt.runId),
@@ -185,8 +188,8 @@ export const stepNode = (name: string) => {
 }
 
 /**
- * Settles a program's agent Step: the attempt, the Step's deferred, and the Run's next resume. An accepted Output is
- * a boundary Oversight checks. A judge StepAttempt settles its Judgement instead.
+ * Settles a program's agent or `capture` Step: the attempt, the Step's deferred, and the Run's next resume. An agent's
+ * accepted Output is a boundary Oversight checks. A judge StepAttempt settles its Judgement instead.
  */
 export const settleAgentStep = (
   tx: Transaction,
@@ -223,6 +226,7 @@ export const settleAgentStep = (
       .update(questions)
       .set({ status: 'cancelled', resolvedAt: now, updatedAt: now })
       .where(and(eq(questions.stepAttemptId, attempt.id), eq(questions.status, 'open')))
+    yield* recordRunDisplays(tx, [attempt.runId], now)
 
     if (isJudgement(attempt))
       return yield* judgementSettledIn(
@@ -234,7 +238,12 @@ export const settleAgentStep = (
     if (result.status === 'completed' && result.revision !== undefined)
       yield* tx.update(runs).set({ headRevision: result.revision, updatedAt: now }).where(eq(runs.id, attempt.runId))
 
-    if (result.status === 'completed' && !isBaseSync(attempt) && !isChangeApply(attempt))
+    if (
+      result.status === 'completed' &&
+      attempt.captureJson === null &&
+      !isBaseSync(attempt) &&
+      !isChangeApply(attempt)
+    )
       yield* boundaryReachedIn(tx, attempt, result)
 
     yield* settleDeferred(

@@ -1,9 +1,11 @@
-import { eventSequences, members, missions, runs, visions } from '@kitman/db'
-import { readableMission, readableVision } from '@kitman/db/team-reader'
-import { and, eq, isNull, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import { eventSequences, members, missions, pmRuns, runs, teams, visions } from '@kitman/db'
+import { readableMission, readableTeam, readableVision } from '@kitman/db/team-reader'
+import { and, eq, inArray, isNull, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { deliveryOwnerOf } from '../notifications'
+import { runSubjectsIn } from '../run-events'
+import { idleNowIn, recoverIn, runsThatRecoveredIn } from '../run-idle'
 import type { Transaction } from '../program-journal'
 import { endPmTurnsHeldByIn } from './pm-turn'
 import { type ProgramLease, type StoreContext, requireRunLease, unsettledStatuses } from './shared'
@@ -39,6 +41,11 @@ export type MissionPmClaim = { readonly _tag: 'Claimed' } | { readonly _tag: 'He
 
 export type MissionPmRelease = { readonly released: boolean }
 
+export type RunRecoveryOutcome = 'recovered' | 'not_idle' | 'already_recovered'
+
+/** Refusals of a Run no longer running, paused or closed: nothing left for the PM to recover. */
+const notIdleCodes: ReadonlySet<string> = new Set(['run_not_recoverable', 'run_closed'])
+
 export interface MissionReadsStore {
   /**
    * Checks the lease, and reads the Vision's Missions, or the one Mission, that the Run's Delivery Owner may see, with
@@ -56,6 +63,16 @@ export interface MissionReadsStore {
     lease: ProgramLease,
     claim: { readonly missionId: string; readonly childRunId: string }
   ) => Effect.Effect<MissionPmClaim, Error>
+  /**
+   * Recovers a Run of the Mission Kitman reported idle, as `runs.recover` does, acting as the calling Run. Only the
+   * Mission's driving Child Run may; any other is refused with not_the_pm, and a Run of another Mission is not_found.
+   * A Run whose record holds a Run's recovery with this `reason` is left as it is: `already_recovered`. One that is no
+   * longer running, is paused or closed, is `not_idle`. A Run its Delivery Owner cannot see is not_found.
+   */
+  readonly recoverRun: (
+    lease: ProgramLease,
+    request: { readonly missionId: string; readonly runId: string; readonly reason: string }
+  ) => Effect.Effect<{ readonly outcome: RunRecoveryOutcome }, Error>
   /** Clears the Mission's driving Child Run when it is `childRunId`; the same authority as `claimMissionPm`. */
   readonly releaseMissionPm: (
     lease: ProgramLease,
@@ -128,6 +145,36 @@ export const readerOf = (
     }
   })
 
+/** The Run in the caller's Workspace and a Team its Delivery Owner can see, with that reader; any other is not found. */
+export const requireReadableRun = (tx: Transaction, caller: typeof runs.$inferSelect, runId: string) =>
+  Effect.gen(function* () {
+    const notFound = new ApplicationNotFoundError(`Run ${runId} not found`)
+
+    const [target] = yield* tx
+      .select()
+      .from(runs)
+      .where(and(eq(runs.id, runId), eq(runs.workspaceId, caller.workspaceId)))
+      .limit(1)
+
+    if (target === undefined) return yield* notFound
+
+    const reader = yield* readerOf(tx, caller)
+
+    if (!reader.member) return yield* notFound
+
+    if (target.teamId === null) return { target, reader }
+
+    const [team] = yield* tx
+      .select({ id: teams.id })
+      .from(teams)
+      .where(and(eq(teams.id, target.teamId), readableTeam(teams.id, { person: reader.person })))
+      .limit(1)
+
+    if (team === undefined) return yield* notFound
+
+    return { target, reader }
+  })
+
 export const visibleMissions = (
   tx: Transaction,
   workspaceId: string,
@@ -167,6 +214,53 @@ const requirePm = (tx: Transaction, lease: ProgramLease, missionId: string) =>
     if (pmRunId !== run.id) return yield* notThePm(missionId)
 
     return run
+  })
+
+/**
+ * Whether any of `runIds` is a PM Run of the Mission, or of its Vision, any that ever drove it as `pm_runs` holds, or a
+ * Child Run of one.
+ */
+export const anyPmRunOfIn = (
+  tx: Pick<Transaction, 'select'>,
+  workspaceId: string,
+  missionId: string,
+  runIds: readonly string[]
+) =>
+  Effect.gen(function* () {
+    if (runIds.length === 0) return false
+
+    const [mission] = yield* tx
+      .select({ visionId: missions.visionId })
+      .from(missions)
+      .where(and(eq(missions.id, missionId), eq(missions.workspaceId, workspaceId)))
+      .limit(1)
+
+    if (mission === undefined) return false
+
+    const named = yield* tx
+      .select({ id: runs.id, parentRunId: runs.parentRunId })
+      .from(runs)
+      .where(and(inArray(runs.id, [...runIds]), eq(runs.workspaceId, workspaceId)))
+
+    const candidates = named.flatMap(run => (run.parentRunId === null ? [run.id] : [run.id, run.parentRunId]))
+
+    if (candidates.length === 0) return false
+
+    const [pm] = yield* tx
+      .select({ runId: pmRuns.runId })
+      .from(pmRuns)
+      .where(
+        and(
+          inArray(pmRuns.runId, candidates),
+          or(
+            eq(pmRuns.missionId, missionId),
+            mission.visionId === null ? undefined : eq(pmRuns.visionId, mission.visionId)
+          )
+        )
+      )
+      .limit(1)
+
+    return pm !== undefined
   })
 
 export const missionReadsStore = ({ db, noticed }: StoreContext): MissionReadsStore => ({
@@ -225,6 +319,39 @@ export const missionReadsStore = ({ db, noticed }: StoreContext): MissionReadsSt
           ...mission,
           may: { updateTargetDate: leadOrAdmin, moveGateToPickup: mayStartGate && row.gateTaskId !== null }
         }
+      })
+    ),
+  recoverRun: (lease, { missionId, runId, reason }) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const { run: caller } = yield* requireRunLease(tx, lease)
+
+        const [mission] = yield* tx
+          .select({ pmChildRunId: missions.pmChildRunId })
+          .from(missions)
+          .where(and(eq(missions.id, missionId), eq(missions.workspaceId, caller.workspaceId)))
+          .limit(1)
+
+        if (mission?.pmChildRunId !== caller.id) return yield* notThePm(missionId)
+
+        const { target } = yield* requireReadableRun(tx, caller, runId)
+
+        if ((yield* runSubjectsIn(tx, target)).missionId !== missionId)
+          return yield* new ApplicationNotFoundError(`Run ${runId} of Mission ${missionId} not found`)
+
+        if (!(yield* idleNowIn(tx, runId))) return { outcome: 'not_idle' as const }
+
+        if (yield* anyPmRunOfIn(tx, caller.workspaceId, missionId, yield* runsThatRecoveredIn(tx, runId, reason)))
+          return { outcome: 'already_recovered' as const }
+
+        const recovery = yield* recoverIn(tx, runId, reason, { actorType: 'agent', actorId: `run:${caller.id}` }).pipe(
+          Effect.catchIf(
+            error => error instanceof ApplicationError && notIdleCodes.has(error.code),
+            () => Effect.succeed({ outcome: 'not_idle' as const })
+          )
+        )
+
+        return { outcome: recovery.outcome }
       })
     ),
   claimMissionPm: (lease, { missionId, childRunId }) =>

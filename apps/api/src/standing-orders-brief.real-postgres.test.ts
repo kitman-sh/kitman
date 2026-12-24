@@ -103,6 +103,7 @@ const claim = inApp(
       : service.claimWorkUnit(runnerActor, laptop, {
           runnerReplicaId: replica,
           capacitySlot: createId(),
+          pool: 'io',
           idempotencyKey: createId()
         })
   )
@@ -335,7 +336,7 @@ const seed = write(db =>
       status: 'active',
       healthStatus: 'healthy',
       drainState: 'accepting',
-      capacityJson: { maxConcurrentRuns: 20 },
+      capacityJson: { ioConcurrency: 10, computeConcurrency: 10 },
       lastHeartbeatAt: at,
       createdAt: at,
       updatedAt: at

@@ -1,6 +1,7 @@
 import { DecisionRules } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { ApplicationError, StorageQuotaExceeded } from '@kitman/application'
+import { SurfaceRefusals } from '@kitman/core'
 import {
   TaskBatchFailed,
   type VisionChanged,
@@ -101,12 +102,20 @@ const ApplicationConflictCodes = new Set([
   'deploy_binding_exists',
   'owner_taken',
   'release_plan_changed',
+  'run_file_unavailable',
   'release_repository_moved'
 ])
 
 const ApplicationBadRequestCodes = new Set<string>([
   ...DecisionRules,
   'output_invalid',
+  'schedule_not_offered',
+  'schedule_scope_workspace',
+  'schedule_team_required',
+  'schedule_repository_required',
+  'team_not_in_workspace',
+  'repo_binding_not_in_team',
+  'repo_binding_not_in_workspace',
   'private_team_link',
   'release_plan_unconfirmed',
   'invalid_cursor',
@@ -134,10 +143,12 @@ const ApplicationBadRequestCodes = new Set<string>([
   'loop_not_deployed',
   'not_a_program_run',
   'step_refused',
+  'no_harness_for_step',
   'gate_not_ready',
   'gate_start_not_allowed',
   'no_pickup_state',
   'no_backlog_state',
+  'team_cannot_hold_tickets',
   'task_closed',
   'follow_up_needs_task',
   'follow_up_no_parked_state',
@@ -152,6 +163,7 @@ const ApplicationBadRequestCodes = new Set<string>([
   'split_no_state',
   'verification_is_command',
   'evidence_missing',
+  'evidence_unavailable',
   'alert_invalid',
   'bundle_digest_mismatch',
   'kit_protocol_unsupported',
@@ -171,7 +183,8 @@ const ApplicationBadRequestCodes = new Set<string>([
   'when_clause_required',
   'loop_input_invalid',
   'loop_capability_missing',
-  'when_clause_off'
+  'when_clause_off',
+  ...SurfaceRefusals
 ])
 
 const ApplicationNotFoundCodes = new Set([

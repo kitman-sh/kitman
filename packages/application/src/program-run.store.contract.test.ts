@@ -37,6 +37,7 @@ import {
 } from '@kitman/core'
 import { Compression } from '@kitman/core/compression'
 import { checkpointSessionFile } from '@kitman/core/run-file'
+import { conversationSessionName } from '@kitman/core/harness-session'
 import { digestSha256 } from '@kitman/core/crypto'
 import { Answer } from '@kitman/core/question-answer'
 import { currentDate, toDate, toIso, wallClockMillis } from '@kitman/core/time'
@@ -854,6 +855,24 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
+  it.live('keeps the crashes in a row of a program given back unstarted', () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      const claimLease = Effect.map(claimRun(admitted.id), leaseOf)
+
+      const crash = Effect.flatMap(claimLease, lease =>
+        withStore(store => store.release(lease, { reason: 'it exited with code 2' }))
+      )
+
+      for (let crashes = 0; crashes < 4; crashes++) expect((yield* run(crash)).exhausted).toBe(false)
+      yield* run(
+        Effect.flatMap(claimLease, lease => withStore(store => store.releaseUnstarted(lease, 'orchestration')))
+      )
+
+      expect((yield* run(crash)).exhausted).toBe(true)
+    })
+  )
+
   it.live('fails a Run whose program crashed five times in a row, and tells its Delivery Owner', () =>
     Effect.gen(function* () {
       const admitted = yield* run(admit())
@@ -1564,6 +1583,7 @@ contract('ProgramRunStore journal against Postgres', () => {
     withStore(store =>
       store.claimAgentStep({
         workspaceId,
+        pool: 'io',
         teamIds: [teamId],
         runnerId: input.runner ?? runnerId,
         runnerReplicaId: input.replica ?? replicaA,
@@ -2173,7 +2193,7 @@ contract('ProgramRunStore journal against Postgres', () => {
   )
 
   it.live(
-    "gives a base sync's Output the Runner's catch-up report, target commit and clean merge, never ones the agent wrote",
+    "gives a base sync's Output the Runner's catch-up report, target commit, head and clean merge, never ones the agent wrote",
     () =>
       Effect.gen(function* () {
         const admitted = yield* run(admit(loopSlug))
@@ -2189,7 +2209,14 @@ contract('ProgramRunStore journal against Postgres', () => {
 
         const target = 'c'.repeat(40)
 
-        const forged = { status: 'merged', settled: [], catchUp: report, base: 'd'.repeat(40), forged: true }
+        const forged = {
+          status: 'merged',
+          settled: [],
+          catchUp: report,
+          base: 'd'.repeat(40),
+          head: 'e'.repeat(40),
+          forged: true
+        }
 
         const sync = (
           lease: ProgramLease,
@@ -2239,18 +2266,29 @@ contract('ProgramRunStore journal against Postgres', () => {
         })
 
         expect(first.deferred).toEqual(
-          journalSuccess({ status: 'merged', settled: [], forged: true, catchUp: reported, base: target })
+          journalSuccess({
+            status: 'merged',
+            settled: [],
+            forged: true,
+            catchUp: reported,
+            base: target,
+            head: report.head
+          })
         )
         const second = yield* sync(first.lease, 'sync:2', {})
 
-        expect(second.deferred).toEqual(journalSuccess({ status: 'merged', settled: [], forged: true }))
+        expect(second.deferred).toEqual(
+          journalSuccess({ status: 'merged', settled: [], forged: true, head: report.head })
+        )
 
         // An agent whose own `git merge` met the sandbox's read-only git directory answers conflict to a committed merge.
         const readOnly = { status: 'conflict', files: ['.git'], reason: 'read-only' }
 
         const third = yield* sync(second.lease, 'sync:3', { syncedTarget: target, cleanSync: 'merged' }, readOnly)
 
-        expect(third.deferred).toEqual(journalSuccess({ status: 'merged', settled: [], base: target }))
+        expect(third.deferred).toEqual(
+          journalSuccess({ status: 'merged', settled: [], base: target, head: report.head })
+        )
 
         // Its agent ran, so its Runner reports what it spent.
         const fourth = yield* sync(
@@ -2260,19 +2298,21 @@ contract('ProgramRunStore journal against Postgres', () => {
           readOnly
         )
 
-        expect(fourth.deferred).toEqual(journalSuccess({ status: 'up_to_date', base: target }))
+        expect(fourth.deferred).toEqual(journalSuccess({ status: 'up_to_date', base: target, head: report.head }))
 
         // The Runner starts no agent for a merge with nothing to settle or run after it, so none submits an Output.
         const fifth = yield* sync(fourth.lease, 'sync:5', { syncedTarget: target, cleanSync: 'up_to_date' }, null)
 
-        expect(fifth.deferred).toEqual(journalSuccess({ status: 'up_to_date', base: target }))
+        expect(fifth.deferred).toEqual(journalSuccess({ status: 'up_to_date', base: target, head: report.head }))
 
         const rewritten = { ...report, rewritten: ['migrations/0001.sql'], changed: ['migrations/0001.sql'] }
 
         expect(
           (yield* sync(fifth.lease, 'sync:6', { catchUp: rewritten, syncedTarget: target, cleanSync: 'merged' }, null))
             .deferred
-        ).toEqual(journalSuccess({ status: 'merged', settled: [], catchUp: rewritten, base: target }))
+        ).toEqual(
+          journalSuccess({ status: 'merged', settled: [], catchUp: rewritten, base: target, head: report.head })
+        )
 
         const ranAgent = yield* run(
           withDb(db =>
@@ -3281,6 +3321,97 @@ contract('ProgramRunStore journal against Postgres', () => {
         })
         expect(launch?.choices?.map(choice => choice.harness)).not.toContain('antigravity')
         expect(launch?.choices?.every(choice => choice.harness === 'claude' || choice.harness === 'pi')).toBe(true)
+      })
+    )
+
+    it.live('leaves a designer Step waiting while a Runner holds its every flagship', () =>
+      Effect.gen(function* () {
+        const { runId, stepAttemptId } = yield* launchAs({ role: 'designer' })
+        const flagships = (yield* launchOf(stepAttemptId))?.choices ?? []
+        const harnesses = ['claude', 'antigravity', 'codex', 'pi', 'opencode']
+        const holdingRunner = `${id}-holding`
+
+        expect(flagships.map(({ harness, model, effort }) => `${harness}/${model} ${effort}`)).toEqual([
+          'claude/opus high',
+          'antigravity/claude-opus-5-5 high',
+          'codex/gpt-6.3-astra high',
+          'pi/openai-codex/gpt-6.3-astra high',
+          'antigravity/gemini-4-neon high'
+        ])
+
+        const until = toDate(wallClockMillis() + 86_400_000)
+
+        yield* run(
+          withDb(db =>
+            Effect.gen(function* () {
+              const [runner] = yield* db.select().from(runners).where(eq(runners.id, runnerId))
+
+              if (runner === undefined) return yield* new TestFailure({ message: 'no Runner' })
+              yield* db.insert(runners).values({ ...runner, id: holdingRunner })
+              yield* db.insert(runnerHarnessHolds).values(
+                flagships.map(({ harness = '', model = '' }) => ({
+                  runnerId: holdingRunner,
+                  workspaceId,
+                  harness,
+                  model,
+                  reason: 'out_of_quota' as const,
+                  until
+                }))
+              )
+            })
+          )
+        )
+
+        for (let tries = 0; tries < 20; tries++) {
+          const claimed = yield* run(claimStep({ harnesses, runner: holdingRunner }))
+
+          if (claimed === undefined) break
+          expect(claimed.run.id).not.toBe(runId)
+        }
+
+        const [waiting] = yield* run(
+          withDb(db => db.select().from(stepAttempts).where(eq(stepAttempts.id, stepAttemptId)))
+        )
+
+        expect(waiting?.status).toBe('waiting')
+      })
+    )
+
+    it.live('fails a designer Step when the Workspace’s policy leaves no flagship', () =>
+      Effect.gen(function* () {
+        const setMetadata = (metadata: string | null) =>
+          run(withDb(db => db.update(organizations).set({ metadata }).where(eq(organizations.id, workspaceId))))
+
+        const admitted = yield* run(admit())
+        const agentId = yield* run(declareAgent(admitted.id, { role: 'designer' }))
+        const lease = leaseOf(yield* run(claimRun(admitted.id)))
+
+        yield* setMetadata(
+          encodeJsonStringSync({
+            modelRouting: { disabledHarnesses: ['antigravity', 'codex', 'pi'], disabledModels: ['claude/opus'] }
+          })
+        )
+
+        const failure = yield* run(
+          Effect.flip(
+            withStore(store =>
+              store.startAgentStep(lease, {
+                step: 'design',
+                deferredName: 'agent_work/design',
+                role: 'designer',
+                agentId,
+                prompt: 'Design it',
+                outputSchema: { type: 'object' }
+              })
+            )
+          )
+        ).pipe(Effect.ensuring(setMetadata(null)))
+
+        expect(failure).toMatchObject({
+          code: 'no_harness_for_step',
+          message: expect.stringContaining('no flagship is enabled')
+        })
+        expect(yield* listed(admitted.id)).toEqual([])
       })
     )
 
@@ -4809,7 +4940,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         })
       )
 
-      it.live('starts a Step whose Harness lost its login again on a fresh login, a few times at most', () =>
+      it.live('starts a Step whose Harness lost its login again, a few times at most', () =>
         Effect.gen(function* () {
           const model = ownModel()
           const { runId, stepAttemptId } = yield* launchAs({ harness: 'claude', model })
@@ -4834,7 +4965,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
           expect(failed).toMatchObject({ id: stepAttemptId, status: 'failed' })
           expect(failed?.failureSummary).toBe(
-            `The Harness lost its login while it ran, so Kitman started the Step again on a fresh login: ${revoked}`
+            `The Harness lost its login while it ran, so Kitman started the Step again: ${revoked}`
           )
           expect(retried).toMatchObject({ attempt: 2, status: 'waiting', retryOfAttemptId: stepAttemptId })
           expect(retried?.launchJson).toMatchObject({ loginRestarts: 1 })
@@ -5062,7 +5193,47 @@ contract('ProgramRunStore journal against Postgres', () => {
         })
       )
 
-      it.live('passes a choice over once its fresh logins are used up', () =>
+      it.live(
+        'forgets the conversation of a Step whose Harness stopped in its error state again after its fresh start',
+        () =>
+          Effect.gen(function* () {
+            const model = ownModel()
+
+            const { runId } = yield* launchAs({
+              harness: 'antigravity',
+              model,
+              fallbacks: [{ harness: 'claude', model }]
+            })
+
+            const harnesses = ['antigravity', 'claude']
+            const conversation = { harness: 'antigravity', id: 'conversation-1', name: conversationSessionName }
+
+            const stop = (claimed: ClaimedAgentStep) =>
+              run(
+                withStore(store =>
+                  store.completeAgentStep(stepLease(claimed), {
+                    status: 'failed',
+                    failureSummary: 'The Harness stopped in its error state before it submitted its Output.',
+                    restart: { reason: 'harness_error' }
+                  })
+                )
+              )
+
+            yield* stop(yield* run(claimStepOf(runId, { harnesses })))
+
+            const freshStart = yield* run(claimStepOf(runId, { harnesses }))
+            const file = yield* run(checkpointConversation(freshStart, conversation))
+
+            yield* stop(freshStart)
+
+            const fallback = yield* run(claimStepOf(runId, { harnesses }))
+
+            expect(yield* run(withStore(store => store.resumePoint(stepLease(fallback))))).not.toHaveProperty('session')
+            expect((yield* run(fileRow(file.id)))?.status).toBe('removing')
+          })
+      )
+
+      it.live('passes a choice over once its lost login has restarted the Step a few times', () =>
         Effect.gen(function* () {
           const model = ownModel()
           const { runId } = yield* launchAs({ harness: 'claude', model, fallbacks: [{ harness: 'pi', model }] })
@@ -6068,6 +6239,64 @@ contract('ProgramRunStore journal against Postgres', () => {
 
       return yield* claimStepOf(claimed.run.id)
     })
+
+  /** Checkpoints the attempt's workspace and a stored conversation, as the Runner does for Antigravity. */
+  const checkpointConversation = (
+    claimed: ClaimedAgentStep,
+    conversation: { readonly harness: string; readonly id: string; readonly name: string }
+  ) =>
+    Effect.gen(function* () {
+      const file = yield* keepSession(claimed, yield* session('rev-1'))
+
+      yield* withStore(store =>
+        store.recordCheckpoint(stepLease(claimed), {
+          ref: `refs/kitman/checkpoints/${claimed.run.id}/${claimed.attempt.id}`,
+          revision: 'rev-1',
+          session: { ...conversation, fileId: file.id }
+        })
+      )
+
+      return file
+    })
+
+  it.live('resumes a stored conversation on the retry of a Step whose attempt failed', () =>
+    Effect.gen(function* () {
+      const first = yield* run(claimedBuild)
+      const conversation = { harness: 'antigravity', id: 'conversation-1', name: conversationSessionName }
+      const file = yield* run(checkpointConversation(first, conversation))
+
+      const retry = yield* run(failAndResume(first))
+
+      expect(yield* run(withStore(store => store.resumePoint(stepLease(retry))))).toMatchObject({
+        revision: 'rev-1',
+        session: conversation
+      })
+      expect((yield* run(fileRow(file.id)))?.status).not.toBe('removing')
+    })
+  )
+
+  it.live('forgets a stored conversation when its Harness stopped in its error state', () =>
+    Effect.gen(function* () {
+      const first = yield* run(claimedBuild)
+      const conversation = { harness: 'antigravity', id: 'conversation-1', name: conversationSessionName }
+      const file = yield* run(checkpointConversation(first, conversation))
+
+      yield* run(
+        withStore(store =>
+          store.completeAgentStep(stepLease(first), {
+            status: 'failed',
+            failureSummary: 'The Harness stopped in its error state before it submitted its Output.',
+            restart: { reason: 'harness_error' }
+          })
+        )
+      )
+
+      const retry = yield* run(claimStepOf(first.run.id))
+
+      expect(yield* run(withStore(store => store.resumePoint(stepLease(retry))))).not.toHaveProperty('session')
+      expect((yield* run(fileRow(file.id)))?.status).toBe('removing')
+    })
+  )
 
   it.live('starts a resumed Step on a new session when its session failed, from its workspace and with the steer', () =>
     Effect.gen(function* () {
@@ -8289,6 +8518,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         withStore(store =>
           store.claimAgentStep({
             workspaceId,
+            pool: 'io',
             teamIds: [],
             wholeWorkspace: true,
             runnerId,
@@ -10206,12 +10436,15 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
-  it.live('launches a Step while its Run is stopped, each taking the Run and then the Work Unit', () =>
+  /** Holds a Run as stopping it does, runs `act` under its lease until that waits on the Run, then takes the Work Unit. */
+  const actsWhileRunStops = (
+    act: (lease: ReturnType<typeof leaseOf>) => Effect.Effect<unknown, Error, ProgramRunStore>
+  ) =>
     Effect.gen(function* () {
       const admitted = yield* run(admit())
       const lease = leaseOf(yield* run(claimRun(admitted.id)))
       const stopperPid = yield* Deferred.make<number>()
-      const launchWaits = yield* Deferred.make<void>()
+      const actWaits = yield* Deferred.make<void>()
       const ofRun = eq(runs.id, admitted.id)
 
       // What stopping a Run does: lock the Run, then its Work Unit.
@@ -10227,7 +10460,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                   .for('no key update')
 
                 yield* Deferred.succeed(stopperPid, backend?.pid ?? 0)
-                yield* Deferred.await(launchWaits)
+                yield* Deferred.await(actWaits)
                 yield* tx.execute(sql`set local lock_timeout = '500ms'`)
                 yield* tx
                   .select({ id: workUnits.id })
@@ -10241,9 +10474,9 @@ contract('ProgramRunStore journal against Postgres', () => {
       )
 
       const pid = yield* Deferred.await(stopperPid)
-      const launching = yield* Effect.forkChild(run(launchStep(lease, 'build')))
+      const acting = yield* Effect.forkChild(run(act(lease)))
 
-      // The launch has reached the stop's lock, holding whatever it took first.
+      // It has reached the stop's lock, holding whatever it took first.
       yield* run(
         withDb(db =>
           db
@@ -10254,11 +10487,28 @@ contract('ProgramRunStore journal against Postgres', () => {
             .where(ofRun)
         )
       ).pipe(Effect.repeat({ until: ([row]) => row?.blocked === true, schedule: Schedule.spaced('20 millis') }))
-      yield* Deferred.succeed(launchWaits, undefined)
+      yield* Deferred.succeed(actWaits, undefined)
 
       yield* Fiber.join(stopping)
-      yield* Fiber.join(launching)
+      yield* Fiber.join(acting)
     })
+
+  it.live('launches a Step while its Run is stopped, each taking the Run and then the Work Unit', () =>
+    actsWhileRunStops(lease => launchStep(lease, 'build'))
+  )
+
+  it.live('starts waiting for an Event while its Run is stopped, each taking the Run and then the Work Unit', () =>
+    actsWhileRunStops(lease =>
+      withStore(store =>
+        store.awaitEvent(lease, {
+          deferredName: 'wait_for/approval',
+          step: 'approval',
+          event: 'change_request.approval',
+          startedAt: toDate(wallClockMillis()),
+          timeoutAt: toDate(wallClockMillis() + 60_000)
+        })
+      )
+    )
   )
 
   /**
@@ -10266,7 +10516,8 @@ contract('ProgramRunStore journal against Postgres', () => {
    * the Child Run as the parent's stop goes on to; it times out if `settle` took the Child first.
    */
   const settlesChildWhileParentStops = (
-    settle: (childRunId: string) => Effect.Effect<unknown, Error, ProgramRunStore>
+    settle: (childRunId: string) => Effect.Effect<unknown, Error, ProgramRunStore | RunOperations>,
+    before: (childRunId: string) => Effect.Effect<unknown, Error, ProgramRunStore> = () => Effect.void
   ) =>
     Effect.gen(function* () {
       const parent = yield* run(admit())
@@ -10279,6 +10530,7 @@ contract('ProgramRunStore journal against Postgres', () => {
       )
 
       yield* run(withStore(store => store.suspend(parentLease)))
+      yield* run(before(child.runId))
       const stopperPid = yield* Deferred.make<number>()
       const childWaits = yield* Deferred.make<void>()
 
@@ -10324,6 +10576,13 @@ contract('ProgramRunStore journal against Postgres', () => {
 
   it.live('stops a Child Run while its parent stops, each taking the parent and then the Child', () =>
     settlesChildWhileParentStops(childRunId => withStore(store => store.stop(childRunId)))
+  )
+
+  it.live('resumes a Child Run while its parent stops, each taking the parent and then the Child', () =>
+    settlesChildWhileParentStops(
+      childRunId => withOperations(operations => operations.resume(childRunId)),
+      childRunId => withStore(store => store.stop(childRunId))
+    )
   )
 
   it.live('finishes a Child Run while its parent stops, each taking the parent and then the Child', () =>
@@ -11066,6 +11325,30 @@ contract('ProgramRunStore journal against Postgres', () => {
     })
   )
 
+  it.live('gives a steer again to a claim asked again, and to the next claim of a Step given back unstarted', () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+      const lease = leaseOf(yield* run(claimRun(admitted.id)))
+      const text = 'Keep the public API unchanged'
+      yield* run(steer(admitted.id, text))
+      yield* run(launchStep(lease, 'draft'))
+      yield* run(withStore(store => store.suspend(lease)))
+
+      const first = yield* run(claimStepOf(admitted.id))
+
+      const askedAgain = yield* run(claimStep({ idempotencyKey: first.unit.claimIdempotencyKey ?? '' }))
+
+      expect(askedAgain?.unit.leaseId).toBe(first.unit.leaseId)
+      expect(askedAgain?.steering).toEqual([text])
+
+      yield* run(withStore(store => store.releaseUnstarted(stepLease(first), 'agent_step')))
+
+      expect(yield* run(steersOf(admitted.id))).toEqual([{ text, delivery: 'queued' }])
+      expect((yield* run(claimStepOf(admitted.id))).steering).toEqual([text])
+      expect(yield* run(steersOf(admitted.id))).toEqual([{ text, delivery: 'delivered', step: 'draft' }])
+    })
+  )
+
   it.live(
     'wakes a wait that lists a steer among its Events when no agent Session is live, and keeps the steer queued',
     () =>
@@ -11553,7 +11836,11 @@ contract('ProgramRunStore journal against Postgres', () => {
       const shown = yield* run(withOperations(operations => operations.show(admitted.id)))
 
       expect(shown.events.filter(event => event.type.startsWith('run.'))).toEqual([
-        expect.objectContaining({ type: 'run.paused', actor: operator }),
+        expect.objectContaining({
+          type: 'run.paused',
+          actor: operator,
+          refs: [expect.objectContaining({ id: operator.actorId, kind: 'person' })]
+        }),
         expect.objectContaining({ type: 'run.resumed', actor: operator })
       ])
     })
@@ -12556,7 +12843,7 @@ contract('ProgramRunStore journal against Postgres', () => {
         expect(yield* noticesOf(yield* judged(false))).toEqual([['user-1', 'run_finished', false]])
         expect(yield* noticesOf(yield* judged(true))).toEqual([['user-1', 'review_ready', false]])
 
-        // A Run that reads partial only through a Child Run below it, as a Build above a Shepherd that handed back.
+        // A Run that reads partial only through a Child Run below it, as a Build above a Conductor that handed back.
         const above = yield* admitForTask()
         const aboveClaimed = yield* run(claimRun(above.id))
         const below = yield* finishForTask({ greeting: 'hi', unsettled: ['Its fix rounds ran out'] })
@@ -14159,6 +14446,50 @@ contract('ProgramRunStore journal against Postgres', () => {
         ['ask approve', 'upcoming', undefined]
       ])
       expect(detail?.outline).toEqual(outline)
+    })
+  )
+
+  it.live("gives a Loop's Steps as its phases, or as its outline's top-level Steps by name when it has none", () =>
+    Effect.gen(function* () {
+      const admitted = yield* run(admit())
+
+      const stepsWith = (outline: JsonValue) =>
+        withOutline(
+          admitted.id,
+          outline,
+          Effect.map(run(withDb(db => programLoopDetail(db, { workspaceId, teamId, loop: loopSlug }))), detail => ({
+            steps: detail?.steps,
+            stepsSource: detail?.stepsSource
+          }))
+        )
+
+      const verify = { kind: 'step', step: 'verify', names: ['verify'], at: 'src/hello.ts:5' }
+
+      const reviewed = {
+        kind: 'step',
+        step: 'reviewed',
+        names: [],
+        defined: true,
+        outline: [verify],
+        at: 'src/hello.ts:4'
+      }
+
+      expect(
+        yield* stepsWith([
+          { kind: 'step', step: 'agentWork', names: ['write'], agent: 'implementer', at: 'src/hello.ts:3' },
+          { kind: 'repeat', label: 'for', nodes: [reviewed], at: 'src/hello.ts:4' },
+          { kind: 'step', step: 'ask', names: ['approve'], at: 'src/hello.ts:6' }
+        ])
+      ).toEqual({
+        stepsSource: 'outline',
+        steps: [{ title: 'implementer' }, { title: 'reviewed' }, { title: 'Question' }]
+      })
+      expect(
+        yield* stepsWith([
+          { kind: 'phase', title: 'Check', nodes: [reviewed], at: 'src/hello.ts:4' },
+          { kind: 'step', step: 'ask', names: ['approve'], at: 'src/hello.ts:6' }
+        ])
+      ).toEqual({ stepsSource: 'phases', steps: [{ title: 'Check' }] })
     })
   )
 
@@ -16789,7 +17120,11 @@ contract('ProgramRunStore journal against Postgres', () => {
               const hiddenState = yield* run(stateOf(hidden.gateTaskId))
 
               expect(yield* run(startGate(led.missionId))).toEqual(
-                GateStarted.make({ taskId: led.gateTaskId, stateId: `${id}-team:Ready for agents` })
+                GateStarted.make({
+                  taskId: led.gateTaskId,
+                  fromStateId: `${id}-team:Backlog`,
+                  stateId: `${id}-team:Ready for agents`
+                })
               )
               expect(yield* run(stateOf(led.gateTaskId))).toBe(`${id}-team:Ready for agents`)
               expect(yield* run(startGate(led.missionId))).toEqual(
@@ -16861,7 +17196,7 @@ contract('ProgramRunStore journal against Postgres', () => {
               expect(yield* failure(parkTask(taskId, otherLease))).toBe('not_the_pm')
               expect(yield* run(stateOf(taskId))).toBe(inReview)
 
-              expect(yield* run(parkTask(taskId))).toEqual({ taskId, stateId: backlog })
+              expect(yield* run(parkTask(taskId))).toEqual({ taskId, fromStateId: inReview, stateId: backlog })
               expect(yield* run(stateOf(taskId))).toBe(backlog)
               expect(yield* failure(parkTask(outside))).toBe('not_found')
 
@@ -16874,7 +17209,11 @@ contract('ProgramRunStore journal against Postgres', () => {
                 )
               )
 
-              expect(yield* run(parkTask(taskId, childLease))).toEqual({ taskId, stateId: backlog })
+              expect(yield* run(parkTask(taskId, childLease))).toEqual({
+                taskId,
+                fromStateId: inReview,
+                stateId: backlog
+              })
 
               const doneState = seededStateId(`${id}-team`, 'Done')
 
@@ -16957,7 +17296,9 @@ contract('ProgramRunStore journal against Postgres', () => {
                 )
               )
 
-              expect(yield* run(releaseBacklog())).toEqual({ released: [{ taskId: free, stateId: pickup }] })
+              expect(yield* run(releaseBacklog())).toEqual({
+                released: [{ taskId: free, fromStateId: backlog, stateId: pickup }]
+              })
               expect(yield* run(stateOf(free))).toBe(pickup)
               expect(yield* run(stateOf(blocked))).toBe(backlog)
               expect(yield* run(stateOf(parked))).toBe(backlog)
@@ -16966,6 +17307,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
               expect(yield* run(withStore(store => store.parkTask(lease, { taskId: free, missionId })))).toEqual({
                 taskId: free,
+                fromStateId: pickup,
                 stateId: backlog
               })
 
@@ -16991,7 +17333,9 @@ contract('ProgramRunStore journal against Postgres', () => {
                 )
               )
 
-              expect(yield* run(releaseBacklog())).toEqual({ released: [{ taskId: blocked, stateId: pickup }] })
+              expect(yield* run(releaseBacklog())).toEqual({
+                released: [{ taskId: blocked, fromStateId: backlog, stateId: pickup }]
+              })
               expect(yield* run(releaseBacklog())).toEqual({ released: [] })
               expect(yield* run(stateOf(free))).toBe(backlog)
             })
@@ -17125,7 +17469,7 @@ contract('ProgramRunStore journal against Postgres', () => {
 
             const partial = yield* run(admitWith({ taskId }))
             const whole = yield* run(admitWith({ taskId }))
-            const stalled = 'land: Shepherd went past its ci-fix budget'
+            const stalled = 'land: Conductor went past its ci-fix budget'
 
             for (const [admitted, output] of [
               [partial, { greeting: 'hi', unsettled: [stalled] }],
@@ -17201,10 +17545,10 @@ contract('ProgramRunStore journal against Postgres', () => {
 
             yield* run(withDb(db => db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId))))
 
-            yield* run(admitWith({ taskId, purpose: 'pm:shepherd' }))
+            yield* run(admitWith({ taskId, purpose: 'pm:conductor' }))
             const build = yield* run(admitWith({ taskId }))
             const land = yield* run(admitWith({ missionId }))
-            const stalled = 'Shepherd went past its 45-minute ci-fix budget'
+            const stalled = 'Conductor went past its 45-minute ci-fix budget'
 
             yield* run(
               withDb(db =>
@@ -17229,7 +17573,7 @@ contract('ProgramRunStore journal against Postgres', () => {
                 loop: build.loopId,
                 taskId,
                 attempt: 1,
-                taskRunPurposes: ['pm:shepherd'],
+                taskRunPurposes: ['pm:conductor'],
                 reason: stalled,
                 missionId,
                 visionId
@@ -17660,11 +18004,11 @@ contract('ProgramRunStore journal against Postgres', () => {
               )
             )
 
-            const shepherd = yield* run(admitWith({ taskId: doneTask, purpose: 'land' }))
+            const conductor = yield* run(admitWith({ taskId: doneTask, purpose: 'land' }))
             const build = yield* run(admitWith({ taskId: takenTask }))
             const stalled = yield* run(admitWith({ taskId: openTask }))
 
-            for (const failed of [shepherd, build, stalled]) yield* run(failAtImplement(failed.id))
+            for (const failed of [conductor, build, stalled]) yield* run(failAtImplement(failed.id))
 
             const { child } = yield* run(earlierPm)
             const lease = leaseOf(yield* run(claimRun(child.id)))
@@ -17673,15 +18017,15 @@ contract('ProgramRunStore journal against Postgres', () => {
             const standing = (runId: string) =>
               run(withStore(store => store.failureStanding(lease, { runId, attempt: 1, failedAt, missionId })))
 
-            expect(yield* standing(shepherd.id)).toEqual({ needed: true })
+            expect(yield* standing(conductor.id)).toEqual({ needed: true })
 
             yield* run(withDb(db => db.update(tasks).set({ stateCategory: 'completed' }).where(eq(tasks.id, doneTask))))
 
-            expect(yield* standing(shepherd.id)).toEqual({ needed: false, why: 'task_done' })
+            expect(yield* standing(conductor.id)).toEqual({ needed: false, why: 'task_done' })
 
             yield* run(withDb(db => db.update(tasks).set({ stateCategory: 'canceled' }).where(eq(tasks.id, doneTask))))
 
-            expect(yield* standing(shepherd.id)).toEqual({ needed: false, why: 'task_canceled' })
+            expect(yield* standing(conductor.id)).toEqual({ needed: false, why: 'task_canceled' })
 
             const later = yield* run(admitWith({ taskId: takenTask }))
 
@@ -19732,6 +20076,160 @@ contract('ProgramRunStore journal against Postgres', () => {
               })
           )
         })
+      })
+
+      describe('recoverRun', () => {
+        const reason = 'The PM recovered this Run: nothing was moving it'
+        const person = { actorType: 'human' as const, actorId: 'user-1' }
+
+        /** A Run of the Mission whose program suspended with nothing open, so Kitman reported it idle. */
+        const idleOf = (runId: string) =>
+          Effect.flatMap(claimRun(runId), claimed => withStore(store => store.suspend(leaseOf(claimed))))
+
+        /** The Mission's driving Child Run of a PM of its Vision, leased. */
+        const drivingPm = Effect.gen(function* () {
+          const { child } = yield* earlierPm
+
+          yield* withDb(db => db.update(missions).set({ pmChildRunId: child.id }).where(eq(missions.id, missionId)))
+
+          return { child, lease: leaseOf(yield* claimRun(child.id)) }
+        })
+
+        const recoverWith = (lease: ProgramLease, runId: string, of = missionId) =>
+          withStore(store => store.recoverRun(lease, { missionId: of, runId, reason }))
+
+        it.live(
+          'recovers an idle Run of the Mission once as its driving Child Run, and a later PM reads that from the Run record',
+          () =>
+            Effect.gen(function* () {
+              yield* run(seedSubjects)
+              const target = yield* run(admitWith({ missionId }))
+
+              yield* run(idleOf(target.id))
+
+              const first = yield* run(drivingPm)
+
+              expect(yield* run(recoverWith(first.lease, target.id))).toEqual({ outcome: 'recovered' })
+              // A run.idle read late, after the recovery left the Run moving, is not handed on.
+              expect(yield* run(recoverWith(first.lease, target.id))).toEqual({ outcome: 'not_idle' })
+              expect(
+                yield* run(
+                  withDb(db =>
+                    db
+                      .select({ actor: runEvents.actorJson, data: runEvents.dataJson })
+                      .from(runEvents)
+                      .where(and(eq(runEvents.streamId, target.id), eq(runEvents.type, 'run.recovered')))
+                  )
+                )
+              ).toEqual([
+                {
+                  actor: { actorType: 'agent', actorId: `run:${first.child.id}` },
+                  data: { type: 'run.recovered', value: { reason } }
+                }
+              ])
+
+              yield* run(idleOf(target.id))
+
+              // A restarted PM drives the Mission with a new Child Run.
+              const restarted = yield* run(drivingPm)
+
+              expect(yield* run(recoverWith(restarted.lease, target.id))).toEqual({ outcome: 'already_recovered' })
+              expect(yield* failure(recoverWith(first.lease, target.id))).toBe('not_the_pm')
+            })
+        )
+
+        it.live(
+          'says not_idle for a Run occupied since, paused or closed, and counts neither a person nor another Run recovering it',
+          () =>
+            Effect.gen(function* () {
+              yield* run(seedSubjects)
+              const occupied = yield* run(admitWith({ missionId }))
+              const closed = yield* run(admitWith({ missionId }))
+              const paused = yield* run(admitWith({ missionId }))
+              const byPerson = yield* run(admitWith({ missionId }))
+              const byStranger = yield* run(admitWith({ missionId }))
+              const stranger = yield* run(admitWith({ missionId }))
+
+              for (const target of [occupied, closed, paused, byPerson, byStranger]) yield* run(idleOf(target.id))
+
+              const pm = yield* run(drivingPm)
+
+              yield* run(
+                withDb(db =>
+                  db
+                    .update(runs)
+                    .set({
+                      latestClosureJson: {
+                        kind: 'abandoned',
+                        closedByUserId: 'user-1',
+                        closedAt: '2026-12-10T10:00:00.000Z'
+                      }
+                    })
+                    .where(eq(runs.id, closed.id))
+                )
+              )
+              yield* run(withOperations(operations => operations.pause(paused.id, person)))
+              yield* run(
+                withOperations(operations =>
+                  operations.recover({ runId: byPerson.id, reason, actor: person, authorize: () => Effect.void })
+                )
+              )
+              yield* run(idleOf(byPerson.id))
+              yield* run(
+                withOperations(operations =>
+                  operations.recover({
+                    runId: byStranger.id,
+                    reason,
+                    actor: { actorType: 'agent', actorId: `run:${stranger.id}` },
+                    authorize: () => Effect.void
+                  })
+                )
+              )
+              yield* run(idleOf(byStranger.id))
+              // Offered last: claiming a Work Unit in this suite suspends the ones it passes over.
+              yield* run(
+                withDb(db =>
+                  db.transaction(tx => Effect.flatMap(currentDate, now => offerResume(tx, occupied.id, now)))
+                )
+              )
+
+              expect(yield* run(recoverWith(pm.lease, occupied.id))).toEqual({ outcome: 'not_idle' })
+              expect(yield* run(recoverWith(pm.lease, closed.id))).toEqual({ outcome: 'not_idle' })
+              expect(yield* run(recoverWith(pm.lease, paused.id))).toEqual({ outcome: 'not_idle' })
+              expect(yield* run(recoverWith(pm.lease, byPerson.id))).toEqual({ outcome: 'recovered' })
+              expect(yield* run(recoverWith(pm.lease, byStranger.id))).toEqual({ outcome: 'recovered' })
+            })
+        )
+
+        it.live(
+          'refuses a Run of another Mission, and one in a private Team its Delivery Owner cannot see, as not found',
+          () =>
+            Effect.gen(function* () {
+              yield* run(seedSubjects)
+              const recoverHidden = `${id}-recover-hidden-${createId()}`
+
+              yield* run(
+                withDb(db =>
+                  Effect.gen(function* () {
+                    yield* seedTeam(db, { workspaceId, teamId: recoverHidden, key: 'RCH' })
+                    yield* db.update(teams).set({ visibility: 'private' }).where(eq(teams.id, recoverHidden))
+                  })
+                )
+              )
+
+              const hidden = yield* run(admitWith({ missionId }))
+              const elsewhere = yield* run(admitWith({ missionId: otherMissionId }))
+
+              yield* run(withDb(db => db.update(runs).set({ teamId: recoverHidden }).where(eq(runs.id, hidden.id))))
+
+              for (const target of [hidden, elsewhere]) yield* run(idleOf(target.id))
+
+              const pm = yield* run(drivingPm)
+
+              expect(yield* failure(recoverWith(pm.lease, hidden.id))).toBe('not_found')
+              expect(yield* failure(recoverWith(pm.lease, elsewhere.id))).toBe('not_found')
+            })
+        )
       })
 
       it.live('records run.question_asked as a Question opens in a Run started for a Mission', () =>

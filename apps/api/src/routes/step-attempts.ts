@@ -18,6 +18,7 @@ import {
   StepFailedChecks,
   StepOutputSubmission,
   StepOutputSubmissionResult,
+  StepRunFile,
   StepRunFileRequest,
   StepSessionUpdate,
   Timestamp,
@@ -99,7 +100,8 @@ const service = Effect.gen(function* () {
     runner.askerReply === undefined ||
     runner.stepRunFiles === undefined ||
     runner.stepFailedChecks === undefined ||
-    runner.stepCheckOutput === undefined
+    runner.stepCheckOutput === undefined ||
+    runner.stepRunFile === undefined
   )
     return yield* new InternalError({ message: 'StepAttempt tools are not available' })
 
@@ -112,7 +114,8 @@ const service = Effect.gen(function* () {
     askerReply: runner.askerReply,
     stepRunFiles: runner.stepRunFiles,
     stepFailedChecks: runner.stepFailedChecks,
-    stepCheckOutput: runner.stepCheckOutput
+    stepCheckOutput: runner.stepCheckOutput,
+    stepRunFile: runner.stepRunFile
   }
 })
 
@@ -311,6 +314,24 @@ export const StepAttemptRoutes = new Elysia({ prefix: '/step-attempts/:stepAttem
       params: standard(Schema.Struct({ stepAttemptId: Schema.String })),
       body: standard(StepRunFileRequest),
       response: { 200: standardResponse(RunFileSlotted) }
+    }
+  )
+  .get(
+    '/files/:fileId',
+    ({ params, request, ...context }) => {
+      const { run } = parseStepAttemptRouteContext(routeContextCandidates(context).run)
+
+      return run(
+        Effect.gen(function* () {
+          const credential = yield* requiredCredential(request.headers)
+
+          return yield* (yield* service).stepRunFile(params.stepAttemptId, credential, params.fileId)
+        })
+      )
+    },
+    {
+      params: FileParams,
+      response: { 200: standardResponse(StepRunFile) }
     }
   )
   .post(

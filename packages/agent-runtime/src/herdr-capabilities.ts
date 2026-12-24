@@ -148,17 +148,19 @@ export function herdrRunnerCapabilities(input: HerdrRunnerProfile): RunnerCapabi
     ...(input.reached === undefined || input.reached.length === 0
       ? undefined
       : { repoBindings: input.reached.map(reportedRepoBinding) }),
-    resourceLimits: { maxConcurrentRuns: 1, maxRunSeconds: 86400 },
+    resourceLimits: { maxRunSeconds: 86400 },
     measure: true,
     resolve: true,
+    resolveBesideSlots: true,
     deploy: true,
     versions: true,
     compare: true,
+    surfaces: true,
+    ...(input.shared !== true && input.agentSandbox === 'host' ? { capture: true } : undefined),
     command: true,
     profile: true,
     isolate: true,
-    applyChange: true,
-    readsAutoSettings: true
+    applyChange: true
   }
 }
 

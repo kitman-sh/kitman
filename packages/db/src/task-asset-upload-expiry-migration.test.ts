@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261027160022_task_asset_upload_expiry'
 
 contract('Task asset upload expiry migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('keeps every older Task asset counted as uploadable for as long as any upload URL can live', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

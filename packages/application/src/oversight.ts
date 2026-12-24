@@ -16,6 +16,7 @@ import {
   choiceLaunch,
   createId,
   firstChoice,
+  kitmanActorIds,
   mergeAgentInstructions,
   RunSteerInput,
   safeFailureSummary,
@@ -394,6 +395,7 @@ export const judgeLauncherOn = (tx: Transaction) =>
                 workspaceId: run.workspaceId,
                 teamId: run.teamId,
                 runId: run.id,
+                launchJson: null,
                 createdAt: now
               })
 
@@ -448,7 +450,7 @@ const ownerNotificationsOn = (db: Queryable) =>
     }))
   )
 
-const oversightActor = { actorType: 'agent', actorId: 'kitman-oversight' } as const
+const oversightActor = { actorType: 'agent', actorId: kitmanActorIds.oversight } as const
 
 const steerable = guard(RunSteerInput)
 

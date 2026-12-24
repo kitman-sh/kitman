@@ -79,8 +79,9 @@ export const dropTrash = Effect.gen(function* () {
 }).pipe(Effect.scoped)
 
 /**
- * Serializes `CREATE DATABASE ... TEMPLATE` across concurrent workers on the same server so parallel suites neither
- * replay the same prefix twice nor hit `55006 source database is being accessed by other users`.
+ * Lets one worker at a time build a template, each on the longest saved prefix, so parallel suites do not replay the
+ * same migrations side by side. Only the build holds it: copying a saved template needs no lock, and holding it for
+ * those copies kept tests waiting past their timeouts when several full suites ran at once.
  */
 const withTemplateLock = <A, E, R>(admin: pg.Client, effect: Effect.Effect<A, E, R>) =>
   Effect.acquireUseRelease(
@@ -91,8 +92,6 @@ const withTemplateLock = <A, E, R>(admin: pg.Client, effect: Effect.Effect<A, E,
 
 const terminateSessionsSql = (database: string) =>
   `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${database}' AND usename = current_user`
-
-const terminateSessions = (admin: pg.Client, database: string) => query(admin, terminateSessionsSql(database))
 
 const renameToTrash = (admin: pg.Client, database: string) =>
   Effect.tryPromise(() =>
@@ -140,44 +139,52 @@ const provisionDatabase = (
       })
 
     const target = targetFor(migrations)
+    const template = prefixTemplates[target - 1]
 
-    yield* withTemplateLock(
-      admin,
+    const savedTemplates = Effect.map(
+      query(admin, `SELECT datname FROM pg_database WHERE datname LIKE 'kitman_template_%'`),
+      result => new Set(result.rows.map((row: { readonly datname: string }) => row.datname))
+    )
+
+    /** Builds the template beside its name and renames it, so no other worker copies one whose migrations still run. */
+    const buildTemplate = (name: string) =>
       Effect.gen(function* () {
-        const saved = new Set(
-          (yield* query(admin, `SELECT datname FROM pg_database WHERE datname LIKE 'kitman_template_%'`)).rows.map(
-            (row: { readonly datname: string }) => row.datname
-          )
-        )
+        const saved = yield* savedTemplates
 
-        const base = prefixTemplates.slice(0, target).findLastIndex(template => saved.has(template)) + 1
+        if (saved.has(name)) return
+        const base = prefixTemplates.slice(0, target).findLastIndex(candidate => saved.has(candidate)) + 1
+        const building = `${database}_template`
+        const buildingUrl = new URL(url)
+        buildingUrl.pathname = `/${building}`
 
-        yield* query(admin, `DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`)
+        yield* query(admin, `DROP DATABASE IF EXISTS "${building}" WITH (FORCE)`)
         yield* query(
           admin,
-          `CREATE DATABASE "${database}"${base > 0 ? ` TEMPLATE "${prefixTemplates[base - 1]}"` : ''}`
+          `CREATE DATABASE "${building}"${base > 0 ? ` TEMPLATE "${prefixTemplates[base - 1]}"` : ''}`
         )
-        // Dropping a database waits on a checkpoint of every dirty buffer on the server, seconds while other suites write;
-        // a rename does not, and `dropTrash` drops the trash together before the next run.
-        yield* Effect.addFinalizer(() => renameToTrash(admin, database))
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const client = yield* connect(buildingUrl.toString())
 
-        if (base < target) {
-          yield* Effect.scoped(
-            Effect.gen(function* () {
-              const client = yield* connect(url.toString())
+            for (const migration of migrations.slice(base, target)) yield* apply(client, migration.name)
+          })
+        )
+        // ponytail: saved copies are never dropped; each edit to a migration leaves one behind on the test server.
+        yield* Effect.tryPromise(() =>
+          admin
+            .query(terminateSessionsSql(building))
+            .then(() => admin.query(`ALTER DATABASE "${building}" RENAME TO "${name}"`))
+        ).pipe(Effect.retry({ schedule: Schedule.spaced('50 millis'), times: 10 }), Effect.orDie)
+      }).pipe(Effect.onError(() => renameToTrash(admin, `${database}_template`)))
 
-              for (const migration of migrations.slice(base, target)) yield* apply(client, migration.name)
-            })
-          )
-          // End the migration session so `database` can be a template.
-          yield* terminateSessions(admin, database)
-          // ponytail: saved copies are never dropped; each edit to a migration leaves one behind on the test server.
-          yield* Effect.tryPromise(() =>
-            admin.query(`CREATE DATABASE "${prefixTemplates[target - 1]}" TEMPLATE "${database}"`)
-          ).pipe(Effect.retry({ schedule: Schedule.spaced('50 millis'), times: 5 }), Effect.ignore)
-        }
-      })
-    )
+    if (template !== undefined && !(yield* savedTemplates).has(template))
+      yield* withTemplateLock(admin, buildTemplate(template))
+
+    yield* query(admin, `DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`)
+    yield* query(admin, `CREATE DATABASE "${database}"${template === undefined ? '' : ` TEMPLATE "${template}"`}`)
+    // Dropping a database waits on a checkpoint of every dirty buffer on the server, seconds while other suites write;
+    // a rename does not, and `dropTrash` drops the trash together before the next run.
+    yield* Effect.addFinalizer(() => renameToTrash(admin, database))
 
     return { url: url.toString(), migrations, apply }
   })

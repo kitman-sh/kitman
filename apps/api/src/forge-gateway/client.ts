@@ -854,6 +854,13 @@ export class ForgeClient {
     return this.raw().isQueued(this.repo, target)
   }
 
+  /** Whether ChangeRequests into `branch` land through the forge's own merge queue; false on a forge that has none. */
+  hasMergeQueue(branch: string) {
+    return this.forge === 'github' || this.forge === 'gitlab'
+      ? this.raw().hasMergeQueue(this.repo, branch)
+      : Effect.succeed(false)
+  }
+
   revert(number: string, sha: string) {
     return this.raw().revert(this.repo, number, sha)
   }

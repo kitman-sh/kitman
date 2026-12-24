@@ -1,4 +1,4 @@
-import { VerificationEnvironment } from '@kitman/core/work-unit'
+import { GateProof, SkippedCheck, VerificationEnvironment } from '@kitman/core/work-unit'
 import * as Schema from 'effect/Schema'
 import type { LoopOutcome } from './define'
 import type { Measurement } from './measure'
@@ -23,6 +23,8 @@ export const EvidenceCheck = Schema.Struct({
   suggested: Schema.optionalKey(Schema.Boolean),
   /** An agent named it and it ran no test on this tree: its command could not start, or its runner found no test. */
   notStarted: Schema.optionalKey(Schema.Boolean),
+  /** An agent named it and the program it runs is missing from the checkout, so it needs a setup, not another test. */
+  couldNotStart: Schema.optionalKey(Schema.Boolean),
   /** Tests its JUnit reports show ran on the baseline and were skipped on this tree. */
   skippedSinceBaseline: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Tests new on this tree that its JUnit reports show skipped, so they never ran. */
@@ -50,8 +52,12 @@ export const VerifyResult = Schema.Struct({
   /** The tree is the baseline's, so no baseline ran: a failure here is the baseline's, though not `preExisting`. */
   unchanged: Schema.optionalKey(Schema.Boolean),
   checks: Schema.Array(EvidenceCheck),
+  /** The pipeline that passed on this tree already, and the checks it covers, which did not run and `checks` leaves out. */
+  proof: Schema.optionalKey(GateProof),
   /** The Runner's load and other work while the checks ran; absent from older Runners. */
   environment: Schema.optionalKey(VerificationEnvironment),
+  /** The checks a change-scoped verify did not run, with why: `paths`, their globs matched no file it changed. */
+  skipped: Schema.optionalKey(Schema.Array(SkippedCheck)),
   /** The repository's approved checks, when a check an agent named did not start: what it can run instead. */
   runnable: Schema.optionalKey(
     Schema.Array(
@@ -146,10 +152,19 @@ export const testsNotRunReasons = (result: VerifyResult) =>
         ])
   ])
 
+/** Those of `notRun` that `accepted` does not hold, naming the same tests on whatever tree. */
+export const notRunBeyond = (notRun: readonly string[], accepted: readonly string[]) => {
+  const onAnyTree = (reason: string) => reason.replace(/ on the tree [^\s,]+/u, '')
+  const known = new Set(accepted.map(onAnyTree))
+
+  return notRun.filter(reason => !known.has(onAnyTree(reason)))
+}
+
 const allPass = (side: 'base' | 'head', result: VerifyResult | undefined) => {
   if (result === undefined) return [missing(side)]
 
-  if (result.checks.length === 0) return [`No approved verification ran on the ${side} tree ${result.tree}`]
+  if (result.checks.length === 0 && (result.skipped ?? []).length === 0)
+    return [`No approved verification ran on the ${side} tree ${result.tree}`]
 
   return result.checks
     .filter(check => check.status === 'failed' && !check.preExisting)

@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261027160100_call_projects_codebases'
 
 contract('Codebase rename migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('reads every row of a Project back under its Codebase name, with the same ids and links', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

@@ -1,6 +1,7 @@
 # Keep Runner settings in the control plane
 
 - Status: Accepted
+- Amended by: [ADR-0126](0126-give-each-work-unit-its-own-access-and-deploy-where-the-app-lives.md) (a machine's consent to deploys is local too), [ADR-0127](0127-start-work-by-its-learned-size-and-the-room-a-runner-has.md) (a Runner that works in Environments is set by memory and processor, once its owner agrees)
 - Date: 2026-11-15
 - Amends: [ADR-0088](0088-keep-a-steps-agent-to-its-own-credential.md) (where a personal Runner's sandbox and check hosts are set, and that a personal Runner whose sandbox is missing runs another one it can instead of stopping)
 

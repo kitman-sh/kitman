@@ -102,6 +102,7 @@ function taskRow(overrides: Partial<typeof tasks.$inferSelect> = {}): typeof tas
 
 function stepAttemptRow(overrides: Partial<typeof stepAttempts.$inferSelect> = {}): typeof stepAttempts.$inferSelect {
   return {
+    captureJson: null,
     id: 'step-attempt-1',
     workspaceId: 'ws-1',
     teamId: 'team-1',
@@ -181,6 +182,7 @@ function teamDeliverySettingsRow(
     delivery: 'gated',
     agentsStateScope: false,
     releaseTrigger: null,
+    drainMaxWaitMinutes: null,
     deliveryTarget: null,
     standardBranchTemplate: 'feature/{taskKey}',
     epicBranchTemplate: 'feature/{epicTaskKey}',

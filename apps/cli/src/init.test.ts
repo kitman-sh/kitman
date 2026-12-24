@@ -529,7 +529,7 @@ describe('kitman init', () => {
 
           expect(api.changes.filter(change => change.includes('verifications'))).toEqual([])
           expect(yield* logged).toContain(
-            'Verifications: set up (kitman.config.ts with typecheck:all, format:check, migrate; commit it)'
+            'Verifications: set up (kitman.config.ts with typecheck:all, format:check, migrate, start; commit it)'
           )
 
           yield* runEffect(['validate', repository]).pipe(Effect.provideService(Git, () => Effect.succeed(repository)))
@@ -539,6 +539,7 @@ describe('kitman init', () => {
           expect(output).toContain('kitman.config.ts is a valid repository config')
           expect(output).toContain('typecheck:all  bun run typecheck:all')
           expect(output).toContain('format:check  bun run format:check')
+          expect(output).toContain('start  bun run dev')
           expect(yield* readText(`${repository}/kitman.config.ts`)).toContain("migrate: 'bun run db:migrate'")
         }),
       env

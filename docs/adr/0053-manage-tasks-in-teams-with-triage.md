@@ -26,7 +26,7 @@ We do not yet know how companies will organise themselves in Kitman. So the mode
 - **Each Team has its own workflow.** Its Workflow States are ordered within fixed categories: triage, backlog, unstarted, started, completed, canceled and duplicate. The Team adds, renames, reorders and removes states freely, and one state is the default for new Tasks.
   - A Team maps milestones (a Run started or failed, a ChangeRequest opened or merged) to the states they move its Tasks to. ChangeRequest milestones count for any ChangeRequest associated with the Task, whether a Run or a person opened it. This mapping replaces tracker write-back.
 - **Triage is per Team.**
-  - Routing: while Triage is enabled, a Task lands there when a non-member created it, when an Event or an unattended Run created it, when a non-member moved it in while it was open, or when it was created from the Triage view.
+  - Routing: while Triage is enabled, a Task lands there when a non-member created it, when an Event or an unattended Run created it, when a non-member moved it in while it was open, or when it was created from the Triage view. A Task filed held from pickup, as `createTasks` does with `hold`, does not land there: it goes to the Team's first backlog state with agent pickup off.
   - Actions: accept, decline, mark as duplicate, snooze and move to another Team.
   - Triage Responsibility assigns each incoming Task round-robin across chosen members.
   - Triage Rules run in order and may move a Task to another Team, whose rules then run. No Team's rules run twice for one intake.

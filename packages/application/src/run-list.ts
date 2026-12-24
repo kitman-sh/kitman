@@ -1,10 +1,12 @@
 import {
+  currentStepTitle,
   releaseLoop,
   releaseSetLoop,
   releaseSucceededStatuses,
   releaseUnreleasedStatuses,
   runMiniGraph,
   runStepStates,
+  type GraphlessRunList,
   type RunDisplayState,
   type RunList
 } from '@kitman/core'
@@ -12,7 +14,20 @@ import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
 import { cursorInstantOf } from '@kitman/db/cursor-instant'
 import { readableRun, readableRunAs, readableTeam, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
-import { kitVersions, teams, questions, runs, tasks, workUnits } from '@kitman/db'
+import {
+  kitVersions,
+  teams,
+  questions,
+  runs,
+  tasks,
+  workUnits,
+  runClaimWaits,
+  runConversations,
+  runEventWaits,
+  runJournalClocks,
+  stepAttempts
+} from '@kitman/db'
+import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core'
 import {
   and,
   desc,
@@ -35,11 +50,13 @@ import { decodeInstantCursor, encodeInstantCursor } from './instant-cursor'
 import { runManifests } from './loop-catalog'
 import type { ProgramRunStore } from './program-run.store'
 import { runRequester } from './program-run/shared'
+import { programClaimed } from './run-display-record'
 import { runDisplays } from './run-displays'
 import { onlineRunnersOf, type OnlineRunner } from './runner-fit'
 import { runGraphsOf } from './run-graph'
 import { missingParts } from './runs-below'
 import { runFromRow } from './run.service'
+import { unpausedRun } from './runner-eligibility'
 
 export type RunListInput = {
   readonly workspaceId: string
@@ -55,6 +72,8 @@ export type RunListInput = {
   readonly search?: string
   readonly limit?: number
   readonly cursor?: string
+  /** `false` leaves out each Run's mini graph and Step states, and reads no Run journal for them. */
+  readonly graph?: boolean
 }
 
 /** A `runs` row the Runner reaches, as `reaches` reads it for a Run's orchestration. */
@@ -78,8 +97,124 @@ const servedBy = (runner: OnlineRunner) => {
   return or(inTeams, teamless[reach.teamless])
 }
 
+/** A Runner holds a live lease on some of the Run's work. */
+const leasedNow = (db: KitmanDb['Service'], runId: AnyPgColumn | SQL, now: Date) => {
+  const unit = alias(workUnits, 'leased_unit')
+
+  return exists(
+    db
+      .select({ id: unit.id })
+      .from(unit)
+      .where(and(eq(unit.runId, runId), eq(unit.status, 'active'), gt(unit.leaseExpiresAt, now)))
+  )
+}
+
+/** The Run waits on a resource's turn, an event, a clock or a conversation: more than a Runner slot. */
+const waitsBeyondSlot = (db: KitmanDb['Service'], runId: AnyPgColumn | SQL) =>
+  or(
+    exists(
+      db
+        .select({ runId: runClaimWaits.runId })
+        .from(runClaimWaits)
+        .where(and(eq(runClaimWaits.runId, runId), isNull(runClaimWaits.settledAt)))
+    ),
+    exists(
+      db
+        .select({ runId: runEventWaits.runId })
+        .from(runEventWaits)
+        .where(and(eq(runEventWaits.runId, runId), isNull(runEventWaits.settledAt)))
+    ),
+    exists(
+      db
+        .select({ runId: runJournalClocks.runId })
+        .from(runJournalClocks)
+        .where(and(eq(runJournalClocks.runId, runId), isNull(runJournalClocks.firedAt)))
+    ),
+    exists(
+      db
+        .select({ runId: runConversations.runId })
+        .from(runConversations)
+        .where(and(eq(runConversations.runId, runId), isNull(runConversations.settledAt)))
+    )
+  )
+
+/** The Run has work that waits for a Runner slot, as `queuedWork` finds it. */
+const queuedNow = (db: KitmanDb['Service'], runId: AnyPgColumn | SQL, now: Date) => {
+  const unit = alias(workUnits, 'queued_unit')
+  const attempt = alias(stepAttempts, 'queued_attempt')
+
+  return and(
+    unpausedRun(runId),
+    exists(
+      db
+        .select({ id: unit.id })
+        .from(unit)
+        .where(
+          and(
+            eq(unit.runId, runId),
+            eq(unit.status, 'active'),
+            or(isNull(unit.leaseExpiresAt), sql`${unit.leaseExpiresAt} <= ${now}`),
+            or(
+              sql`${unit.kind} <> 'agent_step'`,
+              exists(
+                db
+                  .select({ id: attempt.id })
+                  .from(attempt)
+                  .where(and(eq(attempt.id, unit.id), eq(attempt.status, 'waiting'), isNotNull(attempt.deferredName)))
+              )
+            )
+          )
+        )
+    )
+  )
+}
+
+/** An agent Step of the Run runs. */
+const steppingNow = (db: KitmanDb['Service'], runId: AnyPgColumn | SQL) => {
+  const attempt = alias(stepAttempts, 'running_attempt')
+
+  return exists(
+    db
+      .select({ id: attempt.id })
+      .from(attempt)
+      .where(and(eq(attempt.runId, runId), eq(attempt.status, 'running'), isNotNull(attempt.deferredName)))
+  )
+}
+
+/**
+ * The Run waits on Child Runs, and neither it nor any running Run below it that the reader may read waits for more than
+ * a Runner slot, as `slotWaitsOf` in run-displays.ts and `runDisplay` read it.
+ */
+const waitsOnQueuedChildren = (db: KitmanDb['Service'], reader: TeamReaderValue | undefined, now: Date) => {
+  const runningChild = (name: string, parent: SQL) =>
+    sql`${sql.raw(name)}.parent_run_id = ${parent} and ${sql.raw(name)}.status = 'running' and ${readableRunAs(name, reader) ?? sql`true`}`
+
+  const hasRunningChild = (parent: SQL) =>
+    sql`exists (select 1 from ${runs} as waited_child where ${runningChild('waited_child', parent)})`
+
+  const inTree = sql`slot_tree.id`
+
+  const moves = or(
+    leasedNow(db, inTree, now),
+    steppingNow(db, inTree),
+    waitsBeyondSlot(db, inTree),
+    and(not(hasRunningChild(inTree)), not(queuedNow(db, inTree, now) ?? sql`false`))
+  )
+
+  return and(
+    eq(runs.status, 'running'),
+    hasRunningChild(sql`${runs.id}`),
+    sql`not exists (with recursive slot_tree(id) as (select ${runs.id} union all select tree_child.id from ${runs} as tree_child join slot_tree on ${runningChild('tree_child', inTree)}) select 1 from slot_tree where ${moves})`
+  )
+}
+
 /** The facts `runDisplay` reads, as conditions on a `runs` row. */
-const displayFacts = (online: readonly OnlineRunner[], reader: TeamReaderValue | undefined) => {
+const displayFacts = (
+  db: KitmanDb['Service'],
+  online: readonly OnlineRunner[],
+  reader: TeamReaderValue | undefined,
+  now: Date
+) => {
   const unsettled = inArray(runs.status, ['pending', 'running', 'blocked'])
 
   const asked = sql`exists (select 1 from ${questions} where ${questions.runId} = ${runs.id} and ${questions.status} = 'open')`
@@ -90,8 +225,6 @@ const displayFacts = (online: readonly OnlineRunner[], reader: TeamReaderValue |
   const askedBelow = sql`exists (with recursive below as (select child_runs.id from ${runs} as child_runs where child_runs.parent_run_id = ${runs.id} and child_runs.status in ('pending', 'running', 'blocked') and ${readableBelow('child_runs')} union all select deeper_runs.id from ${runs} as deeper_runs join below on deeper_runs.parent_run_id = below.id where deeper_runs.status in ('pending', 'running', 'blocked') and ${readableBelow('deeper_runs')}) select 1 from below join ${questions} on ${questions.runId} = below.id where ${questions.status} = 'open')`
 
   const waitsOnPerson = or(asked, askedBelow)
-
-  const claimed = sql`exists (select 1 from ${workUnits} where ${workUnits.runId} = ${runs.id} and ${workUnits.kind} = 'orchestration' and ${workUnits.leaseAttempt} > 0)`
 
   const runnerOnline = sql`coalesce(${or(sql`false`, ...online.map(servedBy))}, false)`
 
@@ -121,12 +254,20 @@ const displayFacts = (online: readonly OnlineRunner[], reader: TeamReaderValue |
 
   const going = and(unpaused, not(waitsOnPerson ?? sql`false`), runnerOnline)
 
+  const inQueueBelow = waitsOnQueuedChildren(db, reader, now) ?? sql`false`
+
   return {
     paused,
     needs_you: and(unpaused, waitsOnPerson),
     blocked: and(unpaused, not(waitsOnPerson ?? sql`false`), not(runnerOnline)),
-    queued: and(going, or(eq(runs.status, 'pending'), and(eq(runs.status, 'running'), not(claimed)))),
-    running: and(going, or(and(eq(runs.status, 'running'), claimed), eq(runs.status, 'blocked'))),
+    queued: and(
+      going,
+      or(eq(runs.status, 'pending'), and(eq(runs.status, 'running'), or(not(programClaimed), inQueueBelow)))
+    ),
+    running: and(
+      going,
+      or(and(eq(runs.status, 'running'), programClaimed, not(inQueueBelow)), eq(runs.status, 'blocked'))
+    ),
     failed: or(inArray(runs.status, ['failed', 'expired']), releaseFailed),
     stopped: eq(runs.status, 'canceled'),
     succeeded: and(
@@ -154,7 +295,7 @@ const stateFilter = (db: KitmanDb['Service'], input: RunListInput, now: Date) =>
       now
     })
 
-    const facts = displayFacts(online, yield* TeamReader)
+    const facts = displayFacts(db, online, yield* TeamReader, now)
 
     return or(...input.states.map(state => facts[state]))
   })
@@ -192,13 +333,16 @@ const searchFilter = (db: KitmanDb['Service'], search: string, reader: TeamReade
   return words.length === 0 ? undefined : and(...words.map(word => wordFilter(db, word, reader)))
 }
 
-/** The Workspace's top-level Runs, newest first, each with its Loop, Task, display state and mini graph (ADR-0072). */
+/**
+ * The Workspace's top-level Runs, newest first, each with its Loop, Task, display state and, unless `graph` is false,
+ * mini graph, Step states and the title of the Step it is in (ADR-0072, ADR-0118).
+ */
 export const listRuns = (
   db: KitmanDb['Service'],
   store: ProgramRunStore['Service'],
   input: RunListInput,
   now: Date
-): Effect.Effect<RunList, Error> =>
+): Effect.Effect<RunList | GraphlessRunList, Error> =>
   Effect.gen(function* () {
     const limit = input.limit ?? 25
     const after = input.cursor === undefined ? undefined : yield* decodeInstantCursor(input.cursor)
@@ -238,7 +382,7 @@ export const listRuns = (
       {
         manifestOf: runManifests(db, shown),
         displayOf: runDisplays(db, store, shown.map(runFromRow), now),
-        graphOf: runGraphsOf(db, store, shown, now),
+        graphOf: input.graph === false ? Effect.undefined : runGraphsOf(db, store, shown, now),
         named:
           taskIds.length === 0
             ? Effect.succeed([])
@@ -259,27 +403,42 @@ export const listRuns = (
     const taskOf = new Map(named.map(task => [task.id, task]))
     const last = page.at(-1)
 
+    const items = shown.map(row => {
+      const run = runFromRow(row)
+      const manifest = manifestOf(row)
+      const task = row.taskId === null ? undefined : taskOf.get(row.taskId)
+
+      return {
+        run,
+        loop: {
+          id: row.loopId,
+          title:
+            RuntimeType.isJsonObject(manifest) && RuntimeType.isString(manifest.title) ? manifest.title : row.loopId
+        },
+        ...(task === undefined ? undefined : { task }),
+        display: displayOf(run)
+      }
+    })
+
+    const next =
+      rows.length > limit && last !== undefined
+        ? { next: encodeInstantCursor({ cursorAt: last.cursorAt, id: last.run.id }) }
+        : undefined
+
+    if (graphOf === undefined) return { items, ...next }
+
     return {
-      items: shown.map(row => {
-        const run = runFromRow(row)
-        const manifest = manifestOf(row)
-        const task = row.taskId === null ? undefined : taskOf.get(row.taskId)
+      items: items.map(item => {
+        const graph = graphOf(item.run.id)
+        const stepTitle = currentStepTitle(item.run.status, graph.steps ?? [])
 
         return {
-          run,
-          loop: {
-            id: row.loopId,
-            title:
-              RuntimeType.isJsonObject(manifest) && RuntimeType.isString(manifest.title) ? manifest.title : row.loopId
-          },
-          ...(task === undefined ? undefined : { task }),
-          display: displayOf(run),
-          miniGraph: runMiniGraph(graphOf(row.id)),
-          steps: runStepStates(graphOf(row.id))
+          ...item,
+          miniGraph: runMiniGraph(graph),
+          steps: runStepStates(graph),
+          ...(stepTitle === undefined ? undefined : { stepTitle })
         }
       }),
-      ...(rows.length > limit && last !== undefined
-        ? { next: encodeInstantCursor({ cursorAt: last.cursorAt, id: last.run.id }) }
-        : undefined)
+      ...next
     }
   })

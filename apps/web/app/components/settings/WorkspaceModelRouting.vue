@@ -241,7 +241,7 @@ const savePolicy = async () => {
             v-model="crossVendorReview"
             :disabled="!editable"
             label="Cross-vendor review"
-            description="Reviewers and Oversight judges automatically prefer a different provider than the model that authored the code or plan."
+            description="Among models of the same tier, reviewers and Oversight judges prefer a different provider than the one that wrote the change."
           />
         </div>
       </section>

@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'vitest'
 import type { RunGraph, RunGraphNode } from './loop'
 import { runGraph, runMiniGraph, runStepStates, type RunGraphStep } from './run-graph'
+import type { LoopOutline } from './loop-outline'
+import type { RunPhase } from './run-phases'
+import { currentStepTitle, loopSteps } from './run-steps'
 import { runGraphLayout, type RunVisit } from './run-tickets'
 
 const at = (minute: number) => new Date(Date.UTC(2026, 9, 9, 10, minute)).toISOString()
@@ -63,6 +66,14 @@ const activity = (name: string, minute: number, outcome?: string): RunGraphStep 
 })
 
 const running = { status: 'running', output: null } as const
+
+const phased = (title: string, from: number, to?: number, more: Partial<RunPhase> = {}): RunPhase => ({
+  title,
+  name: title,
+  enteredAt: at(from),
+  ...(to === undefined ? undefined : { ended: { at: at(to), ok: true } }),
+  ...more
+})
 
 const names = (graph: RunGraph) => graph.columns.map(column => column.map(node => node.name))
 
@@ -397,6 +408,21 @@ describe('runGraph', () => {
     })
   })
 
+  test('shows a running Child Run that waits only for a Runner slot as queued, but not one that waits on a person', () => {
+    const queued = { ...child('review', 1), waitsOnlyForSlot: true }
+
+    const asking: RunGraphStep = {
+      ...child('judge', 1),
+      child: { runId: 'run-judge', loopTitle: 'Judge', display: { state: 'needs_you', retried: false } },
+      waitsOnlyForSlot: true
+    }
+
+    const graph = runGraph(running, [queued, child('build', 1), asking])
+
+    expect(graph.columns[0]?.map(node => node.status)).toEqual(['queued', 'running', 'needs_you'])
+    expect(runMiniGraph(runGraph(running, [queued]))).toEqual(['queued'])
+  })
+
   test('keeps a still-running Step’s column open, so a Step starting after it joins it', () => {
     const graph = runGraph(running, [
       agent('implement', 0, 10),
@@ -647,5 +673,298 @@ describe('runStepStates', () => {
 
     expect(runMiniGraph(graph)).toEqual(['failed', 'succeeded'])
     expect(runStepStates(graph).toSorted()).toEqual(['failed', 'failed', 'succeeded', 'succeeded'])
+  })
+})
+
+const at0 = 'src/loop.ts:1'
+
+const agentAsked = (name: string, role = 'implementer') =>
+  ({ kind: 'step', step: 'agent', names: [name], agent: role, at: at0 }) as const
+
+const asked = (step: string, name: string) => ({ kind: 'step', step, names: [name], at: at0 }) as const
+
+const inPhase = (title: string, ...nodes: LoopOutline) => ({ kind: 'phase', title, nodes, at: at0 }) as const
+
+/** A Loop that reproduces only a bug, then reviews in rounds and lands. */
+const phasedOutline: LoopOutline = [
+  inPhase('Prepare', asked('taskCriteria', 'criteria')),
+  {
+    kind: 'branch',
+    paths: [{ label: "outcome === 'bug'", nodes: [inPhase('Reproduce', agentAsked('reproduce'))] }],
+    at: at0
+  },
+  inPhase('Implement', agentAsked('implement')),
+  {
+    kind: 'step',
+    step: 'rallied',
+    names: ['rallied'],
+    defined: true,
+    outline: [
+      {
+        kind: 'repeat',
+        label: 'for (;;)',
+        nodes: [
+          inPhase('Verify', asked('verify', 'verify:${round}')),
+          inPhase('Review', { kind: 'call', names: ['review:${round}'], loop: 'review', at: at0 }),
+          inPhase('Implement', agentAsked('fix:${round}'))
+        ],
+        at: at0
+      }
+    ],
+    at: at0
+  },
+  inPhase('Land', { kind: 'call', names: ['land'], loop: 'conductor', at: at0 })
+]
+
+const stepsOf = ({ steps = [] }: RunGraph) => steps.map(({ title, state, attempts }) => [title, state, attempts])
+
+describe('a Run’s Steps by phase', () => {
+  const implementing = [activity('task_criteria/criteria', 1), agent('implement', 3)]
+  const started = [phased('Prepare', 0, 2), phased('Implement', 2)]
+
+  test('are the Loop’s phases in outline order, without one on a branch not taken, the first ahead waiting', () => {
+    const graph = runGraph(running, implementing, [], [], phasedOutline, [], { phases: started })
+
+    expect(graph.stepsSource).toBe('phases')
+    expect(stepsOf(graph)).toEqual([
+      ['Prepare', 'done', 1],
+      ['Implement', 'running', 1],
+      ['Verify', 'waiting', 0],
+      ['Review', 'upcoming', 0],
+      ['Land', 'upcoming', 0]
+    ])
+    expect(JSON.stringify(graph.steps)).not.toMatch(/\/|\.ts/u)
+    expect(graph.outline?.map(node => [node.kind, node.label, node.state])).toEqual([
+      ['phase', 'phase Prepare', 'succeeded'],
+      ['branch', 'branch', 'not_taken'],
+      ['phase', 'phase Implement', 'running'],
+      ['step', 'step rallied', 'upcoming'],
+      ['phase', 'phase Land', 'upcoming']
+    ])
+  })
+
+  test('keep a phase entered again as one Step with an attempt more, in what its latest time holds', () => {
+    const rounds = (round: number) => ({
+      name: round === 1 ? 'Review' : `Review#${round}`,
+      rounds: { round, maxRounds: 3 }
+    })
+
+    const graph = runGraph(
+      running,
+      [
+        activity('task_criteria/criteria', 1),
+        { ...agent('implement', 3, 9), role: 'implementer', filesChanged: 2 },
+        { ...check('rallied/verify:1', 10, 12), checks: { passed: 3, total: 4 } },
+        child('rallied/review:1', 13, { at: 15, state: 'succeeded' }),
+        { ...agent('rallied/fix:1', 16, 18), role: 'implementer', filesChanged: 5 },
+        { ...check('rallied/verify:2', 19, 21), checks: { passed: 4, total: 4 } },
+        child('rallied/review:2', 22)
+      ],
+      [],
+      [],
+      phasedOutline,
+      [],
+      {
+        phases: [
+          phased('Prepare', 0, 2),
+          phased('Implement', 2, 9),
+          phased('Verify', 10, 12),
+          phased('Review', 13, 15, rounds(1)),
+          phased('Implement', 16, 18, { name: 'Implement#2' }),
+          phased('Verify', 19, 21, { name: 'Verify#2' }),
+          phased('Review', 22, undefined, rounds(2))
+        ]
+      }
+    )
+
+    expect(graph.steps).toEqual([
+      { title: 'Prepare', state: 'done', start: at(0), end: at(2), attempts: 1, subline: { kind: 'none' } },
+      {
+        title: 'Implement',
+        state: 'done',
+        start: at(2),
+        end: at(18),
+        attempts: 2,
+        subline: { kind: 'agent', agent: 'implementer', filesChanged: 5 }
+      },
+      {
+        title: 'Verify',
+        state: 'done',
+        start: at(10),
+        end: at(21),
+        attempts: 2,
+        subline: { kind: 'checks', passed: 4, total: 4 }
+      },
+      {
+        title: 'Review',
+        state: 'running',
+        start: at(13),
+        attempts: 2,
+        subline: { kind: 'review', round: 2, maxRounds: 3 }
+      },
+      { title: 'Land', state: 'waiting', attempts: 0, subline: { kind: 'none' } }
+    ])
+    expect(currentStepTitle('running', graph.steps ?? [])).toBe('Review')
+  })
+
+  test('place a Step written both in a phase and outside it by whether the Run had entered that phase', () => {
+    const proves = { kind: 'step', step: 'reproduced', names: ['reproduced'], defined: true, at: at0 } as const
+
+    const outline: LoopOutline = [
+      inPhase('Prepare', asked('taskCriteria', 'criteria')),
+      {
+        kind: 'branch',
+        paths: [
+          { label: 'needsProof', nodes: [inPhase('Reproduce', proves)] },
+          { label: 'otherwise', nodes: [proves] }
+        ],
+        at: at0
+      },
+      inPhase('Implement', agentAsked('implement'))
+    ]
+
+    const read = (...phases: readonly RunPhase[]) => {
+      const graph = runGraph(
+        running,
+        [activity('task_criteria/criteria', 1), activity('step/reproduced', 4)],
+        [],
+        [],
+        outline,
+        [],
+        { phases: [phased('Prepare', 0, 2), ...phases] }
+      )
+
+      return {
+        titles: graph.steps?.map(({ title }) => title),
+        taken: graph.outline?.[1]?.paths?.map(path => path.taken)
+      }
+    }
+
+    expect(read()).toEqual({ titles: ['Prepare', 'Implement'], taken: [false, true] })
+    expect(read(phased('Reproduce', 3, 5))).toEqual({
+      titles: ['Prepare', 'Reproduce', 'Implement'],
+      taken: [true, false]
+    })
+  })
+
+  test('count a Step retried once that then succeeded as done with two attempts', () => {
+    const graph = runGraph(running, [agent('implement', 3, 9, ['failed', 'completed'])], [], [], phasedOutline, [], {
+      phases: [phased('Implement', 2, 10)]
+    })
+
+    expect(stepsOf(graph)).toContainEqual(['Implement', 'done', 2])
+  })
+
+  test('leave out what a settled Run never entered, and fail the phase it stopped in', () => {
+    const graph = runGraph({ status: 'canceled', output: null }, implementing, [], [], phasedOutline, [], {
+      phases: started
+    })
+
+    expect(stepsOf(graph)).toEqual([
+      ['Prepare', 'done', 1],
+      ['Implement', 'failed', 1]
+    ])
+    expect(currentStepTitle('canceled', graph.steps ?? [])).toBeUndefined()
+  })
+
+  test('are read from the journal alone when the Loop’s outline is not at hand, which gives the same current Step', () => {
+    const graph = runGraph(running, implementing, [], [], undefined, [], { phases: started })
+
+    expect(stepsOf(graph)).toEqual([
+      ['Prepare', 'done', 1],
+      ['Implement', 'running', 1]
+    ])
+    expect(currentStepTitle('running', graph.steps ?? [])).toBe('Implement')
+    expect(currentStepTitle('running', runGraph(running, [], [], [], phasedOutline).steps ?? [])).toBeUndefined()
+  })
+})
+
+describe('a Run’s Steps without phases', () => {
+  test('are its top-level journaled Steps by declared name, one row each, with their attempts and figures', () => {
+    const graph = runGraph(
+      running,
+      [
+        activity('write_back/write-back:started', 0),
+        activity('step/reproduced', 1, 'NotNeeded'),
+        { ...agent('implemented/implement', 2, 9, ['failed', 'completed']), role: 'implementer', filesChanged: 3 },
+        activity('step/implemented', 9, 'Implemented'),
+        { ...agent('notes', 10, 11, ['failed', 'completed']), role: 'writer' },
+        check('rallied/reviewed/verify', 12, 13),
+        { ...child('rallied/reviewed/review', 13, { at: 15, state: 'succeeded' }), loop: 'review' },
+        { ...child('rallied/reviewed#2/review', 16), loop: 'review' },
+        activity('stop/raced', 17)
+      ],
+      [],
+      [],
+      undefined,
+      [],
+      { maxRounds: 3 }
+    )
+
+    expect(graph.stepsSource).toBe('journal')
+    expect(graph.steps).toEqual([
+      { title: 'Update the Task', state: 'done', start: at(0), end: at(0), attempts: 1, subline: { kind: 'none' } },
+      { title: 'reproduced', state: 'done', start: at(1), end: at(1), attempts: 1, subline: { kind: 'none' } },
+      {
+        title: 'implemented',
+        state: 'done',
+        start: at(2),
+        end: at(9),
+        attempts: 2,
+        subline: { kind: 'agent', agent: 'implementer', filesChanged: 3 }
+      },
+      {
+        title: 'writer',
+        state: 'done',
+        start: at(10),
+        end: at(11),
+        attempts: 2,
+        subline: { kind: 'agent', agent: 'writer', filesChanged: 0 }
+      },
+      {
+        title: 'rallied',
+        state: 'running',
+        start: at(12),
+        attempts: 1,
+        subline: { kind: 'review', round: 2, maxRounds: 3 }
+      }
+    ])
+    expect(currentStepTitle('running', graph.steps ?? [])).toBe('rallied')
+  })
+
+  test('are one row for every visit of a defined Step, keyed ones too, with the Child Runs it started', () => {
+    const graph = runGraph(running, [
+      child('ticketBuilt[a/b]/build', 1, { at: 4, state: 'succeeded' }),
+      activity('step/ticketBuilt[a/b]', 4, 'Merged'),
+      child('ticketBuilt[cli]/build', 1, { at: 5, state: 'failed' }),
+      activity('step/ticketBuilt[cli]', 5, 'Failed'),
+      child('ticketBuilt[cli]#2/build', 6)
+    ])
+
+    expect(graph.steps).toEqual([
+      {
+        title: 'ticketBuilt',
+        state: 'running',
+        start: at(1),
+        attempts: 2,
+        subline: { kind: 'children', done: 2, total: 3 }
+      }
+    ])
+  })
+})
+
+describe('a Loop’s Steps', () => {
+  test('are its phases once each, or without any its outline’s top-level Steps by declared name', () => {
+    expect(loopSteps(phasedOutline)).toEqual({
+      stepsSource: 'phases',
+      steps: ['Prepare', 'Reproduce', 'Implement', 'Verify', 'Review', 'Land'].map(title => ({ title }))
+    })
+    // A shared Step's phases count only in a Loop that declares some itself.
+    expect(
+      loopSteps([asked('writeBack', 'started'), ...phasedOutline.slice(3, 4), agentAsked('note', 'writer')])
+    ).toEqual({
+      stepsSource: 'outline',
+      steps: ['Update the Task', 'rallied', 'writer'].map(title => ({ title }))
+    })
   })
 })

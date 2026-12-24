@@ -17,7 +17,7 @@ import {
   resolveExtended,
   type ResolvedRepositoryConfig
 } from './extends'
-import { RepositoryConfigFile } from './schema'
+import { RepositoryConfigFile, RepositoryProfile } from './schema'
 import { scanImports, scriptLanguages, transpile } from './transpile'
 
 export { configDeclaration, findRepositoryConfig, repositoryConfigFile } from './discover'
@@ -177,7 +177,8 @@ const keyPath = (path: readonly PropertyKey[]) =>
       : `${joined}[${JSON.stringify(name)}]`
   }, '')
 
-const refusals = (error: Schema.SchemaError) => [
+/** What a value that does not decode gets wrong, each naming its key path. */
+export const refusals = (error: Schema.SchemaError) => [
   ...new Set(
     issueFormatter(error.issue).issues.map(issue => {
       const at = keyPath((issue.path ?? []).map(segment => (Predicate.isPropertyKey(segment) ? segment : segment.key)))
@@ -302,11 +303,17 @@ export const resolveRepositoryConfig = (root: string, file: string) =>
 
     const cache = yield* extendsCache.pipe(Effect.mapError(fail))
 
-    return yield* resolveConfig(
+    const resolved = yield* resolveConfig(
       cache,
       { root: checkout, file: entry, source: undefined, label: path.relative(checkout, entry) },
       []
     ).pipe(Effect.mapError(fail))
+
+    yield* Schema.decodeEffect(RepositoryProfile)(resolved.profile, { errors: 'all' }).pipe(
+      Effect.mapError(error => fail(refusals(error).join('; ')))
+    )
+
+    return resolved
   }).pipe(Effect.scoped)
 
 /** The Repository Profile that `file`, a path in the checkout at `root`, resolves to, as `resolveRepositoryConfig`. */

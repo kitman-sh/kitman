@@ -36,7 +36,11 @@ export const lentSteps = new Map<string, LentStep>(
     resolveRevisions: named,
     versions: named,
     command: named,
-    compare: named
+    compare: named,
+    surfaces: named,
+    changedSurfaces: named,
+    capture: named,
+    buildTrain: named
   })
 )
 
@@ -46,6 +50,7 @@ export const sdkForms = {
   step: 'step',
   agent: 'agent',
   first: 'first',
+  phase: 'phase',
   defineLoop: 'defineLoop',
   defineKit: 'defineKit'
 } as const

@@ -1,4 +1,11 @@
-import { type AgentStepWorkUnit, type VerificationWorkUnit, type WorkUnit, type WorkUnitOutcome } from '@kitman/core'
+import {
+  type AgentStepWorkUnit,
+  poolConcurrency,
+  type VerificationWorkUnit,
+  type WorkUnit,
+  type WorkUnitOutcome
+} from '@kitman/core'
+import { totalmem } from 'node:os'
 import { Compression } from '@kitman/core/compression'
 import { agentStepExecutor } from '@kitman/agent-runtime/agent-step-executor'
 import { dockerCheckPostgres } from '@kitman/agent-runtime/check-postgres'
@@ -7,10 +14,10 @@ import { worktreeSessionDirectory } from '@kitman/agent-runtime/harness-sessions
 import {
   makeReplicaSignals,
   superviseReplica,
-  verificationPermits,
+  computePermits,
   type RunnerReplicaControl
 } from '@kitman/agent-runtime/runner-replica'
-import { checkThreadBudget, runnerVerificationCap } from '@kitman/agent-runtime/thread-budget'
+import { computeThreadBudget, effectiveCores } from '@kitman/agent-runtime/thread-budget'
 import { verificationExecutor } from '@kitman/agent-runtime/verification-executor'
 import { WorkAvailable } from '@kitman/live/rpc/runner-group'
 import * as Clock from 'effect/Clock'
@@ -383,9 +390,11 @@ const measure = (scope: string) =>
     const verifications = Array.from({ length: flags.verifications }, (_, index): VerificationWorkUnit => ({
       kind: 'verification',
       id: `${batch}-verification-${index + 1}`,
+      workspaceId: 'benchmark-workspace',
       teamId: 'benchmark-team',
       runId: `${batch}-run-${index + 1}`,
       stepKey: 'verify',
+      resourceClass: 'compute',
       lease: lease(index, now),
       repoBinding: repoBinding(origin),
       revision: commit,
@@ -397,9 +406,11 @@ const measure = (scope: string) =>
     const steps = Array.from({ length: flags.steps }, (_, index): AgentStepWorkUnit => ({
       kind: 'agent_step',
       id: `${batch}-step-${index + 1}`,
+      workspaceId: 'benchmark-workspace',
       teamId: 'benchmark-team',
       runId: `${batch}-step-run-${index + 1}`,
       stepKey: 'implement',
+      resourceClass: 'io',
       attempt: 1,
       lease: lease(flags.verifications + index, now),
       brief: {
@@ -423,14 +434,16 @@ const measure = (scope: string) =>
 
     queue.push(...steps.slice(verifications.length))
 
-    const unitCount = queue.length
-    const slotCount = flags.concurrency ?? unitCount
-    const runnerSettings = { concurrency: slotCount, verificationConcurrency: flags.verificationConcurrency }
-    const threadBudget = checkThreadBudget(runnerSettings)
-    const verificationLimit = runnerVerificationCap(runnerSettings)
+    const pools = poolConcurrency(
+      { ioConcurrency: flags.ioConcurrency ?? Math.max(steps.length, 1), computeConcurrency: flags.computeConcurrency },
+      effectiveCores(),
+      yield* Effect.sync(totalmem)
+    )
+
+    const threadBudget = computeThreadBudget(pools.compute)
 
     yield* Console.log(
-      `${slotCount} slots (${flags.concurrency === undefined ? 'one per Work Unit' : 'the Runner concurrency'}), at most ${verificationLimit} Verifications at once, each check's thread budget ${threadBudget ?? 'none'}`
+      `${pools.io} io slots (${flags.ioConcurrency === undefined ? 'one per StepAttempt' : 'as asked'}), ${pools.compute} compute slots, each check's thread budget ${threadBudget}`
     )
 
     let verificationsRunning = 0
@@ -472,7 +485,7 @@ const measure = (scope: string) =>
           if (verificationsLeft === 0) yield* Deferred.succeed(verified, undefined)
         }
 
-        if (ended.size === unitCount) yield* Deferred.succeed(allDone, undefined)
+        if (ended.size === verifications.length + steps.length) yield* Deferred.succeed(allDone, undefined)
       })
 
     const control = (): RunnerReplicaControl => {
@@ -481,7 +494,7 @@ const measure = (scope: string) =>
       return {
         claim: (_idempotencyKey, options) =>
           Effect.sync(() => {
-            claimed = takeNext(queue, options?.takesVerifications !== false)
+            claimed = options.resolveOnly === true ? undefined : takeNext(queue, options.pool)
 
             return claimed === undefined ? {} : { workUnit: claimed }
           }),
@@ -489,6 +502,7 @@ const measure = (scope: string) =>
         heartbeatWork: () => Effect.succeed({ settled: false }),
         complete: completion => Effect.sync(() => void outcomes.set(completion.workUnitId, completion.outcome)),
         release: () => Effect.void,
+        releaseUnstarted: () => Effect.void,
         finished: () => (claimed === undefined ? Effect.void : unitEnded(claimed))
       }
     }
@@ -602,19 +616,20 @@ const measure = (scope: string) =>
         case 'agent_step':
           return runStep(unit)
         case 'orchestration':
+        case 'capture':
           return Effect.succeed<WorkUnitOutcome>({ status: 'failed', failureSummary: 'Not part of the benchmark' })
       }
     }
 
     const supervised = yield* Effect.forkScoped(
       superviseReplica({
-        slots: Array.from({ length: Math.min(slotCount, unitCount) }, (_, index) => `slot-${index + 1}`),
+        concurrency: Effect.succeed(pools),
         control,
         signals: yield* Effect.tap(makeReplicaSignals, signals => signals.push(WorkAvailable.make({}))),
         executor: {
           execute: unit => execute(unit).pipe(Effect.provide(Compression.layer), Effect.provideContext(platform))
         },
-        verifications: verificationPermits(Effect.succeed(verificationLimit))
+        permits: computePermits(Effect.succeed(pools.compute))
       })
     )
 
@@ -659,7 +674,9 @@ const measure = (scope: string) =>
         windowSeconds
       }),
       ...(Option.isNone(wound)
-        ? [`${unitCount - ended.size} Work Units had not wound down 2 minutes after the last Verification`]
+        ? [
+            `${verifications.length + steps.length - ended.size} Work Units had not wound down 2 minutes after the last Verification`
+          ]
         : [])
     ]
 
@@ -727,10 +744,9 @@ const measure = (scope: string) =>
       load_before_1: settled.load.one,
       busy_cores_before: beforeBusy,
       cpus: effective.length,
-      slots: slotCount,
-      runner_concurrency: flags.concurrency ?? 0,
-      thread_budget: threadBudget ?? 0,
-      verification_cap: verificationLimit,
+      io_slots: pools.io,
+      compute_slots: pools.compute,
+      thread_budget: threadBudget,
       verifications_peak: verificationsPeak,
       load_samples: samples.length,
       peak_load_1: peak('one'),

@@ -84,7 +84,7 @@ describe('pm on a Vision', () => {
     expect(replayed.result).toEqual(ran.result)
   })
 
-  it('journals child_started as a v1 action that reads back with its kind, subject and reason', async () => {
+  it('journals child_started as a v1 action that reads back with its kind, subject and fact', async () => {
     const ran = await run({
       input: { visionId },
       hostSteps: listed(mission('active-1', 'active', { visionId })),
@@ -100,7 +100,13 @@ describe('pm on a Vision', () => {
         at: expect.any(String),
         kind: 'child_started',
         subject: { type: 'mission', id: 'active-1' },
-        reason: 'Mission active-1 is active'
+        reason: '',
+        fact: {
+          kind: 'child_started',
+          missionId: 'active-1',
+          childRunId: expect.any(String),
+          cause: { kind: 'mission-active' }
+        }
       }
     })
   })
@@ -358,7 +364,15 @@ describe('pm-mission classifying a finished Release', () => {
   const classified = (ran: Awaited<ReturnType<typeof classify>>) =>
     actionsOfJournal(ran.journal.activities)
       .filter(({ step }) => step.startsWith('classified:'))
-      .map(({ entry }) => [entry.kind, entry.subject.id, entry.reason])
+      .map(({ entry }) => entry.fact)
+
+  const deployFailed = {
+    kind: 'handed_on' as const,
+    to: 'diagnosis' as const,
+    runId: 'r-1',
+    tag: '1.2.3',
+    cause: { kind: 'deploy-failed' as const, deployIds: ['dep-1'] }
+  }
 
   const agentSteps = (ran: Awaited<ReturnType<typeof classify>>) =>
     ran.steps.filter(
@@ -371,10 +385,9 @@ describe('pm-mission classifying a finished Release', () => {
       released({ runId: 'r-2', outcome: 'failed', status: 'gate_failed', failure: 'gate_failed', deploys: [] })
     )
 
-    expect(classified(ran)).toEqual([
-      ['handed_on', 'r-1', 'ReleaseFailed: it published no tag'],
-      ['handed_on', 'r-2', 'ReleaseFailed: it published no tag']
-    ])
+    expect(classified(ran)).toEqual(
+      ['r-1', 'r-2'].map(runId => ({ kind: 'handed_on', to: 'diagnosis', runId, cause: { kind: 'release-failed' } }))
+    )
     expect(agentSteps(ran)).toEqual([])
   })
 
@@ -390,8 +403,8 @@ describe('pm-mission classifying a finished Release', () => {
     )
 
     expect(classified(ran)).toEqual([
-      ['release_checked', 'r-1', 'Released 1.2.3; no deploys'],
-      ['release_checked', 'r-2', 'Released 1.2.4; every deploy succeeded']
+      { kind: 'release_checked', runId: 'r-1', tag: '1.2.3', deploys: 0 },
+      { kind: 'release_checked', runId: 'r-2', tag: '1.2.4', deploys: 1 }
     ])
     expect(agentSteps(ran)).toEqual([])
   })
@@ -410,7 +423,7 @@ describe('pm-mission classifying a finished Release', () => {
       })
     )
 
-    expect(classified(ran)).toEqual([['handed_on', 'r-1', 'DeployFailed: 1.2.3 deploys dep-1 failed or were canceled']])
+    expect(classified(ran)).toEqual([deployFailed])
     expect(agentSteps(ran)).toEqual([])
   })
 
@@ -435,7 +448,7 @@ describe('pm-mission classifying a finished Release', () => {
     const handedOn = actions.findIndex(step => step.startsWith('classified:'))
 
     expect(handedOn).toBeGreaterThan(actions.findIndex(step => step.startsWith('event:') && step !== actions[0]))
-    expect(classified(ran)).toEqual([['handed_on', 'r-1', 'DeployFailed: 1.2.3 deploys dep-1 failed or were canceled']])
+    expect(classified(ran)).toEqual([deployFailed])
     expect(agentSteps(ran)).toEqual([])
   })
 })

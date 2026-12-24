@@ -22,7 +22,7 @@ const recorded = (id: string, workspace: string, receivedAt: string) =>
   })
 
 contract('the event_sequence migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('numbers recorded Events per Workspace in received order, and keeps Events append-only', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

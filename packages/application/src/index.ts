@@ -62,9 +62,13 @@ export * from './review-recipient'
 
 export * from './transcript.store'
 
+export { releaseDrained } from './release-drained'
+
 export { ReleaseTriggers, ReleaseTriggersLive, resolveReleaseTriggerIn } from './release-trigger'
 
 export * from './release-records'
+
+export { listReleaseStatuses } from './release-statuses'
 
 export * from './deploy-records'
 
@@ -95,23 +99,33 @@ export * from './my-teams'
 
 export * from './review-queue'
 
+export { recordRunDisplays } from './run-display-record'
+
 export * from './run-displays'
 
-export { agentWorkClaimable, attachedToWorkspace, attachedWork } from './runner-eligibility'
+export { currentStepTitles } from './run-graph'
+
+export { agentWorkClaimable, attachedToWorkspace, attachedWork, runsBesideSlots } from './runner-eligibility'
 
 export { drainWaits, onlineRunnersOf, runsHeldBy, type OnlineRunner } from './runner-fit'
+
+export { replicaEnded, replicaHeartbeat } from './runner-presence'
+
+export { recordRunnerReachChange } from './runner-reach'
 
 export { notifyRunnerPeople } from './runner-people'
 
 export * from './verification.store'
 
 export {
+  kitPins,
   ownerChainKits,
   programAgents,
   programLoopDetail,
   programLoops,
   resolveProgramAgent,
   resolveProgramLoop,
+  unboundSchedules,
   type LoopScope
 } from './loop-catalog'
 
@@ -147,6 +161,10 @@ export * from './judge-agent'
 
 export * from './task-events'
 
+export { taskEvent } from './task-event-envelope'
+
+export { runEvent } from './run-events'
+
 export * from './mission-events'
 
 export * from './vision-events'
@@ -166,6 +184,8 @@ export * from './workspace-storage'
 export * from './workspace-deletion'
 
 export * from './run-file.store'
+
+export * from './task-evidence'
 
 export * from './run-file-search'
 

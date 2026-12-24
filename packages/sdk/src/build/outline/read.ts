@@ -193,6 +193,7 @@ const mapChildren = (node: OutlineNode, map: (nodes: readonly OutlineNode[]) => 
       return copiedFirst(node, { ...node, paths: node.paths.map(path => ({ ...path, nodes: map(path.nodes) })) })
     case 'repeat':
     case 'many':
+    case 'phase':
       return { ...node, nodes: map(node.nodes) }
     default:
       return node
@@ -208,6 +209,7 @@ const childLists = (node: OutlineNode): readonly (readonly OutlineNode[])[] => {
       return node.paths.map(path => path.nodes)
     case 'repeat':
     case 'many':
+    case 'phase':
       return [node.nodes]
     default:
       return []
@@ -377,6 +379,7 @@ const afterReturn = (nodes: readonly OutlineNode[]): OutlineNode[] =>
         return { ...node, paths: paths(node.paths) }
       case 'repeat':
       case 'many':
+      case 'phase':
         return { ...node, nodes: afterReturn(node.nodes) }
       case 'runtime':
         return node
@@ -1195,6 +1198,10 @@ export const outlineReader = (
     }
   }
 
+  /** The Effect a `phase` call runs, whose result is the call's. */
+  const phasedBy = (value: Value, call: CallExpression) =>
+    value.kind === 'sdk' && value.name === sdkForms.phase ? call.arguments[1] : undefined
+
   /** What calling `fn` can give: each `return`, and nothing when it can end without one. */
   const returnedResults = (
     fn: FunctionLike,
@@ -1349,6 +1356,9 @@ export const outlineReader = (
         const name = effectName(value)
 
         if (name !== undefined) return effectResults(name, node, place, depth)
+        const phased = phasedBy(value, node)
+
+        if (phased !== undefined) return resultsOf(phased, place, depth + 1, next)
 
         if (value.kind !== 'fn') return unknownResults
         const frame = callFrame(value, node, place)
@@ -1633,6 +1643,10 @@ export const outlineReader = (
 
     if (value.kind === 'sdk' && value.name === sdkForms.first)
       return { ...holdsNothing, calls: new Set([call]), direct: new Set([call]) }
+
+    const phased = phasedBy(value, call)
+
+    if (phased !== undefined) return heldBy(phased, place, depth + 1)
 
     if (value.kind === 'fn')
       return heldByReturns(value.fn, { module: value.place.module, frame: callFrame(value, call, place) }, depth)
@@ -2042,6 +2056,13 @@ export const outlineReader = (
     label: walk.stack.includes(fn.fn) ? 'the same code again, by recursion' : 'code nested too deep to read',
     at: located(fn.place.module, fn.fn)
   })
+
+  const yieldsPhase = (returned: Node, place: Place) => {
+    const at = unwrap(returned)
+    const call = at.type === 'YieldExpression' && at.argument !== null ? unwrap(at.argument) : at
+
+    return call.type === 'CallExpression' && phasedBy(resolveValue(call.callee, place), call) !== undefined
+  }
 
   /** An Effect that ends the Loop: an `Effect.gen` read for its own ends, else ended by what it gives. */
   const endingEffect = (returned: Node, walk: Walk, at: string): OutlineNode[] => {
@@ -2535,6 +2556,15 @@ export const outlineReader = (
     }
   }
 
+  /** `phase(title, effect)`: what `effect` runs, titled when the source writes the title out. */
+  const phaseOf = (call: CallExpression, walk: Walk): OutlineNode[] => {
+    const [first, effect] = call.arguments
+    const title = first === undefined ? undefined : literalName(first, walk.place)
+    const nodes = walkExpression(effect, walk, true)
+
+    return title === undefined ? nodes : [{ kind: 'phase', title, nodes, at: located(walk.place.module, call) }]
+  }
+
   /** `first(name, { approved: …, built: … })`: one path for each entry, labelled with its key. */
   const alternatives = (call: CallExpression, walk: Walk): OutlineNode[] => {
     const [name, entries] = call.arguments
@@ -2780,6 +2810,8 @@ export const outlineReader = (
 
         if (value.name === sdkForms.first) return alternatives(call, walk)
 
+        if (value.name === sdkForms.phase) return phaseOf(call, walk)
+
         if (Object.values<string>(sdkForms).includes(value.name)) return []
         const nodes = generic(call, walk)
 
@@ -2999,6 +3031,9 @@ export const outlineReader = (
         const nodes = walkExpression(statement.argument, walk, walk.returnsYielded)
 
         if (!walk.ends) return nodes
+
+        if (statement.argument !== null && yieldsPhase(statement.argument, walk.place))
+          return endingEffect(statement.argument, walk, at)
         const last = nodes.at(-1)
 
         if (last?.kind === 'end' && endsFailing(last)) return nodes

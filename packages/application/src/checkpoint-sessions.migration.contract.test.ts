@@ -5,7 +5,7 @@ import { Compression } from '@kitman/core/compression'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import { toDate, wallClockMillis } from '@kitman/core/time'
-import { agentHosts, agents, organizations, runnerReplicas } from '@kitman/db'
+import { agentHosts, agents } from '@kitman/db'
 import { databaseBefore, Migrations } from '@kitman/db/migration-test-support'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { TasksLive } from '@kitman/tasks/infrastructure'
@@ -28,6 +28,18 @@ const missionRename = '20261207104805_mission_rename'
 
 /** The Work Unit column the resume reads that a migration after the rename adds. */
 const workUnitsOverdueSince = '20261220093444_work_units_overdue_since'
+
+/** The Event column the capture Step's migration indexes. */
+const eventSequence = '20261208120000_event_sequence'
+
+/** The StepAttempt column the resume reads that a migration after the rename adds. */
+const captureStep = '20261224180303_capture_step'
+
+const verifyRequest = '20261209164702_verify_request'
+
+const runnerReplicaClaimTurn = '20261223130909_runner_replica_claim_turn'
+
+const resourceClasses = '20261224093630_resource_classes'
 
 const sessionKey = 'step-checkpoints/workspace/attempt-1/session.gz'
 
@@ -75,9 +87,7 @@ contract('keeping checkpoint sessions as Run Files', () => {
             const sql = yield* PgClient.PgClient
             const now = toDate(wallClockMillis())
 
-            yield* db
-              .insert(organizations)
-              .values({ id: 'workspace', name: 'Workspace', slug: 'workspace', createdAt: now })
+            yield* sql`INSERT INTO organizations (id, name, slug, created_at) VALUES ('workspace', 'Workspace', 'workspace', now())`
             yield* db.insert(agentHosts).values({ id: 'host', createdAt: now, updatedAt: now })
             yield* db.insert(agents).values({
               id: 'agent',
@@ -89,7 +99,7 @@ contract('keeping checkpoint sessions as Run Files', () => {
               createdAt: now,
               updatedAt: now
             })
-            // Raw rows: later migrations rename columns the typed schema already names by their new names.
+            // Raw rows, the Workspace's too: later migrations rename or add columns the typed schema already names.
             yield* sql`INSERT INTO runners (id, workspace_id, agent_identity_id, name, status, capabilities_json, created_at, updated_at)
               VALUES (${lease.leaseOwnerId}, 'workspace', 'agent', 'Runner', 'active', ${encodeJsonStringSync({
                 harnesses: [],
@@ -100,14 +110,8 @@ contract('keeping checkpoint sessions as Run Files', () => {
                 secretProviderTypes: [],
                 resourceLimits: {}
               })}::jsonb, now(), now())`
-            yield* db.insert(runnerReplicas).values({
-              id: lease.runnerReplicaId,
-              workspaceId: 'workspace',
-              runnerId: lease.leaseOwnerId,
-              name: 'replica',
-              createdAt: now,
-              updatedAt: now
-            })
+            yield* sql`INSERT INTO runner_replicas (id, workspace_id, runner_id, name, created_at, updated_at)
+              VALUES (${lease.runnerReplicaId}, 'workspace', ${lease.leaseOwnerId}, 'replica', now(), now())`
             yield* sql`INSERT INTO runs (id, workspace_id, loop_id, trigger_json, state_json, status, resource_version, claimable)
               VALUES ('run', 'workspace', 'loop', '{}'::jsonb, '{}'::jsonb, 'running', 1, false)`
 
@@ -182,7 +186,18 @@ contract('keeping checkpoint sessions as Run Files', () => {
               checkpoint: { usedBytes: 2 * session.byteLength }
             })
 
-            yield* (yield* Migrations).apply(workUnitsOverdueSince)
+            const migrations = yield* Migrations
+            yield* Effect.forEach(
+              [
+                eventSequence,
+                workUnitsOverdueSince,
+                verifyRequest,
+                runnerReplicaClaimTurn,
+                resourceClasses,
+                captureStep
+              ],
+              name => migrations.apply(name)
+            )
 
             const resumed = yield* (yield* ProgramRunStore).resumePoint(lease)
             const local = (yield* ObjectStorage).local

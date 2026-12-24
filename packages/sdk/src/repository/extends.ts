@@ -16,7 +16,7 @@ import {
 } from '../build/fetch'
 import { isRelativeSpecifier, locateInCheckout } from './checkout'
 import { repositoryConfigFile } from './discover'
-import type { RepositoryCheck, RepositoryConfigFile, RepositoryProfile } from './schema'
+import type { RepositoryConfigFile, RepositoryProfile } from './schema'
 
 /** Where an extends entry's files come from: the repository's checkout, or a fetched npm package or git source. */
 export type ExtendsEntry =
@@ -251,20 +251,21 @@ type Layer = Omit<RepositoryConfigFile, 'extends'>
 const union = <A>(first: ReadonlyArray<A> | undefined, second: ReadonlyArray<A> | undefined) =>
   first === undefined && second === undefined ? undefined : [...new Set([...(first ?? []), ...(second ?? [])])]
 
-const withoutRemoved = (checks: NonNullable<Layer['checks']>) => {
-  const kept: Record<string, RepositoryCheck> = {}
+const mergeNamed = <A>(
+  top: Readonly<Record<string, A | false>> | undefined,
+  below: Readonly<Record<string, A>> | undefined
+) => {
+  if (top === undefined) return below
 
-  for (const [name, check] of Object.entries(checks)) if (check !== false) kept[name] = check
-
-  return kept
+  return Object.fromEntries(
+    Object.entries({ ...below, ...top }).filter((entry): entry is [string, A] => entry[1] !== false)
+  )
 }
 
-/** `top` over `below`: named checks and commands from `top` replace below's whole, and lists keep both. */
+/** Named entries replace whole definitions. Lists keep both layers. */
 const overlay = (top: Layer, below: RepositoryProfile): RepositoryProfile => {
-  const checks =
-    top.checks === undefined && below.checks === undefined
-      ? undefined
-      : withoutRemoved({ ...below.checks, ...top.checks })
+  const checks = mergeNamed(top.checks, below.checks)
+  const surfaces = mergeNamed(top.surfaces, below.surfaces)
 
   const commands =
     top.commands === undefined && below.commands === undefined ? undefined : { ...below.commands, ...top.commands }
@@ -285,6 +286,7 @@ const overlay = (top: Layer, below: RepositoryProfile): RepositoryProfile => {
     top.sandbox === undefined && below.sandbox === undefined ? undefined : services === undefined ? {} : { services }
 
   return {
+    ...(surfaces === undefined ? undefined : { surfaces }),
     ...(checks === undefined ? undefined : { checks }),
     ...(commands === undefined ? undefined : { commands }),
     ...(constraints === undefined ? undefined : { constraints }),
@@ -295,6 +297,7 @@ const overlay = (top: Layer, below: RepositoryProfile): RepositoryProfile => {
 
 /** The config each named entry of a Repository Profile comes from, as `kitman validate` names it. */
 export type RepositoryProfileSources = {
+  readonly surfaces: Readonly<Record<string, string>>
   readonly checks: Readonly<Record<string, string>>
   readonly commands: Readonly<Record<string, string>>
   readonly constraints: Readonly<Record<string, string>>
@@ -312,6 +315,7 @@ const sourcesOf = (profile: RepositoryProfile, source: string): RepositoryProfil
   const all = (keys: readonly string[]) => Object.fromEntries(keys.map(key => [key, source]))
 
   return {
+    surfaces: all(Object.keys(profile.surfaces ?? {})),
     checks: all(Object.keys(profile.checks ?? {})),
     commands: all(Object.keys(profile.commands ?? {})),
     constraints: all(profile.constraints ?? []),
@@ -335,6 +339,7 @@ const sourcesIn = (
     )
 
   return {
+    surfaces: pick('surfaces', Object.keys(profile.surfaces ?? {})),
     checks: pick('checks', Object.keys(profile.checks ?? {})),
     commands: pick('commands', Object.keys(profile.commands ?? {})),
     constraints: pick('constraints', profile.constraints ?? []),
@@ -364,8 +369,8 @@ export const resolveExtended = (
 }
 
 /**
- * A config merged over what it extends: its own entries win, an earlier extends entry wins over a later one, checks
- * and commands merge by name, and `false` removes an inherited check.
+ * A config merged over what it extends: its own entries win, an earlier extends entry wins over a later one, checks,
+ * surfaces and commands merge by name, and `false` removes an inherited check or surface.
  */
 export const mergeExtended = (own: RepositoryConfigFile, extended: readonly RepositoryProfile[]): RepositoryProfile => {
   return overlay(

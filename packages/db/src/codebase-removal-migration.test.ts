@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261027161400_remove_codebase'
 
 contract('Codebase removal migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect(
       'moves what each Codebase owned to the Team owning most of its Tasks, and its repositories to the Workspace',
       () =>
@@ -214,7 +214,7 @@ contract('Codebase removal migration', () => {
     )
   })
 
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect("merges a Teamless Workspace's Codebase rows into its own Workspace-wide ones, newest first", () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

@@ -587,6 +587,31 @@ describe('plan', () => {
       })
     ))
 
+  it('merges a ticket the forge holds back again three times when nobody answers, then keeps the Question open', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { activities } = host()
+
+        const run = yield* planLoop({
+          input: { words: 'add SSO' },
+          outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('web', ['api'])]) },
+          answers: { 'chosen/next': 'Implement now' },
+          children: { 'ticketBuilt[api]/buildTried/build': buildOutput('api') },
+          activities: {
+            ...activities,
+            mergeChangeRequest: {
+              run: () => Effect.succeed<MergeResult>({ status: 'conflict', reason: 'not_ready' })
+            }
+          }
+        })
+
+        expect(
+          run.questions.filter(question => question.step.endsWith('/conflict')).map(question => question.default)
+        ).toEqual(['Merge again', 'Merge again', 'Merge again', undefined])
+        expect(Exit.isSuccess(run.result)).toBe(false)
+      })
+    ))
+
   it('rebuilds a ticket the forge held back when told to', () =>
     Effect.runPromise(
       Effect.gen(function* () {
@@ -611,6 +636,293 @@ describe('plan', () => {
           'ticketBuilt[api]/buildTried#2/build'
         ])
         expect(Exit.isSuccess(run.result) && run.result.value.tickets.map(entry => entry.status)).toEqual(['merged'])
+      })
+    ))
+
+  /** Two parallel tickets, where api's merge leaves web's ChangeRequest behind the integration branch. */
+  const webLeftBehind = (script: Partial<TestLoopScript> = {}) => {
+    const { merging, activities } = host(
+      [],
+      [],
+      new Map(),
+      new Map([['cr-web', { status: 'conflict', reason: 'behind' }]])
+    )
+
+    return Effect.map(
+      planLoop({
+        input: { words: 'add SSO' },
+        outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('web'), ticket('e2e', ['web'])]) },
+        activities,
+        ...script,
+        answers: { 'chosen/next': 'Implement now', ...script.answers },
+        children: {
+          'ticketBuilt[api]/buildTried/build': buildOutput('api'),
+          'ticketBuilt[web]/buildTried/build': buildOutput('web'),
+          'ticketBuilt[web]/buildTried#2/build': buildOutput('web'),
+          'ticketBuilt[e2e]/buildTried/build': buildOutput('e2e'),
+          ...script.children
+        }
+      }),
+      run => ({ run, merging })
+    )
+  }
+
+  const conductorOfWeb = 'ticketBuilt[web]/mergeTried/ticketCaughtUp/conductor'
+
+  const conducted = (status: 'merged' | 'needs_you' | 'handed_back', reason: string) => ({
+    status,
+    reason,
+    fixRounds: 0,
+    replies: 0
+  })
+
+  const ticketStatuses = (run: Effect.Success<ReturnType<typeof planLoop>>) =>
+    Exit.isSuccess(run.result) ? run.result.value.tickets.map(entry => [entry.key, entry.status]) : run.result
+
+  const allMerged = [
+    ['api', 'merged'],
+    ['web', 'merged'],
+    ['e2e', 'merged']
+  ]
+
+  it("has Conductor catch up, verify and merge a ticket a sibling's merge left behind, with no Question and no rebuild", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, merging } = yield* webLeftBehind({
+          children: { [conductorOfWeb]: conducted('merged', 'Merged at head-2') }
+        })
+
+        expect(ticketStatuses(run)).toEqual(allMerged)
+        expect(run.childLaunches.map(launch => [launch.step, launch.loop])).toEqual([
+          ['ticketBuilt[api]/buildTried/build', 'build'],
+          ['ticketBuilt[web]/buildTried/build', 'build'],
+          [conductorOfWeb, 'conductor'],
+          ['ticketBuilt[e2e]/buildTried/build', 'build']
+        ])
+        expect(run.childLaunches.find(launch => launch.loop === 'conductor')?.input).toEqual({
+          changeRequestId: 'cr-web',
+          taskId: 'task-web',
+          branch: 'kitman/PLAN-1/integration',
+          merge: true,
+          level: true,
+          unattended: true,
+          offersBackports: false
+        })
+        expect(merging.map(request => request.changeRequestId)).toEqual(['cr-api', 'cr-web', 'cr-e2e'])
+        expect(run.questions.map(question => question.step)).not.toContain('ticketBuilt[web]/mergeTried/conflict')
+      })
+    ))
+
+  describe('verifying what merged together', () => {
+    const checkedAt = (revision: string, status: 'passed' | 'failed') => ({
+      revision,
+      tree: revision,
+      passed: status === 'passed',
+      checks: [
+        {
+          name: 'test',
+          command: 'bun run test',
+          status,
+          preExisting: false,
+          durationMs: 1,
+          evidenceId: `test-${revision}`,
+          ...(status === 'failed' ? { failedTests: ['sso.test.ts > signs in'] } : undefined)
+        }
+      ]
+    })
+
+    /** Three tickets that merge as one batch, then one that builds on them. */
+    const batch = (script: Partial<TestLoopScript> = {}) => {
+      const { merging, activities } = host()
+
+      return Effect.map(
+        planLoop({
+          input: { words: 'add SSO' },
+          outputs: {
+            ...planned,
+            'drafted/plan': drafted([ticket('api'), ticket('cli'), ticket('web'), ticket('e2e', ['web'])])
+          },
+          activities,
+          ...script,
+          answers: { 'chosen/next': 'Implement now', ...script.answers },
+          children: {
+            ...Object.fromEntries(
+              ['api', 'cli', 'web', 'e2e'].map(key => [`ticketBuilt[${key}]/buildTried/build`, buildOutput(key)])
+            ),
+            ...script.children
+          }
+        }),
+        run => ({ run, merged: merging.map(request => request.changeRequestId) })
+      )
+    }
+
+    it('verifies the integration branch once for three tickets that merged, and no head twice', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, merged } = yield* batch()
+
+          expect(merged).toEqual(['cr-api', 'cr-cli', 'cr-web', 'cr-e2e'])
+          // The last ticket merged alone, onto the verified head its Build started from, so its own checks cover it.
+          expect(run.verifyLaunches).toEqual([
+            {
+              step: 'branchVerified[repo-a]/branchChecked/verify',
+              revision: 'head-3',
+              repoBindingId: 'repo-a',
+              tier: 'inner'
+            }
+          ])
+        })
+      ))
+
+    it('names the tickets that broke the branch and has it repaired before a later ticket is built', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const repair = 'branchVerified[repo-a]/branchRepaired/ticketBuilt[repair]/buildTried/build'
+
+          const { run, merged } = yield* batch({
+            verifications: {
+              'branchVerified[repo-a]/branchChecked/verify': checkedAt('head-3', 'failed'),
+              'branchVerified[repo-a]/branchChecked#2/verify': checkedAt('head-4', 'passed')
+            },
+            children: { [repair]: buildOutput('repair') }
+          })
+
+          expect(merged).toEqual(['cr-api', 'cr-cli', 'cr-web', 'cr-repair', 'cr-e2e'])
+          const words = JSON.stringify(run.childLaunches.find(launch => launch.step === repair)?.input)
+
+          expect(words).toContain('api, cli, web')
+          expect(words).toContain('sso.test.ts > signs in')
+          expect(run.verifyLaunches.map(({ revision, rerunFailed }) => [revision, rerunFailed])).toEqual([
+            ['head-3', undefined],
+            ['head-4', true]
+          ])
+          expect(Exit.isSuccess(run.result) && run.result.value.tickets.map(entry => entry.key)).toEqual([
+            'api',
+            'cli',
+            'web',
+            'e2e'
+          ])
+        })
+      ))
+
+    it('asks after two repairs that did not mend the branch, and builds nothing more when told to stop', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const failed = checkedAt('head', 'failed')
+
+          const { run, merged } = yield* batch({
+            verifications: Object.fromEntries(
+              ['', '#2', '#3'].map(visit => [`branchVerified[repo-a]/branchChecked${visit}/verify`, failed])
+            ),
+            children: Object.fromEntries(
+              ['', '#2'].map(visit => [
+                `branchVerified[repo-a]/branchRepaired${visit}/ticketBuilt[repair]/buildTried/build`,
+                buildOutput(`repair${visit}`)
+              ])
+            ),
+            answers: { 'branchVerified[repo-a]/branchRepaired#3/broken': 'Stop here' }
+          })
+
+          expect(merged).toEqual(['cr-api', 'cr-cli', 'cr-web', 'cr-repair', 'cr-repair#2'])
+          expect(Exit.isSuccess(run.result) && run.result.value.stopped).toBe(
+            'Stopped because kitman/PLAN-1/integration fails test since api, cli, web merged'
+          )
+          expect(ticketStatuses(run)).toContainEqual(['e2e', 'skipped'])
+        })
+      ))
+
+    it('goes on when the checks cannot run, and verifies those tickets with the next that merges', () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run } = yield* batch({
+            verifications: {
+              'branchVerified[repo-a]/branchChecked/verify': scriptedFailure('No Runner could check it out')
+            }
+          })
+
+          expect(run.verifyLaunches.map(launch => launch.revision)).toEqual(['head-3', 'head-4'])
+          expect(ticketStatuses(run)).toContainEqual(['e2e', 'merged'])
+        })
+      ))
+  })
+
+  it('tells Conductor which unrun tests a person said to merge without, so the catch-up does not ask again', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const notRun = ['test skipped 1 new test on the tree t, so verify never ran them: docker.test.ts > waits']
+
+        const { run } = yield* webLeftBehind({
+          answers: { 'ticketBuilt[web]/buildTried/unverified': 'Merge' },
+          children: {
+            'ticketBuilt[web]/buildTried/build': { ...buildOutput('web'), notRun },
+            [conductorOfWeb]: conducted('merged', 'Merged at head-2')
+          }
+        })
+
+        expect(ticketStatuses(run)).toEqual(allMerged)
+        expect(run.childLaunches.find(launch => launch.loop === 'conductor')?.input).toMatchObject({
+          unattended: true,
+          notRun,
+          notRunAccepted: true
+        })
+      })
+    ))
+
+  it.each<[string, Partial<TestLoopScript>]>([
+    [
+      'stopped short of merging',
+      { children: { [conductorOfWeb]: conducted('handed_back', 'Merging it in conflicts on src/sso.ts') } }
+    ],
+    ['failed', { children: { [conductorOfWeb]: scriptedFailure('Merging it in conflicts on src/sso.ts') } }],
+    ['was refused', { refusedChildren: { [conductorOfWeb]: 'Merging it in conflicts on src/sso.ts' } }]
+  ])('rebuilds a ticket left behind, saying why, when its catch-up %s and nobody answers', (_ended, script) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run } = yield* webLeftBehind(script)
+
+        const asked = run.questions.find(question => question.step === 'ticketBuilt[web]/mergeTried/conflict')
+
+        expect(asked?.prompt).toContain('could not be caught up: Merging it in conflicts on src/sso.ts')
+        expect(ticketStatuses(run)).toEqual(allMerged)
+        expect(builds(run).map(([step]) => step)).toContain('ticketBuilt[web]/buildTried#2/build')
+      })
+    )
+  )
+
+  it('rebuilds a conflicting ticket once when nobody answers, then keeps the Question open rather than skip it', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { activities } = host()
+
+        const run = yield* planLoop({
+          input: { words: 'add SSO' },
+          outputs: { ...planned, 'drafted/plan': drafted([ticket('api'), ticket('web', ['api'])]) },
+          answers: { 'chosen/next': 'Implement now' },
+          children: {
+            'ticketBuilt[api]/buildTried/build': buildOutput('api'),
+            'ticketBuilt[api]/buildTried#2/build': buildOutput('api')
+          },
+          activities: {
+            ...activities,
+            mergeChangeRequest: {
+              run: () => Effect.succeed<MergeResult>({ status: 'conflict', reason: 'conflicts' })
+            }
+          }
+        })
+
+        expect(builds(run).map(([step]) => step)).toEqual([
+          'ticketBuilt[api]/buildTried/build',
+          'ticketBuilt[api]/buildTried#2/build'
+        ])
+        expect(
+          run.questions
+            .filter(question => question.step.endsWith('/conflict'))
+            .map(question => [question.step, question.default])
+        ).toEqual([
+          ['ticketBuilt[api]/mergeTried/conflict', 'Rebuild on the integration branch'],
+          ['ticketBuilt[api]/mergeTried#2/conflict', undefined]
+        ])
+        expect(Exit.isSuccess(run.result)).toBe(false)
       })
     ))
 

@@ -17,7 +17,10 @@ export type WorkDomain = (typeof WorkDomain)['Type']
 export const RoutingRoles = [
   'implementer',
   'planner',
+  'pm',
+  'designer',
   'reviewer',
+  'plan-reviewer',
   'investigator',
   'releaser',
   'researcher',
@@ -70,6 +73,8 @@ const NonEmptyShortId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxL
 
 const NonEmptyModelId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))
 
+const ModelFamilyName = Schema.String.check(Schema.isMaxLength(64), Schema.isPattern(/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/))
+
 export const ModelRoutingChoice = Schema.Struct({
   harness: Schema.optionalKey(NonEmptyShortId),
   model: Schema.optionalKey(NonEmptyModelId),
@@ -90,6 +95,8 @@ export const CatalogModel = Schema.Struct({
   harness: NonEmptyShortId,
   model: NonEmptyModelId,
   provider: ModelProvider,
+  /** The model line, such as Opus, whatever subscription or version serves it. */
+  family: Schema.String.check(Schema.isMinLength(1)),
   tier: ModelTier,
   supportsEffort: Schema.Boolean,
   strengths: CatalogModelStrengths,
@@ -104,6 +111,8 @@ export const CustomModelEntry = Schema.Struct({
   harness: NonEmptyShortId,
   model: NonEmptyModelId,
   provider: ModelProvider,
+  /** A family of its own when it names none. */
+  family: Schema.optionalKey(ModelFamilyName),
   tier: ModelTier,
   supportsEffort: Schema.optionalKey(Schema.Boolean),
   roles: Schema.optionalKey(Schema.Array(RoutingRole)),
@@ -157,6 +166,7 @@ export const CuratedModelCatalogue: readonly CatalogModel[] = [
     harness: 'antigravity',
     model: 'gemini-4-neon',
     provider: 'google',
+    family: 'neon',
     tier: 'flagship',
     supportsEffort: true,
     strengths: {
@@ -171,6 +181,7 @@ export const CuratedModelCatalogue: readonly CatalogModel[] = [
     harness: 'claude',
     model: 'opus',
     provider: 'anthropic',
+    family: 'opus',
     tier: 'flagship',
     supportsEffort: true,
     strengths: {
@@ -185,6 +196,7 @@ export const CuratedModelCatalogue: readonly CatalogModel[] = [
     harness: 'codex',
     model: 'gpt-6.3-astra',
     provider: 'openai',
+    family: 'astra',
     tier: 'flagship',
     supportsEffort: true,
     strengths: {
@@ -199,6 +211,7 @@ export const CuratedModelCatalogue: readonly CatalogModel[] = [
     harness: 'pi',
     model: 'openai-codex/gpt-6.3-astra',
     provider: 'openai',
+    family: 'astra',
     tier: 'flagship',
     supportsEffort: true,
     strengths: {
@@ -213,6 +226,7 @@ export const CuratedModelCatalogue: readonly CatalogModel[] = [
     harness: 'antigravity',
     model: 'claude-opus-5-5',
     provider: 'anthropic',
+    family: 'opus',
     tier: 'flagship',
     supportsEffort: true,
     strengths: {
@@ -227,6 +241,7 @@ export const CuratedModelCatalogue: readonly CatalogModel[] = [
     harness: 'claude',
     model: 'sonnet',
     provider: 'anthropic',
+    family: 'sonnet',
     tier: 'standard',
     supportsEffort: true,
     strengths: {
@@ -241,6 +256,7 @@ export const CuratedModelCatalogue: readonly CatalogModel[] = [
     harness: 'opencode',
     model: 'deepseek-v4.1-flash',
     provider: 'deepseek',
+    family: 'deepseek-flash',
     tier: 'fast',
     supportsEffort: false,
     strengths: {
@@ -255,6 +271,7 @@ export const CuratedModelCatalogue: readonly CatalogModel[] = [
     harness: 'claude',
     model: 'haiku',
     provider: 'anthropic',
+    family: 'haiku',
     tier: 'fast',
     supportsEffort: true,
     strengths: {
@@ -277,11 +294,18 @@ const defaultCustomPriority = (tier: ModelTier): number => {
   }
 }
 
+/** Families kept for planning and review; building and releasing use them last. */
+const reservedFamilies: ReadonlySet<string> = new Set(['neon'])
+
+// A family name has no colon, so no custom model joins another's own family.
+const ownFamilyPrefix = 'custom:'
+
 const customEntryToCatalogModel = (entry: CustomModelEntry): CatalogModel => ({
   id: entry.id,
   harness: entry.harness,
   model: entry.model,
   provider: entry.provider,
+  family: entry.family ?? `${ownFamilyPrefix}${entry.id}`,
   tier: entry.tier,
   supportsEffort: entry.supportsEffort ?? true,
   strengths: {
@@ -382,6 +406,36 @@ export const providerOfChoice = (choice: AgentChoice, customModels?: readonly Cu
   }
 
   return 'other'
+}
+
+const baseModelName = (model: string): string => model.slice(model.lastIndexOf('/') + 1)
+
+const wordsOf = (name: string): readonly string[] => name.split(/[^a-z0-9]+/).filter(word => word.length > 0)
+
+/** The family of a launch choice, or of the model a Harness reported it ran; undefined when neither names a known one. */
+export const familyOfChoice = (choice: AgentChoice, customModels?: readonly CustomModelEntry[]): string | undefined => {
+  const harness = choice.harness?.trim().toLowerCase()
+  const model = choice.model?.trim().toLowerCase()
+
+  if (model === undefined || model.length === 0) return undefined
+
+  const catalogue = effectiveModelCatalogue(customModels)
+  const sameHarness = catalogue.filter(entry => entry.harness.toLowerCase() === harness)
+  const sameModel = (entry: CatalogModel) => baseModelName(entry.model.toLowerCase()) === baseModelName(model)
+
+  const known =
+    sameHarness.find(entry => entry.model.toLowerCase() === model) ??
+    sameHarness.find(sameModel) ??
+    catalogue.find(sameModel)
+
+  if (known !== undefined) return known.family
+
+  // A Harness reports a version or variant, such as `claude-opus-5-5`, for the model it was launched on.
+  const words = new Set(wordsOf(baseModelName(model)))
+
+  return catalogue
+    .map(entry => entry.family)
+    .find(family => !family.startsWith(ownFamilyPrefix) && wordsOf(family).every(word => words.has(word)))
 }
 
 const performancePathPattern =
@@ -621,13 +675,13 @@ const exactRoleByAgentId = new Map<string, RoutingRole>([
   ['fixer', 'implementer'],
   ['planner', 'planner'],
   ['architect', 'planner'],
-  ['designer', 'planner'],
-  ['pm', 'planner'],
-  ['product-manager', 'planner'],
+  ['designer', 'designer'],
+  ['pm', 'pm'],
+  ['product-manager', 'pm'],
   ['reviewer', 'reviewer'],
   ['code-reviewer', 'reviewer'],
   ['quality-reviewer', 'reviewer'],
-  ['plan-reviewer', 'reviewer'],
+  ['plan-reviewer', 'plan-reviewer'],
   ['security-reviewer', 'reviewer'],
   ['pr-reviewer', 'reviewer'],
   ['investigator', 'investigator'],
@@ -636,7 +690,7 @@ const exactRoleByAgentId = new Map<string, RoutingRole>([
   ['triager', 'investigator'],
   ['releaser', 'releaser'],
   ['deployer', 'releaser'],
-  ['shepherd', 'releaser'],
+  ['conductor', 'releaser'],
   ['researcher', 'researcher'],
   ['surveyor', 'researcher'],
   ['explorer', 'researcher'],
@@ -672,7 +726,7 @@ export const resolveRoutingRole = (agentId?: string, explicitRole?: RoutingRole)
 
   if (normalized.includes('investigat') || normalized.includes('debug')) return 'investigator'
 
-  if (normalized.includes('release') || normalized.includes('deploy') || normalized.includes('shepherd'))
+  if (normalized.includes('release') || normalized.includes('deploy') || normalized.includes('conductor'))
     return 'releaser'
 
   if (normalized.includes('research') || normalized.includes('survey')) return 'researcher'
@@ -740,9 +794,122 @@ const scoreCatalogModel = (
 ): number => {
   const tierScore = tierFitScore(entry.tier, effort, posture)
   const domainScore = entry.strengths.domains.includes(domain) ? (domain === 'general' ? 10 : 30) : 0
-  const roleScore = role !== 'general' && entry.strengths.roles.includes(role) ? (role === 'implementer' ? 25 : 35) : 0
+  const roleScore = role !== 'general' && entry.strengths.roles.includes(role) ? 35 : 0
 
   return tierScore + domainScore + roleScore
+}
+
+interface FamilyRanking {
+  /** Family order within a tier; any other family follows them. */
+  readonly families: readonly string[]
+  /** `by-posture` orders the tiers by posture and effort. */
+  readonly tiers: 'by-posture' | 'best-first' | 'flagship-only'
+  readonly reservedLast?: true
+}
+
+const buildingRanking: FamilyRanking = { families: ['opus', 'astra'], tiers: 'best-first', reservedLast: true }
+
+/** Roles ranked by family and tier; every other role is ranked by score. */
+const familyRankings: Readonly<Partial<Record<RoutingRole, FamilyRanking>>> = {
+  planner: { families: ['neon', 'opus', 'astra'], tiers: 'by-posture' },
+  pm: { families: ['opus', 'neon', 'astra'], tiers: 'by-posture' },
+  designer: { families: ['opus', 'astra', 'neon'], tiers: 'flagship-only' },
+  implementer: buildingRanking,
+  releaser: buildingRanking,
+  reviewer: { families: ['neon', 'astra', 'opus'], tiers: 'by-posture' },
+  'plan-reviewer': { families: ['astra', 'opus', 'neon'], tiers: 'by-posture' }
+}
+
+const rankByFamily = (
+  entries: readonly CatalogModel[],
+  ranking: FamilyRanking,
+  effort: AgentEffort | undefined,
+  posture: RoutingPosture
+): readonly CatalogModel[] => {
+  const groups = new Map<string, CatalogModel[]>()
+
+  for (const entry of entries) {
+    if (ranking.tiers === 'flagship-only' && entry.tier !== 'flagship') continue
+    const key = `${entry.tier}:${entry.family}`
+    const group = groups.get(key)
+
+    if (group === undefined) groups.set(key, [entry])
+    else group.push(entry)
+  }
+
+  const tierPlace = (tier: ModelTier) =>
+    ranking.tiers === 'by-posture' ? -tierFitScore(tier, effort, posture) : ModelTiers.indexOf(tier)
+
+  const familyPlace = (family: string) => {
+    const place = ranking.families.indexOf(family)
+
+    return place === -1 ? ranking.families.length : place
+  }
+
+  return [...groups.values()]
+    .flatMap(group => {
+      const models = group.toSorted((a, b) => b.priority - a.priority)
+      const first = models[0]
+
+      return first === undefined
+        ? []
+        : [
+            {
+              models,
+              reserved: ranking.reservedLast === true && reservedFamilies.has(first.family) ? 1 : 0,
+              tier: tierPlace(first.tier),
+              family: familyPlace(first.family),
+              priority: first.priority
+            }
+          ]
+    })
+    .toSorted((a, b) => a.reserved - b.reserved || a.tier - b.tier || a.family - b.family || b.priority - a.priority)
+    .flatMap(group => group.models)
+}
+
+const rankByScore = (
+  entries: readonly CatalogModel[],
+  role: RoutingRole,
+  domain: WorkDomain,
+  effort: AgentEffort | undefined,
+  posture: RoutingPosture
+): readonly CatalogModel[] =>
+  entries
+    .map((entry, index) => ({ entry, index, score: scoreCatalogModel(entry, role, domain, effort, posture) }))
+    .toSorted((a, b) => b.score - a.score || b.entry.priority - a.entry.priority || a.index - b.index)
+    .map(item => item.entry)
+
+/** Moves a vendor's models last within each tier, leaving every tier its places; undefined when no tier has another's. */
+const vendorLastInTier = (
+  ranked: readonly CatalogModel[],
+  vendor: ModelProvider
+): readonly CatalogModel[] | undefined => {
+  const tiers = ModelTiers.map(tier => {
+    const models = ranked.filter(entry => entry.tier === tier)
+    const others = models.filter(entry => entry.provider !== vendor)
+    const authors = models.filter(entry => entry.provider === vendor)
+
+    return { tier, avoided: others.length > 0 && authors.length > 0, models: [...others, ...authors] }
+  })
+
+  if (!tiers.some(({ avoided }) => avoided)) return undefined
+
+  return ranked.flatMap((entry, place) => {
+    const placeInTier = ranked.slice(0, place).filter(earlier => earlier.tier === entry.tier).length
+
+    return tiers.find(({ tier }) => tier === entry.tier)?.models.slice(placeInTier, placeInTier + 1) ?? []
+  })
+}
+
+const familyBehindOtherFlagships = (ranked: readonly CatalogModel[], family: string): readonly CatalogModel[] => {
+  const end = ranked.findLastIndex(entry => entry.tier === 'flagship' && entry.family !== family) + 1
+  const ahead = ranked.slice(0, end)
+
+  return [
+    ...ahead.filter(entry => entry.family !== family),
+    ...ahead.filter(entry => entry.family === family),
+    ...ranked.slice(end)
+  ]
 }
 
 const isModelDisabled = (entry: CatalogModel, disabledModels: ReadonlySet<string>): boolean =>
@@ -756,6 +923,23 @@ const withDefaultEffort = (choice: AgentChoice, effort: AgentEffort | undefined)
   ...(choice.effort !== undefined ? { effort: choice.effort } : effort === undefined ? undefined : { effort })
 })
 
+/** The role whose Workspace override also covers this one. */
+const coveringRole: Readonly<Partial<Record<RoutingRole, RoutingRole>>> = { pm: 'planner', 'plan-reviewer': 'reviewer' }
+
+const workspaceOverrideOf = (
+  overrides: WorkspaceModelRoutingPolicy['overrides'],
+  role: RoutingRole,
+  domain: WorkDomain
+) => {
+  const covering = coveringRole[role]
+
+  return (covering === undefined ? [role] : [role, covering])
+    .flatMap(covered => [overrides?.[`${covered}:${domain}`], overrides?.[covered]])
+    .find(choices => choices !== undefined && choices.length > 0)
+}
+
+const defaultEffortByRole: Readonly<Partial<Record<RoutingRole, AgentEffort>>> = { designer: 'high' }
+
 export interface RouteModelChoicesInput {
   readonly policy?: WorkspaceModelRoutingPolicy | undefined
   readonly role?: RoutingRole | undefined
@@ -766,12 +950,15 @@ export interface RouteModelChoicesInput {
   readonly stepOverride?: readonly AgentChoice[] | AgentChoice | undefined
   readonly kitAgent?: (AgentChoice & Pick<AgentFields, 'fallbacks' | 'role' | 'domain'>) | undefined
   readonly avoidProvider?: ModelProvider | undefined
+  /** The family that wrote the plan a `plan-reviewer` reviews. */
+  readonly avoidFamily?: string | undefined
   readonly domainContext?: InferWorkDomainInput | undefined
   /** Auto routing ranks only Harnesses that meet them; pinned and overridden choices are the caller's to check. */
   readonly needs?: StepNeeds | undefined
 }
 
 export interface RouteModelChoicesResult {
+  /** Empty when the role takes only flagships and the policy leaves none. */
   readonly choices: readonly AgentChoice[]
   readonly provenance: StepRoutingProvenance
 }
@@ -785,7 +972,7 @@ export const routeModelChoices = (input: RouteModelChoicesInput): RouteModelChoi
   const posture = policy.posture ?? defaultWorkspaceModelRoutingPolicy.posture
   const crossVendorReview = policy.crossVendorReview ?? defaultWorkspaceModelRoutingPolicy.crossVendorReview
   const role = resolveRoutingRole(input.agentId, input.role ?? input.kitAgent?.role)
-  const effort = input.effort ?? input.kitAgent?.effort
+  const effort = input.effort ?? input.kitAgent?.effort ?? defaultEffortByRole[role]
 
   const resolvedDomain: InferredWorkDomain =
     input.domain !== undefined
@@ -819,10 +1006,10 @@ export const routeModelChoices = (input: RouteModelChoicesInput): RouteModelChoi
     }
   }
 
-  // 2. Workspace explicit override (`<role>:<domain>` before `<role>`)
-  const workspaceOverride = policy.overrides?.[`${role}:${resolvedDomain.domain}`] ?? policy.overrides?.[role]
+  // 2. Workspace explicit override (`<role>:<domain>` before `<role>`, then those of the role that covers it)
+  const workspaceOverride = workspaceOverrideOf(policy.overrides, role, resolvedDomain.domain)
 
-  if (workspaceOverride !== undefined && workspaceOverride.length > 0) {
+  if (workspaceOverride !== undefined) {
     return {
       choices: workspaceOverride.map(choice => withDefaultEffort(choice, effort)),
       provenance: { ...baseProvenance, source: 'workspace-override' }
@@ -845,22 +1032,21 @@ export const routeModelChoices = (input: RouteModelChoicesInput): RouteModelChoi
   const disabledModels = new Set(policy.disabledModels ?? [])
   const catalogue = effectiveModelCatalogue(policy.customModels)
 
-  const candidates = catalogue
-    .filter(
-      entry =>
-        !disabledHarnesses.has(entry.harness) &&
-        !isModelDisabled(entry, disabledModels) &&
-        harnessMeets(entry.harness, input.needs ?? {})
-    )
-    .map((entry, index) => ({
-      entry,
-      index,
-      score: scoreCatalogModel(entry, role, resolvedDomain.domain, effort, posture)
-    }))
-    .toSorted((a, b) => b.score - a.score || b.entry.priority - a.entry.priority || a.index - b.index)
-    .map(item => item.entry)
+  const enabled = catalogue.filter(
+    entry =>
+      !disabledHarnesses.has(entry.harness) &&
+      !isModelDisabled(entry, disabledModels) &&
+      harnessMeets(entry.harness, input.needs ?? {})
+  )
 
-  if (candidates.length === 0) {
+  const ranking = familyRankings[role]
+
+  const ranked =
+    ranking === undefined
+      ? rankByScore(enabled, role, resolvedDomain.domain, effort, posture)
+      : rankByFamily(enabled, ranking, effort, posture)
+
+  if (ranked.length === 0 && ranking?.tiers !== 'flagship-only') {
     // 5. Safety net fallback
     return {
       choices: [effort === undefined ? {} : { effort }],
@@ -868,23 +1054,18 @@ export const routeModelChoices = (input: RouteModelChoicesInput): RouteModelChoi
     }
   }
 
-  let ordered = candidates
-  let crossVendorAvoided: ModelProvider | undefined
+  const avoidedVendor =
+    crossVendorReview && (role === 'reviewer' || role === 'judge') && input.avoidProvider !== 'other'
+      ? input.avoidProvider
+      : undefined
 
-  if (
-    crossVendorReview &&
-    (role === 'reviewer' || role === 'judge') &&
-    input.avoidProvider !== undefined &&
-    input.avoidProvider !== 'other'
-  ) {
-    const otherProviders = candidates.filter(entry => entry.provider !== input.avoidProvider)
-    const avoidedProviders = candidates.filter(entry => entry.provider === input.avoidProvider)
+  const crossVendor = avoidedVendor === undefined ? undefined : vendorLastInTier(ranked, avoidedVendor)
+  const crossVendorAvoided = crossVendor === undefined ? undefined : avoidedVendor
 
-    if (otherProviders.length > 0) {
-      ordered = [...otherProviders, ...avoidedProviders]
-      crossVendorAvoided = input.avoidProvider
-    }
-  }
+  const ordered =
+    role === 'plan-reviewer' && input.avoidFamily !== undefined
+      ? familyBehindOtherFlagships(ranked, input.avoidFamily)
+      : (crossVendor ?? ranked)
 
   const choices: AgentChoice[] = ordered.map(entry => ({
     harness: entry.harness,

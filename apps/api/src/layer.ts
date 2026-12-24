@@ -262,7 +262,15 @@ const FollowingServiceAppLive = FollowingServiceLive.pipe(
 )
 
 const ContextPackServiceAppLive = ContextPackServiceLive.pipe(
-  Layer.provide(Layer.mergeAll(InfraLive, AuditServiceAppLive, WorkspaceAccessAppLive, LiveEventServiceAppLive))
+  Layer.provide(
+    Layer.mergeAll(
+      InfraLive,
+      AuditServiceAppLive,
+      WorkspaceAccessAppLive,
+      LiveEventServiceAppLive,
+      ForgeContentAccessLive.pipe(Layer.provide(WorkspaceAccessAppLive))
+    )
+  )
 )
 
 const SessionServiceAppLive = SessionServiceLive.pipe(

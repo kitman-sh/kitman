@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261028130000_agent_step_work_units'
 
 contract('Agent Step Work Units migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('gives every program StepAttempt a Work Unit of its id that holds its lease, and others none', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

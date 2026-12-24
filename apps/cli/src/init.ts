@@ -555,9 +555,6 @@ const verificationStep = (
 
     for (const entry of draft.entries) yield* Console.log(`  ${entry.name}: ${entry.command} (${entry.source})`)
 
-    for (const name of draft.leftOut)
-      yield* Console.log(`  ${name}: approved in Kitman, left out; declare it in ${repositoryConfigFile} yourself`)
-
     if (!(yield* confirm(`Write ${repositoryConfigFile} with these`, true)))
       return yield* reportApproved(`${repositoryConfigFile} not written; `)
 
@@ -669,10 +666,7 @@ const block = (key: string, entries: readonly DraftEntry[]) =>
         ].join('\n')
       ]
 
-/**
- * A `kitman.config.ts` declaring the detected checks and what Kitman approved, which a committed config replaces. An
- * approved `start` command is left out, as the config needs its URL.
- */
+/** A config declaring detected checks and approved checks and commands. */
 const repositoryConfigDraft = (
   detected: readonly {
     readonly name: string
@@ -684,7 +678,6 @@ const repositoryConfigDraft = (
 ) => {
   const checks: DraftEntry[] = []
   const commands: DraftEntry[] = []
-  const leftOut: string[] = []
 
   for (const item of approved)
     if (item.kind !== 'command')
@@ -698,7 +691,6 @@ const repositoryConfigDraft = (
           readsTarget: item.readsTarget
         })
       })
-    else if (item.name === 'start') leftOut.push(item.name)
     else
       commands.push({
         name: item.name,
@@ -726,7 +718,7 @@ const repositoryConfigDraft = (
     ''
   ].join('\n')
 
-  return { text, entries: [...checks, ...commands], leftOut }
+  return { text, entries: [...checks, ...commands] }
 }
 
 const systemdUnit = (spec: RunnerServiceSpec) =>

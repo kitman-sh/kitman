@@ -327,7 +327,7 @@ const partialReasonOf = (tx: Transaction, run: RunRow) =>
       : `${reason.slice(0, partialReasonMaxLength - 1).trimEnd()}…`
   })
 
-/** The purposes of the Task's other Runs, such as a Shepherd a PM started for it. */
+/** The purposes of the Task's other Runs, such as a Conductor a PM started for it. */
 const taskRunPurposesOf = (tx: Transaction, run: RunRow) =>
   run.taskId === null
     ? Effect.succeed([])
