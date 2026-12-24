@@ -245,6 +245,129 @@ describe('agentStepExecutor', () => {
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
+  it.live('asks for access by its Work Unit: to fetch for its checkout, to push for a checkpoint and its work', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints, sessionUpdate } = yield* kitman
+      const asked: string[] = []
+      const step = work(origin)
+
+      const attempt = (unit: AgentStepWorkUnit, rootDir: string) => {
+        let done = false
+
+        return agentStepExecutor({
+          rootDir,
+          checkpoints,
+          heartbeat: () => Effect.sync(() => ({ settled: false, outputSubmitted: done })),
+          forgeAccess: ({ id, lease }, purpose) =>
+            Effect.sync(() => {
+              asked.push(`${id} ${lease.leaseId} ${purpose}`)
+
+              return undefined
+            }),
+          runAgent: (_work, worktree) =>
+            Effect.gen(function* () {
+              yield* fs.writeFileString(`${worktree}/WORK.md`, 'half done\n')
+
+              if (unit.checkout === 'write') yield* sessionUpdate
+              done = true
+
+              return { status: 'finished' as const }
+            })
+        })(unit)
+      }
+
+      yield* attempt(step, yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }))
+      expect([...new Set(asked)]).toEqual(['attempt-1 lease-1 fetch', 'attempt-1 lease-1 push'])
+      // The checkpoint's push and the work's.
+      expect(asked.filter(entry => entry.endsWith('push')).length).toBeGreaterThanOrEqual(2)
+
+      asked.length = 0
+      yield* attempt(
+        { ...step, id: 'attempt-2', checkout: 'read' },
+        yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      )
+      expect([...new Set(asked)]).toEqual(['attempt-2 lease-1 fetch'])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.effect("never pushes with its own git auth what Kitman refused, and does when Kitman can't be reached", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+
+      const pushedAfter = (failure: Error) =>
+        Effect.gen(function* () {
+          const origin = yield* forge
+
+          const outcome = yield* agentStepExecutor({
+            rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }),
+            heartbeat: () => Effect.succeed(submitted),
+            forgeAccess: (_work, purpose) => (purpose === 'push' ? Effect.fail(failure) : Effect.undefined),
+            runAgent: (_work, worktree) =>
+              fs.writeFileString(`${worktree}/PLAN.md`, 'the plan\n').pipe(Effect.as({ status: 'finished' as const }))
+          })(work(origin)).pipe(Effect.exit)
+
+          const branches = yield* runCommand('git', ['-C', origin, 'branch', '--list', 'kitman/run/run-1'])
+
+          return { succeeded: Exit.isSuccess(outcome), pushed: branches.trim() !== '' }
+        })
+
+      const refused = { succeeded: false, pushed: false }
+
+      expect(yield* pushedAfter(new LeaseFault({ message: 'Not held', code: 'stale_lease' }))).toEqual(refused)
+      expect(yield* pushedAfter(new LeaseFault({ message: 'Read checkout', code: 'capability_denied' }))).toEqual(
+        refused
+      )
+      expect(yield* pushedAfter(new TestFailure({ message: 'The API is restarting' }))).toEqual({
+        succeeded: true,
+        pushed: true
+      })
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('takes back a checkpoint whose lease was lost before Kitman recorded it, asking for no more access', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints } = yield* kitman
+      const lost = new LeaseFault({ message: 'Not held', code: 'stale_lease' })
+      const updates = yield* Queue.unbounded<void>()
+      let held = true
+      let saves = 0
+
+      yield* agentStepExecutor({
+        rootDir: yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' }),
+        checkpoints: {
+          ...checkpoints,
+          sessionUpdated: () => Queue.take(updates),
+          save: () =>
+            Effect.suspend(() => {
+              held = false
+              saves += 1
+
+              return Effect.fail(lost)
+            })
+        },
+        heartbeat: () => Effect.succeed({ settled: false }),
+        forgeAccess: () => Effect.suspend(() => (held ? Effect.undefined : Effect.fail(lost))),
+        runAgent: (_work, worktree) =>
+          Effect.gen(function* () {
+            yield* fs.writeFileString(`${worktree}/WORK.md`, 'half done\n')
+            yield* Queue.offer(updates, undefined)
+            yield* Effect.sync(() => saves).pipe(
+              Effect.repeat({ until: count => count > 0, schedule: Schedule.spaced('20 millis') })
+            )
+
+            return { status: 'finished' as const }
+          })
+      })(work(origin)).pipe(Effect.exit)
+
+      expect(saves).toBeGreaterThan(0)
+      expect(yield* runCommand('git', ['-C', origin, 'for-each-ref', 'refs/kitman'])).toBe('')
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
   it.effect('leaves out the empty files srt leaves at the worktree root for its masks', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem

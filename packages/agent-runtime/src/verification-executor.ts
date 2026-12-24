@@ -62,13 +62,14 @@ import type { RunnerRpcClient } from '@kitman/live/rpc/runner-client'
 import {
   BranchConflict,
   pushWork,
+  workUnitCredentials,
   unfetchable,
   repositoryClone,
   runChange,
   runCheckouts,
   holdProfileConstraints,
   type AfterMergeRun,
-  type GitCredentials,
+  type ForgeAccess,
   type RunCheckouts
 } from './agent-step-executor'
 import { requireSecretHosts, secretReferences, stepSecretRegistry, type StepSecretRegistry } from './step-secrets'
@@ -1981,7 +1982,7 @@ const checkoutWithTags = (work: VerificationWorkUnit, checkouts: ReturnType<type
       'git',
       ['-C', checkout, 'fetch', '--quiet', '--force', '--prune', 'origin', '+refs/tags/*:refs/tags/*'],
       {
-        env: yield* checkouts.transferEnv(work.repoBinding),
+        env: yield* checkouts.transferEnv(work.repoBinding, 'fetch'),
         timeout: '5 minutes'
       }
     )
@@ -2440,7 +2441,7 @@ const pushCommandChange = (checkouts: RunCheckouts, work: VerificationWorkUnit, 
 
     if (!changed) return undefined
 
-    return yield* pushWork(worktree, branch, work.stepKey, true, yield* checkouts.transferEnv(work.repoBinding))
+    return yield* pushWork(worktree, branch, work.stepKey, true, yield* checkouts.transferEnv(work.repoBinding, 'push'))
   })
 
 const treeOf = (worktree: string) =>
@@ -2563,7 +2564,7 @@ export const verificationExecutor =
     ) => Effect.Effect<readonly KnownEvidence[], Error>
     readonly sandbox?: VerificationSandbox
     readonly runFiles?: { readonly client: CheckRunFiles; readonly storage: HttpClient.HttpClient }
-    readonly gitCredentials?: GitCredentials
+    readonly forgeAccess?: ForgeAccess
     /** Starts the Postgres a repository's checks may declare they need. */
     readonly postgres?: StartCheckPostgres
     /** Starts a pipeline check's own Docker daemon. */
@@ -2623,7 +2624,7 @@ export const verificationExecutor =
           input.reapProcesses
         )
 
-      const checkouts = runCheckouts(input.rootDir, input.gitCredentials)
+      const checkouts = runCheckouts(input.rootDir, workUnitCredentials(input.forgeAccess, work))
 
       if (work.resolve !== undefined) return yield* resolveRevisions(work, work.resolve.revisions, checkouts)
 

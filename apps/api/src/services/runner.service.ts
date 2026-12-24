@@ -66,6 +66,8 @@ import {
   findForbiddenRunnerCapabilitiesPath,
   matchRunnerReplicaForWork,
   matchRunnerToAgentEnvironment,
+  redactCredentials,
+  type ForgeAccessPurpose,
   type HeldConstraints,
   type ProfileChecks,
   type ProfileConstraints,
@@ -574,6 +576,12 @@ export interface RunnerServiceValue {
     runnerId: string,
     lease: ProgramLease
   ) => Effect.Effect<ResumedCheckpoint | undefined, Error>
+  /** A git credential for the repository of a Work Unit the Runner holds, for `purpose` alone; a refusal is audited. */
+  readonly forgeAccess?: (
+    actor: ActorContext,
+    runnerId: string,
+    request: { readonly lease: ProgramLease; readonly purpose: ForgeAccessPurpose }
+  ) => Effect.Effect<{ readonly username: string; readonly password: string } | undefined, Error>
   /** A short-lived git credential for a RepoBinding the Runner serves, from its Workspace's ForgeConnection. */
   readonly gitCredential?: (
     actor: ActorContext,
@@ -2838,6 +2846,51 @@ export const RunnerServiceLive = Layer.effect(
         return [...own, ...(yield* attachedTeamIds(runner))]
       })
 
+    /** The binding's git credential from its Workspace's ForgeConnection, narrowed to `purpose` where the forge can. */
+    const bindingCredential = (binding: typeof repoBindings.$inferSelect, purpose?: ForgeAccessPurpose) =>
+      Effect.gen(function* () {
+        if (forgeConnections === undefined) return undefined
+        const connection = yield* bindingForgeConnection(db, binding)
+
+        if (connection === undefined) return undefined
+
+        const access = yield* forgeConnections.access(
+          connection,
+          purpose === undefined
+            ? undefined
+            : { owner: binding.owner, name: binding.name, contents: purpose === 'push' ? 'write' : 'read' }
+        )
+
+        // GitHub takes an installation token as the password of `x-access-token`, GitLab an OAuth token of `oauth2`.
+        return { username: binding.provider === 'github' ? 'x-access-token' : 'oauth2', password: access.token }
+      })
+
+    /** Audited in the Run's Workspace when the Runner works there, else in the Runner's own. */
+    const auditForgeRefusal = (
+      actor: ActorContext,
+      runner: RunnerRow,
+      refused: { readonly workUnitId: string; readonly purpose: ForgeAccessPurpose; readonly refusal: Error }
+    ) =>
+      Effect.gen(function* () {
+        const unit = yield* workUnitOf(refused.workUnitId)
+        const served = unit !== undefined && (yield* servesWorkspace(runner, unit.runWorkspaceId))
+
+        yield* recordAuditEvent(db, {
+          actor: auditActor(actor),
+          workspaceId: served ? unit.runWorkspaceId : runner.workspaceId,
+          action: 'forge_access_refused',
+          entityType: 'runner',
+          entityId: runner.id,
+          metadata: {
+            runnerId: runner.id,
+            // The Runner's own text: a credential in it would keep the refusal out of the audit log.
+            workUnitId: redactCredentials(refused.workUnitId).slice(0, 240),
+            purpose: refused.purpose,
+            reason: 'code' in refused.refusal ? String(refused.refusal.code) : 'refused'
+          }
+        })
+      })
+
     const authorizedProgramLease = (caller: ProgramCaller, runnerId: string, lease: ProgramLease) =>
       Effect.gen(function* () {
         if (programs === undefined) return yield* new BadRequestError('Program Runs are not available')
@@ -5053,7 +5106,6 @@ export const RunnerServiceLive = Layer.effect(
         }),
       gitCredential: (actor, runnerId, repoBindingId) =>
         Effect.gen(function* () {
-          if (forgeConnections === undefined) return undefined
           const runner = yield* findRunner(runnerId)
           yield* requireRunnerCredential(actor, runner)
 
@@ -5067,13 +5119,27 @@ export const RunnerServiceLive = Layer.effect(
           )
             return yield* new NotFoundError('RepoBinding not found')
 
-          const connection = yield* bindingForgeConnection(db, binding)
+          return yield* bindingCredential(binding)
+        }),
+      forgeAccess: (actor, runnerId, { lease, purpose }) =>
+        Effect.gen(function* () {
+          if (programs === undefined) return yield* new BadRequestError('Program Runs are not available')
+          const runner = yield* findRunner(runnerId)
 
-          if (connection === undefined) return undefined
-          const access = yield* forgeConnections.access(connection)
+          const binding = yield* Effect.gen(function* () {
+            yield* requireRunnerCredential(actor, runner)
+            yield* requireLiveReplicaForLease(runner, lease.runnerReplicaId)
 
-          // GitHub takes an installation token as the password of `x-access-token`, GitLab an OAuth token of `oauth2`.
-          return { username: binding.provider === 'github' ? 'x-access-token' : 'oauth2', password: access.token }
+            return yield* programs.leasedRepository({ ...lease, leaseOwnerId: runner.id }, purpose)
+          }).pipe(
+            Effect.tapError(refusal =>
+              errorStatus(refusal) >= 500
+                ? Effect.void
+                : auditForgeRefusal(actor, runner, { workUnitId: lease.workUnitId, purpose, refusal })
+            )
+          )
+
+          return yield* bindingCredential(binding, purpose)
         }),
       settledCheckpoints: (actor, runnerId) =>
         Effect.gen(function* () {

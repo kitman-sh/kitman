@@ -1189,6 +1189,7 @@ const fakeRunnerRpc = (
       resumeCheckpoint: () => Effect.undefined,
       settledCheckpoints: Effect.succeed([]),
       forgetCheckpoints: () => Effect.void,
+      forgeAccess: () => Effect.undefined,
       gitCredential: () => Effect.undefined,
       listen
     }
@@ -2534,9 +2535,9 @@ describe('the active Work Units a replica reports', () => {
                 return workUnit === undefined ? Effect.never : Effect.succeed({ workUnit })
               }),
             // Both stay in their clone, so both run for the rest of the test.
-            gitCredential: repoBindingId =>
+            forgeAccess: ({ lease }) =>
               Effect.andThen(
-                Effect.sync(() => cloning.add(repoBindingId)),
+                Effect.sync(() => cloning.add(lease.workUnitId)),
                 Effect.never
               )
           }))
@@ -2562,7 +2563,7 @@ describe('the active Work Units a replica reports', () => {
 
         yield* Fiber.interrupt(runner)
 
-        expect([...cloning].toSorted()).toEqual(['repo-check', 'repo-pin'])
+        expect([...cloning].toSorted()).toEqual(['check', 'pin'])
         expect(reports().length).toBeGreaterThan(before)
         expect(reports().at(-1)?.body).toMatchObject({
           capacity: { maxConcurrentRuns: 1 },

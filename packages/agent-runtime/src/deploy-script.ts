@@ -109,7 +109,7 @@ export const deployTag = (
 
       yield* Effect.ignore(
         runCommand('git', ['-C', checkout, 'fetch', '--quiet', 'origin', `+${tagRef}:${tagRef}`], {
-          env: yield* checkouts.transferEnv(work.repoBinding),
+          env: yield* checkouts.transferEnv(work.repoBinding, 'fetch'),
           timeout: '5 minutes'
         })
       )

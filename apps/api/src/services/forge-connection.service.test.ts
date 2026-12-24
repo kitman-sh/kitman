@@ -1,3 +1,4 @@
+import { decodeJsonStringSync } from '@kitman/core/json'
 import { toDate, toIso } from '@kitman/core/time'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
@@ -578,6 +579,74 @@ describe('forgeProviderAccess', () => {
 
       yield* forgeProviderAccess(connection('integration-kept', 'iv-2'), credentials).pipe(fetcher.provide)
       expect(fetcher.calls).toHaveLength(2)
+    })
+  )
+
+  it.effect("asks GitHub for one repository and only the purpose's permission, and keeps each token apart", () =>
+    Effect.gen(function* () {
+      const credentials = { privateKey: yield* privateKey }
+      const row = connection('integration-narrowed', 'iv-1')
+      let minted = 0
+
+      const fetcher = withFakeFetch(() =>
+        Response.json({
+          token: `token-${++minted}`,
+          permissions: {},
+          repositories: [{ full_name: 'Acme/platform' }],
+          expires_at: '1970-01-01T01:00:00Z'
+        })
+      )
+
+      const tokenFor = (repository?: Parameters<typeof forgeProviderAccess>[2]) =>
+        forgeProviderAccess(row, credentials, repository).pipe(
+          fetcher.provide,
+          Effect.map(access => access.token)
+        )
+
+      const read = { owner: 'acme', name: 'platform', contents: 'read' } as const
+      const write = { ...read, contents: 'write' } as const
+
+      expect([yield* tokenFor(read), yield* tokenFor(write), yield* tokenFor()]).toEqual([
+        'token-1',
+        'token-2',
+        'token-3'
+      ])
+      expect([yield* tokenFor(read), yield* tokenFor(write)]).toEqual(['token-1', 'token-2'])
+
+      const bodies = fetcher.calls.map(({ init }) =>
+        init?.body instanceof Uint8Array ? decodeJsonStringSync(new TextDecoder().decode(init.body)) : undefined
+      )
+
+      expect(bodies).toEqual([
+        { repositories: ['platform'], permissions: { contents: 'read' } },
+        { repositories: ['platform'], permissions: { contents: 'write' } },
+        undefined
+      ])
+
+      yield* TestClock.adjust('54 minutes')
+      expect(yield* tokenFor(read)).toBe('token-1')
+      yield* TestClock.adjust('1 minute')
+      expect(yield* tokenFor(read)).toBe('token-4')
+    })
+  )
+
+  it.effect("refuses a token for another account's repository of the same name", () =>
+    Effect.gen(function* () {
+      const credentials = { privateKey: yield* privateKey }
+
+      const fetcher = withFakeFetch(() =>
+        Response.json({ token: 'theirs', permissions: {}, repositories: [{ full_name: 'other/platform' }] })
+      )
+
+      const failure = yield* Effect.flip(
+        forgeProviderAccess(connection('integration-other', 'iv-1'), credentials, {
+          owner: 'acme',
+          name: 'platform',
+          contents: 'read'
+        }).pipe(fetcher.provide)
+      )
+
+      expect(failure.message).toContain('acme/platform')
     })
   )
 

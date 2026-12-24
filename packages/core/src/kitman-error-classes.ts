@@ -72,6 +72,7 @@ export const kitmanErrorClasses = [
   'ExternalEffectInvariantError',
   'FeedbackIntakeRefused',
   'FeedbackRefused',
+  'ForgeAccessRefused',
   'ForgeProviderError',
   'ForgeUnreachable',
   'FreeTextCompared',

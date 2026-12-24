@@ -58,6 +58,11 @@ export const WorkUnitLeaseInput = Schema.Struct({
   capacitySlot: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))
 })
 
+/** What a Runner asks a forge credential for: `push` only for a Work Unit with a write checkout. */
+export const ForgeAccessPurpose = Schema.Literals(['fetch', 'push'])
+
+export type ForgeAccessPurpose = (typeof ForgeAccessPurpose)['Type']
+
 const WorkUnitStatus = Schema.Union([
   Schema.Literal('pending'),
   Schema.Literal('claimed'),

@@ -8,6 +8,7 @@ import {
   DeployStatus,
   DeployTargetName,
   DeployTargetRunning,
+  ForgeAccessPurpose,
   MeasurePlan,
   QuestionEvidence,
   ResolveSpec,
@@ -165,6 +166,9 @@ export const SuggestedVerification = Schema.Struct({
   workingDirectory: Schema.optional(Schema.String)
 })
 
+/** Basic credentials for git over HTTPS. */
+const GitCredential = Schema.Struct({ username: Schema.String, password: Schema.String })
+
 export const ProgramOutcome = Schema.Union([
   Schema.Struct({ status: Schema.Literal('completed'), output: Schema.Json }),
   Schema.Struct({ status: Schema.Literal('failed'), failureSummary: Schema.String })
@@ -259,12 +263,21 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
     error: RunnerRpcError
   }),
   /**
-   * A short-lived credential from the Workspace's ForgeConnection for git transfers of a RepoBinding the Runner
-   * serves; none when no connection reaches the binding's host, and the Runner's own git auth is used.
+   * A short-lived credential for git transfers of the repository of a Work Unit the Runner holds, with no more access
+   * than `purpose` needs; none when no connection reaches the repository's host, and the Runner's own git auth is used.
+   */
+  Rpc.make('ForgeAccess', {
+    payload: { lease: ProgramLease, purpose: ForgeAccessPurpose },
+    success: Schema.UndefinedOr(GitCredential),
+    error: RunnerRpcError
+  }),
+  /**
+   * As `ForgeAccess`, for a RepoBinding the Runner serves: for transfers that belong to no Work Unit, and for Runners
+   * older than `ForgeAccess`.
    */
   Rpc.make('GitCredential', {
     payload: { repoBindingId: Schema.String },
-    success: Schema.UndefinedOr(Schema.Struct({ username: Schema.String, password: Schema.String })),
+    success: Schema.UndefinedOr(GitCredential),
     error: RunnerRpcError
   }),
   /** A Loop bundle by digest; the Runner checks its bytes hash to the digest before loading it. */
