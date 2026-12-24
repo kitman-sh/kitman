@@ -64,6 +64,8 @@ export * from './check-docker'
 
 export * from './check-postgres'
 
+export * from './process-identity'
+
 export * from './herdr-capabilities'
 
 export * from './harness-detection'
@@ -75,6 +77,8 @@ export * from './materialization-plan'
 export { withSourceResolutionCache } from './source-resolver'
 
 export * from './runner-replica'
+
+export * from './claim-watch'
 
 export * from './runner-environment'
 
@@ -89,6 +93,10 @@ export * from './loop-bundles'
 export * from './program-process'
 
 export * from './agent-step-executor'
+
+export * from './step-surfaces'
+
+export * from './capture-executor'
 
 export * from './changed-checks'
 

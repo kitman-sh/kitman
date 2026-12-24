@@ -104,7 +104,7 @@ export const formatWorkspaceModelRouting = (routing: WorkspaceModelRouting): str
     role: cell.role,
     domain: cell.domain,
     primary: cell.choices.length === 0 ? 'none' : formatChoice(cell.primary),
-    fallbacks: cell.choices.length > 1 ? cell.choices.slice(1, 4).map(formatChoice).join(' -> ') : '-',
+    fallbacks: cell.choices.length > 1 ? cell.choices.slice(1).map(formatChoice).join(' -> ') : '-',
     availability: cell.availability
   }))
 

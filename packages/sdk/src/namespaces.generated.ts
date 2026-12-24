@@ -150,6 +150,7 @@ export interface KitmanSdkNamespaces {
     readonly update: ClientMethod<'updateMission'>
     readonly delete: ClientMethod<'deleteMission'>
     readonly progress: ClientMethod<'getMissionProgress'>
+    readonly activity: ClientMethod<'listMissionActivity'>
     readonly release: ClientMethod<'releaseMission'>
     readonly tasks: ClientMethod<'listMissionTasks'>
     readonly updates: {
@@ -285,6 +286,7 @@ export interface KitmanSdkNamespaces {
     readonly setWhen: ClientMethod<'setLoopWhenClause'>
     readonly automaticStarts: ClientMethod<'listAutomaticStarts'>
   }
+  readonly schedules: { readonly setEnabled: ClientMethod<'setScheduleVersionEnabled'>; readonly listUnbound: ClientMethod<'listUnboundSchedules'> }
   readonly agents: { readonly listPrograms: ClientMethod<'listProgramAgents'> }
   readonly proposals: { readonly list: ClientMethod<'listProposals'>; readonly listWorkspace: ClientMethod<'listWorkspaceProposals'>; readonly get: ClientMethod<'getProposal'>; readonly apply: ClientMethod<'applyProposal'>; readonly listMission: ClientMethod<'listMissionProposals'>; readonly proposeMission: ClientMethod<'proposeMission'>; readonly approve: ClientMethod<'approveProposal'>; readonly reject: ClientMethod<'rejectProposal'> }
   readonly decisions: { readonly list: ClientMethod<'listDecisions'>; readonly get: ClientMethod<'getDecision'>; readonly move: ClientMethod<'moveDecision'> }
@@ -339,6 +341,7 @@ export interface KitmanSdkNamespaces {
   }
   readonly runners: {
     readonly list: ClientMethod<'listRunners'>
+    readonly summary: ClientMethod<'getRunnerSummary'>
     readonly activity: ClientMethod<'listRunnerActivity'>
     readonly listForeground: ClientMethod<'listForegroundRunners'>
     readonly rescope: ClientMethod<'rescopeRunner'>
@@ -373,6 +376,7 @@ export interface KitmanSdkNamespaces {
   readonly tasks: {
     readonly list: ClientMethod<'listTasks'>
     readonly get: ClientMethod<'getTask'>
+    readonly getEvidence: ClientMethod<'getTaskEvidence'>
     readonly listStepAttempts: ClientMethod<'listTaskStepAttempts'>
     readonly listQuestions: ClientMethod<'listQuestions'>
     readonly answerQuestion: ClientMethod<'answerQuestion'>

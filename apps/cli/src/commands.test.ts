@@ -1442,6 +1442,40 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('release sets a Team to release once its line drains, with the longest a merge waits', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const updates: unknown[] = []
+
+        const fetch = fakeFetch((input, init) => {
+          if (input.toString().endsWith('/v1/workspaces/ws-2/teams'))
+            return Response.json({ items: [teamItem('team-1', 'PLT', 'Platform')] })
+
+          updates.push(withBody(init)?.body)
+
+          return Response.json({
+            trigger: 'drain',
+            resolved: { trigger: 'drain', layer: 'team' },
+            maxWaitMinutes: 45
+          })
+        })
+
+        const release = (...args: readonly string[]) =>
+          run(['release', 'team', 'plt', ...args, '--api-url', 'https://api.kitman.test'], fetch)
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* release('drain', '--max-wait', '45')
+
+        const refused = yield* Effect.flip(release('merge', '--max-wait', '45'))
+
+        expect(updates).toEqual([{ trigger: 'drain', maxWaitMinutes: 45 }])
+        expect(yield* logged).toContain('PLT releases once its line of merges drains; a merge waits 45 minutes at most')
+        expect(refused).toMatchObject({ message: '--max-wait is for the drain trigger' })
+      })
+    )
+  )
+
   it.live('release sets a Team to release only when a person, a Schedule or a Loop starts it', () =>
     cliTest(() =>
       Effect.gen(function* () {
@@ -1799,6 +1833,100 @@ describe('CLI commands', () => {
         expect(yield* logged).toContain(
           '2026-11-20T10:00:00.000Z  production  v1.3.0  rolled_back  acme/platform  abcdef123456  by Run run-9  Health check failed'
         )
+      })
+    )
+  )
+
+  it.live('release status shows what waits in each repository and how to release it, and --json the read itself', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const requests: string[] = []
+        const missions = [{ id: 'mission-1', name: 'Launch' }]
+
+        const row = {
+          changeRequests: [],
+          latestReleaseHidden: false,
+          truncated: false,
+          missions: []
+        }
+
+        const statuses = {
+          items: [
+            {
+              ...row,
+              repoBindingId: 'repo-1',
+              repository: 'acme/docs',
+              latestRelease: {
+                id: 'release-1',
+                tag: 'v1.0.0',
+                version: '1.0.0',
+                publishedAt: '2026-11-20T10:00:00.000Z'
+              },
+              projectedStatus: {
+                entity: 'repository',
+                kind: 'up-to-date',
+                role: 'success',
+                word: 'Up to date',
+                since: '2026-11-20T10:00:00.000Z',
+                facts: { changesWaiting: 0 }
+              }
+            },
+            {
+              ...row,
+              repoBindingId: 'repo-2',
+              repository: 'acme/platform',
+              missions,
+              projectedStatus: {
+                entity: 'repository',
+                kind: 'never-released',
+                role: 'stopped',
+                word: 'Never released',
+                reason: '6 changes waiting',
+                since: null,
+                action: { kind: 'release-now', repoBindingId: 'repo-2', missions },
+                facts: { changesWaiting: 6 }
+              }
+            },
+            {
+              ...row,
+              latestReleaseHidden: true,
+              repoBindingId: 'repo-3',
+              repository: 'acme/vault',
+              projectedStatus: {
+                entity: 'repository',
+                kind: 'up-to-date',
+                role: 'success',
+                word: 'Up to date',
+                since: '2026-11-20T10:00:00.000Z',
+                facts: { changesWaiting: 0 }
+              }
+            }
+          ]
+        }
+
+        const fetch = fakeFetch(input => {
+          requests.push(input.toString())
+
+          return Response.json(statuses)
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+        yield* run(['release', 'status', '--api-url', 'https://api.kitman.test'], fetch)
+
+        expect(requests).toEqual(['https://api.kitman.test/v1/workspaces/ws-2/release-statuses'])
+        const printed = yield* logged
+
+        expect(printed.trimEnd().split('\n')).toEqual([
+          'acme/docs  Up to date  latest v1.0.0 published 2026-11-20T10:00:00.000Z',
+          'acme/platform  Never released  6 changes waiting',
+          '  Missions: Launch',
+          "  Release Launch now: kitman mission release mission-1 --repository 'acme/platform'",
+          'acme/vault  Up to date  latest is a Release you may not see'
+        ])
+
+        yield* run(['release', 'status', '--json', '--api-url', 'https://api.kitman.test'], fetch)
+        expect(decodeJsonStringSync((yield* logged).slice(printed.length))).toEqual(statuses)
       })
     )
   )
@@ -2788,13 +2916,69 @@ describe('CLI commands', () => {
     )
   )
 
+  it.live('runner list, show and rescope give each projected status whole in JSON, and leave it out of the table', () =>
+    cliTest(() =>
+      Effect.gen(function* () {
+        const projectedStatus = {
+          entity: 'runner',
+          kind: 'slowed',
+          role: 'warning',
+          word: 'Slowed',
+          reason: 'Other processes use 89% of the CPU',
+          since: null,
+          action: { kind: 'see-load' },
+          facts: { openProblems: 1, otherProcessesCpuPercent: 89 }
+        }
+
+        const slowed = { ...runner(), projectedStatus }
+
+        const fetch = fakeFetch(input => {
+          const pathname = new URL(input.toString()).pathname
+
+          if (pathname === '/v1/workspaces/ws-2/runners') return Response.json({ items: [slowed] })
+
+          return pathname === '/v1/runners/runner-1/state' || pathname === '/v1/runners/runner-1/scope'
+            ? Response.json(slowed)
+            : new Response(null, { status: 404 })
+        })
+
+        yield* writeAuthStore({ sessions: { 'https://api.kitman.test': { accessToken: 'token' } } })
+        yield* writeUserConfig({ apiUrl: 'https://api.kitman.test', activeWorkspaceId: 'ws-2' })
+
+        const api = ['--api-url', 'https://api.kitman.test']
+
+        yield* run(['runner', 'list', '--json', ...api], fetch)
+        yield* run(['runner', 'show', 'runner-1', '--json', ...api], fetch)
+        yield* run(['runner', 'rescope', 'runner-1', '--scope-type', 'workspace', '--json', ...api], fetch)
+        yield* run(['runner', 'list', ...api], fetch)
+
+        const lines = yield* loggedLines
+
+        for (const line of lines.slice(0, 3))
+          expect(decodeJsonStringSync(line)).toMatchObject({ items: [{ id: 'runner-1', projectedStatus }] })
+
+        expect(lines[3]).toContain('runner-1')
+        expect(lines[3]).not.toContain('projectedStatus')
+      })
+    )
+  )
+
   it.live('runner settings shows, changes and lists the history of a Runner’s settings', () =>
     cliTest(() =>
       Effect.gen(function* () {
         const requests: Array<{ route: string; body?: unknown }> = []
 
+        const projectedStatus = {
+          entity: 'runner',
+          kind: 'online',
+          role: 'success',
+          word: 'Online',
+          since: null,
+          facts: { openProblems: 0 }
+        }
+
         const settings = {
-          concurrency: 1,
+          ioConcurrency: 1,
           sandbox: 'srt',
           dockerImage: null,
           checkHosts: [],
@@ -2813,14 +2997,16 @@ describe('CLI commands', () => {
           if (pathname === '/v1/runners/runner-1/state')
             return Response.json({
               ...runner(),
+              projectedStatus,
               settings,
-              appliedSettings: { ...settings, concurrency: 2, fullAccessAllowed: false }
+              appliedSettings: { ...settings, ioConcurrency: 2, fullAccessAllowed: false }
             })
 
           if (pathname === '/v1/runners/runner-1/settings' && method === 'PATCH')
             return Response.json({
               ...runner(),
-              settings: { ...settings, concurrency: 3, checkHosts: ['registry.npmjs.org'] }
+              projectedStatus,
+              settings: { ...settings, ioConcurrency: 3, checkHosts: ['registry.npmjs.org'] }
             })
 
           if (pathname === '/v1/runners/runner-1/settings/history')
@@ -2828,7 +3014,7 @@ describe('CLI commands', () => {
               items: [
                 {
                   id: 'change-1',
-                  setting: 'concurrency',
+                  setting: 'ioConcurrency',
                   from: 1,
                   to: 3,
                   actorType: 'human',
@@ -2853,7 +3039,7 @@ describe('CLI commands', () => {
             'runner',
             'settings',
             'runner-1',
-            '--concurrency',
+            '--io-concurrency',
             '3',
             '--priority',
             'background',
@@ -2866,7 +3052,7 @@ describe('CLI commands', () => {
         yield* run(['runner', 'settings', 'history', 'runner-1', ...api], fetch)
 
         expect(requests.find(request => request.route === 'PATCH /v1/runners/runner-1/settings')?.body).toEqual({
-          concurrency: 3,
+          ioConcurrency: 3,
           priority: 'background',
           checkHosts: ['registry.npmjs.org']
         })
@@ -2874,23 +3060,25 @@ describe('CLI commands', () => {
         const [shown, changed, history] = (yield* loggedLines).map(line => decodeJsonStringSync(line))
 
         expect(shown).toMatchObject({
-          items: expect.arrayContaining([{ setting: 'concurrency', value: '1', applied: '2' }])
+          items: expect.arrayContaining([{ setting: 'ioConcurrency', value: '1', applied: '2' }]),
+          projectedStatus
         })
         expect(changed).toMatchObject({
           items: expect.arrayContaining([
-            { setting: 'concurrency', value: '3' },
+            { setting: 'ioConcurrency', value: '3' },
             { setting: 'checkHosts', value: 'registry.npmjs.org' }
-          ])
+          ]),
+          projectedStatus
         })
         expect(history).toEqual({
           items: [
-            { changedAt: '2026-11-15T10:00:00.000Z', setting: 'concurrency', from: '1', to: '3', by: 'human:user-1' }
+            { changedAt: '2026-11-15T10:00:00.000Z', setting: 'ioConcurrency', from: '1', to: '3', by: 'human:user-1' }
           ]
         })
 
         expect(
-          yield* failureMessage(run(['runner', 'settings', 'runner-1', '--concurrency', '0', ...api], fetch))
-        ).toContain('--concurrency takes a whole number from 1 up')
+          yield* failureMessage(run(['runner', 'settings', 'runner-1', '--io-concurrency', '0', ...api], fetch))
+        ).toContain('--io-concurrency takes auto or a whole number from 1 up')
       })
     )
   )
@@ -4058,7 +4246,7 @@ function runner(overrides: CliFixtureOverrides = {}) {
       configWriters: ['codex'],
       sandboxBackends: [],
       deliveryTools: [],
-      resourceLimits: { maxConcurrentRuns: 1 },
+      resourceLimits: { ioConcurrency: 1, computeConcurrency: 1 },
       bun: { available: true },
       secretProviderTypes: ['env'],
       runs: {

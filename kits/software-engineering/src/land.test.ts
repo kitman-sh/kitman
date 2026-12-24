@@ -32,7 +32,7 @@ const delivering = (changes: readonly string[], unlinked = 0): Comparison => ({
   behind: { commits: 0, changeRequests: [], unlinked: 0 }
 })
 
-const shepherded = (status: 'merged' | 'ready' | 'needs_you' | 'handed_back', reason: string, revision?: string) => ({
+const conducted = (status: 'merged' | 'ready' | 'needs_you' | 'handed_back', reason: string, revision?: string) => ({
   status,
   reason,
   fixRounds: 0,
@@ -86,7 +86,7 @@ const output = <A>(result: Exit.Exit<A, unknown>) => {
 }
 
 describe('land', () => {
-  it('opens the ChangeRequest into the default branch, listing what it delivers, and lands it with Shepherd', async () => {
+  it('opens the ChangeRequest into the default branch, listing what it delivers, and lands it with Conductor', async () => {
     const { asked, activities } = forge(() => open)
 
     const run = await Effect.runPromise(
@@ -94,7 +94,7 @@ describe('land', () => {
         context,
         input: { source: 'release/next' },
         comparisons: { delivers: delivering(['12', '14'], 1) },
-        children: { shepherd: shepherded('merged', 'Merged at m1', 'm1') },
+        children: { conductor: conducted('merged', 'Merged at m1', 'm1') },
         activities
       })
     )
@@ -110,13 +110,13 @@ describe('land', () => {
     expect(asked[0]?.body).toContain('- !12\n- !14')
     expect(asked[0]?.body).toContain('1 commit')
     expect(asked[0]?.body).not.toMatch(/KIT-|Secret|Task/)
-    // Shepherd asks before the merge as for any ChangeRequest, so Land never tells it to merge unasked.
-    expect(run.childLaunches).toEqual([{ step: 'shepherd', loop: 'shepherd', input: { changeRequestId: 'cr-9' } }])
+    // Conductor asks before the merge as for any ChangeRequest, so Land never tells it to merge unasked.
+    expect(run.childLaunches).toEqual([{ step: 'conductor', loop: 'conductor', input: { changeRequestId: 'cr-9' } }])
   })
 
   it('opens into the given target, else the branch the source delivers into, with a title of its own', async () => {
     const { asked, activities } = forge(() => open)
-    const children = { shepherd: shepherded('merged', 'Merged at m2', 'm2') }
+    const children = { conductor: conducted('merged', 'Merged at m2', 'm2') }
 
     await Effect.runPromise(
       testLoop(land, {
@@ -143,7 +143,7 @@ describe('land', () => {
 
   it('with merge and an approved head merges only that head, level with its target, or ends moved at another', async () => {
     const { activities } = forge(() => open)
-    const children = { shepherd: shepherded('merged', 'Merged at m1', 'm1') }
+    const children = { conductor: conducted('merged', 'Merged at m1', 'm1') }
 
     const approved = await Effect.runPromise(
       testLoop(land, {
@@ -168,8 +168,8 @@ describe('land', () => {
     expect(output(approved.result)).toMatchObject({ status: 'landed', revision: 'm1' })
     expect(approved.childLaunches).toEqual([
       {
-        step: 'shepherd',
-        loop: 'shepherd',
+        step: 'conductor',
+        loop: 'conductor',
         input: { changeRequestId: 'cr-9', merge: true, level: true, head: sha('c') }
       }
     ])
@@ -185,7 +185,7 @@ describe('land', () => {
       testLoop(land, {
         context,
         input: { source: 'release/next', hold: true },
-        children: { shepherd: shepherded('ready', 'Level with master, green and approved at h1; held, not merged') },
+        children: { conductor: conducted('ready', 'Level with master, green and approved at h1; held, not merged') },
         activities
       })
     )
@@ -196,7 +196,7 @@ describe('land', () => {
     })
     expect(output(run.result)).not.toHaveProperty('revision')
     expect(run.childLaunches).toEqual([
-      { step: 'shepherd', loop: 'shepherd', input: { changeRequestId: 'cr-9', hold: true } }
+      { step: 'conductor', loop: 'conductor', input: { changeRequestId: 'cr-9', hold: true } }
     ])
   })
 
@@ -219,14 +219,14 @@ describe('land', () => {
       testLoop(land, {
         context: { ...context, startedBy: deliveryStart('delivery.missing') },
         input: { source: 'release/next', target: 'master', hold: false },
-        children: { shepherd: shepherded('ready', 'Held, not merged') },
+        children: { conductor: conducted('ready', 'Held, not merged') },
         ...forge(() => open)
       })
     )
 
     expect(output(run.result)).toMatchObject({ status: 'ready' })
     expect(run.childLaunches).toEqual([
-      { step: 'shepherd', loop: 'shepherd', input: { changeRequestId: 'cr-9', hold: true } }
+      { step: 'conductor', loop: 'conductor', input: { changeRequestId: 'cr-9', hold: true } }
     ])
   })
 
@@ -238,7 +238,7 @@ describe('land', () => {
         context: { ...context, startedBy: deliveryStart('delivery.conflicted') },
         input: conflictInput,
         hostSteps: { delivering: read('release/next-beta', 'release/next') },
-        children: { shepherd: shepherded('ready', 'Level, green and approved; held, not merged') },
+        children: { conductor: conducted('ready', 'Level, green and approved; held, not merged') },
         activities
       })
     )
@@ -246,7 +246,7 @@ describe('land', () => {
     expect(output(run.result)).toMatchObject({ status: 'ready' })
     expect(asked).toEqual([])
     expect(run.childLaunches).toEqual([
-      { step: 'shepherd', loop: 'shepherd', input: { changeRequestId: 'cr-5', hold: true } }
+      { step: 'conductor', loop: 'conductor', input: { changeRequestId: 'cr-5', hold: true } }
     ])
 
     const moved = await Effect.runPromise(
@@ -266,7 +266,7 @@ describe('land', () => {
         context: { ...context, startedBy: deliveryStart('delivery.conflicted') },
         input: conflictInput,
         hostSteps: { delivering: read('release/next-beta', 'release/next') },
-        refusedChildren: { shepherd: { code: 'change_request_not_open', reason: 'ChangeRequest cr-5 is closed' } },
+        refusedChildren: { conductor: { code: 'change_request_not_open', reason: 'ChangeRequest cr-5 is closed' } },
         activities
       })
     )
@@ -284,8 +284,8 @@ describe('land', () => {
         context: { ...context, startedBy },
         input: conflictInput,
         hostSteps,
-        refusedChildren: { shepherd: busy },
-        children: { 'shepherd:1': shepherded('ready', 'Level, green and approved; held, not merged') },
+        refusedChildren: { conductor: busy },
+        children: { 'conductor:1': conducted('ready', 'Level, green and approved; held, not merged') },
         ...forge(() => open)
       })
     )
@@ -294,7 +294,7 @@ describe('land', () => {
     expect(freed.waits.map(wait => wait.step)).toEqual(['branch-free:1'])
 
     const refusedChildren = Object.fromEntries(
-      ['shepherd', ...Array.from({ length: 14 }, (_, index) => `shepherd:${index + 1}`)].map(step => [step, busy])
+      ['conductor', ...Array.from({ length: 14 }, (_, index) => `conductor:${index + 1}`)].map(step => [step, busy])
     )
 
     const never = await Effect.runPromise(
@@ -319,7 +319,7 @@ describe('land', () => {
         context: { ...context, startedBy },
         input: conflictInput,
         hostSteps,
-        refusedChildren: { shepherd: busy },
+        refusedChildren: { conductor: busy },
         events: { 'branch-free:1': { type: 'change_request.closed', payload: { changeRequestId: 'cr-5' } } },
         ...forge(() => open)
       })
@@ -328,14 +328,14 @@ describe('land', () => {
     expect(output(gone.result)).toMatchObject({ status: 'nothing' })
   })
 
-  it('names the files of a held conflict Shepherd could not settle', async () => {
+  it('names the files of a held conflict Conductor could not settle', async () => {
     const reason = 'Merging master in conflicts on src/a.ts, src/b.ts: both changed the same lines'
 
     const run = await Effect.runPromise(
       testLoop(land, {
         context,
         input: { source: 'release/next', target: 'master', hold: true },
-        children: { shepherd: { ...shepherded('needs_you', reason), conflicts: ['src/a.ts', 'src/b.ts'] } },
+        children: { conductor: { ...conducted('needs_you', reason), conflicts: ['src/a.ts', 'src/b.ts'] } },
         ...forge(() => ({ ...open, opened: false }))
       })
     )
@@ -350,7 +350,7 @@ describe('land', () => {
       testLoop(land, {
         context,
         input: { source: 'release/next' },
-        children: { shepherd: shepherded('merged', 'Merged at m3', 'm3') },
+        children: { conductor: conducted('merged', 'Merged at m3', 'm3') },
         activities
       })
     )
@@ -384,12 +384,12 @@ describe('land', () => {
     expect([...nothing.childLaunches, ...elsewhere.childLaunches]).toEqual([])
   })
 
-  it('reads the merge revision when a person or another Run merged the ChangeRequest Shepherd waited on', async () => {
+  it('reads the merge revision when a person or another Run merged the ChangeRequest Conductor waited on', async () => {
     const run = await Effect.runPromise(
       testLoop(land, {
         context,
         input: { source: 'release/next' },
-        children: { shepherd: shepherded('merged', 'A person merged the ChangeRequest') },
+        children: { conductor: conducted('merged', 'A person merged the ChangeRequest') },
         ...forge(() => open)
       })
     )
@@ -409,7 +409,7 @@ describe('land', () => {
       testLoop(land, {
         context,
         input: { source: 'release/next' },
-        refusedChildren: { shepherd: { code: 'task_branch_busy', reason } },
+        refusedChildren: { conductor: { code: 'task_branch_busy', reason } },
         ...forge(() => ({ ...open, opened: false }))
       })
     )
@@ -421,12 +421,12 @@ describe('land', () => {
     })
   })
 
-  it('fails on any other refusal of Shepherd', async () => {
+  it('fails on any other refusal of Conductor', async () => {
     const run = await Effect.runPromise(
       testLoop(land, {
         context,
         input: { source: 'release/next' },
-        refusedChildren: { shepherd: { code: 'loop_input_invalid', reason: 'Loop "shepherd" refuses the Input' } },
+        refusedChildren: { conductor: { code: 'loop_input_invalid', reason: 'Loop "conductor" refuses the Input' } },
         ...forge(() => open)
       })
     )
@@ -434,12 +434,12 @@ describe('land', () => {
     expect(Exit.isSuccess(run.result)).toBe(false)
   })
 
-  it("ends with Shepherd's reason when the ChangeRequest needs a person", async () => {
+  it("ends with Conductor's reason when the ChangeRequest needs a person", async () => {
     const needsYou = await Effect.runPromise(
       testLoop(land, {
         context,
         input: { source: 'release/next' },
-        children: { shepherd: shepherded('needs_you', 'The ChangeRequest was closed') },
+        children: { conductor: conducted('needs_you', 'The ChangeRequest was closed') },
         ...forge(() => open)
       })
     )
@@ -448,7 +448,7 @@ describe('land', () => {
       testLoop(land, {
         context,
         input: { source: 'release/next' },
-        children: { shepherd: shepherded('handed_back', 'Its fix rounds ran out') },
+        children: { conductor: conducted('handed_back', 'Its fix rounds ran out') },
         ...forge(() => open)
       })
     )

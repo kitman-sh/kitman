@@ -7,6 +7,7 @@ import {
   RunnerCapabilitiesUpdate,
   RunnerCredentialProvisionInput,
   RunnerControlCommandListInput,
+  ProjectedRunner,
   Runner,
   RunnerCreate,
   RunnerEnvironmentMatch,
@@ -18,6 +19,7 @@ import {
   RunnerHeartbeatInput,
   RunnerList,
   RunnerActivityList,
+  RunnerSummary,
   WorkUnitClaimInput,
   WorkUnitCompletion,
   WorkUnitHeartbeatInput,
@@ -84,6 +86,19 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
         {
           params: standard(Schema.Struct({ workspaceId: Schema.String })),
           response: { 200: standardResponse(RunnerList) }
+        }
+      )
+      .get(
+        '/summary',
+        ({ params, ...context }) => {
+          const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+          const { actor, run } = parseRunnerRouteContext(actorCandidate, runCandidate)
+
+          return run(Effect.flatMap(RunnerService, service => service.summary(actor, params.workspaceId)))
+        },
+        {
+          params: standard(Schema.Struct({ workspaceId: Schema.String })),
+          response: { 200: standardResponse(RunnerSummary) }
         }
       )
       .get(
@@ -336,7 +351,7 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
     {
       params: standard(Schema.Struct({ runnerId: Schema.String })),
       body: standard(RunnerRescope),
-      response: { 200: standardResponse(Runner) }
+      response: { 200: standardResponse(ProjectedRunner) }
     }
   )
   // Not `/runners/:runnerId`, which would take the Runner RPC socket at `/runners/rpc`.
@@ -358,7 +373,7 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
     },
     {
       params: standard(Schema.Struct({ runnerId: Schema.String })),
-      response: { 200: standardResponse(Runner) }
+      response: { 200: standardResponse(ProjectedRunner) }
     }
   )
   .post(
@@ -403,7 +418,7 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
     {
       params: standard(Schema.Struct({ runnerId: Schema.String })),
       body: standard(RunnerUpdate),
-      response: { 200: standardResponse(Runner) }
+      response: { 200: standardResponse(ProjectedRunner) }
     }
   )
   .delete(
@@ -471,7 +486,7 @@ export const RunnerRoutes = new Elysia({ tags: ['Runners'] })
     {
       params: standard(Schema.Struct({ runnerId: Schema.String })),
       body: standard(RunnerSettingsUpdate),
-      response: { 200: standardResponse(Runner) }
+      response: { 200: standardResponse(ProjectedRunner) }
     }
   )
   .get(

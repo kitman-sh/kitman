@@ -204,19 +204,27 @@ export const flakySection = (head: VerifyResult) => {
       )
 }
 
+/** The checks a change-scoped verify skipped, so they do not read as checks the repository lacks. */
+const skippedSection = ({ skipped = [] }: VerifyResult) =>
+  skipped.length === 0
+    ? undefined
+    : `Not run, as the change touches none of their paths: ${skipped.map(check => `\`${check.name}\``).join(', ')}.`
+
 export const evidenceTable = (head: VerifyResult) => {
+  const skipped = skippedSection(head)
   const flaky = flakySection(head)
   const notVerified = notVerifiedSection(head)
 
   return [
     `Collected by a Runner for revision \`${head.revision}\`, tree \`${head.tree}\`; it holds for any revision with this tree.`,
-    '',
-    '| Check | Command | Result |',
-    '| --- | --- | --- |',
+    ...(head.checks.length === 0 && skipped !== undefined
+      ? []
+      : ['', '| Check | Command | Result |', '| --- | --- | --- |']),
     ...head.checks.map(
       entry =>
         `| ${entry.name}${entry.suggested === true ? ' (suggested by the agent)' : ''} | \`${entry.command}\` | ${entry.status}${entry.status === 'failed' && (entry.preExisting || head.unchanged === true) ? ' (also fails on the base branch)' : entry.status === 'passed' && entry.environmentFailure !== undefined ? ' (flaky, passed on recheck)' : ''} |`
     ),
+    ...(skipped === undefined ? [] : ['', skipped]),
     ...(flaky === undefined ? [] : ['', flaky]),
     ...(notVerified === undefined ? [] : ['', notVerified]),
     ...(head.checks.some(entry => entry.suggested === true)

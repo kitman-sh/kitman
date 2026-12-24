@@ -1,6 +1,6 @@
 # Keep overdue work in the order it went past its bound, and promise a slot only once the Runs ahead have had theirs
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0124](0124-claim-overdue-runs-ahead-of-runs-in-progress-every-other-claim.md) (overdue new and finishing Runs also move work in progress back, and a slot counts the claims of Runs in progress between them)
 - Date: 2026-12-19
 - Amends: [ADR-0115](0115-age-queued-work-past-more-urgent-tasks-at-a-throughput-bound.md) (when work is overdue, and what a place says aging gives it)
 

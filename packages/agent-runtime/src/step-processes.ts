@@ -1,6 +1,7 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- reads /proc synchronously in a single pass without per-PID Effect fibers
 import { readdirSync, readFileSync } from 'node:fs'
 import type { RunnerExecutionBackend, RunnerProblemReport } from '@kitman/core'
+import type { ResourcePool } from '@kitman/core/resource-class'
 import * as Clock from 'effect/Clock'
 import * as Context from 'effect/Context'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
@@ -11,6 +12,7 @@ import * as Predicate from 'effect/Predicate'
 import type * as Scope from 'effect/Scope'
 import { ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
+import { cpuWeight } from './resource-budget'
 import { runnerSliceName } from './runner-slice'
 import {
   dockerStepContainers,
@@ -31,8 +33,8 @@ export const stepAttemptVariable = 'KITMAN_STEP_ATTEMPT'
 export const stepRunnerVariable = 'KITMAN_STEP_RUNNER'
 
 /**
- * Lists, as `KITMAN_STEP_ATTEMPT` does, the Work Units whose checks started a process, so a Work Unit's end finds
- * them. Not `KITMAN_STEP_ATTEMPT`, which tells `kitman verify` it runs inside an agent Step.
+ * Lists, as `KITMAN_STEP_ATTEMPT` does, the Work Units and the checks that started a process, so the end of either finds
+ * it. Not `KITMAN_STEP_ATTEMPT`, which tells `kitman verify` it runs inside an agent Step.
  */
 export const workUnitVariable = 'KITMAN_WORK_UNIT'
 
@@ -54,11 +56,24 @@ export const stepProcessEnvironment = (
   [stepAttemptVariable]: listing(outer[stepAttemptVariable], attemptId)
 })
 
-/** What a Work Unit's check is given so its processes can be found once the Work Unit ends. */
+/** What a Work Unit's command is given so its processes can be found once the Work Unit, or its check, ends. */
 export const workUnitProcessEnvironment = (
   workUnitId: string,
   outer: Readonly<Record<string, string | undefined>> = process.env
 ) => ({ [workUnitVariable]: listing(outer[workUnitVariable], workUnitId) })
+
+/** The Work Unit a StepAttempt's Surfaces run as: not its own, whose processes are stopped as soon as its agent ends. */
+export const surfacesWorkUnitId = (attemptId: string) => `${attemptId}-surfaces`
+
+/** What a StepAttempt's Surfaces are given so their processes can be found once it ends, or its Runner starts again. */
+export const surfaceProcessEnvironment = (
+  runnerId: string,
+  attemptId: string,
+  outer: Readonly<Record<string, string | undefined>> = process.env
+) => ({
+  [stepRunnerVariable]: listing(outer[stepRunnerVariable], runnerId),
+  ...workUnitProcessEnvironment(surfacesWorkUnitId(attemptId), outer)
+})
 
 const lists = (value: string, id: string) => value.split(listSeparator).includes(id)
 
@@ -82,8 +97,8 @@ export type ProcessTable = {
 const signalProcess = (pid: number, signal: 'SIGTERM' | 'SIGKILL') =>
   Effect.ignore(Effect.try(() => process.kill(pid, signal)))
 
-// EPERM means it runs, as someone else's.
-const signalled = (pid: number) =>
+/** Whether `pid` can be signalled, a zombie too. EPERM means it runs, as someone else's. */
+export const signalled = (pid: number) =>
   Effect.try(() => process.kill(pid, 0)).pipe(
     Effect.as(true),
     Effect.catch(error => Effect.succeed(Predicate.hasProperty(error.cause, 'code') && error.cause.code === 'EPERM'))
@@ -241,7 +256,12 @@ export const systemProcessTable: Effect.Effect<
 /** A cgroup per StepAttempt, which holds every process its agent starts whatever it does to its environment. */
 export type StepScopes = {
   /** Runs `argv` in a new scope of the attempt's. */
-  readonly contain: (runnerId: string, attemptId: string, argv: readonly string[]) => Effect.Effect<readonly string[]>
+  readonly contain: (
+    runnerId: string,
+    attemptId: string,
+    argv: readonly string[],
+    pool: ResourcePool
+  ) => Effect.Effect<readonly string[]>
   /** The processes in the attempt's scopes, or in every scope of the Runner's attempts. */
   readonly processes: (runnerId: string, attemptId?: string) => Effect.Effect<readonly StepProcess[]>
 }
@@ -257,6 +277,10 @@ const unitSuffix = SecureRandom.SecureRandom.pipe(
   Effect.map(uuid => uuid.slice(0, 8)),
   Effect.provide(SecureRandom.layerWebCrypto)
 )
+
+/** A new systemd scope for the StepAttempt, Work Unit or check `id`, by a name its end finds. */
+export const stepScopeUnit = (runnerId: string, id: string) =>
+  Effect.map(unitSuffix, suffix => `${unitPrefix(runnerId, id)}${suffix}.scope`)
 
 const busVariables = ['XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'] as const
 
@@ -304,10 +328,8 @@ export const systemdScopes: Effect.Effect<
     })
 
   return {
-    contain: (runnerId, attemptId, argv) =>
-      Effect.map(unitSuffix, suffix => {
-        const unit = `${unitPrefix(runnerId, attemptId)}${suffix}.scope`
-
+    contain: (runnerId, attemptId, argv, pool) =>
+      Effect.map(stepScopeUnit(runnerId, attemptId), unit => {
         const scoped = [
           'systemd-run',
           '--user',
@@ -316,6 +338,7 @@ export const systemdScopes: Effect.Effect<
           '--collect',
           `--unit=${unit}`,
           `--slice=${runnerSliceName(runnerId)}`,
+          `--property=CPUWeight=${cpuWeight[pool]}`,
           `--description=Kitman StepAttempt ${attemptId}`,
           '--',
           ...argv
@@ -360,15 +383,20 @@ export type StepProcessesValue = {
   /** Whether each attempt runs in a scope that holds every process it starts. */
   readonly scoped: boolean
   /** Runs an attempt's terminal `argv` so that every process it starts can be found once the attempt ends. */
-  readonly contain: (runnerId: string, attemptId: string, argv: readonly string[]) => Effect.Effect<readonly string[]>
+  readonly contain: (
+    runnerId: string,
+    attemptId: string,
+    argv: readonly string[],
+    pool: ResourcePool
+  ) => Effect.Effect<readonly string[]>
   /** The environment that labels what the attempt's agent creates through Docker, so its end removes it. */
   readonly dockerEnvironment: (
     runnerId: string,
     attemptId: string
   ) => Effect.Effect<Readonly<Record<string, string>>, never, Scope.Scope>
   /**
-   * Stops every process the attempt, or the Work Unit of that id, started and removes what it created through Docker;
-   * the processes left.
+   * Stops every process the attempt, or the Work Unit or check of that id, started and removes what it created through
+   * Docker; the processes left.
    */
   readonly reapAttempt: (runnerId: string, attemptId: string) => Effect.Effect<readonly StepProcess[]>
   /** Whether a process the attempt, or the Work Unit of that id, started still runs. */
@@ -549,8 +577,8 @@ export const makeStepProcesses = (
 
   return {
     scoped: scopes !== undefined,
-    contain: (runnerId, attemptId, argv) =>
-      scopes === undefined ? Effect.succeed(argv) : scopes.contain(runnerId, attemptId, argv),
+    contain: (runnerId, attemptId, argv, pool) =>
+      scopes === undefined ? Effect.succeed(argv) : scopes.contain(runnerId, attemptId, argv, pool),
     dockerEnvironment: (runnerId, attemptId) =>
       containers === undefined
         ? Effect.succeed({})
@@ -578,6 +606,16 @@ export const makeStepProcesses = (
     problems
   }
 }
+
+/** Stops every process the Work Unit or check of an id started, including one reparented away from it. */
+export type ReapProcesses = (id: string) => Effect.Effect<void>
+
+/** Finds the processes by their environment alone, as where no Runner gives the systemd scopes it runs them in. */
+export const reapByEnvironment = Effect.map(systemProcessTable, (table): ReapProcesses => {
+  const processes = makeStepProcesses(table)
+
+  return id => Effect.asVoid(processes.reapAttempt('', id))
+})
 
 /**
  * The Runner Problem for a Runner whose agents can start a process its Steps' end cannot find: one that leaves its

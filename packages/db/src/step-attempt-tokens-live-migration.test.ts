@@ -20,7 +20,7 @@ type Seeded = {
 }
 
 contract('Step attempt tokens migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect(
       'clears only the retries that hold just a copy, and reports a claim, late tokens, a late model and a started Harness live',
       () =>

@@ -118,7 +118,15 @@ import {
   type TaskNotFound
 } from '@kitman/tasks/domain'
 import { MissionReleases, ProgramRunStore, RunOperations, type PmSubject } from '@kitman/application'
-import { createId, MissionDelivery, TaskThreadEntry, TaskThreadReactionSet } from '@kitman/core'
+import {
+  createId,
+  EntityRef,
+  MissionActivity,
+  MissionDelivery,
+  ReadPmFact,
+  TaskThreadEntry,
+  TaskThreadReactionSet
+} from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import { standardSchemaV1 } from '@kitman/core/schema'
@@ -363,7 +371,10 @@ const PmShowView = Schema.Struct({
         at: Schema.String,
         kind: Schema.String,
         subject: Schema.Struct({ type: Schema.String, id: Schema.String }),
+        /** The PM agent's own words for it; empty when it gave none. */
         reason: Schema.String,
+        fact: ReadPmFact,
+        refs: Schema.Array(EntityRef),
         failure: Schema.optionalKey(
           Schema.Struct({ runId: Schema.optionalKey(Schema.String), summary: Schema.optionalKey(Schema.String) })
         ),
@@ -1461,7 +1472,7 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
       response: { 200: standard(PmShowView) },
       detail: {
         description:
-          "The Vision's PM: off, running or paused and its Run; its actions with their reasons, newest first, from every PM Run it has had and their Child Runs; and its token spend, total and per Task released while a PM was on, both over the Missions you can see."
+          "The Vision's PM: off, running or paused and its Run; its actions as typed facts with the name of each id in them, newest first, from every PM Run it has had and their Child Runs; and its token spend, total and per Task released while a PM was on, both over the Missions you can see."
       }
     }
   )
@@ -1477,7 +1488,28 @@ export const TeamTaskRoutes = new Elysia({ tags: ['Tasks'] })
       response: { 200: standard(PmShowView) },
       detail: {
         description:
-          "The Mission's PM: off, running or paused and its Run, its own or its Vision's; its actions with their reasons, newest first, from its PM Runs and the Child Runs that drove it; and its token spend, total and per Task released into it while a PM was on."
+          "The Mission's PM: off, running or paused and its Run, its own or its Vision's; its actions as typed facts with the name of each id in them, newest first, from its PM Runs and the Child Runs that drove it; and its token spend, total and per Task released into it while a PM was on."
+      }
+    }
+  )
+  .get(
+    '/workspaces/:workspaceId/missions/:missionId/activity',
+    ({ params, query, ...context }) =>
+      asMember(context, params.workspaceId, actor =>
+        seenByPerson(
+          actor,
+          Effect.flatMap(ProgramRunStore, store =>
+            store.missionActivity({ workspaceId: params.workspaceId, missionId: params.projectId, ...query })
+          )
+        )
+      ),
+    {
+      params: ProjectParams,
+      query: PageQuery,
+      response: { 200: standard(MissionActivity) },
+      detail: {
+        description:
+          "The Events about the Mission you can see, newest first: each with its type, when it happened, its data, and the kind and name of each id in that data. An id you may not see has a null name and 'hidden'."
       }
     }
   )

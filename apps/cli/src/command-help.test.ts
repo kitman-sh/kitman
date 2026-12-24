@@ -3,6 +3,7 @@ import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import { examplesOf, helpEntries, optionsOf, Usage } from './command-help'
 import { runEffect } from './commands'
+import { missionNoun } from './mission-noun'
 import { cliTest, loggedLines } from './test-support'
 
 /** The commands `kitman --help` names: those in its first line and those its usage lines start with. */
@@ -105,6 +106,22 @@ describe('kitman <command> --help', () => {
       expect(help).toContain('  --until attention|finished\n  --json\n  -h, --help')
       expect(help).toMatch(/Example:\n {2}kitman run wait \S+ --until finished/)
       expect(help).not.toContain('kitman run start')
+    })
+  )
+
+  it.live('each group opens its --help with its own header, and only release with when Release runs', () =>
+    Effect.gen(function* () {
+      const releaseHeader = 'When Release runs:'
+      const misheaded: string[] = []
+
+      for (const command of ['pm', 'vision', missionNoun.command]) {
+        const help = yield* printed([command, '--help'])
+
+        if (help.includes(releaseHeader)) misheaded.push(`kitman ${command} --help`)
+      }
+
+      expect(misheaded).toEqual([])
+      expect(yield* printed(['release', '--help'])).toMatch(new RegExp(`^${releaseHeader}`))
     })
   )
 

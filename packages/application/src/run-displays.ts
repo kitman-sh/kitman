@@ -1,6 +1,7 @@
 import {
   reportedUnsettled,
   runDisplay,
+  runDisplaySince,
   tokensSpent,
   tokenTotal,
   type AttemptTokens,
@@ -11,7 +12,10 @@ import {
   type AgentEffort,
   type SkippedChoice,
   type StepFallback,
-  safeFailureSummary
+  type SlotWait,
+  safeFailureSummary,
+  slotPlaces,
+  waitsOnlyForSlot
 } from '@kitman/core'
 import {
   runnerReplicas,
@@ -26,6 +30,7 @@ import {
 import type * as RuntimeType from '@kitman/core/runtime-type'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
 import { and, asc, count, eq, gt, inArray, isNotNull, or, sql } from 'drizzle-orm'
+import { toDate } from '@kitman/core/time'
 import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
 import type { Transaction } from './program-journal'
@@ -34,7 +39,9 @@ import { questionFromRow } from './run.service'
 import { firstPassedOver, placedStepChoices } from './program-run/quota-wait'
 import { attemptRanAgent, currentRunsBelow, inRunsBelow, reportsUnsettled, unstartedJudge } from './runs-below'
 import { attachedToWorkspace } from './runner-eligibility'
-import { liveReplica, onlineRunnersIn, onlineRunnersOf, servesRun } from './runner-fit'
+import { ownDisplayKind, programClaimed } from './run-display-record'
+import { eligiblePresences, onlineRunnersIn, onlineRunnersOf, runnerPresencesIn, servesRun } from './runner-fit'
+import { liveReplica } from './runner-presence'
 
 /** Whether a personal Runner of `ownerUserId` that runs deploy scripts, or commands, is online for the Workspace. */
 export const personalDeployRunnerOnline = (
@@ -343,6 +350,82 @@ export const questionsBelow = (db: KitmanDb['Service'] | Transaction, runIds: re
     return asked
   })
 
+type QuestionTimes = { readonly openedAt: Date | null; readonly closedAt: Date | null }
+
+type BelowTimes = { readonly openedAt?: string; readonly closedAt?: string }
+
+const extreme = (pick: (...of: number[]) => number, ...instants: readonly (Date | null)[]) => {
+  const known = instants.flatMap(at => (at === null ? [] : [at.getTime()]))
+
+  return known.length === 0 ? null : toDate(pick(...known))
+}
+
+/** What happened below each of these Runs, in the Runs below it the reader may read, that changes its display unwritten. */
+const timesBelow = (db: KitmanDb['Service'], runIds: readonly string[]) =>
+  Effect.gen(function* () {
+    const reader = yield* TeamReader
+
+    const below = yield* rowsFor(runIds, ids =>
+      db
+        .select({
+          id: runs.id,
+          parentRunId: runs.parentRunId,
+          status: runs.status,
+          completedAt: runs.completedAt,
+          openedAt:
+            sql`min(coalesce(${questions.reopenedAt}, ${questions.createdAt})) filter (where ${questions.status} = 'open')`
+              .mapWith(questions.createdAt)
+              .as('opened_at'),
+          // Full auto answers a Question as it opens, so nobody ever saw it open.
+          closedAt:
+            sql`max(coalesce(${questions.resolvedAt}, ${runs.completedAt})) filter (where ${questions.id} is not null and ${questions.answerJson} ->> 'byAuto' is null)`
+              .mapWith(questions.resolvedAt)
+              .as('closed_at')
+        })
+        .from(runs)
+        .leftJoin(questions, eq(questions.runId, runs.id))
+        .where(inRunsBelow(ids, readableRun(reader)))
+        .groupBy(runs.id)
+    )
+
+    const childrenOf = new Map<string, (typeof below)[number][]>()
+
+    for (const run of below)
+      if (run.parentRunId !== null) childrenOf.set(run.parentRunId, [...(childrenOf.get(run.parentRunId) ?? []), run])
+
+    const under = (runId: string): QuestionTimes => {
+      const each = (childrenOf.get(runId) ?? []).map(child => {
+        const deeper = under(child.id)
+        const goes = working.includes(child.status)
+
+        return {
+          openedAt: goes ? extreme(Math.min, child.openedAt, deeper.openedAt) : null,
+          // An open Question below a settled Run is out of reach from when that Run settled.
+          closedAt: extreme(
+            Math.max,
+            child.closedAt,
+            deeper.closedAt,
+            !goes && (child.openedAt !== null || deeper.openedAt !== null) ? child.completedAt : null
+          )
+        }
+      })
+
+      return {
+        openedAt: extreme(Math.min, ...each.map(run => run.openedAt)),
+        closedAt: extreme(Math.max, ...each.map(run => run.closedAt))
+      }
+    }
+
+    return (runId: string): BelowTimes => {
+      const { openedAt, closedAt } = under(runId)
+
+      return {
+        ...(openedAt === null ? undefined : { openedAt: openedAt.toISOString() }),
+        ...(closedAt === null ? undefined : { closedAt: closedAt.toISOString() })
+      }
+    }
+  })
+
 /** These Runs' open Questions, oldest first. One statement checks the reader may read their Runs and reads them. */
 export const readableQuestions = (db: KitmanDb['Service'], runIds: readonly string[]) =>
   Effect.gen(function* () {
@@ -358,68 +441,199 @@ export const readableQuestions = (db: KitmanDb['Service'], runIds: readonly stri
     return open.map(({ question }) => questionFromRow(question))
   })
 
-/** Reads what the displays (ADR-0072) of these Runs need, for them all at once, and gives each Run's. */
-export const runDisplays = (
+const idsOf = (shown: readonly Run[], statuses: readonly Run['status'][]) =>
+  shown.flatMap(run => (statuses.includes(run.status) ? [run.id] : []))
+
+const rowsFor = <Row, E>(runIds: readonly string[], read: (runIds: readonly string[]) => Effect.Effect<Row[], E>) =>
+  runIds.length === 0 ? Effect.succeed<Row[]>([]) : read(runIds)
+
+/**
+ * What says whether each of these Runs is held up by Runner slots alone, but for its own `waiting`. A Child Run counts
+ * as queued when it, and every running Run below it the reader may read, waits for nothing but a slot; its places are
+ * named from it down, such as `review › pin`. `displayFacts` in run-list.ts reads the same.
+ */
+export const slotWaitsOf = (
+  db: KitmanDb['Service'],
+  store: ProgramRunStore['Service'],
+  runIds: readonly string[],
+  now: Date
+) =>
+  Effect.gen(function* () {
+    const reader = yield* TeamReader
+
+    const below = yield* rowsFor(runIds, ids =>
+      db
+        .select({ id: runs.id, parentRunId: runs.parentRunId, deferredName: runs.parentDeferredName })
+        .from(runs)
+        .where(inRunsBelow(ids, and(eq(runs.status, 'running'), readableRun(reader))))
+        .orderBy(asc(runs.createdAt), asc(runs.id))
+    )
+
+    const belowIds = below.map(run => run.id)
+    const everyId = [...new Set([...runIds, ...belowIds])]
+
+    const { waiting, leased, stepping } = yield* Effect.all(
+      {
+        waiting: store.waitingOf(belowIds),
+        leased: rowsFor(everyId, ids =>
+          db
+            .selectDistinct({ runId: workUnits.runId })
+            .from(workUnits)
+            .where(
+              and(inArray(workUnits.runId, [...ids]), eq(workUnits.status, 'active'), gt(workUnits.leaseExpiresAt, now))
+            )
+        ),
+        stepping: rowsFor(everyId, ids =>
+          db
+            .selectDistinct({ runId: stepAttempts.runId })
+            .from(stepAttempts)
+            .where(
+              and(
+                inArray(stepAttempts.runId, [...ids]),
+                eq(stepAttempts.status, 'running'),
+                isNotNull(stepAttempts.deferredName)
+              )
+            )
+        )
+      },
+      { concurrency: 'unbounded' }
+    )
+
+    const working = new Set([...leased, ...stepping].map(({ runId }) => runId))
+
+    const slotWaitOf = (runId: string): Required<Pick<SlotWait, 'working' | 'queuedChildren'>> => ({
+      working: working.has(runId),
+      queuedChildren: new Map(
+        below.flatMap(child => {
+          if (child.parentRunId !== runId) return []
+
+          const wait = { waiting: waiting.get(child.id) ?? [], ...slotWaitOf(child.id) }
+          const name = childName(child.deferredName)
+
+          return waitsOnlyForSlot(wait)
+            ? [[child.id, slotPlaces(wait).map(place => ({ ...place, name: `${name} › ${place.name}` }))] as const]
+            : []
+        })
+      )
+    })
+
+    return slotWaitOf
+  })
+
+const childName = (deferredName: string | null) => (deferredName ?? '').replace(/^call\//, '')
+
+type ShownRun = {
+  readonly display: RunDisplay
+  /** When the Run entered `display.state`; null when Kitman does not know. */
+  readonly since: string | null
+  readonly waitsOnlyForSlot: boolean
+}
+
+/**
+ * Reads what the displays (ADR-0072) of these Runs need, for them all at once, and gives each Run's, since when, and
+ * whether it waits for nothing but a Runner slot. Each read covers only the Runs in a status whose display uses it, as
+ * `runDisplay` decides.
+ */
+export const runDisplaysWithSlots = (
   db: KitmanDb['Service'],
   store: ProgramRunStore['Service'],
   shown: readonly Run[],
   now: Date
-): Effect.Effect<(run: Run) => RunDisplay, Error> =>
+): Effect.Effect<(run: Run) => ShownRun, Error> =>
   Effect.gen(function* () {
     const runIds = shown.map(run => run.id)
+    const workingRuns = shown.filter(run => working.includes(run.status))
+    const workingIds = idsOf(shown, working)
+    const completedIds = idsOf(shown, ['completed'])
     const reader = yield* TeamReader
 
-    const { attempts, asked, below, children, unsettled, failedChecks, waiting, claimed, online } = yield* Effect.all(
+    const servedWork = workingRuns.map(run => ({ workspaceId: run.workspaceId, teamId: run.teamId ?? null }))
+
+    const {
+      attempts,
+      asked,
+      below,
+      children,
+      unsettled,
+      failedChecks,
+      waiting,
+      own,
+      online,
+      presences,
+      times,
+      slotWaitOf
+    } = yield* Effect.all(
       {
         attempts: db
           .select({ runId: stepAttempts.runId, ...shownAttemptColumns, ...unstartedJudgeColumns })
           .from(stepAttempts)
           .where(and(inArray(stepAttempts.runId, runIds), isNotNull(stepAttempts.deferredName)))
           .orderBy(asc(stepAttempts.createdAt), asc(stepAttempts.attempt)),
-        asked: readableQuestions(db, runIds),
-        below: questionsBelow(db, runIds),
-        children: db
-          .select({
-            id: runs.id,
-            parentRunId: runs.parentRunId,
-            deferredName: runs.parentDeferredName,
-            status: runs.status,
-            createdAt: runs.createdAt
-          })
-          .from(runs)
-          .where(and(inArray(runs.parentRunId, runIds), readableRun(reader)))
-          .orderBy(asc(runs.createdAt)),
-        unsettled: unsettledBelow(db, runIds),
-        failedChecks: db
-          .select({ runId: runVerifications.runId, step: runVerifications.step })
-          .from(runVerifications)
-          .where(and(inArray(runVerifications.runId, runIds), eq(runVerifications.status, 'failed')))
-          .orderBy(asc(runVerifications.createdAt)),
-        waiting: store.waitingOf(
-          shown.flatMap(run => (run.loopDigest !== undefined && run.waiting === undefined ? [run.id] : []))
+        asked: rowsFor(workingIds, ids => readableQuestions(db, ids)),
+        below:
+          workingIds.length === 0 ? Effect.succeed(new Map<string, QuestionBelow[]>()) : questionsBelow(db, workingIds),
+        children: rowsFor(completedIds, ids =>
+          db
+            .select({
+              id: runs.id,
+              parentRunId: runs.parentRunId,
+              deferredName: runs.parentDeferredName,
+              status: runs.status,
+              createdAt: runs.createdAt
+            })
+            .from(runs)
+            .where(and(inArray(runs.parentRunId, [...ids]), readableRun(reader)))
+            .orderBy(asc(runs.createdAt))
         ),
-        claimed: db
-          .selectDistinct({ runId: workUnits.runId })
-          .from(workUnits)
-          .where(
-            and(inArray(workUnits.runId, runIds), eq(workUnits.kind, 'orchestration'), gt(workUnits.leaseAttempt, 0))
-          ),
-        online: onlineRunnersIn(
-          db,
-          shown.map(run => ({ workspaceId: run.workspaceId, teamId: run.teamId ?? null })),
-          now
-        )
+        unsettled: unsettledBelow(db, completedIds),
+        failedChecks: rowsFor(completedIds, ids =>
+          db
+            .select({ runId: runVerifications.runId, step: runVerifications.step })
+            .from(runVerifications)
+            .where(and(inArray(runVerifications.runId, [...ids]), eq(runVerifications.status, 'failed')))
+            .orderBy(asc(runVerifications.createdAt))
+        ),
+        waiting: store.waitingOf(
+          idsOf(
+            shown.filter(run => run.loopDigest !== undefined && run.waiting === undefined),
+            [...working, 'canceled']
+          )
+        ),
+        own: rowsFor(workingIds, ids =>
+          db
+            .select({
+              runId: runs.id,
+              claimed: programClaimed,
+              kind: ownDisplayKind,
+              recordedKind: runs.displaySinceKind,
+              recordedSince: runs.displaySince,
+              waitedOnChildrenAt: runs.waitedOnChildrenAt
+            })
+            .from(runs)
+            .where(inArray(runs.id, [...ids]))
+        ),
+        online: onlineRunnersIn(db, servedWork, now),
+        presences: runnerPresencesIn(db, servedWork),
+        times: timesBelow(db, workingIds),
+        slotWaitOf: slotWaitsOf(db, store, workingIds, now)
       },
       { concurrency: 'unbounded' }
     )
 
-    const leased = new Set(claimed.map(unit => unit.runId))
+    const ownOf = new Map(own.map(run => [run.runId, run]))
 
     return (run: Run) => {
       const served = online.get(run.workspaceId)
       const ofRun = attempts.filter(attempt => attempt.runId === run.id)
 
-      return runDisplay({
+      const recorded = ownOf.get(run.id)
+      const present = presences.get(run.workspaceId)
+      const requestedByUserId = run.trigger.metadata?.requestedByUserId
+
+      const wait = { waiting: [...(run.waiting ?? waiting.get(run.id) ?? [])], ...slotWaitOf(run.id) }
+
+      const display = runDisplay({
+        ...wait,
         run,
         steps: stepsOf(ofRun),
         unstartedJudges: unstartedJudgesOf(ofRun),
@@ -429,7 +643,7 @@ export const runDisplays = (
             ? [
                 {
                   runId: child.id,
-                  name: (child.deferredName ?? '').replace(/^call\//, ''),
+                  name: childName(child.deferredName),
                   status: child.status,
                   createdAt: child.createdAt.toISOString(),
                   unsettled: unsettled.get(child.id)
@@ -437,13 +651,37 @@ export const runDisplays = (
               ]
             : []
         ),
-        waiting: [...(run.waiting ?? waiting.get(run.id) ?? [])],
-        claimed: leased.has(run.id),
+        claimed: recorded?.claimed === true,
         failedChecks: failedChecks.flatMap(check => (check.runId === run.id ? [check.step] : [])),
         questionsBelow: below.get(run.id) ?? [],
-        runnerOnline:
-          served !== undefined &&
-          servesRun(served, { teamId: run.teamId, requestedByUserId: run.trigger.metadata?.requestedByUserId })
+        runnerOnline: served !== undefined && servesRun(served, { teamId: run.teamId, requestedByUserId })
       })
+
+      const since = runDisplaySince({
+        run,
+        state: display.state,
+        own: {
+          kind: recorded?.kind ?? display.state,
+          // A kind recorded for another state is of a write that recorded none, so when it changed is unknown.
+          since: recorded?.kind === recorded?.recordedKind ? (recorded?.recordedSince?.toISOString() ?? null) : null
+        },
+        waitedOnChildrenAt: recorded?.waitedOnChildrenAt?.toISOString(),
+        questionsBelow: times(run.id),
+        ...(present === undefined
+          ? { eligibleRunners: [] }
+          : eligiblePresences(present, { teamId: run.teamId, requestedByUserId })),
+        now: now.toISOString()
+      })
+
+      return { display, since, waitsOnlyForSlot: waitsOnlyForSlot(wait) }
     }
   })
+
+/** Each of these Runs' display, as `runDisplaysWithSlots` reads it. */
+export const runDisplays = (
+  db: KitmanDb['Service'],
+  store: ProgramRunStore['Service'],
+  shown: readonly Run[],
+  now: Date
+): Effect.Effect<(run: Run) => RunDisplay, Error> =>
+  Effect.map(runDisplaysWithSlots(db, store, shown, now), shownOf => run => shownOf(run).display)

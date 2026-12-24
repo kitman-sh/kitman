@@ -1,24 +1,34 @@
 import * as Predicate from 'effect/Predicate'
-import type { Question, Run, RunDisplay, RunDisplayState, RunShow, RunWaiting } from './loop'
+import type { Question, Run, RunDisplay, RunDisplayState, RunQueuePlace, RunShow, RunWaiting } from './loop'
 import { queueWords } from './run-queue'
 import { isReleaseRun, releaseShortfall } from './release-outcome'
 
-export type RunDisplayInput = Pick<RunShow, 'run' | 'steps' | 'children' | 'waiting'> & {
-  readonly questions: readonly Question[]
-  /** A Runner has leased one of the Run's orchestration Work Units. */
-  readonly claimed: boolean
-  /** An eligible Runner is online for the Run's Team, or for no Team. */
-  readonly runnerOnline: boolean
-  /** The `verify` Steps whose verification failed. */
-  readonly failedChecks: readonly string[]
-  /** The judge Steps among `steps` whose latest attempt never ran its agent, so did none of the Run's work. */
-  readonly unstartedJudges?: readonly string[]
-  /** Open Questions of unsettled Runs below it, reached through unsettled Runs, oldest first. */
-  readonly questionsBelow?: readonly {
-    readonly name: string
-    readonly question: Pick<Question, 'id' | 'runId' | 'prompt'>
-  }[]
+/** What says whether a Run is held up by Runner slots alone. */
+export type SlotWait = {
+  readonly waiting: readonly RunWaiting[]
+  /** A Runner holds a live lease on the Run's work, or a Step of it runs. */
+  readonly working?: boolean
+  /** The places in the queue of its Child Runs that wait for nothing but a Runner slot, by Child Run. */
+  readonly queuedChildren?: ReadonlyMap<string, readonly RunQueuePlace[]>
 }
+
+export type RunDisplayInput = SlotWait &
+  Pick<RunShow, 'run' | 'steps' | 'children' | 'waiting'> & {
+    readonly questions: readonly Question[]
+    /** A Runner claimed the Run's program, and that claim was not released, lost, stopped or failed with work left to do. */
+    readonly claimed: boolean
+    /** An eligible Runner is online for the Run's Team, or for no Team. */
+    readonly runnerOnline: boolean
+    /** The `verify` Steps whose verification failed. */
+    readonly failedChecks: readonly string[]
+    /** The judge Steps among `steps` whose latest attempt never ran its agent, so did none of the Run's work. */
+    readonly unstartedJudges?: readonly string[]
+    /** Open Questions of unsettled Runs below it, reached through unsettled Runs, oldest first. */
+    readonly questionsBelow?: readonly {
+      readonly name: string
+      readonly question: Pick<Question, 'id' | 'runId' | 'prompt'>
+    }[]
+  }
 
 export const runDisplayLabels: Record<RunDisplayState, string> = {
   queued: 'Queued',
@@ -37,6 +47,31 @@ const unsettled: readonly Run['status'][] = ['pending', 'running', 'blocked']
 const going: readonly RunShow['steps'][number]['status'][] = ['pending', 'running', 'waiting', 'blocked']
 
 const isQueued = (entry: RunWaiting) => entry.kind === 'queue'
+
+/** What a Run waits on while its work waits for a Runner slot: the place, and the Step or check that waits in it. */
+const slotWaits: readonly RunWaiting['kind'][] = ['queue', 'step', 'verification']
+
+/** Where a Run waits for a Runner slot: the places of its own work, and of the queued Child Runs it waits on. */
+export const slotPlaces = ({ waiting, queuedChildren }: SlotWait) =>
+  waiting.flatMap(entry => {
+    if (entry.kind === 'queue') return [entry]
+
+    return entry.kind === 'child' ? (queuedChildren?.get(entry.runId) ?? []) : []
+  })
+
+/** Whether a Run waits for nothing but a Runner slot, for its own work or that of every Child Run it waits on. */
+export const waitsOnlyForSlot = (wait: SlotWait) =>
+  wait.working !== true &&
+  slotPlaces(wait).length > 0 &&
+  wait.waiting.every(entry =>
+    entry.kind === 'child' ? wait.queuedChildren?.has(entry.runId) === true : slotWaits.includes(entry.kind)
+  )
+
+/** Whether a Run waits on Child Runs and nothing of its own or theirs moves until a Runner slot is free. */
+const waitsOnQueuedChildren = (input: RunDisplayInput) =>
+  input.waiting.some(entry => entry.kind === 'child') &&
+  !input.steps.some(step => step.status === 'running') &&
+  waitsOnlyForSlot(input)
 
 const isTurn = (entry: RunWaiting) => entry.kind === 'claim'
 
@@ -62,9 +97,7 @@ const inSteps = ({ steps, waiting }: RunDisplayInput) => {
 }
 
 /** Where the Run's work stands in the queue: work no online Runner can run, else on quota, else the first in the claim order. */
-const inQueue = ({ waiting }: Pick<RunDisplayInput, 'waiting'>) => {
-  const places = waiting.flatMap(entry => (entry.kind === 'queue' ? [entry] : []))
-
+const firstPlace = (places: readonly RunQueuePlace[]) => {
   const first = places.toSorted(
     (a, b) =>
       Number(a.unrunnable === undefined) - Number(b.unrunnable === undefined) ||
@@ -75,8 +108,10 @@ const inQueue = ({ waiting }: Pick<RunDisplayInput, 'waiting'>) => {
   return first === undefined ? undefined : queueWords(first)
 }
 
-const onQuota = ({ waiting }: RunDisplayInput) =>
-  inQueue({ waiting: waiting.filter(entry => entry.kind === 'queue' && entry.quotaUntil !== undefined) })
+const inQueue = (input: RunDisplayInput) => firstPlace(slotPlaces(input))
+
+const onQuota = (input: RunDisplayInput) =>
+  firstPlace(slotPlaces(input).filter(place => place.quotaUntil !== undefined))
 
 const summaryOf = (...parts: readonly (string | undefined)[]) => {
   const present = parts.filter(part => part !== undefined)
@@ -160,12 +195,10 @@ export const runDisplay = (shown: RunDisplayInput): RunDisplay => {
     case 'pending':
       return display('queued', summaryOf(inTurn(input), inQueue(input), inSteps(input)))
     case 'running':
-      return display(
-        input.claimed ? 'running' : 'queued',
-        input.claimed
-          ? summaryOf(inTurn(input), inSteps(input), inQueue(input))
-          : summaryOf(inTurn(input), inQueue(input), inSteps(input))
-      )
+      return !input.claimed || waitsOnQueuedChildren(input)
+        ? display('queued', summaryOf(inTurn(input), inQueue(input), inSteps(input)))
+        : display('running', summaryOf(inTurn(input), inSteps(input), inQueue(input)))
+
     case 'blocked':
       return display('running', summaryOf(inTurn(input), inSteps(input), inQueue(input)))
     case 'failed':

@@ -3,7 +3,9 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Cause from 'effect/Cause'
 import * as Console from 'effect/Console'
 import * as Effect from 'effect/Effect'
+import * as Runtime from 'effect/Runtime'
 import { cliErrorJson, cliErrorLine } from './cli-error'
+import { ownArguments } from './command-help'
 import { runEffect } from './commands'
 import { printJson } from './output'
 
@@ -12,7 +14,9 @@ export const runCli = (args: readonly string[]) => {
     Effect.tapCause(cause => {
       const error = Cause.squash(cause)
 
-      return args.includes('--json') ? printJson(cliErrorJson(error)) : Console.error(cliErrorLine(error))
+      if (!Runtime.getErrorReported(error) || Cause.hasInterruptsOnly(cause)) return Effect.void
+
+      return ownArguments(args).includes('--json') ? printJson(cliErrorJson(error)) : Console.error(cliErrorLine(error))
     }),
     Effect.provide(BunServices.layer)
   )

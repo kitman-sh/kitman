@@ -1,0 +1,1 @@
+ALTER TABLE "runner_replicas" ADD COLUMN "claim_turn" text DEFAULT 'overdue' NOT NULL;

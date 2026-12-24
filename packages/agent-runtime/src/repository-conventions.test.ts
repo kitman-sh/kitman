@@ -121,7 +121,6 @@ describe('readConventions', () => {
         checks: [],
         commands: {
           setup: { command: 'make setup', source: 'Makefile' },
-          start: { command: 'just start', source: 'justfile' },
           'after-merge': { command: 'just after-merge', source: 'justfile' },
           deploy: { command: 'npm run deploy', source: 'package.json' }
         }
@@ -164,7 +163,7 @@ describe('readConventions', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('takes each name from the first task runner that has it: mise, just, make, then package.json', () =>
+  it.effect('ignores start and takes each conventional name from the first runner that has it', () =>
     Effect.gen(function* () {
       const directory = yield* checkout(
         {
@@ -186,7 +185,6 @@ describe('readConventions', () => {
           { name: 'check', command: 'make check', source: 'Makefile' }
         ],
         commands: {
-          start: { command: 'pnpm run start', source: 'package.json' },
           'after-merge': { command: 'just after-merge', source: 'justfile' }
         }
       })

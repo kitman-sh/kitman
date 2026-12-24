@@ -1,0 +1,620 @@
+import { describe, expect, it } from 'bun:test'
+import {
+  defineLoop,
+  mergeTurnResource,
+  type MergeResult,
+  type PipelineStatus,
+  scriptedFailure,
+  testLoop,
+  type VerifyResult
+} from '@kitman-sh/sdk/loop'
+import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Schema from 'effect/Schema'
+import conductor from './conductor'
+import { type Baton, Car, TrainGate, trainTested, TrainTested, TrainOff, TrainTargetRed } from './train'
+
+const sha = (digit: string) => digit.repeat(40)
+
+const car = (digit: string): Car => ({ changeRequestId: `cr-${digit}`, head: sha(digit) })
+
+const branch = 'kitman/train/main'
+
+const targetHead = sha('0')
+
+/** The train's revision once it has its first `count` cars. */
+const upTo = (count: number) => `${count}`.padStart(40, 'e')
+
+const built = (cars: readonly Car[]) => ({
+  target: targetHead,
+  revision: upTo(cars.length),
+  cars: cars.map(({ head }, index) => ({ head, revision: upTo(index + 1) })),
+  left: []
+})
+
+const verified = (revision: string, failed: readonly string[], checks = ['quality']): VerifyResult => ({
+  revision,
+  tree: revision,
+  passed: failed.length === 0,
+  checks: checks.map(name => ({
+    name,
+    command: `bun run ${name}`,
+    status: failed.includes(name) ? ('failed' as const) : ('passed' as const),
+    preExisting: false,
+    durationMs: 1,
+    evidenceId: `evidence-${name}`,
+    ...(failed.includes(name) ? { failedTests: ['a.test.ts > parses'] } : undefined)
+  }))
+})
+
+const jobs = (status: 'success' | 'failed' | 'running', name = 'test') => [{ name, status }]
+
+const branchEnded = (revision: string) => ({
+  type: 'branch.pipeline',
+  payload: { branch, head: revision, status: 'success', passed: true }
+})
+
+const onRunner: TrainGate = { forge: false, checks: ['quality'] }
+
+const onForge: TrainGate = { forge: true, checks: [] }
+
+/** Runs `trainTested` alone. */
+const testing = async (
+  cars: readonly Car[],
+  gate: TrainGate,
+  script: Omit<Parameters<typeof testLoop>[1], 'input'> = {}
+) => {
+  const loop = defineLoop({
+    id: 'train-of',
+    version: '1.0.0',
+    title: 'Train',
+    description: 'Tests one train.',
+    intent: { goal: 'Test a train.', doneWhen: ['It says what may land.'] },
+    input: Schema.Struct({ cars: Schema.Array(Car), gate: TrainGate }),
+    output: Schema.Struct({ tested: Schema.Union([TrainTested, TrainTargetRed, TrainOff]) }),
+    checkout: 'read',
+    agents: {},
+    capabilities: ['merge_change_request', 'read_change_request', 'verify'],
+    run: input => Effect.map(trainTested({ target: 'main', ...input }), tested => ({ tested }))
+  })
+
+  const run = await Effect.runPromise(
+    testLoop(loop, {
+      ...script,
+      trains: { 'trainTested/build': built(cars), ...script.trains },
+      input: { cars, gate }
+    })
+  )
+
+  if (!Exit.isSuccess(run.result)) throw new Error(String(run.result.cause))
+
+  return { ...run, tested: run.result.value.tested }
+}
+
+const names = (run: { readonly steps: readonly { readonly name: string }[] }) => run.steps.map(step => step.name)
+
+describe('a train', () => {
+  const eight = ['1', '2', '3', '4', '5', '6', '7', '8'].map(car)
+
+  it('runs the Runner checks once for the whole train where the forge runs no CI', async () => {
+    const run = await testing(eight, onRunner, {
+      verifications: { 'trainTested/trainChecked/trainVerified/verify': verified(upTo(8), []) }
+    })
+
+    expect(run.tested).toMatchObject({ _tag: 'TrainTested', targetHead, riders: eight })
+    expect(run.trainLaunches).toEqual([
+      { step: 'trainTested/build', branch, target: 'main', heads: eight.map(({ head }) => head) }
+    ])
+    expect(run.verifyLaunches).toEqual([expect.objectContaining({ revision: upTo(8), checks: ['quality'] })])
+  })
+
+  it('watches the forge check the train and runs nothing on a Runner', async () => {
+    const run = await testing(eight.slice(0, 2), onForge, {
+      hostSteps: {
+        'trainTested/trainChecked/trainWatched/read:1': { head: upTo(2), status: 'running', jobs: jobs('running') },
+        'trainTested/trainChecked/trainWatched/read:2': { head: upTo(2), status: 'success', jobs: jobs('success') }
+      },
+      events: { 'trainTested/trainChecked/trainWatched/ended:1': branchEnded(upTo(2)) }
+    })
+
+    expect(run.tested).toMatchObject({ _tag: 'TrainTested', riders: eight.slice(0, 2) })
+    expect(run.verifyLaunches).toEqual([])
+  })
+
+  it('does not take the first checks to pass for the whole pipeline before one ended', async () => {
+    const run = await testing(eight.slice(0, 2), onForge, {
+      hostSteps: {
+        'trainTested/trainChecked/trainWatched/read:1': { head: upTo(2), status: 'success', jobs: jobs('success') },
+        'trainTested/trainChecked/trainWatched/read:2': {
+          head: upTo(2),
+          status: 'failed',
+          jobs: [...jobs('success'), ...jobs('failed', 'e2e')]
+        }
+      },
+      events: { 'trainTested/trainChecked/trainWatched/ended:1': branchEnded(upTo(2)) }
+    })
+
+    expect(run.tested).toMatchObject({ _tag: 'TrainOff' })
+    expect(names(run)).toContain('trainTested/trainRechecked/rerun')
+  })
+
+  it('runs only the checks that read the target on a Runner beside forge CI, less one the forge ran', async () => {
+    const run = await testing(
+      eight.slice(0, 2),
+      { forge: true, checks: ['migration-history', 'test'] },
+      {
+        hostSteps: {
+          'trainTested/trainChecked/trainWatched/read:1': { head: upTo(2), status: 'running', jobs: jobs('running') },
+          'trainTested/trainChecked/trainWatched/read:2': { head: upTo(2), status: 'success', jobs: jobs('success') }
+        },
+        events: { 'trainTested/trainChecked/trainWatched/ended:1': branchEnded(upTo(2)) },
+        verifications: {
+          'trainTested/trainChecked/trainVerified/verify': verified(upTo(2), [], ['migration-history'])
+        }
+      }
+    )
+
+    expect(run.tested._tag).toBe('TrainTested')
+    expect(run.verifyLaunches.map(({ checks }) => checks)).toEqual([['migration-history']])
+  })
+
+  it('says no train can be checked where the forge runs nothing on its branch', async () => {
+    const run = await testing(eight.slice(0, 2), onForge, {
+      hostSteps: { 'trainTested/trainChecked/trainWatched/read:1': { head: upTo(2), status: 'none', jobs: [] } }
+    })
+
+    expect(run.tested).toMatchObject({ _tag: 'TrainOff', single: true })
+    expect(run.verifyLaunches).toEqual([])
+  })
+
+  it('lands the whole train when what failed was a flake', async () => {
+    const run = await testing(eight, onRunner, {
+      verifications: {
+        'trainTested/trainChecked/trainVerified/verify': verified(upTo(8), ['quality']),
+        'trainTested/trainRechecked/trainVerified/verify': verified(upTo(8), [])
+      }
+    })
+
+    expect(run.tested).toMatchObject({ riders: eight })
+    expect(run.tested).not.toHaveProperty('evicted')
+    expect(run.verifyLaunches.at(-1)).toMatchObject({ rerunFailed: true })
+  })
+
+  it('blames no ChangeRequest for a failure the target has at its own head', async () => {
+    const run = await testing(eight, onRunner, {
+      verifications: {
+        'trainTested/trainChecked/trainVerified/verify': verified(upTo(8), ['quality']),
+        'trainTested/trainRechecked/trainVerified/verify': verified(upTo(8), ['quality']),
+        'trainTested/trainTargetChecked/trainVerified/verify': verified(targetHead, ['quality'])
+      }
+    })
+
+    expect(run.tested).toMatchObject({ _tag: 'TrainTargetRed', targetHead, checks: ['quality'] })
+    expect(names(run).some(name => name.includes('prefixChecked'))).toBe(false)
+  })
+
+  it.each([1, 2, 3, 4, 5, 6, 7, 8])('finds ChangeRequest %i of 8 breaking the train in three halvings', async bad => {
+    const fails = (count: number) => (count >= bad ? ['quality'] : [])
+    const probes: number[] = []
+    let [low, high] = [0, 8]
+
+    while (high - low > 1) {
+      const middle = Math.floor((low + high) / 2)
+
+      probes.push(middle)
+
+      if (middle >= bad) high = middle
+      else low = middle
+    }
+
+    const run = await testing(eight, onRunner, {
+      verifications: {
+        'trainTested/trainChecked/trainVerified/verify': verified(upTo(8), ['quality']),
+        'trainTested/trainRechecked/trainVerified/verify': verified(upTo(8), ['quality']),
+        'trainTested/trainTargetChecked/trainVerified/verify': verified(targetHead, []),
+        ...Object.fromEntries(
+          probes.map((count, index) => [
+            `trainTested/prefixChecked${index === 0 ? '' : `#${index + 1}`}/trainVerified/verify`,
+            verified(upTo(count), fails(count))
+          ])
+        )
+      }
+    })
+
+    expect(run.tested).toMatchObject({
+      _tag: 'TrainTested',
+      riders: eight.slice(0, bad - 1),
+      evicted: { ...car(String(bad)), why: expect.stringContaining('quality: a.test.ts > parses') }
+    })
+    expect(run.verifyLaunches.slice(3).map(({ revision }) => revision)).toEqual(probes.map(upTo))
+    // Each prefix is a commit the train already has, so nothing is built or pushed again.
+    expect(run.trainLaunches).toHaveLength(1)
+  })
+
+  it('has the forge check half a failing train by building it that far, running nothing on a Runner', async () => {
+    const two = eight.slice(0, 2)
+    const failed = { head: upTo(2), status: 'failed', jobs: jobs('failed') }
+    const half = 'trainTested/prefixChecked'
+
+    const run = await testing(two, onForge, {
+      trains: { [`${half}/build`]: built(two.slice(0, 1)) },
+      hostSteps: {
+        'trainTested/trainChecked/trainWatched/read:1': failed,
+        'trainTested/trainRechecked/trainChecked/trainWatched/read:1': failed,
+        'trainTested/trainRechecked/trainChecked/trainWatched/read:2': failed,
+        'trainTested/trainTargetChecked/target': { head: targetHead, status: 'success', jobs: jobs('success') },
+        [`${half}/trainChecked/trainWatched/read:1`]: { head: upTo(1), status: 'running', jobs: jobs('running') },
+        [`${half}/trainChecked/trainWatched/read:2`]: { head: upTo(1), status: 'success', jobs: jobs('success') }
+      },
+      events: {
+        'trainTested/trainRechecked/trainChecked/trainWatched/ended:1': branchEnded(upTo(2)),
+        [`${half}/trainChecked/trainWatched/ended:1`]: branchEnded(upTo(1))
+      }
+    })
+
+    expect(run.tested).toMatchObject({ riders: [two[0]], evicted: two[1] })
+    expect(run.trainLaunches.map(({ heads }) => heads.length)).toEqual([2, 1])
+    expect(run.verifyLaunches).toEqual([])
+  })
+
+  it('leaves a ChangeRequest that conflicts with the ones before it for a later train', async () => {
+    const [first, second, third] = [car('1'), car('2'), car('3')]
+
+    const run = await testing([first, second, third], onRunner, {
+      trains: {
+        'trainTested/build': {
+          ...built([first, third]),
+          left: [{ head: second.head, reason: 'conflicts', files: ['a.ts'] }]
+        }
+      },
+      verifications: { 'trainTested/trainChecked/trainVerified/verify': verified(upTo(2), []) }
+    })
+
+    expect(run.tested).toMatchObject({ riders: [first, third] })
+    expect(run.tested).not.toHaveProperty('evicted')
+  })
+
+  it('goes on without a train when none could be built', async () => {
+    const run = await testing(eight, onRunner, { trains: { 'trainTested/build': scriptedFailure('No Runner') } })
+
+    expect(run.tested).toMatchObject({ _tag: 'TrainOff', reason: 'The train could not be built: No Runner' })
+  })
+})
+
+const resource = mergeTurnResource('repo-1', 'main')
+
+/** A ChangeRequest whose pipeline ran on a Runner and passed, approved at its head. */
+const readyAt = (head: string): PipelineStatus => ({
+  head,
+  status: 'success',
+  source: 'reported',
+  jobs: [],
+  runnerChecks: ['quality'],
+  approved: head,
+  repository: 'repo-1',
+  conflicts: false,
+  needsRebase: false
+})
+
+const inLine = 'looked/mergedOnTurn/landedInLine'
+
+type Script = Parameters<typeof testLoop>[1]
+
+/** Runs Conductor on `own` to its merge, granted the turn with `handed`, with `line` waiting behind it. */
+const conducting = async (
+  own: Car,
+  {
+    handed,
+    line = [],
+    merge = { status: 'merged', revision: sha('a') },
+    reads = [readyAt(own.head)],
+    input,
+    ...script
+  }: Omit<Script, 'input'> & {
+    readonly handed?: Baton | undefined
+    readonly line?: readonly Car[]
+    readonly merge?: MergeResult
+    readonly reads?: readonly PipelineStatus[]
+    readonly input?: { readonly level?: boolean }
+  } = {}
+) => {
+  const merges: unknown[] = []
+  const comments: string[] = []
+  const hands: unknown[] = []
+  const offers: unknown[] = []
+  let read = 0
+
+  const run = await Effect.runPromise(
+    testLoop(conductor, {
+      ...script,
+      input: { changeRequestId: own.changeRequestId, branch: 'main', merge: true, offersBackports: false, ...input },
+      context: { continuing: undefined, team: undefined, releaseTrigger: { trigger: 'manual', layer: 'workspace' } },
+      claimed: request =>
+        Effect.sync(() => {
+          if (request.step.endsWith('/landed/turn')) return undefined
+
+          if (request.action === 'let_go') {
+            hands.push(request.hand)
+
+            return undefined
+          }
+
+          offers.push(request.offer)
+
+          return { status: 'granted' as const, resource, ...(handed === undefined ? undefined : { handed }) }
+        }),
+      hostSteps: {
+        [`${inLine}/line`]: {
+          waiting: line.map(({ changeRequestId, head }) => ({
+            runId: `run-${changeRequestId}`,
+            changeRequestId,
+            offer: { head }
+          }))
+        },
+        [`${inLine}/target`]: { head: targetHead, status: 'none', jobs: [] },
+        ...script.hostSteps
+      },
+      activities: {
+        changeRequestRead: {
+          pipeline: () => Effect.sync(() => reads[Math.min(read++, reads.length - 1)] ?? readyAt(own.head)),
+          reviewThreads: () => Effect.succeed({ threads: [] })
+        },
+        comment: { run: request => Effect.sync(() => void comments.push(request.body)) },
+        mergeChangeRequest: {
+          run: request =>
+            Effect.sync(() => {
+              merges.push(request)
+
+              return merge
+            })
+        }
+      }
+    })
+  )
+
+  if (!Exit.isSuccess(run.result)) throw new Error(String(run.result.cause))
+
+  return { ...run, output: run.result.value, merges, comments, hands, offers }
+}
+
+describe('Conductor in line for its target', () => {
+  const [one, two, three] = [car('1'), car('2'), car('3')]
+
+  it('merges alone at once when nobody else is ready, building and checking nothing', async () => {
+    const run = await conducting(one)
+
+    expect(run.output).toMatchObject({ status: 'merged', revision: sha('a') })
+    expect(run.offers).toEqual([{ head: one.head }])
+    expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: one.head }])
+    expect(run.trainLaunches).toEqual([])
+    expect(run.verifyLaunches).toEqual([])
+    expect(run.hands).toEqual([undefined])
+  })
+
+  it('checks those ready behind it with it, lands itself and hands the rest on', async () => {
+    const run = await conducting(one, {
+      line: [two, three],
+      trains: { [`${inLine}/trainTested/build`]: built([one, two, three]) },
+      verifications: { [`${inLine}/trainTested/trainChecked/trainVerified/verify`]: verified(upTo(3), []) }
+    })
+
+    expect(run.output).toMatchObject({ status: 'merged', revision: sha('a') })
+    expect(run.merges).toEqual([{ changeRequestId: 'cr-1', head: one.head, rebase: true }])
+    expect(run.hands).toEqual([{ riders: [two, three], targetHead: sha('a'), evicted: [] }])
+  })
+
+  it('takes at most eight, in line order', async () => {
+    const line = ['2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b'].map(car)
+    const cars = [one, ...line.slice(0, 7)]
+
+    const run = await conducting(one, {
+      line,
+      trains: { [`${inLine}/trainTested/build`]: built(cars) },
+      verifications: { [`${inLine}/trainTested/trainChecked/trainVerified/verify`]: verified(upTo(8), []) }
+    })
+
+    expect(run.trainLaunches[0]?.heads).toEqual(cars.map(({ head }) => head))
+  })
+
+  it('merges the next of a train that passed with no check of its own', async () => {
+    const run = await conducting(two, { handed: { riders: [two, three], targetHead, evicted: [] }, line: [three] })
+
+    expect(run.merges).toEqual([{ changeRequestId: 'cr-2', head: two.head, rebase: true }])
+    expect(run.trainLaunches).toEqual([])
+    expect(run.verifyLaunches).toEqual([])
+    expect(run.hands).toEqual([{ riders: [three], targetHead: sha('a'), evicted: [] }])
+  })
+
+  it('checks again rather than land a train on a target that moved under it', async () => {
+    const run = await conducting(two, {
+      handed: { riders: [two, three], targetHead: sha('f'), evicted: [] },
+      line: [three],
+      trains: { [`${inLine}/trainTested/build`]: built([two, three]) },
+      verifications: { [`${inLine}/trainTested/trainChecked/trainVerified/verify`]: verified(upTo(2), []) }
+    })
+
+    expect(run.trainLaunches).toHaveLength(1)
+    expect(run.output).toMatchObject({ status: 'merged' })
+  })
+
+  it('hands on no train once one of it did not go in, as the rest were checked on top of it', async () => {
+    const moved = readyAt(sha('d'))
+
+    const run = await conducting(two, {
+      handed: { riders: [two, three], targetHead, evicted: [] },
+      reads: [readyAt(two.head), moved]
+    })
+
+    expect(run.hands[0]).toBeUndefined()
+    expect(run.merges).not.toContainEqual(expect.objectContaining({ head: two.head }))
+  })
+
+  it('lands what passed before the one that broke the train, and hands its evidence on', async () => {
+    const failing = verified(upTo(3), ['quality'])
+    const at = `${inLine}/trainTested`
+
+    const run = await conducting(one, {
+      line: [two, three],
+      trains: { [`${at}/build`]: built([one, two, three]) },
+      verifications: {
+        [`${at}/trainChecked/trainVerified/verify`]: failing,
+        [`${at}/trainRechecked/trainVerified/verify`]: failing,
+        [`${at}/trainTargetChecked/trainVerified/verify`]: verified(targetHead, []),
+        [`${at}/prefixChecked/trainVerified/verify`]: verified(upTo(1), []),
+        [`${at}/prefixChecked#2/trainVerified/verify`]: verified(upTo(2), ['quality'])
+      }
+    })
+
+    expect(run.output).toMatchObject({ status: 'merged' })
+    expect(run.hands).toEqual([
+      { riders: [], targetHead: sha('a'), evicted: [{ ...two, why: expect.stringContaining('quality') }] }
+    ])
+  })
+
+  it('comments why a train threw it out, lets the line go on, and catches up off the turn', async () => {
+    const why = 'It breaks quality'
+    const fresh = sha('c')
+
+    const run = await conducting(two, {
+      handed: { riders: [], evicted: [{ ...two, why }] },
+      reads: [readyAt(two.head), readyAt(two.head), readyAt(fresh)],
+      outputs: {
+        'looked#2/caughtUp/level/sync': {
+          status: 'merged',
+          settled: [],
+          catchUp: { from: two.head, head: fresh, conflicted: [], rewritten: [], changed: [], truncated: false }
+        }
+      }
+    })
+
+    const order = names(run)
+
+    expect(run.comments).toEqual([why])
+    expect(run.merges).not.toContainEqual(expect.objectContaining({ head: two.head }))
+    expect(run.hands[0]).toBeUndefined()
+    expect(order.indexOf(`${inLine}/pass-turn`)).toBeLessThan(order.indexOf('looked#2/caughtUp/level/sync'))
+  })
+
+  it('stops for a person when a head is thrown out twice though its own pipeline passes', async () => {
+    const run = await conducting(two, {
+      handed: { riders: [], evicted: [{ ...two, why: 'It breaks quality' }] },
+      outputs: { 'looked#2/caughtUp/level/sync': { status: 'up_to_date', settled: [] } }
+    })
+
+    expect(run.output).toMatchObject({
+      status: 'needs_you',
+      reason: `${two.head} was kept from landing in main again, though its own pipeline passes: It breaks quality`
+    })
+    expect(run.merges).toEqual([])
+  })
+
+  it('rides no train and offers itself to none when it merges only level', async () => {
+    const level = { ...readyAt(one.head), behind: false }
+    const run = await conducting(one, { line: [two], input: { level: true }, reads: [level] })
+
+    expect(run.offers).toEqual([undefined])
+    expect(run.trainLaunches).toEqual([])
+    expect(run.output).toMatchObject({ status: 'merged' })
+  })
+
+  it('runs the checks that read the target once on its turn, though the pipeline ran them before the target moved', async () => {
+    const pipeline = { ...readyAt(one.head), targetChecks: ['quality'] }
+
+    const run = await conducting(one, { reads: [pipeline] })
+
+    expect(run.verifyLaunches.map(({ step, checks }) => [step, checks])).toEqual([
+      ['looked/mergedOnTurn/targetVerified/target-verify', ['quality']]
+    ])
+    expect(run.output).toMatchObject({ status: 'merged' })
+  })
+
+  it('runs no check that reads the target when forge CI ran one of that name at the head', async () => {
+    const pipeline: PipelineStatus = {
+      ...readyAt(one.head),
+      source: 'forge',
+      jobs: jobs('success', 'history'),
+      targetChecks: ['history']
+    }
+
+    const { runnerChecks: _, ...onlyForge } = pipeline
+    const run = await conducting(one, { reads: [onlyForge] })
+
+    expect(run.verifyLaunches).toEqual([])
+    expect(run.output).toMatchObject({ status: 'merged' })
+  })
+})
+
+describe("Conductor where the target lands through the forge's merge queue", () => {
+  const own = car('1')
+  const queue = 'looked/mergedOnTurn/queue'
+  const landing = 'looked/mergedOnTurn/queueLanded'
+  const available = { available: true, queued: false, readAt: '2026-12-24T10:00:00.000Z' }
+
+  const closed = {
+    type: 'change_request.closed',
+    payload: { changeRequestId: 'cr-1', merged: true, revision: sha('9') }
+  }
+
+  const dequeued = (reason: string) => ({
+    type: 'change_request.dequeued',
+    payload: { changeRequestId: 'cr-1', reason }
+  })
+
+  it('queues it, gives the turn on and lands with the queue, merging and checking nothing itself', async () => {
+    const run = await conducting(own, {
+      line: [car('2')],
+      hostSteps: { [queue]: available },
+      events: { [`${landing}/queueLooked/moved`]: closed }
+    })
+
+    const order = names(run)
+
+    expect(run.output).toMatchObject({ status: 'merged', revision: sha('9') })
+    expect(order.indexOf(`${landing}/enqueue`)).toBeLessThan(order.indexOf(`${landing}/pass-turn`))
+    expect(order.indexOf(`${landing}/pass-turn`)).toBeLessThan(order.indexOf(`${landing}/queueLooked/moved`))
+    expect(run.merges).toEqual([])
+    expect(run.trainLaunches).toEqual([])
+    expect(run.verifyLaunches).toEqual([])
+    expect(order).toContain('write-back')
+  })
+
+  it('watches one already queued, and keeps watching while it stays there', async () => {
+    const run = await conducting(own, {
+      hostSteps: {
+        [queue]: { ...available, queued: true },
+        [`${landing}/queueLooked/queue`]: { ...available, queued: true }
+      },
+      events: { [`${landing}/queueLooked#2/moved`]: closed }
+    })
+
+    expect(run.output).toMatchObject({ status: 'merged' })
+    expect(names(run)).not.toContain(`${landing}/enqueue`)
+  })
+
+  it('catches up once the queue throws it out, and stops for a person when it does so again', async () => {
+    const run = await conducting(own, {
+      hostSteps: { [queue]: available, 'looked#3/mergedOnTurn/queue': available },
+      events: {
+        [`${landing}/queueLooked/moved`]: dequeued('CI_FAILURE'),
+        'looked#3/mergedOnTurn/queueLanded/queueLooked/moved': dequeued('CI_FAILURE')
+      },
+      outputs: { 'looked#2/caughtUp/level/sync': { status: 'up_to_date', settled: [] } }
+    })
+
+    expect(names(run)).toContain('looked#2/caughtUp/level/sync')
+    expect(run.output).toMatchObject({ status: 'needs_you', reason: expect.stringContaining('CI_FAILURE') })
+    expect(run.merges).toEqual([])
+  })
+
+  it('leaves a ChangeRequest someone took out of the queue to them', async () => {
+    const run = await conducting(own, {
+      hostSteps: { [queue]: available },
+      events: { [`${landing}/queueLooked/moved`]: dequeued('MANUAL') }
+    })
+
+    expect(run.output).toMatchObject({
+      status: 'needs_you',
+      reason: 'Someone took it out of the merge queue of main'
+    })
+  })
+})

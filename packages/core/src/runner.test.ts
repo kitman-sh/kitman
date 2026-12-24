@@ -68,7 +68,7 @@ function capabilities(overrides: Partial<RunnerCapabilitiesValue> = {}): RunnerC
     deliveryTools: [{ kind: 'gh', available: true, providerHosts: ['github.com'], authenticated: true }],
     bun: { available: true, version: '1.2.0' },
     secretProviderTypes: ['env', 'file'],
-    resourceLimits: { maxConcurrentRuns: 2, maxMemoryMb: 4096 },
+    resourceLimits: { ioConcurrency: 2, computeConcurrency: 1, maxMemoryMb: 4096 },
     ...overrides
   }
 }
@@ -108,6 +108,17 @@ function runner(overrides: Partial<RunnerValue> = {}): RunnerValue {
     ...overrides
   }
 }
+
+const projectedStatus = {
+  entity: 'runner',
+  kind: 'online',
+  role: 'success',
+  word: 'Online',
+  since: null,
+  facts: { openProblems: 0 }
+} as const
+
+const projectedRunner = (overrides: Partial<RunnerValue> = {}) => ({ ...runner(overrides), projectedStatus })
 
 function environment(overrides: Partial<AgentEnvironment> = {}): AgentEnvironment {
   return {
@@ -291,7 +302,7 @@ describe('Runner core contracts', () => {
         status: 'active',
         healthStatus: 'healthy',
         drainState: 'accepting',
-        capacity: { maxConcurrentRuns: 1 },
+        capacity: { ioConcurrency: 1 },
         cacheHints: [],
         telemetry: { activeWorkUnits: 1 },
         lastHeartbeatAt: now.toISOString(),
@@ -318,7 +329,7 @@ describe('Runner core contracts', () => {
           status: 'active',
           healthStatus: 'degraded',
           drainState,
-          capacity: { maxConcurrentRuns: 1 },
+          capacity: { ioConcurrency: 1 },
           cacheHints: [],
           telemetry: { activeWorkUnits: 1 },
           lastHeartbeatAt: now.toISOString(),
@@ -398,8 +409,8 @@ describe('Runner core contracts', () => {
     expect(Object.keys(schemaProperties(RunnerHeartbeatInput))).toEqual([
       'version',
       'container',
-      'readsAutoSettings',
       'problems',
+      'runnerReplicaId',
       'capabilities',
       'labels',
       'environmentSettings',
@@ -789,7 +800,7 @@ describe('Runner core contracts', () => {
 
   test('fails closed when signed preflight, quota, and cleanup evidence are unavailable', () => {
     const flightDeck = buildRunnerFlightDeck({
-      runners: [runner()],
+      runners: [projectedRunner()],
       replicas: [],
       workUnits: [],
       now: new Date('2026-06-01T12:01:00.000Z')
@@ -827,7 +838,7 @@ describe('Runner core contracts', () => {
         status: 'active' as const,
         healthStatus: 'healthy' as const,
         drainState: 'accepting' as const,
-        capacity: { maxConcurrentRuns: 2 },
+        capacity: { ioConcurrency: 2 },
         cacheHints: [{ key: 'repo-binding:repo-1', sharing: 'replica' as const, warmed: true }],
         placement: { kind: 'kubernetes', label: 'kitman-runner-0', zone: 'eu-1' },
         telemetry: { activeWorkUnits: 1, cacheHitRate: 0.75 },
@@ -843,7 +854,7 @@ describe('Runner core contracts', () => {
         status: 'stopped' as const,
         healthStatus: 'degraded' as const,
         drainState: 'draining' as const,
-        capacity: { maxConcurrentRuns: 1 },
+        capacity: { ioConcurrency: 1 },
         cacheHints: [],
         telemetry: { activeWorkUnits: 1 },
         lastHeartbeatAt: '2026-06-01T11:55:00.000Z',
@@ -911,7 +922,7 @@ describe('Runner core contracts', () => {
 
     const flightDeck = buildRunnerFlightDeck({
       runners: [
-        runner({
+        projectedRunner({
           capabilities: capabilities({ harnesses: ['codex'], sandboxBackends: ['docker'] }),
           lastHeartbeatAt: '2026-06-01T12:01:45.000Z'
         })
@@ -939,7 +950,8 @@ describe('Runner core contracts', () => {
       replicaCount: 2,
       acceptingReplicas: 1,
       activeWorkUnits: 0,
-      blockers: []
+      blockers: [],
+      projectedStatus
     })
     expect(flightDeck.runners[0]?.replicas.map(replica => replica.heartbeatAgeSeconds)).toEqual([30, 420])
     expect(flightDeck.workUnits[0]).toMatchObject({
@@ -977,7 +989,7 @@ describe('Runner core contracts', () => {
     if (firstWorkUnit === undefined) throw new Error('Expected first Runner FlightDeck work unit fixture')
 
     const unsafeEvidenceFlightDeck = buildRunnerFlightDeck({
-      runners: [runner()],
+      runners: [projectedRunner()],
       replicas: [],
       workUnits: [{ ...firstWorkUnit, id: 'https://runner.example/raw.log' }],
       now
@@ -994,7 +1006,7 @@ describe('Runner core contracts', () => {
     if (secondWorkUnit === undefined) throw new Error('Expected second Runner FlightDeck work unit fixture')
 
     const blockedWithoutMatchReason = buildRunnerFlightDeck({
-      runners: [runner()],
+      runners: [projectedRunner()],
       replicas: [],
       workUnits: [{ ...secondWorkUnit }],
       now

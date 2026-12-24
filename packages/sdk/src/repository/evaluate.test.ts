@@ -48,16 +48,34 @@ const failure = (files: Readonly<Record<string, string>>, links: Readonly<Record
   )
 
 describe('defineRepository', () => {
-  it('types an inline start command with its URL beside other commands', () => {
+  it.live('gives a check a tier and an affected command, and refuses a pipeline check in the inner tier', () =>
+    Effect.gen(function* () {
+      const root = yield* checkout({
+        'kitman.config.ts': `${sdkImport}export default defineRepository({ checks: { test: { command: 'make test', tier: 'inner', affected: 'make affected' } } })`
+      })
+
+      expect((yield* evaluateRepositoryConfig(root, 'kitman.config.ts')).checks).toEqual({
+        test: { command: 'make test', tier: 'inner', affected: 'make affected' }
+      })
+
+      const refused = yield* failure({
+        'kitman.config.ts': `${sdkImport}export default defineRepository({ checks: { ci: { command: 'make ci', pipeline: true, tier: 'inner' } } })`
+      })
+
+      expect(refused.message).toContain('A pipeline check is always a `gate` check')
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it('types start like any other command', () => {
     const config = repository.defineRepository({
       commands: {
-        start: { command: 'go run .', url: 'http://localhost:8080' },
+        start: { command: 'go run .' },
         setup: 'go mod download',
         seed: 'go run ./seed'
       }
     })
 
-    expect(config.commands?.start).toEqual({ command: 'go run .', url: 'http://localhost:8080' })
+    expect(config.commands?.start).toEqual({ command: 'go run .' })
   })
 
   it('exports at runtime what the evaluator supplies as @kitman-sh/sdk/repository', () => {
@@ -66,6 +84,53 @@ describe('defineRepository', () => {
 })
 
 describe('evaluateRepositoryConfig', () => {
+  const surface = "{ up: { command: 'dev $PORT' }, ports: ['PORT'], address: 'localhost:$PORT', paths: ['web/**'] }"
+
+  for (const [field, value] of [
+    ['up', "'dev'"],
+    ['ready', "{ command: 'wait', module: './wait' }"],
+    ['capture', '{}'],
+    ['prepare', "{ module: './prepare', directory: 'web' }"],
+    ['paths', '[]'],
+    ['guide', "'/absolute/guide.md'"],
+    ['address', "'localhost:$OTHER'"],
+    ['address', "'localhost:${OTHER}'"],
+    ['up.command', "{ command: 'dev $OTHER' }"],
+    ['up.command', "{ command: 'dev --port ${OTHER}' }"],
+    ['ports', "['PORT', 'PORT']"],
+    ['ports', "['port']"],
+    ['variants', "{ 'bad name': {} }"],
+    ['variants', '{ phone: [] }']
+  ] as const)
+    it.live(`rejects surfaces.web.${field} = ${value}`, () =>
+      Effect.gen(function* () {
+        const key = field.split('.')[0]
+
+        const error = yield* failure({
+          'kitman.config.ts':
+            sdkImport + `export default defineRepository({ surfaces: { web: { ...${surface}, ${key}: ${value} } } })`
+        })
+
+        expect(error.reason).toContain(`surfaces.web.${field}`)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+  for (const [missing, expected] of [
+    ['paths', 'paths'],
+    ['ports', 'ready']
+  ])
+    it.live(`rejects a surface without ${missing}`, () =>
+      Effect.gen(function* () {
+        const error = yield* failure({
+          'kitman.config.ts':
+            sdkImport +
+            `const web = ${surface}; delete web.${missing}; export default defineRepository({ surfaces: { web } })`
+        })
+
+        expect(error.reason).toContain(`surfaces.web.${expected}:`)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
   it.live('evaluates a config with no package.json or node_modules to its Repository Profile', () =>
     Effect.gen(function* () {
       const root = yield* checkout({
@@ -79,7 +144,7 @@ describe('evaluateRepositoryConfig', () => {
           '',
           'export default defineRepository({',
           '  checks: { test: testCommand, lint },',
-          '  commands: { setup: "go mod download", start: { command: "go run .", url: "http://localhost:8080" }, seed: "go run ./seed" },',
+          '  commands: { setup: "go mod download", start: "bun dev", seed: "go run ./seed" },',
           '  constraints: [`Reserved commands: ${reservedCommandNames.join(", ")}`],',
           '  network: hosts,',
           '  sandbox: { services: [{ kind: "postgres", checks: ["test"] }] }',
@@ -97,10 +162,10 @@ describe('evaluateRepositoryConfig', () => {
         },
         commands: {
           setup: 'go mod download',
-          start: { command: 'go run .', url: 'http://localhost:8080' },
+          start: 'bun dev',
           seed: 'go run ./seed'
         },
-        constraints: ['Reserved commands: setup, start, after-merge, deploy'],
+        constraints: ['Reserved commands: setup, after-merge, deploy'],
         network: ['proxy.golang.org'],
         sandbox: { services: [{ kind: 'postgres', checks: ['test'] }] }
       })
@@ -255,7 +320,7 @@ describe('evaluateRepositoryConfig', () => {
           sdkImport,
           'const config = {',
           '  checks: { test: { command: "go test ./...", retries: 2 }, lint: 3, "unit.api": { command: "go test", directory: 3 } },',
-          '  commands: { start: { command: "go run ." }, seed: { command: "go run ./seed", cwd: "seed" }, "after-merge": 4 },',
+          '  commands: { start: { command: "go run .", url: "http://localhost" }, seed: { command: "go run ./seed", cwd: "seed" }, "after-merge": 4 },',
           '  sandbox: { services: [{ kind: "mysql", checks: ["test"] }] },',
           '  network: ["not a host"],',
           '  constraints: undefined,',
@@ -301,15 +366,15 @@ describe('evaluateRepositoryConfig', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.live('fails when the start command has no http or https URL', () =>
+  it.live('rejects the former start command URL', () =>
     Effect.gen(function* () {
       const error = yield* failure({
         'kitman.config.ts':
           sdkImport +
-          'export default defineRepository({ commands: { start: { command: "go run .", url: "not a URL" } } })'
+          'export default defineRepository({ commands: { start: { command: "go run .", url: "http://localhost" } } })'
       })
 
-      expect(error.reason).toBe('commands.start.url: Expected an http or https URL')
+      expect(error.reason).toContain('commands.start.url: is not a key Kitman knows')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -321,7 +386,7 @@ describe('evaluateRepositoryConfig', () => {
           'export default defineRepository({ commands: { seed: { command: "go run ./seed", url: "http://localhost" } } })'
       })
 
-      expect(error.reason).toMatch(/commands\.seed/)
+      expect(error.reason).toContain('commands.seed.url')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

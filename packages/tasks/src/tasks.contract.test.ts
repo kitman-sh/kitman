@@ -392,6 +392,13 @@ contract('Tasks through the application services on Postgres', () => {
           { event: 'TaskRepositorySet', previousRepoBindingId: repoBindingId },
           { event: 'TaskReordered', sortKey: reordered.sortKey }
         ])
+        expect(history.items[2]?.refs).toEqual(
+          expect.arrayContaining([
+            { id: ada, kind: 'person', name: expect.any(String) },
+            { id: stateIn(first, 'backlog'), kind: 'workflow_state', name: 'Backlog' },
+            { id: stateIn(first, 'started'), kind: 'workflow_state', name: 'In Progress' }
+          ])
+        )
         expect(history.items.map(entry => entry.sequence)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9])
         expect(new Set(history.items.map(entry => entry.actor.id))).toEqual(new Set([ada]))
         expect(history.items[1]?.cause).toEqual({

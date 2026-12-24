@@ -2,7 +2,7 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { afterAll, describe, expect, it } from '@effect/vitest'
 import { KitmanDb, ProgramRunStore } from '@kitman/application'
 import { deployedLoop } from '@kitman/application/deployed-loop'
-import { createId, PersonalDevelopmentProfileName, type Runner, type RunnerCapabilities } from '@kitman/core'
+import { createId, PersonalDevelopmentProfileName, type ProjectedRunner, type RunnerCapabilities } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
@@ -53,7 +53,7 @@ const capabilities: RunnerCapabilities = {
   deliveryTools: [],
   bun: { available: true },
   secretProviderTypes: [],
-  resourceLimits: { maxConcurrentRuns: 1, maxRunSeconds: 3_600 }
+  resourceLimits: { ioConcurrency: 1, computeConcurrency: 1, maxRunSeconds: 3_600 }
 }
 
 const runtime = ManagedRuntime.make(
@@ -296,7 +296,12 @@ const claim = (workspace: Workspace, credential: Credential) =>
     const rpc = yield* runnerRpc
 
     return yield* RpcClient.withHeaders(
-      rpc.Claim({ runnerReplicaId: workspace.replicaId, capacitySlot: 'slot-1', idempotencyKey: createId() }),
+      rpc.Claim({
+        runnerReplicaId: workspace.replicaId,
+        capacitySlot: 'slot-1',
+        pool: 'io',
+        idempotencyKey: createId()
+      }),
       { authorization: yield* bearer(credential), [RunnerHeaders.runnerId]: workspace.runnerId, ...protocol }
     )
   })
@@ -391,7 +396,7 @@ const shownRunner = (workspace: Workspace, runnerId: string) =>
       headers: { cookie: workspace.owner.cookie }
     })
 
-    const { items } = yield* json<{ readonly items: readonly Runner[] }>(listed)
+    const { items } = yield* json<{ readonly items: readonly ProjectedRunner[] }>(listed)
 
     return items.find(runner => runner.id === runnerId)
   })
@@ -553,6 +558,10 @@ contract('Each Runner signs in as its own identity', () => {
         }
 
         expect(yield* heartbeatOn(String(RunnerRpcProtocolVersion), { problems: [offered] })).toBe('ok')
+        const offeredSince = (yield* shownRunner(workspace, laptop.runnerId))?.projectedStatus
+
+        expect(offeredSince).toMatchObject({ kind: 'needs-attention', since: expect.any(String) })
+        yield* Effect.sleep(5)
 
         expect(yield* heartbeatOn(String(RunnerRpcProtocolVersion - 2), {})).toBe('client_protocol_outdated')
 
@@ -567,7 +576,10 @@ contract('Each Runner signs in as its own identity', () => {
           ]
         }
 
-        expect((yield* shownRunner(workspace, laptop.runnerId))?.state).toEqual(refused)
+        const refusedRunner = yield* shownRunner(workspace, laptop.runnerId)
+
+        expect(refusedRunner?.state).toEqual(refused)
+        expect(refusedRunner?.projectedStatus.since).toBe(offeredSince?.since)
 
         expect(yield* heartbeatOn(String(RunnerRpcProtocolVersion - 1), { problems: [offered] })).toBe('ok')
         expect((yield* shownRunner(workspace, laptop.runnerId))?.state).toEqual(refused)

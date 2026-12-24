@@ -157,6 +157,8 @@ export class CreateTask extends Schema.TaggedClass<CreateTask>()('CreateTask', {
   launchedBy: Schema.optionalKey(UserId),
   /** Made in the Triage view, so it goes to Triage. */
   fromTriage: Schema.optionalKey(Schema.Boolean),
+  /** Held from pickup: it lands in `stateId` as asked, never routed to Triage or through its rules. */
+  held: Schema.optionalKey(Schema.Boolean),
   at: Schema.Date
 }) {}
 
@@ -611,14 +613,15 @@ const create = (command: CreateTask, facts: TaskFacts) => {
 
   const person = personOf(command)
 
-  const reason = settled.has(asked.category)
-    ? undefined
-    : triageReason(facts.team, {
-        origin: command.origin,
-        ...(person === undefined ? undefined : { person }),
-        members: facts.teamMembers ?? new Set(),
-        ...(command.fromTriage === undefined ? undefined : { fromTriage: command.fromTriage })
-      })
+  const reason =
+    settled.has(asked.category) || command.held === true
+      ? undefined
+      : triageReason(facts.team, {
+          origin: command.origin,
+          ...(person === undefined ? undefined : { person }),
+          members: facts.teamMembers ?? new Set(),
+          ...(command.fromTriage === undefined ? undefined : { fromTriage: command.fromTriage })
+        })
 
   const state =
     reason === undefined ? asked : (facts.team.states.find(candidate => candidate.category === 'triage') ?? asked)

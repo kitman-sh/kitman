@@ -12,6 +12,8 @@ import type {
   UnansweredRule
 } from '@kitman/core/decision-question'
 import type { DecisionRef } from '@kitman/core/decision-ref'
+import type { ResourceClass } from '@kitman/core/resource-class'
+import type { ClaimTurn } from '@kitman/core/run-queue'
 import { sql } from 'drizzle-orm'
 import {
   bigint,
@@ -37,6 +39,7 @@ import type {
   InputSource,
   PushEvent,
   BaseBranchLayer,
+  CaptureRequest,
   AgentChoice,
   AgentCapability,
   AgentEffort,
@@ -92,6 +95,7 @@ import type {
   RunActorRef,
   RunAlignment,
   RunClosure,
+  RunDisplayState,
   RunState,
   RunStatus,
   RunnerAppliedSettings,
@@ -116,6 +120,7 @@ import type {
   HarnessHoldReason,
   PassOverReason,
   StepRoutingProvenance,
+  SurfaceRef,
   TaskOutcome,
   WorkDomain
 } from '@kitman/core'
@@ -147,6 +152,8 @@ export type ProgramStepLaunch = {
   readonly role: string
   /** The Step may ask nobody: each Question it asks is refused with NeedsDecision before it is stored. */
   readonly questions?: 'refuse'
+  /** The class of each attempt's Work Unit; `io` on a Step launched before resource classes. */
+  readonly resourceClass?: ResourceClass
   readonly agentId: string
   /** What the attempt launched once claimed; until then its first choice. */
   readonly harness?: string
@@ -216,6 +223,8 @@ export type ProgramStepLaunch = {
   readonly mergeTarget?: string
   /** The merged ChangeRequest's change the Runner applies to the checkout, or reverts, before any agent starts. */
   readonly applyChange?: { readonly revision: string; readonly head?: string; readonly revert?: boolean }
+  /** The Surfaces the Runner brings up before the agent starts. */
+  readonly surfaces?: readonly SurfaceRef[]
   /** The repository's approved `after-merge` command as the Step launched, which the Runner runs after a clean merge. */
   readonly afterMerge?: { readonly command: string; readonly workingDirectory?: string }
   /** A Judgement's evidence: the brief puts it last, after the Output schema, as untrusted. */
@@ -302,6 +311,8 @@ export const teamDeliverySettings = pgTable(
     agentsStateScope: boolean('agents_state_scope').default(false).notNull(),
     /** When Release runs for the Team; null inherits the Workspace's. */
     releaseTrigger: text('release_trigger').$type<ReleaseTriggerColumn>(),
+    /** How long a merge waits at most under this row's `drain`; null waits the default. */
+    drainMaxWaitMinutes: integer('drain_max_wait_minutes'),
     /** Where the Team's delivery lands; null inherits the Workspace's. */
     deliveryTarget: text('delivery_target').$type<DeliveryTargetColumn>(),
     revision: integer('revision').default(1).notNull(),
@@ -319,9 +330,10 @@ export const teamDeliverySettings = pgTable(
       'team_delivery_settings_hours_per_priority_level_check',
       sql`${table.hoursPerPriorityLevel} BETWEEN 1 AND 168`
     ),
+    check('team_delivery_settings_drain_max_wait_check', sql`${table.drainMaxWaitMinutes} BETWEEN 1 AND 10080`),
     check(
       'team_delivery_settings_release_trigger_check',
-      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'manual')`
+      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'drain', 'manual')`
     ),
     check(
       'team_delivery_settings_delivery_target_check',
@@ -350,7 +362,7 @@ export const workspaceDeliverySettings = pgTable(
   ]
 )
 
-export type ReleaseTriggerColumn = 'merge' | 'milestone' | 'mission' | 'manual'
+export type ReleaseTriggerColumn = 'merge' | 'milestone' | 'mission' | 'drain' | 'manual'
 
 /** When Release runs in a Workspace whose Teams and Projects set no trigger of their own; on each merge without a row. */
 export const workspaceReleaseSettings = pgTable(
@@ -360,12 +372,15 @@ export const workspaceReleaseSettings = pgTable(
       .primaryKey()
       .references(() => organizations.id, { onDelete: 'cascade' }),
     releaseTrigger: text('release_trigger').$type<ReleaseTriggerColumn>().notNull(),
+    /** How long a merge waits at most under this row's `drain`; null waits the default. */
+    drainMaxWaitMinutes: integer('drain_max_wait_minutes'),
     ...timestamps
   },
   table => [
+    check('workspace_release_settings_drain_max_wait_check', sql`${table.drainMaxWaitMinutes} BETWEEN 1 AND 10080`),
     check(
       'workspace_release_settings_release_trigger_check',
-      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'manual')`
+      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'drain', 'manual')`
     )
   ]
 )
@@ -708,6 +723,8 @@ export const missions = pgTable(
     visibility: text('visibility').$type<'workspace' | 'private'>().default('workspace').notNull(),
     /** When Release runs for the Project's Tasks; null inherits the Team's. */
     releaseTrigger: text('release_trigger').$type<ReleaseTriggerColumn>(),
+    /** How long a merge waits at most under this row's `drain`; null waits the default. */
+    drainMaxWaitMinutes: integer('drain_max_wait_minutes'),
     /** Where the Project's Tasks deliver; null inherits the Team's. */
     deliveryTarget: text('delivery_target').$type<DeliveryTargetColumn>(),
     /** The branch the Project's work merges into, in each repository; null merges into the default branch. */
@@ -748,9 +765,10 @@ export const missions = pgTable(
       .where(sql`${table.proposalId} IS NOT NULL`),
     check('missions_name_check', sql`char_length(${table.name}) BETWEEN 1 AND 120`),
     check('missions_status_check', sql`${table.status} IN ('planned', 'active', 'paused', 'completed', 'canceled')`),
+    check('missions_drain_max_wait_check', sql`${table.drainMaxWaitMinutes} BETWEEN 1 AND 10080`),
     check(
       'missions_release_trigger_check',
-      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'manual')`
+      sql`${table.releaseTrigger} IN ('merge', 'milestone', 'mission', 'drain', 'manual')`
     ),
     check('missions_delivery_target_check', sql`${table.deliveryTarget} IN ('default_branch', 'epic_branch')`)
   ]
@@ -1445,7 +1463,14 @@ export const runners = pgTable(
     /** Its drain for an update, as its last heartbeat reported it; null while it takes work. */
     updateDrainJson: jsonb('update_drain_json').$type<RunnerUpdateDrainReport>(),
     lastHeartbeatAt: timestamp('last_heartbeat_at'),
+    /** The heartbeat that last brought it online; null until one does, as Kitman then cannot tell. */
+    onlineSince: timestamp('online_since'),
+    problemResolvedAt: timestamp('problem_resolved_at'),
+    /** When one of its Problems other than host pressure was last resolved. */
+    personFixableProblemResolvedAt: timestamp('person_fixable_problem_resolved_at'),
     createdByUserId: text('created_by_user_id'),
+    /** When its Team access or owner last changed. */
+    reachChangedAt: timestamp('reach_changed_at'),
     /** When Kitman provisioned the identity's credential for this Runner, which gives it the Runner's authority. */
     credentialProvisionedAt: timestamp('credential_provisioned_at'),
     ...timestamps
@@ -1588,7 +1613,17 @@ export const runnerReplicas = pgTable(
     cacheHintsJson: jsonb('cache_hints_json').$type<readonly RunnerReplicaCacheHint[]>().default([]).notNull(),
     placementJson: jsonb('placement_json').$type<RunnerReplicaPlacement | null>().default(null),
     telemetryJson: jsonb('telemetry_json').$type<RunnerReplicaTelemetry>().default({}).notNull(),
+    /** What the next claim of one of its io slots takes first, after shipping work. */
+    claimTurn: text('claim_turn').$type<ClaimTurn>().default('overdue').notNull(),
+    /** As `claimTurn`, for its compute slots: each pool's claims take turns of their own. */
+    computeClaimTurn: text('compute_claim_turn').$type<ClaimTurn>().default('overdue').notNull(),
     lastHeartbeatAt: timestamp('last_heartbeat_at'),
+    /** The heartbeat that last made it live; null until one does, as Kitman then cannot tell. */
+    liveSince: timestamp('live_since'),
+    /** When a write, such as a stop, ended its liveness; one that only falls silent has none. */
+    liveEndedAt: timestamp('live_ended_at'),
+    /** When the stretch before the one `liveSince` began ended, at the latest; when that one began is not kept. */
+    liveBeforeUntil: timestamp('live_before_until'),
     ...timestamps
   },
   table => [
@@ -2293,6 +2328,12 @@ export const runs = pgTable(
     admittedAt: timestamp('admitted_at'),
     startedAt: timestamp('started_at'),
     completedAt: timestamp('completed_at'),
+    /** When the Run entered `displaySinceKind`; null when Kitman does not know. `recordRunDisplays` writes both. */
+    displaySince: timestamp('display_since'),
+    /** The display kind of the Run's own state, without its Child Runs' Questions and whether a Runner is live. */
+    displaySinceKind: text('display_since_kind').$type<RunDisplayState>(),
+    /** When its program was last seen without a lease while a Child Run of it had not settled. */
+    waitedOnChildrenAt: timestamp('waited_on_children_at'),
     ...timestamps
   },
   table => [
@@ -2305,6 +2346,10 @@ export const runs = pgTable(
       .where(sql`${table.parentRunId} IS NULL`),
     index('runs_workspace_created_idx')
       .on(table.workspaceId, table.createdAt, table.id)
+      .where(sql`${table.parentRunId} IS NULL`),
+    // A Loop's top-level Runs newest first; without it that read scans every Loop's Runs.
+    index('runs_workspace_loop_created_idx')
+      .on(table.workspaceId, table.loopId, table.createdAt, table.id)
       .where(sql`${table.parentRunId} IS NULL`),
     // My Teams' Runs in no Team; the workspace index above would read every Team's Runs to find them.
     index('runs_teamless_status_updated_idx')
@@ -2431,6 +2476,8 @@ export const stepAttempts = pgTable(
     revision: text('revision'),
     /** A program's launch of the Step: agent, harness, prompt and the Output's JSON Schema. */
     launchJson: jsonb('launch_json').$type<ProgramStepLaunch>(),
+    /** What a program's `capture` Step captures; such an attempt launches no agent, so it has no `launch_json`. */
+    captureJson: jsonb('capture_json').$type<CaptureRequest>(),
     /** The Output the agent submitted to a program's Step, before the Step settles. */
     submittedOutputJson: jsonb('submitted_output_json').$type<JsonValue>(),
     retryOfAttemptId: text('retry_of_attempt_id'),
@@ -2619,6 +2666,8 @@ export const questions = pgTable(
     answerJson: jsonb('answer_json').$type<NonNullable<Question['answer']>>(),
     resolutionOutcome: text('resolution_outcome'),
     resolvedAt: timestamp('resolved_at'),
+    /** When resuming its stopped Run opened it again. */
+    reopenedAt: timestamp('reopened_at'),
     ...timestamps
   },
   table => [
@@ -2955,6 +3004,26 @@ export const deploys = pgTable(
     check('deploys_source_check', sql`${table.source} IN ('run', 'event')`),
     check('deploys_status_check', sql`${table.status} IN ('deployed', 'failed', 'rolled_back', 'rollback_failed')`)
   ]
+)
+
+/**
+ * A merge into its repository's default branch that waits for a Release under the `drain` trigger. All of a
+ * repository's go at once: when nothing lands there any more, or when the first of them is due.
+ */
+export const releaseDrainMerges = pgTable(
+  'release_drain_merges',
+  {
+    changeRequestId: text('change_request_id')
+      .primaryKey()
+      .references(() => changeRequests.id, { onDelete: 'cascade' }),
+    repoBindingId: text('repo_binding_id')
+      .notNull()
+      .references(() => repoBindings.id, { onDelete: 'cascade' }),
+    /** When it has waited its longest, as the trigger said when it merged. */
+    dueAt: timestamp('due_at').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull()
+  },
+  table => [index('release_drain_merges_repository_idx').on(table.repoBindingId, table.dueAt)]
 )
 
 /** A commit a Release has that its previous full version lacks, as the forge listed them. */

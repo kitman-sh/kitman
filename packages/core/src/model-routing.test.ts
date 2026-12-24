@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import * as Schema from 'effect/Schema'
+import { AgentEfforts, type AgentEffort } from './loop-layers'
 import {
   buildRoutingPreview,
   CatalogModel,
@@ -14,10 +15,53 @@ import {
   StepRoutingProvenance,
   WorkDomains,
   WorkspaceModelRoutingPolicy,
-  type CustomModelEntry
+  familyOfChoice,
+  RoutingPostures,
+  ModelTiers,
+  type CustomModelEntry,
+  type RouteModelChoicesInput,
+  type ModelProvider,
+  type RoutingPosture,
+  type RoutingRole
 } from './model-routing'
 import { JudgementNeeds } from './runner-eligibility'
 import { RunnerSettingsUpdate } from './runner'
+import { recordedOrders } from './model-routing.recorded-orders'
+
+const shortNames = new Map([
+  ['antigravity/gemini-4-neon', 'neon'],
+  ['claude/opus', 'opus'],
+  ['antigravity/claude-opus-5-5', 'opus55'],
+  ['codex/gpt-6.3-astra', 'astra'],
+  ['pi/openai-codex/gpt-6.3-astra', 'astraPi'],
+  ['claude/sonnet', 'sonnet'],
+  ['opencode/deepseek-v4.1-flash', 'deepseek'],
+  ['claude/haiku', 'haiku']
+])
+
+const orderOf = (input: RouteModelChoicesInput) =>
+  routeModelChoices(input)
+    .choices.map(({ harness, model }) => shortNames.get(`${harness}/${model}`) ?? model)
+    .join(' ')
+
+const customModel = (model: string, more: Partial<CustomModelEntry> = {}): CustomModelEntry => ({
+  id: `pi/${model}`,
+  harness: 'pi',
+  model,
+  provider: 'other',
+  tier: 'flagship',
+  ...more
+})
+
+const familyRankedRoles = [
+  'planner',
+  'pm',
+  'designer',
+  'implementer',
+  'releaser',
+  'reviewer',
+  'plan-reviewer'
+] as const satisfies readonly RoutingRole[]
 
 describe('model-routing schemas & catalogue', () => {
   test('curated catalogue entries all satisfy CatalogModel schema and cover canonical harnesses', () => {
@@ -280,9 +324,11 @@ describe('resolveRoutingRole', () => {
     ['planned-implementer', undefined, 'implementer'],
     ['code-reviewer', undefined, 'reviewer'],
     ['quality-reviewer', undefined, 'reviewer'],
-    ['plan-reviewer', undefined, 'reviewer'],
+    ['plan-reviewer', undefined, 'plan-reviewer'],
     ['planner', undefined, 'planner'],
-    ['pm', undefined, 'planner'],
+    ['pm', undefined, 'pm'],
+    ['product-manager', undefined, 'pm'],
+    ['designer', undefined, 'designer'],
     ['releaser', undefined, 'releaser'],
     ['climber', undefined, 'investigator'],
     ['surveyor', undefined, 'researcher'],
@@ -298,10 +344,10 @@ describe('resolveRoutingRole', () => {
 })
 
 describe('routeModelChoices', () => {
-  test('routes domain-matched flagships under default best posture', () => {
+  test('routes to the role’s first family with its effort and provenance', () => {
     const backend = routeModelChoices({ role: 'implementer', domain: 'backend', effort: 'high' })
 
-    expect(backend.choices[0]).toEqual({ harness: 'antigravity', model: 'gemini-4-neon', effort: 'high' })
+    expect(backend.choices[0]).toEqual({ harness: 'claude', model: 'opus', effort: 'high' })
     expect(backend.provenance).toEqual({
       role: 'implementer',
       domain: 'backend',
@@ -314,7 +360,7 @@ describe('routeModelChoices', () => {
 
     const devops = routeModelChoices({ role: 'releaser', domain: 'devops', effort: 'medium' })
 
-    expect(devops.choices[0]).toEqual({ harness: 'antigravity', model: 'gemini-4-neon', effort: 'medium' })
+    expect(devops.choices[0]).toEqual({ harness: 'claude', model: 'opus', effort: 'medium' })
 
     const performance = routeModelChoices({ role: 'investigator', domain: 'performance', effort: 'high' })
 
@@ -330,7 +376,7 @@ describe('routeModelChoices', () => {
 
     const planner = routeModelChoices({ role: 'planner', domain: 'general', effort: 'high' })
 
-    expect(planner.choices[0]).toEqual({ harness: 'claude', model: 'opus', effort: 'high' })
+    expect(planner.choices[0]).toEqual({ harness: 'antigravity', model: 'gemini-4-neon', effort: 'high' })
   })
 
   test('omits effort on models that do not support effort', () => {
@@ -344,60 +390,18 @@ describe('routeModelChoices', () => {
     expect(routed.choices).toEqual([{ harness: 'opencode', model: 'deepseek-v4.1-flash' }])
   })
 
-  test('honors best, balanced, and budget postures across effort levels', () => {
-    // Best keeps flagship even for low effort
-    expect(
-      routeModelChoices({
-        policy: { posture: 'best' },
-        role: 'implementer',
-        domain: 'frontend',
-        effort: 'low'
-      }).choices[0]
-    ).toEqual({ harness: 'claude', model: 'opus', effort: 'low' })
+  test('orders the tiers by posture and effort for planning and review', () => {
+    const tiersOf = (role: RoutingRole, posture: RoutingPosture, effort: AgentEffort) =>
+      orderOf({ policy: { posture }, role, domain: 'backend', effort })
 
-    // Balanced uses standard/fast for low effort, flagship for medium+
-    expect(
-      routeModelChoices({
-        policy: { posture: 'balanced' },
-        role: 'implementer',
-        domain: 'frontend',
-        effort: 'low'
-      }).choices[0]
-    ).toEqual({ harness: 'claude', model: 'sonnet', effort: 'low' })
-    expect(
-      routeModelChoices({
-        policy: { posture: 'balanced' },
-        role: 'implementer',
-        domain: 'frontend',
-        effort: 'medium'
-      }).choices[0]
-    ).toEqual({ harness: 'claude', model: 'opus', effort: 'medium' })
+    const flagships = 'neon opus opus55 astra astraPi'
 
-    // Budget uses fast for low effort (backend -> deepseek), standard for medium, flagship for high/xhigh
-    expect(
-      routeModelChoices({
-        policy: { posture: 'budget' },
-        role: 'implementer',
-        domain: 'backend',
-        effort: 'low'
-      }).choices[0]
-    ).toEqual({ harness: 'opencode', model: 'deepseek-v4.1-flash' })
-    expect(
-      routeModelChoices({
-        policy: { posture: 'budget' },
-        role: 'implementer',
-        domain: 'frontend',
-        effort: 'medium'
-      }).choices[0]
-    ).toEqual({ harness: 'claude', model: 'sonnet', effort: 'medium' })
-    expect(
-      routeModelChoices({
-        policy: { posture: 'budget' },
-        role: 'implementer',
-        domain: 'frontend',
-        effort: 'high'
-      }).choices[0]
-    ).toEqual({ harness: 'claude', model: 'opus', effort: 'high' })
+    expect(tiersOf('planner', 'best', 'low')).toBe(`${flagships} sonnet deepseek haiku`)
+    expect(tiersOf('planner', 'balanced', 'low')).toBe(`sonnet deepseek haiku ${flagships}`)
+    expect(tiersOf('planner', 'balanced', 'medium')).toBe(`${flagships} sonnet deepseek haiku`)
+    expect(tiersOf('planner', 'budget', 'low')).toBe(`deepseek haiku sonnet ${flagships}`)
+    expect(tiersOf('planner', 'budget', 'medium')).toBe(`sonnet deepseek haiku ${flagships}`)
+    expect(tiersOf('planner', 'budget', 'high')).toBe(`${flagships} sonnet deepseek haiku`)
   })
 
   test('filters disabledHarnesses and disabledModels and incorporates customModels', () => {
@@ -413,11 +417,7 @@ describe('routeModelChoices', () => {
 
     expect(filtered.choices.some(choice => choice.harness === 'antigravity')).toBe(false)
     expect(filtered.choices.some(choice => choice.harness === 'codex' && choice.model === 'gpt-6.3-astra')).toBe(false)
-    expect(filtered.choices[0]).toEqual({
-      harness: 'pi',
-      model: 'openai-codex/gpt-6.3-astra',
-      effort: 'high'
-    })
+    expect(filtered.choices[0]).toEqual({ harness: 'claude', model: 'opus', effort: 'high' })
 
     const withCustom = routeModelChoices({
       policy: {
@@ -458,10 +458,6 @@ describe('routeModelChoices', () => {
     expect(review.choices.some(choice => choice.harness === 'antigravity' && choice.model === 'gemini-4-neon')).toBe(
       true
     )
-    const firstGoogleIdx = review.choices.findIndex(choice => providerOfChoice(choice) === 'google')
-    const lastNonGoogleIdx = review.choices.findLastIndex(choice => providerOfChoice(choice) !== 'google')
-
-    expect(firstGoogleIdx).toBeGreaterThan(lastNonGoogleIdx)
 
     // Judge avoids anthropic across both claude and antigravity/claude-opus-5-5
     const judge = routeModelChoices({
@@ -503,7 +499,7 @@ describe('routeModelChoices', () => {
       avoidProvider: 'google'
     })
 
-    expect(implementer.choices[0]).toEqual({ harness: 'antigravity', model: 'gemini-4-neon' })
+    expect(implementer.choices[0]).toEqual({ harness: 'claude', model: 'opus' })
     expect(implementer.provenance.crossVendorAvoided).toBeUndefined()
   })
 
@@ -591,6 +587,310 @@ describe('routeModelChoices', () => {
 
     expect(safetyNet.provenance.source).toBe('default')
     expect(safetyNet.choices).toEqual([{}])
+  })
+})
+
+const orders = {
+  planner: 'neon opus opus55 astra astraPi sonnet deepseek haiku',
+  pm: 'opus opus55 neon astra astraPi sonnet deepseek haiku',
+  designer: 'opus opus55 astra astraPi neon',
+  implementer: 'opus opus55 astra astraPi sonnet deepseek haiku neon',
+  releaser: 'opus opus55 astra astraPi sonnet deepseek haiku neon',
+  reviewer: 'neon astra astraPi opus opus55 sonnet deepseek haiku',
+  'plan-reviewer': 'astra astraPi opus opus55 neon sonnet deepseek haiku'
+} as const satisfies Record<(typeof familyRankedRoles)[number], string>
+
+describe('default order per role', () => {
+  test.each(familyRankedRoles.flatMap(role => WorkDomains.map(domain => [role, domain] as const)))(
+    '%s in %s',
+    (role, domain) => {
+      expect(orderOf({ role, domain })).toBe(orders[role])
+      expect(orderOf({ role, domain, policy: defaultWorkspaceModelRoutingPolicy })).toBe(orders[role])
+    }
+  )
+
+  test('investigator, researcher, writer, judge and general keep their recorded order', () => {
+    const recorded = new Map(
+      recordedOrders.flatMap(({ role, order, settings, domains }) =>
+        settings.flatMap(setting => domains.map(domain => [`${role} ${setting} ${domain}`, order] as const))
+      )
+    )
+
+    const now = new Map(
+      (['investigator', 'researcher', 'writer', 'judge', 'general'] as const).flatMap(role =>
+        RoutingPostures.flatMap(posture =>
+          [undefined, ...AgentEfforts].flatMap(effort =>
+            WorkDomains.map(
+              domain =>
+                [
+                  `${role} ${posture}/${effort ?? 'none'} ${domain}`,
+                  orderOf({ role, domain, effort, policy: { posture } })
+                ] as const
+            )
+          )
+        )
+      )
+    )
+
+    expect(recorded.size).toBe(450)
+    expect(now).toEqual(recorded)
+  })
+
+  test('implementer and releaser keep their order, and designer its flagships, at every posture and effort', () => {
+    for (const role of ['implementer', 'releaser', 'designer'] as const)
+      for (const posture of RoutingPostures)
+        for (const effort of AgentEfforts)
+          expect(orderOf({ role, domain: 'backend', effort, policy: { posture } })).toBe(orders[role])
+  })
+})
+
+describe('placing a new model by its family and tier', () => {
+  const orderWith = (role: RoutingRole, ...customModels: readonly CustomModelEntry[]) =>
+    orderOf({ role, domain: 'backend', policy: { customModels } })
+
+  test('a flagship of an unlisted family follows the listed flagships', () => {
+    const nova = customModel('nova', { family: 'nova' })
+
+    expect(orderWith('planner', nova)).toBe('neon opus opus55 astra astraPi nova sonnet deepseek haiku')
+    expect(orderWith('pm', nova)).toBe('opus opus55 neon astra astraPi nova sonnet deepseek haiku')
+    expect(orderWith('designer', nova)).toBe('opus opus55 astra astraPi neon nova')
+    expect(orderWith('implementer', nova)).toBe('opus opus55 astra astraPi nova sonnet deepseek haiku neon')
+    expect(orderWith('releaser', nova)).toBe('opus opus55 astra astraPi nova sonnet deepseek haiku neon')
+    expect(orderWith('reviewer', nova)).toBe('neon astra astraPi opus opus55 nova sonnet deepseek haiku')
+    expect(orderWith('plan-reviewer', nova)).toBe('astra astraPi opus opus55 neon nova sonnet deepseek haiku')
+  })
+
+  test('a flagship of a listed family stays with it, and takes its reservation', () => {
+    const newOpus = customModel('opus-6', { family: 'opus' })
+    const newNeon = customModel('neon-5', { family: 'neon' })
+
+    expect(orderWith('planner', newOpus)).toBe('neon opus opus55 opus-6 astra astraPi sonnet deepseek haiku')
+    expect(orderWith('implementer', newOpus)).toBe('opus opus55 opus-6 astra astraPi sonnet deepseek haiku neon')
+    expect(orderWith('planner', newNeon)).toBe('neon neon-5 opus opus55 astra astraPi sonnet deepseek haiku')
+    expect(orderWith('implementer', newNeon)).toBe('opus opus55 astra astraPi sonnet deepseek haiku neon neon-5')
+  })
+
+  test('a reserved family’s tiers keep their order, behind every other model, for building', () => {
+    const neonFast = customModel('neon-fast', { family: 'neon', tier: 'fast' })
+    const neonStandard = customModel('neon-standard', { family: 'neon', tier: 'standard' })
+
+    expect(orderWith('implementer', neonFast, neonStandard)).toBe(
+      'opus opus55 astra astraPi sonnet deepseek haiku neon neon-standard neon-fast'
+    )
+    expect(orderWith('planner', neonFast, neonStandard)).toBe(
+      'neon opus opus55 astra astraPi neon-standard sonnet neon-fast deepseek haiku'
+    )
+  })
+
+  test('unlisted families stay whole, in catalogue order when their priorities tie', () => {
+    const customModels = [
+      customModel('nova-1', { family: 'nova' }),
+      customModel('quasar-1', { family: 'quasar' }),
+      customModel('nova-2', { family: 'nova' })
+    ]
+
+    expect(orderWith('planner', ...customModels)).toBe(
+      'neon opus opus55 astra astraPi nova-1 nova-2 quasar-1 sonnet deepseek haiku'
+    )
+  })
+
+  test('a model that names no family is a family of its own, whatever its id', () => {
+    expect(orderWith('planner', customModel('nameless', { id: 'neon' }))).toBe(
+      'neon opus opus55 astra astraPi nameless sonnet deepseek haiku'
+    )
+  })
+
+  test('a standard model lands between the flagships and the fast models for implementer at every posture', () => {
+    const customModels = [customModel('mid', { tier: 'standard' })]
+
+    for (const posture of RoutingPostures)
+      for (const effort of [undefined, ...AgentEfforts])
+        expect(orderOf({ role: 'implementer', domain: 'backend', effort, policy: { posture, customModels } })).toBe(
+          'opus opus55 astra astraPi sonnet mid deepseek haiku neon'
+        )
+  })
+
+  test('a custom model’s roles and domains do not move it', () => {
+    for (const role of familyRankedRoles)
+      for (const tier of ModelTiers)
+        for (const domain of WorkDomains) {
+          const routed = (more: Partial<CustomModelEntry>) =>
+            orderOf({ role, domain, policy: { customModels: [customModel('mid', { tier, ...more })] } })
+
+          expect(routed({ roles: [...RoutingRoles], domains: [...WorkDomains] })).toBe(routed({}))
+        }
+  })
+
+  test('refuses a family that is not a lower-case name, which would silently be a family of its own', () => {
+    const accepts = (family: string) =>
+      Schema.is(WorkspaceModelRoutingPolicy)({ customModels: [customModel('m', { family })] })
+
+    expect(accepts('opus')).toBe(true)
+    expect(accepts('deepseek-flash')).toBe(true)
+    expect(accepts('Opus')).toBe(false)
+    expect(accepts(' opus')).toBe(false)
+    expect(accepts('')).toBe(false)
+  })
+})
+
+describe('cross-vendor review within a tier', () => {
+  const reviewOf = (avoidProvider: ModelProvider, policy: WorkspaceModelRoutingPolicy = {}) =>
+    orderOf({ role: 'reviewer', domain: 'backend', avoidProvider, policy })
+
+  test('moves the author’s vendor last in its own tier', () => {
+    expect(reviewOf('anthropic')).toBe('neon astra astraPi opus opus55 sonnet deepseek haiku')
+    expect(reviewOf('google')).toBe('astra astraPi opus opus55 neon sonnet deepseek haiku')
+    expect(reviewOf('openai')).toBe('neon opus opus55 astra astraPi sonnet deepseek haiku')
+  })
+
+  test('keeps the author’s flagship ahead of another vendor’s cheaper model, and claims no avoidance', () => {
+    const input = {
+      role: 'reviewer',
+      domain: 'backend',
+      avoidProvider: 'anthropic',
+      policy: { disabledHarnesses: ['antigravity', 'codex', 'pi'], disabledModels: ['claude/haiku'] }
+    } as const
+
+    expect(orderOf(input)).toBe('opus sonnet deepseek')
+    expect(routeModelChoices(input).provenance.crossVendorAvoided).toBeUndefined()
+  })
+
+  test('keeps a judge’s scored order of tiers', () => {
+    const strong = customModel('strong', { tier: 'standard', roles: ['judge'], domains: ['frontend'] })
+    const plain = customModel('plain')
+    const policy = { customModels: [strong, plain] }
+
+    expect(orderOf({ role: 'judge', domain: 'frontend', policy })).toBe(
+      'neon astra astraPi opus opus55 strong plain sonnet deepseek haiku'
+    )
+    expect(
+      orderOf({
+        role: 'judge',
+        domain: 'frontend',
+        avoidProvider: 'google',
+        policy
+      })
+    ).toBe('astra astraPi opus opus55 plain strong neon sonnet deepseek haiku')
+  })
+})
+
+describe('reviewing a plan with another family than its planner’s', () => {
+  const reviewOf = (avoidFamily: string | undefined, more: Partial<RouteModelChoicesInput> = {}) =>
+    orderOf({ role: 'plan-reviewer', domain: 'backend', avoidFamily, ...more })
+
+  test.each([true, false])('moves the planner’s family behind the other flagships, cross-vendor review %s', on => {
+    const policy = { crossVendorReview: on }
+
+    expect(reviewOf('neon', { policy })).toBe('astra astraPi opus opus55 neon sonnet deepseek haiku')
+    expect(reviewOf('opus', { policy })).toBe('astra astraPi neon opus opus55 sonnet deepseek haiku')
+    expect(reviewOf('astra', { policy })).toBe('opus opus55 neon astra astraPi sonnet deepseek haiku')
+  })
+
+  test('keeps the family when it is the only flagship, and ignores a cross-vendor author', () => {
+    expect(reviewOf('astra', { policy: { disabledHarnesses: ['antigravity', 'claude'] } })).toBe(
+      'astra astraPi deepseek'
+    )
+    expect(reviewOf(undefined, { avoidProvider: 'openai' })).toBe(orders['plan-reviewer'])
+  })
+
+  test('moves a cheaper planner’s family behind the flagships when the posture puts its tier first', () => {
+    expect(reviewOf('sonnet', { effort: 'low', policy: { posture: 'balanced' } })).toBe(
+      'deepseek haiku astra astraPi opus opus55 neon sonnet'
+    )
+  })
+
+  test('no other role avoids a family', () => {
+    expect(orderOf({ role: 'reviewer', domain: 'backend', avoidFamily: 'neon' })).toBe(orders.reviewer)
+  })
+})
+
+describe('familyOfChoice', () => {
+  test.each([
+    [{ harness: 'claude', model: 'opus' }, 'opus'],
+    [{ harness: 'claude', model: 'claude-opus-5-5' }, 'opus'],
+    [{ harness: 'antigravity', model: 'gemini-4-neon-low' }, 'neon'],
+    [{ harness: 'pi', model: 'gpt-6.3-astra' }, 'astra'],
+    [{ harness: 'claude', model: 'claude-sonnet-4-5' }, 'sonnet'],
+    [{ harness: 'opencode', model: 'opencode-go/deepseek-v4.1-flash' }, 'deepseek-flash'],
+    [{ harness: 'pi', model: 'llama-4' }, undefined],
+    [{ harness: 'claude' }, undefined]
+  ] as const)('reads %j as %s', (choice, family) => {
+    expect(familyOfChoice(choice)).toBe(family)
+  })
+
+  test('reads a custom model as its own family or the one it names, before its name', () => {
+    const own = familyOfChoice({ harness: 'pi', model: 'my-opus' }, [customModel('acme/my-opus')])
+
+    expect(own).toBeDefined()
+    expect(own).not.toBe('opus')
+    expect(familyOfChoice({ harness: 'pi', model: 'x1' }, [customModel('x1', { family: 'opus' })])).toBe('opus')
+  })
+})
+
+describe('designer', () => {
+  test('runs at high effort unless its Step or Agent gives one', () => {
+    expect(routeModelChoices({ role: 'designer' }).choices[0]).toEqual({
+      harness: 'claude',
+      model: 'opus',
+      effort: 'high'
+    })
+    expect(routeModelChoices({ role: 'designer' }).provenance.effort).toBe('high')
+    expect(routeModelChoices({ role: 'designer', effort: 'low' }).provenance.effort).toBe('low')
+    expect(routeModelChoices({ role: 'designer', kitAgent: { effort: 'medium' } }).provenance.effort).toBe('medium')
+  })
+
+  test('has no choice, not a cheaper or default one, when the policy leaves no flagship', () => {
+    const policy = {
+      disabledModels: [
+        'claude/opus',
+        'antigravity/claude-opus-5-5',
+        'antigravity/gemini-4-neon',
+        'gpt-6.3-astra',
+        'openai-codex/gpt-6.3-astra'
+      ]
+    }
+
+    expect(routeModelChoices({ role: 'designer', policy })).toMatchObject({
+      choices: [],
+      provenance: { source: 'auto' }
+    })
+
+    const [cell] = buildRoutingPreview({
+      policy,
+      roles: ['designer'],
+      domain: 'design',
+      fleetHarnesses: ['claude']
+    }).cells
+
+    expect(cell).toMatchObject({ choices: [], primary: {}, availability: 'unavailable' })
+  })
+})
+
+describe('Workspace overrides that cover a related role', () => {
+  const chosen = (role: RoutingRole, overrides: NonNullable<WorkspaceModelRoutingPolicy['overrides']>) => {
+    const { choices, provenance } = routeModelChoices({ role, domain: 'backend', policy: { overrides } })
+
+    return provenance.source === 'workspace-override' ? choices[0]?.model : undefined
+  }
+
+  test.each([
+    ['pm', 'planner'],
+    ['plan-reviewer', 'reviewer']
+  ] as const)('%s takes an override for %s unless it has its own', (role, covering) => {
+    const wide = { [covering]: [{ model: 'wide' }] }
+    const wideDomain = { [`${covering}:backend`]: [{ model: 'wide-domain' }] }
+    const own = { [role]: [{ model: 'own' }] }
+    const ownDomain = { [`${role}:backend`]: [{ model: 'own-domain' }] }
+
+    expect(chosen(role, wide)).toBe('wide')
+    expect(chosen(role, { ...wide, ...wideDomain })).toBe('wide-domain')
+    expect(chosen(role, { ...wide, ...wideDomain, ...own })).toBe('own')
+    expect(chosen(role, { ...wide, ...wideDomain, ...own, ...ownDomain })).toBe('own-domain')
+    expect(chosen(covering, { ...own, ...ownDomain })).toBeUndefined()
+  })
+
+  test('designer is not covered by an override for planner', () => {
+    expect(chosen('designer', { planner: [{ model: 'wide' }] })).toBeUndefined()
   })
 })
 

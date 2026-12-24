@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261209132533_catalog_measures'
 
 contract('Catalog measures at migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect(
       'sets when an already active Vision last became active to its creation, and gives catalog measures the catalog unit and direction',
       () =>

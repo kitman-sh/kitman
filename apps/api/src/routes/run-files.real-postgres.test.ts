@@ -275,7 +275,7 @@ const seedWorkspace = (label: string) =>
             deliveryTools: [],
             bun: { available: true },
             secretProviderTypes: [],
-            resourceLimits: { maxConcurrentRuns: 1, maxRunSeconds: 3_600 }
+            resourceLimits: { ioConcurrency: 1, computeConcurrency: 1, maxRunSeconds: 3_600 }
           },
           lastHeartbeatAt: now,
           credentialProvisionedAt: now,

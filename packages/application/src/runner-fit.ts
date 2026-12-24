@@ -3,9 +3,12 @@ import {
   claimCapabilities,
   runnerOwnershipFromStorage,
   runnerTakesAgentSteps,
+  runnerTakesCaptures,
   servesSelectedTeams,
-  type RunnerCapabilities
+  type RunnerCapabilities,
+  type RunnerPresence
 } from '@kitman/core'
+import { resourcePool, type ResourceClass, type ResourcePool } from '@kitman/core/resource-class'
 import {
   unrunnableWords,
   type DrainWaitRun,
@@ -14,29 +17,32 @@ import {
   type RunnerCapability,
   type ReplicaHolding,
   type RunnerLack,
-  verificationSlotsUnderCpuContention
+  computeSlotsUnderCpuContention
 } from '@kitman/core/run-queue'
-import { runnerReplicas, runnerTeamGrants, runners, runs, runVerifications, tasks, teams, workUnits } from '@kitman/db'
+import {
+  members,
+  organizations,
+  runnerReplicas,
+  runnerTeamGrants,
+  runners,
+  runnerWorkspaceAttachments,
+  runs,
+  runVerifications,
+  stepAttempts,
+  tasks,
+  teams,
+  workUnits
+} from '@kitman/db'
 import { readableRun, TeamReader } from '@kitman/db/team-reader'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate } from '@kitman/core/time'
-import { and, asc, eq, gt, gte, inArray, isNotNull, ne, or, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, inArray, isNotNull, not, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import type { KitmanDb } from './db'
 import type { Transaction } from './program-journal'
 import { runRequester } from './program-run/shared'
-import { attachedToWorkspace, ownerReadsTeam, takesVerifications, takesWork } from './runner-eligibility'
-
-/** A replica that has not heartbeated for this long is not online. */
-const replicaStaleMillis = 120_000
-
-/** A replica heartbeating at `now`; a degraded one, under host pressure, is online though it may take no work. */
-export const liveReplica = (now: Date) =>
-  and(
-    ne(runnerReplicas.status, 'disabled'),
-    inArray(runnerReplicas.healthStatus, ['healthy', 'degraded']),
-    gte(runnerReplicas.lastHeartbeatAt, toDate(now.getTime() - replicaStaleMillis))
-  )
+import { attachedToWorkspace, ownerReadsTeam, runsBesideSlots, takesCompute, takesWork } from './runner-eligibility'
+import { liveReplica, presenceColumns, presenceFrom, presencesOf } from './runner-presence'
 
 /** The work a Runner reaches, as the claim's `reachedWorkUnit` reads it. */
 export interface Reach {
@@ -63,14 +69,16 @@ export interface OnlineRunner {
   readonly reach: Reach
   /** A claim of it is admitted: one draining its work, say, is online but takes no more. */
   readonly takesWork: boolean
-  /** A claim of it may take a Verification: one under host pressure takes none. */
-  readonly takesVerifications: boolean
+  /** A claim of it may take compute work: one under host pressure takes none. */
+  readonly takesCompute: boolean
   /** The host pressure it reports, under which it holds work back. */
   readonly hostPressure?: readonly HostPressureReport[]
   readonly updateDrain?: RunnerUpdateDrainReport
   /** Whether the Runner paused claiming work because its disk is low. */
   readonly diskLow?: boolean
 }
+
+type ReachingRunner = Pick<OnlineRunner, 'reach' | 'personalOwnerUserId'>
 
 /** Who a Work Unit's Run is for: its Team, its requester, and the author of a dev version, whose Runner alone takes it. */
 export interface WorkFor {
@@ -79,42 +87,26 @@ export interface WorkFor {
   readonly heldFor: string | null
 }
 
-/** Each online Runner of the Workspace, or attached to it, and what it reaches among Runs of `teamIds` or no Team. */
-export const onlineRunnersOf = (
-  db: KitmanDb['Service'] | Transaction,
-  input: { readonly workspaceId: string; readonly teamIds: readonly string[]; readonly now: Date }
-): Effect.Effect<readonly OnlineRunner[], Error> =>
-  Effect.gen(function* () {
-    const online = yield* db
-      .select({
-        id: runners.id,
-        name: runners.name,
-        version: runners.reportedVersion,
-        capabilities: runners.capabilitiesJson,
-        preferredHarness: runners.preferredHarness,
-        settings: runners.settingsJson,
-        takesWork: sql<boolean>`bool_or(${takesWork(input.now)})`,
-        takesVerifications: sql<boolean>`bool_or(${takesVerifications(input.now)})`,
-        updateDrain: runners.updateDrainJson,
-        problems: runners.problemsJson,
-        workspaceId: runners.workspaceId,
-        scopeKind: runners.scopeKind,
-        scopeTeamId: runners.scopeTeamId,
-        ownerUserId: runners.ownerUserId,
-        teamAccessMode: runners.teamAccessMode
-      })
-      .from(runners)
-      .innerJoin(runnerReplicas, eq(runnerReplicas.runnerId, runners.id))
-      .where(
-        and(
-          or(eq(runners.workspaceId, input.workspaceId), attachedToWorkspace(db, input.workspaceId)),
-          eq(runners.status, 'active'),
-          liveReplica(input.now)
-        )
-      )
-      .groupBy(runners.id)
+const scopeColumns = {
+  id: runners.id,
+  workspaceId: runners.workspaceId,
+  scopeKind: runners.scopeKind,
+  scopeTeamId: runners.scopeTeamId,
+  ownerUserId: runners.ownerUserId,
+  teamAccessMode: runners.teamAccessMode
+}
 
-    const selected = online.filter(
+type ScopedRunner = Pick<typeof runners.$inferSelect, keyof typeof scopeColumns>
+
+type WorkspaceWork = { readonly workspaceId: string; readonly teamIds: readonly string[] }
+
+const servingWorkspace = (db: KitmanDb['Service'] | Transaction, workspaceId: string) =>
+  or(eq(runners.workspaceId, workspaceId), attachedToWorkspace(db, workspaceId))
+
+/** What each of `serving`, Runners of the Workspace or attached to it, reaches among Runs of `teamIds` or no Team. */
+const reachedBy = (db: KitmanDb['Service'] | Transaction, input: WorkspaceWork, serving: readonly ScopedRunner[]) =>
+  Effect.gen(function* () {
+    const selected = serving.filter(
       runner => runner.workspaceId === input.workspaceId && servesSelectedTeams(runnerOwnershipFromStorage(runner))
     )
 
@@ -145,7 +137,7 @@ export const onlineRunnersOf = (
         return read
       })
 
-    return yield* Effect.forEach(online, runner =>
+    return (runner: ScopedRunner) =>
       Effect.gen(function* () {
         const ownership = runnerOwnershipFromStorage(runner)
         const personalOwnerUserId = ownership.kind === 'personal' ? ownership.ownerUserId : undefined
@@ -167,6 +159,39 @@ export const onlineRunnersOf = (
                   ownRunsOnly: false
                 }
 
+        return { reach, ...(personalOwnerUserId === undefined ? undefined : { personalOwnerUserId }) }
+      })
+  })
+
+/** Each online Runner of the Workspace, or attached to it, and what it reaches among Runs of `teamIds` or no Team. */
+export const onlineRunnersOf = (
+  db: KitmanDb['Service'] | Transaction,
+  input: { readonly workspaceId: string; readonly teamIds: readonly string[]; readonly now: Date }
+): Effect.Effect<readonly OnlineRunner[], Error> =>
+  Effect.gen(function* () {
+    const online = yield* db
+      .select({
+        ...scopeColumns,
+        name: runners.name,
+        version: runners.reportedVersion,
+        capabilities: runners.capabilitiesJson,
+        preferredHarness: runners.preferredHarness,
+        settings: runners.settingsJson,
+        takesWork: sql<boolean>`bool_or(${takesWork(input.now)})`,
+        takesCompute: sql<boolean>`bool_or(${takesCompute(input.now)})`,
+        updateDrain: runners.updateDrainJson,
+        problems: runners.problemsJson
+      })
+      .from(runners)
+      .innerJoin(runnerReplicas, eq(runnerReplicas.runnerId, runners.id))
+      .where(and(servingWorkspace(db, input.workspaceId), eq(runners.status, 'active'), liveReplica(input.now)))
+      .groupBy(runners.id)
+
+    const reachOf = yield* reachedBy(db, input, online)
+
+    return yield* Effect.forEach(online, runner =>
+      Effect.gen(function* () {
+        const reached = yield* reachOf(runner)
         const disabledHarnesses = runner.settings?.disabledHarnesses
         const disabledModels = runner.settings?.disabledModels
 
@@ -175,13 +200,12 @@ export const onlineRunnersOf = (
           workspaceId: runner.workspaceId,
           name: runner.name,
           ...(runner.version === null ? undefined : { version: runner.version }),
-          ...(personalOwnerUserId === undefined ? undefined : { personalOwnerUserId }),
+          ...reached,
           capabilities: claimCapabilities(runner.capabilities, runner.preferredHarness, disabledHarnesses),
           ...(disabledHarnesses && disabledHarnesses.length > 0 ? { disabledHarnesses } : undefined),
           ...(disabledModels && disabledModels.length > 0 ? { disabledModels } : undefined),
-          reach,
           takesWork: runner.takesWork,
-          takesVerifications: runner.takesVerifications,
+          takesCompute: runner.takesCompute,
           ...(runner.updateDrain === null ? undefined : { updateDrain: runner.updateDrain }),
           ...(runner.problems.some(problem => problem.code === 'disk_low') ? { diskLow: true } : undefined),
           ...hostPressureOf(runner.problems)
@@ -200,32 +224,164 @@ const hostPressureOf = (problems: readonly { readonly code: string; readonly rea
   return pressure.length === 0 ? undefined : { hostPressure: pressure }
 }
 
-/** `onlineRunnersOf` for each Workspace of `work`, reaching that work's Teams. */
-export const onlineRunnersIn = (
-  db: KitmanDb['Service'] | Transaction,
-  work: readonly { readonly workspaceId: string; readonly teamId: string | null }[],
-  now: Date
-): Effect.Effect<ReadonlyMap<string, readonly OnlineRunner[]>, Error> =>
+type RunWork = { readonly workspaceId: string; readonly teamId: string | null }
+
+/** What `read` gives for each Workspace of `work`, with that work's Teams. */
+const inEachWorkspace = <Value, E>(
+  work: readonly RunWork[],
+  read: (input: WorkspaceWork) => Effect.Effect<Value, E>
+): Effect.Effect<ReadonlyMap<string, Value>, E> =>
   Effect.map(
     Effect.forEach([...new Set(work.map(unit => unit.workspaceId))], workspaceId =>
       Effect.map(
-        onlineRunnersOf(db, {
+        read({
           workspaceId,
           teamIds: [
             ...new Set(
               work.flatMap(unit => (unit.workspaceId === workspaceId && unit.teamId !== null ? [unit.teamId] : []))
             )
-          ],
-          now
+          ]
         }),
-        online => [workspaceId, online] as const
+        value => [workspaceId, value] as const
       )
     ),
     entries => new Map(entries)
   )
 
+/** `onlineRunnersOf` for each Workspace of `work`, reaching that work's Teams. */
+export const onlineRunnersIn = (
+  db: KitmanDb['Service'] | Transaction,
+  work: readonly RunWork[],
+  now: Date
+): Effect.Effect<ReadonlyMap<string, readonly OnlineRunner[]>, Error> =>
+  inEachWorkspace(work, input => onlineRunnersOf(db, { ...input, now }))
+
+/** A Runner, online or not, with what it reaches, since when, and when each of its replicas was live. */
+type PresentRunner = ReachingRunner & {
+  readonly presences: readonly RunnerPresence[]
+  /** The instants its reach to work of a Team, or of none, needed to have passed, by what granted it. */
+  readonly reachedAt: (teamId: string | null) => readonly Date[]
+}
+
+/** A Workspace's Runners, as `eligiblePresences` reads them. */
+export type WorkspacePresences = {
+  readonly runners: readonly PresentRunner[]
+  /** When a Runner may last have lost reach to the Workspace's work. */
+  readonly reachChangedAt: Date | null
+}
+
+/** When each of the Runners came to reach the Workspace's work, as far as a row says. */
+const reachDates = (
+  db: KitmanDb['Service'] | Transaction,
+  workspaceId: string,
+  serving: readonly (ScopedRunner & { readonly reachChangedAt: Date | null })[]
+) =>
+  Effect.gen(function* () {
+    const servingIds = serving.map(runner => runner.id)
+
+    const grants = yield* db
+      .select({
+        runnerId: runnerTeamGrants.runnerId,
+        teamId: runnerTeamGrants.teamId,
+        createdAt: runnerTeamGrants.createdAt
+      })
+      .from(runnerTeamGrants)
+      .where(inArray(runnerTeamGrants.runnerId, servingIds))
+
+    const attachments = yield* db
+      .select({
+        runnerId: runnerWorkspaceAttachments.runnerId,
+        attachedAt: runnerWorkspaceAttachments.createdAt,
+        joinedAt: members.createdAt
+      })
+      .from(runnerWorkspaceAttachments)
+      .innerJoin(runners, eq(runners.id, runnerWorkspaceAttachments.runnerId))
+      .innerJoin(
+        members,
+        and(eq(members.organizationId, runnerWorkspaceAttachments.workspaceId), eq(members.userId, runners.ownerUserId))
+      )
+      .where(
+        and(
+          eq(runnerWorkspaceAttachments.workspaceId, workspaceId),
+          inArray(runnerWorkspaceAttachments.runnerId, servingIds)
+        )
+      )
+
+    // Last, so a Runner gone from the rows above left its mark here.
+    const [workspace] = yield* db
+      .select({ reachChangedAt: organizations.runnerReachChangedAt })
+      .from(organizations)
+      .where(eq(organizations.id, workspaceId))
+
+    const workspaceChangedAt = workspace?.reachChangedAt ?? null
+
+    const reachedAt = (runner: (typeof serving)[number]) => (teamId: string | null) => {
+      const dates =
+        runner.workspaceId === workspaceId
+          ? [
+              runner.reachChangedAt,
+              ...grants.flatMap(grant =>
+                grant.runnerId === runner.id && grant.teamId === teamId ? [grant.createdAt] : []
+              )
+            ]
+          : [
+              // What its owner may read there changes with no row of the Runner's.
+              workspaceChangedAt,
+              ...attachments.flatMap(attachment =>
+                attachment.runnerId === runner.id ? [attachment.attachedAt, attachment.joinedAt] : []
+              )
+            ]
+
+      return dates.filter(date => date !== null)
+    }
+
+    return { reachedAt, workspaceChangedAt }
+  })
+
+/** Every Runner of each Workspace of `work`, or attached to it, a disabled one too: it was live until then. */
+export const runnerPresencesIn = (
+  db: KitmanDb['Service'] | Transaction,
+  work: readonly RunWork[]
+): Effect.Effect<ReadonlyMap<string, WorkspacePresences>, Error> =>
+  inEachWorkspace(work, input =>
+    Effect.gen(function* () {
+      const replicas = yield* db
+        .select({ runner: { ...scopeColumns, reachChangedAt: runners.reachChangedAt }, replica: presenceColumns })
+        .from(runnerReplicas)
+        .innerJoin(runners, eq(runners.id, runnerReplicas.runnerId))
+        .where(and(servingWorkspace(db, input.workspaceId), isNotNull(runnerReplicas.lastHeartbeatAt)))
+
+      const serving = [...new Map(replicas.map(({ runner }) => [runner.id, runner])).values()]
+      const reachOf = yield* reachedBy(db, input, serving)
+      const { reachedAt, workspaceChangedAt } = yield* reachDates(db, input.workspaceId, serving)
+
+      const present = yield* Effect.forEach(serving, runner =>
+        Effect.map(reachOf(runner), reached => ({
+          ...reached,
+          reachedAt: reachedAt(runner),
+          presences: replicas.flatMap(({ runner: { id }, replica }) => (id === runner.id ? presencesOf(replica) : []))
+        }))
+      )
+
+      return { runners: present, reachChangedAt: workspaceChangedAt }
+    })
+  )
+
+/** When the replicas of the Runners that serve a Run were live while they served it, as `runDisplaySince` reads it. */
+export const eligiblePresences = (
+  { runners: present, reachChangedAt }: WorkspacePresences,
+  run: Parameters<typeof servingRun>[1]
+) => ({
+  eligibleRunners: servingRun(present, run).flatMap(runner => {
+    const reachedAt = toDate(Math.max(0, ...runner.reachedAt(run.teamId ?? null).map(date => date.getTime())))
+
+    return runner.presences.flatMap(presence => presenceFrom(presence, reachedAt))
+  }),
+  ...(reachChangedAt === null ? undefined : { othersEligibleUntil: reachChangedAt.toISOString() })
+})
+
 /** Whether the Runner reaches the work, as `reachedWorkUnit` does; `pastTeams` for the kinds that reach Runs in no Team. */
-export const reaches = (runner: OnlineRunner, work: WorkFor, pastTeams: boolean) => {
+export const reaches = (runner: ReachingRunner, work: WorkFor, pastTeams: boolean) => {
   if (work.heldFor !== null && runner.personalOwnerUserId !== work.heldFor) return false
   const { reach } = runner
   const own = runner.personalOwnerUserId !== undefined && work.requestedByUserId === runner.personalOwnerUserId
@@ -238,12 +394,12 @@ export const reaches = (runner: OnlineRunner, work: WorkFor, pastTeams: boolean)
   return reach.teams === 'every' || reach.teams.has(work.teamId)
 }
 
-/** Whether one of the `online` Runners serves a Run of Team `teamId`, or of no Team, requested by `requestedByUserId`. */
-export const servesRun = (
-  online: readonly OnlineRunner[],
+/** Those of `runners` that serve a Run of Team `teamId`, or of no Team, requested by `requestedByUserId`. */
+export const servingRun = <Runner extends ReachingRunner>(
+  runners: readonly Runner[],
   run: { readonly teamId: string | null | undefined; readonly requestedByUserId: unknown }
 ) =>
-  online.some(runner =>
+  runners.filter(runner =>
     reaches(
       runner,
       {
@@ -255,25 +411,52 @@ export const servesRun = (
     )
   )
 
-/** What a Work Unit needs of a Runner that reaches it. */
-export type WorkNeed =
-  /** An `open` Loop's orchestration, which a shared Runner runs only in docker. */
-  | { readonly kind: 'orchestration'; readonly openNetwork: boolean }
-  /** The Harnesses the Step may launch on, null for its Runner's default, and the sandbox and capability it requires. */
-  | {
-      readonly kind: 'agent_step'
-      readonly harnesses: readonly (string | null)[]
-      readonly sandbox: string | null
-      readonly capability?: RunnerCapability
-    }
-  /** A found deploy script runs only on its requester's personal Runner: `personalOf`, null for a Run with none. */
-  | {
-      readonly kind: 'verification'
-      readonly capability?: RunnerCapability
-      readonly personalOf?: string | null
-    }
+/** Whether one of the `online` Runners serves a Run of Team `teamId`, or of no Team, requested by `requestedByUserId`. */
+export const servesRun = (online: readonly OnlineRunner[], run: Parameters<typeof servingRun>[1]) =>
+  servingRun(online, run).length > 0
 
-/** What `verificationNeed` reads of a verification, joined with its Run. */
+/** What a Work Unit needs of a Runner that reaches it, and the pool it takes a slot of, `io` when left out. */
+export type WorkNeed = { readonly pool?: ResourcePool } &
+  /** An `open` Loop's orchestration, which a shared Runner runs only in docker. */
+  (
+    | { readonly kind: 'orchestration'; readonly openNetwork: boolean }
+    /** The Harnesses the Step may launch on, null for its Runner's default, and the sandbox and capability it requires. */
+    | {
+        readonly kind: 'agent_step'
+        readonly harnesses: readonly (string | null)[]
+        readonly sandbox: string | null
+        readonly capability?: RunnerCapability
+      }
+    /** A `capture` Step, which launches no Harness. */
+    | { readonly kind: 'capture'; readonly capability: 'surfaces' }
+    /** A found deploy script runs only on its requester's personal Runner: `personalOf`, null for a Run with none. */
+    | {
+        readonly kind: 'verification'
+        readonly capability?: RunnerCapability
+        readonly personalOf?: string | null
+      }
+  )
+
+export const poolOf = (need: WorkNeed): ResourcePool => need.pool ?? 'io'
+
+/** Whether a Step's launch asks for what only some Runners do; null where the row has no StepAttempt. */
+export const launchHas = (part: 'applyChange' | 'surfaces') =>
+  sql<boolean | null>`${stepAttempts.launchJson}->${sql.raw(`'${part}'`)} IS NOT NULL`
+
+export const captureNeed: WorkNeed & { readonly kind: 'capture' } = { kind: 'capture', capability: 'surfaces' }
+
+/** What an agent Step needs of its Runner beyond its Harness and sandbox; no Step both applies a change and has Surfaces. */
+export const stepCapability = (step: {
+  readonly appliesChange: boolean | null
+  readonly usesSurfaces: boolean | null
+}): { readonly capability?: 'applyChange' | 'surfaces' } =>
+  step.appliesChange === true
+    ? { capability: 'applyChange' }
+    : step.usesSurfaces === true
+      ? { capability: 'surfaces' }
+      : {}
+
+/** What `verificationNeed` reads of a verification, joined with its Work Unit and Run. */
 export const verificationNeedColumns = {
   deploy: sql<boolean>`${runVerifications.deployJson} IS NOT NULL`,
   deployScriptFound: sql<boolean>`${runVerifications.deployScriptFoundAt} IS NOT NULL`,
@@ -281,46 +464,60 @@ export const verificationNeedColumns = {
   resolve: sql<boolean>`${runVerifications.resolveJson} IS NOT NULL`,
   versions: sql<boolean>`${runVerifications.versionsJson} IS NOT NULL`,
   compare: sql<boolean>`${runVerifications.compareJson} IS NOT NULL`,
+  surfaces: sql<boolean>`${runVerifications.surfacesJson} IS NOT NULL`,
   command: sql<boolean>`${runVerifications.commandJson} IS NOT NULL`,
   profile: sql<boolean>`${runVerifications.requestJson} IS NOT NULL`,
-  isolated: sql<boolean>`coalesce((${runVerifications.requestJson} ->> 'isolated') = 'true', false)`,
+  resourceClass: workUnits.resourceClass,
   requestedByUserId: runRequester
 }
 
-/** What a verification needs of its Runner beyond running checks, from what it carries. */
-export const verificationNeed = (verification: {
+type VerificationNeeds = {
   readonly deploy: boolean
   readonly deployScriptFound: boolean
   readonly measure: boolean
   readonly resolve: boolean
   readonly versions: boolean
   readonly compare: boolean
+  readonly surfaces: boolean
   readonly command: boolean
   readonly profile: boolean
-  readonly isolated: boolean
+  readonly resourceClass: ResourceClass
   readonly requestedByUserId: string | null
-}): WorkNeed & { readonly kind: 'verification' } =>
-  verification.deploy
-    ? verification.deployScriptFound
-      ? { kind: 'verification', capability: 'deploy', personalOf: verification.requestedByUserId }
-      : { kind: 'verification', capability: 'deploy' }
-    : verification.measure
-      ? { kind: 'verification', capability: 'measure' }
-      : verification.resolve
-        ? { kind: 'verification', capability: 'resolve' }
-        : verification.versions
-          ? { kind: 'verification', capability: 'versions' }
-          : verification.compare
-            ? { kind: 'verification', capability: 'compare' }
-            : verification.command
-              ? verification.deployScriptFound
-                ? { kind: 'verification', capability: 'command', personalOf: verification.requestedByUserId }
-                : { kind: 'verification', capability: 'command' }
-              : verification.isolated
-                ? { kind: 'verification', capability: 'isolate' }
-                : verification.profile
-                  ? { kind: 'verification', capability: 'profile' }
-                  : { kind: 'verification' }
+}
+
+const verificationCapability = (verification: VerificationNeeds): RunnerCapability | undefined => {
+  if (verification.deploy) return 'deploy'
+
+  if (verification.measure) return 'measure'
+
+  if (verification.resolve) return 'resolve'
+
+  if (verification.versions) return 'versions'
+
+  if (verification.compare) return 'compare'
+
+  if (verification.surfaces) return 'surfaces'
+
+  if (verification.command) return 'command'
+
+  if (verification.resourceClass === 'exclusive') return 'isolate'
+
+  return verification.profile ? 'profile' : undefined
+}
+
+/** What a verification needs of its Runner beyond running checks, from what it carries. */
+export const verificationNeed = (verification: VerificationNeeds): WorkNeed & { readonly kind: 'verification' } => {
+  const capability = verificationCapability(verification)
+
+  return {
+    kind: 'verification',
+    pool: resourcePool(verification.resourceClass),
+    ...(capability === undefined ? undefined : { capability }),
+    ...(verification.deployScriptFound && (capability === 'deploy' || capability === 'command')
+      ? { personalOf: verification.requestedByUserId }
+      : undefined)
+  }
+}
 
 /** Why the Runner cannot run work that needs `need`, as the claim's offer would leave it out; undefined when it can. */
 const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined => {
@@ -352,6 +549,16 @@ const lackOf = (runner: OnlineRunner, need: WorkNeed): RunnerLack | undefined =>
       return need.sandbox === null || capabilities.sandboxBackends.includes(need.sandbox)
         ? undefined
         : { kind: 'sandbox', sandbox: need.sandbox }
+    }
+
+    case 'capture': {
+      const personal = runner.personalOwnerUserId !== undefined
+
+      if (runnerTakesCaptures({ personal, capabilities })) return undefined
+
+      return personal && capabilities[need.capability] !== true
+        ? { kind: 'capability', capability: need.capability }
+        : { kind: 'sandbox', sandbox: 'host' }
     }
 
     case 'verification':
@@ -450,7 +657,7 @@ export const pausedForDiskLow = (
 
 /**
  * The `online` Runners that could run work that needs `need` and hold it back under host pressure: while none that
- * could run it takes it, those under pressure; while every one that takes it is full, those whose Verification slots
+ * could run it takes it, those under pressure; while every one that takes it is full, those whose compute slots
  * `cpuThrottled` names as lowered under CPU contention. The work waits for the pressure to subside.
  */
 export const heldBackByHostPressure = (
@@ -468,9 +675,13 @@ export const heldBackByHostPressure = (
   )
 }
 
-/** Whether a claim of the Runner takes work that needs `need` now; host pressure only ever holds back Verifications alone. */
+/** Whether the Runner claims work that needs `need` beside its slots, so neither they nor its CPU gate hold it back. */
+export const takesBesideSlots = (runner: OnlineRunner, need: WorkNeed) =>
+  need.kind === 'verification' && need.capability === 'resolve' && runner.capabilities.resolveBesideSlots === true
+
+/** Whether a claim of the Runner takes work that needs `need` now; host pressure only ever holds back compute work alone. */
 export const takesNeed = (runner: OnlineRunner, need: WorkNeed) =>
-  need.kind === 'verification' ? runner.takesVerifications : runner.takesWork
+  poolOf(need) === 'compute' ? runner.takesCompute : runner.takesWork
 
 /**
  * The `online` Runners that reach work that needs `need` and can run it, whether or not they take work now; `heldIn` is
@@ -492,7 +703,7 @@ export const ableRunners = (
   )
 }
 
-/** The replicas of each of `runnerIds` that take work at `now`, with the Runs whose Work Units hold a live lease on them. */
+/** The replicas of each of `runnerIds` that take work at `now`, with the Runs whose Work Units hold their slots. */
 export const acceptingReplicasOf = (
   db: Pick<KitmanDb['Service'] | Transaction, 'select'>,
   runnerIds: readonly string[],
@@ -506,7 +717,8 @@ export const acceptingReplicasOf = (
             id: runnerReplicas.id,
             runnerId: runnerReplicas.runnerId,
             capacity: runnerReplicas.capacityJson,
-            settings: runners.appliedSettingsJson,
+            turn: runnerReplicas.claimTurn,
+            computeTurn: runnerReplicas.computeClaimTurn,
             problems: runners.problemsJson
           })
           .from(runnerReplicas)
@@ -517,7 +729,11 @@ export const acceptingReplicasOf = (
           replicas.length === 0
             ? []
             : yield* db
-                .select({ replicaId: workUnits.leaseRunnerReplicaId, runId: workUnits.runId, kind: workUnits.kind })
+                .select({
+                  replicaId: workUnits.leaseRunnerReplicaId,
+                  runId: workUnits.runId,
+                  resourceClass: workUnits.resourceClass
+                })
                 .from(workUnits)
                 .where(
                   and(
@@ -527,7 +743,8 @@ export const acceptingReplicasOf = (
                       workUnits.leaseRunnerReplicaId,
                       replicas.map(replica => replica.id)
                     ),
-                    gt(workUnits.leaseExpiresAt, now)
+                    gt(workUnits.leaseExpiresAt, now),
+                    not(runsBesideSlots(workUnits.id, workUnits.leaseRunnerReplicaId))
                   )
                 )
 
@@ -535,18 +752,25 @@ export const acceptingReplicasOf = (
 
         for (const replica of replicas) {
           const held = leases.filter(lease => lease.replicaId === replica.id)
-          const configured = replica.settings?.verificationConcurrency
+
+          const heldIn = (pool: ResourcePool) =>
+            held.flatMap(lease => (resourcePool(lease.resourceClass) === pool ? [lease.runId] : []))
+
+          const configured = replica.capacity?.computeConcurrency
           const cpuContended = replica.problems.some(problem => problem.code === 'host_overloaded')
-          const verificationSlots = cpuContended ? verificationSlotsUnderCpuContention(configured) : configured
+
+          const computeSlots =
+            cpuContended && configured !== undefined ? computeSlotsUnderCpuContention(configured) : configured
 
           byRunner.set(replica.runnerId, [
             ...(byRunner.get(replica.runnerId) ?? []),
             {
-              slots: replica.capacity?.maxConcurrentRuns,
-              verificationSlots,
-              ...(verificationSlots !== configured ? { cpuThrottled: true as const } : undefined),
-              runs: held.map(lease => lease.runId),
-              verificationRuns: held.flatMap(lease => (lease.kind === 'verification' ? [lease.runId] : []))
+              pools: {
+                io: { slots: replica.capacity?.ioConcurrency, runs: heldIn('io'), turn: replica.turn },
+                compute: { slots: computeSlots, runs: heldIn('compute'), turn: replica.computeTurn }
+              },
+              ...(held.some(lease => lease.resourceClass === 'exclusive') ? { exclusive: true as const } : undefined),
+              ...(computeSlots !== configured ? { cpuThrottled: true as const } : undefined)
             }
           ])
         }

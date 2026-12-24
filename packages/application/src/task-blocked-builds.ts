@@ -1,4 +1,4 @@
-import type { RunActorRef } from '@kitman/core'
+import { kitmanActorIds, type RunActorRef } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { waitingOnFrom, waitingOnWords } from '@kitman/core/waiting-on'
 import { changeRequests, runs, taskRelations, tasks } from '@kitman/db'
@@ -13,7 +13,7 @@ import { pauseIn, unpauseIn } from './run-pause'
 import { changeRequestOfRun } from './task-closes-builds'
 
 /** Who pauses a Build for its Task's new blocker, so the Task's unblocking lifts only that pause. */
-export const blockerHold: RunActorRef = { actorType: 'agent', actorId: 'kitman-task-blockers' }
+export const blockerHold: RunActorRef = { actorType: 'agent', actorId: kitmanActorIds.taskBlockers }
 
 /** A Task some Task blocks. */
 export type Dependant = { readonly taskId: string; readonly taskKey: string; readonly teamId: string }

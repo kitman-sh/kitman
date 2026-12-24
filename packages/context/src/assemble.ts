@@ -158,9 +158,16 @@ interface ContextPackLoopStepRequirementSnapshot {
   readonly createdAt?: string
 }
 
+/** The Run Files a Task keeps as evidence: by id and caption, or how many when the reader may not see them. */
+export type ContextPackEvidence =
+  | { readonly files: readonly { readonly id: string; readonly caption?: string | undefined }[] }
+  | { readonly count: number }
+
 interface AssembleContextPackInput {
   readonly mode: ContextPackMode
   readonly task: ContextPackTaskSnapshot
+  /** Left out, or empty, when the Task keeps none. */
+  readonly evidence?: ContextPackEvidence
   /** None for a Task outside any Team; the pack then draws on the Workspace. */
   readonly team?: ContextPackTeamSnapshot
   /** The repository and Loop the pack is for, whose Memory it includes. */
@@ -232,11 +239,14 @@ const DefaultSessionUpdateLimit = 50
 /** The most a brief's standing orders take, so they never crowd out the rest of it. */
 const StandingOrdersMaxChars = 20_000
 
+/** The most a brief's evidence list takes, so a Task with many captioned files still gets a brief. */
+const EvidenceMaxChars = 10_000
+
 export function assembleContextPack(input: AssembleContextPackInput): AssembleContextPackResult {
   const relevance = resolveContextRelevance(input)
   const outOfScope = input.task.outOfScope ?? []
 
-  const markdownWith = (standingOrders: readonly string[]) =>
+  const markdownWith = (evidence: readonly string[], standingOrders: readonly string[]) =>
     [
       '# Kitman Context Pack',
       section('Mode', input.mode),
@@ -247,6 +257,7 @@ export function assembleContextPack(input: AssembleContextPackInput): AssembleCo
       ...(outOfScope.length === 0 ? [] : [section('Out of scope', renderList(outOfScope))]),
       section('Comments', renderComments(input.task.comments ?? [])),
       section('Related Tasks', renderRelatedTasks(input.task)),
+      ...evidence,
       section('Team', renderTeam(input.team)),
       section('Kits', renderList(relevance.kits.map(kit => `${kit.name} ${kit.version}`))),
       ...standingOrders,
@@ -271,9 +282,13 @@ export function assembleContextPack(input: AssembleContextPackInput): AssembleCo
     ].join('\n\n')
 
   const maxChars = input.maxMarkdownChars ?? DefaultMaxMarkdownChars
-  const withoutStandingOrders = markdownWith([])
+
+  const evidence = evidenceSections(input.evidence, Math.min(EvidenceMaxChars, maxChars - markdownWith([], []).length))
+
+  const withoutStandingOrders = markdownWith(evidence, [])
 
   const markdown = markdownWith(
+    evidence,
     standingOrderSections(
       input.standingOrders ?? [],
       Math.min(StandingOrdersMaxChars, maxChars - withoutStandingOrders.length)
@@ -470,6 +485,46 @@ export function resolveContextRelevance(input: AssembleContextPackInput): Contex
 
 function section(title: string, content: string) {
   return `## ${title}\n${content}`
+}
+
+const keptEvidence = (count: number) =>
+  `This Task keeps ${count} evidence ${count === 1 ? 'file' : 'files'} from the Run that filed it.`
+
+const omittedEvidence = (count: number) => `${count} more evidence ${count === 1 ? 'file is' : 'files are'} not listed.`
+
+/**
+ * The files that fit in `maxChars`, or their count when none does. No section for a Task that keeps no evidence, so its
+ * pack reads as it did before evidence existed.
+ */
+function evidenceSections(evidence: ContextPackEvidence | undefined, maxChars: number) {
+  if (evidence === undefined) return []
+
+  if ('count' in evidence)
+    return evidence.count === 0
+      ? []
+      : [section('Evidence', `${keptEvidence(evidence.count)} Listing them needs access to that Run's Transcript.`)]
+
+  if (evidence.files.length === 0) return []
+
+  const lines: string[] = []
+  // A separator, the heading and the line counting what is left out.
+  let used = 2 + section('Evidence', '').length + `\n- ${omittedEvidence(evidence.files.length)}`.length
+
+  for (const file of evidence.files) {
+    const caption = file.caption?.replace(/\s+/gu, ' ').trim()
+    const line = caption === undefined || caption.length === 0 ? file.id : `${file.id}: ${caption}`
+
+    if (used + line.length + 3 > maxChars) break
+    lines.push(line)
+    used += line.length + 3
+  }
+
+  if (lines.length === 0)
+    return [section('Evidence', `${keptEvidence(evidence.files.length)} There is no room to list them here.`)]
+
+  const omitted = evidence.files.length - lines.length
+
+  return [section('Evidence', renderList([...lines, ...(omitted === 0 ? [] : [omittedEvidence(omitted)])]))]
 }
 
 /**

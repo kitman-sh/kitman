@@ -429,6 +429,7 @@ contract('Loop Secrets against Postgres', () => {
         ProgramRunStore.use(store =>
           store.claimAgentStep({
             workspaceId,
+            pool: 'io',
             teamIds: [teamId],
             runnerId,
             runnerReplicaId: `${runnerId}-replica`,
@@ -537,6 +538,7 @@ contract('Loop Secrets against Postgres', () => {
         ProgramRunStore.use(store =>
           store.claimAgentStep({
             workspaceId,
+            pool: 'io',
             teamIds: [teamId],
             runnerId,
             runnerReplicaId: `${runnerId}-replica`,
@@ -609,6 +611,7 @@ contract('Loop Secrets against Postgres', () => {
         ProgramRunStore.use(store =>
           store.claimAgentStep({
             workspaceId,
+            pool: 'io',
             teamIds: [teamId],
             runnerId,
             runnerReplicaId: `${runnerId}-replica`,
@@ -863,6 +866,7 @@ contract('Loop Secrets against Postgres', () => {
         ProgramRunStore.use(store =>
           store.claimAgentStep({
             workspaceId,
+            pool: 'io',
             teamIds: [teamId],
             runnerId,
             runnerReplicaId: `${runnerId}-replica`,

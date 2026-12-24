@@ -18,9 +18,12 @@ import {
 import { Compression, CompressionError, makeCompression } from '@kitman/core/compression'
 import { sha256Hasher } from '@kitman/core/crypto'
 import { needsDecisionCode } from '@kitman/core/needs-decision'
+import type { ResourceClass } from '@kitman/core/resource-class'
+import type { VerifyTier } from '@kitman/core/work-unit'
 import { type QuestionAdvice, questionAdvice } from '@kitman/core/question-recommendation'
 import type { QuestionEvidence } from '@kitman/core/loop'
 import type { AnswerSchema } from '@kitman/core/question-answer'
+import type { CaptureRequest, SurfaceRef } from '@kitman/core/surface'
 import type { ChangeToApply } from '../loop/steps'
 import {
   StepFailed,
@@ -35,6 +38,8 @@ import {
 import {
   type CommandLaunch,
   type CompareLaunch,
+  type SurfacesLaunch,
+  type TrainLaunch,
   type DeployLaunch,
   effectUnconfirmed,
   type LoopHost,
@@ -54,6 +59,10 @@ import {
   deployDeferred,
   versionsDeferred,
   compareDeferred,
+  trainDeferred,
+  surfacesDeferred,
+  captureDeferred,
+  changedSurfacesDeferred,
   commandDeferred,
   claimDeferred,
   letGoDeferred,
@@ -63,7 +72,8 @@ import {
 import { journalLoss, JournalWriteFailed, ParkSinks } from '../loop/unfinished'
 import * as Cause from 'effect/Cause'
 import * as Clock from 'effect/Clock'
-import type * as Context from 'effect/Context'
+import * as Context from 'effect/Context'
+import * as Latch from 'effect/Latch'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -128,16 +138,22 @@ export type ProgramCapabilities = {
     readonly step: string
     readonly deferredName: string
     readonly revision?: string
+    readonly repoBindingId?: string
     readonly checks?: readonly string[]
+    readonly tier?: VerifyTier
     readonly suggested?: readonly SuggestedVerification[]
     readonly extra?: readonly SuggestedVerification[]
     readonly rerunFailed?: boolean
-    readonly isolated?: boolean
+    readonly reuseProof?: boolean
+    readonly resourceClass?: ResourceClass
+    readonly changedSince?: string
     readonly measure?: MeasureLaunch
     readonly resolve?: ResolveLaunch
     readonly deploy?: DeployLaunch
     readonly versions?: VersionsLaunch
     readonly compare?: CompareLaunch
+    readonly train?: TrainLaunch
+    readonly surfaces?: SurfacesLaunch
     readonly command?: Omit<CommandLaunch, 'revision'>
   }) => Effect.Effect<{ readonly verificationId: string }, Error>
   readonly startAgentStep: (step: {
@@ -152,9 +168,14 @@ export type ProgramCapabilities = {
     readonly timeoutMillis?: number
     readonly mergeTarget?: string
     readonly applyChange?: ChangeToApply
+    readonly surfaces?: readonly SurfaceRef[]
     readonly questions?: 'refuse'
     readonly domain?: WorkDomain
+    readonly resourceClass?: ResourceClass
   }) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
+  readonly startCapture: (
+    capture: CaptureRequest & { readonly step: string; readonly deferredName: string }
+  ) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
   readonly awaitEvent: (wait: {
     readonly step: string
     readonly deferredName: string
@@ -172,6 +193,10 @@ export type ProgramCapabilities = {
     readonly changeRequestId?: string
     /** The claim deferreds a let-go ends. */
     readonly claims?: readonly string[]
+    /** What a claim shows the Run holding the resource. */
+    readonly offer?: Schema.Json
+    /** What a let-go gives the Run granted the resource next. */
+    readonly hand?: Schema.Json
   }) => Effect.Effect<void, Error>
   readonly admitChild: (child: {
     readonly step: string
@@ -233,6 +258,52 @@ const JournalEntries = Schema.Record(Schema.String, Schema.Json)
 
 const isSuspended = Schema.is(Workflow.Suspended)
 
+/** Whether an Activity's body is running, whose own wait must not wait for that Activity to end. */
+const InActivity = Context.Reference('@kitman-sh/sdk/program/InActivity', { defaultValue: () => false })
+
+/** A turn of the event loop, on the machine's own clock, in which every fiber that can run does. */
+const turn = Effect.provideService(Effect.sleep(0), Clock.Clock, Clock.Clock.defaultValue())
+
+/**
+ * What the program's fibers are doing. Effect stops them all once one reaches a wait that has not settled and no
+ * Activity runs at that instant, which would stop a fiber beside it between two of its Steps. So a wait is quiet first:
+ * no Activity has run for a turn, and every other fiber waits too.
+ */
+const makeQuiet = () => {
+  const latch = Latch.makeUnsafe(true)
+  let running = 0
+  let started = 0
+
+  const quiet: Effect.Effect<void> = Effect.gen(function* () {
+    let seen: number
+
+    do {
+      yield* latch.await
+      seen = started
+      yield* turn
+    } while (running > 0 || seen !== started)
+  })
+
+  return {
+    beforeWaiting: Effect.flatMap(InActivity, inActivity => (inActivity ? Effect.void : quiet)),
+    during: <A, E, R>(activity: Effect.Effect<A, E, R>) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => {
+          running++
+          started++
+          latch.closeUnsafe()
+        }),
+        () => Effect.provideService(activity, InActivity, true),
+        () =>
+          Effect.sync(() => {
+            running--
+
+            if (running === 0) latch.openUnsafe()
+          })
+      )
+  }
+}
+
 /**
  * Effect's encoded engine interface for one orchestration lease. Replay reads the journal the claim carried; every
  * write goes through `journal`. A resolution from outside reaches the program as a new Work Unit, not a wake-up.
@@ -246,6 +317,7 @@ const makeEncodedEngine = (recorded: RunJournal, journal: ProgramJournal) =>
 
     const activities = new Map(yield* entries(recorded.activities))
     const deferreds = new Map(yield* entries(recorded.deferreds))
+    const { beforeWaiting, during } = makeQuiet()
 
     type Registered = Parameters<WorkflowEngine.Encoded['register']>[1]
 
@@ -335,12 +407,15 @@ const makeEncodedEngine = (recorded: RunJournal, journal: ProgramJournal) =>
           }
 
           return result
-        }),
+        }).pipe(
+          during,
+          Effect.tap(result => (isSuspended(result) ? beforeWaiting : Effect.void))
+        ),
       deferredResult: deferred =>
         Effect.suspend(() => {
           const entry = deferreds.get(deferred.name)
 
-          return entry === undefined ? Effect.succeedNone : Effect.asSome(decoded(entry))
+          return entry === undefined ? Effect.as(beforeWaiting, Option.none()) : Effect.asSome(decoded(entry))
         }),
       deferredDone: options =>
         Effect.gen(function* () {
@@ -564,28 +639,40 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         step: launch.step,
         deferredName: (commandLaunch !== undefined
           ? commandDeferred
-          : launch.compare !== undefined
-            ? compareDeferred
-            : launch.versions !== undefined
-              ? versionsDeferred
-              : launch.deploy !== undefined
-                ? deployDeferred
-                : launch.resolve !== undefined
-                  ? resolveDeferred
-                  : launch.measure === undefined
-                    ? verifyDeferred
-                    : measureDeferred)(launch.step).name,
+          : launch.surfaces !== undefined
+            ? launch.surfaces.kind === 'changed'
+              ? changedSurfacesDeferred
+              : surfacesDeferred
+            : launch.train !== undefined
+              ? trainDeferred
+              : launch.compare !== undefined
+                ? compareDeferred
+                : launch.versions !== undefined
+                  ? versionsDeferred
+                  : launch.deploy !== undefined
+                    ? deployDeferred
+                    : launch.resolve !== undefined
+                      ? resolveDeferred
+                      : launch.measure === undefined
+                        ? verifyDeferred
+                        : measureDeferred)(launch.step).name,
         ...(revision === undefined ? undefined : { revision }),
+        ...(launch.repoBindingId === undefined ? undefined : { repoBindingId: launch.repoBindingId }),
         ...(launch.checks === undefined ? undefined : { checks: launch.checks }),
+        ...(launch.tier === undefined ? undefined : { tier: launch.tier }),
         ...(launch.suggested === undefined ? undefined : { suggested: launch.suggested }),
         ...(launch.extra === undefined ? undefined : { extra: launch.extra }),
         ...(launch.rerunFailed === undefined ? undefined : { rerunFailed: launch.rerunFailed }),
-        ...(launch.isolated === undefined ? undefined : { isolated: launch.isolated }),
+        ...(launch.reuseProof === undefined ? undefined : { reuseProof: launch.reuseProof }),
+        ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass }),
+        ...(launch.changedSince === undefined ? undefined : { changedSince: launch.changedSince }),
         ...(launch.measure === undefined ? undefined : { measure: launch.measure }),
         ...(launch.resolve === undefined ? undefined : { resolve: launch.resolve }),
         ...(launch.deploy === undefined ? undefined : { deploy: launch.deploy }),
         ...(launch.versions === undefined ? undefined : { versions: launch.versions }),
         ...(launch.compare === undefined ? undefined : { compare: launch.compare }),
+        ...(launch.train === undefined ? undefined : { train: launch.train }),
+        ...(launch.surfaces === undefined ? undefined : { surfaces: launch.surfaces }),
         ...(commandLaunch === undefined ? undefined : { command: { run: commandLaunch.run, ...command } })
       })
     ).pipe(Effect.asVoid)
@@ -605,8 +692,21 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         ...(launch.timeoutMillis === undefined ? undefined : { timeoutMillis: launch.timeoutMillis }),
         ...(launch.mergeTarget === undefined ? undefined : { mergeTarget: launch.mergeTarget }),
         ...(launch.applyChange === undefined ? undefined : { applyChange: launch.applyChange }),
+        ...(launch.surfaces === undefined ? undefined : { surfaces: launch.surfaces }),
         ...(launch.questions === undefined ? undefined : { questions: launch.questions }),
-        ...(launch.domain === undefined ? undefined : { domain: launch.domain })
+        ...(launch.domain === undefined ? undefined : { domain: launch.domain }),
+        ...(launch.resourceClass === undefined ? undefined : { resourceClass: launch.resourceClass })
+      })
+    ).pipe(Effect.asVoid),
+  startCapture: launch =>
+    requested(
+      launch.step,
+      capabilities.startCapture({
+        step: launch.step,
+        deferredName: captureDeferred(launch.step).name,
+        surface: launch.surface,
+        targets: launch.targets,
+        ...(launch.variants === undefined ? undefined : { variants: launch.variants })
       })
     ).pipe(Effect.asVoid),
   admitChild: launch =>
@@ -631,7 +731,9 @@ const runnerHost = (capabilities: ProgramCapabilities): LoopHost['Service'] => (
         resource: launch.resource,
         action: launch.action,
         ...(launch.changeRequestId === undefined ? undefined : { changeRequestId: launch.changeRequestId }),
-        ...(launch.claims === undefined ? undefined : { claims: launch.claims.map(step => claimDeferred(step).name) })
+        ...(launch.claims === undefined ? undefined : { claims: launch.claims.map(step => claimDeferred(step).name) }),
+        ...(launch.offer === undefined ? undefined : { offer: launch.offer }),
+        ...(launch.hand === undefined ? undefined : { hand: launch.hand })
       })
     ),
   openConversation: launch =>
@@ -755,11 +857,18 @@ const storedForm = (path: string, contentType: string) =>
 /** Hashes the file at `path` as stored, uploads it straight to storage and completes it; its status says whether Kitman kept it. */
 export const uploadRunFile = (
   files: RunFileClient,
-  file: { readonly step: string; readonly name: string; readonly path: string; readonly caption?: string | undefined }
+  file: {
+    readonly step: string
+    readonly name: string
+    readonly path: string
+    readonly caption?: string | undefined
+    /** What its name says when left out. */
+    readonly contentType?: string | undefined
+  }
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const contentType = runFileContentType(file.name)
+    const contentType = file.contentType ?? runFileContentType(file.name)
     const stored: StoredForm = yield* storedForm(file.path, contentType)
     const hash = sha256Hasher()
 
@@ -964,11 +1073,15 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
         step: verification.step,
         deferredName: verification.deferredName,
         ...(verification.revision === undefined ? undefined : { revision: verification.revision }),
+        ...(verification.repoBindingId === undefined ? undefined : { repoBindingId: verification.repoBindingId }),
         ...(verification.checks === undefined ? undefined : { checks: [...verification.checks] }),
+        ...(verification.tier === undefined ? undefined : { tier: verification.tier }),
         ...(verification.suggested === undefined ? undefined : { suggested: [...verification.suggested] }),
         ...(verification.extra === undefined ? undefined : { extra: [...verification.extra] }),
         ...(verification.rerunFailed === undefined ? undefined : { rerunFailed: verification.rerunFailed }),
-        ...(verification.isolated === undefined ? undefined : { isolated: verification.isolated }),
+        ...(verification.reuseProof === undefined ? undefined : { reuseProof: verification.reuseProof }),
+        ...(verification.resourceClass === undefined ? undefined : { resourceClass: verification.resourceClass }),
+        ...(verification.changedSince === undefined ? undefined : { changedSince: verification.changedSince }),
         ...(verification.measure === undefined ? undefined : { measure: verification.measure }),
         ...(verification.resolve === undefined
           ? undefined
@@ -985,6 +1098,10 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
               }
             }),
         ...(verification.compare === undefined ? undefined : { compare: verification.compare }),
+        ...(verification.train === undefined
+          ? undefined
+          : { train: { ...verification.train, heads: [...verification.train.heads] } }),
+        ...(verification.surfaces === undefined ? undefined : { surfaces: verification.surfaces }),
         ...(verification.command === undefined
           ? undefined
           : {
@@ -999,6 +1116,7 @@ export const rpcProgramPorts = (rpc: ProgramRpcClient, work: ProgramWorkUnit): P
       }),
     startAgentStep: ({ secrets, ...step }) =>
       rpc.startAgentStep({ lease, ...step, ...(secrets === undefined ? undefined : { secrets: [...secrets] }) }),
+    startCapture: capture => rpc.startCapture({ lease, ...capture }),
     awaitEvent: wait => rpc.awaitEvent({ lease, ...wait }),
     claimResource: claim => rpc.claimResource({ lease, ...claim }),
     stopLaunches: stop => rpc.stopLaunches({ lease, step: stop.step, deferredNames: [...stop.deferredNames] }),

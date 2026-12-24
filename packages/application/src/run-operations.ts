@@ -1,10 +1,15 @@
 import { parseConstraint } from '@kitman/oversight'
 import {
+  actorEntities,
+  actorOfRunEvent,
   agentChoices,
   createId,
   decodeJournalExit,
   changeRequestNumbersIn,
   inferLaunch,
+  isPhaseEnd,
+  isPhaseRecord,
+  isRunEventType,
   isRunTicketsPart,
   launchInputSchema,
   runDisplay,
@@ -27,6 +32,7 @@ import {
   type Run,
   type RunActionSummary,
   RunActorRef,
+  type GraphlessRunList,
   type RunList,
   type RunResourceRef,
   type RunRecovery,
@@ -68,6 +74,7 @@ import {
   visions,
   workUnits
 } from '@kitman/db'
+import { entityRefsOf } from '@kitman/db/entity-refs'
 import { openBlockers } from '@kitman/db/task-blockers'
 import {
   readableMission,
@@ -107,7 +114,7 @@ import {
   stepNode,
   type Transaction
 } from './program-journal'
-import { occupiedIn } from './run-idle'
+import { recoverIn } from './run-idle'
 import { conversationOperations, type ConversationOperations } from './run-conversations'
 import { isJudgement } from './oversight'
 import { nothingSpent, retryLaunch } from './program-run/agent-steps'
@@ -138,6 +145,7 @@ import {
   readableQuestions,
   runDisplays,
   runsBelow,
+  slotWaitsOf,
   stepFallback,
   stepsOf,
   unsettledBelow,
@@ -147,9 +155,11 @@ import {
 import { activitySucceeded, runGraphOf, runGraphsOf, stoppedByFirst, succeeded } from './run-graph'
 import { heldTasks, readQuestion, readQuestions } from './held-tasks'
 import { listRuns, type RunListInput } from './run-list'
-import { lockedUnsettled, pauseIn, recordControlEvent, unpauseIn } from './run-pause'
+import { lockedUnsettled, pauseIn, unpauseIn } from './run-pause'
+import { programClaimed, recordRunDisplays } from './run-display-record'
 import { retakePmIn } from './pm'
 import { childRunsOf, type ChildRun } from './program-run/child-runs'
+import { lockParent } from './program-run/shared'
 import { runHeaderOf } from './run-header'
 import { questionFromRow, runFromRow } from './run.service'
 import { sendSteer, steersOf, wakeSteeredWaits } from './steering'
@@ -227,7 +237,9 @@ export interface RunOperationsValue {
   /** Each Loop a new Run can start, newest bundle per Loop. */
   readonly show: (runId: string) => Effect.Effect<RunShow, Error>
   /** The Workspace's top-level Runs, newest first; `task` is its id or any key it has had. */
-  readonly list: (input: Omit<RunListInput, 'taskId'> & { readonly task?: string }) => Effect.Effect<RunList, Error>
+  readonly list: (
+    input: Omit<RunListInput, 'taskId'> & { readonly task?: string }
+  ) => Effect.Effect<RunList | GraphlessRunList, Error>
   /** Returns once the Run needs someone or settles, or when `timeoutMillis` passes. */
   readonly wait: (input: {
     readonly runId: string
@@ -599,52 +611,6 @@ export const renewEffectWindows = (
       )
     )
 
-/** Offers an idle Run's program afresh, replacing an orchestration Work Unit whose lease was released or ran out. */
-const recoverIn = (tx: Transaction, runId: string, reason: string, actor: RunActorRef) =>
-  Effect.gen(function* () {
-    const [run] = yield* tx.select().from(runs).where(eq(runs.id, runId)).for('no key update').limit(1)
-
-    if (run === undefined) return yield* new ApplicationNotFoundError('Run not found')
-
-    if (programDigest(run) === null)
-      return yield* new ApplicationError('not_a_program_run', 'Only a program Run can be recovered')
-    yield* refuseClosed(run)
-
-    if (run.status !== 'running')
-      return yield* new ApplicationError(
-        'run_not_recoverable',
-        `A ${run.status} Run is not idle; resume it to retry its unfinished Steps`
-      )
-
-    if (run.pausedAt !== null)
-      return yield* new ApplicationError('run_not_recoverable', 'A paused Run is not idle; resume it instead')
-
-    const now = yield* currentDate
-
-    if (run.idleReportedAt === null || (yield* occupiedIn(tx, runId, now))) return { outcome: 'not_idle' as const, run }
-
-    yield* tx
-      .update(workUnits)
-      .set({ status: 'canceled', settledAt: now, updatedAt: now })
-      .where(
-        and(eq(workUnits.runId, runId), sql`${workUnits.kind} = 'orchestration'`, sql`${workUnits.status} = 'active'`)
-      )
-    yield* insertOrchestration(tx, run, now)
-
-    const [recovered] = yield* tx
-      .update(runs)
-      .set({ idleReportedAt: null, resumeRequested: false, updatedAt: now })
-      .where(eq(runs.id, runId))
-      .returning()
-
-    yield* recordControlEvent(tx, run, 'run.recovered', actor, now, reason)
-    yield* tx.execute(
-      sql`SELECT pg_notify('kitman_work_signal_fanout', json_build_object('workspaceId', ${run.workspaceId}::text)::text)`
-    )
-
-    return { outcome: 'recovered' as const, run: recovered ?? run }
-  })
-
 /** The journal Activity a defined Step's visit records its outcome in. */
 const visitOutcome = 'step/'
 
@@ -671,6 +637,12 @@ const resumeRunIn = (
   { retry, below = false }: { readonly retry?: RunRetry | undefined; readonly below?: boolean }
 ): Effect.Effect<typeof runs.$inferSelect, Error, Notifications> =>
   Effect.gen(function* () {
+    if (!below) {
+      const [child] = yield* tx.select({ parentRunId: runs.parentRunId }).from(runs).where(eq(runs.id, runId)).limit(1)
+
+      yield* lockParent(tx, child?.parentRunId ?? null)
+    }
+
     const [run] = yield* tx.select().from(runs).where(eq(runs.id, runId)).for('no key update').limit(1)
 
     if (run === undefined) return yield* new ApplicationNotFoundError('Run not found')
@@ -856,7 +828,7 @@ const resumeRunIn = (
 
     const reopened = yield* tx
       .update(questions)
-      .set({ status: 'open', resolvedAt: null, updatedAt: now })
+      .set({ status: 'open', resolvedAt: null, reopenedAt: now, updatedAt: now })
       .where(
         and(
           eq(questions.runId, runId),
@@ -917,6 +889,12 @@ const resumeRunIn = (
         continue
       }
 
+      // A phase that failed goes on where the Run does, and its end is written again then.
+      if (isPhaseEnd(activity.name) && !(yield* activitySucceeded(activity.name, activity.exitJson))) {
+        rerun.push(activity.name)
+        continue
+      }
+
       const refused = refusedRoundOf(activity.name)
 
       if ((refused !== undefined && retried.includes(refused)) || launchedPast(activity.name)) {
@@ -962,6 +940,8 @@ const resumeRunIn = (
     if (resumed === undefined) return yield* new ApplicationNotFoundError('Run not found')
     yield* buildResumedIn(tx, resumed, now)
     yield* insertOrchestration(tx, resumed, now)
+    // A parent whose own resume continues this Child Run records itself once it is running again.
+    yield* recordRunDisplays(tx, below || run.parentRunId === null ? [runId] : [run.parentRunId, runId], now)
     yield* resolveRun(runId, ['run_failed'])
     yield* notifyIfNoRunner(tx, resumed, now)
 
@@ -1408,7 +1388,10 @@ export const planLaunch = (
             workspaceId: input.workspaceId,
             teamId: defaultsTeamId,
             taskId: worksOn?.id,
-            loop
+            loop,
+            schema: manifest.input,
+            input: launch.input,
+            requestedByUserId: input.requestedByUserId
           })
 
     const missing = [
@@ -2303,6 +2286,7 @@ export const RunOperationsLive = Layer.effect(
             waiting,
             claimed,
             runnerOnline,
+            slotWaitOf,
             graph,
             header
           } = yield* Effect.all(
@@ -2360,14 +2344,12 @@ export const RunOperationsLive = Layer.effect(
               steers: steersOf(db, runId),
               waiting: programDigest(run) === null ? Effect.succeed([]) : store.waiting(runId),
               claimed: db
-                .select({ id: workUnits.id })
-                .from(workUnits)
-                .where(
-                  and(eq(workUnits.runId, runId), eq(workUnits.kind, 'orchestration'), gt(workUnits.leaseAttempt, 0))
-                )
-                .limit(1)
-                .pipe(Effect.map(leased => leased.length > 0)),
+                .select({ claimed: programClaimed })
+                .from(runs)
+                .where(eq(runs.id, runId))
+                .pipe(Effect.map(([row]) => row?.claimed === true)),
               runnerOnline: Effect.flatMap(currentDate, now => eligibleRunnerOnline(db, run, now)),
+              slotWaitOf: Effect.flatMap(currentDate, now => slotWaitsOf(db, store, [runId], now)),
               graph: Effect.flatMap(currentDate, now => runGraphOf(db, store, run, now)),
               header: runHeaderOf(db, run)
             },
@@ -2375,7 +2357,7 @@ export const RunOperationsLive = Layer.effect(
           )
 
           const activities = yield* Effect.forEach(
-            journaled.filter(({ name }) => !stepLaunch.test(name) && !isRunTicketsPart(name)),
+            journaled.filter(({ name }) => !stepLaunch.test(name) && !isRunTicketsPart(name) && !isPhaseRecord(name)),
             activity =>
               Effect.map(activitySucceeded(activity.name, activity.exitJson), ok => ({
                 name: activity.name,
@@ -2453,14 +2435,29 @@ export const RunOperationsLive = Layer.effect(
           const tokensWithChildRuns = tokenTotal([runTokens, descendants.tokens])
 
           const asksBelow = askedBelow.map(({ name, question }) => ({ name, question: readQuestion(question, held) }))
+          const slotWait = slotWaitOf(runId)
+
+          const recorded = events.map(({ id, type, actorJson, occurredAt }) => ({
+            id,
+            type: isRunEventType(type) ? type : ('unknown' as const),
+            ...(isRunActorRef(actorJson) ? { actor: actorJson } : undefined),
+            occurredAt: occurredAt.toISOString()
+          }))
+
+          const actedBy = ({ actor }: (typeof recorded)[number]) =>
+            actorEntities(actor === undefined ? undefined : actorOfRunEvent(actor))
+
+          const refsOf = yield* entityRefsOf(db, recorded.flatMap(actedBy), { workspaceId: run.workspaceId, reader })
 
           return {
             ...shown,
             questionsBelow: asksBelow,
+            queuedBelow: [...slotWait.queuedChildren.values()].flat(),
             runsBelow: descendants.runs,
             header,
             display: runDisplay({
               ...shown,
+              ...slotWait,
               claimed,
               runnerOnline,
               failedChecks: failedChecks.map(check => check.step),
@@ -2471,11 +2468,7 @@ export const RunOperationsLive = Layer.effect(
             activities,
             artifacts: artifacts.filter(artifact => artifact.runId === runId),
             findings: artifacts.filter(artifact => artifact.kind === 'review-findings'),
-            events: events.map(({ actorJson, ...event }) => ({
-              ...event,
-              ...(isRunActorRef(actorJson) ? { actor: actorJson } : undefined),
-              occurredAt: event.occurredAt.toISOString()
-            })),
+            events: recorded.map(event => ({ ...event, refs: refsOf(actedBy(event)) })),
             evidence: evidence.flat(),
             steers: [...steers],
             ...(runTokens === undefined ? undefined : { tokens: runTokens }),
@@ -2734,7 +2727,10 @@ export const RunOperationsLive = Layer.effect(
                 workspaceId: from.workspaceId,
                 teamId,
                 taskId: from.taskId ?? undefined,
-                loop
+                loop,
+                schema: manifest.input,
+                input: launch.input,
+                requestedByUserId: input.requestedByUserId
               })
 
               const missing = launch.missing.filter(

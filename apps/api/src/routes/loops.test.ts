@@ -19,7 +19,10 @@ import {
   canonicalSha256,
   type TeamReference,
   type Question,
+  type GraphlessRunList,
+  type GraphlessRunListItem,
   type Run,
+  type RunList,
   type RunStartPreview,
   type TriggerIngress
 } from '@kitman/core'
@@ -1125,6 +1128,49 @@ describe('Workspace Run routes', () => {
         limit: 2,
         cursor: 'abc'
       })
+    })
+  )
+
+  it.effect('passes graph false on to the read and serves its Runs without graphs; true or none keeps them', () =>
+    Effect.gen(function* () {
+      const run: Run = {
+        id: 'run-1',
+        workspaceId: 'workspace-1',
+        loopId: 'build',
+        resourceVersion: 1,
+        status: 'completed',
+        trigger: { event: 'manual.requested', eventId: 'event-1', occurredAt: ingress.event.occurredAt, metadata: {} },
+        state: { stepStates: [], resultMetadata: {} },
+        createdAt: '2026-08-23T00:00:00.000Z',
+        updatedAt: '2026-08-23T00:00:00.000Z'
+      }
+
+      const item: GraphlessRunListItem = {
+        run,
+        loop: { id: 'build', title: 'Build' },
+        display: { state: 'succeeded', retried: false }
+      }
+
+      const asked: unknown[] = []
+
+      const list = (input: Parameters<RunOperationsValue['list']>[0]) =>
+        Effect.sync((): RunList | GraphlessRunList => {
+          asked.push(input.graph)
+
+          return input.graph === false
+            ? { items: [item] }
+            : { items: [{ ...item, miniGraph: ['succeeded'], steps: ['succeeded'] }] }
+        })
+
+      const bare = yield* get('/workspaces/workspace-1/runs?graph=false', { list })
+      const full = yield* get('/workspaces/workspace-1/runs?graph=true', { list })
+      const plain = yield* get('/workspaces/workspace-1/runs', { list })
+
+      expect(bare).toEqual({ status: 200, body: { items: [item] } })
+      expect(full.body).toEqual({ items: [{ ...item, miniGraph: ['succeeded'], steps: ['succeeded'] }] })
+      expect(plain.body).toEqual(full.body)
+      expect(asked).toEqual([false, true, undefined])
+      expect((yield* get('/workspaces/workspace-1/runs?graph=no', { list })).status).toBe(400)
     })
   )
 

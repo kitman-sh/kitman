@@ -1,14 +1,25 @@
-import { claimRankOf, compareClaimOrder, type RunnerCapability } from '@kitman/core/run-queue'
+import { claimRankOf, compareClaimOrder, type ClaimTurn, type RunnerCapability } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
-import { claimedKinds, type WorkUnitClaimInput } from '@kitman/core'
+import type { WorkUnitClaimInput } from '@kitman/core'
+import type { ResourcePool } from '@kitman/core/resource-class'
 import { kitVersions, runs, runVerifications, stepAttempts, workUnits, type WorkUnitKind } from '@kitman/db'
 import { and, asc, eq, getTableName, inArray, isNotNull, isNull, like, lte, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError } from '../errors'
 import { judgementPrefix } from '../oversight'
 import { settleAgentStep, type Transaction } from '../program-journal'
-import { onlineRunnersIn, unrunnable, verificationNeed, verificationNeedColumns, type WorkNeed } from '../runner-fit'
+import {
+  captureNeed,
+  launchHas,
+  onlineRunnersIn,
+  stepCapability,
+  unrunnable,
+  verificationNeed,
+  verificationNeedColumns,
+  type WorkNeed
+} from '../runner-fit'
 import { offeredFinishedJudgement, offeredStep, requireStepLease } from './agent-steps'
+import { offeredCapture } from './captures'
 import { offeredOrchestration } from './lifecycle'
 import { stepHarnesses } from './queue'
 import {
@@ -18,9 +29,12 @@ import {
   claimPriority,
   claimShips,
   claimUrgency,
+  ClaimTurnPassed,
   heldByClaim,
   queuedForSlot,
+  replicaClaimTurn,
   replicaHasRoom,
+  replicaLooksFull,
   runRequester,
   type ProgramLease,
   type StoreContext,
@@ -31,11 +45,11 @@ import { offeredVerification } from './verifications'
 /** At most this many Work Units are recorded overdue at once, the earliest overdue first. */
 const overdueRecordBatch = 200
 
-/** A kind of Work Unit, with a completed Run's Judgement apart from the agent Steps that move a Run forward. */
-export type ClaimKind = WorkUnitKind | 'finished_judgement'
-
-/** `takesVerifications: false` while the Runner process runs as many Verifications as it may. */
-type TakesVerifications = { readonly takesVerifications?: boolean }
+/**
+ * A kind of Work Unit, with a completed Run's Judgement apart from the agent Steps that move a Run forward, and a
+ * `capture`, which launches no agent, apart from both.
+ */
+export type ClaimKind = WorkUnitKind | 'finished_judgement' | 'capture'
 
 type Claimant = TeamReach & {
   readonly runnerId: string
@@ -53,11 +67,15 @@ type Claimant = TeamReach & {
   readonly readsVersions?: boolean
   /** The Runner compares revisions' histories. */
   readonly compares?: boolean
+  /** The Runner reads and brings up Surfaces. */
+  readonly bringsUpSurfaces?: boolean
+  /** The Runner takes `capture` Steps. */
+  readonly takesCaptures?: boolean
   /** The Runner runs a repository's approved commands. */
   readonly runsCommands?: boolean
   /** The Runner reads the Repository Profile at a Run's base branch head. */
   readonly readsProfiles?: boolean
-  /** The Runner runs a verify isolated. */
+  /** The Runner runs `exclusive` work alone. */
   readonly isolates?: boolean
   /** The Runner applies a merged change. */
   readonly appliesChanges?: boolean
@@ -78,6 +96,7 @@ type VerificationCapability = Exclude<RunnerCapability, 'applyChange'>
 
 const VerificationCapabilities: readonly VerificationCapability[] = [
   'compare',
+  'surfaces',
   'deploy',
   'measure',
   'resolve',
@@ -89,6 +108,7 @@ const VerificationCapabilities: readonly VerificationCapability[] = [
 
 const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolean> => ({
   compare: claimant.compares === true,
+  surfaces: claimant.bringsUpSurfaces === true,
   deploy: claimant.deploys === true,
   measure: claimant.measures,
   resolve: claimant.resolves === true,
@@ -100,48 +120,80 @@ const capabilityOf = (claimant: Claimant): Record<VerificationCapability, boolea
 
 const needsCapability: Record<VerificationCapability, SQL | undefined> = {
   compare: isNotNull(runVerifications.compareJson),
+  surfaces: isNotNull(runVerifications.surfacesJson),
   deploy: isNotNull(runVerifications.deployJson),
   measure: isNotNull(runVerifications.measureJson),
   resolve: isNotNull(runVerifications.resolveJson),
   versions: isNotNull(runVerifications.versionsJson),
   command: isNotNull(runVerifications.commandJson),
   profile: or(isNotNull(runVerifications.requestJson), isNotNull(runVerifications.commandJson)),
-  isolate: sql`(${runVerifications.requestJson} ->> 'isolated') = 'true'`
+  isolate: eq(workUnits.resourceClass, 'exclusive')
 }
+
+/** The kinds to claim, first to last, and the replica's turn that order was read on, when the order depends on it. */
+export interface ClaimOrder {
+  readonly kinds: readonly ClaimKind[]
+  readonly turn?: ClaimTurn
+}
+
+/**
+ * Claims the first of the order's kinds that gives work: one whose head another slot took a moment ago falls through to
+ * the next. The order is read again each time another slot's claim passed the replica's turn on meanwhile, so racing
+ * claims alternate across kinds.
+ */
+export const claimInOrder = <Work>(
+  order: Effect.Effect<ClaimOrder, Error>,
+  claim: (kind: ClaimKind, turn: ClaimTurn | undefined) => Effect.Effect<Work | undefined, Error>
+) =>
+  Effect.gen(function* () {
+    const { kinds, turn } = yield* order
+
+    for (const kind of kinds) {
+      const work = yield* claim(kind, turn)
+
+      if (work !== undefined) return { kinds, work }
+    }
+
+    return { kinds, work: undefined }
+  }).pipe(Effect.retry({ while: error => error instanceof ClaimTurnPassed }))
 
 export interface ClaimOrderStore {
   /**
-   * What to claim, in turn, for this Runner: the kind of the first work in the claim order (`compareClaimOrder`)
+   * What to claim, in turn, for a slot of `pool` on this Runner: the kind of the first work in the claim order (`compareClaimOrder`)
    * comes first, whatever the kind, and a completed Run's Judgement after all that moves a Run forward. A lease the
    * claim already holds, from a retry, is the only kind: claiming anything else would take a second Work Unit for the
-   * slot, and it comes back whatever kinds the claim takes. With `heldOnly` there is no other.
+   * slot, and it comes back whatever pool it is in. With `heldOnly` there is no other. With `resolveOnly` the only work
+   * is a `resolveRevisions` Step. Claim by it with `claimInOrder`.
    */
   readonly claimOrder: (
     input: Claimant &
-      Pick<WorkUnitClaimInput, 'takesVerifications' | 'takesAgentSteps'> & {
+      Pick<WorkUnitClaimInput, 'pool'> & {
+        readonly runnerReplicaId: string
         readonly idempotencyKey: string
         readonly heldOnly?: boolean | undefined
+        readonly resolveOnly?: boolean | undefined
       }
-  ) => Effect.Effect<readonly ClaimKind[], Error>
+  ) => Effect.Effect<ClaimOrder, Error>
   /**
    * The work this Runner would be offered if it had every capability, that needs one it lacks and that no online Runner
    * can run: what waits on its version, the oldest 20 of each kind in the claim order. None for a Runner with every capability.
    */
   readonly workWaitingOnRunner: (claimant: Claimant) => Effect.Effect<readonly WorkWaitingOnRunner[], Error>
+  /** Whether the replica's live leases fill every slot of `pool` it reported, so that pool is offered no new work. */
+  readonly replicaFull: (runnerReplicaId: string, pool: ResourcePool) => Effect.Effect<boolean, Error>
   /**
    * Records when queued work went past its overdue bound, as `claimOverdueSince` reads it now, so its place among
    * overdue work holds however its bound moves after. How many Work Units it recorded.
    */
   readonly recordOverdueWork: (now?: Date) => Effect.Effect<number, Error>
   /**
-   * Cancels the completed Run's Judgement `lease` holds when its replica has no room left and work that moves a Run
-   * forward waits for this Runner, so that work takes the slot. True when it was canceled. `claimant` is read only for
-   * such a Judgement. A process that takes no Verifications keeps the slot for a waiting Verification.
+   * Cancels the completed Run's Judgement `lease` holds when its replica has no io slot left and io work that
+   * moves a Run forward waits for this Runner, so that work takes the slot. True when it was canceled. `claimant` is
+   * read only for such a Judgement.
    */
   readonly yieldFinishedJudgement: (
     lease: ProgramLease,
-    claimant: Effect.Effect<Claimant, Error>,
-    options?: TakesVerifications
+    claimant: Effect.Effect<Claimant, Error>
   ) => Effect.Effect<boolean, Error>
 }
 
@@ -163,25 +215,35 @@ const units = (q: Pick<Transaction, 'select'>, now: Date) =>
     })
     .from(workUnits)
 
-const oldest = (q: Pick<Transaction, 'select'>, now: Date, where: SQL | undefined) =>
+const oldest = (q: Pick<Transaction, 'select'>, now: Date, turn: ClaimTurn, where: SQL | undefined) =>
   units(q, now)
     .where(where)
-    .orderBy(...claimOrderBy(now))
+    .orderBy(...claimOrderBy(now, turn))
     .limit(1)
 
-const oldestStep = (q: Pick<Transaction, 'select'>, now: Date, where: SQL | undefined) =>
+const oldestStep = (q: Pick<Transaction, 'select'>, now: Date, turn: ClaimTurn, where: SQL | undefined) =>
   units(q, now)
     .innerJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
     .where(where)
-    .orderBy(...claimOrderBy(now))
+    .orderBy(...claimOrderBy(now, turn))
     .limit(1)
 
-/** The first Work Unit of each kind that moves a Run forward and that this Runner can claim. */
-const liveHeads = (q: Pick<Transaction, 'select'>, input: Claimant, now: Date, options: TakesVerifications = {}) =>
+/** The first Work Unit of each kind that moves a Run forward and that a slot of `pool` on this Runner can claim. */
+const liveHeads = (
+  q: Pick<Transaction, 'select'>,
+  input: Claimant & { readonly pool: ResourcePool },
+  now: Date,
+  turn: ClaimTurn
+) =>
   Effect.all([
-    oldest(q, now, offeredOrchestration(q, input, now)),
-    oldestStep(q, now, offeredStep(q, input, now)),
-    options.takesVerifications === false ? Effect.succeed([]) : oldest(q, now, offeredVerification(q, input, now))
+    input.pool === 'io' ? oldest(q, now, turn, offeredOrchestration(q, input, now)) : Effect.succeed([]),
+    oldestStep(q, now, turn, offeredStep(q, input, now)),
+    input.takesCaptures === true && input.pool === 'io'
+      ? Effect.map(oldestStep(q, now, turn, offeredCapture(q, input, now)), heads =>
+          heads.map(head => ({ ...head, kind: 'capture' as const }))
+        )
+      : Effect.succeed([]),
+    oldest(q, now, turn, offeredVerification(q, input, now))
   ])
 
 export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore => ({
@@ -189,25 +251,37 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
     Effect.gen(function* () {
       const now = input.now ?? (yield* currentDate)
 
-      const [held] = yield* db.select({ kind: workUnits.kind }).from(workUnits).where(heldByClaim(input, now)).limit(1)
+      const [held] = yield* db
+        .select({ kind: workUnits.kind, captures: sql<boolean>`${stepAttempts.captureJson} IS NOT NULL` })
+        .from(workUnits)
+        .leftJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
+        .where(heldByClaim(input, now))
+        .limit(1)
 
-      if (held !== undefined) return [held.kind]
+      if (held !== undefined) return { kinds: [held.captures ? 'capture' : held.kind] }
 
-      if (input.heldOnly === true) return []
+      if (input.heldOnly === true) return { kinds: [] }
 
-      const [[orchestration, step, verification], judgement] = yield* Effect.all([
-        liveHeads(db, input, now, input),
-        oldestStep(db, now, offeredFinishedJudgement(db, input, now))
+      const turn = yield* replicaClaimTurn(db, input.runnerReplicaId, input.pool)
+
+      if (input.resolveOnly === true)
+        return { kinds: (yield* oldest(db, now, turn, offeredVerification(db, input, now))).map(head => head.kind) }
+
+      const [[orchestration, step, capture, verification], judgement] = yield* Effect.all([
+        liveHeads(db, input, now, turn),
+        input.pool === 'io' ? oldestStep(db, now, turn, offeredFinishedJudgement(db, input, now)) : Effect.succeed([])
       ])
 
-      const heads = [...orchestration, ...step, ...verification]
+      const heads = [...orchestration, ...step, ...capture, ...verification]
         .map(head => ({ ...head, rank: claimRankOf(head.claimRank, head.ships) }))
-        .toSorted(compareClaimOrder)
+        .toSorted((a, b) => compareClaimOrder(a, b, turn))
 
       const kinds: readonly ClaimKind[] = heads.map(head => head.kind)
 
-      return claimedKinds(judgement.length > 0 ? [...kinds, 'finished_judgement'] : kinds, input)
+      return { kinds: judgement.length > 0 ? [...kinds, 'finished_judgement'] : kinds, turn }
     }),
+  replicaFull: (runnerReplicaId, pool) =>
+    Effect.flatMap(currentDate, now => replicaLooksFull(db, { runnerReplicaId, pool }, now)),
   workWaitingOnRunner: claimant =>
     Effect.gen(function* () {
       const has = capabilityOf(claimant)
@@ -243,6 +317,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                       deploys: true,
                       readsVersions: true,
                       compares: true,
+                      bringsUpSurfaces: true,
                       runsCommands: true,
                       readsProfiles: true,
                       isolates: true
@@ -252,11 +327,11 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                   or(...lacked.map(capability => needsCapability[capability]))
                 )
               )
-              .orderBy(...claimOrderBy(now))
+              .orderBy(...claimOrderBy(now, 'overdue'))
               .limit(20)
 
       const steps =
-        claimant.appliesChanges === true
+        claimant.appliesChanges === true && claimant.bringsUpSurfaces === true
           ? []
           : yield* db
               .select({
@@ -264,6 +339,8 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                 step: stepAttempts.stepKey,
                 harnesses: stepHarnesses,
                 sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
+                appliesChange: launchHas('applyChange'),
+                usesSurfaces: launchHas('surfaces'),
                 requestedByUserId: runRequester
               })
               .from(workUnits)
@@ -272,21 +349,38 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .leftJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
               .where(
                 and(
-                  offeredStep(db, { ...claimant, appliesChanges: true }, now),
-                  sql`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`
+                  offeredStep(db, { ...claimant, appliesChanges: true, bringsUpSurfaces: true }, now),
+                  or(
+                    claimant.appliesChanges === true ? undefined : launchHas('applyChange'),
+                    claimant.bringsUpSurfaces === true ? undefined : launchHas('surfaces')
+                  )
                 )
               )
-              .orderBy(...claimOrderBy(now))
+              .orderBy(...claimOrderBy(now, 'overdue'))
+              .limit(20)
+
+      const captures =
+        claimant.bringsUpSurfaces === true
+          ? []
+          : yield* db
+              .select({ ...unitColumns, step: stepAttempts.stepKey, requestedByUserId: runRequester })
+              .from(workUnits)
+              .innerJoin(stepAttempts, eq(stepAttempts.id, workUnits.id))
+              .innerJoin(runs, eq(runs.id, workUnits.runId))
+              .leftJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
+              .where(offeredCapture(db, { ...claimant, takesCaptures: true }, now))
+              .orderBy(...claimOrderBy(now, 'overdue'))
               .limit(20)
 
       const waiting = [
-        ...steps.map(({ harnesses, sandbox, ...step }) => ({
+        ...captures.map(capture => ({ ...capture, need: captureNeed })),
+        ...steps.map(({ harnesses, sandbox, appliesChange, usesSurfaces, ...step }) => ({
           ...step,
           need: {
             kind: 'agent_step',
             harnesses: harnesses ?? [null],
             sandbox,
-            capability: 'applyChange'
+            ...stepCapability({ appliesChange, usesSurfaces })
           } satisfies WorkNeed
         })),
         ...verifications.map(row => ({ ...row, need: verificationNeed(row) }))
@@ -380,7 +474,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
         if (batch.due < overdueRecordBatch || batch.recorded === 0) return total
       }
     }).pipe(noticed),
-  yieldFinishedJudgement: (lease, claimant, options) =>
+  yieldFinishedJudgement: (lease, claimant) =>
     Effect.gen(function* () {
       // Read without a lock: nearly every agent Step heartbeating here is not a completed Run's Judgement.
       const [judging] = yield* db
@@ -398,14 +492,15 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
         .limit(1)
 
       if (judging === undefined) return false
-      const input = yield* claimant
+      // A Judgement takes an io slot, so only io work could use the one it frees.
+      const input = { ...(yield* claimant), pool: 'io' as const }
       const now = input.now ?? (yield* currentDate)
 
       return yield* db.transaction(tx =>
         Effect.gen(function* () {
-          if (yield* replicaHasRoom(tx, lease.runnerReplicaId, now)) return false
+          if (yield* replicaHasRoom(tx, { runnerReplicaId: lease.runnerReplicaId, pool: 'io' }, now)) return false
 
-          if ((yield* liveHeads(tx, input, now, options)).every(heads => heads.length === 0)) return false
+          if ((yield* liveHeads(tx, input, now, 'overdue')).every(heads => heads.length === 0)) return false
 
           // It may have settled since the read above; the heartbeat then says so.
           const attempt = yield* requireStepLease(tx, lease).pipe(

@@ -11,7 +11,7 @@ const migration = '20261029232007_carry_kits_to_installs'
 const oldTables = ['kits', 'kit_sources', 'kit_versions', 'kit_installations', 'team_kits', 'user_agent_preferences']
 
 contract('carrying old Kits over as installs', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect(
       'installs shipped, Team, npm and personal Kits for whom the old rows record, and names authored Kits for export',
       () =>

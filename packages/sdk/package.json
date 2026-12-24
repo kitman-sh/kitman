@@ -11,7 +11,8 @@
     "./program": "./src/program/index.ts",
     "./build": "./src/build/index.ts",
     "./repository": "./src/repository/index.ts",
-    "./repository/evaluate": "./src/repository/evaluate.ts"
+    "./repository/evaluate": "./src/repository/evaluate.ts",
+    "./surface": "./src/surface/index.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",

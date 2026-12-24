@@ -8,16 +8,20 @@ import {
   deliversInto,
   canonicalSha256,
   closesScope,
+  defaultDrainMaxWaitMinutes,
   type Event,
   type ReleaseTrigger,
   type ReleaseScope,
+  type ReleaseTriggerLayer,
   type ReleaseTriggerSetting,
+  type ReleaseTriggerUpdate,
   type TargetBranchSetting,
   releaseDueEvent,
   releaseVersion,
   resolveReleaseTrigger,
   type ResolvedReleaseTrigger,
-  releaseSetLoop
+  releaseSetLoop,
+  withMissionFallback
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import type { JsonValue } from '@kitman/core/runtime-type'
@@ -120,6 +124,56 @@ export const resolveReleaseTriggerIn = (
       team: yield* teamTrigger(tx, scope.workspaceId, scope.teamId),
       workspace: yield* workspaceTrigger(tx, scope.workspaceId)
     })
+  })
+
+/** The release trigger of a Task's work: its Mission's, else its Team's, else the Workspace's, or `merge` in no Mission. */
+export const releaseTriggerOfTaskIn = (
+  tx: Reader,
+  scope: {
+    readonly workspaceId: string
+    readonly teamId?: string | undefined
+    readonly projectId?: string | undefined
+  }
+) =>
+  Effect.map(resolveReleaseTriggerIn(tx, scope), resolved =>
+    withMissionFallback(resolved, scope.projectId !== undefined)
+  )
+
+/** How long a merge waits at most under the `drain` that `layer` sets; a Run's own takes the default. */
+export const drainMaxWaitMinutesIn = (
+  tx: Reader,
+  scope: {
+    readonly workspaceId: string
+    readonly teamId?: string | undefined
+    readonly projectId?: string | undefined
+  },
+  layer: ReleaseTriggerLayer
+) =>
+  Effect.gen(function* () {
+    const rows =
+      layer === 'workspace'
+        ? yield* tx
+            .select({ minutes: workspaceReleaseSettings.drainMaxWaitMinutes })
+            .from(workspaceReleaseSettings)
+            .where(eq(workspaceReleaseSettings.workspaceId, scope.workspaceId))
+        : layer === 'team'
+          ? yield* tx
+              .select({ minutes: teamDeliverySettings.drainMaxWaitMinutes })
+              .from(teamDeliverySettings)
+              .where(
+                and(
+                  eq(teamDeliverySettings.teamId, scope.teamId ?? ''),
+                  eq(teamDeliverySettings.workspaceId, scope.workspaceId)
+                )
+              )
+          : layer === missionLayer
+            ? yield* tx
+                .select({ minutes: missions.drainMaxWaitMinutes })
+                .from(missions)
+                .where(and(eq(missions.id, scope.projectId ?? ''), eq(missions.workspaceId, scope.workspaceId)))
+            : []
+
+    return rows[0]?.minutes ?? defaultDrainMaxWaitMinutes
   })
 
 const doneCategories = ['completed', 'canceled', 'duplicate']
@@ -636,7 +690,8 @@ const releasesOfMission = (tx: Transaction, projectId: string, closings: readonl
         workspace
       })
 
-      if (trigger.trigger === 'merge' || trigger.trigger === 'manual') continue
+      // The others start a Release off its merges, or none.
+      if (trigger.trigger !== 'milestone' && trigger.trigger !== ReleaseScopeProjectKind.literal) continue
 
       releasing.push({ closing, trigger })
       triggerOf.set(closing, trigger)
@@ -1008,22 +1063,19 @@ export const lockReleaseAdmission = (tx: Transaction, workspaceId: string) =>
 /** How many delivering branches deep a merge is followed to the branch a Release tags. */
 const deliveryDepth = 4
 
+type Delivery = Pick<typeof changeRequests.$inferSelect, 'id' | 'mergedAt' | 'mergeRevision'>
+
 /**
- * For a merge into `target`: undefined when its work has not reached `branch`, else the merge revisions on `branch` of
- * the ChangeRequests that delivered it there. A fork's ChangeRequest delivers nothing.
+ * For a merge into `target`: undefined when its work has not reached `branch`, else the ChangeRequests into `branch`
+ * that delivered it there, none when it merged there itself. A fork's ChangeRequest delivers nothing.
  */
-const deliveriesOnto = (
+export const deliveriesOnto = (
   tx: Reader,
   repository: { readonly workspaceId: string; readonly repoBindingId: string; readonly branch: string },
   targets: readonly string[]
 ) =>
   Effect.gen(function* () {
-    const edges: {
-      readonly source: string
-      readonly target: string
-      readonly mergedAt: Date | null
-      readonly mergeRevision: string | null
-    }[] = []
+    const edges: (Delivery & { readonly source: string; readonly target: string })[] = []
 
     const seen = new Set([repository.branch])
     let frontier = [...new Set(targets)].filter(target => !seen.has(target))
@@ -1033,6 +1085,7 @@ const deliveriesOnto = (
 
       const found = yield* tx
         .select({
+          id: changeRequests.id,
           source: changeRequests.sourceBranch,
           target: changeRequests.targetBranch,
           mergedAt: changeRequests.mergedAt,
@@ -1057,23 +1110,22 @@ const deliveriesOnto = (
     // A null time, which the forge never gave, counts as any.
     const until = (at: Date | null, limit: Date | null) => limit === null || at === null || at <= limit
 
-    const deliveries = (target: string, mergedAt: Date | null, through: ReadonlySet<string>): string[] | undefined => {
+    const deliveries = (
+      target: string,
+      mergedAt: Date | null,
+      through: ReadonlySet<string>
+    ): Delivery[] | undefined => {
       if (target === repository.branch) return []
 
       if (through.has(target)) return undefined
 
       const onward = new Set([...through, target])
-      let found: string[] | undefined
+      let found: Delivery[] | undefined
 
       for (const edge of edges) {
         if (edge.source !== target || !until(mergedAt, edge.mergedAt)) continue
 
-        const reached =
-          edge.target === repository.branch
-            ? edge.mergeRevision === null
-              ? []
-              : [edge.mergeRevision]
-            : deliveries(edge.target, edge.mergedAt, onward)
+        const reached = edge.target === repository.branch ? [edge] : deliveries(edge.target, edge.mergedAt, onward)
 
         if (reached !== undefined) found = [...(found ?? []), ...reached]
       }
@@ -1082,6 +1134,75 @@ const deliveriesOnto = (
     }
 
     return (target: string, mergedAt: Date | null) => deliveries(target, mergedAt, new Set())
+  })
+
+/** The merges in a repository that deliver Tasks of `missionIds`, by Task key. */
+const mergesOfMissions = (
+  tx: Reader,
+  repository: { readonly workspaceId: string; readonly repoBindingId: string },
+  missionIds: readonly string[]
+) =>
+  tx
+    .select({
+      missionId: tasks.missionId,
+      task: {
+        id: tasks.id,
+        key: tasks.taskKey,
+        title: tasks.title,
+        milestoneId: tasks.milestoneId,
+        teamId: tasks.teamId,
+        category: tasks.stateCategory
+      },
+      changeRequest: {
+        id: changeRequests.id,
+        teamId: changeRequests.teamId,
+        provider: changeRequests.provider,
+        number: changeRequests.externalId,
+        title: changeRequests.title,
+        url: changeRequests.url,
+        targetBranch: changeRequests.targetBranch,
+        mergeRevision: changeRequests.mergeRevision,
+        mergedAt: changeRequests.mergedAt
+      }
+    })
+    .from(changeRequestTasks)
+    .innerJoin(changeRequests, eq(changeRequests.id, changeRequestTasks.changeRequestId))
+    .innerJoin(tasks, eq(tasks.id, changeRequestTasks.taskId))
+    .where(
+      and(
+        linked,
+        inArray(tasks.missionId, [...missionIds]),
+        eq(tasks.workspaceId, repository.workspaceId),
+        eq(changeRequests.workspaceId, repository.workspaceId),
+        eq(changeRequests.repoBindingId, repository.repoBindingId),
+        eq(changeRequests.status, 'merged'),
+        isNull(changeRequests.revertedAt)
+      )
+    )
+    .orderBy(asc(tasks.taskKey), asc(changeRequests.id))
+
+type MissionMerge = Effect.Success<ReturnType<typeof mergesOfMissions>>[number]
+
+/** Those of `rows` whose work reached `branch`, each with the merge revisions that delivered it there. */
+const mergesOnto = (
+  tx: Reader,
+  repository: { readonly workspaceId: string; readonly repoBindingId: string; readonly branch: string },
+  rows: readonly MissionMerge[]
+) =>
+  Effect.gen(function* () {
+    const deliveries = yield* deliveriesOnto(
+      tx,
+      repository,
+      rows.map(row => row.changeRequest.targetBranch)
+    )
+
+    return rows.flatMap(row => {
+      const deliveredBy = deliveries(row.changeRequest.targetBranch, row.changeRequest.mergedAt)
+
+      return deliveredBy === undefined
+        ? []
+        : [{ ...row, deliveredBy: deliveredBy.flatMap(({ mergeRevision }) => mergeRevision ?? []) }]
+    })
   })
 
 /** Merges into `branch`, or into a branch delivered into it after them, by Task key. */
@@ -1093,58 +1214,7 @@ export const missionMergesOn = (
     readonly repoBindingId: string
     readonly branch: string
   }
-) =>
-  Effect.gen(function* () {
-    const rows = yield* tx
-      .select({
-        task: {
-          id: tasks.id,
-          key: tasks.taskKey,
-          title: tasks.title,
-          milestoneId: tasks.milestoneId,
-          teamId: tasks.teamId,
-          category: tasks.stateCategory
-        },
-        changeRequest: {
-          id: changeRequests.id,
-          teamId: changeRequests.teamId,
-          provider: changeRequests.provider,
-          number: changeRequests.externalId,
-          title: changeRequests.title,
-          url: changeRequests.url,
-          targetBranch: changeRequests.targetBranch,
-          mergeRevision: changeRequests.mergeRevision,
-          mergedAt: changeRequests.mergedAt
-        }
-      })
-      .from(changeRequestTasks)
-      .innerJoin(changeRequests, eq(changeRequests.id, changeRequestTasks.changeRequestId))
-      .innerJoin(tasks, eq(tasks.id, changeRequestTasks.taskId))
-      .where(
-        and(
-          linked,
-          eq(tasks.missionId, repository.projectId),
-          eq(tasks.workspaceId, repository.workspaceId),
-          eq(changeRequests.workspaceId, repository.workspaceId),
-          eq(changeRequests.repoBindingId, repository.repoBindingId),
-          eq(changeRequests.status, 'merged'),
-          isNull(changeRequests.revertedAt)
-        )
-      )
-      .orderBy(asc(tasks.taskKey), asc(changeRequests.id))
-
-    const deliveries = yield* deliveriesOnto(
-      tx,
-      repository,
-      rows.map(row => row.changeRequest.targetBranch)
-    )
-
-    return rows.flatMap(row => {
-      const deliveredBy = deliveries(row.changeRequest.targetBranch, row.changeRequest.mergedAt)
-
-      return deliveredBy === undefined ? [] : [{ ...row, deliveredBy }]
-    })
-  })
+) => Effect.flatMap(mergesOfMissions(tx, repository, [repository.projectId]), rows => mergesOnto(tx, repository, rows))
 
 const repositoriesMergedIn = (tx: Transaction, workspaceId: string, projectId: string) =>
   Effect.map(
@@ -1312,6 +1382,101 @@ export type ReleaseNowDue = {
   readonly event?: Event | undefined
 }
 
+/** The Tasks Release now ships of `merged`, given the merge revisions already `released`, by key. */
+const shippedNow = (merged: Effect.Success<ReturnType<typeof mergesOnto>>, released: ReadonlySet<string>) => [
+  ...new Map(
+    merged
+      .filter(
+        row =>
+          !['canceled', 'duplicate'].includes(row.task.category) &&
+          !mergeRevisionsOf(row).some(revision => released.has(revision))
+      )
+      .map(row => [row.task.id, row.task])
+  ).values()
+]
+
+/**
+ * Per Mission of `missionIds` whose work Release now would ship from the repository, the Team `releaseNowDue` releases
+ * it in, or undefined where only `releaseNowDue` can tell: no Team whose Tasks ship may all see the Mission.
+ */
+export const releaseNowTeams = (
+  tx: Transaction,
+  repository: { readonly workspaceId: string; readonly repoBindingId: string },
+  missionIds: readonly string[]
+) =>
+  Effect.gen(function* () {
+    const { workspaceId, repoBindingId } = repository
+    const releaseTeams = new Map<string, string | undefined>()
+
+    if (missionIds.length === 0) return releaseTeams
+
+    const listed = yield* tx
+      .select({ id: missions.id, targetBranch: missions.targetBranch })
+      .from(missions)
+      .where(and(inArray(missions.id, [...missionIds]), eq(missions.workspaceId, workspaceId)))
+
+    const rows = yield* mergesOfMissions(tx, repository, missionIds)
+    const merged: Effect.Success<ReturnType<typeof mergesOnto>>[number][] = []
+
+    for (const targetBranch of new Set(listed.map(mission => mission.targetBranch))) {
+      const { released: branch } = yield* releaseBranches(
+        tx,
+        { milestone: null, [missionLayer]: targetBranch },
+        repoBindingId
+      )
+
+      if (branch === undefined) continue
+
+      const releasing = new Set(listed.flatMap(row => (row.targetBranch === targetBranch ? [row.id] : [])))
+
+      merged.push(
+        ...(yield* mergesOnto(
+          tx,
+          { ...repository, branch },
+          rows.filter(row => row.missionId !== null && releasing.has(row.missionId))
+        ))
+      )
+    }
+
+    const released = yield* releasedRevisionsIn(tx, repoBindingId, merged.flatMap(mergeRevisionsOf))
+    const shippingTeams = new Map<string, readonly string[]>()
+
+    for (const missionId of missionIds) {
+      const shipped = shippedNow(
+        merged.filter(row => row.missionId === missionId),
+        released
+      )
+
+      if (shipped.length > 0) shippingTeams.set(missionId, [...new Set(shipped.map(entry => entry.teamId))])
+    }
+
+    const readIn = new Map<string, ReadonlySet<string>>()
+
+    for (const teamId of new Set([...shippingTeams.values()].flat())) {
+      const readers = yield* readersOf(tx, teamId)
+
+      const readable = yield* tx
+        .select({ id: missions.id })
+        .from(missions)
+        .where(
+          and(
+            inArray(missions.id, [...shippingTeams.keys()]),
+            allRead(readers, reader => readableMission(missions.id, reader))
+          )
+        )
+
+      readIn.set(teamId, new Set(readable.map(row => row.id)))
+    }
+
+    for (const [missionId, teamIds] of shippingTeams)
+      releaseTeams.set(
+        missionId,
+        teamIds.find(teamId => readIn.get(teamId)?.has(missionId) === true)
+      )
+
+    return releaseTeams
+  })
+
 /** What Release now releases in each repository, under any release trigger, open or closed. */
 export const releaseNowDue = (
   tx: Transaction,
@@ -1377,18 +1542,10 @@ export const releaseNowDue = (
 
       const released = yield* releasedRevisionsIn(tx, repoBindingId, merged.flatMap(mergeRevisionsOf))
 
-      const shipped = [
-        ...new Map(
-          merged
-            .filter(
-              row =>
-                inScope(row.task) &&
-                !['canceled', 'duplicate'].includes(row.task.category) &&
-                !mergeRevisionsOf(row).some(revision => released.has(revision))
-            )
-            .map(row => [row.task.id, row.task])
-        ).values()
-      ]
+      const shipped = shippedNow(
+        merged.filter(row => inScope(row.task)),
+        released
+      )
 
       const { teamId, project: readMission } = yield* releaseTeamOf(tx, projectId, [
         ...shipped.map(entry => entry.teamId),
@@ -1552,10 +1709,25 @@ export const releaseDueIn = (tx: Transaction, closed: readonly Closing[]) =>
     return due
   })
 
-const settingOf = (trigger: ReleaseTrigger | null, resolved?: ResolvedReleaseTrigger): ReleaseTriggerSetting => ({
-  trigger,
-  ...(resolved === undefined ? undefined : { resolved })
-})
+const settingOf = (
+  tx: Reader,
+  scope: {
+    readonly workspaceId: string
+    readonly teamId?: string | undefined
+    readonly projectId?: string | undefined
+  },
+  trigger: ReleaseTrigger | null,
+  resolved?: ResolvedReleaseTrigger
+): Effect.Effect<ReleaseTriggerSetting, Error> =>
+  Effect.gen(function* () {
+    return {
+      trigger,
+      ...(resolved === undefined ? undefined : { resolved }),
+      ...(resolved?.trigger === 'drain'
+        ? { maxWaitMinutes: yield* drainMaxWaitMinutesIn(tx, scope, resolved.layer) }
+        : undefined)
+    }
+  })
 
 /** Each layer's release trigger, read and set; a Project's own resolves with the Team's when a Team is named. */
 export class ReleaseTriggers extends Context.Service<
@@ -1564,13 +1736,13 @@ export class ReleaseTriggers extends Context.Service<
     readonly workspace: (workspaceId: string) => Effect.Effect<ReleaseTriggerSetting, Error>
     readonly setWorkspace: (
       workspaceId: string,
-      trigger: ReleaseTrigger | null
+      update: ReleaseTriggerUpdate
     ) => Effect.Effect<ReleaseTriggerSetting, Error>
     readonly team: (workspaceId: string, teamId: string) => Effect.Effect<ReleaseTriggerSetting, Error>
     readonly setTeam: (
       workspaceId: string,
       teamId: string,
-      trigger: ReleaseTrigger | null
+      update: ReleaseTriggerUpdate
     ) => Effect.Effect<ReleaseTriggerSetting, Error>
     readonly mission: (
       workspaceId: string,
@@ -1580,7 +1752,7 @@ export class ReleaseTriggers extends Context.Service<
     readonly setMission: (
       workspaceId: string,
       projectId: string,
-      trigger: ReleaseTrigger | null
+      update: ReleaseTriggerUpdate
     ) => Effect.Effect<ReleaseTriggerSetting, Error>
     /** The branch a Project's work merges into; null when it merges into each repository's default branch. */
     readonly targetBranch: (workspaceId: string, projectId: string) => Effect.Effect<TargetBranchSetting, Error>
@@ -1620,15 +1792,20 @@ export const ReleaseTriggersLive = Layer.effect(
     const db = yield* KitmanDb
 
     const workspace = (workspaceId: string) =>
-      Effect.map(workspaceTrigger(db, workspaceId), trigger =>
-        settingOf(trigger ?? 'merge', resolveReleaseTrigger({ workspace: trigger }))
+      Effect.flatMap(workspaceTrigger(db, workspaceId), trigger =>
+        settingOf(db, { workspaceId }, trigger ?? 'merge', resolveReleaseTrigger({ workspace: trigger }))
       )
 
     const team = (workspaceId: string, teamId: string) =>
       Effect.gen(function* () {
         const own = yield* teamTrigger(db, workspaceId, teamId)
 
-        return settingOf(own, yield* resolveReleaseTriggerIn(db, { workspaceId, teamId }))
+        return yield* settingOf(
+          db,
+          { workspaceId, teamId },
+          own,
+          yield* resolveReleaseTriggerIn(db, { workspaceId, teamId })
+        )
       })
 
     const mission = (workspaceId: string, projectId: string, teamId?: string) =>
@@ -1641,7 +1818,9 @@ export const ReleaseTriggersLive = Layer.effect(
 
         if (row === undefined) return yield* new ApplicationNotFoundError('Project not found')
 
-        return settingOf(
+        return yield* settingOf(
+          db,
+          { workspaceId, projectId, teamId },
           row.trigger,
           teamId === undefined && row.trigger === null
             ? undefined
@@ -1651,7 +1830,7 @@ export const ReleaseTriggersLive = Layer.effect(
 
     return ReleaseTriggers.of({
       workspace,
-      setWorkspace: (workspaceId, trigger) =>
+      setWorkspace: (workspaceId, { trigger, maxWaitMinutes }) =>
         Effect.gen(function* () {
           const now = yield* currentDate
 
@@ -1660,26 +1839,27 @@ export const ReleaseTriggersLive = Layer.effect(
           else
             yield* db
               .insert(workspaceReleaseSettings)
-              .values({ workspaceId, releaseTrigger: trigger })
+              .values({ workspaceId, releaseTrigger: trigger, drainMaxWaitMinutes: maxWaitMinutes ?? null })
               .onConflictDoUpdate({
                 target: workspaceReleaseSettings.workspaceId,
-                set: { releaseTrigger: trigger, updatedAt: now }
+                set: { releaseTrigger: trigger, drainMaxWaitMinutes: maxWaitMinutes ?? null, updatedAt: now }
               })
 
           return yield* workspace(workspaceId)
         }),
       team,
-      setTeam: (workspaceId, teamId, trigger) =>
+      setTeam: (workspaceId, teamId, { trigger, maxWaitMinutes }) =>
         Effect.gen(function* () {
           const now = yield* currentDate
 
           yield* db
             .insert(teamDeliverySettings)
-            .values({ teamId, workspaceId, releaseTrigger: trigger })
+            .values({ teamId, workspaceId, releaseTrigger: trigger, drainMaxWaitMinutes: maxWaitMinutes ?? null })
             .onConflictDoUpdate({
               target: teamDeliverySettings.teamId,
               set: {
                 releaseTrigger: trigger,
+                drainMaxWaitMinutes: maxWaitMinutes ?? null,
                 updatedAt: now
               }
             })
@@ -1687,13 +1867,13 @@ export const ReleaseTriggersLive = Layer.effect(
           return yield* team(workspaceId, teamId)
         }),
       mission,
-      setMission: (workspaceId, projectId, trigger) =>
+      setMission: (workspaceId, projectId, { trigger, maxWaitMinutes }) =>
         Effect.gen(function* () {
           const now = yield* currentDate
 
           const updated = yield* db
             .update(missions)
-            .set({ releaseTrigger: trigger, updatedAt: now })
+            .set({ releaseTrigger: trigger, drainMaxWaitMinutes: maxWaitMinutes ?? null, updatedAt: now })
             .where(and(eq(missions.id, projectId), eq(missions.workspaceId, workspaceId)))
             .returning({ id: missions.id })
 

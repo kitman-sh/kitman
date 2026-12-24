@@ -86,6 +86,10 @@ export const makeRunnerRpcClient = (options: ConnectionOptions) =>
       resolveChecks: (input: Parameters<typeof client.ResolveChecks>[0]) => authorized(client.ResolveChecks(input)),
       holdConstraints: (input: Parameters<typeof client.HoldConstraints>[0]) =>
         authorized(client.HoldConstraints(input)),
+      approvedSurface: (input: Parameters<typeof client.ApprovedSurface>[0]) =>
+        authorized(client.ApprovedSurface(input)),
+      surfacePrepareSecrets: (input: Parameters<typeof client.SurfacePrepareSecrets>[0]) =>
+        authorized(client.SurfacePrepareSecrets(input)),
       createRunFile: (input: Parameters<typeof client.CreateRunFile>[0]) => authorized(client.CreateRunFile(input)),
       runFileParts: (input: Parameters<typeof client.RunFileParts>[0]) => authorized(client.RunFileParts(input)),
       completeRunFile: (input: Parameters<typeof client.CompleteRunFile>[0]) =>
@@ -133,6 +137,7 @@ export const makeProgramRpcClient = (options: ConnectionOptions) =>
       putQuestion: (input: Parameters<typeof client.PutQuestion>[0]) => authorized(client.PutQuestion(input)),
       programSecrets: (input: Parameters<typeof client.ProgramSecrets>[0]) => authorized(client.ProgramSecrets(input)),
       startAgentStep: (input: Parameters<typeof client.StartAgentStep>[0]) => authorized(client.StartAgentStep(input)),
+      startCapture: (input: Parameters<typeof client.StartCapture>[0]) => authorized(client.StartCapture(input)),
       startVerification: (input: Parameters<typeof client.StartVerification>[0]) =>
         authorized(client.StartVerification(input)),
       awaitEvent: (input: Parameters<typeof client.AwaitEvent>[0]) => authorized(client.AwaitEvent(input)),

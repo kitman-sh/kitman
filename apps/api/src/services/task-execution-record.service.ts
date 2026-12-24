@@ -157,7 +157,7 @@ function runEntry(row: typeof runs.$inferSelect): TaskExecutionRecordEntry {
 }
 
 function stepAttemptEntry(
-  row: Omit<typeof stepAttempts.$inferSelect, 'briefJson' | 'launchJson' | 'submittedOutputJson'>
+  row: Omit<typeof stepAttempts.$inferSelect, 'briefJson' | 'launchJson' | 'captureJson' | 'submittedOutputJson'>
 ): TaskExecutionRecordEntry {
   if (row.taskId === null) throw new Error('Task execution records require a Task-scoped Step attempt')
   const execution = row.executionJson

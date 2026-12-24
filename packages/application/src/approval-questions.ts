@@ -22,6 +22,7 @@ import { pmQuestionRecipientIn, runHiddenFromIn } from './pm-questions'
 import { intakeIn } from './program-events'
 import type { Transaction } from './program-journal'
 import { decisionColumns } from './program-run/decision-questions'
+import { lockRuns, recordRunDisplays } from './run-display-record'
 import { runQuestionAskedIn } from './run-events'
 import { workspaceDecisionLimits } from './workspace-preferences'
 
@@ -135,6 +136,7 @@ export const openApprovalQuestionIn = (
       .returning()
 
     const [question] = opened
+    yield* recordRunDisplays(tx, [run.id], now)
 
     if (question !== undefined)
       yield* runQuestionAskedIn(tx, run, { id: question.id, name: question.stepKey, humanOnly: true, at: now })
@@ -311,6 +313,15 @@ export const settleApprovalQuestionsIn = (
 ) =>
   Effect.gen(function* () {
     const now = yield* currentDate
+    const settles = and(eq(questions.approvesChangeRequestId, settled.changeRequestId), eq(questions.status, 'open'))
+    const asking = yield* tx.select({ runId: questions.runId }).from(questions).where(settles)
+
+    if (asking.length === 0) return
+
+    yield* lockRuns(
+      tx,
+      asking.map(({ runId }) => runId)
+    )
 
     const answered = yield* tx
       .update(questions)
@@ -326,8 +337,10 @@ export const settleApprovalQuestionsIn = (
         resolvedAt: now,
         updatedAt: now
       })
-      .where(and(eq(questions.approvesChangeRequestId, settled.changeRequestId), eq(questions.status, 'open')))
+      .where(settles)
       .returning({ runId: questions.runId, waitId: questions.waitId })
+
+    yield* recordRunDisplays(tx, [...new Set(answered.map(({ runId }) => runId))], now)
 
     for (const { runId, waitId } of answered)
       yield* (yield* Notifications).resolve({

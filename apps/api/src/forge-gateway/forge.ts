@@ -20,7 +20,7 @@ import type { CheckState } from 'forges'
 import { releaseRevision, type ChangeRequestRecord, type CheckRecord, type ForgeClient } from './client'
 import type { Ruleset } from './raw'
 import { forgeLabel } from './errors'
-import { mergeBlockers, mergeRevisionOf, mergeStatusPending } from './refresh'
+import { mergeBlockers, mergeFailed, mergeRevisionOf, mergeStatusPending } from './refresh'
 
 /** Where GitHub and GitLab differ in Kitman's delivery rules. */
 interface ForgeRules {
@@ -1003,7 +1003,8 @@ export class DeliveryForge {
   /**
    * Merges as `merge` does, trying again at the pinned head while the forge works out whether it merges, `attempts`
    * times at most. With `rebase`, a ChangeRequest behind its target is rebased onto the target's head, again whenever
-   * the target moved since, and merges once its new head proves to be the pinned commits replayed on that target.
+   * the target moved since, and merges once its new head proves to be the pinned commits replayed on that target. One
+   * whose commits hold a merge is left as it is: a rebase drops the merge, and meets again the conflicts it settled.
    * Returns the merge revision and the source head that merged: the pinned one, or the replay of it that was proved.
    */
   mergeWhenReady(
@@ -1015,7 +1016,9 @@ export class DeliveryForge {
 
     const heal = (pin: Pin, rebasedOnto: string | undefined, left: number, refused: ForgeProviderError) =>
       Effect.gen({ self: this }, function* () {
-        if (left <= 1 || (refused.code === mergeNeedsRebase && !rebases)) return yield* refused
+        if (refused.code === mergeNeedsRebase && !rebases) return yield* refused
+
+        if (left <= 1) return yield* refused.code === mergeNeedsRebase ? this.unrebased(pin.number) : refused
 
         if (refused.code === mergeNeedsRebase) {
           const target = yield* this.readBranch(pin.targetBranch)
@@ -1023,8 +1026,14 @@ export class DeliveryForge {
           if (target === null) return yield* this.lost('merge_target_lookup')
 
           if (rebasedOnto === undefined || !sameSha(target, rebasedOnto)) {
+            const { commits } = yield* this.client.changesSince(target, pin.sourceSha)
+
+            if (commits.some(commit => commit.parents.length > 1)) return yield* this.unrebased(pin.number)
             yield* this.client.rebase(pin.number, pin.sourceSha)
             const rebased = yield* this.settled(pin.number, pause, left - 1)
+
+            if (sameSha(rebased.sourceSha, pin.sourceSha) && (yield* this.rebaseFailed(pin.number)))
+              return yield* this.unrebased(pin.number)
 
             return yield* attempt(yield* this.rebasedPin(pin, rebased), target, left - 1)
           }
@@ -1142,6 +1151,26 @@ export class DeliveryForge {
         ? `${this.label} merges the ChangeRequest only once it is rebased`
         : `${this.label} has not found the ChangeRequest mergeable yet`
     )
+  }
+
+  /** Whether the forge gave up rebasing the ChangeRequest, rather than still being at it. */
+  private rebaseFailed(number: string) {
+    return Effect.gen({ self: this }, function* () {
+      if (yield* this.client.isRebasing(number)) return false
+      const record = yield* this.client.changeRequest(number)
+
+      return record !== null && mergeFailed(record)
+    })
+  }
+
+  /** Fails for a ChangeRequest no rebase brings level: as conflicting where the forge says so, else as behind. */
+  private unrebased(number: string): Effect.Effect<never, Error> {
+    return Effect.gen({ self: this }, function* () {
+      const record = yield* this.client.changeRequest(number)
+      const conflicts = record !== null && mergeBlockers(this.client.forge, record).conflicts === true
+
+      return yield* conflicts ? this.conflict('merge') : this.refusal(mergeNeedsRebase)
+    })
   }
 
   /** Why the forge refused to merge the ChangeRequest, as its merge status says now. */

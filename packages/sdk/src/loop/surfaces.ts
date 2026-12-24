@@ -1,0 +1,93 @@
+import { DescribedSurface, DescribedSurfaces, SurfaceRef } from '@kitman/core/surface'
+import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
+import { DurableDeferred } from 'effect/workflow'
+import { launch, StepFailed, takeStep, type SurfacesLaunch } from './steps'
+
+export { DescribedSurface, DescribedSurfaces, SurfaceRef }
+
+/** `surface` was asked for one its `surfaces` result does not hold. */
+export class UnknownSurface extends Schema.TaggedError<UnknownSurface>()('UnknownSurface', {
+  surface: Schema.String,
+  known: Schema.Array(Schema.String)
+}) {
+  override get message() {
+    return `The repository declares no Surface "${this.surface}"; it declares ${this.known.join(', ') || 'none'}`
+  }
+}
+
+/** `surface` was given a commit that is not pinned, such as a branch's name. */
+export class UnpinnedSurface extends Schema.TaggedError<UnpinnedSurface>()('UnpinnedSurface', {
+  surface: Schema.String,
+  at: Schema.String
+}) {
+  override get message() {
+    return `Surface "${this.surface}" is brought up at a commit's full SHA, not at "${this.at}"`
+  }
+}
+
+const isPinned = Schema.is(SurfaceRef.fields.commit)
+
+export const surfacesDeferred = (step: string) =>
+  DurableDeferred.make(`surfaces/${step}`, { success: DescribedSurfaces, error: StepFailed })
+
+export const changedSurfacesDeferred = (step: string) =>
+  DurableDeferred.make(`changed_surfaces/${step}`, { success: Schema.Array(Schema.String), error: StepFailed })
+
+const taken = <Success extends Schema.Constraint>(
+  name: string,
+  deferred: DurableDeferred.DurableDeferred<Success, typeof StepFailed>,
+  surfaces: SurfacesLaunch
+) =>
+  Effect.gen(function* () {
+    yield* launch(deferred, (host, token) => host.startVerification({ step: name, surfaces, token }))
+
+    return yield* DurableDeferred.await(deferred)
+  })
+
+/**
+ * The Surfaces the `kitman.config.ts` of the Run's repository declares at the head of its target branch, which it pins
+ * as `binding.baseCommit`, read on a Runner with no agent. Each has its `guide`'s text at that commit; a guide that is
+ * not there is `null`, with why in `problems`. A repository that declares none gives none. A Run with no repository
+ * fails the Step.
+ */
+export const surfaces = (name: string) =>
+  takeStep(name, 'verify', 'verify', name => taken(name, surfacesDeferred(name), { kind: 'describe' }))
+
+/**
+ * The names of the `described` Surfaces whose `paths` match a file that differs between two commits, each its full SHA,
+ * as `git diff from to` lists them. Neither has a default, so the caller names the diff it judges, and a later push
+ * changes nothing. Empty when none match.
+ */
+export const changedSurfaces = (
+  name: string,
+  described: DescribedSurfaces,
+  change: { readonly from: string; readonly to: string }
+) =>
+  takeStep(name, 'verify', 'verify', name =>
+    described.surfaces.length === 0
+      ? Effect.succeed<readonly string[]>([])
+      : taken(name, changedSurfacesDeferred(name), {
+          kind: 'changed',
+          from: change.from,
+          to: change.to,
+          surfaces: described.surfaces.map(surface => ({ name: surface.name, paths: surface.paths }))
+        })
+  )
+
+/**
+ * A reference to the Surface `name` of a `surfaces` result, to bring up from a checkout at the commit `at`, a full SHA
+ * the Loop pinned, with the definition approved at `binding.baseCommit`. It holds no address: the Runner that takes the
+ * Step it is given to brings the Surface up for that Step. Throws `UnknownSurface` for a name the result does not hold,
+ * and `UnpinnedSurface` for a commit that is not a full SHA.
+ */
+export const surface = (described: DescribedSurfaces, name: string, { at }: { readonly at: string }): SurfaceRef => {
+  const found = described.surfaces.find(candidate => candidate.name === name)
+
+  if (found === undefined)
+    throw new UnknownSurface({ surface: name, known: described.surfaces.map(candidate => candidate.name) })
+
+  if (!isPinned(at)) throw new UnpinnedSurface({ surface: name, at })
+
+  return SurfaceRef.make({ name, ...described.binding, definitionDigest: found.definitionDigest, commit: at })
+}

@@ -4,9 +4,11 @@ import {
   WhenClauseName,
   type LoopCapabilities,
   type LoopManifest,
-  type LoopRole
+  type LoopRole,
+  type LoopScheduleScope
 } from '@kitman/core/kit-declarations'
 import { LoopDescription, LoopVersion } from '@kitman/core/loop'
+import type { ResourceClass } from '@kitman/core/resource-class'
 import type { ScheduleRule } from '@kitman/core/schedule'
 import * as Effect from 'effect/Effect'
 import type * as Layer from 'effect/Layer'
@@ -115,6 +117,11 @@ export type LoopDefinition<In, Out, E> = {
   /** Agent ids by the Loop's own name for each, which `agent` takes. */
   readonly agents: { readonly [role: string]: string }
   readonly checkout: LoopCheckout
+  /**
+   * The pool each agent, verify, command, measure or deploy Step that declares none takes a Runner's slot of: `io`,
+   * `compute`, or `exclusive`. Left out, agents are `io` and the rest `compute`. The program itself is always `io`.
+   */
+  readonly resourceClass?: ResourceClass
   readonly when?: readonly WhenClause[]
   readonly offers?: readonly LoopOffer[]
   readonly capabilities: readonly LoopCapability[]
@@ -132,8 +139,11 @@ export type LoopDefinition<In, Out, E> = {
    * runs only on a Runner with `docker`, or a personal Runner.
    */
   readonly network?: { readonly hosts: readonly string[] } | 'open'
-  /** A Schedule a Workspace can turn on in one click; off until someone does. */
-  readonly schedule?: { readonly rule: ScheduleRule; readonly timezone: string }
+  /**
+   * A Schedule offered off until someone turns it on: once for the Workspace, or with `scope: 'team-repository'` for
+   * each Team and repository it is turned on for, whose scheduled Runs start there. Installing its Kit turns none on.
+   */
+  readonly schedule?: { readonly rule: ScheduleRule; readonly timezone: string; readonly scope?: LoopScheduleScope }
   readonly run: (input: In) => Effect.Effect<Out, E, LoopServices>
   /** Replaces defined Steps wherever `run` calls them, as `green.layer(run)` gives; a fork keeps the rest. */
   readonly provide?: Layer.Layer<never> | readonly Layer.Layer<never>[]

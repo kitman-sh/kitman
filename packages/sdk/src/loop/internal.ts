@@ -11,6 +11,7 @@ export {
   type ClaimLaunch,
   type CommandLaunch,
   type CompareLaunch,
+  type TrainLaunch,
   type ConversationLaunch,
   type DeployLaunch,
   effectUnconfirmed,
@@ -32,6 +33,7 @@ export {
   type ResolveLaunch,
   ScriptedToLose,
   type StoppedLaunch,
+  type SurfacesLaunch,
   syncDeferred,
   TakenClaim,
   takeStep,
@@ -64,6 +66,12 @@ export { gateTicketKey } from './plan'
 export { commandDeferred } from './command'
 
 export { compareDeferred } from './compare'
+
+export { changedSurfacesDeferred, surfacesDeferred } from './surfaces'
+
+export { captureDeferred, captureVariants } from './capture'
+
+export { trainDeferred } from './train'
 
 export { firstDeferred } from './first'
 

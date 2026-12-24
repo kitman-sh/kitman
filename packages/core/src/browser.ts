@@ -15,12 +15,12 @@ export {
   RunnerFlightDeckLiveSnapshot,
   RunnerOperationsLiveSnapshot,
   runnerUpdate,
-  autoRunnerConcurrency,
-  autoVerificationConcurrency,
-  verificationCap,
-  legacyRunnerSettings,
-  LegacyRunnerMaxConcurrency
+  autoComputeConcurrency,
+  autoIoConcurrency,
+  poolConcurrency
 } from './runner'
+
+export { ResourceClasses, ResourcePools, resourcePool } from './resource-class'
 
 export { DefaultReleaseChannel, ReleaseChannels } from './release-channel'
 

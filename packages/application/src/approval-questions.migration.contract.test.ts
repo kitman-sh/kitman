@@ -12,7 +12,7 @@ import { questionFromRow } from './run.service'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
-const migration = '20261223043237_approval_question_decisions'
+const migration = '20261224183151_approval_question_decisions'
 
 contract('An open approval Question asked before the decision schema', () => {
   layer(KitmanDbLive.pipe(Layer.provideMerge(databaseBefore(migration))), { timeout: 120_000 })(it => {

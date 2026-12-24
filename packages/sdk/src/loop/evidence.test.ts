@@ -7,6 +7,7 @@ import {
   ScopeJudgement,
   evidenceGate,
   judgeMeasurement,
+  notRunBeyond,
   scriptedFailure,
   suggestVerification,
   testLoop,
@@ -270,6 +271,13 @@ describe('evidenceGate', () => {
     expect(
       evidenceGate({ outcome: 'performance', head: result('head', check('test', 'failed')), measurement: measured(80) })
     ).toEqual({ settled: false, reasons: ['test fails on the head tree tree-head'] })
+    expect(
+      evidenceGate({
+        outcome: 'performance',
+        head: { ...result('head'), skipped: [{ name: 'web', reason: 'paths' }] },
+        measurement: measured(80)
+      })
+    ).toEqual({ settled: true })
   })
 
   it.effect('with no Outcome only the approved verifications count, and a pre-existing failure is not blamed', () =>
@@ -303,6 +311,33 @@ describe('evidenceGate', () => {
       })
     })
   )
+
+  it.effect('settles on a head whose every check was skipped for its paths', () =>
+    Effect.gen(function* () {
+      const skippedOnly: VerifyResult = { ...result('head'), skipped: [{ name: 'web', reason: 'paths' }] }
+
+      expect(yield* gate(undefined, { ...green, head: skippedOnly })).toEqual({ settled: true })
+      expect(yield* gate('refactor', { ...green, head: skippedOnly })).toEqual({ settled: true })
+      expect(evidenceGate({ outcome: 'feature', head: skippedOnly, review: { met: true, unmet: [] } })).toEqual({
+        settled: true
+      })
+      expect(yield* gate('migration', { ...green, head: skippedOnly })).toEqual({
+        settled: false,
+        reasons: ['No evidence for rollback on the head tree tree-head']
+      })
+    })
+  )
+
+  it.effect('a check skipped for its paths hides no failure of one that ran', () =>
+    Effect.gen(function* () {
+      expect(
+        yield* gate(undefined, {
+          ...green,
+          head: { ...result('head', check('lint', 'failed')), skipped: [{ name: 'web', reason: 'paths' }] }
+        })
+      ).toEqual({ settled: false, reasons: ['lint fails on the head tree tree-head'] })
+    })
+  )
 })
 
 describe('verify', () => {
@@ -317,6 +352,23 @@ describe('verify', () => {
       expect(run.steps.map(step => [step.name, step.status])).toEqual([['verify-base', 'failed']])
     })
   )
+})
+
+describe('notRunBeyond', () => {
+  const skipped = (tree: string, test: string) =>
+    `test skipped 1 new test on the tree ${tree}, so verify never ran them: ${test}`
+
+  const sinceBaseline = (tree: string) => `test skipped 1 test on the tree ${tree} that ran on the baseline: a`
+
+  it('leaves out the tests accepted on another tree, and keeps every other', () => {
+    expect(
+      notRunBeyond(
+        [skipped('t2', 'a'), sinceBaseline('t2'), skipped('t2', 'b'), 'e2e: not configured'],
+        [skipped('t1', 'a'), sinceBaseline('t1')]
+      )
+    ).toEqual([skipped('t2', 'b'), 'e2e: not configured'])
+    expect(notRunBeyond(['e2e: not configured'], ['e2e: not configured'])).toEqual([])
+  })
 })
 
 describe('suggestVerification', () => {

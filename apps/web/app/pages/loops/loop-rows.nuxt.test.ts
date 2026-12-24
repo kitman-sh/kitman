@@ -32,6 +32,7 @@ const loop = (id: string, title: string, description?: string): ProgramLoopList[
   layer: 'workspace',
   digest: `digest-${id}`,
   offers: [],
+  schedules: [],
   publishedAt: '2026-11-01T00:00:00.000Z',
   kit: '@acme/kit'
 })

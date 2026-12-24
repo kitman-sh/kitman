@@ -17,7 +17,7 @@ import type {
   TaskMember,
   TaskThreadEntry
 } from '@kitman/core'
-import { ProgramRunStore, type ProgramRunStoreValue } from '@kitman/application'
+import { ProgramRunStore, RunFileStore, type ProgramRunStoreValue, type TaskEvidenceEntry } from '@kitman/application'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import type { Telemetry } from '@kitman/core'
@@ -36,6 +36,7 @@ import { TaskThreadService } from '../services/task-thread.service'
 import { TaskLinkService } from '../services/task-link.service'
 import { TaskAssetService } from '../services/task-asset.service'
 import { ContextPackService } from '../services/context-pack.service'
+import { ForgeContentAccess } from '../services/forge-content-access.service'
 import { SessionService } from '../services/session.service'
 import { TeamService } from '../services/team-context.service'
 import { AuditService } from '../services/audit.service'
@@ -240,6 +241,7 @@ function createTaskServiceStub(overrides: Partial<TaskServiceValue> = {}): TaskS
 function createRunnerServiceStub(overrides: Partial<RunnerServiceValue> = {}): RunnerServiceValue {
   return {
     list: () => Effect.fail(new TestFailure({ message: 'not used' })),
+    summary: () => Effect.fail(new TestFailure({ message: 'not used' })),
     activity: () => Effect.fail(new TestFailure({ message: 'not used' })),
     register: () => Effect.fail(new TestFailure({ message: 'not used' })),
     heartbeat: () => Effect.fail(new TestFailure({ message: 'not used' })),
@@ -315,6 +317,100 @@ function createTestApp<R>(context: Context.Context<R>, telemetry?: Telemetry) {
     } as never
   })
 }
+
+describe('Task evidence route', () => {
+  const evidence: TaskEvidenceEntry[] = [
+    {
+      id: 'file-before',
+      runId: 'run-filing',
+      runTeamId: 'team-1',
+      name: 'before.png',
+      caption: 'The Runs page before',
+      contentType: 'image/png',
+      kind: 'image',
+      status: 'available'
+    },
+    {
+      id: 'file-log',
+      runId: 'run-filing',
+      runTeamId: 'team-1',
+      name: 'console.log',
+      contentType: 'text/plain',
+      kind: 'text',
+      status: 'available'
+    }
+  ]
+
+  const evidenceRead = (transcriptReadable: boolean) =>
+    Effect.gen(function* () {
+      const scopes: unknown[] = []
+
+      const context = createTeamRouteContext(createTaskServiceStub({ get: () => Effect.succeed(task) })).pipe(
+        Context.add(
+          RunFileStore,
+          // SAFETY: test double; only the members this test exercises are provided.
+          RunFileStore.of({ taskEvidence: () => Effect.succeed(evidence) } as never)
+        ),
+        Context.add(
+          ForgeContentAccess,
+          ForgeContentAccess.of({
+            readable: (_, scope) =>
+              Effect.sync(() => {
+                scopes.push(scope)
+
+                return transcriptReadable
+              })
+          })
+        )
+      )
+
+      const app = yield* createTestApp(context)
+      const response = yield* Effect.promise(() => app.handle(new Request('http://localhost/v1/tasks/task-1/evidence')))
+
+      return { status: response.status, body: yield* Effect.promise(() => response.json()), scopes }
+    })
+
+  it.effect(
+    "lists each evidence file with its caption, media type and source Run to a reader of the filing Run's Transcript",
+    () =>
+      Effect.gen(function* () {
+        const read = yield* evidenceRead(true)
+
+        expect(read.status).toBe(200)
+        expect(read.body).toEqual({
+          files: [
+            {
+              id: 'file-before',
+              runId: 'run-filing',
+              name: 'before.png',
+              caption: 'The Runs page before',
+              contentType: 'image/png',
+              kind: 'image',
+              status: 'available'
+            },
+            {
+              id: 'file-log',
+              runId: 'run-filing',
+              name: 'console.log',
+              contentType: 'text/plain',
+              kind: 'text',
+              status: 'available'
+            }
+          ]
+        })
+        expect(read.scopes).toEqual([{ workspaceId: 'ws_1', teamId: 'team-1' }])
+      })
+  )
+
+  it.effect("gives a reader without access to the filing Run's Transcript only how many files there are", () =>
+    Effect.gen(function* () {
+      const read = yield* evidenceRead(false)
+
+      expect(read.status).toBe(200)
+      expect(read.body).toEqual({ count: 2 })
+    })
+  )
+})
 
 describe('Task execution record route', () => {
   it.effect('returns the authorized, cursor-paginated safe execution record', () =>

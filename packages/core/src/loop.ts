@@ -14,6 +14,7 @@ import { AgentModelSelector, AgentReference, RunActorRef, RunResourceRef } from 
 import { ProposalApprovalPolicy } from './proposal'
 import { LoopReferenceSchema } from './loop-version'
 import { AgentCapabilities, AgentEfforts, LoopLayers } from './loop-layers'
+import { ShownRunEvent } from './run-event'
 import { WaitingOn } from './waiting-on'
 import { ClaimRanks } from './run-queue'
 import { AttemptTokens, TokenTotal, TokenUsage } from './tokens'
@@ -21,6 +22,7 @@ import { redactCredentialText } from './redaction'
 import { storableText } from './json'
 import { needsDecisionReason } from './needs-decision'
 import { RunOutline } from './run-outline'
+import { DisplayStep, RunStepsSource } from './display-step'
 import { EnvironmentFailure } from './test-report'
 import { AnswerSchemaJson } from './question-answer'
 import { ConversationGrant } from './conversation'
@@ -829,6 +831,32 @@ const RunTrigger = Schema.Struct({
   metadata: LoopSafeMetadata
 })
 
+/** Work of the Run that waits for a Runner slot: its place in its Team's claim order, and what is ahead. */
+export const RunQueuePlace = Schema.Struct({
+  kind: Schema.Literal('queue'),
+  name: Schema.String.check(Schema.isMinLength(1)),
+  workUnitId: Id,
+  rank: Schema.Literals(ClaimRanks),
+  position: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  reason: Schema.String,
+  /** When waiting first takes it ahead of a Run that is ahead of it now, as its Team ages queued work. */
+  movesUpAt: Schema.optionalKey(Schema.String),
+  /** When aging gives it a slot: once it is overdue and every Run overdue before it has had one at the release rate. */
+  slotByAgingAt: Schema.optionalKey(Schema.String),
+  /** Why no online Runner that reaches it can run it, such as a Runner on a kitman from before its kind. */
+  unrunnable: Schema.optionalKey(Schema.String),
+  /** When the Step's quota wait ends: none of its Agent's choices can be launched until then, on any Runner or on those online. */
+  quotaUntil: Schema.optionalKey(Timestamp),
+  /** Why every Runner that could run it takes no work while it drains for an update, and the Runs it waits for. */
+  updating: Schema.optionalKey(Schema.String),
+  /** Why every Runner that could run it paused claiming because its disk is low. */
+  diskLow: Schema.optionalKey(Schema.String),
+  /** Why every Runner that could run it holds it back under host pressure, naming the pressure. */
+  hostPressure: Schema.optionalKey(Schema.String)
+})
+
+export type RunQueuePlace = (typeof RunQueuePlace)['Type']
+
 /** Why a program Run is waiting, derived from its open deferreds. */
 export const RunWaiting = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('question'), name: Schema.String.check(Schema.isMinLength(1)), questionId: Id }),
@@ -877,29 +905,7 @@ export const RunWaiting = Schema.Union([
       })
     )
   }),
-  /** Work of the Run that waits for a Runner slot: its place in its Team's claim order, and what is ahead. */
-  Schema.Struct({
-    kind: Schema.Literal('queue'),
-    name: Schema.String.check(Schema.isMinLength(1)),
-    workUnitId: Id,
-    rank: Schema.Literals(ClaimRanks),
-    position: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-    reason: Schema.String,
-    /** When waiting first takes it ahead of a Run that is ahead of it now, as its Team ages queued work. */
-    movesUpAt: Schema.optionalKey(Schema.String),
-    /** When aging gives it a slot: once it is overdue and every Run overdue before it has had one at the release rate. */
-    slotByAgingAt: Schema.optionalKey(Schema.String),
-    /** Why no online Runner that reaches it can run it, such as a Runner on a kitman from before its kind. */
-    unrunnable: Schema.optionalKey(Schema.String),
-    /** When the Step's quota wait ends: none of its Agent's choices can be launched until then, on any Runner or on those online. */
-    quotaUntil: Schema.optionalKey(Timestamp),
-    /** Why every Runner that could run it takes no work while it drains for an update, and the Runs it waits for. */
-    updating: Schema.optionalKey(Schema.String),
-    /** Why every Runner that could run it paused claiming because its disk is low. */
-    diskLow: Schema.optionalKey(Schema.String),
-    /** Why every Runner that could run it holds it back under host pressure, naming the pressure. */
-    hostPressure: Schema.optionalKey(Schema.String)
-  })
+  RunQueuePlace
 ])
 
 /** A check a Runner ran at a tree for one of the Run's `verify` Steps. Evidence, unlike an Output's claims. */
@@ -1817,7 +1823,10 @@ export const RunGraph = Schema.Struct({
   /** A Plan Run's tickets in their waves, once it implements them. */
   waves: Schema.optionalKey(Schema.Array(Schema.Array(RunGraphTicket))),
   /** The Loop's outline with the journal laid over it; a Loop built before outlines has none (ADR-0102). */
-  outline: Schema.optionalKey(RunOutline)
+  outline: Schema.optionalKey(RunOutline),
+  /** The Run's Steps by display name, in outline order for phases and in journal order otherwise (ADR-0118). */
+  steps: Schema.optionalKey(Schema.Array(DisplayStep)),
+  stepsSource: Schema.optionalKey(RunStepsSource)
 })
 
 export type RunGraph = (typeof RunGraph)['Type']
@@ -1847,11 +1856,11 @@ export const RunHeader = Schema.Struct({
       Schema.Struct({ kind: Schema.Literal('event'), event: Schema.String })
     ])
   ),
-  /** When Release runs for a Shepherd or Release Run, and the layer that said so. */
+  /** When Release runs for a Conductor or Release Run, and the layer that said so. */
   releaseWhen: Schema.optionalKey(ResolvedReleaseTrigger),
   /** The Milestone or Project whose completion started a Release Run, and the Tasks it ships. */
   releaseScope: Schema.optionalKey(ReleaseScope),
-  /** Where a Build, Review, Shepherd, Release or Land epic Run's delivery lands, and the layer that said so. */
+  /** Where a Build, Review, Conductor, Release or Land epic Run's delivery lands, and the layer that said so. */
   deliversTo: Schema.optionalKey(ResolvedDeliveryTarget),
   /** The epic the Run's Task delivers through under epic delivery. */
   epic: Schema.optionalKey(EpicDelivery),
@@ -1874,6 +1883,11 @@ export const RunShow = Schema.Struct({
   questions: Schema.Array(ReadQuestion),
   /** Open Questions of unsettled Runs below it the reader may read, oldest first; answer each at its own Run. */
   questionsBelow: Schema.optionalKey(Schema.Array(QuestionBelow)),
+  /**
+   * The places in the queue of the Child Runs it waits on that wait for nothing but a Runner slot, each named from the
+   * Child Run down, such as `review › pin`.
+   */
+  queuedBelow: Schema.optionalKey(Schema.Array(RunQueuePlace)),
   /** The Child Runs at any depth reached only through Runs the reader may read, which `tokensWithChildRuns` counts. */
   runsBelow: Schema.optionalKey(Schema.Array(Schema.Struct({ runId: Id, parentRunId: Id }))),
   children: Schema.Array(
@@ -1898,9 +1912,7 @@ export const RunShow = Schema.Struct({
   artifacts: Schema.Array(RunArtifact),
   /** The `review-findings` artifacts of every Run in this Run's lineage. */
   findings: Schema.Array(RunArtifact),
-  events: Schema.Array(
-    Schema.Struct({ id: Id, type: Schema.String, actor: Schema.optionalKey(RunActorRef), occurredAt: Timestamp })
-  ),
+  events: Schema.Array(ShownRunEvent),
   /** What Runners proved for the Run's `verify` Steps; Step Outputs stay claims. */
   evidence: Schema.Array(RunEvidence),
   steers: Schema.Array(RunSteer),
@@ -2043,16 +2055,25 @@ export const ProgramAgentList = Schema.Struct({ items: Schema.Array(ProgramAgent
 
 export type ProgramAgentList = (typeof ProgramAgentList)['Type']
 
-/** A top-level Run as a list row shows it (ADR-0072). */
-export const RunListItem = Schema.Struct({
+/** A top-level Run as a list read with `graph: false` shows it: no mini graph or Step states. */
+export const GraphlessRunListItem = Schema.Struct({
   run: Run,
   loop: Schema.Struct({ id: Schema.String, title: Schema.String }),
   task: Schema.optionalKey(Schema.Struct({ id: Id, key: Schema.String, title: Schema.String })),
-  display: RunDisplay,
+  display: RunDisplay
+})
+
+export type GraphlessRunListItem = (typeof GraphlessRunListItem)['Type']
+
+/** A top-level Run as a list row shows it (ADR-0072). */
+export const RunListItem = Schema.Struct({
+  ...GraphlessRunListItem.fields,
   /** The worst node status of each Run graph column. */
   miniGraph: Schema.Array(Schema.Literals(RunDisplayStates)),
   /** The status of each Step the Run reached, in graph order. */
-  steps: Schema.Array(Schema.Literals(RunDisplayStates))
+  steps: Schema.Array(Schema.Literals(RunDisplayStates)),
+  /** The Step an unsettled Run is in, as its graph's `steps` title it. */
+  stepTitle: Schema.optionalKey(Schema.String)
 })
 
 export type RunListItem = (typeof RunListItem)['Type']
@@ -2064,6 +2085,14 @@ export const RunList = Schema.Struct({
 })
 
 export type RunList = (typeof RunList)['Type']
+
+export const GraphlessRunList = Schema.Struct({
+  items: Schema.Array(GraphlessRunListItem),
+  /** The cursor for the next page, while more Runs remain. */
+  next: Schema.optionalKey(Schema.String)
+})
+
+export type GraphlessRunList = (typeof GraphlessRunList)['Type']
 
 /** The newest top-level Run of each named Loop that has one. */
 export const LatestLoopRuns = Schema.Struct({

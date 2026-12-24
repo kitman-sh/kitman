@@ -1,6 +1,7 @@
 import * as Schema from 'effect/Schema'
 import { Timestamp } from './common'
 import { Deploy, DeployTargetRunning, runsDeployedTag } from './deploy'
+import { ReleaseProjectedStatus, RepositoryProjectedStatus } from './projected-status'
 import { RepoBindingProvider } from './repo-binding'
 
 /** The Event Kitman records once per Release, as soon as it knows the Release's revision and previous full version. */
@@ -197,7 +198,9 @@ export const Release = Schema.Struct({
   source: ReleaseSource,
   state: ReleaseState,
   publishedAt: Timestamp,
-  createdAt: Timestamp
+  createdAt: Timestamp,
+  /** Whether it is its repository's newest Release, and whether a Deploy of it failed; the same in every read. */
+  projectedStatus: ReleaseProjectedStatus
 })
 
 export type Release = typeof Release.Type
@@ -272,6 +275,32 @@ export const UnreleasedBranches = Schema.Struct({
 })
 
 export type UnreleasedBranches = typeof UnreleasedBranches.Type
+
+/** One repository's release standing: its latest Release, what merged since, and whose work that is. */
+export const RepositoryReleaseStatus = Schema.Struct({
+  repoBindingId: Schema.String,
+  /** The repository's `owner/name`. */
+  repository: Schema.String,
+  /** Absent when it was never released, or when that Release is one the reader may not see. */
+  latestRelease: Schema.optionalKey(
+    Schema.Struct({ id: Schema.String, tag: Schema.String, version: Schema.String, publishedAt: Timestamp })
+  ),
+  /** Whether its latest Release is one the reader may not see, so `latestRelease` is absent. */
+  latestReleaseHidden: Schema.Boolean,
+  /** The ChangeRequests merged since, or ever, that the reader may see, most recently merged first. */
+  changeRequests: Schema.Array(ReleaseChangeRequest),
+  /** Whether more wait than are listed; `projectedStatus.facts.changesWaiting` counts them all. */
+  truncated: Schema.Boolean,
+  /** The Missions the reader may see whose Tasks those ChangeRequests deliver, by name. */
+  missions: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  projectedStatus: RepositoryProjectedStatus
+})
+
+export type RepositoryReleaseStatus = typeof RepositoryReleaseStatus.Type
+
+export const RepositoryReleaseStatusList = Schema.Struct({ items: Schema.Array(RepositoryReleaseStatus) })
+
+export type RepositoryReleaseStatusList = typeof RepositoryReleaseStatusList.Type
 
 /** What a Release has that an earlier one lacks: the ChangeRequests and Tasks between them. */
 export const ReleaseComparison = Schema.Struct({

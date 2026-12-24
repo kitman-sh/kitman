@@ -1534,7 +1534,7 @@ contract('ChangeRequest observations move their Task on Postgres', () => {
     })
   )
 
-  it.effect('refreshes a GitLab ChangeRequest whose readiness snapshot is due, as one a Shepherd waits on', () =>
+  it.effect('refreshes a GitLab ChangeRequest whose readiness snapshot is due, as one a Conductor waits on', () =>
     Effect.gen(function* () {
       const { workspaceId, teamId } = yield* workspace('Due on GitLab')
 

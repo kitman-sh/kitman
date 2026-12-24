@@ -22,6 +22,7 @@ import * as Context from 'effect/Context'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import * as Logger from 'effect/Logger'
 import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import { CliError } from './errors'
@@ -36,7 +37,7 @@ export const CheckOutput = Context.Reference<(text: string) => Effect.Effect<voi
 const waitPollChunkMs = 2_000
 
 /** The git checkout the working directory is in, and the working directory's path in it. */
-const workingCheckout = Effect.gen(function* () {
+export const workingCheckout = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const git = yield* Git
@@ -65,6 +66,8 @@ const checkLine = (check: LocalCheck) => {
     ...(check.workingDirectory === undefined ? [] : [`in ${check.workingDirectory}`]),
     ...(check.pipeline === true ? ['the pipeline'] : []),
     ...(check.readsTarget === true ? ['reads its target'] : []),
+    ...(check.tier === undefined ? [] : [`${check.tier} tier`]),
+    ...(check.affected === undefined ? [] : [`affected: ${check.affected}`]),
     ...(check.secrets === undefined || check.secrets.length === 0 ? [] : [`secrets ${check.secrets.join(', ')}`])
   ]
 
@@ -124,6 +127,18 @@ const readEnv = (name: string) =>
   Config.option(Config.String(name)).pipe(
     Effect.map(value => (Option.isSome(value) && value.value.trim() !== '' ? value.value.trim() : undefined)),
     Effect.orElseSucceed(() => undefined)
+  )
+
+/** The Secrets `names` that environment variables of the same names give; one no variable gives is left out. */
+export const environmentSecrets = (names: readonly string[]) =>
+  Effect.map(
+    Effect.forEach([...new Set(names)], name =>
+      Config.option(Config.String(name)).pipe(
+        Effect.map(value => (Option.isSome(value) ? [[name, value.value] as const] : [])),
+        Effect.orElseSucceed(() => [])
+      )
+    ),
+    given => Object.fromEntries(given.flat())
   )
 
 const runnerQueueConfig = Effect.gen(function* () {
@@ -348,7 +363,8 @@ const waitForQueuedJob = (
 /**
  * `kitman verify run [names…] [--changed] [--sandbox] [--async] [--wait-timeout <seconds>] [--json]`:
  * runs the checks the working tree resolves, or the ones named. Inside a Runner Step, routes through the Runner's
- * local verification queue (respecting `verificationConcurrency`) with non-blocking/resumable execution.
+ * local verification queue (respecting `computeConcurrency`) with non-blocking/resumable execution. Logs go to
+ * stderr: stdout holds only the results.
  */
 export const verifyRunCommand = <
   E1 extends { readonly message: string },
@@ -378,16 +394,7 @@ export const verifyRunCommand = <
 
     if (selected.length === 0) return yield* new CliError({ message: 'This repository resolves no checks' })
 
-    const secretNames = [...new Set(selected.flatMap(check => check.secrets ?? []))]
-
-    const secrets = Object.fromEntries(
-      (yield* Effect.forEach(secretNames, name =>
-        Config.option(Config.String(name)).pipe(
-          Effect.map(value => (Option.isSome(value) ? [[name, value.value] as const] : [])),
-          Effect.orElseSucceed(() => [])
-        )
-      )).flat()
-    )
+    const secrets = yield* environmentSecrets(selected.flatMap(check => check.secrets ?? []))
 
     const queue = yield* runnerQueueConfig
 
@@ -540,7 +547,7 @@ export const verifyRunCommand = <
         message: `${failed.length} of ${results.length} checks failed: ${failed.map(result => result.name).join(', ')}`,
         details: { checks: results, ...(skippedNames.length === 0 ? undefined : { skipped: skippedNames }) }
       })
-  })
+  }).pipe(Effect.provideService(Logger.LogToStderr, true))
 
 const requireRunnerQueue = Effect.gen(function* () {
   const queue = yield* runnerQueueConfig

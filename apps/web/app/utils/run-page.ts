@@ -11,8 +11,8 @@ import type {
   RunGraph,
   RunGraphNode,
   RunGraphTicket,
+  RunQueuePlace,
   RunShow,
-  RunWaiting,
   TokenUsage
 } from '@kitman/core'
 import { isReleaseRun, releaseShortfall } from '@kitman/core/release-outcome'
@@ -59,7 +59,10 @@ const durationOf = (shown: RunShow, now: Date) => {
 
   switch (shown.display.state) {
     case 'queued':
-      return `Queued for ${between(since, until)}`
+      // A started Run that waits for its next claim has no queue start to time from.
+      return run.startedAt === undefined
+        ? `Queued for ${between(since, until)}`
+        : `${between(since, until)} since start, waiting for a Runner`
     case 'running':
       return `Running for ${between(since, until)}`
     case 'paused':
@@ -221,7 +224,7 @@ const failedBanner = (title: string, raw: string | undefined): RunBanner => {
   }
 }
 
-const queueItem = (place: Extract<RunWaiting, { readonly kind: 'queue' }>) => `${place.name}: ${queueWords(place)}`
+const queueItem = (place: RunQueuePlace) => `${place.name}: ${queueWords(place)}`
 
 const nodesOf = (graph: RunGraph) => graph.columns.flat()
 
@@ -236,19 +239,18 @@ export const runBanner = (shown: RunShow, questionId?: string): RunBanner | unde
   if (turns.length > 0 && (shown.display.state === 'queued' || shown.display.state === 'running'))
     return { kind: 'turn', title: 'Waiting for its turn', items: turns.map(turnWords) }
 
-  const onQuota = shown.waiting.flatMap(entry =>
-    entry.kind === 'queue' && entry.quotaUntil !== undefined ? [entry] : []
-  )
+  const places = [
+    ...shown.waiting.flatMap(entry => (entry.kind === 'queue' ? [entry] : [])),
+    ...(shown.queuedBelow ?? [])
+  ].toSorted((a, b) => a.position - b.position)
+
+  const onQuota = places.filter(place => place.quotaUntil !== undefined)
 
   if (onQuota.length > 0 && shown.display.state === 'running')
     return { kind: 'queued', title: 'Waiting on quota', items: onQuota.map(queueItem) }
 
   switch (shown.display.state) {
-    case 'queued': {
-      const places = shown.waiting
-        .flatMap(entry => (entry.kind === 'queue' ? [entry] : []))
-        .toSorted((a, b) => a.position - b.position)
-
+    case 'queued':
       return places.length === 0
         ? undefined
         : {
@@ -266,7 +268,6 @@ export const runBanner = (shown: RunShow, questionId?: string): RunBanner | unde
                       : 'Waiting for a Runner slot',
             items: places.map(queueItem)
           }
-    }
 
     case 'needs_you': {
       const open = openQuestions(shown)

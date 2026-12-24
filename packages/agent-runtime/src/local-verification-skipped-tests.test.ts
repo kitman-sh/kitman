@@ -2,6 +2,7 @@ import * as BunServices from '@effect/platform-bun/BunServices'
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
+import { dockerCheckPostgres } from './check-postgres'
 import { runCommand } from './command'
 import { defaultLocalVerificationExecutor } from './local-verification-queue'
 
@@ -32,7 +33,8 @@ describe('kitman verify run on a check whose real-Postgres tests skipped', () =>
       yield* runCommand('git', ['-C', checkout, 'init', '--initial-branch', 'main'])
 
       const outcome = yield* defaultLocalVerificationExecutor({
-        platform: effect => effect.pipe(Effect.provide(BunServices.layer))
+        platform: effect => effect.pipe(Effect.provide(BunServices.layer)),
+        postgres: dockerCheckPostgres('runner-test', 'replica-test')
       })({ input: { checkout }, onCheck: () => Effect.void, onOutput: () => Effect.void })
 
       const [result] = outcome.results

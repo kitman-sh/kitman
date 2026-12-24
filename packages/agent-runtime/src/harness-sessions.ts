@@ -1,4 +1,5 @@
 import { Compression } from '@kitman/core/compression'
+import { conversationSessionName } from '@kitman/core/harness-session'
 import { decodeJsonStringOption } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -94,43 +95,65 @@ const maxConfinedEntries = 1024
 /** Listing a directory takes all of it at once, on the Runner's thread; its size shows how many entries it has first. */
 const maxConfinedDirectoryBytes = 1024 * 1024
 
-type WalkLimit = { entriesLeft: number; readonly directoryBytes: number }
+/** `cut`: the walk left out entries to stay within its limit. */
+type WalkLimit = { entriesLeft: number; readonly directoryBytes: number; cut: boolean }
 
 const walkLimit = (confinedTo: string | undefined): WalkLimit =>
   confinedTo === undefined
-    ? { entriesLeft: Infinity, directoryBytes: Infinity }
-    : { entriesLeft: maxConfinedEntries, directoryBytes: maxConfinedDirectoryBytes }
+    ? { entriesLeft: Infinity, directoryBytes: Infinity, cut: false }
+    : { entriesLeft: maxConfinedEntries, directoryBytes: maxConfinedDirectoryBytes, cut: false }
 
 const entriesIn = (directory: string, limit: WalkLimit) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
 
-    if (limit.entriesLeft <= 0 || Number((yield* fs.stat(directory)).size) > limit.directoryBytes) return []
+    if (limit.entriesLeft <= 0 || Number((yield* fs.stat(directory)).size) > limit.directoryBytes) {
+      limit.cut = true
 
-    const entries = (yield* Effect.tryPromise(() => readdir(directory, { withFileTypes: true }))).slice(
-      0,
-      limit.entriesLeft
-    )
+      return []
+    }
 
+    const all = yield* Effect.tryPromise(() => readdir(directory, { withFileTypes: true }))
+    const entries = all.slice(0, limit.entriesLeft)
+
+    if (entries.length < all.length) limit.cut = true
     limit.entriesLeft -= entries.length
 
     return entries
-  }).pipe(Effect.orElseSucceed(() => []))
+  }).pipe(
+    Effect.orElseSucceed(() => {
+      limit.cut = true
 
-/** Files `depth` directories below `directory`, reached through real directories only. */
+      return []
+    })
+  )
+
+/**
+ * Files `depth` directories below `directory`, reached through real directories only. `everyLevel` takes every file
+ * down to that depth instead, and cuts the walk at a directory below it.
+ */
 const filesBelow = (
   directory: string,
   depth: number,
-  limit: WalkLimit
+  limit: WalkLimit,
+  everyLevel = false
 ): Effect.Effect<string[], never, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const entries = yield* entriesIn(directory, limit)
 
-    if (depth === 0) return entries.map(entry => `${directory}/${entry.name}`)
+    if (depth === 0 && !everyLevel) return entries.map(entry => `${directory}/${entry.name}`)
 
-    const below = entries.filter(entry => entry.isDirectory())
+    if (depth === 0 && entries.some(entry => entry.isDirectory())) limit.cut = true
 
-    return (yield* Effect.forEach(below, entry => filesBelow(`${directory}/${entry.name}`, depth - 1, limit))).flat()
+    const here = everyLevel ? entries.filter(entry => entry.isFile()).map(entry => `${directory}/${entry.name}`) : []
+    const below = depth === 0 ? [] : entries.filter(entry => entry.isDirectory())
+
+    return [
+      ...here,
+      ...(yield* Effect.forEach(below, entry =>
+        filesBelow(`${directory}/${entry.name}`, depth - 1, limit, everyLevel)
+      )).flat()
+    ]
   })
 
 /** Files `depth` directories below a session root, which must really be inside the directory it is confined to. */
@@ -495,6 +518,284 @@ export const packSession = (
 ): Effect.Effect<Uint8Array, Error, FileSystem.FileSystem | Path.Path | Compression> =>
   Effect.map(packStampedSession(file), ({ content }) => content)
 
+export { conversationSessionName }
+
+/** A conversation the Runner could not pack whole, or put back from what was stored. */
+export class ConversationNotKept extends Data.TaggedError('ConversationNotKept')<{ readonly reason: string }> {
+  override get message() {
+    return `The conversation was not kept: ${this.reason}`
+  }
+}
+
+/** Above this, a file in a conversation's directories, such as a command's whole output, is left out. */
+const maxConversationFileBytes = 1024 * 1024
+
+const maxConversationDepth = 8
+
+const conversationMagic = new TextEncoder().encode('kitman-conversation 1\n')
+
+type ConversationEntry = { readonly path: string; readonly content: Uint8Array }
+
+const conversationFiles = (adapter: HarnessAdapter, id: string) => {
+  const session = adapter.session
+  const conversation = session?.conversation
+
+  if (session === undefined || conversation === undefined || session.location.layout !== 'per_conversation')
+    return undefined
+  const named = (path: string) => path.replaceAll('{session}', id)
+  const databases = conversation.databases.map(named)
+
+  return {
+    location: session.location,
+    databases,
+    directories: conversation.directories.map(named),
+    required: [databases[0], `${session.location.root}/${id}/${conversationTranscript}`].filter(
+      (path): path is string => path !== undefined
+    )
+  }
+}
+
+const encodeConversation = (entries: readonly ConversationEntry[]) => {
+  const encoder = new TextEncoder()
+  const paths = entries.map(entry => encoder.encode(entry.path))
+
+  const size = entries.reduce(
+    (total, entry, index) => total + 8 + (paths[index]?.length ?? 0) + entry.content.length,
+    0
+  )
+
+  const bytes = new Uint8Array(conversationMagic.length + size)
+  const view = new DataView(bytes.buffer)
+  bytes.set(conversationMagic)
+  let offset = conversationMagic.length
+
+  for (const [index, entry] of entries.entries()) {
+    const path = paths[index] ?? new Uint8Array()
+    view.setUint32(offset, path.length)
+    bytes.set(path, offset + 4)
+    offset += 4 + path.length
+    view.setUint32(offset, entry.content.length)
+    bytes.set(entry.content, offset + 4)
+    offset += 4 + entry.content.length
+  }
+
+  return bytes
+}
+
+const decodeConversation = (bytes: Uint8Array): ConversationEntry[] | undefined => {
+  if (!sameBytesAt(bytes, conversationMagic)) return undefined
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const decoder = new TextDecoder()
+  const entries: ConversationEntry[] = []
+  let offset = conversationMagic.length
+
+  while (offset < bytes.length) {
+    if (offset + 4 > bytes.length) return undefined
+    const pathEnd = offset + 4 + view.getUint32(offset)
+
+    if (pathEnd + 4 > bytes.length) return undefined
+    const contentEnd = pathEnd + 4 + view.getUint32(pathEnd)
+
+    if (contentEnd > bytes.length) return undefined
+    entries.push({
+      path: decoder.decode(bytes.subarray(offset + 4, pathEnd)),
+      content: bytes.subarray(pathEnd + 4, contentEnd)
+    })
+    offset = contentEnd
+  }
+
+  return entries
+}
+
+const sameBytesAt = (bytes: Uint8Array, prefix: Uint8Array) =>
+  bytes.length >= prefix.length && prefix.every((byte, index) => bytes[index] === byte)
+
+/** The file's first `size` bytes, or undefined where it ends sooner. */
+const readWhole = (handle: FileHandle, size: number) =>
+  Effect.gen(function* () {
+    const content = new Uint8Array(size)
+    let filled = 0
+
+    while (filled < size) {
+      const { bytesRead } = yield* Effect.tryPromise(() => handle.read(content, filled, size - filled, filled))
+
+      if (bytesRead === 0) return undefined
+      filled += bytesRead
+    }
+
+    return content
+  })
+
+/**
+ * A file of the conversation, read whole when it is at most `maxBytes`; undefined where it is absent or refused. One
+ * that cannot be read to the size it had when opened fails the pack.
+ */
+const conversationFile = (file: SessionPlace, path: string, maxBytes: number) =>
+  Effect.gen(function* () {
+    const opened = yield* Effect.option(openSession(file))
+
+    if (Option.isNone(opened)) return undefined
+    const { handle, size, stamp } = opened.value
+
+    if (size > maxBytes) return { size }
+
+    const content = yield* readWhole(handle, size).pipe(Effect.orElseSucceed(() => undefined))
+
+    if (content === undefined) return yield* new ConversationNotKept({ reason: `${path} could not be read whole` })
+
+    return { size, content, stamp }
+  }).pipe(Effect.scoped)
+
+/** Most entries a conversation's directories hold, directories and links among them; one with more is not packed. */
+const maxConversationEntries = 8192
+
+const conversationTooLarge = new ConversationNotKept({ reason: 'it is larger than a session Kitman keeps' })
+
+/**
+ * The conversation `id` the Harness resumes from, packed for Kitman's asset storage. Read only once the Harness has
+ * stopped: its databases are copied with their WALs, and fail the pack if either changed while they were read.
+ */
+export const packConversation = (
+  adapter: HarnessAdapter,
+  place: {
+    readonly home: string
+    readonly confinedTo?: string
+    readonly id: string
+    readonly maxEntries?: number
+  }
+): Effect.Effect<Uint8Array, ConversationNotKept, FileSystem.FileSystem | Path.Path | Compression> =>
+  Effect.gen(function* () {
+    const files = conversationFiles(adapter, place.id)
+
+    if (files === undefined) return yield* new ConversationNotKept({ reason: `${adapter.id} keeps no conversation` })
+
+    if (!uuid.test(place.id)) return yield* new ConversationNotKept({ reason: `${place.id} is no conversation id` })
+    const confinedTo = place.confinedTo ?? place.home
+    const at = (path: string) => ({ path: `${place.home}/${path}`, confinedTo })
+    const entries: ConversationEntry[] = []
+    const stamps: { readonly path: string; readonly stamp: SessionStamp | undefined }[] = []
+    let bytesLeft = maxConfinedBytes - conversationMagic.length
+    const entryHeader = (path: string) => 8 + new TextEncoder().encode(path).length
+    const roomFor = (path: string) => bytesLeft - entryHeader(path)
+
+    const keep = (path: string, content: Uint8Array) => {
+      entries.push({ path, content })
+      bytesLeft -= entryHeader(path) + content.length
+    }
+
+    for (const database of files.databases)
+      for (const path of [database, `${database}-wal`]) {
+        const read = yield* conversationFile(at(path), path, roomFor(path))
+
+        if (read !== undefined && read.content === undefined) return yield* conversationTooLarge
+        stamps.push({ path, stamp: read?.stamp })
+
+        if (read?.content !== undefined) keep(path, read.content)
+      }
+
+    const limit: WalkLimit = {
+      entriesLeft: place.maxEntries ?? maxConversationEntries,
+      directoryBytes: maxConfinedDirectoryBytes,
+      cut: false
+    }
+
+    const fs = yield* FileSystem.FileSystem
+
+    for (const directory of files.directories) {
+      const real = yield* Effect.option(
+        Effect.all([fs.realPath(confinedTo), fs.realPath(`${place.home}/${directory}`)])
+      )
+
+      if (Option.isNone(real) || !isPathWithin(yield* Path.Path, real.value[0], real.value[1])) continue
+
+      const found = yield* filesBelow(`${place.home}/${directory}`, maxConversationDepth, limit, true)
+
+      if (limit.cut) return yield* new ConversationNotKept({ reason: `${directory} could not be walked whole` })
+
+      for (const file of found) {
+        const path = file.slice(place.home.length + 1)
+        const required = files.required.includes(path)
+        const maxBytes = required ? roomFor(path) : Math.min(maxConversationFileBytes, roomFor(path))
+        const read = yield* conversationFile(at(path), path, maxBytes)
+
+        if (read !== undefined && read.content === undefined && (required || read.size <= maxConversationFileBytes))
+          return yield* conversationTooLarge
+
+        if (read?.content !== undefined) keep(path, read.content)
+      }
+    }
+
+    for (const path of files.required)
+      if (!entries.some(entry => entry.path === path))
+        return yield* new ConversationNotKept({ reason: `${path} could not be read` })
+
+    for (const { path, stamp } of stamps) {
+      const now = yield* sessionStamp(at(path)).pipe(Effect.orElseSucceed(() => undefined))
+
+      if (stamp === undefined ? now !== undefined : !sameSessionStamp(stamp, now))
+        return yield* new ConversationNotKept({ reason: `${path} changed while it was read` })
+    }
+
+    const bundle = encodeConversation(entries)
+
+    const packed = yield* (yield* Compression).zstd
+      .compress(bundle)
+      .pipe(Effect.mapError(error => new ConversationNotKept({ reason: error.message })))
+
+    if (packed.length > maxPackedBytes)
+      return yield* new ConversationNotKept({ reason: 'it packs larger than a session Kitman keeps' })
+
+    return packed
+  })
+
+/** A stored conversation's files put back under `home`, each only where the Harness keeps that conversation. */
+const restoreConversation = (
+  adapter: HarnessAdapter,
+  place: Place & { readonly session: { readonly id: string; readonly name: string; readonly content: Uint8Array } }
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const { id, name, content } = place.session
+    const files = conversationFiles(adapter, id)
+
+    if (files === undefined || !uuid.test(id))
+      return yield* new ConversationNotKept({ reason: `${adapter.id} keeps no conversation ${id}` })
+
+    if (name !== conversationSessionName)
+      return yield* new ConversationNotKept({ reason: 'only its session file was stored' })
+
+    const entries = decodeConversation(
+      yield* (yield* Compression)
+        .decompress(content)
+        .pipe(Effect.mapError(error => new ConversationNotKept({ reason: error.message })))
+    )
+
+    const kept = (path: string) =>
+      path.split('/').every(part => part !== '' && part !== '.' && part !== '..') &&
+      (files.databases.some(database => path === database || path === `${database}-wal`) ||
+        files.directories.some(directory => path.startsWith(`${directory}/`)))
+
+    if (entries === undefined || !entries.every(entry => kept(entry.path)))
+      return yield* new ConversationNotKept({ reason: 'what was stored is not a conversation' })
+
+    for (const path of files.required)
+      if (!entries.some(entry => entry.path === path))
+        return yield* new ConversationNotKept({ reason: `${path} was not stored` })
+
+    for (const entry of entries) {
+      const path = `${place.home}/${entry.path}`
+      yield* fs.makeDirectory(path.slice(0, path.lastIndexOf('/')), { recursive: true })
+      yield* fs.writeFile(path, entry.content)
+    }
+
+    return {
+      id,
+      name: conversationTranscript,
+      path: `${place.home}/${files.location.root}/${id}/${conversationTranscript}`,
+      ...confinement(files.location, place)
+    } satisfies HarnessSessionFile
+  })
+
 /** Puts a stored session where the Harness looks for it from this worktree; one stored before zstd is gzip. */
 export const restoreSession = (
   adapter: HarnessAdapter,
@@ -505,6 +806,8 @@ export const restoreSession = (
     const location = adapter.session?.location
 
     if (location === undefined) return yield* Effect.die(`${adapter.id} keeps no session to restore`)
+
+    if (adapter.session?.conversation !== undefined) return yield* restoreConversation(adapter, place)
     const root = `${place.home}/${location.root}`
     const today = toDate(wallClockMillis()).toISOString().slice(0, 10).replaceAll('-', '/')
 

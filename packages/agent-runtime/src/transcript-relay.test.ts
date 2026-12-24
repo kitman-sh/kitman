@@ -246,12 +246,14 @@ const opencodeV2Session = (sessionId = 'ses_1', journal = scratchDatabase) =>
       expect(parent_id).toBe(sessionId)
     }
 
-    const began = (directory: string) =>
+    const startedSession = (id: string, parentId: string | null, directory = '/work') =>
       db
         .prepare(
-          "insert into session_v2 (id, project_id, parent_id, slug, directory, version, time_created, time_updated) values (?, 'prj', null, 'slug', ?, '2.2.4', 1, 1)"
+          "insert into session_v2 (id, project_id, parent_id, slug, directory, version, time_created, time_updated) values (?, 'prj', ?, 'slug', ?, '2.2.4', 1, 1)"
         )
-        .run(sessionId, directory)
+        .run(id, parentId, directory)
+
+    const began = (directory: string) => startedSession(sessionId, null, directory)
 
     yield* Effect.addFinalizer(() => Effect.sync(() => db.close()))
 
@@ -260,6 +262,7 @@ const opencodeV2Session = (sessionId = 'ses_1', journal = scratchDatabase) =>
       replay,
       wrotePart,
       startedChild,
+      startedSession,
       began,
       store: { kind: 'opencode_v2', database, sessionId } as const
     }
@@ -3327,7 +3330,7 @@ describe('tokens a session reports', () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
-  it.effect('names the model an OpenCode session ran, in either layout, though it reports no usage', () =>
+  it.effect('names the model an OpenCode session ran, in either layout', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const database = `${yield* fs.makeTempDirectoryScoped()}/opencode.db`
@@ -3451,6 +3454,216 @@ describe('tokens a session reports', () => {
       expect(yield* relay.tokens(undefined)).toEqual({ input: 7, output: 3, cached: 5 })
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  describe('of an OpenCode session', () => {
+    const startedAt = 1_000
+
+    const usage = { input: 600, output: 30, reasoning: 20, cache: { read: 400, write: 0 } }
+
+    const relayOf = () => transcriptRelay({ harness: 'opencode', send: () => Effect.void, startedAt })
+
+    /** A session, and what writes a message to it or to another as OpenCode does. */
+    const spendingSession = Effect.gen(function* () {
+      const session = yield* opencodeV2Session('ses_1', walDatabase)
+      let seq = 0
+
+      const spent = (
+        tokens: JsonValue | undefined,
+        {
+          sessionId = 'ses_1',
+          createdAt = startedAt,
+          type = 'assistant',
+          state = closedAt
+        }: {
+          readonly sessionId?: string
+          readonly createdAt?: number
+          readonly type?: string
+          readonly state?: Record<string, JsonValue>
+        } = {}
+      ) => {
+        seq += 1
+        session.replay({
+          row: {
+            id: `msg_${seq}`,
+            session_id: sessionId,
+            type,
+            seq,
+            time_created: createdAt,
+            time_updated: createdAt,
+            data: encodeJsonStringSync({ ...state, content: [], ...(tokens === undefined ? undefined : { tokens }) })
+          }
+        })
+      }
+
+      return { ...session, spent }
+    })
+
+    it.effect('counts cache writes as input, reasoning as output and cache reads as cached', () =>
+      Effect.gen(function* () {
+        const { spent, store } = yield* spendingSession
+        const relay = relayOf()
+
+        spent(usage)
+        expect(yield* relay.tokens(store)).toEqual({ input: 600, output: 50, cached: 400 })
+
+        spent({ input: 5, output: 1, reasoning: 0, cache: { read: 7, write: 70 } })
+        expect(yield* relay.tokens(store)).toEqual({ input: 675, output: 51, cached: 407 })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('counts a message once it is complete', () =>
+      Effect.gen(function* () {
+        const { spent, store } = yield* spendingSession
+
+        spent(usage, { state: { time: { created: startedAt } } })
+        expect(yield* relayOf().tokens(store)).toBe('none')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('counts a compaction, which names its status, once it is complete', () =>
+      Effect.gen(function* () {
+        const { spent, store } = yield* spendingSession
+        const compaction = (status: string) => ({ type: 'compaction', state: { status, time: { created: startedAt } } })
+
+        spent(usage, compaction('running'))
+        spent(usage, { type: 'user' })
+        expect(yield* relayOf().tokens(store)).toBe('none')
+
+        spent({ ...usage, input: 2_732 }, compaction('completed'))
+        expect(yield* relayOf().tokens(store)).toEqual({ input: 2_732, output: 50, cached: 400 })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('adds its subagents’, and theirs, but no other session’s', () =>
+      Effect.gen(function* () {
+        const { spent, startedSession, store } = yield* spendingSession
+
+        startedSession('ses_child', 'ses_1')
+        startedSession('ses_grandchild', 'ses_child')
+        startedSession('ses_other', null)
+        spent(usage)
+        spent({ ...usage, input: 1_000 }, { sessionId: 'ses_child' })
+        spent({ ...usage, input: 20_000 }, { sessionId: 'ses_grandchild' })
+        spent({ ...usage, input: 300_000 }, { sessionId: 'ses_other' })
+
+        expect(yield* relayOf().tokens(store)).toEqual({ input: 21_600, output: 150, cached: 1_200 })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('leaves out the messages it and its subagents held before the attempt', () =>
+      Effect.gen(function* () {
+        const { spent, startedSession, store } = yield* spendingSession
+        const earlier = { createdAt: startedAt - 1 }
+
+        startedSession('ses_child', 'ses_1')
+        spent(usage, earlier)
+        spent(usage, { ...earlier, sessionId: 'ses_child' })
+        expect(yield* relayOf().tokens(store)).toBe('none')
+
+        spent({ ...usage, input: 7 })
+        spent({ ...usage, input: 80 }, { sessionId: 'ses_child' })
+        expect(yield* relayOf().tokens(store)).toEqual({ input: 87, output: 100, cached: 800 })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('reports none for messages with no usage, or with the zeros OpenCode writes in its place', () =>
+      Effect.gen(function* () {
+        const { spent, store } = yield* spendingSession
+
+        spent(undefined)
+        spent({ input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } })
+
+        expect(yield* relayOf().tokens(store)).toBe('none')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('counts a sandboxed one through the reader process, dropping counts Kitman cannot store', () =>
+      Effect.gen(function* () {
+        const { began, spent, startedSession, store } = yield* spendingSession
+        const { counted, confinedTo, reading } = yield* sandboxedReads
+        const worktree = '/work/tree'
+
+        const source = {
+          kind: 'opencode_database',
+          database: store.database,
+          confinedTo: confinedTo(store.database),
+          worktree,
+          startedAt: 0
+        } as const
+
+        const relay = relayOf()
+
+        expect(yield* reading(relay.tokens(source))).toBe('none')
+
+        began(worktree)
+        startedSession('ses_child', 'ses_1')
+        spent(usage)
+        spent({ ...usage, input: 1_000 }, { sessionId: 'ses_child' })
+        spent({ input: -5, output: 1.5, reasoning: '9', cache: { read: 1e300, write: 3 } })
+        spent({ input: Number.MAX_SAFE_INTEGER + 1, output: Number.MAX_SAFE_INTEGER + 1, cache: null })
+        spent('forged')
+
+        const spawnsBefore = counted.spawns
+
+        expect(yield* reading(relay.tokens(source))).toEqual({ input: 1_603, output: 100, cached: 800 })
+        expect(counted.spawns - spawnsBefore).toBe(1)
+
+        yield* reading(relay.read(source))
+        expect(yield* reading(relay.tokens(source))).toEqual({ input: 1_603, output: 100, cached: 800 })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('keeps a total Kitman can store when each count could be stored alone', () =>
+      Effect.gen(function* () {
+        const { spent, store } = yield* spendingSession
+        const forged = { input: Number.MAX_SAFE_INTEGER, output: 1, reasoning: 0, cache: { read: 0, write: 9 } }
+
+        spent(forged)
+        spent(forged)
+
+        expect(yield* relayOf().tokens(store)).toEqual({ input: Number.MAX_SAFE_INTEGER, output: 2, cached: 0 })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('adds up what a live session and its subagent wrote, each message once', () =>
+      Effect.gen(function* () {
+        const { sessions, rowOf, writesOf } = yield* liveOpencode
+        const [parent, child] = sessions.slice(-2)
+        const { replay, startedChild, store } = yield* opencodeV2Session(parent)
+
+        startedChild(rowOf(child))
+
+        for (const write of [...writesOf(parent), ...writesOf(child)]) replay(write)
+
+        expect(yield* relayOf().tokens(store)).toEqual({ input: 11_960, output: 363, cached: 22_848 })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('reports none for a sandboxed database it cannot read', () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const confinedTo = yield* fs.makeTempDirectoryScoped()
+        const database = `${confinedTo}/opencode.db`
+        yield* fs.writeFileString(database, 'no database')
+
+        const source = { kind: 'opencode_v2', database, sessionId: 'ses_1', confinedTo } as const
+
+        expect(yield* relayOf().tokens(source)).toBe('none')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live('reports none for an OpenCode 1.x session', () =>
+      Effect.gen(function* () {
+        const { wrote, store } = yield* opencodeSession
+        const { confinedTo } = yield* sandboxedReads
+
+        wrote(1, settledText('hello'))
+
+        expect(yield* relayOf().tokens(store)).toBe('none')
+        expect(yield* relayOf().tokens({ ...store, confinedTo: confinedTo(store.database) })).toBe('none')
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+  })
 
   it.effect("adds what Claude Code's subagents spent in this attempt, each message once", () =>
     Effect.gen(function* () {

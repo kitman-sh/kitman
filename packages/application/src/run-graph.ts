@@ -1,7 +1,11 @@
 import {
+  currentStepTitle,
   decodeJournalExit,
+  isPhaseEnd,
+  isPhaseRecord,
   isRunTicketsPart,
   runGraph,
+  runPhasesOf,
   RunVisitRecord,
   safeFailureSummary,
   type RunGraph,
@@ -37,7 +41,7 @@ import type { KitmanDb } from './db'
 import { manifestOutline, runManifest, runManifests } from './loop-catalog'
 import { stepNode } from './program-journal'
 import type { ProgramRunStore } from './program-run.store'
-import { launchedColumns, runDisplays, stepFallback } from './run-displays'
+import { launchedColumns, runDisplaysWithSlots, stepFallback } from './run-displays'
 import { runFromRow } from './run.service'
 
 export const succeeded = (exit: JsonValue) =>
@@ -45,14 +49,19 @@ export const succeeded = (exit: JsonValue) =>
     Effect.map(decoded => Option.isSome(decoded) && Exit.isSuccess(decoded.value))
   )
 
-/** Whether a journaled Activity ended well; a defined Step's `step/<visit>` record keeps a failed visit's error. */
+/** Whether a journaled Activity ended well; the record of a failed visit of a defined Step, or of a phase, says so. */
 export const activitySucceeded = (name: string, exit: JsonValue) =>
   Effect.option(decodeJournalExit(exit)).pipe(
     Effect.map(
       decoded =>
         Option.isSome(decoded) &&
         Exit.isSuccess(decoded.value) &&
-        !(name.startsWith('step/') && RuntimeType.isJsonObject(decoded.value.value) && 'error' in decoded.value.value)
+        !(
+          name.startsWith('step/') &&
+          RuntimeType.isJsonObject(decoded.value.value) &&
+          'error' in decoded.value.value
+        ) &&
+        !(isPhaseEnd(name) && RuntimeType.isJsonObject(decoded.value.value) && decoded.value.value.ok === false)
     )
   )
 
@@ -84,6 +93,30 @@ const ticketsPart = ({ name, exitJson }: Pick<typeof runJournalActivities.$infer
 
     return RuntimeType.isString(text) ? [[name, text] as const] : []
   })
+
+const phaseRecord = ({
+  name,
+  exitJson,
+  createdAt
+}: Pick<typeof runJournalActivities.$inferSelect, 'name' | 'exitJson' | 'createdAt'>) =>
+  Effect.map(Effect.option(decodeJournalExit(exitJson)), exit => ({
+    name,
+    at: createdAt.toISOString(),
+    value: Option.isSome(exit) && Exit.isSuccess(exit.value) ? exit.value.value : undefined
+  }))
+
+const checksOf = (result: JsonValue | null | undefined) => {
+  if (!RuntimeType.isJsonObject(result) || !Array.isArray(result.checks)) return undefined
+
+  return {
+    checks: {
+      passed: result.checks.filter(check => RuntimeType.isJsonObject(check) && check.status === 'passed').length,
+      total: result.checks.length
+    }
+  }
+}
+
+const maxRoundsOf = Schema.decodeUnknownOption(Schema.Struct({ maxRounds: Schema.Int }))
 
 /** The journal Activity each Step kind launches with, named `<prefix>/<step>`. */
 const launchKinds = {
@@ -150,6 +183,12 @@ const settledFirst = (deferred: JournalDeferred & { readonly createdAt: Date }) 
       : []
   })
 
+const filesChangedIn = (tries: readonly { readonly filesChanged: number | null }[]) => {
+  const latest = tries.findLast(({ filesChanged }) => filesChanged !== null)
+
+  return latest === undefined || latest.filesChanged === null ? undefined : { filesChanged: latest.filesChanged }
+}
+
 const latestBy = <Row, Key>(rows: readonly Row[], key: (row: Row) => Key) => new Map(rows.map(row => [key(row), row]))
 
 const byRun = <Row extends { readonly runId: string }>(rows: readonly Row[]) => {
@@ -215,6 +254,10 @@ export const runGraphsOf = (
             failureSummary: stepAttempts.failureSummary,
             leaseId: workUnits.leaseId,
             agentId: sql<string | null>`${stepAttempts.launchJson}->>'agentId'`,
+            role: sql<string | null>`${stepAttempts.launchJson}->>'role'`,
+            filesChanged: sql<
+              number | null
+            >`case when jsonb_typeof(${stepAttempts.launchJson}->'changedPaths') = 'array' then jsonb_array_length(${stepAttempts.launchJson}->'changedPaths') end`,
             ...launchedColumns,
             runnerId: runners.id,
             runnerName: runners.name
@@ -295,7 +338,7 @@ export const runGraphsOf = (
     )
 
     const manifestOfRun = yield* runManifests(db, children)
-    const displayOf = yield* runDisplays(db, store, children.map(runFromRow), now)
+    const shownChildOf = yield* runDisplaysWithSlots(db, store, children.map(runFromRow), now)
 
     const graphOf = (run: typeof runs.$inferSelect) =>
       Effect.gen(function* () {
@@ -326,7 +369,14 @@ export const runGraphsOf = (
         const childOf = latestBy(childrenOf(run.id), child => child.parentDeferredName)
 
         const recorded = [...latestBy(journaledOf(run.id), activity => activity.name).values()]
-        const journaled = recorded.filter(({ name }) => !isRunTicketsPart(name))
+        const journaled = recorded.filter(({ name }) => !isRunTicketsPart(name) && !isPhaseRecord(name))
+
+        const phases = runPhasesOf(
+          yield* Effect.forEach(
+            recorded.filter(({ name }) => isPhaseRecord(name)),
+            phaseRecord
+          )
+        )
 
         const ticketsParts = new Map(
           (yield* Effect.forEach(
@@ -424,6 +474,8 @@ export const runGraphsOf = (
                   ...reached,
                   kind: launch.kind,
                   fallback: stepFallback(tries),
+                  ...(latest === undefined || latest.role === null ? undefined : { role: latest.role }),
+                  ...filesChangedIn(tries),
                   attempts: tries.map(attempt => ({
                     id: attempt.id,
                     attempt: attempt.attempt,
@@ -454,6 +506,7 @@ export const runGraphsOf = (
                   ...reached,
                   kind: launch.kind,
                   ...verification,
+                  ...checksOf(result),
                   ...(RuntimeType.isJsonObject(result) && RuntimeType.isBoolean(result.passed)
                     ? { passed: result.passed }
                     : undefined)
@@ -473,20 +526,23 @@ export const runGraphsOf = (
               case 'child': {
                 const child = childOf.get(name)
                 const manifest = child === undefined ? undefined : manifestOfRun(child)
+                const shownChild = child === undefined ? undefined : shownChildOf(runFromRow(child))
 
                 return {
                   ...reached,
                   kind: launch.kind,
-                  ...(child === undefined
+                  ...(child === undefined || shownChild === undefined
                     ? undefined
                     : {
+                        loop: child.loopId,
+                        waitsOnlyForSlot: shownChild.waitsOnlyForSlot,
                         child: {
                           runId: child.id,
                           loopTitle:
                             RuntimeType.isJsonObject(manifest) && RuntimeType.isString(manifest.title)
                               ? manifest.title
                               : child.loopId,
-                          display: displayOf(runFromRow(child)),
+                          display: shownChild.display,
                           ...taskFieldOf(child.taskId)
                         }
                       })
@@ -517,7 +573,8 @@ export const runGraphsOf = (
           blocks,
           visits,
           outlineOf(run),
-          firsts
+          firsts,
+          { phases, maxRounds: Option.getOrUndefined(maxRoundsOf(run.inputJson))?.maxRounds }
         )
       })
 
@@ -526,6 +583,32 @@ export const runGraphsOf = (
     )
 
     return (runId: string) => graphs.get(runId) ?? { columns: [], needs: [] }
+  })
+
+/** The title of the Step each of these Runs is in, by its id (ADR-0118). */
+export const currentStepTitles = (
+  db: KitmanDb['Service'],
+  store: ProgramRunStore['Service'],
+  runIds: readonly string[],
+  now: Date
+): Effect.Effect<ReadonlyMap<string, string>, Error> =>
+  Effect.gen(function* () {
+    if (runIds.length === 0) return new Map()
+
+    const rows = yield* db
+      .select()
+      .from(runs)
+      .where(inArray(runs.id, [...new Set(runIds)]))
+
+    const graphOf = yield* runGraphsOf(db, store, rows, now)
+
+    return new Map(
+      rows.flatMap(run => {
+        const title = currentStepTitle(run.status, graphOf(run.id).steps ?? [])
+
+        return title === undefined ? [] : [[run.id, title] as const]
+      })
+    )
   })
 
 /** The Run graph of a Run, with its Loop's outline laid under its journal (ADR-0072, ADR-0102). */

@@ -11,6 +11,7 @@ import type {
   Release,
   ReleaseChangeRequest,
   ReleaseListItem,
+  RepositoryReleaseStatus,
   UnreleasedBranch,
   UnreleasedBranches,
   Deploy,
@@ -31,6 +32,7 @@ import type {
   RunIntent,
   RunIntentAmend,
   RunClosureKind,
+  ProjectedRunner,
   Runner,
   RunnerOwnership,
   RunnerRescope,
@@ -66,6 +68,7 @@ import type {
   RunGraphNode,
   RunGraphTicket,
   RunDisplayState,
+  GraphlessRunListItem,
   RunListItem,
   KitPlanResult,
   KitList,
@@ -79,7 +82,6 @@ import type {
   RunnerAppliedSettings,
   RunnerExecutionBackend,
   RunnerProblemReport,
-  RunnerSettingName,
   RunnerSettings,
   RunnerSettingsUpdate,
   RunnerUpdateDrainReport,
@@ -93,7 +95,10 @@ import {
   deliveryProviderActions,
   type ReleaseChannel,
   ReleaseChannels,
-  resolveRunnerSettings,
+  poolConcurrency,
+  defaultRunnerSettings,
+  resourcePool,
+  type ResourcePool,
   changeRequestReference,
   releaseDeployState,
   releaseTasks
@@ -142,6 +147,7 @@ import type {
   RepositoryReached,
   RunnerContainers,
   RunnerReplicaControl,
+  RunningWork,
   StepContainers,
   StepScopes
 } from '@kitman/agent-runtime'
@@ -326,6 +332,8 @@ type CommandFlags = {
   end?: boolean
   /** `run start --no-team`: launch in the Workspace, not the active Team nor the checkout's. */
   noTeam?: boolean
+  /** `run list --no-graph`: leave out each Run's mini graph and Step states. */
+  noGraph?: boolean
   overrideBlockers?: boolean
   json?: boolean
   verbose?: boolean
@@ -367,6 +375,7 @@ type CommandFlags = {
   snoozeUntil?: string
   follow?: boolean
   limit?: number
+  maxWait?: number
   mode?: ContextPackMode
   capabilities?: KitmanAgentCapabilityName[]
   targetType?: ProposalTargetType
@@ -553,6 +562,8 @@ export function runEffect(args: readonly string[]) {
 
     if (command === 'verify') return yield* verifyCommand(args)
 
+    if (command === 'surface') return yield* (yield* loadSurface).surfaceCommand(rest)
+
     if (command === 'secret') return yield* secretCommand(args)
 
     if (command === 'network-host') return yield* networkHostCommand(args)
@@ -630,6 +641,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     else if (arg === '--take-over') flags.takeOver = true
     else if (arg === '--end') flags.end = true
     else if (arg === '--no-team') flags.noTeam = true
+    else if (arg === '--no-graph') flags.noGraph = true
     else if (arg === '--override-blockers') flags.overrideBlockers = true
     else if (arg === '--local') flags.local = true
     else if (arg === '--stdin') flags.stdin = true
@@ -841,6 +853,11 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
         group === 'run' && (action === 'file' || action === 'test-failures')
           ? parsePositiveIntegerFlag('--limit', value)
           : parseLimit(value)
+    } else if (arg === '--max-wait') {
+      const value = args[++index]
+
+      if (!value) throw new Error('--max-wait requires a value')
+      flags.maxWait = parsePositiveIntegerFlag('--max-wait', value)
     } else if (arg === '--mode') {
       const value = args[++index]
 
@@ -1732,6 +1749,7 @@ const releaseTriggerWords = {
   merge: 'on each merge',
   milestone: 'when each Milestone is done',
   mission: `when the ${missionNoun.noun} is done`,
+  drain: 'once its line of merges drains',
   manual: 'only when a person, a Schedule or a Loop starts it'
 } as const
 
@@ -1745,23 +1763,25 @@ const releaseLayerWords = {
 const releaseTriggerLine = (subject: string, setting: ReleaseTriggerSetting) => {
   const own = setting.trigger === null ? 'inherits' : `releases ${releaseTriggerWords[setting.trigger]}`
   const resolved = setting.resolved
+  const wait = setting.maxWaitMinutes === undefined ? '' : `; a merge waits ${setting.maxWaitMinutes} minutes at most`
 
   return setting.trigger === null && resolved !== undefined
-    ? `${subject} ${own}: it releases ${releaseTriggerWords[resolved.trigger]}, from ${releaseLayerWords[resolved.layer]}`
+    ? `${subject} ${own}: it releases ${releaseTriggerWords[resolved.trigger]}, from ${releaseLayerWords[resolved.layer]}${wait}`
     : setting.trigger === null
       ? `${subject} inherits its Team's release trigger`
-      : `${subject} ${own}`
+      : `${subject} ${own}${wait}`
 }
 
 const releaseChoiceWords = {
   merge: 'merge',
   milestone: 'milestone',
   mission: missionNoun.command,
+  drain: 'drain',
   manual: 'manual',
   inherit: 'inherit'
 } as const
 
-const releaseChoices = ['merge', 'milestone', 'mission', 'manual', 'inherit'] as const
+const releaseChoices = ['merge', 'milestone', 'mission', 'drain', 'manual', 'inherit'] as const
 
 /** The line saying what a layer's work merges into. */
 export const targetBranchLine = (
@@ -2174,6 +2194,47 @@ const deployTargetsViewLines = (view: DeployTargetsView) => [
   ])
 ]
 
+const repositoryStatusLines = ({
+  repository,
+  latestRelease,
+  latestReleaseHidden,
+  missions,
+  projectedStatus
+}: RepositoryReleaseStatus) => [
+  [
+    repository,
+    projectedStatus.word,
+    projectedStatus.reason,
+    latestRelease !== undefined
+      ? `latest ${latestRelease.tag} published ${latestRelease.publishedAt}`
+      : latestReleaseHidden
+        ? 'latest is a Release you may not see'
+        : undefined
+  ]
+    .filter(part => part !== undefined)
+    .join('  '),
+  ...(missions.length === 0 ? [] : [`  ${missionNoun.plural}: ${missions.map(mission => mission.name).join(', ')}`]),
+  ...(projectedStatus.action?.kind === 'release-now'
+    ? projectedStatus.action.missions.map(
+        mission =>
+          `  Release ${mission.name} now: kitman ${missionNoun.command} release ${mission.id} --repository ${shellWord(repository)}`
+      )
+    : [])
+]
+
+/** `release status`: each repository's latest Release, what merged since, and the Missions Release now can ship. */
+function releaseStatusCommand(client: KitmanEffectClient, workspaceId: string, command: ParsedCommand) {
+  return Effect.gen(function* () {
+    const statuses = yield* client.listReleaseStatuses(workspaceId)
+
+    if (command.flags.json) return yield* printJson(statuses)
+
+    return yield* Console.log(
+      statuses.items.length === 0 ? 'No repositories yet' : statuses.items.flatMap(repositoryStatusLines).join('\n')
+    )
+  })
+}
+
 /** `release targets [<repository>]`: each Deploy Target, what it runs, what has not reached it, and its Deploys. */
 function releaseTargetsCommand(client: KitmanEffectClient, workspaceId: string, command: ParsedCommand) {
   return Effect.gen(function* () {
@@ -2265,6 +2326,8 @@ function releaseTriggerCommand(args: readonly string[]) {
     if (command.action === 'list' || command.action === 'show')
       return yield* releaseRecordsCommand(client, workspaceId, command)
 
+    if (command.action === 'status') return yield* releaseStatusCommand(client, workspaceId, command)
+
     if (command.action === 'targets') return yield* releaseTargetsCommand(client, workspaceId, command)
 
     if (command.action === 'milestone') return yield* milestoneTargetBranchCommand(client, workspaceId, command)
@@ -2281,15 +2344,26 @@ function releaseTriggerCommand(args: readonly string[]) {
 
     if (given !== undefined && choice === undefined)
       return yield* new CliError({
-        message: `release ${command.action} takes ${command.action === missionNoun.command ? `merge, milestone, ${missionNoun.command}, manual, inherit or branch` : `merge, milestone, ${missionNoun.command}, manual or inherit`}`
+        message: `release ${command.action} takes ${command.action === missionNoun.command ? `merge, milestone, ${missionNoun.command}, drain, manual, inherit or branch` : `merge, milestone, ${missionNoun.command}, drain, manual or inherit`}`
       })
 
     if (choice === 'inherit' && command.action === 'workspace')
       return yield* new CliError({
-        message: `The Workspace has nothing to inherit from; give merge, milestone, ${missionNoun.command} or manual`
+        message: `The Workspace has nothing to inherit from; give merge, milestone, ${missionNoun.command}, drain or manual`
       })
 
-    const update = choice === undefined ? undefined : { trigger: choice === 'inherit' ? null : choice }
+    const { maxWait } = command.flags
+
+    if (maxWait !== undefined && choice !== 'drain')
+      return yield* new CliError({ message: '--max-wait is for the drain trigger' })
+
+    const update =
+      choice === undefined
+        ? undefined
+        : {
+            trigger: choice === 'inherit' ? null : choice,
+            ...(maxWait === undefined ? undefined : { maxWaitMinutes: maxWait })
+          }
 
     const report = (subject: string, setting: ReleaseTriggerSetting) =>
       command.flags.json ? printJson(setting) : Console.log(releaseTriggerLine(subject, setting))
@@ -2566,7 +2640,7 @@ function runnerCommand(args: readonly string[]) {
     if (command.action === 'list') {
       const response = yield* client.listRunners(workspaceId)
 
-      return yield* printRows(response.items.map(runnerRow), command.flags.json)
+      return yield* printRunners(response.items, command.flags.json)
     }
 
     if (command.action === 'show') {
@@ -2576,7 +2650,7 @@ function runnerCommand(args: readonly string[]) {
         command.flags.runnerId ?? requiredArg(command, 'Runner')
       )
 
-      return yield* printRows([runnerRow(yield* client.getRunner(runner.id))], command.flags.json)
+      return yield* printRunners([yield* client.getRunner(runner.id)], command.flags.json)
     }
 
     if (command.action === 'settings') {
@@ -2601,7 +2675,11 @@ function runnerCommand(args: readonly string[]) {
       if (changed.settings === undefined)
         return yield* new CliError({ message: `${apiUrl} keeps no Runner settings; update Kitman there first.` })
 
-      return yield* printRows(settingRows(changed.settings, changed.appliedSettings), command.flags.json)
+      const rows = settingRows(changed.settings, changed.appliedSettings)
+
+      return yield* command.flags.json === true
+        ? printJson({ items: rows, projectedStatus: changed.projectedStatus })
+        : printRows(rows)
     }
 
     if (command.action === 'rescope') {
@@ -2612,7 +2690,7 @@ function runnerCommand(args: readonly string[]) {
       if (ownership === undefined) return yield* new CliError({ message: 'runner rescope requires an ownership scope' })
       const response = yield* client.rescopeRunner(runner.id, { ownership } satisfies RunnerRescope)
 
-      return yield* printRows([runnerRow(response)], command.flags.json)
+      return yield* printRunners([response], command.flags.json)
     }
 
     if (command.action === 'grant') {
@@ -2979,7 +3057,7 @@ export const RunnerDiskSpaceMeter = Context.Reference<
 })
 
 /** Samples host CPU and memory pressure; tests substitute a healthy host, so the machine running tests cannot pause claims. */
-export const RunnerHostPressureReader = Context.Reference<(() => HostPressureSample) | undefined>(
+export const RunnerHostPressureReader = Context.Reference<((runnerId: string) => HostPressureSample) | undefined>(
   'kitman/cli/RunnerHostPressureReader',
   {
     defaultValue: () => undefined
@@ -3153,6 +3231,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       AgentBackend,
       afterMergeRunner,
       agentStepExecutor,
+      captureExecutor,
       agentStepSandboxPolicy,
       agentStepExecutionLimit,
       assertHerdrRunnerCapability,
@@ -3164,6 +3243,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       dockerCheckPostgres,
       liveReplicaIds,
       removeCheckDocker,
+      removeAbandonedCheckPostgresEvery,
       removeCheckPostgres,
       removeLeftJobVolumesEvery,
       leftJobVolumesSweepInterval,
@@ -3171,7 +3251,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       herdrRunnerCapabilities,
       herdrRunnerCapabilitiesForRepoBinding,
       harnessesInSrt,
-      checkThreadBudget,
+      computeThreadBudget,
       effectiveCores,
       effectiveMemoryBytes,
       hostPressureProblems,
@@ -3179,8 +3259,8 @@ function startCanonicalHerdrRunnerCommand(input: {
       makeHostPressureMonitor,
       readHostPressureSample,
       throttleEased,
-      runnerVerificationCap,
       stepContainerBudget,
+      cpuShares,
       verificationBudget,
       readBytes,
       runnerSlicePlacement,
@@ -3199,8 +3279,11 @@ function startCanonicalHerdrRunnerCommand(input: {
       programProcessExecutor,
       removeRunnerTerminals,
       makeStepProcesses,
+      surfacesWorkUnitId,
+      stepSurfaces,
       workspaceRetention,
       ensureRunnerDataDir,
+      openWorkspacePackageCache,
       packageCacheMaxBytesFromEnv,
       pruneLoopBundles,
       prunePackageCache,
@@ -3210,17 +3293,24 @@ function startCanonicalHerdrRunnerCommand(input: {
       StepProcesses,
       stepProcessesUncontained,
       systemProcessTable,
+      rpcApprovedSurface,
+      rpcSurfacePrepareSecrets,
       rpcHoldConstraints,
       rpcKnownEvidence,
       rpcResolveChecks,
       rpcStepCheckpoints,
       runCheckouts,
       runnerStepAttemptFromAgentStep,
+      runningKindOf,
+      runInClass,
+      resourceClassOf,
       superviseReplica,
+      claimWatch,
+      loggedClaim,
       defaultLocalVerificationExecutor,
       startLocalVerificationQueueServer,
       verificationExecutor,
-      verificationPermits,
+      computePermits,
       withVerificationEnvironment,
       hostMachine
     } = yield* agentRuntime
@@ -3235,8 +3325,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     const reported = {
       ...(version === undefined ? undefined : { version }),
-      container,
-      readsAutoSettings: true as const
+      container
     }
 
     const credential =
@@ -3279,15 +3368,18 @@ function startCanonicalHerdrRunnerCommand(input: {
     const personal = runner.ownership.kind === 'personal'
     const hostResources = () => ({ cores: effectiveCores(), totalMemoryBytes: effectiveMemoryBytes() })
 
-    // A control plane that keeps no settings leaves them to the environment; unset concurrency auto-sizes from host CPU/RAM.
-    const settings: RunnerSettings = resolveRunnerSettings({
-      personal,
-      settings: runner.settings ?? hostSettings.environment.settings,
-      ...(runner.settings !== undefined && runner.explicitSettings !== undefined
-        ? { explicitSettings: runner.explicitSettings }
-        : undefined),
-      host: hostResources()
-    })
+    // A control plane that keeps no settings leaves them to the environment.
+    const settings: RunnerSettings = {
+      ...defaultRunnerSettings(personal),
+      ...(runner.settings ?? hostSettings.environment.settings)
+    }
+
+    /** How many slots of each pool `configured` gives this machine as it is now. */
+    const poolsOf = (configured: RunnerSettings) => {
+      const { cores, totalMemoryBytes } = hostResources()
+
+      return poolConcurrency(configured, cores, totalMemoryBytes)
+    }
 
     if (runner.settings !== undefined)
       for (const warning of deprecationWarnings(hostSettings.environment.variables, runner.settings))
@@ -3375,34 +3467,28 @@ function startCanonicalHerdrRunnerCommand(input: {
     )
 
     const inSlice = { cgroupParent: containers.cgroupParent }
-    let currentConcurrency = () => settings.concurrency
-
-    let currentVerificationCap = () => {
-      const { cores, totalMemoryBytes } = hostResources()
-
-      return runnerVerificationCap(settings, cores, totalMemoryBytes)
-    }
+    let currentPools = () => poolsOf(settings)
 
     const currentVerificationBudget = () => {
       const { cores, totalMemoryBytes } = hostResources()
 
-      return verificationBudget({
-        cores,
-        totalMemoryBytes,
-        verificationConcurrency: currentVerificationCap()
-      })
+      return verificationBudget({ cores, totalMemoryBytes, computeConcurrency: currentPools().compute })
     }
 
     const stepContainers = yield* (yield* RunnerStepContainers)(containers, {
       stepLimits: () => {
         const { cores, totalMemoryBytes } = hostResources()
 
-        return stepContainerBudget({ cores, totalMemoryBytes, concurrency: currentConcurrency() })
+        return stepContainerBudget({ cores, totalMemoryBytes, ioConcurrency: currentPools().io })
       },
       checkLimits: () => {
         const budget = currentVerificationBudget()
 
-        return { nanoCpus: budget.containerNanoCpus, memoryBytes: budget.containerMemoryBytes }
+        return {
+          nanoCpus: budget.containerNanoCpus,
+          cpuShares: cpuShares('compute'),
+          memoryBytes: budget.containerMemoryBytes
+        }
       }
     })
 
@@ -3418,6 +3504,8 @@ function startCanonicalHerdrRunnerCommand(input: {
           .reapAttempt(runnerId, attemptId)
           .pipe(Effect.tap(() => Effect.sync(() => void reapedAttempts.add(attemptId))))
     }
+
+    const reapProcesses = (id: string) => Effect.asVoid(stepProcessesBase.reapAttempt(input.runnerId, id))
 
     const slicePlacement = stepProcesses.scoped ? placement : undefined
 
@@ -3468,7 +3556,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     let diskLow = false
 
     const initialDiskProblems = Effect.map(measureDiskSpace(diskPaths), disks => {
-      const assessed = assessDiskSpace(disks, live.settings.concurrency)
+      const assessed = assessDiskSpace(disks, currentPools().compute)
       diskLow = assessed.tier === 'disk_low'
 
       return assessed.problem === undefined ? [] : [assessed.problem]
@@ -3516,7 +3604,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
       return {
         ...advertised,
-        resourceLimits: { ...advertised.resourceLimits, maxConcurrentRuns: live.settings.concurrency }
+        resourceLimits: { ...advertised.resourceLimits, ...capacityOf(poolsOf(live.settings)) }
       }
     }
 
@@ -3549,32 +3637,29 @@ function startCanonicalHerdrRunnerCommand(input: {
       stopOnRefusal(
         controlPlane.client.registerRunnerReplica(input.runnerId, {
           name: `replica-${createId()}`,
-          capacity: { maxConcurrentRuns: live.settings.concurrency },
+          capacity: capacityOf(poolsOf(live.settings)),
           telemetry: { activeWorkUnits: 0 }
         })
       )
     )
 
     // Kitman refuses claims past the replica's capacity, so a raised concurrency applies once the replica has sent it.
-    let replicaCapacity = live.settings.concurrency
+    let replicaCapacity = poolsOf(live.settings)
 
-    const appliedRunnerSettings = () => ({
-      ...live.settings,
-      concurrency: Math.min(live.settings.concurrency, replicaCapacity)
-    })
+    currentPools = () => {
+      const wanted = poolsOf(live.settings)
 
-    currentConcurrency = () => appliedRunnerSettings().concurrency
-    currentVerificationCap = () => {
-      const { cores, totalMemoryBytes } = hostResources()
-
-      return runnerVerificationCap(appliedRunnerSettings(), cores, totalMemoryBytes)
+      return {
+        io: Math.min(wanted.io, replicaCapacity.io),
+        compute: Math.min(wanted.compute, replicaCapacity.compute)
+      }
     }
 
     const verificationSystemdScope = { scoped: stepProcesses.scoped, runnerId: input.runnerId }
-    const pressureReader = yield* RunnerHostPressureReader
+    const readPressure = (yield* RunnerHostPressureReader) ?? (runnerId => readHostPressureSample({ runnerId }))
 
     const pressureMonitor = makeHostPressureMonitor({
-      readSample: pressureReader ?? (() => readHostPressureSample({ runnerId: input.runnerId }))
+      readSample: () => readPressure(input.runnerId)
     })
 
     const uid = process.getuid?.()
@@ -3614,8 +3699,7 @@ function startCanonicalHerdrRunnerCommand(input: {
 
     /** The settings it applies now; images apply when it starts. */
     const appliedSettings = (): RunnerAppliedSettings => ({
-      concurrency: appliedRunnerSettings().concurrency,
-      verificationConcurrency: currentVerificationCap(),
+      ...capacityOf(currentPools()),
       ...(priority === undefined
         ? undefined
         : {
@@ -3642,11 +3726,7 @@ function startCanonicalHerdrRunnerCommand(input: {
     const root = herdrCoreAgentBackendLayer({
       sandboxBackends: host.backends,
       srtBinaries,
-      threadBudget: Effect.sync(() => {
-        const { cores, totalMemoryBytes } = hostResources()
-
-        return checkThreadBudget(appliedRunnerSettings(), cores, totalMemoryBytes)
-      }),
+      threadBudget: Effect.sync(() => computeThreadBudget(currentPools().compute, hostResources().cores)),
       verificationQueue: Effect.sync(() => verifyQueue),
       ...(docker === undefined ? undefined : { docker: { ...docker, runnerId: input.runnerId } })
     }).pipe(
@@ -3655,23 +3735,31 @@ function startCanonicalHerdrRunnerCommand(input: {
       Layer.provide(BunServices.layer)
     )
 
-    const activeSlots = new Set<string>()
-    const activeCheckSlots = new Set<string>()
+    /** By lease: a late answer may lease again a Work Unit that already runs under a newer one. */
+    const activeWork = new Map<string, WorkUnit>()
     let claimsInFlight = 0
     let releaseChannel = runner.releaseChannel
+    let automaticUpdates = runner.automaticUpdates
 
     const updater = runnerUpdater({
       apiUrl: input.apiUrl,
       runnerId: input.runnerId,
       platform: process.platform,
-      inFlight: Effect.sync(() => activeSlots.size + claimsInFlight),
-      checksInFlight: Effect.sync(() => activeCheckSlots.size > 0),
+      inFlight: Effect.sync(() => activeWork.size + claimsInFlight),
+      steps: () => ({
+        running: [...activeWork.values()].filter(work => work.kind !== 'orchestration').length,
+        claims: claimsInFlight
+      }),
+      checksInFlight: Effect.sync(() => [...activeWork.values()].some(holdsUpdateDrain)),
       ...(version === undefined ? undefined : { version }),
-      releaseChannel: () => releaseChannel
+      releaseChannel: () => releaseChannel,
+      automaticUpdates: () => automaticUpdates
     })
 
-    /** Keeps the channel each heartbeat names, and remembers it for a start Kitman refuses. */
-    const followReleaseChannel = (heartbeat: Runner) => {
+    /** Keeps the update settings each heartbeat names, and remembers the channel for a start Kitman refuses. */
+    const followUpdateSettings = (heartbeat: Runner) => {
+      automaticUpdates = heartbeat.automaticUpdates
+
       if (heartbeat.releaseChannel === releaseChannel) return Effect.void
       releaseChannel = heartbeat.releaseChannel
 
@@ -3700,16 +3788,16 @@ function startCanonicalHerdrRunnerCommand(input: {
               ...appliedSettingsReport()
             })
           ).pipe(
-            Effect.tap(followReleaseChannel),
+            Effect.tap(followUpdateSettings),
             Effect.andThen(
               controlPlane.client.heartbeatRunnerReplica(input.runnerId, replica.id, {
                 healthStatus: 'healthy',
                 drainState: diskLow ? 'draining' : 'accepting',
-                capacity: { maxConcurrentRuns: live.settings.concurrency },
+                capacity: capacityOf(poolsOf(live.settings)),
                 telemetry: { activeWorkUnits: 0 }
               })
             ),
-            Effect.tap(() => Effect.sync(() => (replicaCapacity = live.settings.concurrency)))
+            Effect.tap(() => Effect.sync(() => (replicaCapacity = poolsOf(live.settings))))
           )
         )
       )
@@ -3730,32 +3818,29 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           const signals = yield* makeReplicaSignals
 
-          const throttle = () => hostThrottle(pressureMonitor.current(), currentVerificationCap())
+          const throttle = () => hostThrottle(pressureMonitor.current(), currentPools().compute)
 
-          const verifications = verificationPermits(Effect.sync(currentVerificationCap), {
-            paused: Effect.sync(() => throttle().holdsVerifications),
-            throttle: Effect.sync(() => throttle().verificationConcurrency)
-          })
+          const permits = computePermits(
+            Effect.sync(() => currentPools().compute),
+            {
+              paused: Effect.sync(() => throttle().holdsWork),
+              throttle: Effect.sync(() => throttle().computeConcurrency)
+            }
+          )
 
           yield* Effect.sleep('5 seconds').pipe(
             Effect.andThen(pressureMonitor.refresh),
             Effect.flatMap(({ previous, current }) =>
               throttleEased(
-                hostThrottle(previous, currentVerificationCap()),
-                hostThrottle(current, currentVerificationCap())
+                hostThrottle(previous, currentPools().compute),
+                hostThrottle(current, currentPools().compute)
               )
-                ? Effect.andThen(verifications.notify, signals.push(WorkAvailable.make({})))
+                ? Effect.andThen(permits.notify, signals.push(WorkAvailable.make({})))
                 : Effect.void
             ),
             Effect.forever,
             Effect.forkScoped
           )
-
-          // At the cap a finished Run's Judgement keeps its slot: no Verification could take it.
-          const heartbeat = (beat: Parameters<typeof rpc.heartbeat>[0]) =>
-            Effect.flatMap(verifications.full, full =>
-              rpc.heartbeat(full ? { ...beat, takesVerifications: false } : beat)
-            )
 
           // Every bundle comes from Kitman by digest, so any Runner runs any Run's Loop.
           const bundles = yield* kitmanBundles({
@@ -3809,15 +3894,24 @@ function startCanonicalHerdrRunnerCommand(input: {
           const updated = yield* Deferred.make<never, RunnerUpdated | RunnerStopped>()
           const scope = yield* Effect.scope
 
+          const runningWork = new Map<string, RunningWork>()
+
           yield* startLocalVerificationQueueServer({
-            permits: verifications,
+            permits,
             scope,
+            holdsComputeSlot: attemptId => {
+              const running = runningWork.get(attemptId)
+
+              return running !== undefined && resourcePool(running.resourceClass) === 'compute'
+            },
             pausedReason: () => pressureMonitor.current().summary,
             execute: defaultLocalVerificationExecutor({
               platform: effect => effect.pipe(Effect.provideContext(platform)),
+              postgres: dockerCheckPostgres(input.runnerId, replica.id, inSlice),
               budget: currentVerificationBudget,
               systemdScope: verificationSystemdScope,
               hostDocker,
+              reapProcesses,
               sandbox: () => {
                 const active = checkSandbox()
 
@@ -3867,7 +3961,6 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           const activeRunCounts = new Map<string, number>()
           const activeRunIds = () => new Set(activeRunCounts.keys())
-          const runningWork = new Map<string, WorkUnit['kind']>()
           const isRunnerIdle = () => runningWork.size === 0
 
           const configuredDockerImages = () => [
@@ -3907,7 +4000,7 @@ function startCanonicalHerdrRunnerCommand(input: {
             retention
               .checkDiskSpace({
                 measure: measureDiskSpace(diskPaths),
-                concurrency: live.settings.concurrency,
+                concurrency: currentPools().compute,
                 activeRunIds: activeRunIds(),
                 reclaim: reclaimUnderDiskPressure
               })
@@ -3951,8 +4044,8 @@ function startCanonicalHerdrRunnerCommand(input: {
             activeRunIds,
             sweepEvery: '5 minutes',
             reconnectAfter: '2 seconds',
-            update: (version, { now }) =>
-              container ? updater.cannotUpdate(version) : startUpdate(updater.update(version, { now }))
+            update: (version, options) =>
+              container ? updater.cannotUpdate(version) : startUpdate(updater.update(version, options))
           }).pipe(Effect.forkScoped)
 
           // A shared Runner runs programs and verifications only where it runs agents: in docker or srt.
@@ -3985,18 +4078,10 @@ function startCanonicalHerdrRunnerCommand(input: {
            * Applies the settings a heartbeat read: concurrency and Priority at once, the sandbox for the Steps it starts
            * next.
            */
-          const applySettings = (
-            next: RunnerSettings | undefined,
-            explicitSettings?: readonly RunnerSettingName[]
-          ): Effect.Effect<void> =>
+          const applySettings = (next: RunnerSettings | undefined): Effect.Effect<void> =>
             Effect.gen(function* () {
               if (next === undefined) return
-              live.settings = resolveRunnerSettings({
-                personal,
-                settings: next,
-                ...(explicitSettings === undefined ? undefined : { explicitSettings }),
-                host: hostResources()
-              })
+              live.settings = next
               yield* applyPriority.pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner))
 
               const wanted = appliedSandbox({
@@ -4073,7 +4158,7 @@ function startCanonicalHerdrRunnerCommand(input: {
               return version === undefined ? [] : [{ name, version }]
             })
 
-            return heartbeat({
+            return rpc.heartbeat({
               workUnitId: work.id,
               lease: leaseOf(work),
               ...(secrets.length === 0 ? undefined : { secrets })
@@ -4084,18 +4169,35 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           const spending = new Map<string, HarnessSpend>()
 
+          const surfaces = {
+            rootDir: layout.root,
+            approvedSurface: rpcApprovedSurface(rpc),
+            prepareSecrets: rpcSurfacePrepareSecrets(rpc),
+            postgres: dockerCheckPostgres(input.runnerId, replica.id, inSlice)
+          }
+
+          const runCapture = captureExecutor({
+            surfaces,
+            sandbox: () => live.sandbox,
+            gitCredentials: rpc.gitCredential,
+            runFiles: rpc,
+            storage
+          })
+
           const runAgentStep = agentStepExecutor({
             rootDir: layout.root,
             spending,
             sandbox: sandboxOf,
             heartbeat: heartbeatOf,
             harnessStarted: work =>
-              Effect.asVoid(heartbeat({ workUnitId: work.id, lease: leaseOf(work), harnessStarted: true })),
+              Effect.asVoid(rpc.heartbeat({ workUnitId: work.id, lease: leaseOf(work), harnessStarted: true })),
             gitCredentials: rpc.gitCredential,
             checkpoints: rpcStepCheckpoints(rpc, signals, storage),
             transcripts: (work, entries) => rpc.appendTranscript({ workUnitId: work.id, entries }),
             runnerScope: scope,
             holdConstraints: rpcHoldConstraints(rpc),
+            bringUpSurfaces: stepSurfaces(surfaces),
+            harnessRunning: work => stepProcessesBase.attemptRunning(input.runnerId, work.id),
             runAfterMerge: (work, worktree, command, args, setup) => {
               const sandbox = checkSandbox()
 
@@ -4103,67 +4205,77 @@ function startCanonicalHerdrRunnerCommand(input: {
                 sandbox === undefined
                   ? undefined
                   : { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts },
-                checkThreadBudget(appliedRunnerSettings(), hostResources().cores, hostResources().totalMemoryBytes),
+                computeThreadBudget(currentPools().compute, hostResources().cores),
                 hostDocker,
                 currentVerificationBudget(),
                 verificationSystemdScope
               )(work, worktree, command, args, setup)
             },
             runAgent: (work, worktree, session, steered, refused, launched) =>
-              Effect.flatMap(Clock.currentTimeMillis, now =>
-                agentBackend
-                  .execute({
-                    runnerId: input.runnerId,
-                    sharedRunner: !personal,
-                    attempt: runnerStepAttemptFromAgentStep(work),
-                    workspace: {
-                      path: worktree,
-                      ...(work.repoBinding?.pathPrefix === undefined
-                        ? undefined
-                        : { pathPrefix: work.repoBinding.pathPrefix })
-                    },
-                    launch: {
-                      ...agentLaunch(work.brief, work.stepCredential),
-                      session,
-                      ...(work.secrets === undefined ? undefined : { secrets: work.secrets }),
-                      ...(work.secretDestinations === undefined
-                        ? undefined
-                        : { secretDestinations: work.secretDestinations })
-                    },
-                    recordRefusal: refused,
-                    launched,
-                    revokedSecrets: heartbeatOf(work).pipe(Effect.map(state => state.revokedSecrets ?? [])),
-                    // An Agent that requires docker was offered only because this Runner advertises it.
-                    sandbox: {
-                      backend: work.sandbox ?? sandboxOf(work),
-                      policy: agentStepSandboxPolicy(work, input.apiUrl, runnerState)
-                    },
-                    // A write Step's Output waits for its push; the agent is done either way.
-                    settled: heartbeatOf(work).pipe(
-                      Effect.map(state => state.settled || state.outputSubmitted === true)
-                    ),
-                    ...agentStepExecutionLimit(work, now),
-                    steering: {
-                      ...signals.steers(work.id),
-                      report: (note, delivered) =>
-                        Effect.andThen(
-                          delivered ? steered(note) : Effect.void,
-                          rpc
-                            .reportSteer({ workUnitId: work.id, messageId: note.messageId, delivered })
-                            .pipe(Effect.catch(error => Effect.logWarning('runner_steer_report_failed', error.message)))
-                        )
-                    }
-                  })
-                  .pipe(
-                    Effect.map(outcome =>
-                      agentStepRunOutcome(outcome, {
-                        sandbox: work.sandbox ?? sandboxOf(work),
-                        lacksLoginSecret: lacksLoginSecret(work.brief.harness, work.secrets)
-                      })
-                    ),
-                    // A refusal holds no Harness: it says nothing about whether the Harness can run.
-                    Effect.catch(refusal => Effect.succeed({ status: 'failed' as const, summary: refusal.summary }))
-                  )
+              Effect.flatMap(
+                Effect.andThen(
+                  openWorkspacePackageCache(layout.cache, work.workspaceId).pipe(
+                    Effect.provideService(FileSystem.FileSystem, fs)
+                  ),
+                  Clock.currentTimeMillis
+                ),
+                now =>
+                  agentBackend
+                    .execute({
+                      runnerId: input.runnerId,
+                      sharedRunner: !personal,
+                      resourceClass: work.resourceClass,
+                      attempt: runnerStepAttemptFromAgentStep(work),
+                      workspace: {
+                        path: worktree,
+                        ...(work.repoBinding?.pathPrefix === undefined
+                          ? undefined
+                          : { pathPrefix: work.repoBinding.pathPrefix })
+                      },
+                      launch: {
+                        ...agentLaunch(work.brief, work.stepCredential),
+                        session,
+                        ...(work.secrets === undefined ? undefined : { secrets: work.secrets }),
+                        ...(work.secretDestinations === undefined
+                          ? undefined
+                          : { secretDestinations: work.secretDestinations })
+                      },
+                      recordRefusal: refused,
+                      launched,
+                      revokedSecrets: heartbeatOf(work).pipe(Effect.map(state => state.revokedSecrets ?? [])),
+                      // An Agent that requires docker was offered only because this Runner advertises it.
+                      sandbox: {
+                        backend: work.sandbox ?? sandboxOf(work),
+                        policy: agentStepSandboxPolicy(work, input.apiUrl, runnerState)
+                      },
+                      // A write Step's Output waits for its push; the agent is done either way.
+                      settled: heartbeatOf(work).pipe(
+                        Effect.map(state => state.settled || state.outputSubmitted === true)
+                      ),
+                      ...agentStepExecutionLimit(work, now),
+                      steering: {
+                        ...signals.steers(work.id),
+                        report: (note, delivered) =>
+                          Effect.andThen(
+                            delivered ? steered(note) : Effect.void,
+                            rpc
+                              .reportSteer({ workUnitId: work.id, messageId: note.messageId, delivered })
+                              .pipe(
+                                Effect.catch(error => Effect.logWarning('runner_steer_report_failed', error.message))
+                              )
+                          )
+                      }
+                    })
+                    .pipe(
+                      Effect.map(outcome =>
+                        agentStepRunOutcome(outcome, {
+                          sandbox: work.sandbox ?? sandboxOf(work),
+                          lacksLoginSecret: lacksLoginSecret(work.brief.harness, work.secrets)
+                        })
+                      ),
+                      // A refusal holds no Harness: it says nothing about whether the Harness can run.
+                      Effect.catch(refusal => Effect.succeed({ status: 'failed' as const, summary: refusal.summary }))
+                    )
               )
           })
 
@@ -4181,6 +4293,7 @@ function startCanonicalHerdrRunnerCommand(input: {
           )
 
           yield* Effect.forkScoped(removeLeftJobVolumesEvery(leftJobVolumesSweepInterval))
+          yield* Effect.forkScoped(removeAbandonedCheckPostgresEvery(checkPostgresSweepInterval))
           yield* removeOrphanedCheckPostgres
           // A Replica that crashed and restarted at once still looks live at start, so sweep again once it is stale.
           yield* removeOrphanedCheckPostgres.pipe(
@@ -4212,7 +4325,6 @@ function startCanonicalHerdrRunnerCommand(input: {
 
           const runVerification = (work: VerificationWorkUnit) => {
             const sandbox = checkSandbox()
-            const permitted = work.isolated === true ? verifications.isolated : verifications.shared
 
             const execution = verificationExecutor({
               rootDir: layout.root,
@@ -4225,15 +4337,12 @@ function startCanonicalHerdrRunnerCommand(input: {
               postgres: dockerCheckPostgres(input.runnerId, replica.id, inSlice),
               ...(checkDocker === undefined ? undefined : { docker: checkDocker }),
               runsDeployScripts: personal,
-              threadBudget: checkThreadBudget(
-                appliedRunnerSettings(),
-                hostResources().cores,
-                hostResources().totalMemoryBytes
-              ),
+              threadBudget: computeThreadBudget(currentPools().compute, hostResources().cores),
               budget: currentVerificationBudget(),
               systemdScope: verificationSystemdScope,
               hostDocker,
               checksUnderWay,
+              reapProcesses,
               checkHistory,
               revokedSecrets: (unit, secrets) =>
                 rpc
@@ -4244,69 +4353,75 @@ function startCanonicalHerdrRunnerCommand(input: {
                 : { sandbox: { ...sandbox, apiUrl: input.apiUrl, hosts: live.settings.checkHosts } })
             })(work)
 
-            return permitted(
-              withVerificationEnvironment(work, { machine, running: Effect.succeed(runningWork) })(execution)
-            )
+            return runInClass(
+              permits,
+              work.resourceClass
+            )(withVerificationEnvironment(work, { machine, running: Effect.succeed(runningWork) })(execution))
           }
+
+          const claims = claimWatch(signals.generation)
 
           const control = (capacitySlot: string): RunnerReplicaControl => {
             return {
               claim: (idempotencyKey, options) =>
                 Effect.suspend(() => {
-                  // Memory pressure holds every new claim; CPU contention only throttles Verifications.
+                  // Memory pressure holds every new claim; CPU contention only throttles compute work.
                   if (!updater.claiming() || diskLow || pressureMonitor.current().memorySaturated)
                     return Effect.succeed({})
                   claimsInFlight += 1
 
-                  return rpc
-                    .claim({
-                      ...options,
-                      ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
-                      runnerReplicaId: replica.id,
-                      capacitySlot,
-                      idempotencyKey: `${replica.id}:${idempotencyKey}`
-                    })
+                  return claims
+                    .watch(
+                      options,
+                      loggedClaim(
+                        capacitySlot,
+                        rpc.claim({
+                          ...options,
+                          ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
+                          runnerReplicaId: replica.id,
+                          capacitySlot,
+                          idempotencyKey: `${replica.id}:${idempotencyKey}`
+                        })
+                      )
+                    )
                     .pipe(
                       Effect.tap(result =>
                         Effect.sync(() => {
-                          if (result.workUnit !== undefined) {
-                            activeSlots.add(capacitySlot)
-
-                            if (holdsUpdateDrain(result.workUnit)) activeCheckSlots.add(capacitySlot)
-                          }
+                          if (result.workUnit !== undefined)
+                            activeWork.set(result.workUnit.lease.leaseId, result.workUnit)
                         })
                       ),
                       Effect.ensuring(Effect.sync(() => (claimsInFlight -= 1))),
                       Effect.tapError(onProtocolRefusal)
                     )
                 }),
-              finished: () =>
-                Effect.sync(() => {
-                  activeSlots.delete(capacitySlot)
-                  activeCheckSlots.delete(capacitySlot)
-                }),
+              finished: (_workUnitId, leaseId) => Effect.sync(() => void activeWork.delete(leaseId)),
               heartbeatReplica: () =>
-                Effect.flatMap(Effect.all([stepProcesses.problems, diskProblems]), ([unreaped, disk]) =>
-                  controlPlane.client.heartbeatRunner(input.runnerId, {
-                    ...reported,
-                    problems: [
-                      ...problemsNow(),
-                      ...updater.problems(),
-                      ...unreaped,
-                      ...disk,
-                      ...hostPressureProblems(pressureMonitor.current(), currentVerificationCap())
-                    ],
-                    capabilities: capabilitiesNow(),
-                    labels: runner.labels,
-                    ...appliedSettingsReport(),
-                    ...updateDrainReport(updater.updateDrain())
-                  })
+                Effect.flatMap(
+                  Effect.all([stepProcesses.problems, diskProblems, claims.problems]),
+                  ([unreaped, disk, stalled]) =>
+                    controlPlane.client.heartbeatRunner(input.runnerId, {
+                      ...reported,
+                      runnerReplicaId: replica.id,
+                      problems: [
+                        ...problemsNow(),
+                        ...updater.problems(),
+                        ...unreaped,
+                        ...disk,
+                        ...stalled.map(problem => ({ ...problem, runnerReplicaId: replica.id })),
+                        ...hostPressureProblems(pressureMonitor.current(), currentPools().compute)
+                      ],
+                      capabilities: capabilitiesNow(),
+                      labels: runner.labels,
+                      ...appliedSettingsReport(),
+                      ...updateDrainReport(updater.updateDrain())
+                    })
                 ).pipe(
-                  Effect.tap(followReleaseChannel),
-                  Effect.flatMap(heartbeat => applySettings(heartbeat.settings, heartbeat.explicitSettings)),
+                  Effect.tap(followUpdateSettings),
+                  Effect.flatMap(heartbeat => applySettings(heartbeat.settings)),
                   Effect.flatMap(() => {
-                    const capacity = live.settings.concurrency
-                    // Kitman offers a degraded replica no Verification, so an overloaded CPU alone leaves it healthy.
+                    const capacity = poolsOf(live.settings)
+                    // Kitman offers a degraded replica no compute work, so an overloaded CPU alone leaves it healthy.
                     const degraded = pressureMonitor.current().memorySaturated
 
                     return controlPlane.client
@@ -4316,15 +4431,27 @@ function startCanonicalHerdrRunnerCommand(input: {
                           updater.claiming() && !diskLow && !pressureMonitor.current().memorySaturated
                             ? 'accepting'
                             : 'draining',
-                        capacity: { maxConcurrentRuns: capacity },
-                        telemetry: { activeWorkUnits: activeSlots.size }
+                        capacity: capacityOf(capacity),
+                        telemetry: {
+                          activeWorkUnits: [...activeWork.values()].filter(work => runningKindOf(work) !== 'resolve')
+                            .length
+                        }
                       })
-                      .pipe(Effect.andThen(Effect.sync(() => (replicaCapacity = capacity))))
+                      .pipe(
+                        Effect.andThen(
+                          Effect.suspend(() => {
+                            const raised = capacity.compute > replicaCapacity.compute
+                            replicaCapacity = capacity
+
+                            return raised ? permits.notify : Effect.void
+                          })
+                        )
+                      )
                   }),
                   // Kitman refuses this only for a protocol that may not finish held work, and sends no update signal then.
                   Effect.tapError(onProtocolRefusal)
                 ),
-              heartbeatWork: (workUnitId, lease) => heartbeat({ workUnitId, lease }),
+              heartbeatWork: (workUnitId, lease) => rpc.heartbeat({ workUnitId, lease }),
               complete: completion => rpc.complete(completion),
               release: (workUnitId, lease, crashed, tokens, ranModel) =>
                 rpc.release({
@@ -4333,7 +4460,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                   ...(crashed === undefined ? undefined : { crashed }),
                   ...(tokens === undefined ? undefined : { tokens }),
                   ...(ranModel === undefined ? undefined : { ranModel })
-                })
+                }),
+              releaseUnstarted: (workUnitId, lease) => rpc.release({ workUnitId, lease, unstarted: true })
             }
           }
 
@@ -4344,7 +4472,10 @@ function startCanonicalHerdrRunnerCommand(input: {
               case 'agent_step':
                 return updater
                   .handsOver(
-                    verifications.shared(
+                    runInClass(
+                      permits,
+                      work.resourceClass
+                    )(
                       Effect.suspend(() => {
                         stepSandboxes.set(work.id, live.sandbox)
 
@@ -4358,6 +4489,10 @@ function startCanonicalHerdrRunnerCommand(input: {
                     Effect.provideContext(platform),
                     failedWhenUnrun('agent Step')
                   )
+              case 'capture':
+                return updater
+                  .handsOver(runInClass(permits, 'io')(runCapture(work)))
+                  .pipe(Effect.provide(Compression.layer), Effect.provideContext(platform), failedWhenUnrun('capture'))
               case 'verification':
                 return runVerification(work).pipe(
                   Effect.provideContext(platform),
@@ -4374,15 +4509,16 @@ function startCanonicalHerdrRunnerCommand(input: {
           }
 
           const supervised = superviseReplica({
-            concurrency: Effect.sync(() => appliedRunnerSettings().concurrency),
-            verifications,
+            concurrency: Effect.sync(currentPools),
+            permits,
+            resolvesBesideSlots: true,
             control,
             executor: {
               execute: work =>
                 Effect.acquireUseRelease(
                   Effect.sync(() => {
                     reapedAttempts.delete(work.id)
-                    runningWork.set(work.id, work.kind)
+                    runningWork.set(work.id, { kind: runningKindOf(work), resourceClass: resourceClassOf(work) })
                     activeRunCounts.set(work.runId, (activeRunCounts.get(work.runId) ?? 0) + 1)
                   }),
                   () => executeWork(work),
@@ -4416,10 +4552,12 @@ function startCanonicalHerdrRunnerCommand(input: {
               reap: work =>
                 work.kind === 'orchestration'
                   ? Effect.void
-                  : Effect.suspend(() =>
-                      reapedAttempts.delete(work.id)
-                        ? Effect.void
-                        : Effect.asVoid(stepProcessesBase.reapAttempt(input.runnerId, work.id))
+                  : Effect.suspend(() => (reapedAttempts.delete(work.id) ? Effect.void : reapProcesses(work.id))).pipe(
+                      Effect.andThen(
+                        work.kind === 'capture' || (work.kind === 'agent_step' && work.surfaces !== undefined)
+                          ? reapProcesses(surfacesWorkUnitId(work.id))
+                          : Effect.void
+                      )
                     ),
               checksRunning: work => checksRunning(work.id)
             },
@@ -5771,10 +5909,10 @@ const displayGlyphs: Record<RunDisplayState, string> = {
   partial: '◑'
 }
 
-const runListLine = (item: RunListItem) =>
+const runListLine = (item: RunListItem | GraphlessRunListItem) =>
   [
     `${runDisplayLabels[item.display.state]}${item.display.retried ? ' · Retried' : ''}`,
-    item.miniGraph.map(state => displayGlyphs[state]).join(''),
+    'miniGraph' in item ? item.miniGraph.map(state => displayGlyphs[state]).join('') : '',
     item.task === undefined ? item.loop.title : `${item.task.key} ${item.task.title}`,
     item.display.summary === undefined ? '' : listedSummary(item.display.summary),
     item.run.id
@@ -6264,13 +6402,14 @@ function runCommand(args: readonly string[]): CliEffect {
     }
 
     if (command.action === 'list') {
-      const { team, loop, states, limit } = command.flags
+      const { team, loop, states, limit, noGraph } = command.flags
 
       const listed = yield* client.listRuns(yield* activeWorkspaceId(command.flags), {
         ...(team === undefined ? undefined : { teamId: team }),
         ...(loop === undefined ? undefined : { loop }),
         ...(states === undefined ? undefined : { states }),
-        ...(limit === undefined ? undefined : { limit })
+        ...(limit === undefined ? undefined : { limit }),
+        ...(noGraph === true ? { graph: false } : undefined)
       })
 
       return yield* print(listed, value => (value.items.length === 0 ? ['No Runs'] : value.items.map(runListLine)))
@@ -6662,6 +6801,8 @@ const currentRepoBinding = (client: Effect.Success<ReturnType<typeof loopClientF
 
 const loadVerify = Effect.promise(() => import('./verify'))
 
+const loadSurface = Effect.promise(() => import('./surface'))
+
 function verifyCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
     if (args[1] === 'run')
@@ -6978,7 +7119,7 @@ const changeRequestText = (changeRequest: Effect.Success<ReturnType<typeof chang
     ...(changeRequest.taskIds.length === 0 ? [] : [`Tasks:     ${changeRequest.taskIds.join(', ')}`])
   ].join('\n')
 
-/** A person's review of a ChangeRequest's head: an approval is what readiness and a waiting Shepherd need. */
+/** A person's review of a ChangeRequest's head: an approval is what readiness and a waiting Conductor need. */
 function changeRequestCommand(args: readonly string[]): CliEffect {
   return Effect.gen(function* () {
     const command = parseCommand(args)
@@ -7005,7 +7146,7 @@ function changeRequestCommand(args: readonly string[]): CliEffect {
       if (command.flags.json) return yield* printJson(through)
 
       return yield* Console.log(
-        `Letting ${named.title} through ${through.resource}: its Shepherd takes the turn, which stays held for every other Run`
+        `Letting ${named.title} through ${through.resource}: its Conductor takes the turn, which stays held for every other Run`
       )
     }
 
@@ -7786,6 +7927,12 @@ function runnerOwnershipFromCommand(command: ParsedCommand, required: boolean): 
   throw new Error('--scope-type must be workspace, team, or personal')
 }
 
+/** How many slots a replica reports for each pool. */
+const capacityOf = (pools: Readonly<Record<ResourcePool, number>>) => ({
+  ioConcurrency: pools.io,
+  computeConcurrency: pools.compute
+})
+
 export function loopRunnerCapabilities(): RunnerCapabilities {
   const capabilities = defaultRunnerCapabilities()
   const bunVersion = process.versions.bun
@@ -7793,7 +7940,7 @@ export function loopRunnerCapabilities(): RunnerCapabilities {
   return {
     ...capabilities,
     bun: { available: true, ...(bunVersion === undefined ? undefined : { version: bunVersion }) },
-    resourceLimits: { maxConcurrentRuns: 1 }
+    resourceLimits: { ioConcurrency: 1, computeConcurrency: 1 }
   }
 }
 
@@ -8059,6 +8206,12 @@ function repoBindingCredentialRefLabel(ref: RepoBindingCredentialRef) {
   return `runner-secret:${ref.runnerSecretName}:${ref.providerType}`
 }
 
+/** Runners as a read returned them: `--json` carries each projected status whole, for a program to read. */
+const printRunners = (runners: readonly ProjectedRunner[], json?: boolean) =>
+  json
+    ? printJson({ items: runners.map(runner => ({ ...runnerRow(runner), projectedStatus: runner.projectedStatus })) })
+    : printRows(runners.map(runnerRow))
+
 function runnerRow(runner: Runner) {
   const ownership = runner.ownership
   let effectiveTeamAccess: string
@@ -8143,7 +8296,8 @@ function replicaRow(replica: RunnerReplica) {
     health: replica.healthStatus,
     drain: replica.drainState,
     activeWorkUnits: replica.telemetry.activeWorkUnits,
-    capacity: replica.capacity.maxConcurrentRuns,
+    ioSlots: replica.capacity.ioConcurrency,
+    computeSlots: replica.capacity.computeConcurrency,
     updatedAt: replica.updatedAt
   }
 }
@@ -8167,7 +8321,8 @@ function runnerDoctorRow(runner: Runner) {
     unavailableSandboxes: (runner.capabilities.sandboxUnavailable ?? [])
       .map(entry => `${entry.backend}: ${entry.missing.join(', ')}`)
       .join('; '),
-    maxConcurrentRuns: runner.capabilities.resourceLimits?.maxConcurrentRuns
+    ioSlots: runner.capabilities.resourceLimits?.ioConcurrency,
+    computeSlots: runner.capabilities.resourceLimits?.computeConcurrency
   }
 }
 

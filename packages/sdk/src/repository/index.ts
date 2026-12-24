@@ -1,15 +1,14 @@
-import type { RepositoryConfig } from './schema'
+import type { RepositoryConfigFile } from './schema'
 
 export type {
   RepositoryCheck,
   RepositoryCommand,
-  RepositoryCommandsConfig,
-  RepositoryConfig,
+  RepositoryConfigFile,
   RepositoryProfile,
-  RepositoryStartCommand
+  RepositorySurface
 } from './schema'
 
 export { reservedCommandNames } from './schema'
 
 /** Describes a repository to Kitman, as the default export of its `kitman.config.ts`. */
-export const defineRepository = (config: RepositoryConfig): RepositoryConfig => config
+export const defineRepository = (config: RepositoryConfigFile): RepositoryConfigFile => config

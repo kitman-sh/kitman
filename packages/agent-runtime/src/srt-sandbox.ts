@@ -173,8 +173,18 @@ export const srtStepArgv = (
   srtStepCommand: SrtCommand,
   settingsFile: string,
   registryFile: string,
-  argv: readonly string[]
-): SrtCommand => [...srtStepCommand, '--settings', settingsFile, '--secrets', registryFile, '--', ...argv]
+  argv: readonly string[],
+  unopenedHosts: readonly string[] = []
+): SrtCommand => [
+  ...srtStepCommand,
+  '--settings',
+  settingsFile,
+  '--secrets',
+  registryFile,
+  ...(unopenedHosts.length === 0 ? [] : ['--unopened', unopenedHosts.join(',')]),
+  '--',
+  ...argv
+]
 
 export const srtArgv = (srtCommand: SrtCommand, settingsFile: string, argv: readonly string[]): SrtCommand => [
   ...srtCommand,

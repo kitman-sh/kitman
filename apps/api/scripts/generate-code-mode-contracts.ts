@@ -281,6 +281,13 @@ function sdkBooleanFields(file: typeof source) {
   return found
 }
 
+/** The boolean fields of an SDK type alias, or of each alias an intersection such as `A & B` names. */
+function booleanFieldsOf(type: string): ReadonlySet<string> | undefined {
+  const parts = type.split('&').map(part => booleanFields.get(part.trim()))
+
+  return parts.includes(undefined) ? undefined : new Set(parts.flatMap(part => [...(part ?? [])]))
+}
+
 function stringLiteral(node: Argument | undefined) {
   return node?.type === 'Literal' && RuntimeType.isString(node.value) ? node.value : undefined
 }
@@ -433,7 +440,7 @@ function decodedQueryField(field: OpenApiObject, method: string, name: string) {
 /** `query` as the SDK method takes it: a flag, text on the wire, is the boolean the method's options declare. */
 function decodedQuery(query: OpenApiObject, method: string, name: string) {
   const type = parameterTypes.get(method)?.get(name)
-  const booleans = type === undefined ? undefined : booleanFields.get(type)
+  const booleans = type === undefined ? undefined : booleanFieldsOf(type)
   const fields = isRecord(query.properties) ? query.properties : {}
 
   return {

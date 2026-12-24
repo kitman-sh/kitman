@@ -27,6 +27,37 @@ const baseInput = () => ({
 })
 
 describe('assembleContextPack', () => {
+  test('lists evidence by id and caption within a budget, and counts the files it leaves out', () => {
+    const files = Array.from({ length: 200 }, (_, index) => ({ id: `file-${index}`, caption: 'x'.repeat(1_000) }))
+    const { contentMarkdown } = assembleContextPack({ ...baseInput(), evidence: { files } })
+    const listed = contentMarkdown.match(/^- file-\d+: x+$/gmu) ?? []
+
+    expect(contentMarkdown).toContain(`- file-0: ${'x'.repeat(1_000)}`)
+    expect(listed.length).toBeGreaterThan(0)
+    expect(listed.length).toBeLessThan(files.length)
+    expect(contentMarkdown).toContain(`- ${files.length - listed.length} more evidence files are not listed.`)
+  })
+
+  test('lists only the evidence a nearly full pack has room for, down to its count', () => {
+    const files = Array.from({ length: 20 }, (_, index) => ({ id: `file-${index}`, caption: 'x'.repeat(1_000) }))
+    const base = assembleContextPack(baseInput()).contentMarkdown.length
+
+    const packWith = (room: number) =>
+      assembleContextPack({ ...baseInput(), evidence: { files }, maxMarkdownChars: base + room }).contentMarkdown
+
+    const tight = packWith(2_500)
+
+    expect(tight.length).toBeLessThanOrEqual(base + 2_500)
+    expect(tight.match(/^- file-\d+: x+$/gmu)).toHaveLength(2)
+    expect(tight).toContain('- 18 more evidence files are not listed.')
+
+    const full = packWith(500)
+
+    expect(full).toContain('## Evidence\nThis Task keeps 20 evidence files from the Run that filed it.')
+    expect(full).not.toContain('file-0')
+    expect(full).not.toContain('Transcript')
+  })
+
   test('renders base template sections, mode output, and empty placeholders', () => {
     const result = assembleContextPack({ ...baseInput(), mode: 'planning' })
 

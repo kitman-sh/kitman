@@ -2,7 +2,7 @@ import { journalSuccess } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { currentDate, parseDate } from '@kitman/core/time'
 import type { JsonValue } from '@kitman/core/runtime-type'
-import { changeRequests, events, runEventWaits, runs, type EventWaitAlternative } from '@kitman/db'
+import { changeRequests, events, runEventWaits, type EventWaitAlternative } from '@kitman/db'
 import { and, desc, eq, gte, isNull, or, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { eventSeenIn } from '../event-audience'
@@ -10,7 +10,7 @@ import { awaitsPersonApproval, closedEvent, filterMatches, lockLeasedEventWaits 
 import { notifyAwaitingApproval } from '../notifications'
 import { settleDeferred, type Transaction } from '../program-journal'
 import { steeredEvent, steeredSince, steerQueuedSince } from '../steering'
-import { type ProgramLease, type StoreContext, requireLease } from './shared'
+import { type ProgramLease, type StoreContext, requireRunLease } from './shared'
 
 export interface EventWaitsStore {
   /**
@@ -36,6 +36,9 @@ export interface EventWaitsStore {
     }
   ) => Effect.Effect<void, Error>
 }
+
+/** A pipeline ended on a branch with no ChangeRequest; a wait with `since` finds one received while it was not waiting. */
+const branchPipelineEvent = 'branch.pipeline'
 
 /** Events that report a ChangeRequest's current state, so the latest one still holds when a wait starts. */
 const stateEvents = new Set(['change_request.pipeline', 'change_request.approval', 'change_request.mergeable'])
@@ -188,11 +191,7 @@ export const eventWaitsStore = ({ db, noticed }: StoreContext): EventWaitsStore 
       .transaction(tx =>
         Effect.gen(function* () {
           yield* lockLeasedEventWaits(tx, lease.workUnitId)
-          const unit = yield* requireLease(tx, lease)
-
-          const [run] = yield* tx.select().from(runs).where(eq(runs.id, unit.runId)).limit(1)
-
-          if (run === undefined) return
+          const { run, unit } = yield* requireRunLease(tx, lease)
 
           const inserted = yield* tx
             .insert(runEventWaits)
@@ -213,7 +212,7 @@ export const eventWaitsStore = ({ db, noticed }: StoreContext): EventWaitsStore 
 
           let found: { readonly id?: string; readonly type: string; readonly data: JsonValue } | undefined
 
-          if (wait.event.startsWith('change_request.')) {
+          if (wait.event.startsWith('change_request.') || wait.event === branchPipelineEvent) {
             const watches: readonly Watch[] = [
               wait,
               ...(wait.or ?? []).flatMap(other =>

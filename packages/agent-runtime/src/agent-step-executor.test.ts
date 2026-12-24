@@ -21,6 +21,7 @@ import * as FileSystem from 'effect/FileSystem'
 import * as HttpClient from 'effect/http/HttpClient'
 import * as HttpClientResponse from 'effect/http/HttpClientResponse'
 import * as Logger from 'effect/Logger'
+import * as Option from 'effect/Option'
 import * as Predicate from 'effect/Predicate'
 import * as Queue from 'effect/Queue'
 import * as Schedule from 'effect/Schedule'
@@ -52,7 +53,7 @@ import { spawn } from 'node:child_process'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { findSession, packStampedSession } from './harness-sessions'
+import { conversationSessionName, findSession, packConversation, packStampedSession } from './harness-sessions'
 import { workspaceRetention } from './workspace-retention'
 
 const services = Layer.merge(BunServices.layer, Compression.layer)
@@ -164,6 +165,8 @@ const flakyHttpForge = (origin: string, down?: (advertisements: number) => boole
 
 const work = (origin: string, overrides: Partial<AgentStepWorkUnit> = {}): AgentStepWorkUnit => ({
   kind: 'agent_step',
+  resourceClass: 'io',
+  workspaceId: 'workspace-1',
   id: 'attempt-1',
   teamId: 'team-1',
   runId: 'run-1',
@@ -799,7 +802,8 @@ describe('agentStepExecutor', () => {
             [
               "Kitman's merge of `origin/main`: it conflicts, and the merge stays open until you answer.",
               '- README.md: it holds conflict markers.',
-              'Answer merged and Kitman commits these files as you leave them, a file you deleted as deleted; answer conflict and Kitman aborts the merge.'
+              'Answer merged and Kitman commits these files as you leave them, a file you deleted as deleted; answer conflict and Kitman aborts the merge.',
+              "Change outside the conflicts only what settling them needs, such as an import, and reformat nothing: Kitman aborts a merge that reformats a line git merged. Format only with the repository's own formatter."
             ].join('\n')
           ]
         ])
@@ -877,6 +881,246 @@ describe('agentStepExecutor', () => {
 
     const branchAt = (origin: string) =>
       Effect.map(runCommand('git', ['-C', origin, 'rev-parse', 'refs/heads/kitman/run/run-1']), out => out.trim())
+
+    /** A Run's branch and `main` change one line of an oxfmt file each, and the agent settles the catch-up's conflict. */
+    const oxfmtCatchUp = (
+      resolve: (merged: string) => string,
+      rewrites: Readonly<Record<string, string>> = {},
+      onMain: { readonly target?: readonly string[]; readonly attributes?: string; readonly file?: string } = {}
+    ) =>
+      Effect.gen(function* () {
+        const appFile = onMain.file ?? 'src/app.ts'
+        const fs = yield* FileSystem.FileSystem
+        const origin = yield* forge
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+        const elsewhere = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-elsewhere-' })
+
+        const git = (...args: string[]) =>
+          runCommand('git', ['-C', elsewhere, '-c', 'user.name=Else', '-c', 'user.email=else@example.test', ...args])
+
+        const pushToMain = (files: Readonly<Record<string, string>>, message: string) =>
+          Effect.gen(function* () {
+            for (const [name, content] of Object.entries(files))
+              yield* fs.writeFileString(`${elsewhere}/${name}`, content)
+
+            yield* git('add', '--all')
+            yield* git('commit', '--quiet', '-m', message)
+            yield* git('push', '--quiet', 'origin', 'main')
+          })
+
+        yield* runCommand('git', ['clone', '--quiet', origin, elsewhere])
+        yield* fs.makeDirectory(`${elsewhere}/src`)
+        yield* pushToMain(
+          {
+            '.oxfmtrc.json': encodeJsonStringSync({
+              printWidth: 120,
+              singleQuote: true,
+              semi: false,
+              trailingComma: 'none'
+            }),
+            [appFile]: oxfmtLines('base').join('\n'),
+            'src/greet.ts': greetLines.join('\n'),
+            'src/attempt.ts': attemptLines.join('\n'),
+            ...(onMain.attributes === undefined ? undefined : { '.gitattributes': onMain.attributes })
+          },
+          'oxfmt app'
+        )
+
+        const built = yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.succeed(submitted),
+          runAgent: (_work, worktree) =>
+            fs
+              .writeFileString(`${worktree}/${appFile}`, oxfmtLines('build').join('\n'))
+              .pipe(Effect.as({ status: 'finished' as const }))
+        })(work(origin))
+
+        if (built.status !== 'completed' || built.revision === undefined) return yield* Effect.die('no revision')
+
+        yield* pushToMain({ [appFile]: (onMain.target ?? oxfmtLines('target')).join('\n') }, 'main moves on')
+
+        const result = yield* agentStepExecutor({
+          rootDir,
+          heartbeat: () => Effect.succeed(answeredMerged),
+          runAgent: (_work, worktree) =>
+            Effect.gen(function* () {
+              const merged = yield* fs.readFileString(`${worktree}/${appFile}`)
+
+              expect(merged.includes('<<<<<<< ')).toBe(onMain.attributes === undefined)
+              yield* fs.writeFileString(`${worktree}/${appFile}`, resolve(merged))
+
+              for (const [name, content] of Object.entries(rewrites))
+                yield* fs.writeFileString(`${worktree}/${name}`, content)
+
+              return { status: 'finished' as const }
+            })
+        })(mergeStep(origin, built.revision))
+
+        const pushed = yield* runCommand('git', ['-C', origin, 'show', `${yield* branchAt(origin)}:${appFile}`])
+
+        return { result, pushed, origin }
+      })
+
+    const oxfmtLines = (version: string) => [
+      "export const greet = (name: string) => 'Hello, ' + name",
+      '',
+      "export const settings = { retries: 3, timeoutMs: 5_000, backoff: 'exponential', label: 'catch-up merge example' }",
+      '',
+      `export const version = '${version}'`,
+      ''
+    ]
+
+    const greetLines = ["export const greet = (name: string) => 'Hello, ' + name", '']
+
+    const attemptLines = [
+      'export const attempt = Effect.gen(function* () {',
+      '  const ready = yield* prepare()',
+      '',
+      '  return ready',
+      '})',
+      ''
+    ]
+
+    const settleVersion = (marked: string) =>
+      marked.replace(/<<<<<<< [^\n]*\n[\s\S]*?>>>>>>> [^\n]*\n/, "export const version = 'build and target'\n")
+
+    const outsideConflict = (lines: readonly string[]) => lines.filter(line => !line.includes('version'))
+
+    it.effect(
+      'fails a catch-up in an oxfmt repository whose conflict resolution reformats lines outside the conflict',
+      () =>
+        Effect.gen(function* () {
+          // What the agent of KIT-936 did: it settled the one conflicting line and ran a default Prettier over the file.
+          const prettierFormatted = [
+            'export const greet = (name: string) => "Hello, " + name;',
+            '',
+            'export const settings = {',
+            '  retries: 3,',
+            '  timeoutMs: 5_000,',
+            '  backoff: "exponential",',
+            '  label: "catch-up merge example",',
+            '};',
+            '',
+            'export const version = "build and target";',
+            ''
+          ].join('\n')
+
+          const { result, pushed } = yield* oxfmtCatchUp(() => prettierFormatted)
+
+          expect(result).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('src/app.ts') })
+          expect(outsideConflict(pushed.split('\n'))).toEqual(outsideConflict(oxfmtLines('base')))
+        }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('fails a catch-up that reformats a conflicted file whose name holds a tab', () =>
+      Effect.gen(function* () {
+        const { result } = yield* oxfmtCatchUp(
+          marked => settleVersion(marked).replace("'Hello, ' + name", '"Hello, " + name;'),
+          {},
+          { file: 'src/app\tcopy.ts' }
+        )
+
+        expect(result).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('app\tcopy.ts') })
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('keeps the oxfmt formatting of a file whose catch-up conflict is settled in its conflicting lines', () =>
+      Effect.gen(function* () {
+        const { result, pushed } = yield* oxfmtCatchUp(settleVersion)
+
+        expect(result).toMatchObject({ status: 'completed' })
+        expect(pushed).toBe(
+          oxfmtLines('base')
+            .map(line => (line.includes('version') ? "export const version = 'build and target'" : line))
+            .join('\n')
+        )
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('fails a catch-up whose agent reformats a file git merged cleanly while settling a conflict', () =>
+      Effect.gen(function* () {
+        const { result } = yield* oxfmtCatchUp(settleVersion, {
+          'src/greet.ts': ['export const greet = (name: string) => "Hello, " + name;', ''].join('\n')
+        })
+
+        expect(result).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('src/greet.ts') })
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('commits code a resolution changes outside the conflict, and reports it as rewritten for review', () =>
+      Effect.gen(function* () {
+        const greeted = (marked: string) =>
+          settleVersion(marked).replace(
+            'export const greet = (name: string)',
+            "export const greet = (name: string, title = '')"
+          )
+
+        const { result, pushed } = yield* oxfmtCatchUp(greeted, {
+          'src/greet.ts': [
+            "export const greet = (name: string) => 'Hello, ' + name",
+            "export const wave = 'o/'",
+            ''
+          ].join('\n')
+        })
+
+        expect(result).toMatchObject({ status: 'completed', catchUp: { rewritten: ['src/greet.ts'] } })
+        expect(pushed).toContain("export const greet = (name: string, title = '')")
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('commits lines git merged that oxfmt lays out again around an edit the resolution needs', () =>
+      Effect.gen(function* () {
+        // The edit nests the body in a new function, so oxfmt indents the lines git merged one level deeper.
+        const nested = [
+          "export const attempt = (how: 'offered' | 'required') =>",
+          '  Effect.gen(function* () {',
+          '    const ready = yield* prepare(how)',
+          '',
+          '    return ready',
+          '  })',
+          ''
+        ].join('\n')
+
+        const { result, origin } = yield* oxfmtCatchUp(settleVersion, { 'src/attempt.ts': nested })
+
+        expect(result).toMatchObject({ status: 'completed', catchUp: { rewritten: ['src/attempt.ts'] } })
+        expect(yield* runCommand('git', ['-C', origin, 'show', `${yield* branchAt(origin)}:src/attempt.ts`])).toBe(
+          nested
+        )
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect("commits a file git could not merge settled as the target's, though it is laid out otherwise", () =>
+      Effect.gen(function* () {
+        const target = oxfmtLines('target').map(line =>
+          line.startsWith('export const greet') ? line.replaceAll("'", '"') : line
+        )
+
+        const { result, pushed } = yield* oxfmtCatchUp(
+          () => target.join('\n'),
+          {},
+          {
+            target,
+            attributes: 'src/app.ts -merge\n'
+          }
+        )
+
+        expect(result).toMatchObject({ status: 'completed' })
+        expect(pushed).toBe(target.join('\n'))
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
+
+    it.effect('fails a catch-up whose agent reformats a file git could not merge', () =>
+      Effect.gen(function* () {
+        const { result } = yield* oxfmtCatchUp(
+          merged => merged.replace("'Hello, ' + name", '"Hello, " + name;'),
+          {},
+          { attributes: 'src/app.ts -merge\n' }
+        )
+
+        expect(result).toMatchObject({ status: 'failed', failureSummary: expect.stringContaining('src/app.ts') })
+      }).pipe(Effect.scoped, Effect.provide(services))
+    )
 
     it.effect('aborts the merge when the agent answers conflict, so the branch is as it was', () =>
       Effect.gen(function* () {
@@ -995,7 +1239,8 @@ describe('agentStepExecutor', () => {
                 "Kitman's merge of `origin/main`: it conflicts, and the merge stays open until you answer.",
                 "- README.md: the target deleted it and this branch changed it; this branch's version is in place.",
                 "- logo.bin: git could not mark it, and this branch's version is in place.",
-                'Answer merged and Kitman commits these files as you leave them, a file you deleted as deleted; answer conflict and Kitman aborts the merge.'
+                'Answer merged and Kitman commits these files as you leave them, a file you deleted as deleted; answer conflict and Kitman aborts the merge.',
+                "Change outside the conflicts only what settling them needs, such as an import, and reformat nothing: Kitman aborts a merge that reformats a line git merged. Format only with the repository's own formatter."
               ].join('\n')
             ]
           ])
@@ -3100,9 +3345,9 @@ describe('agentStepExecutor', () => {
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 
-  it.live("hears an update while a settled Run's checkouts are still being dropped", () =>
+  it.live("hears a requested update while a settled Run's checkouts are still being dropped", () =>
     Effect.gen(function* () {
-      const offered = yield* Deferred.make<string>()
+      const offered = yield* Deferred.make<{ version: string; now: boolean; requested: boolean }>()
 
       // SAFETY: test doubles; listening reads only these.
       const checkouts = {
@@ -3119,7 +3364,7 @@ describe('agentStepExecutor', () => {
           Effect.andThen(
             Effect.andThen(
               onSignal(RunSettled.make({ runId: 'run-2' })),
-              onSignal(UpdateAvailable.make({ version: '2.0.0' }))
+              onSignal(UpdateAvailable.make({ version: '2.0.0', requested: true }))
             ),
             Effect.never
           )
@@ -3132,11 +3377,15 @@ describe('agentStepExecutor', () => {
           signals: yield* makeReplicaSignals,
           checkouts,
           reconnectAfter: '1 millis',
-          update: version => Deferred.succeed(offered, version).pipe(Effect.asVoid)
+          update: (version, options) => Deferred.succeed(offered, { version, ...options }).pipe(Effect.asVoid)
         })
       )
 
-      expect(yield* Deferred.await(offered).pipe(Effect.timeout('5 seconds'))).toBe('2.0.0')
+      expect(yield* Deferred.await(offered).pipe(Effect.timeout('5 seconds'))).toEqual({
+        version: '2.0.0',
+        now: false,
+        requested: true
+      })
       yield* Fiber.interrupt(listening)
     }).pipe(Effect.scoped, Effect.provide(services))
   )
@@ -3388,7 +3637,8 @@ describe('agentStepExecutor', () => {
         Effect.andThen(
           Effect.sync(() => packs++),
           packStampedSession(file)
-        )
+        ),
+      conversation: packConversation
     }
 
     return { checkpoints, saved, checkpointed, sessionFiles, found, packs: () => packs }
@@ -3718,6 +3968,178 @@ describe('agentStepExecutor', () => {
       })(work(origin, { id: 'attempt-2', attempt: 2 }))
 
       expect(started).toEqual([{ plan: 'part 1\n', transcript: undefined, restored: true }])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('resumes a retried Antigravity Step from the conversation its stopped Harness left', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints, saved, sessionUpdate } = yield* kitman
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const conversation = '0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b'
+      const antigravity = { brief: { ...work(origin).brief, harness: 'antigravity' } }
+      const cli = (home: string | undefined) => `${home}/.gemini/antigravity-cli`
+      const logs = (home: string | undefined) => `${cli(home)}/brain/${conversation}/.system_generated/logs`
+      const database = (home: string | undefined) => `${cli(home)}/conversations/${conversation}.db`
+      let namesWhileRunning: (string | undefined)[] = []
+
+      yield* agentStepExecutor({
+        rootDir,
+        checkpoints,
+        harnessRunning: () => Effect.succeed(false),
+        heartbeat: () => Effect.succeed({ settled: false }),
+        runAgent: (_work, worktree, session) =>
+          Effect.gen(function* () {
+            yield* fs.makeDirectory(logs(session.configDir), { recursive: true })
+            yield* fs.makeDirectory(`${cli(session.configDir)}/conversations`, { recursive: true })
+            yield* fs.writeFileString(`${logs(session.configDir)}/transcript_full.jsonl`, '{"step_index":0}\n')
+            yield* fs.writeFileString(database(session.configDir), 'the conversation')
+            yield* fs.writeFileString(`${worktree}/PLAN.md`, 'part 1\n')
+            yield* sessionUpdate
+            namesWhileRunning = saved.map(point => point.session?.name)
+            yield* fs.writeFileString(`${database(session.configDir)}-wal`, 'its last steps')
+
+            return { status: 'failed' as const, summary: 'The model was unavailable' }
+          })
+      })(work(origin, antigravity))
+
+      expect(namesWhileRunning).toEqual([undefined])
+      expect(saved.at(-1)?.session).toMatchObject({
+        harness: 'antigravity',
+        id: conversation,
+        name: conversationSessionName
+      })
+
+      const resumed: unknown[] = []
+
+      yield* agentStepExecutor({
+        rootDir,
+        checkpoints,
+        harnessRunning: () => Effect.succeed(false),
+        heartbeat: () => Effect.succeed({ settled: false }),
+        runAgent: (_work, worktree, session) =>
+          Effect.gen(function* () {
+            resumed.push({
+              id: session.id,
+              transcript: session.transcript?.replace(session.configDir ?? '', ''),
+              database: yield* fs.readFileString(database(session.configDir)),
+              wal: yield* fs.readFileString(`${database(session.configDir)}-wal`)
+            })
+            yield* fs.writeFileString(`${worktree}/PLAN.md`, 'part 2\n')
+            yield* sessionUpdate
+            namesWhileRunning = saved.map(point => point.session?.name)
+
+            return { status: 'failed' as const, summary: 'The model was unavailable again' }
+          })
+      })(work(origin, { ...antigravity, id: 'attempt-2', attempt: 2 }))
+
+      expect(namesWhileRunning.at(-1)).toBe(conversationSessionName)
+
+      expect(resumed).toEqual([
+        {
+          id: conversation,
+          transcript: `/.gemini/antigravity-cli/brain/${conversation}/.system_generated/logs/transcript_full.jsonl`,
+          database: 'the conversation',
+          wal: 'its last steps'
+        }
+      ])
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('keeps the conversation kept before when a process of the failed attempt outlived it', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints, saved } = yield* kitman
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const conversation = '0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b'
+      const antigravity = { brief: { ...work(origin).brief, harness: 'antigravity' } }
+      const cli = (home: string | undefined) => `${home}/.gemini/antigravity-cli`
+      const logs = (home: string | undefined) => `${cli(home)}/brain/${conversation}/.system_generated/logs`
+      const database = (home: string | undefined) => `${cli(home)}/conversations/${conversation}.db`
+
+      const attempt = (number: number, harnessRunning: boolean | undefined, written: string) =>
+        agentStepExecutor({
+          rootDir,
+          checkpoints,
+          ...(harnessRunning === undefined ? undefined : { harnessRunning: () => Effect.succeed(harnessRunning) }),
+          heartbeat: () => Effect.succeed({ settled: false }),
+          runAgent: (_work, _worktree, session) =>
+            Effect.gen(function* () {
+              const resumed = yield* fs.readFileString(database(session.configDir)).pipe(Effect.option)
+              yield* fs.makeDirectory(logs(session.configDir), { recursive: true })
+              yield* fs.makeDirectory(`${cli(session.configDir)}/conversations`, { recursive: true })
+              yield* fs.writeFileString(
+                `${logs(session.configDir)}/transcript_full.jsonl`,
+                `{"step_index":${number}}\n`
+              )
+              yield* fs.writeFileString(database(session.configDir), written)
+              databases.push(Option.getOrUndefined(resumed))
+
+              return { status: 'failed' as const, summary: 'The model was unavailable' }
+            })
+        })(work(origin, { ...antigravity, id: `attempt-${number}`, attempt: number }))
+
+      const databases: (string | undefined)[] = []
+
+      yield* attempt(1, false, 'kept')
+      yield* attempt(2, true, 'written while it ran')
+      yield* attempt(3, undefined, 'unconfirmed')
+      yield* attempt(4, false, 'kept again')
+
+      expect(databases).toEqual([undefined, 'kept', 'kept', 'kept'])
+      expect(saved.at(-1)?.session?.name).toBe(conversationSessionName)
+    }).pipe(Effect.scoped, Effect.provide(services))
+  )
+
+  it.live('starts a retried Antigravity Step afresh when its conversation was not stored', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const origin = yield* forge
+      const { checkpoints, saved } = yield* kitman
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-replica-' })
+      const conversation = '0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b'
+      const antigravity = { brief: { ...work(origin).brief, harness: 'antigravity' } }
+
+      yield* agentStepExecutor({
+        rootDir,
+        checkpoints,
+        harnessRunning: () => Effect.succeed(false),
+        heartbeat: () => Effect.succeed({ settled: false }),
+        runAgent: (_work, worktree, session) =>
+          Effect.gen(function* () {
+            const logs = `${session.configDir}/.gemini/antigravity-cli/brain/${conversation}/.system_generated/logs`
+            yield* fs.makeDirectory(logs, { recursive: true })
+            yield* fs.writeFileString(`${logs}/transcript_full.jsonl`, '{"step_index":0}\n')
+            yield* fs.writeFileString(`${worktree}/PLAN.md`, 'part 1\n')
+
+            return { status: 'failed' as const, summary: 'The model was unavailable' }
+          })
+      })(work(origin, antigravity))
+
+      expect(saved.at(-1)?.session).toBeUndefined()
+
+      const started: unknown[] = []
+
+      yield* agentStepExecutor({
+        rootDir,
+        checkpoints,
+        heartbeat: () => Effect.succeed(submitted),
+        runAgent: (_work, worktree, session) =>
+          Effect.gen(function* () {
+            started.push({
+              fresh: session.id !== conversation,
+              transcript: session.transcript,
+              plan: yield* fs.readFileString(`${worktree}/PLAN.md`),
+              brain: yield* fs.exists(`${session.configDir}/.gemini/antigravity-cli/brain/${conversation}`)
+            })
+
+            return { status: 'finished' as const }
+          })
+      })(work(origin, { ...antigravity, id: 'attempt-2', attempt: 2 }))
+
+      expect(started).toEqual([{ fresh: true, transcript: undefined, plan: 'part 1\n', brain: false }])
     }).pipe(Effect.scoped, Effect.provide(services))
   )
 

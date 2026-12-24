@@ -16,7 +16,8 @@ import {
   runnerServiceOutsideSlice,
   runnerSliceCgroup,
   runnerSliceName,
-  runnerSlicePlacement
+  runnerSlicePlacement,
+  runnerSystemSliceName
 } from './runner-slice'
 
 const systemdScopesRun =
@@ -204,9 +205,10 @@ describe("A Runner's Docker containers", () => {
 
     const reason = (text: string) => ({ kind: 'outside', reason: expect.stringContaining(text) })
 
-    expect(outside({ ...ownDaemon, daemon: { ...rootless, rootless: false } })).toEqual(
-      reason('system.slice/docker.service')
-    )
+    expect(outside({ ...ownDaemon, daemon: { ...rootless, rootless: false } })).toEqual({
+      ...reason('system.slice/docker.service'),
+      cgroupParent: runnerSystemSliceName(runnerId)
+    })
     expect(outside({ ...ownDaemon, socketOwner: 1001 })).toEqual(reason('another user'))
     expect(outside(ownDaemon, { uid: undefined })).toEqual(reason('another user'))
     expect(outside({ ...ownDaemon, daemon: { ...rootless, cgroupDriver: 'cgroupfs' } })).toEqual(reason('cgroupfs'))
@@ -217,6 +219,25 @@ describe("A Runner's Docker containers", () => {
     expect(outside(ownDaemon, { platform: 'darwin' })).toEqual(reason('darwin'))
     expect(outside({ ...ownDaemon, daemon: { ...rootless, name: 'build-host' } })).toEqual(reason('build-host'))
     expect(outside(ownDaemon, { hostname: undefined })).toEqual(reason('another machine'))
+  })
+
+  it("go in the Runner's slice of the system's systemd under a root daemon on its machine with systemd's driver on cgroup v2", () => {
+    const parentUnder = (daemon: Partial<typeof rootless>, options: Partial<RunnerContainerOptions> = {}) => {
+      const placement = runnerContainerPlacement(
+        'runner-1',
+        { ...ownDaemon, socketOwner: 0, daemon: { ...rootless, rootless: false, ...daemon } },
+        { ...onLinux, ...options }
+      )
+
+      return placement.kind === 'outside' ? placement.cgroupParent : placement.kind
+    }
+
+    expect(parentUnder({})).toBe('system-kitman\\x2drunner\\x2drunner\\x2d1.slice')
+    expect(parentUnder({}, { scoped: false })).toBe(parentUnder({}))
+    expect(parentUnder({ name: 'build-host' })).toBeUndefined()
+    expect(parentUnder({}, { hostname: undefined })).toBeUndefined()
+    expect(parentUnder({ cgroupDriver: 'cgroupfs' })).toBeUndefined()
+    expect(parentUnder({ cgroupVersion: '1' })).toBeUndefined()
   })
 
   it('cannot tell where they go while Docker does not answer, and have nothing to place without Docker', () => {
@@ -285,7 +306,7 @@ describe("A Runner's Docker containers", () => {
       })
   )
 
-  it.effect('moves its containers out of its slice, and says so, once a refresh finds a root daemon', () =>
+  it.effect('moves its containers to its system slice, and says so once, once a refresh finds a root daemon', () =>
     Effect.gen(function* () {
       let found: DockerProbe = ownDaemon
 
@@ -299,7 +320,8 @@ describe("A Runner's Docker containers", () => {
       found = { ...ownDaemon, daemon: { ...rootless, rootless: false } }
       yield* containers.refresh
 
-      expect(yield* containers.cgroupParent).toBeUndefined()
+      expect(yield* containers.cgroupParent).toBe(runnerSystemSliceName(runnerId))
+      yield* containers.noteOutside({ containers: 'Those of a Step without its proxy', reason: 'its proxy failed' })
       expect(containers.outsideSlice()).toEqual([
         { containers: 'The Docker containers its Steps and checks start', reason: expect.stringContaining('root') }
       ])
@@ -318,7 +340,10 @@ describe("A Runner's Docker containers", () => {
           onLinux
         )
 
-        expect(yield* containers.target).toEqual({ socket: '/run/docker.sock', cgroupParent: undefined })
+        expect(yield* containers.target).toEqual({
+          socket: '/run/docker.sock',
+          cgroupParent: runnerSystemSliceName(runnerId)
+        })
         found = ownDaemon
         yield* containers.refresh
 

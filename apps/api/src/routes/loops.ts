@@ -12,6 +12,7 @@ import {
   RunActionTaken,
   RunAnswer,
   RunArtifactSearchResult,
+  GraphlessRunList,
   RunList,
   RunShow,
   RunStart,
@@ -24,6 +25,8 @@ import {
   TaskLoopAssignment,
   ProgramLoopList,
   LoopDetail,
+  ScheduleVersion,
+  UnboundScheduleList,
   AutomaticStartList,
   ProgramAgentList,
   RunCloseInput,
@@ -84,8 +87,12 @@ import {
   programLoopDetail,
   programLoops,
   ProgramRunStore,
+  currentScheduleVersion,
+  isOfferedOptIn,
   setOfferedSchedule,
+  setScheduleEnabled,
   setTeamWhenClause,
+  unboundSchedules,
   RunOperations,
   RunStore,
   type RunAuthorization
@@ -100,7 +107,7 @@ import {
 } from '../services/workspace-access.service'
 import { BadRequestError, ConflictError, ForbiddenError, HttpError, NotFoundError } from '../http-error'
 import { ChangeRequestService } from '../services/change-request.service'
-import { actorRef } from './lifecycle-support'
+import { actorRef, requireTeamAccess, requireWorkspaceAccess } from './lifecycle-support'
 import { TaskCreateForLoop, TaskQueries, TaskView } from '@kitman/tasks/application'
 
 /** The new Task, and the Run it started or why it could not start one. */
@@ -233,6 +240,9 @@ export function requesterOf(actor: ActorContext, refusal: string) {
 
   return Effect.succeed(actor.actorType === 'human' ? actor.userId : actor.delegatedByUserId)
 }
+
+const scheduleSwitchedByPerson =
+  'A person or their delegated agent switches a Schedule, and its Runs act for that person'
 
 /** A Run's Intent: the latest version and every version, oldest first. */
 function runIntentOf(runId: string, history: readonly IntentRecord[]) {
@@ -704,23 +714,29 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
 
       return run(
         Effect.gen(function* () {
-          if (actor.actorType === 'agent')
-            return yield* new ForbiddenError('A person turns a Schedule on, and its Runs act for them')
-          const scope = { workspaceId: params.workspaceId, teamId: undefined }
-          yield* requireLoopScope(actor, scope)
-          const detail = (db: KitmanDb['Service']) => programLoopDetail(db, { ...scope, loop: params.loop })
-          const offer = (yield* KitmanDb.use(detail))?.schedule
+          const userId = yield* requesterOf(actor, scheduleSwitchedByPerson)
+          yield* requireLoopScope(actor, { workspaceId: params.workspaceId })
 
-          if (offer === undefined) return yield* new BadRequestError('This Loop offers no Schedule')
+          const team =
+            body.teamId === undefined ? undefined : yield* (yield* TeamService).get(body.teamId, params.workspaceId)
+
+          if (team !== undefined)
+            yield* requireTeamContentAccessForActor(yield* WorkspaceAccessService, actor, teamContent(team))
+
+          const scope = { workspaceId: params.workspaceId, teamId: team?.id, loop: params.loop }
+          const detail = (db: KitmanDb['Service']) => programLoopDetail(db, scope)
+          const offer = (yield* KitmanDb.use(detail))?.schedule
 
           yield* KitmanDb.use(db =>
             db.transaction(tx =>
               setOfferedSchedule(tx, {
                 workspaceId: params.workspaceId,
                 loopId: params.loop,
-                offer: { rule: offer.rule, timezone: offer.timezone },
+                offer,
                 on: body.on,
-                userId: actor.actorType === 'human' ? actor.userId : actor.delegatedByUserId
+                ...(team === undefined ? undefined : { teamId: team.id }),
+                ...(body.repoBindingId === undefined ? undefined : { repoBindingId: body.repoBindingId }),
+                userId
               })
             )
           )
@@ -734,11 +750,86 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
     },
     {
       params: standard(Schema.Struct({ workspaceId: Schema.String, loop: Schema.String })),
-      body: standard(Schema.Struct({ on: Schema.Boolean })),
+      body: standard(
+        Schema.Struct({
+          on: Schema.Boolean,
+          teamId: Schema.optionalKey(Schema.String),
+          repoBindingId: Schema.optionalKey(Schema.String)
+        })
+      ),
       response: { 200: standardResponse(LoopDetail) },
       detail: {
         description:
-          "Turns the Loop's offered Schedule on or off for the Workspace; its scheduled Runs act for whoever turned it on."
+          "Turns the Loop's offered Schedule on or off: for the Workspace, or for a Loop whose Schedule is team-repository for one Team (`teamId`, by id or key) and one of its RepoBindings (`repoBindingId`), whose scheduled Runs start in that Team on that repository. The offer is the one the named Team's Loop makes, whose detail it returns. Each opt-in turns off alone, also where the Loop no longer offers its Schedule; its scheduled Runs act for whoever turned it on."
+      }
+    }
+  )
+  .get(
+    '/workspaces/:workspaceId/unbound-schedules',
+    ({ params, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseLoopRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          yield* requireWorkspaceAccess(actor, params.workspaceId)
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return { items: yield* KitmanDb.use(db => unboundSchedules(db, params.workspaceId)) } as never
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ workspaceId: Schema.String })),
+      response: { 200: standardResponse(UnboundScheduleList) },
+      detail: {
+        description:
+          "The Schedules with no Loop to start, of the Teams and Visions the caller may read: a Team's from before Schedules named a Loop, one whose Loop (`loopId`) its Team or the Workspace no longer has, and those catalog measures record on. The first two start nothing until published with a Loop the Team has."
+      }
+    }
+  )
+  .put(
+    '/schedules/:scheduleId/enabled',
+    ({ params, body, ...context }) => {
+      const { actor: actorCandidate, run: runCandidate } = routeContextCandidates(context)
+      const { actor, run } = parseLoopRouteContext(actorCandidate, runCandidate)
+
+      return run(
+        Effect.gen(function* () {
+          const userId = yield* requesterOf(actor, scheduleSwitchedByPerson)
+          const current = yield* KitmanDb.use(db => currentScheduleVersion(db, params.scheduleId))
+
+          if (current === undefined) return yield* new NotFoundError('Schedule not found')
+          yield* requireWorkspaceAccess(actor, current.workspaceId)
+          const { teamId } = current
+
+          if (teamId !== null) yield* requireTeamAccess(actor, teamId)
+
+          if (teamId === null || isOfferedOptIn(current))
+            return yield* new BadRequestError(
+              "This Schedule is no Team's own: a Loop's offered Schedule turns on and off with loops.setSchedule, and a measure's in its Vision's settings"
+            )
+
+          const switched = yield* KitmanDb.use(db =>
+            db.transaction(tx =>
+              setScheduleEnabled(tx, { scheduleId: params.scheduleId, teamId, enabled: body.enabled, userId })
+            )
+          )
+
+          if (switched === undefined) return yield* new NotFoundError('Schedule not found')
+
+          // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
+          return switched as never
+        })
+      )
+    },
+    {
+      params: standard(Schema.Struct({ scheduleId: Schema.String })),
+      body: standard(Schema.Struct({ enabled: Schema.Boolean })),
+      response: { 200: standardResponse(ScheduleVersion) },
+      detail: {
+        description:
+          "Turns a Team's Schedule on or off by publishing a version that differs only in its status, for a person, or their agent, who may publish a version for that Team. Its scheduled Runs act for the person who turned it on. One already so is returned unchanged. A Loop's offered Schedule switches with loops.setSchedule instead."
       }
     }
   )
@@ -856,12 +947,13 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
       return run(
         Effect.gen(function* () {
           yield* (yield* WorkspaceAccessService).requireWorkspaceMember(actor, params.workspaceId)
-          const { state, ...filters } = query
+          const { state, graph, ...filters } = query
 
           // SAFETY: Elysia validates this body against the route's declared response schema; the service type and the schema's static type differ only nominally.
           return (yield* (yield* RunOperations).list({
             workspaceId: params.workspaceId,
             ...filters,
+            ...(graph === undefined ? undefined : { graph: graph === 'true' }),
             ...(state === undefined
               ? undefined
               : { states: state.split(',').flatMap(named => RunDisplayStates.filter(known => known === named)) })
@@ -886,10 +978,12 @@ export const LoopRoutes = new Elysia({ tags: ['Loop runs'] })
           /** Words in the Task's key or title, or the Loop, ignoring case. */
           search: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
           limit: Schema.optionalKey(Numeric.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100))),
-          cursor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512)))
+          cursor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
+          /** `false` leaves out each Run's mini graph and Step states and reads no Run journal for them. */
+          graph: Schema.optionalKey(Schema.Literals(['true', 'false']))
         })
       ),
-      response: { 200: standardResponse(RunList) }
+      response: { 200: standardResponse(Schema.Union([RunList, GraphlessRunList])) }
     }
   )
   .get(

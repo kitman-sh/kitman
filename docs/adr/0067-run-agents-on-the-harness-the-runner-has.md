@@ -1,6 +1,7 @@
 # Run agents on the Harness the Runner has
 
 - Status: Accepted
+- Amended by: [ADR-0117](0117-offer-an-opencode-model-only-where-its-provider-is-signed-in.md) (a Runner looks for OpenCode too, and reports the providers it is signed in to)
 - Date: 2026-10-18
 
 ## Context

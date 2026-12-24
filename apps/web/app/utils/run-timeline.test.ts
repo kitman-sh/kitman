@@ -82,7 +82,7 @@ const shown: RunShow = {
     }
   ],
   findings: [],
-  events: [{ id: 'event-1', type: 'run.started', occurredAt: at(0) }],
+  events: [{ id: 'event-1', type: 'run.recovered', occurredAt: at(0), refs: [] }],
   evidence: [],
   steers: [
     {
@@ -225,9 +225,10 @@ describe('runTimeline', () => {
       events: [
         {
           id: 'event-2',
-          type: 'run.paused',
+          type: 'run.paused' as const,
           actor: { actorType: 'human' as const, actorId: 'user-1' },
-          occurredAt: at(5)
+          occurredAt: at(5),
+          refs: []
         }
       ]
     }

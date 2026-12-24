@@ -1,3 +1,4 @@
+import { reservedCommandNames } from '@kitman-sh/sdk/repository'
 import { CheckName } from '@kitman/core'
 import { decodeJsonStringOption } from '@kitman/core/json'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -14,7 +15,7 @@ import { jsonFromJsonc } from './jsonc'
 export const conventionalCheckNames = ['typecheck', 'type-check', 'lint', 'test', 'check'] as const
 
 /** The task names a repository's task runner gives as the reserved Repository Commands. */
-export const conventionalCommandNames = ['setup', 'start', 'after-merge', 'deploy'] as const
+export const conventionalCommandNames = reservedCommandNames
 
 /** A conventional task, the command that runs it, and the file, from the checkout's root, that declares it. */
 export type ConventionalTask = {

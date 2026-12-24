@@ -26,7 +26,7 @@ import {
 import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
-import { seedTask, seedTeam } from '@kitman/db/test-tasks'
+import { seededStateId, seedTask, seedTeam } from '@kitman/db/test-tasks'
 import { TaskCommands, TeamCommands, VisionCommands } from '@kitman/tasks/application'
 import { MissionId, TeamId, UserId, type Actor } from '@kitman/tasks/domain'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
@@ -40,6 +40,7 @@ import { KitmanDb, KitmanDbLive } from './db'
 import { deployedLoop } from './deployed-loop.test-support'
 import { MissionEventsLive } from './mission-events'
 import type { PmSubject } from './pm'
+import type { PmAction } from './pm-show'
 import { ProgramRunStore, ProgramRunStoreLive } from './program-run.store'
 import { VisionEventAdmissionLive } from './vision-events'
 import pm from '../../../kits/software-engineering/src/pm'
@@ -368,6 +369,9 @@ const recordEvent = (sequence: number, eventType: string, teamId: string | null,
     )
   })
 
+/** The words an action from before facts reads as. */
+const wordsOf = ({ fact }: PmAction) => (fact.kind === 'legacy' ? fact.text : fact.kind)
+
 const actionAt = (minutes: number, kind: string, type: string, subjectId: string, reason = `Because ${kind}`) => ({
   v: 1,
   at: at(minutes).toISOString(),
@@ -688,8 +692,7 @@ contract("a PM's state, actions and spend, against Postgres", () => {
           yield* journalAction(child, 'handed_on', actionAt(911, 'handed_on', 'task', task, handedOn))
           yield* journalAction(child, 'gate', actionAt(912, 'gate_not_started', 'mission', missionId, gateRefused))
 
-          const reasons = (reader: string) =>
-            Effect.map(show(subject, reader), view => view.actions.items.map(item => item.reason))
+          const reasons = (reader: string) => Effect.map(show(subject, reader), view => view.actions.items.map(wordsOf))
 
           const outside = yield* reasons(outsider)
 
@@ -866,8 +869,7 @@ contract("a PM's state, actions and spend, against Postgres", () => {
 
         yield* journalAction(child, 'mission', actionAt(1320, 'mission.status_changed', 'mission', missionId))
 
-        const shown = (reader: string) =>
-          Effect.map(show(subject, reader), view => view.actions.items.map(item => item.reason))
+        const shown = (reader: string) => Effect.map(show(subject, reader), view => view.actions.items.map(wordsOf))
 
         expect(yield* shown(outsider)).toEqual(['Because mission.status_changed'])
         expect(yield* shown(insider)).toEqual(['Because mission.status_changed', ...[...reasons].reverse()])
@@ -875,62 +877,68 @@ contract("a PM's state, actions and spend, against Postgres", () => {
     )
   })
 
-  it.live('reads actions with reasons, newest first, from the journals a pm and a pm-mission testLoop run wrote', () =>
-    Effect.gen(function* () {
-      yield* seedOnce
-      const missionId = yield* missionOf('Journaled')
-      const subject = { kind: 'mission', id: missionId } as const
-      const pmRun = yield* pmRunOf(subject, 600)
-      const child = yield* runLike(pmRun, 'pm-mission', { parentRunId: pmRun, missionId })
-      const later = toDate(wallClockMillis() + 60_000).toISOString()
+  it.live(
+    'reads actions as typed facts, newest first, from the journals a pm and a pm-mission testLoop run wrote',
+    () =>
+      Effect.gen(function* () {
+        yield* seedOnce
+        const missionId = yield* missionOf('Journaled')
+        const subject = { kind: 'mission', id: missionId } as const
+        const pmRun = yield* pmRunOf(subject, 600)
+        const child = yield* runLike(pmRun, 'pm-mission', { parentRunId: pmRun, missionId })
+        const later = toDate(wallClockMillis() + 60_000).toISOString()
 
-      const event = (sequence: number, type: string, data: RecordedEvent['data']): RecordedEvent => ({
-        sequence,
-        id: `${type}:${sequence}`,
-        type,
-        occurredAt: later,
-        correlation: { missionId },
-        data
+        const event = (sequence: number, type: string, data: RecordedEvent['data']): RecordedEvent => ({
+          sequence,
+          id: `${type}:${sequence}`,
+          type,
+          occurredAt: later,
+          correlation: { missionId },
+          data
+        })
+
+        const parent = yield* testLoop(pm, {
+          input: { missionId },
+          hostSteps: {
+            missions: {
+              missions: [{ id: missionId, name: 'Journaled', status: 'active', gateReady: false }],
+              cursor: 1
+            }
+          },
+          recordedEvents: [event(2, 'mission.status_changed', { missionId, from: 'active', to: 'canceled' })]
+        })
+
+        const driven = yield* testLoop(pmMission, {
+          input: { missionId },
+          recordedEvents: [
+            event(3, 'run.failed', {
+              runId: 'build-1',
+              loop: 'build',
+              taskId: 'task-1',
+              attempt: 1,
+              step: 'implement',
+              errorClass: 'AgentBackendRefusal',
+              missionId
+            }),
+            event(4, 'mission.completed', { missionId })
+          ]
+        })
+
+        yield* storeJournal(pmRun, parent.journal.activities)
+        yield* storeJournal(child, driven.journal.activities)
+
+        const actions = (yield* show(subject, owner)).actions.items.filter(item => !item.kind.includes('.'))
+
+        expect(actions.map(item => [item.fact, item.reason, item.runId])).toEqual([
+          [expect.objectContaining({ kind: 'retried', runId: 'build-1', cause: { kind: 'failed' } }), '', child],
+          [
+            expect.objectContaining({ kind: 'child_stopped', missionId, cause: { kind: 'mission-canceled' } }),
+            '',
+            pmRun
+          ],
+          [expect.objectContaining({ kind: 'child_started', missionId, cause: { kind: 'mission-active' } }), '', pmRun]
+        ])
       })
-
-      const parent = yield* testLoop(pm, {
-        input: { missionId },
-        hostSteps: {
-          missions: {
-            missions: [{ id: missionId, name: 'Journaled', status: 'active', gateReady: false }],
-            cursor: 1
-          }
-        },
-        recordedEvents: [event(2, 'mission.status_changed', { missionId, from: 'active', to: 'canceled' })]
-      })
-
-      const driven = yield* testLoop(pmMission, {
-        input: { missionId },
-        recordedEvents: [
-          event(3, 'run.failed', {
-            runId: 'build-1',
-            loop: 'build',
-            taskId: 'task-1',
-            attempt: 1,
-            step: 'implement',
-            errorClass: 'AgentBackendRefusal',
-            missionId
-          }),
-          event(4, 'mission.completed', { missionId })
-        ]
-      })
-
-      yield* storeJournal(pmRun, parent.journal.activities)
-      yield* storeJournal(child, driven.journal.activities)
-
-      const actions = (yield* show(subject, owner)).actions.items.filter(item => !item.kind.includes('.'))
-
-      expect(actions.map(item => [item.kind, item.reason, item.runId])).toEqual([
-        ['retried', 'Retried once after AgentBackendRefusal in implement', child],
-        ['child_stopped', 'Its Mission was canceled', pmRun],
-        ['child_started', 'Mission Journaled is active', pmRun]
-      ])
-    })
   )
 
   it.live(
@@ -958,7 +966,7 @@ contract("a PM's state, actions and spend, against Postgres", () => {
 
         const first = yield* show(subject, owner, { limit: 2 })
 
-        expect(first.actions.items.map(item => [item.kind, item.reason, item.runId])).toEqual([
+        expect(first.actions.items.map(item => [item.kind, wordsOf(item), item.runId])).toEqual([
           ['handed_on', 'Because handed_on', child],
           ['retried', 'Because retried', child]
         ])
@@ -968,6 +976,111 @@ contract("a PM's state, actions and spend, against Postgres", () => {
         expect(rest.actions).toEqual({ items: [expect.objectContaining({ kind: 'child_started', runId: pm })] })
       })
   )
+
+  it.live('reads a release to Ready as a typed fact naming its Task and both states, with no reason', () =>
+    Effect.gen(function* () {
+      yield* seedOnce
+      const missionId = yield* missionOf('Released')
+      const subject = { kind: 'mission', id: missionId } as const
+      const pmRun = yield* pmRunOf(subject, 700)
+      const child = yield* runLike(pmRun, 'pm-mission', { parentRunId: pmRun, missionId })
+      const team = `${id}-RELD`
+      const taskId = `${team}-task`
+      const backlog = seededStateId(team, 'Backlog')
+      const ready = seededStateId(team, 'Ready for agents')
+
+      const done = {
+        sequence: 7001,
+        id: 'mission.completed:7001',
+        type: 'mission.completed',
+        occurredAt: at(701).toISOString(),
+        correlation: { missionId },
+        data: { missionId }
+      }
+
+      yield* db(kitman =>
+        Effect.gen(function* () {
+          yield* seedTeam(kitman, { workspaceId, teamId: team, key: 'RELD' })
+          yield* seedTask(kitman, { id: taskId, workspaceId, teamId: team, key: 'RELD', number: 1, title: 'Ship it' })
+        })
+      )
+
+      const driven = yield* testLoop(pmMission, {
+        input: { missionId },
+        hostSteps: { 'release:1': { released: [{ taskId, fromStateId: backlog, stateId: ready }] } },
+        recordedEvents: [done]
+      })
+
+      yield* storeJournal(child, driven.journal.activities)
+
+      const { items } = (yield* show(subject, owner)).actions
+
+      expect(items.find(item => item.kind === 'released')).toMatchObject({
+        reason: '',
+        fact: {
+          kind: 'released',
+          taskId,
+          fromStateId: backlog,
+          toStateId: ready,
+          cause: { kind: 'nothing-blocks' }
+        },
+        refs: [
+          { id: taskId, kind: 'task', key: 'RELD-1', name: 'Ship it' },
+          { id: backlog, kind: 'workflow_state', name: 'Backlog' },
+          { id: ready, kind: 'workflow_state', name: 'Ready for agents' }
+        ]
+      })
+    })
+  )
+
+  it.live('reads an action from before facts, and one of a fact it does not know, as legacy with their words', () =>
+    Effect.gen(function* () {
+      yield* seedOnce
+      const missionId = yield* missionOf('Historical')
+      const subject = { kind: 'mission', id: missionId } as const
+      const pmRun = yield* pmRunOf(subject, 750)
+      const reason = 'Released from Backlog to pickup state state-1: nothing blocks it'
+
+      yield* journalAction(pmRun, 'old', actionAt(751, 'child_started', 'mission', missionId, reason))
+      yield* journalAction(pmRun, 'newer', {
+        ...actionAt(752, 'reordered', 'mission', missionId, 'It reordered them'),
+        fact: { kind: 'reordered', missionId }
+      })
+
+      const { items } = (yield* show(subject, owner)).actions
+      const refs = [{ id: missionId, kind: 'mission', name: 'Historical' }]
+
+      expect(items.map(item => ({ fact: item.fact, reason: item.reason, refs: item.refs }))).toEqual([
+        { fact: { kind: 'legacy', text: 'It reordered them' }, reason: '', refs },
+        { fact: { kind: 'legacy', text: reason }, reason: '', refs }
+      ])
+    })
+  )
+
+  contract('to a reader outside a private Team', () => {
+    it.live("gives no action whose fact names that Team's Task", () =>
+      Effect.gen(function* () {
+        yield* seedOnce
+        const missionId = yield* missionOf('Facts of private work')
+        const subject = { kind: 'mission', id: missionId } as const
+        const pmRun = yield* pmRunOf(subject, 800)
+        const { taskId } = yield* privateTeam('HIDFACT')
+
+        for (const [minutes, fact] of [
+          [801, { kind: 'moved', taskId, cause: { kind: 'nothing-blocks' } }],
+          [802, { kind: 'not_released', missionId, cause: { kind: 'refused', detail: `Task ${taskId}, is held` } }],
+          [803, { kind: 'steered' }]
+        ] as const)
+          yield* journalAction(pmRun, fact.kind, { ...actionAt(minutes, fact.kind, 'mission', missionId, ''), fact })
+
+        const kinds = (reader: string) =>
+          Effect.map(show(subject, reader), view => view.actions.items.map(item => item.fact.kind))
+
+        expect(yield* kinds(outsider)).toEqual(['steered'])
+        expect(yield* kinds(insider)).toEqual(['steered', 'not_released', 'moved'])
+      })
+    )
+  })
 
   it.live('says a PM is off with no Run, and paused while its Run is', () =>
     Effect.gen(function* () {

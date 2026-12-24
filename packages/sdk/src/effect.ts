@@ -106,7 +106,9 @@ import type {
   RunnerFlightDeckInput,
   RunnerHeartbeatInput,
   RunnerList,
+  ProjectedRunner,
   RunnerActivityList,
+  RunnerSummary,
   RunnerReplica,
   RunnerReplicaCreate,
   RunnerReplicaHeartbeatInput,
@@ -213,6 +215,7 @@ import type {
   RunFileRemoveRequest,
   CheckTestFailuresResult,
   RunFileSearchResult,
+  TaskEvidence,
   RunFileText,
   RunFileTextRequest,
   RunFileUrls,
@@ -234,6 +237,7 @@ import type {
   RunResumeInput,
   RunSteerInput,
   RunSteerSent,
+  GraphlessRunList,
   RunList,
   MyTeams,
   ReviewQueue,
@@ -253,6 +257,8 @@ import type {
   RunStartPreview,
   ProgramLoopList,
   LoopDetail,
+  ScheduleVersion,
+  UnboundScheduleList,
   LoopInputDefaults,
   LoopInputDefaultUpdate,
   AutomaticStartList,
@@ -367,13 +373,17 @@ import type {
   ReleaseComparison,
   ReleaseDetail,
   ReleaseList,
+  RepositoryReleaseStatusList,
   UnreleasedBranches,
   DeployList,
   DeployTargets,
   DeployTargetsView,
   MissionDelivery as ProjectDelivery,
   MissionReleaseRequest as ProjectReleaseRequest,
-  MissionReleaseResult as ProjectReleaseResult
+  MissionReleaseResult as ProjectReleaseResult,
+  EntityRef,
+  MissionActivity,
+  ReadPmFact
 } from '@kitman/core'
 
 import {
@@ -398,7 +408,10 @@ export type {
   FollowCreate,
   FollowDelete,
   FollowList,
-  FollowListQuery
+  FollowListQuery,
+  EntityRef,
+  MissionActivity,
+  ReadPmFact
 } from '@kitman/core'
 
 export type TeamList = (typeof TeamListSchema)['Encoded']
@@ -595,7 +608,12 @@ export type PmAction = {
   readonly at: string
   readonly kind: string
   readonly subject: { readonly type: string; readonly id: string }
+  /** The PM agent's own words for it; empty when it gave none. */
   readonly reason: string
+  /** What it did; `legacy` for an action from before facts. Absent from an older server, whose `reason` tells it. */
+  readonly fact?: ReadPmFact
+  /** What each id in it names, for narratePmFacts of `@kitman/core`; absent from an older server. */
+  readonly refs?: readonly EntityRef[]
   /** The failure it acted on: the Child Run that failed it, and its failure summary in a sentence. */
   readonly failure?: { readonly runId?: string; readonly summary?: string }
   readonly runId: string
@@ -643,9 +661,12 @@ export type PmShow = {
   }
 }
 
-export type PmShowOptions = { readonly cursor?: string; readonly limit?: number }
+/** A page of a cursor-paged read: after `cursor`, at most `limit` items. */
+export type PageOptions = { readonly cursor?: string; readonly limit?: number }
 
-const pmPageQuery = (options: PmShowOptions) => {
+export type PmShowOptions = PageOptions
+
+const pageQuery = (options: PageOptions) => {
   const search = new URLSearchParams()
 
   if (options.limit !== undefined) search.set('limit', String(options.limit))
@@ -2182,7 +2203,7 @@ export class KitmanEffectClient {
   ): Effect.Effect<PmShow, KitmanClientError> {
     return this.request(
       'showVisionPm',
-      `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/pm${pmPageQuery(options)}`,
+      `/workspaces/${segment(workspaceId)}/visions/${segment(visionId)}/pm${pageQuery(options)}`,
       { headers: this.headers() }
     )
   }
@@ -2194,7 +2215,20 @@ export class KitmanEffectClient {
   ): Effect.Effect<PmShow, KitmanClientError> {
     return this.request(
       'showMissionPm',
-      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/pm${pmPageQuery(options)}`,
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/pm${pageQuery(options)}`,
+      { headers: this.headers() }
+    )
+  }
+
+  /** The Events about a Mission you can see, newest first, with the name of each id in them. */
+  listMissionActivity(
+    workspaceId: string,
+    missionId: string,
+    options: PageOptions = {}
+  ): Effect.Effect<MissionActivity, KitmanClientError> {
+    return this.request(
+      'listMissionActivity',
+      `/workspaces/${segment(workspaceId)}/missions/${segment(missionId)}/activity${pageQuery(options)}`,
       { headers: this.headers() }
     )
   }
@@ -3013,6 +3047,13 @@ export class KitmanEffectClient {
     })
   }
 
+  /** Each repository's latest Release, what merged since and whose work it is, and its projected status. */
+  listReleaseStatuses(workspaceId: string): Effect.Effect<RepositoryReleaseStatusList, KitmanClientError> {
+    return this.request('listReleaseStatuses', `/workspaces/${segment(workspaceId)}/release-statuses`, {
+      headers: this.headers()
+    })
+  }
+
   /** One Release, with the ChangeRequests and Tasks it contains that the reader may see. */
   getRelease(workspaceId: string, releaseId: string): Effect.Effect<ReleaseDetail, KitmanClientError> {
     return this.request('getRelease', `/workspaces/${segment(workspaceId)}/releases/${segment(releaseId)}`, {
@@ -3110,7 +3151,7 @@ export class KitmanEffectClient {
     })
   }
 
-  /** Records a review; an independent approval is what readiness and Shepherd's approval wait need. */
+  /** Records a review; an independent approval is what readiness and Conductor's approval wait need. */
   recordChangeRequestReview(
     changeRequestId: string,
     input: ChangeRequestReviewInput
@@ -3528,11 +3569,14 @@ export class KitmanEffectClient {
     )
   }
 
-  /** Turns the Loop's offered Schedule on or off; its scheduled Runs act for the person who turned it on. */
+  /**
+   * Turns the Loop's offered Schedule on or off; a team-repository Schedule for one Team and RepoBinding at a time. Its
+   * scheduled Runs act for the person who turned it on.
+   */
   setLoopSchedule(
     workspaceId: string,
     loop: string,
-    input: { readonly on: boolean }
+    input: SetLoopScheduleInput
   ): Effect.Effect<LoopDetail, KitmanClientError> {
     return this.request(
       'setLoopSchedule',
@@ -3543,6 +3587,24 @@ export class KitmanEffectClient {
         body: JSON.stringify(input)
       }
     )
+  }
+
+  /** Turns a Team's Schedule on or off with a new current version; its scheduled Runs act for the person who turned it on. */
+  setScheduleVersionEnabled(input: SetScheduleVersionEnabledInput): Effect.Effect<ScheduleVersion, KitmanClientError> {
+    const { scheduleId, enabled } = input
+
+    return this.request('setScheduleVersionEnabled', `/schedules/${segment(scheduleId)}/enabled`, {
+      method: 'PUT',
+      headers: this.headers(true),
+      body: JSON.stringify({ enabled })
+    })
+  }
+
+  /** The Schedules with no Loop to start: naming none, naming one their Team no longer has, or a catalog measure's. */
+  listUnboundSchedules(workspaceId: string): Effect.Effect<UnboundScheduleList, KitmanClientError> {
+    return this.request('listUnboundSchedules', `/workspaces/${segment(workspaceId)}/unbound-schedules`, {
+      headers: this.headers()
+    })
   }
 
   /** Turns the Loop's When Clause on an Event type on or off for the Team; an opt-in clause is off until then. */
@@ -3627,7 +3689,22 @@ export class KitmanEffectClient {
   }
 
   /** The Workspace's top-level Runs, newest first; page on with the `next` cursor. */
-  listRuns(workspaceId: string, options: RunListOptions = {}): Effect.Effect<RunList, KitmanClientError> {
+  listRuns(
+    workspaceId: string,
+    options: RunListOptions & { readonly graph: false }
+  ): Effect.Effect<GraphlessRunList, KitmanClientError>
+  listRuns(
+    workspaceId: string,
+    options?: RunListOptions & { readonly graph?: true }
+  ): Effect.Effect<RunList, KitmanClientError>
+  listRuns(
+    workspaceId: string,
+    options: RunListOptions & RunListGraph
+  ): Effect.Effect<RunList | GraphlessRunList, KitmanClientError>
+  listRuns(
+    workspaceId: string,
+    options: RunListOptions & RunListGraph = {}
+  ): Effect.Effect<RunList | GraphlessRunList, KitmanClientError> {
     return this.request('listRuns', `/workspaces/${segment(workspaceId)}/runs${runListQuery(options)}`, {
       headers: this.headers()
     })
@@ -4085,6 +4162,12 @@ export class KitmanEffectClient {
     })
   }
 
+  getRunnerSummary(workspaceId: string): Effect.Effect<RunnerSummary, KitmanClientError> {
+    return this.request('getRunnerSummary', `/workspaces/${segment(workspaceId)}/runners/summary`, {
+      headers: this.headers()
+    })
+  }
+
   listRunnerActivity(workspaceId: string): Effect.Effect<RunnerActivityList, KitmanClientError> {
     return this.request('listRunnerActivity', `/workspaces/${segment(workspaceId)}/runners/activity`, {
       headers: this.headers()
@@ -4097,7 +4180,7 @@ export class KitmanEffectClient {
     })
   }
 
-  rescopeRunner(runnerId: string, input: RunnerRescope): Effect.Effect<Runner, KitmanClientError> {
+  rescopeRunner(runnerId: string, input: RunnerRescope): Effect.Effect<ProjectedRunner, KitmanClientError> {
     return this.request('rescopeRunner', `/runners/${segment(runnerId)}/scope`, {
       method: 'PATCH',
       headers: this.headers(true),
@@ -4105,7 +4188,7 @@ export class KitmanEffectClient {
     })
   }
 
-  updateRunner(runnerId: string, input: RunnerUpdate): Effect.Effect<Runner, KitmanClientError> {
+  updateRunner(runnerId: string, input: RunnerUpdate): Effect.Effect<ProjectedRunner, KitmanClientError> {
     return this.request('updateRunner', `/runners/${segment(runnerId)}`, {
       method: 'PATCH',
       headers: this.headers(true),
@@ -4113,7 +4196,7 @@ export class KitmanEffectClient {
     })
   }
 
-  getRunner(runnerId: string): Effect.Effect<Runner, KitmanClientError> {
+  getRunner(runnerId: string): Effect.Effect<ProjectedRunner, KitmanClientError> {
     return this.request('getRunner', `/runners/${segment(runnerId)}/state`, { headers: this.headers() })
   }
 
@@ -4128,7 +4211,10 @@ export class KitmanEffectClient {
     return this.request('removeRunner', `/runners/${segment(runnerId)}`, { method: 'DELETE', headers: this.headers() })
   }
 
-  updateRunnerSettings(runnerId: string, input: RunnerSettingsUpdate): Effect.Effect<Runner, KitmanClientError> {
+  updateRunnerSettings(
+    runnerId: string,
+    input: RunnerSettingsUpdate
+  ): Effect.Effect<ProjectedRunner, KitmanClientError> {
     return this.request('updateRunnerSettings', `/runners/${segment(runnerId)}/settings`, {
       method: 'PATCH',
       headers: this.headers(true),
@@ -4389,6 +4475,10 @@ export class KitmanEffectClient {
 
   getTask(taskId: string): Effect.Effect<Task, KitmanClientError> {
     return this.request('getTask', `/tasks/${segment(taskId)}`, { headers: this.headers() })
+  }
+
+  getTaskEvidence(taskId: string): Effect.Effect<TaskEvidence, KitmanClientError> {
+    return this.request('getTaskEvidence', `/tasks/${segment(taskId)}/evidence`, { headers: this.headers() })
   }
 
   listTaskMembers(taskId: string): Effect.Effect<TaskMemberList, KitmanClientError> {
@@ -5036,11 +5126,24 @@ export type RunListOptions = {
   readonly cursor?: string
 }
 
+/** `graph: false` leaves out each Run's `miniGraph` and `steps`, which makes the read cheaper. */
+export type RunListGraph = { readonly graph?: boolean }
+
 export type RunWaitOptions = { readonly until?: RunWaitUntil; readonly timeoutSeconds?: number }
 
 export type InboxListOptions = { readonly filter?: InboxFilter }
 
 export type LoopScopeOptions = { readonly teamId?: string }
+
+/** Where a Loop's offered Schedule turns on or off: a team-repository Schedule names its Team and RepoBinding. */
+export type SetLoopScheduleInput = {
+  readonly on: boolean
+  readonly teamId?: string
+  readonly repoBindingId?: string
+}
+
+/** A Team's Schedule by its id, which every version of it keeps, and whether it should fire. */
+export type SetScheduleVersionEnabledInput = { readonly scheduleId: string; readonly enabled: boolean }
 
 /**
  * One repository's Releases, by its RepoBinding id, those of one tag, full versions only with `prereleases: false`,
@@ -5160,7 +5263,7 @@ function limitQuery(limit: number | undefined) {
   return limit === undefined ? '' : `?limit=${limit}`
 }
 
-function runListQuery({ states, limit, ...options }: RunListOptions): string {
+function runListQuery({ states, limit, graph, ...options }: RunListOptions & RunListGraph): string {
   const search = new URLSearchParams(
     Object.entries(options).filter((entry): entry is [string, string] => entry[1] !== undefined)
   )
@@ -5168,6 +5271,8 @@ function runListQuery({ states, limit, ...options }: RunListOptions): string {
   if (states !== undefined && states.length > 0) search.set('state', states.join(','))
 
   if (limit !== undefined) search.set('limit', String(limit))
+
+  if (graph !== undefined) search.set('graph', String(graph))
 
   return search.size === 0 ? '' : `?${search.toString()}`
 }

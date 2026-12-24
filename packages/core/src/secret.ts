@@ -131,6 +131,10 @@ export const SecretSummary = Schema.Struct({
 
 export type SecretSummary = (typeof SecretSummary)['Type']
 
+/** Why Secrets that name no host may go to no Step: a reference to one could be swapped nowhere. */
+export const secretHostsMissing = (names: readonly string[]) =>
+  `The Secrets ${names.join(', ')} name no host a Step may send them to, so no Step may take them; set them again with kitman secret set <name> --host <host>.`
+
 export const SecretList = Schema.Struct({ items: Schema.Array(SecretSummary) })
 
 export type SecretList = (typeof SecretList)['Type']
