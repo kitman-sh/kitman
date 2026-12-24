@@ -2617,7 +2617,7 @@ const commandAtBase = (work: VerificationWorkUnit, command: CommandWork, checkou
   }).pipe(Effect.catchTag('RepositoryConfigInvalid', error => Effect.succeed({ failed: error.message })))
 
 /** A `command` Step with the command line it runs. */
-type RunnableCommand = CommandWork & { readonly command: string }
+type RunnableCommand = CommandWork & { readonly command: string; readonly workingDirectory?: string }
 
 /**
  * Without Kitman to select from a Profile, a verification runs the checks it was given, and none from a

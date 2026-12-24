@@ -4129,7 +4129,7 @@ describe("the base branch's Repository Profile", () => {
       const executor = verificationExecutor({ rootDir, known: () => Effect.die('a command looks up no evidence') })
 
       const commanding = (id: string, run: string) =>
-        executor({ ...work(host.origin, host.revision), id, checks: [], command: { run, command: 'printf approved' } })
+        executor({ ...work(host.origin, host.revision), id, checks: [], command: { run } })
 
       expect((yield* commanding('verification-1', 'changelog')).evidence?.commanded).toMatchObject({
         status: 'exited',
@@ -4156,7 +4156,7 @@ describe("the base branch's Repository Profile", () => {
       })({
         ...work(host.origin, host.revision),
         checks: [],
-        command: { run: 'changelog', command: 'printf approved' }
+        command: { run: 'changelog' }
       })
 
       expect(outcome.status).toBe('failed')
@@ -4691,8 +4691,14 @@ describe('running a command', () => {
     return origin
   })
 
+  /** A command as Kitman requests it, with the line the origin's `kitman.config.ts` declares for it, when it does. */
+  type DeclaredCommand = NonNullable<VerificationWorkUnit['command']> & {
+    readonly command?: string
+    readonly workingDirectory?: string
+  }
+
   /** Commits a `kitman.config.ts` to the origin's `main` that declares `command` as its command `run`. */
-  const declaring = (origin: string, command: NonNullable<VerificationWorkUnit['command']>) =>
+  const declaring = (origin: string, command: DeclaredCommand) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const clone = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-command-config-' })
@@ -4715,7 +4721,7 @@ describe('running a command', () => {
 
   const commanding = (
     origin: string,
-    command: NonNullable<VerificationWorkUnit['command']>,
+    command: DeclaredCommand,
     options: {
       readonly revision?: string
       readonly sandbox?: 'srt'
@@ -5173,7 +5179,7 @@ describe('the file a command line runs', () => {
       const outcome = yield* verificationExecutor({ rootDir, known: () => Effect.die('no checks to look up') })({
         ...work(origin, 'origin/main'),
         checks: [],
-        command: { run: 'smoke', command: 'bash .kitman/smoke.sh' }
+        command: { run: 'smoke' }
       })
 
       expect(outcome).toMatchObject({ status: 'completed', evidence: { commanded: { status: 'missing' } } })

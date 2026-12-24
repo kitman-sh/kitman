@@ -651,14 +651,11 @@ export const CommandLaunched = Schema.Struct({
 })
 
 /**
- * A command as a Runner is given it: its request, its Secrets' values and, for each,
- * where its reference may be swapped for its value.
+ * A command as a Runner is given it: its request, its Secrets' values and, for each, where its reference may be swapped
+ * for its value. Its command line the Runner reads from the base branch's Repository Profile.
  */
 export const CommandWork = Schema.Struct({
   ...CommandLaunched.fields,
-  /** The command line; Kitman leaves it out, and the Runner reads it from the base branch's Repository Profile. */
-  command: Schema.optionalKey(ApprovedCheck.fields.command),
-  workingDirectory: ApprovedCheck.fields.workingDirectory,
   secretValues: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   secretDestinations: Schema.optionalKey(Schema.Record(Schema.String, SecretDestination)),
   /** The `deploy` command to a Runner that may not run it: missing without its file, else handed back as found. */

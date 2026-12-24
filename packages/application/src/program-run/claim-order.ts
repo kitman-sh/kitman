@@ -8,7 +8,15 @@ import * as Effect from 'effect/Effect'
 import { ApplicationError } from '../errors'
 import { judgementPrefix } from '../oversight'
 import { settleAgentStep, type Transaction } from '../program-journal'
-import { onlineRunnersIn, unrunnable, verificationNeed, verificationNeedColumns, type WorkNeed } from '../runner-fit'
+import {
+  agentStepCapabilities,
+  agentStepNeedColumns,
+  onlineRunnersIn,
+  unrunnable,
+  verificationNeed,
+  verificationNeedColumns,
+  type WorkNeed
+} from '../runner-fit'
 import { offeredFinishedJudgement, offeredStep, requireStepLease } from './agent-steps'
 import { offeredOrchestration } from './lifecycle'
 import { stepHarnesses } from './queue'
@@ -70,6 +78,7 @@ export interface WorkWaitingOnRunner {
   readonly workUnitId: string
   readonly runId: string
   readonly step: string
+  /** The capability this Runner lacks. */
   readonly capability: RunnerCapability
   /** Why no online Runner can run it, naming the Runners that reach it. */
   readonly why: string
@@ -300,7 +309,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .limit(20)
 
       const steps =
-        claimant.appliesChanges === true
+        claimant.appliesChanges === true && claimant.readsProfiles === true
           ? []
           : yield* db
               .select({
@@ -308,6 +317,7 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
                 step: stepAttempts.stepKey,
                 harnesses: stepHarnesses,
                 sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
+                ...agentStepNeedColumns,
                 requestedByUserId: runRequester
               })
               .from(workUnits)
@@ -316,21 +326,24 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
               .leftJoin(kitVersions, eq(kitVersions.id, runs.kitVersionId))
               .where(
                 and(
-                  offeredStep(db, { ...claimant, appliesChanges: true }, now),
-                  sql`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`
+                  offeredStep(db, { ...claimant, appliesChanges: true, readsProfiles: true }, now),
+                  or(
+                    claimant.appliesChanges === true ? undefined : agentStepNeedColumns.appliesChange,
+                    claimant.readsProfiles === true ? undefined : agentStepNeedColumns.inRepository
+                  )
                 )
               )
               .orderBy(...claimOrderBy(now, 'overdue'))
               .limit(20)
 
       const waiting = [
-        ...steps.map(({ harnesses, sandbox, ...step }) => ({
+        ...steps.map(({ harnesses, sandbox, appliesChange, inRepository, ...step }) => ({
           ...step,
           need: {
             kind: 'agent_step',
             harnesses: harnesses ?? [null],
             sandbox,
-            capability: 'applyChange'
+            capabilities: agentStepCapabilities({ appliesChange, inRepository })
           } satisfies WorkNeed
         })),
         ...verifications.map(row => ({ ...row, need: verificationNeed(row) }))
@@ -345,21 +358,11 @@ export const claimOrderStore = ({ db, noticed }: StoreContext): ClaimOrderStore 
           work.need
         )
 
-        const onThisRunner = fit?.lacking.some(
-          runner => runner.runnerId === claimant.runnerId && runner.lack.kind === 'capability'
-        )
+        const lack = fit?.lacking.find(runner => runner.runnerId === claimant.runnerId)?.lack
 
-        return fit === undefined || work.need.capability === undefined || onThisRunner !== true
+        return fit === undefined || lack?.kind !== 'capability'
           ? []
-          : [
-              {
-                workUnitId: work.id,
-                runId: work.runId,
-                step: work.step,
-                capability: work.need.capability,
-                why: fit.why
-              }
-            ]
+          : [{ workUnitId: work.id, runId: work.runId, step: work.step, capability: lack.capability, why: fit.why }]
       })
     }),
   recordOverdueWork: candidateNow =>

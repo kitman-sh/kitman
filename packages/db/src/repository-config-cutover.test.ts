@@ -277,6 +277,23 @@ contract('repository config cutover', () => {
       }).pipe(Effect.provide(BunServices.layer))
     )
 
+    it.effect("keeps a monorepo RepoBinding's deploy script and commands in the directory they ran in", () =>
+      Effect.gen(function* () {
+        const sql = yield* PgClient.PgClient
+
+        yield* sql`INSERT INTO approved_verifications (id, workspace_id, team_id, repo_binding_id, name, command, working_directory, pipeline, reads_target, kind, approved_by_user_id) VALUES
+          ('web-start', 'acme', 'eng', 'web', 'start', 'bun dev', NULL, false, false, 'command', 'ada')`
+
+        const drafts = yield* repositoryConfigDrafts(probeOf({ web: { ...noFiles, deployScript: true } }))
+        const web = drafts.find(draft => draft.binding.id === 'web')?.source
+
+        yield* sql`DELETE FROM approved_verifications WHERE id = 'web-start'`
+
+        expect(web).toContain('    deploy: { command: ".kitman/deploy", directory: "../.." },')
+        expect(web).toContain('start: { command: "bun dev", directory: "../..", url: \'\' },')
+      }).pipe(Effect.provide(BunServices.layer))
+    )
+
     it.effect(
       'drafts only what a merged config leaves out, inside the directory whatever a Workspace named its repository',
       () =>

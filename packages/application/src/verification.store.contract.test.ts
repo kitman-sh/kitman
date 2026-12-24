@@ -1320,110 +1320,120 @@ contract('Evidence against Postgres', () => {
       })
   )
 
-  it.live("tells no one a found deploy waits when the Run owner's personal deploying Runner is online", () =>
-    Effect.gen(function* () {
-      const { run: admitted, lease } = yield* run(orchestrate())
-      const personal = `${id}-personal-runner`
-      const now = toDate(wallClockMillis())
+  it.live.each([
+    { reads: 'reads', profile: true, told: 0 },
+    { reads: 'does not read', profile: false, told: 1 }
+  ])(
+    'tells the Run owner a found deploy waits when their online deploying Runner $reads Repository Profiles: $told',
+    ({ profile, told }) =>
+      Effect.gen(function* () {
+        const { run: admitted, lease } = yield* run(orchestrate())
+        const personal = createId()
+        const now = toDate(wallClockMillis())
 
-      yield* run(
-        Effect.flatMap(KitmanDb, db =>
-          Effect.gen(function* () {
-            yield* db
-              .insert(users)
-              .values({ id: 'user-1', name: 'User', email: 'user-1@example.com' })
-              .onConflictDoNothing()
-            yield* db
-              .insert(members)
-              .values({ id: `${id}-user-1`, organizationId: workspaceId, userId: 'user-1', createdAt: now })
-            yield* db.insert(agents).values({
-              id: `${personal}-agent`,
-              name: 'personal',
-              hostId: `${id}-host`,
-              mode: 'autonomous',
-              publicKey: '{}',
-              metadata: encodeJsonStringSync({ workspaceId, runnerId: personal }),
-              createdAt: now,
-              updatedAt: now
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            Effect.gen(function* () {
+              yield* db
+                .insert(users)
+                .values({ id: 'user-1', name: 'User', email: 'user-1@example.com' })
+                .onConflictDoNothing()
+              yield* db
+                .insert(members)
+                .values({ id: `${id}-user-1`, organizationId: workspaceId, userId: 'user-1', createdAt: now })
+                .onConflictDoNothing()
+              yield* db.insert(agents).values({
+                id: `${personal}-agent`,
+                name: 'personal',
+                hostId: `${id}-host`,
+                mode: 'autonomous',
+                publicKey: '{}',
+                metadata: encodeJsonStringSync({ workspaceId, runnerId: personal }),
+                createdAt: now,
+                updatedAt: now
+              })
+              yield* db.insert(runners).values({
+                id: personal,
+                workspaceId,
+                agentIdentityId: `${personal}-agent`,
+                scopeKind: 'personal',
+                ownerUserId: 'user-1',
+                teamAccessMode: 'all',
+                name: 'Personal runner',
+                status: 'active',
+                capabilitiesJson: {
+                  harnesses: [],
+                  configWriters: [],
+                  sandboxBackends: [],
+                  deliveryTools: [],
+                  bun: { available: true },
+                  secretProviderTypes: [],
+                  resourceLimits: {},
+                  deploy: true,
+                  profile
+                },
+                lastHeartbeatAt: now,
+                createdAt: now,
+                updatedAt: now
+              })
+              yield* db.insert(runnerReplicas).values({
+                id: `${personal}-replica`,
+                workspaceId,
+                runnerId: personal,
+                name: `${personal}-replica`,
+                status: 'active',
+                healthStatus: 'healthy',
+                drainState: 'accepting',
+                capacityJson: {},
+                lastHeartbeatAt: now,
+                createdAt: now,
+                updatedAt: now
+              })
             })
-            yield* db.insert(runners).values({
-              id: personal,
-              workspaceId,
-              agentIdentityId: `${personal}-agent`,
-              scopeKind: 'personal',
-              ownerUserId: 'user-1',
-              teamAccessMode: 'all',
-              name: 'Personal runner',
-              status: 'active',
-              capabilitiesJson: {
-                harnesses: [],
-                configWriters: [],
-                sandboxBackends: [],
-                deliveryTools: [],
-                bun: { available: true },
-                secretProviderTypes: [],
-                resourceLimits: {},
-                deploy: true
-              },
-              lastHeartbeatAt: now,
-              createdAt: now,
-              updatedAt: now
+          )
+        )
+
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.startVerification(lease, { step: 'deploy', deferredName: 'deploy/deploy', deploy: { tag: 'v3.0.0' } })
+          )
+        )
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+        let claimed = yield* run(claimVerificationAs(true, true, true))
+
+        while (claimed !== undefined && claimed.verification.runId !== admitted.id) {
+          const leftover = claimed
+          yield* run(Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(leftover))))
+          claimed = yield* run(claimVerificationAs(true, true, true))
+        }
+
+        if (claimed === undefined) return yield* Effect.die('the deploy was not offered')
+        const found = claimed
+
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.completeVerification(verificationLease(found), {
+              status: 'completed',
+              evidence: { head: { revision: 'b'.repeat(40), tree: tree('main'), checks: [] }, deployScriptFound: true }
             })
-            yield* db.insert(runnerReplicas).values({
-              id: `${personal}-replica`,
-              workspaceId,
-              runnerId: personal,
-              name: `${personal}-replica`,
-              status: 'active',
-              healthStatus: 'healthy',
-              drainState: 'accepting',
-              capacityJson: {},
-              lastHeartbeatAt: now,
-              createdAt: now,
-              updatedAt: now
-            })
-          })
+          )
         )
-      )
 
-      yield* run(
-        Effect.flatMap(ProgramRunStore, store =>
-          store.startVerification(lease, { step: 'deploy', deferredName: 'deploy/deploy', deploy: { tag: 'v3.0.0' } })
+        const notices = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({ id: notifications.id })
+              .from(notifications)
+              .where(and(eq(notifications.subjectId, admitted.id), eq(notifications.kind, 'no_runner')))
+          )
         )
-      )
-      yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
 
-      let claimed = yield* run(claimVerificationAs(true, true, true))
-
-      while (claimed !== undefined && claimed.verification.runId !== admitted.id) {
-        const leftover = claimed
-        yield* run(Effect.flatMap(ProgramRunStore, store => store.releaseVerification(verificationLease(leftover))))
-        claimed = yield* run(claimVerificationAs(true, true, true))
-      }
-
-      if (claimed === undefined) return yield* Effect.die('the deploy was not offered')
-      const found = claimed
-
-      yield* run(
-        Effect.flatMap(ProgramRunStore, store =>
-          store.completeVerification(verificationLease(found), {
-            status: 'completed',
-            evidence: { head: { revision: 'b'.repeat(40), tree: tree('main'), checks: [] }, deployScriptFound: true }
-          })
+        expect(notices).toHaveLength(told)
+        yield* run(
+          Effect.flatMap(KitmanDb, db => db.update(runners).set({ status: 'disabled' }).where(eq(runners.id, personal)))
         )
-      )
-
-      const notices = yield* run(
-        Effect.flatMap(KitmanDb, db =>
-          db
-            .select({ id: notifications.id })
-            .from(notifications)
-            .where(and(eq(notifications.subjectId, admitted.id), eq(notifications.kind, 'no_runner')))
-        )
-      )
-
-      expect(notices).toEqual([])
-    })
+      })
   )
 
   it.live('runs agent-suggested checks, labelled as such, only on a repository with no checks', () =>

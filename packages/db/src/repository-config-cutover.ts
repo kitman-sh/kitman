@@ -486,11 +486,14 @@ const ruleFields = ({ changedCommand, paths }: CheckRule) => [
   ...(paths === undefined || paths.length === 0 ? [] : [`paths: ${list(paths)}`])
 ]
 
+const directoryField = (directory: string | undefined) =>
+  directory === undefined ? [] : [`directory: ${literal(directory)}`]
+
 /** The entry as a config writes it: its command alone when it says nothing else. */
 const entry = ({ command, directory, pipeline, readsTarget, ...rule }: Entry) => {
   const fields = [
     ...ruleFields(rule),
-    ...(directory === undefined ? [] : [`directory: ${literal(directory)}`]),
+    ...directoryField(directory),
     ...(pipeline === true ? ['pipeline: true'] : []),
     ...(readsTarget === true ? ['readsTarget: true'] : [])
   ]
@@ -536,13 +539,15 @@ const draftConfig = (path: Path.Path, { held, deployScript, settings, config }: 
   ]
 
   const commands = [
-    ...held.commands.map(({ name, command, workingDirectory }) =>
-      name === 'start'
-        ? `    // start needs the URL that answers once it is ready: start: { command: ${literal(command)}, url: '' },`
-        : `    ${key(name)}: ${entry({ command, directory: inDirectory(workingDirectory) })},`
-    ),
+    ...held.commands.map(({ name, command, workingDirectory }) => {
+      const directory = inDirectory(workingDirectory)
+
+      return name === 'start'
+        ? `    // start needs the URL that answers once it is ready: start: { ${[`command: ${literal(command)}`, ...directoryField(directory), "url: ''"].join(', ')} },`
+        : `    ${key(name)}: ${entry({ command, directory })},`
+    }),
     ...(deployScript && !held.commands.some(command => command.name === 'deploy')
-      ? [`    deploy: ${literal(directory === '' ? '.kitman/deploy' : path.relative(directory, '.kitman/deploy'))},`]
+      ? [`    deploy: ${entry({ command: '.kitman/deploy', directory: inDirectory(null) })},`]
       : [])
   ]
 
