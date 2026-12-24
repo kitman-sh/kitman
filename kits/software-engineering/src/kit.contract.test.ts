@@ -173,7 +173,7 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
     ] as const) {
       const resolved = await resolvedAgent(reviewer)
 
-      expect(resolved).toMatchObject({ role, effort: 'high' })
+      expect(resolved).toMatchObject({ role, effort: 'medium' })
       expect(resolved?.harness).toBeUndefined()
       expect(resolved?.fallbacks).toBeUndefined()
     }
