@@ -19,7 +19,7 @@ pub enum Request {
         run_id: String,
     },
     Answer {
-        question: Question,
+        question: Box<Question>,
         value: String,
         attempt: AnswerAttempt,
     },
@@ -472,7 +472,7 @@ impl Ui {
         form.error = None;
         let question = form.question.clone();
         self.shell.request(Request::Answer {
-            question,
+            question: Box::new(question),
             value,
             attempt,
         });
