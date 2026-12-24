@@ -247,23 +247,38 @@ const partsPastOf = (db: DatabaseSync, position: number, sessionId: string) => {
   return { parts, next: more && RuntimeType.isNumber(last?.position) ? last.position : undefined }
 }
 
-/** The error the session's newest assistant message ended with; null when it ended with none. */
-const lastErrorOf = (db: DatabaseSync, v2: boolean, sessionId: string) => {
+const LastErrorSchema = Schema.Struct({
+  error: Parsed,
+  /** When the message that ended with it was completed, in epoch milliseconds. */
+  completedAt: Schema.NullOr(Schema.Finite)
+})
+
+export type OpencodeLastError = typeof LastErrorSchema.Type
+
+/**
+ * The error the session's newest assistant message ended with; null when it ended with none. A 2.x step that fails
+ * before its assistant message begins, as on an expired sign-in, leaves its error only on the `idle` message after it.
+ */
+const lastErrorOf = (db: DatabaseSync, v2: boolean, sessionId: string): OpencodeLastError => {
   const error = unlessLong("json_extract(data, '$.error')")
+  const completedAt = "json_extract(data, '$.time.completed')"
 
   const row = v2
     ? db
         .prepare(
-          `select ${error} as error from session_message where session_id = ? and type = 'assistant' order by seq desc limit 1`
+          `select ${error} as error, coalesce(${completedAt}, json_extract(data, '$.time.created')) as completedAt from session_message where session_id = ? and type in ('assistant', 'idle') and seq >= coalesce((select max(seq) from session_message where session_id = ? and type = 'assistant'), 0) and json_type(data, '$.error') = 'object' order by type = 'assistant' desc, seq desc limit 1`
         )
-        .get(sessionId)
+        .get(sessionId, sessionId)
     : db
         .prepare(
-          `select ${error} as error from message where session_id = ? and json_extract(data, '$.role') = 'assistant' order by time_created desc, rowid desc limit 1`
+          `select ${error} as error, ${completedAt} as completedAt from message where session_id = ? and json_extract(data, '$.role') = 'assistant' order by time_created desc, rowid desc limit 1`
         )
         .get(sessionId)
 
-  return RuntimeType.isString(row?.error) ? (decoded(row.error) ?? null) : null
+  return {
+    error: RuntimeType.isString(row?.error) ? (decoded(row.error) ?? null) : null,
+    completedAt: RuntimeType.isNumber(row?.completedAt) ? row.completedAt : null
+  }
 }
 
 /**
@@ -346,7 +361,9 @@ const readings = {
     Schema.Array(OpencodeV2MessageSchema),
     (db, { seq }: { readonly seq: number }, sessionId) => messagesPastOf(db, seq, sessionId).messages
   ),
-  lastError: reading(Parsed, (db, { v2 }: { readonly v2: boolean }, sessionId) => lastErrorOf(db, v2, sessionId)),
+  lastError: reading(LastErrorSchema, (db, { v2 }: { readonly v2: boolean }, sessionId) =>
+    lastErrorOf(db, v2, sessionId)
+  ),
   lastModel: reading(Schema.NullOr(Schema.String), (db, { v2 }: { readonly v2: boolean }, sessionId) =>
     lastModelOf(db, v2, sessionId)
   ),
@@ -369,7 +386,7 @@ const FrameSchema = Schema.Union([
     session: Schema.NullOr(Schema.Struct({ kind: SessionKindSchema, id: Schema.String }))
   }),
   Schema.Struct({ kind: Schema.Literal('extent'), extent: Schema.Finite }),
-  Schema.Struct({ kind: Schema.Literal('error'), error: Parsed }),
+  Schema.Struct({ kind: Schema.Literal('error'), ...LastErrorSchema.fields }),
   Schema.Struct({ kind: Schema.Literal('model'), model: Schema.NullOr(Schema.String) }),
   Schema.Struct({ kind: Schema.Literal('unsaid'), reason: Schema.String }),
   Schema.Struct({ kind: Schema.Literal('messages'), messages: Schema.Array(OpencodeV2MessageSchema) }),
@@ -403,7 +420,7 @@ const unlessFailed = (frame: () => OpencodeFrame): OpencodeFrame => {
 }
 
 function* saidOf(db: DatabaseSync, v2: boolean, sessionId: string): Generator<OpencodeFrame> {
-  yield unlessFailed(() => ({ kind: 'error', error: lastErrorOf(db, v2, sessionId) }))
+  yield unlessFailed(() => ({ kind: 'error', ...lastErrorOf(db, v2, sessionId) }))
   yield unlessFailed(() => ({ kind: 'model', model: lastModelOf(db, v2, sessionId) }))
 }
 

@@ -26,6 +26,7 @@ import {
   readOpencode,
   sliceBytes,
   type OpencodeFrame,
+  type OpencodeLastError,
   type OpencodeStore,
   type OpencodeV2Message,
   type OpencodeV2Part
@@ -327,21 +328,55 @@ export const codexReset = (limits: JsonObject | undefined) => {
 
 const opencodeQuotaErrors = /^provider\.(quota|free-limit|go-limit|budget-limit|model-budget-limit|chatgpt-limit)$/
 
+/** What the Google AI Ultra plan will not serve however long one waits, which OpenCode types as spent quota. */
+const googlePlanRefusal =
+  /doesn't have an eligible Google AI Ultra plan|isn't available on the Google AI Ultra plan|Gemini API access isn't available in your region/
+
+/** A sign-in OpenCode could not check, which it types as a refused one. */
+const signInUnchecked = /(?:couldn't|could not) reach |sign-in failed: HTTP 5\d\d/i
+
+/** The wait in `It resets in 3d 4h.`, `2h 5m.` or `45m.`, in milliseconds. */
+const opencodeQuotaWait = (said: string) => {
+  const span = /\bresets in (?:(\d+)d (\d+)h|(\d+)h (\d+)m|(\d+)m)\./.exec(said)
+
+  if (span === null) return undefined
+  const [days, dayHours, hours, hourMinutes, minutes] = span.slice(1).map(part => Number(part ?? 0))
+
+  return (((days ?? 0) * 24 + (dayHours ?? 0) + (hours ?? 0)) * 60 + (hourMinutes ?? 0) + (minutes ?? 0)) * 60_000
+}
+
+const latestTimestamp = Date.parse('9999-12-31T23:59:59.999Z')
+
+const resetAfter = (from: number | undefined, wait: JsonValue | undefined) =>
+  from !== undefined && RuntimeType.isNumber(wait) && wait > 0 && from > 0 && from + wait <= latestTimestamp
+    ? { until: toIso(from + wait) }
+    : undefined
+
 /**
- * The refusal in the error OpenCode ended an assistant message with, after its own retries: 2.2 names a type, and
- * earlier versions a name and its data.
+ * The refusal in the error an OpenCode session ended on, after its own retries: 2.x names a type, and earlier
+ * versions a name and its data. The wait it names counts from `completedAt`, when its message was completed.
  */
-export const opencodeProviderRefusal = (error: JsonValue | undefined): ProviderRefusal | undefined => {
+export const opencodeProviderRefusal = (
+  error: JsonValue | undefined,
+  completedAt?: number
+): ProviderRefusal | undefined => {
   if (!RuntimeType.isJsonObject(error)) return undefined
 
   if (RuntimeType.isString(error.type)) {
-    const summary = bounded(RuntimeType.isString(error.message) ? error.message : error.type)
+    const said = RuntimeType.isString(error.message) ? error.message : error.type
+    const summary = bounded(said)
 
-    if (opencodeQuotaErrors.test(error.type)) return { summary, kind: 'out_of_quota' }
+    if (opencodeQuotaErrors.test(error.type))
+      return googlePlanRefusal.test(said)
+        ? { summary, kind: 'login_refused' }
+        : { summary, kind: 'out_of_quota', ...resetAfter(completedAt, opencodeQuotaWait(said)) }
 
-    if (error.type === 'provider.auth') return { summary, kind: 'login_refused' }
+    if (error.type === 'provider.auth')
+      return signInUnchecked.test(said) ? undefined : { summary, kind: 'login_refused' }
 
-    return error.type === 'provider.rate-limit' ? { summary, kind: 'rate_limited' } : undefined
+    return error.type === 'provider.rate-limit'
+      ? { summary, kind: 'rate_limited', ...resetAfter(completedAt, error.retryAfterMs) }
+      : undefined
   }
 
   const data = RuntimeType.isJsonObject(error.data) ? error.data : {}
@@ -1003,6 +1038,9 @@ export const transcriptRelay = (input: {
     if (refusal === undefined || refusal.retried === true) refusal = said
   }
 
+  const heardOpencode = ({ error, completedAt }: OpencodeLastError) =>
+    heard(opencodeProviderRefusal(error, completedAt ?? undefined))
+
   const backedUp = () => unsentChars >= maxUnsentChars
 
   /** A session that is not being read still shows it is working by growing. */
@@ -1312,7 +1350,7 @@ export const transcriptRelay = (input: {
 
           return true
         case 'error':
-          heard(opencodeProviderRefusal(frame.error))
+          heardOpencode(frame)
 
           return true
         case 'model':
@@ -1471,7 +1509,7 @@ export const transcriptRelay = (input: {
           }
 
           if (extent !== errorReadAt) {
-            heard(opencodeProviderRefusal(yield* readOpencode(source, 'lastError', { v2: true })))
+            heardOpencode(yield* readOpencode(source, 'lastError', { v2: true }))
             namedModel(yield* readOpencode(source, 'lastModel', { v2: true }))
           }
 
@@ -1491,7 +1529,7 @@ export const transcriptRelay = (input: {
             yield* Effect.yieldNow
           }
 
-          heard(opencodeProviderRefusal(yield* readOpencode(source, 'lastError', { v2: false })))
+          heardOpencode(yield* readOpencode(source, 'lastError', { v2: false }))
           namedModel(yield* readOpencode(source, 'lastModel', { v2: false }))
 
           return

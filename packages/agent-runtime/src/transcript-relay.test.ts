@@ -3118,6 +3118,130 @@ describe('OpenCode refused by its provider', () => {
     expect(opencodeProviderRefusal(null)).toBeUndefined()
   })
 
+  describe('on the Google AI Ultra plan, as OpenCode 2.6.7 writes it', () => {
+    const completed = Date.parse('2026-12-20T10:00:00.000Z')
+
+    const spent = (reset: string) =>
+      `You've reached your monthly Google AI Ultra allowance in third-party apps.${reset} Switch to a Gemini API key (https://aistudio.google.com/apikey) or wait for it to reset. Learn more: https://ai.dev/connect`
+
+    const quota = (message: string) => ({ type: 'provider.quota', message, status: 402 })
+    const limited = { type: 'provider.rate-limit', message: 'Google is limiting requests right now. Retrying shortly.' }
+    const unreachable = "Couldn't reach Google. Check your connection and try again."
+    const expired = 'Your Google AI Ultra plan sign-in expired. Run /connect to sign in with Google again.'
+
+    it.each([
+      ['days and hours', ' It resets in 3d 4h.', '2026-12-23T14:00:00.000Z'],
+      ['hours and minutes', ' It resets in 2h 5m.', '2026-12-20T12:05:00.000Z'],
+      ['minutes', ' It resets in 45m.', '2026-12-20T10:45:00.000Z']
+    ])('counts a spent allowance’s reset in %s from when the message was completed', (_, reset, until) => {
+      expect(opencodeProviderRefusal(quota(spent(reset)), completed)).toEqual({
+        summary: spent(reset),
+        kind: 'out_of_quota',
+        until
+      })
+    })
+
+    it.each([
+      ['no reset', spent(''), completed],
+      ['a reset it cannot parse', spent(' It resets in a while.'), completed],
+      ['a reset past any date', spent(` It resets in ${'9'.repeat(20)}d 0h.`), completed],
+      ['no completion time', spent(' It resets in 3d 4h.'), undefined]
+    ])('reads a spent allowance with %s as out of quota with no reset', (_, message, at) => {
+      expect(opencodeProviderRefusal(quota(message), at)).toEqual({ summary: message, kind: 'out_of_quota' })
+    })
+
+    it('reads a rate limit with its retry time, where it has one', () => {
+      expect(opencodeProviderRefusal({ ...limited, status: 429, retryAfterMs: 240_000 }, completed)).toEqual({
+        summary: limited.message,
+        kind: 'rate_limited',
+        until: '2026-12-20T10:04:00.000Z'
+      })
+
+      for (const error of [
+        limited,
+        ...[0, '240000', Number.MAX_SAFE_INTEGER].map(ms => ({ ...limited, retryAfterMs: ms }))
+      ])
+        expect(opencodeProviderRefusal(error, completed)).toEqual({ summary: limited.message, kind: 'rate_limited' })
+    })
+
+    it.each([
+      { type: 'provider.auth', message: expired },
+      { type: 'provider.auth', message: 'Invalid credentials', status: 401 },
+      quota(
+        "Your Google account doesn't have an eligible Google AI Ultra plan. Upgrade to Google AI Ultra at https://ai.dev/ultra or use a Gemini API key."
+      ),
+      quota(
+        "This model or feature isn't available on the Google AI Ultra plan. Switch to another Gemini model or use a Gemini API key."
+      ),
+      quota(
+        "Gemini API access isn't available in your region. See https://ai.google.dev/gemini-api/docs/available-regions."
+      )
+    ])('reads what waiting does not fix as a refused login, in OpenCode’s words: $message', error => {
+      expect(opencodeProviderRefusal(error, completed)).toEqual({ summary: error.message, kind: 'login_refused' })
+    })
+
+    it.each([unreachable, 'Could not reach Google', 'Google sign-in failed: HTTP 503'])(
+      'holds nothing when the sign-in could not be checked: %s',
+      message => {
+        expect(opencodeProviderRefusal({ type: 'provider.auth', message }, completed)).toBeUndefined()
+      }
+    )
+
+    const failed = (error: JsonValue) => ({ time: { created: completed }, outcome: 'failed', error })
+
+    it.effect('holds a sign-in that failed before the reply began, which only the session’s idle message records', () =>
+      Effect.gen(function* () {
+        const { wrote, store } = yield* opencodeV2Session()
+        const relay = transcriptRelay({ harness: 'opencode', send: () => Effect.void })
+
+        wrote('msg_1', 1, { ...closedAt, content: [{ type: 'text', text: 'hello' }] })
+        wrote('msg_2', 2, failed({ type: 'provider.auth', message: unreachable }), 'idle')
+        yield* relay.read(store)
+        expect(yield* relay.refusal).toBeUndefined()
+
+        wrote('msg_3', 3, failed({ type: 'provider.auth', message: expired }), 'idle')
+        yield* relay.read(store)
+        expect(yield* relay.refusal).toEqual({ summary: expired, kind: 'login_refused' })
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.effect('holds nothing for an error the session went on past', () =>
+      Effect.gen(function* () {
+        const { wrote, store } = yield* opencodeV2Session()
+        const relay = transcriptRelay({ harness: 'opencode', send: () => Effect.void })
+
+        wrote('msg_1', 1, failed({ type: 'provider.auth', message: expired }), 'idle')
+        wrote('msg_2', 2, { ...closedAt, content: [{ type: 'text', text: 'hello' }] })
+        wrote('msg_3', 3, { time: { created: completed }, outcome: 'succeeded' }, 'idle')
+        yield* relay.read(store)
+        expect(yield* relay.refusal).toBeUndefined()
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live.each([
+      [quota(spent(' It resets in 3d 4h.')), 'out_of_quota', '2026-12-23T14:00:00.000Z'],
+      [{ ...limited, status: 429, retryAfterMs: 240_000 }, 'rate_limited', '2026-12-20T10:04:00.000Z']
+    ] as const)('carries the completion and retry times through the confined reader: %j', ([error, kind, until]) =>
+      Effect.gen(function* () {
+        const { wrote, store } = yield* opencodeV2Session('ses_1', walDatabase)
+        const { counted, confinedTo, reading } = yield* sandboxedReads
+        const relay = transcriptRelay({ harness: 'opencode', send: () => Effect.void })
+
+        wrote('msg_1', 1, {
+          time: { created: completed - 60_000, completed },
+          content: [],
+          finish: 'error',
+          error
+        })
+        wrote('msg_2', 2, { ...failed(error), time: { created: completed + 9 } }, 'idle')
+        yield* reading(relay.read({ ...store, confinedTo: confinedTo(store.database) }))
+
+        expect(yield* relay.refusal).toEqual({ summary: error.message, kind, until })
+        expect(counted.spawns).toBe(1)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+  })
+
   it.effect('holds the refusal the newest assistant message of a 2.2 session ended with', () =>
     Effect.gen(function* () {
       const { wrote, store } = yield* opencodeV2Session()
