@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261014120000_remove_linear_connection'
 
 contract('Linear Connection removal migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it =>
+  layer(databaseBefore(migration))(it =>
     it.effect('deletes Linear Connections with their settings and leaves their Tasks and other Connections alone', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient

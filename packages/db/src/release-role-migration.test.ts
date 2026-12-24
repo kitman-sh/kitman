@@ -9,7 +9,7 @@ const contract = testPostgresUrl === undefined ? describe.skip : describe
 const migration = '20261130085745_release_role'
 
 contract('Release role migration', () => {
-  layer(databaseBefore(migration), { timeout: 120_000 })(it => {
+  layer(databaseBefore(migration))(it => {
     it.effect('gives the release role to the Runs of Loop release that have none, and none to the others', () =>
       Effect.gen(function* () {
         const sql = yield* PgClient.PgClient
