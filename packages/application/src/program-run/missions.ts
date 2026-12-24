@@ -1,5 +1,5 @@
 import { eventSequences, members, missions, pmRuns, runs, teams, visions } from '@kitman/db'
-import { readableMission, readableTeam, readableVision } from '@kitman/db/team-reader'
+import { readableMission, readableRunAs, readableTeam, readableVision } from '@kitman/db/team-reader'
 import { and, eq, inArray, isNull, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
@@ -22,6 +22,8 @@ export type PmMission = {
   readonly gateReady: boolean
   readonly pmChildRunId?: string
   readonly proposalId?: string
+  readonly proposalRevision?: number
+  readonly planRunId?: string
 }
 
 export type PmMissionWithPermissions = PmMission & {
@@ -90,8 +92,21 @@ const missionColumns = {
   gateTaskId: missions.gateTaskId,
   gateReadyTaskId: missions.gateReadyTaskId,
   pmChildRunId: missions.pmChildRunId,
-  proposalId: missions.proposalId
+  proposalId: missions.proposalId,
+  proposalRevision: missions.proposalRevision
 }
+
+/** Why a PM starts the Run that plans an accepted Mission. */
+export const pmPlanPurpose = 'pm:plan'
+
+// Drizzle leaves a one-table select's columns unqualified, which inside this subquery would name plan_run's.
+const missionColumn = (column: string) => sql`${missions}.${sql.identifier(column)}`
+
+/** The latest top-level Run started for the Mission to plan it that `person` may read. */
+const planRunIdOf = (person: string | undefined) =>
+  sql<
+    string | null
+  >`(SELECT plan_run.id FROM ${runs} AS plan_run WHERE plan_run.workspace_id = ${missionColumn('workspace_id')} AND plan_run.parent_run_id IS NULL AND plan_run.purpose = ${pmPlanPurpose} AND plan_run.context_json -> 'mission' ->> 'id' = ${missionColumn('id')} AND ${readableRunAs('plan_run', { person })} ORDER BY plan_run.created_at DESC, plan_run.id DESC LIMIT 1)`
 
 type MissionRow = {
   readonly id: string
@@ -104,6 +119,8 @@ type MissionRow = {
   readonly gateReadyTaskId: string | null
   readonly pmChildRunId: string | null
   readonly proposalId: string | null
+  readonly proposalRevision: number | null
+  readonly planRunId: string | null
 }
 
 const pmMissionOf = (row: MissionRow): PmMission => ({
@@ -116,7 +133,9 @@ const pmMissionOf = (row: MissionRow): PmMission => ({
   ...(row.gateTaskId === null ? undefined : { gateTaskId: row.gateTaskId }),
   gateReady: row.gateTaskId !== null && row.gateReadyTaskId === row.gateTaskId,
   ...(row.pmChildRunId === null ? undefined : { pmChildRunId: row.pmChildRunId }),
-  ...(row.proposalId === null ? undefined : { proposalId: row.proposalId })
+  ...(row.proposalId === null ? undefined : { proposalId: row.proposalId }),
+  ...(row.proposalRevision === null ? undefined : { proposalRevision: row.proposalRevision }),
+  ...(row.planRunId === null ? undefined : { planRunId: row.planRunId })
 })
 
 const notThePm = (missionId: string) =>
@@ -182,7 +201,7 @@ export const visibleMissions = (
   where: SQL | undefined
 ) =>
   tx
-    .select(missionColumns)
+    .select({ ...missionColumns, planRunId: planRunIdOf(person).as('plan_run_id') })
     .from(missions)
     .where(
       and(
@@ -195,7 +214,7 @@ export const visibleMissions = (
     .orderBy(missions.createdAt, missions.id)
 
 /** Locks the Mission and checks the leased Run is its current PM Run. */
-const requirePm = (tx: Transaction, lease: ProgramLease, missionId: string) =>
+export const requirePm = (tx: Transaction, lease: ProgramLease, missionId: string) =>
   Effect.gen(function* () {
     const { run } = yield* requireRunLease(tx, lease)
 

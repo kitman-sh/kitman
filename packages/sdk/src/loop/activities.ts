@@ -1572,7 +1572,11 @@ export const PmMission = Schema.Struct({
   /** The Child Run of the PM driving the Mission now. */
   pmChildRunId: Schema.optionalKey(Schema.String),
   /** The Proposal the Mission was made from. */
-  proposalId: Schema.optionalKey(Schema.String)
+  proposalId: Schema.optionalKey(Schema.String),
+  /** The revision of that Proposal a person accepted. */
+  proposalRevision: Schema.optionalKey(Schema.Int),
+  /** The latest top-level Run started for the Mission with purpose `pm:plan`, whichever PM Run started it. */
+  planRunId: Schema.optionalKey(Schema.String)
 })
 
 export type PmMission = typeof PmMission.Type
@@ -1847,6 +1851,20 @@ export const StartGateStep = defineStep({
   double: request => Effect.succeed(GateStarted.make({ taskId: `gate:${request.missionId}`, stateId: 'pickup' }))
 })
 
+/** `activated`: it moved from planned to active now; false when it was active already. */
+export const MissionActivation = Schema.Struct({ missionId: Schema.String, activated: Schema.Boolean })
+
+export type MissionActivation = typeof MissionActivation.Type
+
+export const ActivateMissionStep = defineStep({
+  id: 'activateMission',
+  kind: 'activate_mission',
+  capability: undefined,
+  request: Schema.Struct({ missionId: Schema.String }),
+  result: MissionActivation,
+  double: request => Effect.succeed({ missionId: request.missionId, activated: true })
+})
+
 /** A Task of the Mission to park in Backlog. */
 export const ParkTaskRequest = Schema.Struct({ taskId: Schema.String, missionId: Schema.String })
 
@@ -2053,6 +2071,7 @@ export const hostSteps = [
   RecordProposalRoundStep,
   PmConversationGroundsStep,
   StartGateStep,
+  ActivateMissionStep,
   ParkTaskStep,
   ReleaseBacklogStep,
   OpenQuestionStep,
@@ -2416,6 +2435,13 @@ export const failureStanding = (name: string, failure: typeof FailureStandingReq
  * left as it is: `{ _tag: 'Left' }`.
  */
 export const startGate = (name: string, missionId: string) => StartGateStep.step(name, { missionId })
+
+/**
+ * Sets a planned Mission active as the Run's Delivery Owner, recording its `mission.status_changed`; an active one is
+ * left (`activated: false`). It fails with `mission_not_planned` in any other status, `mission_has_no_gate` without a
+ * gate Task, and not_found when the Delivery Owner cannot see it.
+ */
+export const activateMission = (name: string, missionId: string) => ActivateMissionStep.step(name, { missionId })
 
 /**
  * Moves a Task of the Mission to its Team's first Backlog state as an agent of the Run; only the Mission's

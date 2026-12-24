@@ -1,7 +1,7 @@
 import type { Run } from '@kitman/core'
 import type { JsonValue } from '@kitman/core/runtime-type'
-import { missions, runs, visions } from '@kitman/db'
-import { readableMission, readableRun, readableVision } from '@kitman/db/team-reader'
+import { missions, repoBindings, runs, teamDeliverySettings, teams, visions } from '@kitman/db'
+import { readableMission, readableRun, readableTeam, readableVision } from '@kitman/db/team-reader'
 import { and, eq, sql } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
@@ -24,6 +24,8 @@ export type StartRunRequest = {
   /** The Mission or Vision a Run with no Task works for. */
   readonly missionId?: string
   readonly visionId?: string
+  /** The Team the Run starts in instead of the caller's, working in that Team's default repository. */
+  readonly teamId?: string
 }
 
 export type StartedRun = {
@@ -103,6 +105,33 @@ const requireScopeSeen = (tx: Transaction, workspaceId: string, person: string, 
     }
   })
 
+/** Refuses a Team the Delivery Owner cannot see, or one with no active default repository. */
+const requireTeamWithDefault = (tx: Transaction, workspaceId: string, person: string, teamId: string) =>
+  Effect.gen(function* () {
+    const [team] = yield* tx
+      .select({ defaultRepoBindingId: repoBindings.id })
+      .from(teams)
+      .leftJoin(teamDeliverySettings, eq(teamDeliverySettings.teamId, teams.id))
+      .leftJoin(
+        repoBindings,
+        and(
+          eq(repoBindings.id, teamDeliverySettings.defaultRepoBindingId),
+          eq(repoBindings.workspaceId, workspaceId),
+          eq(repoBindings.status, 'active')
+        )
+      )
+      .where(and(eq(teams.id, teamId), eq(teams.organizationId, workspaceId), readableTeam(teams.id, { person })))
+      .limit(1)
+
+    if (team === undefined) return yield* new ApplicationError('team_not_found', `Team ${teamId} not found`)
+
+    if (team.defaultRepoBindingId === null)
+      return yield* new ApplicationError(
+        'repo_binding_not_found',
+        `Team ${teamId} has no active default RepoBinding to start the Run in`
+      )
+  })
+
 export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStore => ({
   startRun: (lease, request) =>
     db
@@ -138,9 +167,13 @@ export const startedRunsStore = ({ db, noticed }: StoreContext): StartedRunsStor
 
           yield* requireScopeSeen(tx, caller.workspaceId, owner, request)
 
+          if (request.teamId !== undefined) yield* requireTeamWithDefault(tx, caller.workspaceId, owner, request.teamId)
+
+          const teamId = request.teamId ?? caller.teamId ?? undefined
+
           const run = yield* admitIn(tx, {
             workspaceId: caller.workspaceId,
-            ...(caller.teamId === null ? undefined : { teamId: caller.teamId }),
+            ...(teamId === undefined ? undefined : { teamId }),
             loop: request.loop,
             input: request.input,
             actor: { actorType: 'human', actorId: owner },

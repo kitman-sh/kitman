@@ -71,7 +71,7 @@ describe('the shipped Loops read for their outlines', () => {
       'land-epic': 4,
       plan: 63,
       'mission-update': 5,
-      pm: 33,
+      pm: 40,
       'pm-mission': 58,
       release: 35,
       'release-set': 6,

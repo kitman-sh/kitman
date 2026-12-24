@@ -1,5 +1,6 @@
 import type { Event } from '@kitman/core'
-import { changeRequests, changeRequestTasks, missions, releaseCommits, type releases } from '@kitman/db'
+import { changeRequests, changeRequestTasks, members, missions, releaseCommits, type releases } from '@kitman/db'
+import { readableMission, readableVision } from '@kitman/db/team-reader'
 import {
   MissionEvents,
   Notifications,
@@ -9,8 +10,10 @@ import {
   type MissionGateReady
 } from '@kitman/tasks/application'
 import { gatherBeforeCommit, type Gathering } from '@kitman/db/pg'
-import { makeMissionCompletion } from '@kitman/tasks/infrastructure'
-import { and, eq, exists, inArray } from 'drizzle-orm'
+import { MissionId } from '@kitman/tasks/domain'
+import { announceSettings, makeMissionCompletion, TasksDb } from '@kitman/tasks/infrastructure'
+import { and, eq, exists, inArray, isNull, or } from 'drizzle-orm'
+import * as DateTime from 'effect/DateTime'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import { KitmanDb } from './db'
@@ -286,3 +289,94 @@ export const settleReleaseIn = (tx: Transaction, release: typeof releases.$infer
 
 export const settleTasksIn = (tx: Transaction, taskIds: readonly string[]) =>
   completionIn(tx, completion => completion.settleTasks(taskIds))
+
+export type PlannedMissionActivation =
+  | { readonly _tag: 'Activated' }
+  | { readonly _tag: 'Active' }
+  | { readonly _tag: 'NotPlanned'; readonly status: string }
+  | { readonly _tag: 'NoGate' }
+  | { readonly _tag: 'NotVisible' }
+
+/** Takes, in the caller's transaction, the lock every change that can complete one of the Workspace's Missions takes. */
+export const lockMissionCompletionIn = (tx: Transaction, workspaceId: string) =>
+  completionIn(tx, completion => completion.lock(workspaceId))
+
+/**
+ * Sets a planned Mission with a gate Task active in the caller's transaction for `person`, under the lock every change
+ * that can complete a Mission takes, recording its `mission.status_changed` and settling it at once, as a Mission
+ * entering active is. The write holds only while `person` is in the Workspace and may see the Mission and its Vision.
+ */
+export const activatePlannedMissionIn = (
+  tx: Transaction,
+  workspaceId: string,
+  missionId: string,
+  person: string | undefined
+) =>
+  Effect.flatMap(Notifications, notifications =>
+    completionIn(tx, completion =>
+      Effect.gen(function* () {
+        yield* completion.lock(workspaceId)
+
+        const [mission] = yield* tx
+          .select({ status: missions.status, revision: missions.revision, gateTaskId: missions.gateTaskId })
+          .from(missions)
+          .where(and(eq(missions.workspaceId, workspaceId), eq(missions.id, missionId)))
+          .for('update')
+          .pipe(Effect.orDie)
+
+        if (mission === undefined) return { _tag: 'NotVisible' as const }
+
+        if (mission.status === 'active') return { _tag: 'Active' as const }
+
+        if (mission.status !== 'planned') return { _tag: 'NotPlanned' as const, status: mission.status }
+
+        if (mission.gateTaskId === null) return { _tag: 'NoGate' as const }
+
+        const revision = mission.revision + 1
+        const at = DateTime.toDate(yield* DateTime.now)
+
+        const activated = yield* tx
+          .update(missions)
+          .set({ status: 'active', revision, updatedAt: at })
+          .where(
+            and(
+              eq(missions.id, missionId),
+              eq(missions.status, 'planned'),
+              exists(
+                tx
+                  .select({ userId: members.userId })
+                  .from(members)
+                  .where(and(eq(members.organizationId, workspaceId), eq(members.userId, person ?? '')))
+              ),
+              readableMission(missions.id, { person }),
+              or(isNull(missions.visionId), readableVision(missions.visionId, { person }))
+            )
+          )
+          .returning({ id: missions.id })
+          .pipe(Effect.orDie)
+
+        if (activated.length === 0) return { _tag: 'NotVisible' as const }
+
+        yield* recorderOn(tx, notifications).statusChanged({
+          workspaceId,
+          missionId: MissionId.make(missionId),
+          occurrence: String(revision),
+          at,
+          from: 'planned',
+          to: 'active'
+        })
+
+        yield* Effect.gen(function* () {
+          yield* announceSettings(yield* TasksDb, {
+            workspaceId,
+            resource: 'projects',
+            keys: [`workspace:${workspaceId}:projects`, `workspace:${workspaceId}`]
+          })
+        }).pipe(inTasksDb(tx), Effect.orDie)
+
+        yield* completion.settle([MissionId.make(missionId)])
+
+        return { _tag: 'Activated' as const }
+      })
+    )
+  )

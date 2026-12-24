@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'bun:test'
-import { actionsOfJournal, testLoop, type PmMission, type RecordedEvent } from '@kitman-sh/sdk/loop'
+import {
+  actionsOfJournal,
+  capabilitiesOf,
+  scriptedFailure,
+  testLoop,
+  type PmMission,
+  type RecordedEvent
+} from '@kitman-sh/sdk/loop'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
+import plan from './plan'
 import pm from './pm'
 import pmMission from './pm-mission'
 
@@ -437,6 +445,421 @@ describe('pm-mission classifying a finished Release', () => {
     expect(handedOn).toBeGreaterThan(actions.findIndex(step => step.startsWith('event:') && step !== actions[0]))
     expect(classified(ran)).toEqual([['handed_on', 'r-1', 'DeployFailed: 1.2.3 deploys dep-1 failed or were canceled']])
     expect(agentSteps(ran)).toEqual([])
+  })
+})
+
+describe('pm planning an accepted Mission', () => {
+  const accepted = (missionId = 'm-1') =>
+    event('vision.mission_accepted', { visionId, missionId, proposalId: 'p-1', revision: 2, teamId: 'team-1' })
+
+  const revision = {
+    proposalId: 'p-1',
+    visionId,
+    status: 'applied',
+    revision: 2,
+    missionId: 'm-1',
+    mission: {
+      name: 'Carts',
+      promise: 'A buyer can save a cart.',
+      scope: { in: ['saved carts'], out: ['wishlists'] },
+      rationale: 'Buyers asked.',
+      measureIds: [],
+      rank: 1,
+      teamId: 'team-1'
+    }
+  }
+
+  const filed = { status: 'completed' as const, output: { tasks: [{ key: 'a', taskId: 'task-1' }] } }
+
+  const read = (missionId: string, fields: Partial<PmMission> = {}) => ({
+    ...mission(missionId, 'planned', { visionId, ...fields }),
+    may: { updateTargetDate: false, moveGateToPickup: false }
+  })
+
+  /** The Mission as the PM reads it on acceptance: planned, with no Plan Run yet. */
+  const onAcceptance = { 'accepted:m-1': read('m-1') }
+
+  const withGate = (runId: string, gateTaskId: string | null = 'gate-1') => ({
+    [`planned:${runId}`]: read('m-1', gateTaskId === null ? {} : { gateTaskId })
+  })
+
+  /** Ends the PM on its `round`th read of Events, as its Vision is canceled then. */
+  const endingAt = (round: number) => ({
+    [`events:${round}`]: { events: [visionStatus('active', 'canceled')], cursor: 10_000 }
+  })
+
+  const planRunId = 'test-started/plan/key:plan%3Am-1'
+
+  const starts = (ran: { readonly steps: readonly { readonly kind: string }[] }) =>
+    ran.steps.filter(step => step.kind === 'start_run')
+
+  const activations = (ran: { readonly steps: readonly { readonly kind: string; readonly name: string }[] }) =>
+    ran.steps.filter(step => step.kind === 'activate_mission').map(step => step.name)
+
+  const asks = (ran: {
+    readonly openedQuestions: readonly { readonly request: { readonly pm?: unknown; readonly options?: unknown } }[]
+  }) => ran.openedQuestions.map(question => ({ pm: question.request.pm, options: question.request.options }))
+
+  const askedToPlanAgain = (recommendation: string) => ({
+    pm: { kind: 'mission_scope', recommendation, reason: expect.any(String), missionId: 'm-1' },
+    options: ['Plan again', 'I will plan it']
+  })
+
+  it("starts one Plan Run in file mode in the accepted revision's Team, and sets the Mission active once it filed Tasks and a gate", async () => {
+    const script = {
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(),
+        ...onAcceptance,
+        'proposal:m-1#1': revision,
+        ...withGate(planRunId),
+        ...endingAt(3)
+      },
+      childSettlements: { 'plan:m-1#1': filed },
+      recordedEvents: [accepted()]
+    }
+
+    const ran = await run(script)
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(starts(ran)).toHaveLength(1)
+    expect(ran.startedRuns.map(started => started.request)).toEqual([
+      {
+        loop: 'plan',
+        byId: true,
+        input: {
+          mode: 'file',
+          missionId: 'm-1',
+          goal: 'A buyer can save a cart.',
+          scope: { in: ['saved carts'], out: ['wishlists'] },
+          teamId: 'team-1'
+        },
+        purpose: 'pm:plan',
+        idempotencyKey: 'plan:m-1',
+        teamId: 'team-1',
+        missionId: 'm-1'
+      }
+    ])
+    expect(activations(ran)).toEqual([`activate:m-1:${planRunId}`])
+    expect(actionKinds(ran.journal.activities)).toContain('mission_activated m-1')
+    expect(startedSteps(ran)).toEqual(['mission:m-1'])
+
+    const replayed = await run({ ...script, journal: ran.journal })
+
+    expect(starts(replayed)).toHaveLength(1)
+    expect(replayed.activities).toEqual([])
+  })
+
+  it('starts no second Plan Run when the acceptance is read again', async () => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: { ...listed(), ...onAcceptance, 'proposal:m-1#1': revision, ...withGate(planRunId), ...endingAt(3) },
+      childSettlements: { 'plan:m-1#1': filed },
+      recordedEvents: [accepted(), accepted()]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(starts(ran)).toHaveLength(1)
+    expect(activations(ran)).toHaveLength(1)
+  })
+
+  it('lends what Plan and the Loops it calls need, so Kitman admits the Plan Run it starts by id', () => {
+    expect(capabilitiesOf(pm)).toEqual(expect.arrayContaining([...capabilitiesOf(plan)]))
+  })
+
+  it.each([
+    ['failed', { status: 'failed' as const }, withGate(planRunId)],
+    ['completed with no gate', filed, withGate(planRunId, null)],
+    [
+      'completed having filed only its gate Task',
+      { status: 'completed' as const, output: { tasks: [{ key: 'gate', taskId: 'gate-1' }] } },
+      withGate(planRunId)
+    ]
+  ])('leaves the Mission planned and asks the lead when its Plan Run %s', async (_, settlement, gate) => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: { ...listed(), ...onAcceptance, 'proposal:m-1#1': revision, ...gate, ...endingAt(3) },
+      childSettlements: { 'plan:m-1#1': settlement },
+      recordedEvents: [accepted()]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(activations(ran)).toEqual([])
+    expect(asks(ran)).toEqual([askedToPlanAgain('Plan again')])
+  })
+
+  it("tells the lead the failed Plan Run's failure code, never its summary, which only the Plan's readers may see", async () => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: { ...listed(), ...onAcceptance, 'proposal:m-1#1': revision, ...withGate(planRunId), ...endingAt(3) },
+      childSettlements: {
+        'plan:m-1#1': { status: 'failed', failure: { summary: 'The repository could not be read', code: 'clone' } }
+      },
+      recordedEvents: [accepted()]
+    })
+
+    const failedActions = actionsOfJournal(ran.journal.activities).filter(({ entry }) => entry.kind === 'plan_failed')
+
+    const published = [
+      ...ran.openedQuestions.map(question => question.request.prompt),
+      ...failedActions.map(({ entry }) => entry.reason)
+    ]
+
+    expect(published).toEqual([
+      expect.stringContaining(`its Plan Run ${planRunId} failed (clone)`),
+      `its Plan Run ${planRunId} failed (clone)`
+    ])
+    expect(published.join('\n')).not.toContain('The repository could not be read')
+  })
+
+  it('asks nobody about a failed Plan Run of a Mission no longer planned', async () => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(),
+        ...onAcceptance,
+        'proposal:m-1#1': revision,
+        [`planned:${planRunId}`]: read('m-1', { status: 'canceled' }),
+        ...endingAt(3)
+      },
+      childSettlements: { 'plan:m-1#1': { status: 'failed' } },
+      recordedEvents: [accepted()]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(asks(ran)).toEqual([])
+  })
+
+  const refusingActivation = (code: string) =>
+    run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(),
+        ...onAcceptance,
+        'proposal:m-1#1': revision,
+        ...withGate(planRunId),
+        [`activate:m-1:${planRunId}`]: scriptedFailure('Kitman refused it', code),
+        ...endingAt(3)
+      },
+      childSettlements: { 'plan:m-1#1': filed },
+      recordedEvents: [accepted()]
+    })
+
+  it('asks the lead, saying its Plan Run filed its Tasks, when Kitman refuses to set the planned Mission active', async () => {
+    const ran = await refusingActivation('conflict')
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(startedSteps(ran)).toEqual([])
+    expect(asks(ran)).toEqual([askedToPlanAgain('I will plan it')])
+    expect(ran.openedQuestions.map(question => question.request.pm?.reason)).toEqual([
+      expect.stringContaining('Plan Run filed its Tasks')
+    ])
+  })
+
+  it.each(['not_the_pm', 'not_found'])(
+    'asks nobody when setting the Mission active is refused with %s, as it is no longer this PM’s',
+    async code => {
+      const ran = await refusingActivation(code)
+
+      expect(Exit.isSuccess(ran.result)).toBe(true)
+      expect(startedSteps(ran)).toEqual([])
+      expect(asks(ran)).toEqual([])
+    }
+  )
+
+  it('takes an Output too large to carry as filed when the Mission has its gate Task', async () => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: { ...listed(), ...onAcceptance, 'proposal:m-1#1': revision, ...withGate(planRunId), ...endingAt(3) },
+      childSettlements: { 'plan:m-1#1': { status: 'completed', outputTooLarge: true } },
+      recordedEvents: [accepted()]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(activations(ran)).toEqual([`activate:m-1:${planRunId}`])
+  })
+
+  it('leaves the Mission planned and asks the lead when Kitman refuses the Plan Run', async () => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(),
+        ...onAcceptance,
+        'proposal:m-1#1': revision,
+        'plan:m-1#1': scriptedFailure('Team team-1 has no active default RepoBinding', 'repo_binding_not_found'),
+        ...endingAt(2)
+      },
+      recordedEvents: [accepted()]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(activations(ran)).toEqual([])
+    expect(asks(ran)).toEqual([askedToPlanAgain('I will plan it')])
+    expect(ran.openedQuestions.map(question => question.request.prompt)).toEqual([
+      expect.stringContaining('Kitman refused to start its Plan Run (repo_binding_not_found)')
+    ])
+  })
+
+  it('starts one more Plan Run with a new key when the lead answers Plan again, and activates the Mission once it filed', async () => {
+    const retryRunId = 'test-started/plan/key:plan%3Am-1%3Atest-question%2Fplan_again%3Am-1%231'
+
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(),
+        ...onAcceptance,
+        'proposal:m-1#1': revision,
+        'plan:m-1#1': scriptedFailure('The Team is busy', 'refused'),
+        'replan:test-question/plan_again:m-1#1': read('m-1'),
+        'proposal:m-1#2': revision,
+        ...withGate(retryRunId),
+        ...endingAt(4)
+      },
+      answers: { 'plan_again:m-1#1': 'Plan again' },
+      childSettlements: { 'plan:m-1#2': filed },
+      recordedEvents: [accepted()]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(ran.startedRuns.map(started => started.runId)).toEqual([retryRunId])
+    expect(activations(ran)).toEqual([`activate:m-1:${retryRunId}`])
+  })
+
+  it('plans nothing for an acceptance of a Mission no longer planned', async () => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: { ...listed(), 'accepted:m-1': read('m-1', { status: 'canceled' }), ...endingAt(2) },
+      recordedEvents: [accepted()]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(starts(ran)).toEqual([])
+  })
+
+  it('activates no Mission that left the Vision while its Plan Run ran', async () => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: { ...listed(), ...onAcceptance, 'proposal:m-1#1': revision, ...withGate(planRunId), ...endingAt(3) },
+      childSettlements: { 'plan:m-1#1': filed },
+      recordedEvents: [
+        accepted(),
+        event('mission.vision_changed', { missionId: 'm-1', from: visionId, to: 'vision-2' })
+      ]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(activations(ran)).toEqual([])
+    expect(asks(ran)).toEqual([])
+  })
+
+  it('ends with its Vision without waiting on a Plan Run, and leaves the Mission planned', async () => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: { ...listed(), ...onAcceptance, 'proposal:m-1#1': revision, ...withGate(planRunId) },
+      recordedEvents: [accepted(), visionStatus('active', 'completed')]
+    })
+
+    expect(ran.result).toEqual(
+      Exit.succeed({ status: 'completed', reason: 'Its Vision was completed and its Child Runs settled' })
+    )
+    expect(starts(ran)).toHaveLength(1)
+    expect(activations(ran)).toEqual([])
+  })
+
+  const plannedFromProposal = (fields: Partial<PmMission> = {}) =>
+    mission('m-1', 'planned', { visionId, proposalId: 'p-1', proposalRevision: 2, ...fields })
+
+  const planResult = (status: string, output?: typeof filed.output) => ({
+    runId: 'plan-run-1',
+    loop: 'plan',
+    status,
+    startedByRunId: 'earlier-pm',
+    ...(output === undefined ? undefined : { output })
+  })
+
+  it('follows the Plan Run an earlier PM started, still running, by its id and activates the Mission when it succeeds', async () => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(plannedFromProposal({ planRunId: 'plan-run-1' })),
+        'plan_run:plan-run-1': planResult('running'),
+        'plan_result:plan-run-1': planResult('completed', filed.output),
+        ...withGate('plan-run-1'),
+        ...endingAt(2)
+      },
+      recordedEvents: [
+        event('run.settled', { runId: 'plan-run-1', startedByRunId: 'earlier-pm', loop: 'plan', status: 'completed' })
+      ]
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(starts(ran)).toEqual([])
+    expect(activations(ran)).toEqual(['activate:m-1:plan-run-1'])
+  })
+
+  it("acts at start on an earlier PM's Plan Run that already succeeded", async () => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(plannedFromProposal({ planRunId: 'plan-run-1' })),
+        'plan_run:plan-run-1': planResult('completed', filed.output),
+        ...withGate('plan-run-1'),
+        ...endingAt(1)
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(starts(ran)).toEqual([])
+    expect(activations(ran)).toEqual(['activate:m-1:plan-run-1'])
+  })
+
+  it("asks the lead again at start about an earlier PM's Plan Run that failed", async () => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        ...listed(plannedFromProposal({ planRunId: 'plan-run-1' })),
+        'plan_run:plan-run-1': planResult('failed'),
+        ...withGate('plan-run-1'),
+        ...endingAt(1)
+      }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(starts(ran)).toEqual([])
+    expect(asks(ran)).toEqual([askedToPlanAgain('Plan again')])
+  })
+
+  it('starts at start the Plan Run of a Mission accepted while no PM was on', async () => {
+    const ran = await run({
+      input: { visionId },
+      attended: true,
+      hostSteps: {
+        missions: { missions: [plannedFromProposal()], cursor: 0 },
+        'proposal:m-1#1': revision,
+        ...withGate(planRunId),
+        ...endingAt(2)
+      },
+      childSettlements: { 'plan:m-1#1': filed }
+    })
+
+    expect(Exit.isSuccess(ran.result)).toBe(true)
+    expect(starts(ran)).toHaveLength(1)
+    expect(actionKinds(ran.journal.activities)).toContain('mission_activated m-1')
   })
 })
 

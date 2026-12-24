@@ -1,7 +1,7 @@
 import { RunStatuses } from '@kitman/core/loop'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
-import { ChildSettled, type StartedInTest, testParentRunId, testRunEvents } from './child-runs'
+import { ChildSettled, type StartedInTest, testParentRunId, testRunEvents, type TestRunEvents } from './child-runs'
 import { defineStep } from './host-step'
 import { type LoopById, StepFailed, toJson, type TypedLoop } from './steps'
 
@@ -14,7 +14,8 @@ export const StartRunRequest = Schema.Struct({
   idempotencyKey: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(240))),
   taskId: Schema.optionalKey(Schema.String),
   missionId: Schema.optionalKey(Schema.String),
-  visionId: Schema.optionalKey(Schema.String)
+  visionId: Schema.optionalKey(Schema.String),
+  teamId: Schema.optionalKey(Schema.String)
 })
 
 /** The Run started, or found by its idempotency key, and the Run that started it, which its `run.settled` is correlated by. */
@@ -62,11 +63,23 @@ export const startedRunsOfJournal = (activities: { readonly [key: string]: Schem
     const runId = isJournaledStart(recorded) ? recorded.value.runId : undefined
     const loop = runId === undefined ? undefined : loopOfTestStarted(runId)
 
-    if (step !== undefined && runId !== undefined)
-      started.set(runId, { runId, loop: loop ?? 'unknown', step, status: 'running' })
+    if (step !== undefined && runId !== undefined && isJournaledStart(recorded))
+      started.set(runId, { runId, loop: loop ?? 'unknown', step, status: recorded.value.status })
   }
 
   return started
+}
+
+/** Records a Run a test scripted `startRun` to start or find, as the double records one it starts. */
+export const recordScriptedStart = (
+  test: TestRunEvents,
+  step: string,
+  request: typeof StartRunRequest.Type,
+  result: StartedRun
+) => {
+  if (test.started.has(result.runId)) return
+
+  test.started.set(result.runId, { runId: result.runId, loop: request.loop, step, status: result.status, request })
 }
 
 export const StartRunStep = defineStep({
@@ -89,7 +102,7 @@ export const StartRunStep = defineStep({
 
       const runId = testStartedId(request, step)
 
-      test.started.set(runId, { runId, loop: request.loop, step, status: 'running' })
+      test.started.set(runId, { runId, loop: request.loop, step, status: 'running', request })
 
       return { runId, status: 'running' as const, startedByRunId: testParentRunId }
     })
@@ -116,6 +129,7 @@ export const RunResultStep = defineStep({
         status: started.status,
         startedByRunId: testParentRunId,
         ...(settlement?.output === undefined ? undefined : { output: settlement.output }),
+        ...(settlement?.outputTooLarge === true ? { outputTooLarge: true } : undefined),
         ...(settlement?.failure === undefined ? undefined : { failure: settlement.failure })
       }
     })
@@ -130,6 +144,11 @@ export type StartRunOptions = {
   readonly taskId?: string
   /** The Mission or Vision a Run with no Task works for. */
   readonly scope?: { readonly missionId: string } | { readonly visionId: string }
+  /**
+   * The Team the Run starts in instead of this Run's, working in its default repository; refused with `team_not_found`
+   * when the Delivery Owner cannot see it and `repo_binding_not_found` when it has no active default RepoBinding.
+   */
+  readonly teamId?: string
 }
 
 /**
@@ -172,6 +191,7 @@ export function startRun<In, Out>(
       ...(options?.purpose === undefined ? undefined : { purpose: options.purpose }),
       ...(options?.idempotencyKey === undefined ? undefined : { idempotencyKey: options.idempotencyKey }),
       ...(options?.taskId === undefined ? undefined : { taskId: options.taskId }),
+      ...(options?.teamId === undefined ? undefined : { teamId: options.teamId }),
       ...options?.scope
     })
   })
