@@ -154,7 +154,7 @@ import {
 import { activitySucceeded, runGraphOf, runGraphsOf, stoppedByFirst, succeeded } from './run-graph'
 import { listRuns, type RunListInput } from './run-list'
 import { lockedUnsettled, pauseIn, unpauseIn } from './run-pause'
-import { programClaimed, recordRunDisplays } from './run-display-record'
+import { recordRunDisplays } from './run-display-record'
 import { retakePmIn } from './pm'
 import { childRunsOf, type ChildRun } from './program-run/child-runs'
 import { lockParent } from './program-run/shared'
