@@ -1,4 +1,5 @@
 import { currentDate, parseDate } from '@kitman/core/time'
+import { decisionAnswerProblem, type DecisionBody } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import {
   hostedMcpApprovals,
@@ -15,9 +16,10 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import type { CodeModeExecutionInteraction } from '@kitman/mcp'
 import { canonicalActorIdentity, type ActorContext } from '../auth/actor-context'
-import { ForbiddenError, InternalError, NotFoundError, toApiError } from '../http-error'
+import { BadRequestError, ForbiddenError, InternalError, NotFoundError, toApiError } from '../http-error'
 import { Db, type DbValue } from '../infra/db'
 import { recordAuditEvent } from './audit.service'
+import { toolApprovalDecision, toolNameOf, ToolApprovalOptions } from './tool-approval-decision'
 import { WorkspaceAccessService, requireWorkspaceOwnerOrAdminForActor } from './workspace-access.service'
 
 export type HostedMcpApprovalRecord = {
@@ -27,6 +29,8 @@ export type HostedMcpApprovalRecord = {
   readonly ownerDigest: string
   readonly status: HostedMcpApprovalStatus
   readonly interaction: CodeModeExecutionInteraction
+  /** What a person is asked, answered by option id. */
+  readonly decision: DecisionBody
   readonly decisionAction?: HostedMcpApprovalAction
   readonly decidedByActorKey?: string
   readonly createdAt: string
@@ -37,7 +41,7 @@ export type HostedMcpApprovalDecision =
   | {
       readonly status: 'decision_recorded'
       readonly executionId: string
-      readonly action: HostedMcpApprovalAction
+      readonly action: Extract<HostedMcpApprovalAction, 'accept' | 'reject'>
       readonly approvalActorKey: string
       readonly replayed: boolean
     }
@@ -58,10 +62,11 @@ export type HostedMcpApprovalCreateInput = {
 
 export interface HostedMcpApprovalServiceValue {
   readonly create: (input: HostedMcpApprovalCreateInput) => Effect.Effect<void, Error>
+  /** Records a person's answer, one of the decision's option ids; any other is refused, naming them. */
   readonly decide: (
     actor: ActorContext,
     executionId: string,
-    action: Extract<HostedMcpApprovalAction, 'accept' | 'reject'>
+    answer: string
   ) => Effect.Effect<HostedMcpApprovalDecision, Error>
   readonly resolveDecision: (
     actor: ActorContext,
@@ -92,14 +97,17 @@ function requiredDate(value: string, field: string) {
 }
 
 export function approvalFromRow(row: HostedMcpApprovalRow): HostedMcpApprovalRecord {
+  // SAFETY: this jsonb column is only written from a validated value of this shape.
+  const interaction = row.interactionJson as CodeModeExecutionInteraction
+
   return {
     executionId: row.executionId,
     workspaceId: row.workspaceId,
     approvalActorKey: row.approvalActorKey,
     ownerDigest: row.ownerDigest,
     status: row.status,
-    // SAFETY: this jsonb column is only written from a validated value of this shape.
-    interaction: row.interactionJson as CodeModeExecutionInteraction,
+    interaction,
+    decision: toolApprovalDecision(interaction),
     ...(row.decisionAction === null ? undefined : { decisionAction: row.decisionAction }),
     ...(row.decidedByActorKey === null ? undefined : { decidedByActorKey: row.decidedByActorKey }),
     createdAt: row.createdAt.toISOString(),
@@ -124,13 +132,6 @@ function safeSearchText(input: HostedMcpApprovalCreateInput) {
   return [input.workspaceId, safe(input.interaction.operationName), safe(details.newName), safe(details.newSlug)]
     .filter((value): value is string => value !== undefined)
     .join(' ')
-}
-
-/** The operation's name, when it reads as one; never the call's arguments or results. */
-function toolNameOf(interaction: CodeModeExecutionInteraction) {
-  const name = interaction.operationName
-
-  return name !== undefined && /^[A-Za-z][\w.-]{0,119}$/.test(name) ? name : undefined
 }
 
 const subjectOf = (executionId: string) => ({ kind: 'mcp_approval' as const, id: executionId })
@@ -212,13 +213,15 @@ export const HostedMcpApprovalServiceLive = Layer.effect(
         if (inserted.length > 0) yield* notifyDeciders(input)
       })
 
-    const decide = (
-      actor: ActorContext,
-      executionId: string,
-      action: Extract<HostedMcpApprovalAction, 'accept' | 'reject'>
-    ) =>
+    const decide = (actor: ActorContext, executionId: string, answer: string) =>
       Effect.gen(function* () {
         if (actor.actorType !== 'human') return yield* new ForbiddenError('A person decides this approval')
+
+        const problem = decisionAnswerProblem({ optionIds: ToolApprovalOptions }, answer)
+
+        if (problem !== undefined) return yield* new BadRequestError(problem)
+
+        const action = answer === 'allow' ? ('accept' as const) : ('reject' as const)
         const [row] = yield* db.select().from(hostedMcpApprovals).where(eq(hostedMcpApprovals.executionId, executionId))
 
         if (row === undefined) return yield* new NotFoundError('MCP approval not found')

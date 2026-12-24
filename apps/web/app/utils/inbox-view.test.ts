@@ -1,4 +1,5 @@
 import type { InboxItem, MyTeamsCard, Question, Runner } from '@kitman/core'
+import { Answer } from '@kitman/core/question-answer'
 import { describe, expect, test } from 'vitest'
 import {
   cardRunStatus,
@@ -248,6 +249,40 @@ describe('Inbox view', () => {
           name: 'Answer “Old layout”: Which header carries the signature?',
           answer: { questionId: 'q-1', stepKey: 'implement', value: 'old', label: 'Old layout' }
         }
+      ])
+    })
+
+    test('carry a decision’s options by label, answering with the option id, and open it for a structured answer', () => {
+      const [row] = rowsOf(
+        [item({ action: 'answer' })],
+        [
+          question({
+            options: undefined,
+            answerSchema: Answer.struct({ summary: Answer.string({}) }),
+            decision: {
+              options: [
+                { id: 'approve', label: 'Approve', consequence: 'Approves its head.', action: 'Approve !42' },
+                { id: 'request_changes', label: 'Request changes', consequence: 'Requests changes on it.' }
+              ],
+              recommendation: { option: 'approve', why: 'Every check passed.' }
+            }
+          })
+        ]
+      )
+
+      expect(row?.actions).toEqual([
+        {
+          label: 'Answer “Approve”',
+          name: 'Answer “Approve” (recommended): Which header carries the signature?',
+          answer: { questionId: 'q-1', stepKey: 'implement', value: 'approve', label: 'Approve' },
+          recommended: true
+        },
+        {
+          label: 'Answer “Request changes”',
+          name: 'Answer “Request changes”: Which header carries the signature?',
+          answer: { questionId: 'q-1', stepKey: 'implement', value: 'request_changes', label: 'Request changes' }
+        },
+        { label: 'Answer', name: 'Answer: Which header carries the signature?' }
       ])
     })
 

@@ -36,7 +36,7 @@ export type QuestionView = {
   readonly informationOnly: boolean
   /** The answer of the option chosen before the person touches anything: the recommended one. */
   readonly preselected?: string
-  /** A recommended answer in the person's own words, for a Question without options. */
+  /** A recommended typed answer, when no option is recommended. */
   readonly suggestion?: string
   readonly split?: QuestionSplit
   /** Only a person may answer it. */

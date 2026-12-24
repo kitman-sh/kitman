@@ -26,6 +26,7 @@ import { approvalFromRow } from './hosted-mcp-approval.service'
 import { readableMissionProposal } from './mission-proposal-visibility'
 import { proposalActionAuthority } from './proposal-action-authority'
 import { aloneInTeam, proposalTeamIds } from './proposal-sole-approver'
+import { safeEvidenceValue } from './tool-approval-decision'
 
 export type ApprovalQueueStatus = Proposal['status'] | 'waiting_for_interaction'
 
@@ -259,12 +260,6 @@ function textFilter(value: string | undefined) {
   const trimmed = value?.trim()
 
   return trimmed ? `%${trimmed}%` : undefined
-}
-
-function safeEvidenceValue<ValueType>(value: ValueType) {
-  if (!RuntimeType.isString(value) || value.length < 1 || value.length > 200) return
-
-  return /(?:bearer\s+|sk-[a-z0-9_-]+|api[_-]?key|secret|token)/i.test(value) ? undefined : value
 }
 
 function proposalScopeCondition(scope: ApprovalQueueScope | undefined, teamId: string) {
@@ -611,7 +606,8 @@ export const ApprovalQueueServiceLive = Layer.effect(
                     ? 'Workspace rename requested through MCP.'
                     : 'Authority-sensitive MCP operation.',
                 checkSummary: 'Review the named operation and bounded evidence before it expires.',
-                rollbackNotes: 'Reject to leave current state unchanged.',
+                rollbackNotes: 'Deny to leave current state unchanged.',
+                decision: record.decision,
                 evidenceLinks: [{ label: 'Open workspace settings', path: '/settings' }],
                 capabilities: approvalCapabilities({
                   actor: input.actor,

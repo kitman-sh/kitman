@@ -1,5 +1,5 @@
 import * as Schema from 'effect/Schema'
-import { Id, Slug, Timestamp } from './common'
+import { Id, Timestamp } from './common'
 import { encodeJsonStringSync } from './json'
 import { AnswerSchemaJson, answerProblem, decodeAnswerSchema, type AnswerSchema } from './question-answer'
 
@@ -25,8 +25,12 @@ export const QuestionContracts = ['legacy', 'decision'] as const
 
 export type QuestionContract = (typeof QuestionContracts)[number]
 
-/** An option's id, unique within its Question: the answer that picks it. */
-export const DecisionOptionId = Slug.check(Schema.isMaxLength(64))
+/** An option's id, unique within its Question: the answer that picks it. Lowercase words joined by `-` or `_`. */
+export const DecisionOptionId = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(64),
+  Schema.isPattern(new RegExp('^[a-z0-9]+(?:[-_][a-z0-9]+)*$', 'u'))
+)
 
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000))
 

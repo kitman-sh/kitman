@@ -2168,7 +2168,12 @@ contract('ChangeRequest observations move their Task on Postgres', () => {
               waitId,
               prompt: 'Approve Ship it at 01234567?',
               deferredName: 'approval/wait_for/approved',
-              options: ['Approve', 'Request changes'],
+              contract: 'decision',
+              decisionOptionsJson: [
+                { id: 'approve', label: 'Approve', consequence: 'Approves its head.' },
+                { id: 'request_changes', label: 'Request changes', consequence: 'Asks for changes.' }
+              ],
+              decisionRecommendationJson: { option: 'approve', why: 'Its checks pass.' },
               humanOnly: true,
               approvesChangeRequestId: changeRequestId,
               approvesHeadCommitSha: head,
@@ -2206,7 +2211,7 @@ contract('ChangeRequest observations move their Task on Postgres', () => {
         {
           status: 'answered',
           resolutionOutcome: 'answered_elsewhere',
-          answer: expect.objectContaining({ value: 'Approve', answeredByUserId: ada })
+          answer: expect.objectContaining({ value: 'approve', answeredByUserId: ada })
         }
       ])
     })
