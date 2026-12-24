@@ -8,6 +8,7 @@ import { ChildProcessSpawner } from 'effect/process'
 import { runCommand, runProcess, type CpuTime, type OutputSink, type ProcessResult, type StallWatch } from './command'
 import { dockerContainerCpuTime } from './check-stall'
 import { helperScriptPath } from './helper-scripts'
+import { egressProxyArguments } from './egress-proxy'
 import { type CgroupParent, cgroupParentArgs } from './runner-slice'
 import { srtCacheEnvironment } from './srt-sandbox'
 
@@ -192,7 +193,10 @@ export const dockerHome = (configDir: string) => `${configDir}/home`
 
 const dockerName = (id: string) => id.replaceAll(/[^a-zA-Z0-9_.-]/g, '-')
 
-/** A running container for the StepAttempt, removed with the scope; an allowlisted network leaves only through the egress proxy. */
+/**
+ * A running container for the StepAttempt, removed with the scope; an allowlisted network, or an open one with blocked
+ * hosts, leaves only through the egress proxy.
+ */
 export const startDockerSandbox = (input: {
   readonly docker: DockerSandbox
   readonly runnerId: string
@@ -224,7 +228,9 @@ export const startDockerSandbox = (input: {
     const agent = `kitman-agent-${id}`
     const { secretProxy } = input
 
-    const network = input.policy.network === 'open' && secretProxy === undefined ? undefined : `kitman-agent-net-${id}`
+    const { blockedHosts, network: reached } = input.policy
+    const unrestricted = reached === 'open' && blockedHosts.length === 0
+    const network = unrestricted && secretProxy === undefined ? undefined : `kitman-agent-net-${id}`
 
     yield* Effect.acquireRelease(Effect.void, () => containers.removeLabelled([StepAttemptLabel, input.attemptId]))
 
@@ -248,7 +254,11 @@ export const startDockerSandbox = (input: {
           labels,
           mounts: [script],
           env: {},
-          command: ['bun', script.target, input.policy.network === 'open' ? '' : input.policy.network.hosts.join(',')]
+          command: [
+            'bun',
+            script.target,
+            ...egressProxyArguments({ hosts: reached === 'open' ? reached : reached.hosts, blocked: blockedHosts })
+          ]
         })
         yield* containers.connect({ network, container: proxy, alias: 'kitman-egress' })
       } else {

@@ -82,7 +82,10 @@ import { lockExpiredAgentSteps, releaseUnstartedStep, retryIfAbandoned } from '.
 import { expireVerificationLease, lockExpiredVerifications } from './verifications'
 
 /** A claimed orchestration Work Unit; `kitLoop` names the Run's Loop, whose bundle the Runner spawns. */
-export type ClaimedOrchestration = Omit<OrchestrationWorkUnit, 'program'> & { readonly kitLoop: string }
+export type ClaimedOrchestration = Omit<OrchestrationWorkUnit, 'program' | 'blockedHosts'> & {
+  readonly kitLoop: string
+  readonly workspaceId: string
+}
 
 export interface LifecycleStore {
   readonly claimOrchestration: (input: {
@@ -497,6 +500,7 @@ export const lifecycleStore = ({ db, noticed, redactorFor, cutRedactorFor }: Sto
                   runId: unit.runId,
                   loopDigest: digest,
                   kitLoop: run.loopId,
+                  workspaceId: run.workspaceId,
                   input: run.inputJson,
                   ...(run.contextJson === null ? undefined : { context: run.contextJson }),
                   granted: run.grantedCapabilities ?? [],

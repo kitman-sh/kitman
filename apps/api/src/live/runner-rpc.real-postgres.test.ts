@@ -3018,7 +3018,7 @@ contract('Runner RPC group against Postgres', () => {
   )
 
   it.live(
-    "hands a claimed agent Step and check its own Team's and RepoBinding's network hosts, and no other Team's",
+    "hands a claimed agent Step and check its own levels' network hosts, no other Team's, and each blocked host with its level",
     () =>
       Effect.gen(function* () {
         const checked = yield* claimedRun(`${id}-hosts-check`, true)
@@ -3061,13 +3061,21 @@ contract('Runner RPC group against Postgres', () => {
                   [checked.runner.workspaceId, { repoBindingId: `${checkedTeam}-repo` }, 'check-repo.example'],
                   [stepped.runner.workspaceId, { teamId: steppedTeam }, 'step-team.example'],
                   [stepped.runner.workspaceId, { repoBindingId: steppedRepo }, 'step-repo.example'],
-                  [stepped.runner.workspaceId, { teamId: otherTeam }, 'other-team.example']
+                  [stepped.runner.workspaceId, { teamId: otherTeam }, 'other-team.example'],
+                  [stepped.runner.workspaceId, {}, 'step-workspace.example'],
+                  [stepped.runner.workspaceId, { repoBindingId: steppedRepo }, 'both.example'],
+                  [stepped.runner.workspaceId, { teamId: steppedTeam }, 'both.example', 'block'],
+                  [stepped.runner.workspaceId, {}, 'both.example', 'block'],
+                  [stepped.runner.workspaceId, { teamId: steppedTeam }, 'team-only.example', 'block'],
+                  [stepped.runner.workspaceId, { teamId: otherTeam }, 'other-block.example', 'block'],
+                  [checked.runner.workspaceId, {}, 'check-blocked.example', 'block']
                 ] as const
-              ).map(([workspaceId, scope, host]) => ({
+              ).map(([workspaceId, scope, host, effect]) => ({
                 id: createId(),
                 workspaceId,
                 ...scope,
                 host,
+                effect: effect ?? ('allow' as const),
                 addedByActorType: 'human' as const,
                 addedByActorId: 'user-1',
                 addedAt: now
@@ -3118,12 +3126,17 @@ contract('Runner RPC group against Postgres', () => {
         expect(yield* claimOf(checked, 'hosts-check-claim')).toMatchObject({
           kind: 'verification',
           hosts: ['check-repo.example', 'check-team.example'],
+          blockedHosts: [{ host: 'check-blocked.example', level: 'workspace' }],
           isolated: true
         })
         expect(yield* claimOf(stepped, 'hosts-step-claim')).toMatchObject({
           kind: 'agent_step',
           id: stepAttemptId,
-          hosts: ['step-repo.example', 'step-team.example']
+          hosts: ['step-repo.example', 'step-team.example', 'step-workspace.example'],
+          blockedHosts: [
+            { host: 'both.example', level: 'workspace' },
+            { host: 'team-only.example', level: 'team' }
+          ]
         })
       }).pipe(Effect.scoped),
     30_000

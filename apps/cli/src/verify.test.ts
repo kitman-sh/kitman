@@ -571,7 +571,8 @@ describe('kitman verify queued through Runner', () => {
             [verifyQueueTokenVariable]: yield* server.grant({
               attemptId: 'attempt-1',
               workspace: repo,
-              sandboxed: false
+              sandboxed: false,
+              blockedHosts: []
             })
           })
         )
@@ -633,7 +634,8 @@ describe('kitman verify queued through Runner', () => {
             [verifyQueueTokenVariable]: yield* server.grant({
               attemptId: 'attempt-1',
               workspace: repo,
-              sandboxed: false
+              sandboxed: false,
+              blockedHosts: []
             })
           })
         )

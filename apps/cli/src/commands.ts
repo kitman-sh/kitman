@@ -380,6 +380,8 @@ type CommandFlags = {
   fromCurrentRepo?: boolean
   /** The current checkout's repository. */
   repo?: boolean
+  /** `--workspace` without a value, as `network-host` takes it: the Workspace's own level. */
+  workspaceLevel?: boolean
   apply?: boolean
   yes?: boolean
   me?: boolean
@@ -632,6 +634,7 @@ export function parseCommand(args: readonly string[]): ParsedCommand {
     else if (arg === '--stdin') flags.stdin = true
     else if (arg === '--from-current-repo') flags.fromCurrentRepo = true
     else if (arg === '--repo') flags.repo = true
+    else if (arg === '--workspace' && group === 'network-host') flags.workspaceLevel = true
     else if (arg === '--apply') flags.apply = true
     else if (arg === '--await') flags.awaitResult = true
     else if (arg === '--detach') flags.detach = true
@@ -6801,26 +6804,45 @@ function networkHostCommand(args: readonly string[]): CliEffect {
     const client = yield* loopClientFor(yield* resolveApiUrl(command.flags.apiUrl))
     const workspaceId = yield* activeWorkspaceId(command.flags)
 
-    if (command.flags.team !== undefined && command.flags.repo === true)
-      return yield* new CliError({ message: 'Name either --team or --repo, not both' })
+    const { team: teamFlag, repo, workspaceLevel } = command.flags
 
-    const team =
-      command.flags.team === undefined ? undefined : yield* teamNamed(client, workspaceId, command.flags.team)
+    if ([teamFlag !== undefined, repo === true, workspaceLevel === true].filter(Boolean).length > 1)
+      return yield* new CliError({ message: 'Name one of --workspace, --team or --repo' })
 
-    const binding = command.flags.repo === true ? yield* currentRepoBinding(client, workspaceId) : undefined
+    if (command.args.length > (command.action === 'list' ? 0 : 1))
+      return yield* new CliError({
+        message: `network-host ${command.action} does not take ${command.args.at(-1)}; --workspace takes no value`
+      })
 
-    const scope =
-      team !== undefined ? { teamId: team.id } : binding !== undefined ? { repoBindingId: binding.id } : undefined
+    const team = teamFlag === undefined ? undefined : yield* teamNamed(client, workspaceId, teamFlag)
+    const binding = repo === true ? yield* currentRepoBinding(client, workspaceId) : undefined
+
+    const blockable =
+      team !== undefined ? { teamId: team.id } : workspaceLevel === true ? { level: 'workspace' as const } : undefined
+
+    const scope = blockable ?? (binding === undefined ? undefined : { repoBindingId: binding.id })
 
     const where =
       team !== undefined
-        ? `Team ${command.flags.team}`
+        ? `Team ${teamFlag}`
         : binding !== undefined
           ? `${binding.owner}/${binding.name}`
           : 'the Workspace'
 
     const scoped = Effect.fromNullishOr(scope).pipe(
-      Effect.mapError(() => new CliError({ message: `network-host ${command.action} needs --team <team> or --repo` }))
+      Effect.mapError(
+        () => new CliError({ message: `network-host ${command.action} needs --workspace, --team <team> or --repo` })
+      )
+    )
+
+    const blockScoped = Effect.fromNullishOr(blockable).pipe(
+      Effect.mapBoth({
+        onSuccess: level => ({ ...level, effect: 'block' as const }),
+        onFailure: () =>
+          new CliError({
+            message: `network-host ${command.action} needs --workspace or --team <team>; a repository cannot block a host`
+          })
+      })
     )
 
     const print = <A>(value: A, lines: (value: A) => readonly string[]) =>
@@ -6832,19 +6854,31 @@ function networkHostCommand(args: readonly string[]): CliEffect {
           listed.items.length === 0
             ? [`No network hosts in ${where}`]
             : listed.items.map(
-                allowed =>
-                  `${allowed.host}  ${allowed.teamId === undefined ? `repository ${allowed.repoBindingId}` : `team ${allowed.teamId}`}  added by ${allowed.addedByActorId} at ${allowed.addedAt}`
+                item =>
+                  `${item.host}  ${item.teamId !== undefined ? `team ${item.teamId}` : item.repoBindingId !== undefined ? `repository ${item.repoBindingId}` : 'workspace'}  ${item.effect === 'block' ? 'blocked' : 'added'} by ${item.addedByActorId} at ${item.addedAt}`
               )
         )
       case 'add':
         return yield* print(
           yield* client.addNetworkHost(workspaceId, requiredArg(command, 'a host'), yield* scoped),
-          added => [`${where}'s agent Steps and checks may now reach ${added.host}`]
+          added => [
+            `${where === 'the Workspace' ? 'The Workspace' : where}'s agent Steps and checks may now reach ${added.host}, unless it is blocked`
+          ]
         )
       case 'remove':
         return yield* print(
           yield* client.removeNetworkHost(workspaceId, requiredArg(command, 'a host'), yield* scoped),
           removed => [`Removed ${removed.removed} from ${where}`]
+        )
+      case 'block':
+        return yield* print(
+          yield* client.addNetworkHost(workspaceId, requiredArg(command, 'a host'), yield* blockScoped),
+          blocked => [`Blocked ${blocked.host} for ${where}, whatever allows it`]
+        )
+      case 'unblock':
+        return yield* print(
+          yield* client.removeNetworkHost(workspaceId, requiredArg(command, 'a host'), yield* blockScoped),
+          unblocked => [`Unblocked ${unblocked.removed} for ${where}; it is reached only where it is allowed`]
         )
       default:
         return yield* new CliError({ message: `Unknown network-host command: ${command.action}` })

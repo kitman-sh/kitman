@@ -1,7 +1,16 @@
-import { createId, type NetworkHostQuery, type NetworkHostScope, type NetworkHostSummary } from '@kitman/core'
+import {
+  createId,
+  isHostBlocked,
+  withoutBlockedHosts,
+  type BlockedNetworkHost,
+  type NetworkHostEffect,
+  type NetworkHostQuery,
+  type NetworkHostScope,
+  type NetworkHostSummary
+} from '@kitman/core'
 import { currentDate } from '@kitman/core/time'
 import { auditEvents, networkHosts, repoBindings, teamMembers, teams } from '@kitman/db'
-import { and, asc, eq, getTableColumns, or, sql } from 'drizzle-orm'
+import { and, asc, eq, getTableColumns, isNull, or } from 'drizzle-orm'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -19,53 +28,84 @@ export type NetworkHostActor = SecretActor & {
 export type NetworkHostChange = NetworkHostScope & {
   readonly workspaceId: string
   readonly host: string
+  /** `allow` when left out. */
+  readonly effect?: NetworkHostEffect
   readonly actor: NetworkHostActor
+}
+
+/** What a Work Unit may also reach, and what it may not whatever allows it. */
+export type EffectiveNetworkHosts = {
+  /** Without any host `blocked` covers. */
+  readonly allowed: readonly string[]
+  readonly blocked: readonly BlockedNetworkHost[]
+}
+
+type RunScope = {
+  readonly workspaceId: string
+  readonly teamId: string | null
+  readonly repoBindingId: string | null
 }
 
 export interface NetworkHostStoreValue {
   /**
-   * Allows a host for a Team's or a RepoBinding's agent Steps and checks. A Team's, or its RepoBinding's, takes a
-   * member of that Team or a Workspace owner or admin; a RepoBinding the Workspace owns takes an owner or admin.
-   * Audited; adding a host twice changes nothing.
+   * Allows a host for a Workspace's, a Team's or a RepoBinding's agent Steps and checks, or blocks one for a Workspace's
+   * or a Team's. A Team's, or its RepoBinding's, takes a member of that Team or a Workspace owner or admin; the
+   * Workspace's, or a RepoBinding's the Workspace owns, takes an owner or admin. Only a person changes any. Audited;
+   * adding a host twice changes nothing.
    */
   readonly add: (input: NetworkHostChange) => Effect.Effect<NetworkHostSummary, Error>
-  /** Takes a host away again, by the same rule as `add`. Audited. */
+  /** Takes an allowance or a block away again, by the same rule as `add`. Audited. */
   readonly remove: (input: NetworkHostChange) => Effect.Effect<void, Error>
-  /** The Workspace's hosts, or only a Team's or a RepoBinding's, without those of Teams hidden from the viewer. */
+  /** The hosts of every level, or of one, without those of Teams hidden from the viewer. */
   readonly list: (
     input: NetworkHostQuery & { readonly workspaceId: string; readonly hiddenTeamIds?: ReadonlySet<string> }
   ) => Effect.Effect<readonly NetworkHostSummary[], Error>
-  /** What a Step or check of a Run in `teamId` and on `repoBindingId` may also reach. */
-  readonly allowed: (input: {
-    readonly teamId: string | null
-    readonly repoBindingId: string | null
-  }) => Effect.Effect<readonly string[], Error>
+  /**
+   * What a Step or check of a Run in `workspaceId` and `teamId`, on `repoBindingId`, may also reach and may not.
+   * Allowances add up over the three, and a block wins over them all.
+   */
+  readonly allowed: (input: RunScope) => Effect.Effect<EffectiveNetworkHosts, Error>
 }
 
 export class NetworkHostStore extends Context.Service<NetworkHostStore, NetworkHostStoreValue>()('NetworkHostStore') {}
 
-type Reader = KitmanDbValue | Transaction
+const ofWorkspace = and(isNull(networkHosts.teamId), isNull(networkHosts.repoBindingId))
 
-const allowedNetworkHosts = (
-  db: Reader,
-  input: { readonly teamId: string | null; readonly repoBindingId: string | null }
-) =>
-  input.teamId === null && input.repoBindingId === null
-    ? Effect.succeed<readonly string[]>([])
-    : db
-        .selectDistinct({ host: networkHosts.host })
-        .from(networkHosts)
-        .where(
-          or(
-            input.teamId === null ? undefined : eq(networkHosts.teamId, input.teamId),
-            input.repoBindingId === null ? undefined : eq(networkHosts.repoBindingId, input.repoBindingId)
-          ) ?? sql`false`
+const effectiveNetworkHosts = (db: KitmanDbValue, input: RunScope): Effect.Effect<EffectiveNetworkHosts, Error> =>
+  db
+    .select({ host: networkHosts.host, effect: networkHosts.effect, teamId: networkHosts.teamId })
+    .from(networkHosts)
+    .where(
+      and(
+        eq(networkHosts.workspaceId, input.workspaceId),
+        or(
+          ofWorkspace,
+          input.teamId === null ? undefined : eq(networkHosts.teamId, input.teamId),
+          input.repoBindingId === null ? undefined : eq(networkHosts.repoBindingId, input.repoBindingId)
         )
-        .orderBy(asc(networkHosts.host))
-        .pipe(Effect.map(rows => rows.map(row => row.host)))
+      )
+    )
+    .orderBy(asc(networkHosts.host))
+    .pipe(
+      Effect.map(rows => {
+        const blocks = rows.filter(row => row.effect === 'block')
+        const blockedByWorkspace = blocks.filter(row => row.teamId === null).map(row => row.host)
+        const blocked = [...new Set(blocks.map(row => row.host))]
+        const allowed = [...new Set(rows.filter(row => row.effect === 'allow').map(row => row.host))]
+
+        return {
+          allowed: withoutBlockedHosts(allowed, blocked),
+          blocked: blocked.map(host => ({
+            host,
+            level: isHostBlocked(blockedByWorkspace, host) ? ('workspace' as const) : ('team' as const)
+          }))
+        }
+      })
+    )
 
 const summary = (row: typeof networkHosts.$inferSelect): NetworkHostSummary => ({
   host: row.host,
+  effect: row.effect,
   ...(row.teamId === null ? undefined : { teamId: row.teamId }),
   ...(row.repoBindingId === null ? undefined : { repoBindingId: row.repoBindingId }),
   addedByActorType: row.addedByActorType,
@@ -73,27 +113,46 @@ const summary = (row: typeof networkHosts.$inferSelect): NetworkHostSummary => (
   addedAt: row.addedAt.toISOString()
 })
 
-const inScope = (scope: NetworkHostScope & { readonly workspaceId: string }, host: string) =>
+const levelOf = (scope: NetworkHostScope) =>
+  'teamId' in scope
+    ? eq(networkHosts.teamId, scope.teamId)
+    : 'repoBindingId' in scope
+      ? eq(networkHosts.repoBindingId, scope.repoBindingId)
+      : ofWorkspace
+
+const changedRow = (change: NetworkHostChange) =>
   and(
-    eq(networkHosts.workspaceId, scope.workspaceId),
-    'teamId' in scope ? eq(networkHosts.teamId, scope.teamId) : eq(networkHosts.repoBindingId, scope.repoBindingId),
-    eq(networkHosts.host, host)
+    eq(networkHosts.workspaceId, change.workspaceId),
+    levelOf(change),
+    eq(networkHosts.host, change.host.toLowerCase()),
+    eq(networkHosts.effect, change.effect ?? 'allow')
   )
+
+const auditedAs = {
+  allow: { added: 'network_host.added', removed: 'network_host.removed' },
+  block: { added: 'network_host.blocked', removed: 'network_host.unblocked' }
+} as const
+
+const auditedEntity = (row: typeof networkHosts.$inferSelect) =>
+  row.teamId !== null
+    ? { entityType: 'team', entityId: row.teamId }
+    : row.repoBindingId !== null
+      ? { entityType: 'repo_binding', entityId: row.repoBindingId }
+      : { entityType: 'workspace', entityId: row.workspaceId }
 
 const auditIn = (
   tx: Transaction,
   row: typeof networkHosts.$inferSelect,
   actor: NetworkHostActor,
-  action: 'network_host.added' | 'network_host.removed'
+  change: 'added' | 'removed'
 ) =>
   tx.insert(auditEvents).values({
     id: createId(),
     workspaceId: row.workspaceId,
     actorType: actor.actorType,
     actorId: actor.actorId,
-    action,
-    entityType: row.teamId === null ? 'repo_binding' : 'team',
-    entityId: row.teamId ?? row.repoBindingId ?? row.id,
+    action: auditedAs[row.effect][change],
+    ...auditedEntity(row),
     metadataJson: {
       host: row.host,
       ...(row.teamId === null ? undefined : { teamId: row.teamId }),
@@ -131,6 +190,19 @@ export const NetworkHostStoreLive = Layer.effect(
     /** Fails unless the scope is in the Workspace and the actor may change it. */
     const requireChangeable = (input: NetworkHostChange) =>
       Effect.gen(function* () {
+        if (input.actor.actorType !== 'human')
+          return yield* new ApplicationError('forbidden', 'Only a person may change network hosts, never an agent')
+
+        if ('level' in input) {
+          if (!workspaceManager(input.actor))
+            return yield* new ApplicationError(
+              'forbidden',
+              "Only a Workspace owner or admin may change the Workspace's network hosts"
+            )
+
+          return
+        }
+
         if ('teamId' in input) {
           const [team] = yield* db
             .select({ id: teams.id })
@@ -166,13 +238,18 @@ export const NetworkHostStoreLive = Layer.effect(
     return NetworkHostStore.of({
       add: input =>
         Effect.gen(function* () {
+          if ('repoBindingId' in input && input.effect === 'block')
+            return yield* new ApplicationError(
+              'invalid_input',
+              'Only a Workspace or a Team may block a network host, not a repository'
+            )
+
           yield* requireChangeable(input)
-          const host = input.host.toLowerCase()
           const now = yield* currentDate
 
           return yield* db.transaction(tx =>
             Effect.gen(function* () {
-              const [existing] = yield* tx.select().from(networkHosts).where(inScope(input, host))
+              const [existing] = yield* tx.select().from(networkHosts).where(changedRow(input))
 
               if (existing !== undefined) return summary(existing)
 
@@ -183,7 +260,8 @@ export const NetworkHostStoreLive = Layer.effect(
                   workspaceId: input.workspaceId,
                   teamId: 'teamId' in input ? input.teamId : null,
                   repoBindingId: 'repoBindingId' in input ? input.repoBindingId : null,
-                  host,
+                  host: input.host.toLowerCase(),
+                  effect: input.effect ?? 'allow',
                   addedByActorType: input.actor.actorType,
                   addedByActorId: input.actor.actorId,
                   addedAt: now
@@ -193,14 +271,14 @@ export const NetworkHostStoreLive = Layer.effect(
 
               // Another request added it meanwhile, and audited that.
               if (row === undefined) {
-                const [added] = yield* tx.select().from(networkHosts).where(inScope(input, host))
+                const [added] = yield* tx.select().from(networkHosts).where(changedRow(input))
 
                 if (added === undefined) return yield* new ApplicationNotFoundError('Network host not found')
 
                 return summary(added)
               }
 
-              yield* auditIn(tx, row, input.actor, 'network_host.added')
+              yield* auditIn(tx, row, input.actor, 'added')
 
               return summary(row)
             })
@@ -212,14 +290,11 @@ export const NetworkHostStoreLive = Layer.effect(
 
           yield* db.transaction(tx =>
             Effect.gen(function* () {
-              const [removed] = yield* tx
-                .delete(networkHosts)
-                .where(inScope(input, input.host.toLowerCase()))
-                .returning()
+              const [removed] = yield* tx.delete(networkHosts).where(changedRow(input)).returning()
 
               if (removed === undefined) return yield* new ApplicationNotFoundError('Network host not found')
 
-              yield* auditIn(tx, removed, input.actor, 'network_host.removed')
+              yield* auditIn(tx, removed, input.actor, 'removed')
             })
           )
         }),
@@ -231,6 +306,8 @@ export const NetworkHostStoreLive = Layer.effect(
           .where(
             and(
               eq(networkHosts.workspaceId, input.workspaceId),
+              input.level === undefined ? undefined : ofWorkspace,
+              input.effect === undefined ? undefined : eq(networkHosts.effect, input.effect),
               input.teamId === undefined ? undefined : eq(networkHosts.teamId, input.teamId),
               input.repoBindingId === undefined ? undefined : eq(networkHosts.repoBindingId, input.repoBindingId)
             )
@@ -247,7 +324,7 @@ export const NetworkHostStoreLive = Layer.effect(
                 .map(row => summary(row))
             )
           ),
-      allowed: input => allowedNetworkHosts(db, input)
+      allowed: input => effectiveNetworkHosts(db, input)
     })
   })
 )

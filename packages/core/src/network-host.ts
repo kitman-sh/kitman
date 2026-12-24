@@ -20,13 +20,59 @@ export const NetworkHost = Schema.String.check(
 export const networkHostRefused =
   'A network host is localhost, a name with a dot, or *. and a domain of two or more labels, with an optional :port from 1 to 65535; open network is an Agent declaration, not a host'
 
-/** Where a host applies: one Team's agent Steps and checks, or those of one RepoBinding's Runs. */
-export const NetworkHostScope = Schema.Union([Schema.Struct({ teamId: Id }), Schema.Struct({ repoBindingId: Id })])
+const splitPort = (entry: string) => {
+  const lowered = entry.toLowerCase()
+  const match = /^(.*):(\d+)$/u.exec(lowered)
+
+  return { name: match?.[1] ?? lowered, port: match?.[2] }
+}
+
+/** Whether `block` covers all `entry` names: `*.domain` every name under it, and one without a port every port. */
+const covers = (block: string, entry: string) => {
+  const blocked = splitPort(block)
+  const { name, port } = splitPort(entry)
+
+  return (
+    (blocked.port === undefined || blocked.port === port) &&
+    (blocked.name.startsWith('*.') ? name.endsWith(blocked.name.slice(1)) : name === blocked.name)
+  )
+}
+
+/** Whether one of `blocked` covers the whole of `entry`. */
+export const isHostBlocked = (blocked: readonly string[], entry: string) => blocked.some(block => covers(block, entry))
+
+/** `hosts` without those `blocked` covers. One it covers only in part stays, for a proxy to refuse that part. */
+export const withoutBlockedHosts = (hosts: readonly string[], blocked: readonly string[]) =>
+  hosts.filter(host => !isHostBlocked(blocked, host))
+
+/** What a network host does: `allow` adds to what may be reached, and `block` wins over every allowance. */
+export const NetworkHostEffect = Schema.Literals(['allow', 'block'])
+
+export type NetworkHostEffect = (typeof NetworkHostEffect)['Type']
+
+/** A host a Work Unit may not reach, whatever allows it, and whose block it is: the Workspace's when both block it. */
+export const BlockedNetworkHost = Schema.Struct({
+  host: NetworkHost,
+  level: Schema.Literals(['workspace', 'team'])
+})
+
+export type BlockedNetworkHost = (typeof BlockedNetworkHost)['Type']
+
+const WorkspaceLevel = Schema.Literal('workspace')
+
+/** Whose agent Steps and checks a host applies to: the whole Workspace's, one Team's, or one RepoBinding's Runs'. */
+export const NetworkHostScope = Schema.Union([
+  Schema.Struct({ level: WorkspaceLevel }),
+  Schema.Struct({ teamId: Id }),
+  Schema.Struct({ repoBindingId: Id })
+])
 
 export type NetworkHostScope = (typeof NetworkHostScope)['Type']
 
+/** Without `teamId` and `repoBindingId` it is the Workspace's. */
 export const NetworkHostSummary = Schema.Struct({
   host: NetworkHost,
+  effect: NetworkHostEffect,
   teamId: Schema.optionalKey(Id),
   repoBindingId: Schema.optionalKey(Id),
   addedByActorType: ActorType,
@@ -40,10 +86,12 @@ export const NetworkHostList = Schema.Struct({ items: Schema.Array(NetworkHostSu
 
 export type NetworkHostList = (typeof NetworkHostList)['Type']
 
-/** Narrows a listing to a Team's or a RepoBinding's hosts; every host of the Workspace without either. */
+/** Narrows a listing to the hosts of one level and to one effect; every level's without a level, and both effects. */
 export const NetworkHostQuery = Schema.Struct({
+  level: Schema.optionalKey(WorkspaceLevel),
   teamId: Schema.optionalKey(Id),
-  repoBindingId: Schema.optionalKey(Id)
+  repoBindingId: Schema.optionalKey(Id),
+  effect: Schema.optionalKey(NetworkHostEffect)
 })
 
 export type NetworkHostQuery = (typeof NetworkHostQuery)['Type']

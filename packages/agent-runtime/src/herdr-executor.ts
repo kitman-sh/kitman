@@ -46,9 +46,13 @@ export const runnerStateSandboxPolicy = (
   ]
 })
 
+/** The hosts a Work Unit's sandbox refuses, as its policy names them. */
+export const blockedHostNames = (work: { readonly blockedHosts?: readonly { readonly host: string }[] }) =>
+  (work.blockedHosts ?? []).map(blocked => blocked.host)
+
 /**
- * The Runner's policy for an agent Step, with the network its Harness, RepoBinding and Agent need and its Team and
- * RepoBinding allow. It denies reading the Runner's state and allows back the clone the Step's checkout is a worktree
+ * The Runner's policy for an agent Step, with the network its Harness, RepoBinding and Agent need and its Workspace,
+ * Team and RepoBinding allow, held to what its Workspace and Team block. It denies reading the Runner's state and allows back the clone the Step's checkout is a worktree
  * of.
  */
 export const agentStepSandboxPolicy = (
@@ -56,6 +60,8 @@ export const agentStepSandboxPolicy = (
   apiUrl: string,
   runner: RunnerStatePaths
 ): AgentSandboxPolicy => {
+  const blockedHosts = blockedHostNames(work)
+
   const base = runnerStateSandboxPolicy(runner, [
     ...(work.checkout === 'none' || work.repoBinding === undefined
       ? []
@@ -77,8 +83,10 @@ export const agentStepSandboxPolicy = (
       providerHosts: harnessNetworkHosts(harnessAdapter(work.brief.harness)),
       ...(work.repoBinding === undefined ? undefined : { repoBindingHost: work.repoBinding.host }),
       ...(work.network === undefined ? undefined : { agent: work.network }),
-      ...(work.hosts === undefined ? undefined : { allowed: work.hosts })
-    })
+      ...(work.hosts === undefined ? undefined : { allowed: work.hosts }),
+      blocked: blockedHosts
+    }),
+    blockedHosts
   }
 }
 

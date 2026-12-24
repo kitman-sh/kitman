@@ -22,6 +22,7 @@ const testConfig: AppConfigValue = {
 
 const summary: NetworkHostSummary = {
   host: 'github.com',
+  effect: 'allow',
   teamId: 'team-1',
   addedByActorType: 'human',
   addedByActorId: 'user_1',
@@ -92,6 +93,36 @@ describe('Network host routes', () => {
     })
   )
 
+  it.effect("blocks, unblocks and lists the Workspace's hosts, and passes on who asks", () =>
+    Effect.gen(function* () {
+      const calls: unknown[] = []
+      const blocked: NetworkHostSummary = { ...summary, host: '*.leak.example', effect: 'block' }
+
+      const app = yield* appWith({
+        add: ({ actor: _actor, ...input }) => Effect.sync(() => (calls.push(['add', input]), blocked)),
+        remove: ({ actor: _actor, ...input }) => Effect.sync(() => void calls.push(['remove', input])),
+        list: input => Effect.sync(() => (calls.push(['list', input]), [blocked]))
+      })
+
+      const send = (method: string, path: string, body?: Body) =>
+        Effect.map(
+          Effect.promise(() => app.handle(request(method, path, body))),
+          response => response.status
+        )
+
+      const change = { workspaceId: 'ws_1', level: 'workspace', effect: 'block' }
+
+      expect(yield* send('PUT', 'network-hosts/*.leak.example', { level: 'workspace', effect: 'block' })).toBe(200)
+      expect(yield* send('DELETE', 'network-hosts/*.leak.example?level=workspace&effect=block')).toBe(200)
+      expect(yield* send('GET', 'network-hosts?level=workspace&effect=block')).toBe(200)
+      expect(calls).toEqual([
+        ['add', { ...change, host: '*.leak.example' }],
+        ['remove', { ...change, host: '*.leak.example' }],
+        ['list', change]
+      ])
+    })
+  )
+
   it.effect('refuses `open`, a host srt refuses, and a change that names no scope or both', () =>
     Effect.gen(function* () {
       const app = yield* appWith({ add: () => Effect.succeed(summary) })
@@ -108,6 +139,8 @@ describe('Network host routes', () => {
       expect((yield* put('a.com:99999', { teamId: 'team-1' })).status).toBe(400)
       expect((yield* put('github.com', {})).status).toBe(400)
       expect((yield* put('github.com', { teamId: 'team-1', repoBindingId: 'repo-1' })).status).toBe(400)
+      expect((yield* put('github.com', { teamId: 'team-1', level: 'workspace' })).status).toBe(400)
+      expect((yield* put('github.com', { teamId: 'team-1', effect: 'open' })).status).toBe(400)
     })
   )
 

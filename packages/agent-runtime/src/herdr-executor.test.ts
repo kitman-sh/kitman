@@ -87,6 +87,27 @@ describe("agentStepSandboxPolicy's network", () => {
     expect(network === 'open' ? network : network.hosts).not.toContain('github.com')
   })
 
+  it('leaves out what the Workspace or Team blocks, and holds an open network to it too', () => {
+    const blocked = {
+      ...work,
+      hosts: ['github.com', '*.rune.dev'],
+      blockedHosts: [
+        { host: 'evil.rune.dev', level: 'team' },
+        { host: 'chatgpt.com', level: 'workspace' }
+      ]
+    } satisfies AgentStepWorkUnit
+
+    const { blockedHosts, network } = agentStepSandboxPolicy(blocked, 'https://kitman.test', runner)
+
+    expect(blockedHosts).toEqual(['evil.rune.dev', 'chatgpt.com'])
+    expect(network === 'open' ? network : network.hosts).toEqual(expect.arrayContaining(['github.com', '*.rune.dev']))
+    expect(network === 'open' ? network : network.hosts).not.toContain('chatgpt.com')
+    expect(agentStepSandboxPolicy({ ...blocked, network: 'open' }, 'https://kitman.test', runner)).toMatchObject({
+      network: 'open',
+      blockedHosts: ['evil.rune.dev', 'chatgpt.com']
+    })
+  })
+
   it('stays open only for an Agent that opens it, and stays an allowlist with allowed hosts', () => {
     expect(
       agentStepSandboxPolicy({ ...work, network: 'open', hosts: ['github.com'] }, 'https://kitman.test', runner).network

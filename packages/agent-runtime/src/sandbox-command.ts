@@ -122,7 +122,8 @@ export const runSandboxCommand = (input: SandboxCommandInput) =>
           : yield* startDockerSecretProxy({
               registryFile: secretRegistry.file,
               socket: dockerSecretProxySocket(secretRegistry.directory),
-              network: input.policy.network
+              network: input.policy.network,
+              blockedHosts: input.policy.blockedHosts
             })
 
       const { container } = yield* preparing(

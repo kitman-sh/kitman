@@ -45,13 +45,24 @@ const hostActor = (actor: ActorContext, workspaceId: string) =>
     } satisfies NetworkHostActor
   })
 
-/** A Team or a RepoBinding, named by exactly one of the two. */
-const oneScope = (query: NetworkHostQuery): Effect.Effect<NetworkHostScope, BadRequestError> =>
-  query.teamId !== undefined && query.repoBindingId === undefined
-    ? Effect.succeed({ teamId: query.teamId })
-    : query.repoBindingId !== undefined && query.teamId === undefined
-      ? Effect.succeed({ repoBindingId: query.repoBindingId })
-      : Effect.fail(new BadRequestError('Name either teamId or repoBindingId'))
+/** The one level a change names; it never falls back to the Workspace, whose hosts reach every Team. */
+const oneScope = ({
+  level,
+  teamId,
+  repoBindingId
+}: NetworkHostQuery): Effect.Effect<NetworkHostScope, BadRequestError> => {
+  const [scope, ...others]: NetworkHostScope[] = [
+    ...(level === undefined ? [] : [{ level }]),
+    ...(teamId === undefined ? [] : [{ teamId }]),
+    ...(repoBindingId === undefined ? [] : [{ repoBindingId }])
+  ]
+
+  return scope === undefined || others.length > 0
+    ? Effect.fail(new BadRequestError('Name one of level=workspace, teamId or repoBindingId'))
+    : Effect.succeed(scope)
+}
+
+const effectOf = ({ effect }: NetworkHostQuery) => (effect === undefined ? undefined : { effect })
 
 const hostParams = standard(Schema.Struct({ workspaceId: Schema.String, host: NetworkHost }), {
   refused: networkHostRefused
@@ -68,7 +79,7 @@ const runIn = <A, E, HandlerContext extends object>(
 }
 
 const rule =
-  "A member of the Team, or a Workspace owner or admin, may change a Team's, or those of a repository the Team owns; a repository the Workspace owns takes an owner or admin. A host never opens the network: only an Agent declaring `open` does."
+  "Name one level: `level: workspace`, `teamId` or `repoBindingId`. A member of the Team, or a Workspace owner or admin, may change a Team's, or those of a repository the Team owns; the Workspace's, and those of a repository the Workspace owns, take an owner or admin. Only a person may, never an agent. A host never opens the network: only an Agent declaring `open` does."
 
 export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
   .get(
@@ -98,7 +109,7 @@ export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
       response: { 200: standardResponse(NetworkHostList) },
       detail: {
         description:
-          "The hosts the Workspace's Teams and repositories let their agent Steps and checks reach besides Kitman's defaults, or one Team's or repository's."
+          "The hosts the Workspace, its Teams and its repositories let their agent Steps and checks reach besides Kitman's defaults (`effect: allow`), and those the Workspace and its Teams block (`effect: block`); or one level's, and one effect's."
       }
     }
   )
@@ -111,7 +122,7 @@ export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
           const scope = yield* oneScope(body)
 
           return yield* NetworkHostStore.use(store =>
-            store.add({ ...scope, workspaceId: params.workspaceId, host: params.host, actor: adder })
+            store.add({ ...scope, ...effectOf(body), workspaceId: params.workspaceId, host: params.host, actor: adder })
           )
         })
       ),
@@ -120,7 +131,7 @@ export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
       body: standard(NetworkHostQuery),
       response: { 200: standardResponse(NetworkHostSummary) },
       detail: {
-        description: `Lets a Team's agent Steps and checks, or those of a repository's Runs, reach a host: \`example.com\`, \`example.com:8443\` or \`*.example.com\`. ${rule} Audited.`
+        description: `Lets the agent Steps and checks of the Workspace, a Team or a repository's Runs reach a host: \`example.com\`, \`example.com:8443\` or \`*.example.com\`. With \`effect: block\` it blocks the host for the Workspace or a Team instead, whatever allows it below or beside. ${rule} Audited.`
       }
     }
   )
@@ -133,7 +144,13 @@ export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
           const scope = yield* oneScope(query)
 
           yield* NetworkHostStore.use(store =>
-            store.remove({ ...scope, workspaceId: params.workspaceId, host: params.host, actor: remover })
+            store.remove({
+              ...scope,
+              ...effectOf(query),
+              workspaceId: params.workspaceId,
+              host: params.host,
+              actor: remover
+            })
           )
 
           return { removed: params.host }
@@ -144,6 +161,8 @@ export const NetworkHostRoutes = new Elysia({ tags: ['Network hosts'] })
       transform: rawQuery,
       query: standard(NetworkHostQuery),
       response: { 200: standardResponse(Schema.Struct({ removed: Schema.String })) },
-      detail: { description: `Takes a host away from a Team or a repository. ${rule} Audited.` }
+      detail: {
+        description: `Takes an allowed host away from the Workspace, a Team or a repository, or with \`effect: block\` lifts its block. ${rule} Audited.`
+      }
     }
   )

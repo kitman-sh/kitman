@@ -1630,7 +1630,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'list'],
     tags: ['network-hosts'],
     summary:
-      "The hosts the Workspace's Teams and repositories let their agent Steps and checks reach besides Kitman's defaults, or only options.teamId's or options.repoBindingId's."
+      "The hosts the Workspace, its Teams and its repositories let their agent Steps and checks reach besides Kitman's defaults (effect allow), and those the Workspace and its Teams block (effect block); or only those of the Workspace itself (options.level 'workspace'), options.teamId or options.repoBindingId, and of options.effect."
   },
   {
     name: 'addNetworkHost',
@@ -1638,14 +1638,15 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['networkHosts', 'add'],
     tags: ['network-hosts'],
     summary:
-      "Lets a Team's (scope.teamId) or a repository's (scope.repoBindingId) agent Steps and checks reach a host: `example.com`, `example.com:8443` or `*.example.com`. Never opens the network. A Workspace-owned repository takes an owner or admin. Audited."
+      "Lets the Workspace's (scope.level 'workspace'), a Team's (scope.teamId) or a repository's (scope.repoBindingId) agent Steps and checks reach a host: `example.com`, `example.com:8443` or `*.example.com`. With scope.effect 'block' it blocks the host for the Workspace or a Team instead, and nothing below can open it. Never opens the network. Only a person may, never an agent; the Workspace, or a repository it owns, takes an owner or admin. Audited."
   },
   {
     name: 'removeNetworkHost',
     parameters: ['workspaceId', 'host', 'scope'],
     namespacePath: ['networkHosts', 'remove'],
     tags: ['network-hosts'],
-    summary: 'Takes a host away from a Team (scope.teamId) or a repository (scope.repoBindingId). Audited.'
+    summary:
+      "Takes an allowed host away from the Workspace (scope.level 'workspace'), a Team (scope.teamId) or a repository (scope.repoBindingId), or with scope.effect 'block' lifts its block. Only a person may, never an agent. Audited."
   },
   {
     name: 'listClaims',

@@ -13,7 +13,7 @@ import * as Effect from 'effect/Effect'
 import { chmodSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { networkInterfaces } from 'node:os'
-import { egressAllowed } from './egress-proxy'
+import { egressBlocked, egressPermitted } from './egress-proxy'
 import { appendSecretRefusals } from './secret-proxy'
 import { isOpaqueConnectReason, opaqueTunnelRefusal, secretFilter } from './srt-step'
 
@@ -74,13 +74,14 @@ export const namesRunner = (guard: ReturnType<typeof createResolvedAddressGuard>
 /**
  * The proxy a docker Step that holds Secret references reaches the network through, run in the Runner's process: srt's
  * TLS-terminating proxy with Kitman's filter, as srt-step runs it, listening on `socket`. It sends only to the network's
- * hosts, never to the Runner's host itself or its docker networks, swaps each reference only toward its Secret's hosts,
+ * hosts, never to a blocked one, the Runner's host itself or its docker networks, swaps each reference only toward its Secret's hosts,
  * and refuses, and records beside the registry, any other use and any tunnel it cannot see into. Closed with the scope.
  */
 export const startDockerSecretProxy = (input: {
   readonly registryFile: string
   readonly socket: string
   readonly network: AgentSandboxPolicy['network']
+  readonly blockedHosts: AgentSandboxPolicy['blockedHosts']
   /** Trusted for the upstream leg in place of the system roots; a test seam. */
   readonly upstreamCA?: string | Buffer
   /** srt's resolved-address guard's options; a test seam. */
@@ -92,7 +93,8 @@ export const startDockerSecretProxy = (input: {
       ca => Effect.ignore(Effect.tryPromise(() => disposeMitmCA(ca)))
     )
 
-    const { network, registryFile } = input
+    const { blockedHosts, network, registryFile } = input
+    const egress = { hosts: network === 'open' ? network : network.hosts, blocked: blockedHosts }
     const guard = runnerAddressGuard(input.addressGuard)
 
     const server = createHttpProxyServer({
@@ -103,8 +105,8 @@ export const startDockerSecretProxy = (input: {
           return false
         }
 
-        if (network === 'open' || egressAllowed(network.hosts, host, port)) return true
-        explain?.('host not allowed')
+        if (egressPermitted(egress, host, port)) return true
+        explain?.(egressBlocked(blockedHosts, host, port) ? 'host blocked' : 'host not allowed')
 
         return false
       },

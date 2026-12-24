@@ -690,8 +690,19 @@ export type UseWorkspaceResult = { readonly ok: boolean }
 /** A Team's Secrets; without one, the Workspace's. */
 export type SecretScopeOptions = { readonly teamId?: string }
 
-/** Where a network host applies: a Team, or a RepoBinding. */
-export type NetworkHostScopeOptions = { readonly teamId: string } | { readonly repoBindingId: string }
+/** The level a network host applies at, and whether it is allowed there, as when left out, or blocked. */
+export type NetworkHostScopeOptions =
+  | { readonly level: 'workspace'; readonly effect?: 'allow' | 'block' }
+  | { readonly teamId: string; readonly effect?: 'allow' | 'block' }
+  | { readonly repoBindingId: string; readonly effect?: 'allow' }
+
+/** Narrows a listing of network hosts to one level and one effect. */
+export type NetworkHostListOptions = {
+  readonly level?: 'workspace'
+  readonly teamId?: string
+  readonly repoBindingId?: string
+  readonly effect?: 'allow' | 'block'
+}
 
 /** A Team's layer; without one, the Workspace's. */
 export type KitScopeOptions = { readonly teamId?: string }
@@ -2556,7 +2567,7 @@ export class KitmanEffectClient {
 
   listNetworkHosts(
     workspaceId: string,
-    options: { readonly teamId?: string; readonly repoBindingId?: string } = {}
+    options: NetworkHostListOptions = {}
   ): Effect.Effect<NetworkHostList, KitmanClientError> {
     return this.request(
       'listNetworkHosts',
@@ -5279,12 +5290,16 @@ function contextPackQuery(options: ContextPackLatestOptions): string {
   return search.size === 0 ? '' : `?${search.toString()}`
 }
 
-function networkHostQuery(options: { readonly teamId?: string; readonly repoBindingId?: string }): string {
+function networkHostQuery(options: NetworkHostListOptions): string {
   const search = new URLSearchParams()
+
+  if (options.level !== undefined) search.set('level', options.level)
 
   if (options.teamId !== undefined) search.set('teamId', options.teamId)
 
   if (options.repoBindingId !== undefined) search.set('repoBindingId', options.repoBindingId)
+
+  if (options.effect !== undefined) search.set('effect', options.effect)
 
   return search.size === 0 ? '' : `?${search.toString()}`
 }
