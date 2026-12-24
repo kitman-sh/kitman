@@ -238,7 +238,7 @@ import {
   runnerServiceState,
   ServiceManager
 } from './init'
-import { machineRunnerCommand } from './machine-runners'
+import { machineEngineCommand, machineRunnerCommand } from './machine-runners'
 import type { VerificationQueueAccess } from '@kitman/agent-runtime/local-verification-queue'
 import { runnerServiceOutsideSlice, runnerSliceName } from '@kitman/agent-runtime/runner-slice'
 import type { WorkExecutor } from '@kitman/agent-runtime/runner-replica'
@@ -2478,6 +2478,9 @@ function runnerCommand(args: readonly string[]) {
     }
 
     const apiUrl = yield* resolveApiUrl(command.flags.apiUrl)
+
+    if (command.action === 'engine')
+      return yield* machineEngineCommand(command.args[0], apiUrl, command.flags.runnerId ?? command.args[1])
 
     if (
       command.action === 'status' ||

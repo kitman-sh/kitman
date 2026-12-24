@@ -68,6 +68,7 @@ export const kitmanErrorClasses = [
   'DrizzleKitFailed',
   'DuplicateStep',
   'DurableSurfaceScanError',
+  'EngineInstallError',
   'ExampleValidationFailed',
   'ExternalEffectInvariantError',
   'FeedbackIntakeRefused',
