@@ -3856,6 +3856,41 @@ contract('Evidence against Postgres', () => {
       })
     )
 
+    it.live('offers no second deploy attempt until 30 seconds after the lease of the first ended', () =>
+      Effect.gen(function* () {
+        const { run: admitted, lease } = yield* commander()
+
+        yield* startCommand(lease, 'run/command', { run: 'deploy', args: ['v1.4.0'] })
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+        const first = yield* claimCommand(admitted.id, true, 'user-1')
+
+        if (first === undefined) return yield* Effect.die('the deploy command was not offered')
+
+        // The sweep and a claim each end a lost command.
+        const settledAfterLeaseEnd = (seconds: number) =>
+          Effect.gen(function* () {
+            yield* run(
+              Effect.flatMap(KitmanDb, db =>
+                db
+                  .update(workUnits)
+                  .set({ leaseExpiresAt: toDate(wallClockMillis() - seconds * 1_000) })
+                  .where(eq(workUnits.id, first.verification.id))
+              )
+            )
+            yield* run(Effect.flatMap(ProgramRunStore, store => store.reofferExpiredLeases()))
+            expect(yield* claimCommand(admitted.id, true, 'user-1')).toBeUndefined()
+
+            return yield* settledAs(admitted.id, 'command/run/command')
+          })
+
+        // The program starts the next attempt once the first has settled.
+        expect(yield* settledAfterLeaseEnd(1)).toBeUndefined()
+        expect(yield* settledAfterLeaseEnd(20)).toBeUndefined()
+        expect(yield* settledAfterLeaseEnd(31)).toEqual(Exit.succeed({ status: 'interrupted' }))
+      })
+    )
+
     it.live('shows an interrupted deploy command as stopped in the Run graph before its rerun succeeds', () =>
       Effect.gen(function* () {
         const { run: admitted, lease } = yield* commander()

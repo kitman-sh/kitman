@@ -3175,6 +3175,7 @@ function startCanonicalHerdrRunnerCommand(input: {
       runnerStepAttemptFromAgentStep,
       runningKindOf,
       runVerificationAmong,
+      renewedLeaseSeconds,
       superviseReplica,
       claimWatch,
       loggedClaim,
@@ -4212,7 +4213,12 @@ function startCanonicalHerdrRunnerCommand(input: {
               checkHistory,
               revokedSecrets: (unit, secrets) =>
                 rpc
-                  .heartbeat({ workUnitId: unit.id, lease: leaseOf(unit), secrets: [...secrets] })
+                  .heartbeat({
+                    workUnitId: unit.id,
+                    lease: leaseOf(unit),
+                    ...leaseDuration(renewedLeaseSeconds(unit)),
+                    secrets: [...secrets]
+                  })
                   .pipe(Effect.map(state => state.revokedSecrets ?? [])),
               ...(sandbox === undefined
                 ? undefined
@@ -4308,7 +4314,8 @@ function startCanonicalHerdrRunnerCommand(input: {
                   // Kitman refuses this only for a protocol that may not finish held work, and sends no update signal then.
                   Effect.tapError(onProtocolRefusal)
                 ),
-              heartbeatWork: (workUnitId, lease) => heartbeat({ workUnitId, lease }),
+              heartbeatWork: (workUnitId, lease, leaseDurationSeconds) =>
+                heartbeat({ workUnitId, lease, ...leaseDuration(leaseDurationSeconds) }),
               complete: completion => rpc.complete(completion),
               release: (workUnitId, lease, crashed, tokens, ranModel) =>
                 rpc.release({
@@ -8696,6 +8703,9 @@ function parseFlags(args: readonly string[]) {
 
   return flags
 }
+
+const leaseDuration = (leaseDurationSeconds: number | undefined) =>
+  leaseDurationSeconds === undefined ? undefined : { leaseDurationSeconds }
 
 function leaseOf(work: WorkUnit): WorkUnitLeaseInput {
   return {

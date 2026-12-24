@@ -10,6 +10,7 @@ import type {
   WorkUnitLeaseInput,
   WorkUnitOutcome
 } from '@kitman/core'
+import { defaultDeployCommand } from '@kitman/core'
 import { createId } from '@kitman/core/id'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { WorkAvailable, type RunnerSignal } from '@kitman/live/rpc/runner'
@@ -133,7 +134,8 @@ export type RunnerReplicaControl = {
   /** Resolves `{ settled: true }` once the control plane has recorded the Work Unit's outcome. */
   readonly heartbeatWork: (
     workUnitId: string,
-    lease: WorkUnitLeaseInput
+    lease: WorkUnitLeaseInput,
+    leaseDurationSeconds?: number
   ) => Effect.Effect<WorkUnitHeartbeatResult | void, Error>
   readonly complete: (completion: WorkUnitCompletion) => Effect.Effect<void, Error>
   readonly release: (
@@ -312,12 +314,64 @@ const leaseInput = (work: WorkUnit): WorkUnitLeaseInput => ({
   capacitySlot: work.lease.capacitySlot
 })
 
+const leasedMillis = (work: WorkUnit) => Date.parse(work.lease.leaseExpiresAt) - Date.parse(work.lease.lastHeartbeatAt)
+
 function heartbeatInterval(work: WorkUnit) {
-  const leasedFor = Date.parse(work.lease.leaseExpiresAt) - Date.parse(work.lease.lastHeartbeatAt)
+  const leasedFor = leasedMillis(work)
 
   // The lease timestamps come from the server; retain a small valid interval
   // if an older server sent an invalid projection.
   return Duration.millis(Math.max(1_000, Math.floor(leasedFor / 2)))
+}
+
+const runsDeployCommand = (work: WorkUnit) =>
+  work.kind === 'verification' && work.command?.run === defaultDeployCommand.name
+
+/** A dead socket fails its calls only after up to 50 seconds, which must leave time to renew before the deadline. */
+const deployLeaseLength = Duration.seconds(120)
+
+const deployRenewalInterval = Duration.seconds(15)
+
+/** How long before its lease ends a deploy that could not renew it is stopped. */
+const deployStopMargin = Duration.seconds(30)
+
+/** How long an interrupted deploy has to stop its process group before it is reaped, all within `deployStopMargin`. */
+const deployStopGrace = Duration.seconds(15)
+
+/** The lease every renewal of the Work Unit asks for; Kitman's default when undefined. */
+export const renewedLeaseSeconds = (work: WorkUnit) =>
+  runsDeployCommand(work) ? Duration.toSeconds(deployLeaseLength) : undefined
+
+/** Holds a deploy's lease on the monotonic clock, from when each renewal was asked: Kitman may grant it at any time after. */
+const deployLease = (work: WorkUnit, claimAskedAt: bigint) => {
+  const heldFor = Duration.subtract(deployLeaseLength, deployStopMargin)
+  const claimedInFull = leasedMillis(work) >= Duration.toMillis(deployLeaseLength)
+  let renewedAt = claimedInFull ? claimAskedAt : undefined
+
+  const sinceRenewal = Effect.map(Clock.monotonicTimeNanos, now =>
+    renewedAt === undefined ? Duration.infinity : Duration.nanos(now - renewedAt)
+  )
+
+  const heldLongerThan = (bound: Duration.Duration): Effect.Effect<void> =>
+    Effect.flatMap(sinceRenewal, held =>
+      Duration.isGreaterThanOrEqualTo(held, bound)
+        ? Effect.void
+        : Effect.andThen(Effect.sleep(Duration.subtract(bound, held)), heldLongerThan(bound))
+    )
+
+  return {
+    renewing: <A, E>(renewal: Effect.Effect<A, E>) =>
+      Effect.flatMap(Clock.monotonicTimeNanos, askedAt =>
+        Effect.tap(renewal, () =>
+          Effect.sync(() => {
+            renewedAt = askedAt
+          })
+        )
+      ),
+    renewalDue: heldLongerThan(deployRenewalInterval),
+    isRenewalDue: Effect.map(sinceRenewal, held => Duration.isGreaterThanOrEqualTo(held, deployRenewalInterval)),
+    deadline: heldLongerThan(heldFor)
+  }
 }
 
 const releaseTimeout = '5 seconds'
@@ -380,6 +434,7 @@ export function runReplica(
     Effect.gen(function* () {
       const idempotencyKey = createId()
       const askedAt = yield* Clock.currentTimeMillis
+      const claimAskedAt = yield* Clock.monotonicTimeNanos
       const claimed = yield* call('claim', () => control.claim(idempotencyKey))
       const claimTook = (yield* Clock.currentTimeMillis) - askedAt
       const work = claimed.workUnit
@@ -387,13 +442,16 @@ export function runReplica(
       if (work === undefined) return { status: 'idle' } as const
 
       const lease = leaseInput(work)
+      const held = runsDeployCommand(work) ? deployLease(work, claimAskedAt) : undefined
 
       // A renewal that goes through after one failed to reach the API is a reconnection.
       let renewalFailed = false
       let renewedAfterFailure = Deferred.makeUnsafe<void>()
 
-      const renew = call('heartbeatWork', () =>
-        control.heartbeatWork(work.id, lease).pipe(
+      const heartbeatWork = Effect.suspend(() => control.heartbeatWork(work.id, lease, renewedLeaseSeconds(work)))
+
+      const renewed = call('heartbeatWork', () =>
+        (held === undefined ? heartbeatWork : held.renewing(heartbeatWork)).pipe(
           Effect.tapError(error =>
             Effect.sync(() => {
               if (controlFailureKind(error) === 'transient') renewalFailed = true
@@ -409,6 +467,17 @@ export function runReplica(
           })
         )
       )
+
+      // Its deadline, not a failed renewal, ends a deploy that cannot reach Kitman.
+      const renew =
+        held === undefined
+          ? renewed
+          : renewed.pipe(
+              Effect.retry({
+                while: error => error instanceof RunnerReplicaError && error.kind === 'transient',
+                schedule: Schedule.spaced('1 second')
+              })
+            )
 
       const nextReconnect = Effect.raceFirst(
         Effect.suspend(() => {
@@ -428,16 +497,27 @@ export function runReplica(
       // is derived from the server-issued lease rather than a local timeout.
       const renewEvery = heartbeatInterval(work)
 
-      const renewals = Effect.andThen(Effect.sleep(renewEvery), renew).pipe(
+      const renewals = Effect.andThen(held?.renewalDue ?? Effect.sleep(renewEvery), renew).pipe(
         Effect.repeat({ until: heartbeat => heartbeat?.settled === true })
       )
 
       // A claim answered late may take back a lease granted as it was first asked, so the first renewal counts from then.
-      const workHeartbeat = Effect.sleep(Duration.subtract(renewEvery, Duration.millis(claimTook))).pipe(
+      const firstRenewalDue =
+        held?.renewalDue ?? Effect.sleep(Duration.subtract(renewEvery, Duration.millis(claimTook)))
+
+      const workHeartbeat = firstRenewalDue.pipe(
         Effect.andThen(renew),
         Effect.flatMap(first => (first?.settled === true ? Effect.void : renewals)),
         Effect.as({ status: 'settled' as const })
       )
+
+      const pastDeadline =
+        held === undefined
+          ? Effect.never
+          : held.deadline.pipe(
+              Effect.andThen(Effect.logWarning('runner_deploy_cut_off', { workUnitId: work.id })),
+              Effect.as<DeferredWork>({ status: 'deferred' })
+            )
 
       const checksRunning = executor.checksRunning
 
@@ -493,7 +573,9 @@ export function runReplica(
       // Work whose lease ended is interrupted, then has its processes reaped, so it ends where it hangs on one.
       const endWork = (execution: Fiber.Fiber<unknown, unknown>) =>
         Effect.gen(function* () {
-          const stopped = yield* Fiber.interrupt(execution).pipe(Effect.timeoutOption(leaseEndedStopGrace))
+          const stopped = yield* Fiber.interrupt(execution).pipe(
+            Effect.timeoutOption(held === undefined ? leaseEndedStopGrace : deployStopGrace)
+          )
 
           if (Option.isNone(stopped)) yield* Effect.logWarning('runner_work_unstopped', { workUnitId: work.id })
           yield* reap
@@ -505,6 +587,14 @@ export function runReplica(
         })
 
       return yield* Effect.gen(function* () {
+        // A claim's lease may be too short for a deploy, or all but ended, so a deploy starts only under a fresh one.
+        while (held !== undefined && (yield* held.isRenewalDue)) {
+          if ((yield* renew)?.settled !== true) continue
+          completed = true
+
+          return { status: 'completed', workUnitId: work.id } as const
+        }
+
         // Lease renewal supervises execution: a renewal that fails for good, or a pushed stop, ends the executor's
         // work before it acts under a stale lease.
         const raced = yield* Effect.uninterruptibleMask(restore =>
@@ -517,7 +607,10 @@ export function runReplica(
               restore(
                 Effect.raceFirst(
                   Fiber.join(execution),
-                  Effect.raceFirst(workHeartbeat, Effect.raceFirst(pushedStop, hungWithoutChecks))
+                  Effect.raceFirst(
+                    Effect.raceFirst(workHeartbeat, pastDeadline),
+                    Effect.raceFirst(pushedStop, hungWithoutChecks)
+                  )
                 )
               ).pipe(
                 // A stopping Runner waits for its work to stop.

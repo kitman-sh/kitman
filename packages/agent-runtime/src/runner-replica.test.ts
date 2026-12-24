@@ -1,5 +1,7 @@
 import { TestFailure } from '@kitman/core/test-failure'
 import { claimedKinds, type WorkUnit, type WorkUnitClaimResult } from '@kitman/core'
+import * as BunServices from '@effect/platform-bun/BunServices'
+import * as Clock from 'effect/Clock'
 import * as Data from 'effect/Data'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
@@ -26,6 +28,9 @@ import {
 } from './runner-replica'
 import { checksRunningOf, makeChecksUnderWay } from './checks-under-way'
 import { claimWatch } from './claim-watch'
+import { runProcess } from './command'
+import { processAlive, stopProcess } from './detached-process.test-support'
+import { reapByEnvironment, workUnitProcessEnvironment } from './step-processes'
 
 /** A control-plane response failure, shaped like the SDK's client error. */
 class ControlFault extends Data.TaggedError('ControlFault')<{
@@ -462,6 +467,340 @@ describe('runReplica', () => {
 
       expect(result).toEqual({ status: 'completed', workUnitId: 'work-1' })
       expect(heartbeats).toBe(2)
+    })
+  )
+
+  const deployLeasedUntil = (leaseExpiresAt: string) =>
+    // SAFETY: a partial Verification fixture; runReplica reads only its id, lease, kind and command.
+    ({
+      ...work,
+      kind: 'verification',
+      checks: [],
+      command: { run: 'deploy', args: ['v1.4.0'] },
+      lease: { ...work.lease, leaseExpiresAt }
+    }) as WorkUnit
+
+  /** A control plane that offers `workUnit`, renews its lease by `heartbeatWork` and records what it is told. */
+  const offering = (workUnit: WorkUnit, heartbeatWork: RunnerReplicaControl['heartbeatWork']) => {
+    const calls: string[] = []
+
+    const control: RunnerReplicaControl = {
+      heartbeatReplica: () => Effect.void,
+      claim: () => Effect.succeed({ workUnit }),
+      heartbeatWork,
+      complete: () => Effect.sync(() => void calls.push('complete')),
+      releaseUnstarted: () => Effect.sync(() => void calls.push('releaseUnstarted')),
+      release: () => Effect.sync(() => void calls.push('release'))
+    }
+
+    return { control, calls }
+  }
+
+  it.effect('ends a deploy whose Runner is cut off from Kitman before its lease expires', () =>
+    Effect.gen(function* () {
+      const leaseSeconds = 120
+      const { control } = offering(deployLeasedUntil('2026-01-01T00:02:00.000Z'), () => Effect.never)
+      const started = yield* Deferred.make<number>()
+
+      const platform = yield* Effect.context<BunServices.BunServices>()
+
+      const running = yield* Effect.forkChild(
+        runReplica(control, {
+          execute: () =>
+            runProcess(['sh', '-c', 'echo $$; exec sleep 300'], {
+              timeout: '3 hours',
+              onOutput: chunk => Deferred.succeed(started, Number(new TextDecoder().decode(chunk)))
+            }).pipe(Effect.as({ status: 'completed' as const }), Effect.provideContext(platform))
+        })
+      )
+
+      const processGroup = yield* Deferred.await(started)
+      const groupAlive = () => processAlive(-processGroup)
+      yield* Effect.addFinalizer(() => Effect.sync(() => stopProcess(-processGroup)))
+      const aliveAtStart = groupAlive()
+
+      // The process ends in real time, so each second of the lease gives it a moment to.
+      for (let second = 1; second < leaseSeconds && groupAlive(); second += 1) {
+        yield* TestClock.adjust('1 second')
+        yield* TestClock.withLive(Effect.sleep('10 millis'))
+      }
+
+      const aliveAtLeaseEnd = groupAlive()
+      yield* Fiber.interrupt(running)
+
+      expect(aliveAtStart).toBe(true)
+      expect(aliveAtLeaseEnd, 'the deploy still runs as its lease expires').toBe(false)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect.each([
+    { cutOff: 'hangs', unreachable: Effect.never },
+    { cutOff: 'fails', unreachable: Effect.fail(new ControlFault({ message: 'unavailable', status: 503 })) }
+  ])(
+    'keeps a deploy running, and reports it once, when a connection that $cutOff returns before the deadline',
+    ({ unreachable }) =>
+      Effect.gen(function* () {
+        const reconnected = yield* Deferred.make<void>()
+        const started = yield* Deferred.make<number>()
+
+        const { control, calls } = offering(deployLeasedUntil('2026-01-01T00:02:00.000Z'), () =>
+          Effect.raceFirst(Deferred.await(reconnected), unreachable)
+        )
+
+        const platform = yield* Effect.context<BunServices.BunServices>()
+
+        const running = yield* Effect.forkChild(
+          runReplica(control, {
+            execute: () =>
+              runProcess(['sh', '-c', "trap 'exit 0' USR1; echo $$; while :; do /bin/sleep 0.02; done"], {
+                timeout: '3 hours',
+                onOutput: chunk => Deferred.succeed(started, Number(new TextDecoder().decode(chunk)))
+              }).pipe(Effect.as({ status: 'completed' as const }), Effect.provideContext(platform))
+          })
+        )
+
+        const deployProcess = yield* Deferred.await(started)
+        yield* Effect.addFinalizer(() => Effect.sync(() => stopProcess(-deployProcess)))
+
+        yield* TestClock.adjust('85 seconds')
+        yield* Deferred.succeed(reconnected, undefined)
+        yield* TestClock.adjust('10 minutes')
+        yield* TestClock.withLive(Effect.sleep('100 millis'))
+
+        expect(processAlive(deployProcess)).toBe(true)
+        expect(calls).toEqual([])
+
+        process.kill(deployProcess, 'SIGUSR1')
+
+        expect(yield* Fiber.join(running)).toEqual({ status: 'completed', workUnitId: 'work-1' })
+        expect(calls).toEqual(['complete'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.effect(
+    'ends a cut-off deploy that ignores SIGTERM, and what it left in the background, before its lease expires',
+    () =>
+      Effect.gen(function* () {
+        const { control, calls } = offering(deployLeasedUntil('2026-01-01T00:02:00.000Z'), () => Effect.never)
+        const started = yield* Deferred.make<readonly number[]>()
+        const platform = yield* Effect.context<BunServices.BunServices>()
+        const reap = yield* reapByEnvironment
+        const deployId = `deploy-${process.pid}`
+
+        const script = [
+          "trap '' TERM",
+          '/bin/sleep 300 & grouped=$!',
+          'setsid /bin/sleep 300 & detached=$!',
+          'echo "$$ $grouped $detached"',
+          'while :; do /bin/sleep 0.1; done'
+        ].join('\n')
+
+        const running = yield* Effect.forkChild(
+          runReplica(control, {
+            execute: () =>
+              runProcess(['sh', '-c', script], {
+                timeout: '3 hours',
+                env: workUnitProcessEnvironment(deployId, {}),
+                onOutput: chunk =>
+                  Deferred.succeed(started, new TextDecoder().decode(chunk).trim().split(' ').map(Number))
+              }).pipe(Effect.as({ status: 'completed' as const }), Effect.provideContext(platform)),
+            reap: () => reap(deployId)
+          })
+        )
+
+        const processes = yield* Deferred.await(started)
+        yield* Effect.addFinalizer(() => Effect.sync(() => processes.forEach(stopProcess)))
+        const alive = () => processes.filter(processAlive)
+
+        yield* TestClock.adjust('89 seconds')
+        yield* TestClock.withLive(Effect.sleep('100 millis'))
+        expect(alive()).toEqual(processes)
+
+        // The process group's grace runs in real time, so the lease's last seconds pass at that pace.
+        for (let second = 90; second < 120 && alive().length > 0; second += 1) {
+          yield* TestClock.adjust('1 second')
+          yield* TestClock.withLive(Effect.sleep('1 second'))
+        }
+
+        expect(alive(), 'what still runs as the lease expires').toEqual([])
+        yield* TestClock.adjust('10 seconds')
+        expect(yield* Fiber.join(running)).toEqual({ status: 'deferred' })
+        expect(calls).toEqual(['release'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    60_000
+  )
+
+  it.effect('reaps a cut-off deploy whose execution ignores interruption before its lease expires', () =>
+    Effect.gen(function* () {
+      const { control, calls } = offering(deployLeasedUntil('2026-01-01T00:02:00.000Z'), () => Effect.never)
+      const reaped = yield* Deferred.make<number>()
+
+      const running = yield* Effect.forkChild(
+        runReplica(control, {
+          execute: () => Effect.uninterruptible(Effect.as(Deferred.await(reaped), { status: 'completed' as const })),
+          reap: () => Effect.flatMap(Clock.currentTimeMillis, now => Effect.asVoid(Deferred.succeed(reaped, now)))
+        })
+      )
+
+      yield* TestClock.adjust('5 minutes')
+
+      expect(yield* Fiber.join(running)).toEqual({ status: 'deferred' })
+      expect(yield* Deferred.await(reaped)).toBeLessThan(120_000)
+      expect(calls).toEqual(['release'])
+    })
+  )
+
+  it.effect("counts a deploy's deadline from when its last renewal was asked, not from its late answer", () =>
+    Effect.gen(function* () {
+      const askedAt: number[] = []
+      let endedAt: number | undefined
+
+      const { control } = offering(deployLeasedUntil('2026-01-01T00:02:00.000Z'), () =>
+        Effect.flatMap(Clock.currentTimeMillis, now => {
+          askedAt.push(now)
+
+          return askedAt.length === 1 ? Effect.sleep('40 seconds') : Effect.never
+        })
+      )
+
+      const running = yield* Effect.forkChild(
+        runReplica(control, {
+          execute: () =>
+            Effect.never.pipe(
+              Effect.onInterrupt(() => Effect.map(Clock.currentTimeMillis, now => void (endedAt = now)))
+            )
+        })
+      )
+
+      yield* TestClock.adjust('5 minutes')
+
+      expect(yield* Fiber.join(running)).toEqual({ status: 'deferred' })
+      expect(askedAt).toEqual([15_000, 55_000])
+      expect(endedAt).toBe(15_000 + 90_000)
+    })
+  )
+
+  it.effect("keeps a deploy running past Kitman's default lease of 60 seconds while its renewals are answered", () =>
+    Effect.gen(function* () {
+      const { control, calls } = offering(deployLeasedUntil('2026-01-01T00:01:00.000Z'), () =>
+        Effect.sleep('5 seconds')
+      )
+
+      const running = yield* Effect.forkChild(
+        runReplica(control, { execute: () => Effect.as(Effect.sleep('1 hour'), { status: 'completed' as const }) })
+      )
+
+      yield* TestClock.adjust('61 minutes')
+
+      expect(yield* Fiber.join(running)).toEqual({ status: 'completed', workUnitId: 'work-1' })
+      expect(calls).toEqual(['complete'])
+    })
+  )
+
+  it.effect('starts a deploy whose claim was answered late only once its lease is renewed', () =>
+    Effect.gen(function* () {
+      const events: string[] = []
+
+      const { control } = offering(deployLeasedUntil('2026-01-01T00:01:00.000Z'), () =>
+        Effect.andThen(
+          Effect.sleep('5 seconds'),
+          Effect.sync(() => void events.push('renewed'))
+        )
+      )
+
+      const late: RunnerReplicaControl = {
+        ...control,
+        claim: () => Effect.andThen(Effect.sleep('50 seconds'), control.claim('late'))
+      }
+
+      const running = yield* Effect.forkChild(
+        runReplica(late, {
+          execute: () => Effect.sync(() => (events.push('started'), { status: 'completed' as const }))
+        })
+      )
+
+      yield* TestClock.adjust('1 minute')
+      yield* Fiber.join(running)
+
+      expect(events).toEqual(['renewed', 'started'])
+    })
+  )
+
+  it.effect('keeps a deploy running when a renewal fails only once its dead socket is noticed', () =>
+    Effect.gen(function* () {
+      const askedSeconds: (number | undefined)[] = []
+
+      const { control, calls } = offering(
+        deployLeasedUntil('2026-01-01T00:01:00.000Z'),
+        (_workUnitId, _lease, leaseDurationSeconds) =>
+          Effect.suspend(() => {
+            askedSeconds.push(leaseDurationSeconds)
+
+            // The WebSocket's ping interval and ping timeout are 25 seconds each.
+            return askedSeconds.length === 3
+              ? Effect.andThen(
+                  Effect.sleep('50 seconds'),
+                  Effect.fail(new ControlFault({ message: 'socket closed', status: 503 }))
+                )
+              : Effect.void
+          })
+      )
+
+      const running = yield* Effect.forkChild(
+        runReplica(control, { execute: () => Effect.as(Effect.sleep('10 minutes'), { status: 'completed' as const }) })
+      )
+
+      yield* TestClock.adjust('10 minutes')
+
+      expect(yield* Fiber.join(running)).toEqual({ status: 'completed', workUnitId: 'work-1' })
+      expect(calls).toEqual(['complete'])
+      expect(new Set(askedSeconds)).toEqual(new Set([120]))
+    })
+  )
+
+  it.effect('renews again before it starts a deploy whose renewal was answered late', () =>
+    Effect.gen(function* () {
+      const events: string[] = []
+
+      const { control } = offering(deployLeasedUntil('2026-01-01T00:01:00.000Z'), () =>
+        Effect.andThen(
+          events.length === 0 ? Effect.sleep('100 seconds') : Effect.void,
+          Effect.sync(() => void events.push('renewed'))
+        )
+      )
+
+      const running = yield* Effect.forkChild(
+        runReplica(control, {
+          execute: () => Effect.sync(() => (events.push('started'), { status: 'completed' as const }))
+        })
+      )
+
+      yield* TestClock.adjust('100 seconds')
+
+      expect(yield* Fiber.join(running)).toEqual({ status: 'completed', workUnitId: 'work-1' })
+      expect(events).toEqual(['renewed', 'renewed', 'started'])
+    })
+  )
+
+  it.effect('leaves a command other than the deploy running while Kitman cannot be reached', () =>
+    Effect.gen(function* () {
+      // SAFETY: the deploy fixture with another command's name.
+      const smoke = { ...deployLeasedUntil('2026-01-01T00:01:00.000Z'), command: { run: 'smoke' } } as WorkUnit
+
+      const { control, calls } = offering(smoke, (_workUnitId, _lease, leaseDurationSeconds) => {
+        expect(leaseDurationSeconds).toBeUndefined()
+
+        return Effect.never
+      })
+
+      const running = yield* Effect.forkChild(
+        runReplica(control, { execute: () => Effect.as(Effect.sleep('5 minutes'), { status: 'completed' as const }) })
+      )
+
+      yield* TestClock.adjust('5 minutes')
+      yield* Fiber.join(running)
+
+      expect(calls).toEqual(['complete'])
     })
   )
 
