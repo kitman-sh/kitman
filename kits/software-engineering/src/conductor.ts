@@ -58,7 +58,7 @@ import {
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
 import * as Schema from 'effect/Schema'
-import { implementer } from './agents'
+import { implementer, reviewer } from './agents'
 import backport from './backport'
 import { BackportInput, BackportOutput } from './backport-schemas'
 import { approved } from './approved'
@@ -208,8 +208,11 @@ const Output = ConductorOutput
 type Output = typeof Output.Type
 
 export const CiFix = Schema.Struct({
-  /** fixed: a commit fixes the branch's own failure; pre_existing: it fails on the target branch too; flaky: it passed on its rerun. */
-  verdict: Schema.Literals(['fixed', 'pre_existing', 'flaky']),
+  /**
+   * fixed: a commit fixes the branch's own failure; pre_existing: it fails on the target branch too; flaky: it passed on
+   * its rerun; infrastructure: the Runner stopped the job before its tests, so no rerun there can pass.
+   */
+  verdict: Schema.Literals(['fixed', 'pre_existing', 'flaky', 'infrastructure']),
   summary: OneSentence,
   /** With flaky: the commit `git rev-parse HEAD` named where the failing jobs ran again, and each job that passed there. */
   reran: Schema.optionalKey(Schema.Struct({ revision: Schema.String, passed: Schema.Array(Schema.String) }))
@@ -265,7 +268,8 @@ const FailingCheck = Schema.Struct({ name: Schema.String, failedTests: Schema.Ar
 
 type FailingCheck = typeof FailingCheck.Type
 
-const failedTestLine = /^\s*(?:\(fail\)|FAIL|✗|×)\s+(.+?)\s*$/u
+/** `FAIL` counts only before a path or a suite, since gitlab-ci-local prints it before the name of a failed job. */
+const failedTestLine = /^\s*(?:(?:\(fail\)|✗|×)\s+|FAIL\s+(?=\S*[./]|.* > ))(.+?)\s*$/u
 
 /** The tests a job's log tail names as failing. */
 const failedTestsIn = (logTail: string | undefined) =>
@@ -301,6 +305,26 @@ const failingOnRunner = (pipeline: PipelineStatus) => {
   )
 }
 
+/** A failed check and the end of what it printed. */
+const FailedLog = Schema.Struct({ name: Schema.String, log: Schema.String })
+
+type FailedLog = typeof FailedLog.Type
+
+/** The failed checks the Runner stopped before they could judge the code, and what stopped them. */
+const RunnerStopped = Schema.Struct({ stopped: Schema.Array(Schema.String), summary: OneSentence })
+
+const noneStopped: typeof RunnerStopped.Type = { stopped: [], summary: '' }
+
+const infrastructureReason = (why: string) =>
+  `The failing job could not run on the Runner, an infrastructure failure: ${why}`
+
+const runnerStoppedPrompt = (revision: string, logs: readonly FailedLog[]) =>
+  [
+    `These checks failed on Kitman's Runner at ${revision}, and none names a failing test. The end of each log:`,
+    ...logs.map(({ name, log }) => `### ${name}\n\n${log}`),
+    "Judge from these logs alone; run and change nothing. In stopped, name each check that the Runner's own machinery stopped before it could judge the code, such as its Docker removing the job's containers or failing to start them, and say in summary what stopped it. A check that reached the repository's own commands and failed there, such as on a lint, type, build or test error, was not stopped by the Runner. Leave out any check whose log does not show what stopped it."
+  ].join('\n\n')
+
 const ciFixPrompt = (
   pipeline: PipelineStatus,
   target: string,
@@ -314,6 +338,7 @@ const ciFixPrompt = (
   return [
     `The pipeline at ${pipeline.head} failed. These jobs failed, with the end of each log:`,
     ...failedJobs(pipeline),
+    "A failing job shows a failure of its own when its log above, Kitman's rerun or your own run names what failed in it. If none does, because the Runner's own machinery stopped each before its tests, such as its Docker removing the job's containers, change nothing and answer infrastructure, saying in summary what stopped them. Do not answer flaky or pre_existing for that, or suggest another Runner: the Workspace may have only this one. If the Runner stopped only some, leave those and go on with the others.",
     failedAgain === undefined
       ? `Run each failing job once more here to rule out a flake. If every one passes, change nothing, answer flaky and give in reran the commit \`git rev-parse HEAD\` names and the name of each job that passed; Conductor lands on that only at ${pipeline.head}.`
       : `Kitman ran them again at ${pipeline.head} on the Runner and they failed again, so this is no flake: ${checkWords(failedAgain)}. Do not run a whole failing job to see it fail; run only its failing tests while you fix them, and the whole job once at the end.`,
@@ -330,7 +355,7 @@ const ciFixPrompt = (
     ...(unknown.length === 0
       ? []
       : [
-          `Run ${unknown.join(', ')} on the target branch (a worktree of \`origin/${target}\`, which Kitman fetched just before this Step; do not fetch). If every failing job fails there too, the branch did not cause it: change nothing and answer pre_existing.`
+          `Run ${unknown.join(', ')} on the target branch (a worktree of \`origin/${target}\`, which Kitman fetched just before this Step; do not fetch). If every failing job shows a failure of its own there too, the branch did not cause it: change nothing and answer pre_existing.`
         ]),
     "Otherwise it is this branch's own failure: write or fix a test that shows it first, then fix it, and answer fixed. Kitman pushes what you leave."
   ].join('\n\n')
@@ -1114,9 +1139,41 @@ export const caughtUp = step('caughtUp', {
     })
 })
 
+/** Judges from their logs which failed Runner checks the Runner itself stopped, so that no fix or merge can mend them. */
+export const runnerStopped = step('runnerStopped', {
+  payload: { revision: Schema.String, logs: Schema.Array(FailedLog) },
+  success: RunnerStopped,
+  run: ({ revision, logs }) =>
+    reviewer('runner-stopped', { prompt: runnerStoppedPrompt(revision, logs), output: RunnerStopped })
+})
+
+/** Which of `logs` the Runner stopped; none when no log is left to judge or the judging failed. */
+const stoppedAmong = (revision: string, logs: readonly FailedLog[]) =>
+  logs.length === 0
+    ? Effect.succeed(noneStopped)
+    : runnerStopped({ revision, logs }).pipe(Effect.catchTag('StepFailed', () => Effect.succeed(noneStopped)))
+
+/** Why the Runner could run none of the pipeline's failing checks; `undefined` once one shows a failure of its own. */
+const runnerFailure = (pipeline: PipelineStatus) =>
+  Effect.gen(function* () {
+    if (!failingOnRunner(pipeline)) return undefined
+
+    const failed = pipeline.jobs.filter(job => job.status === 'failed')
+
+    const logs = failed.flatMap(({ name, logTail }) =>
+      logTail === undefined || failedTestsIn(logTail).length > 0 ? [] : [{ name, log: logTail }]
+    )
+
+    if (logs.length < failed.length) return undefined
+
+    const { stopped, summary } = yield* stoppedAmong(pipeline.head, logs)
+
+    return failed.every(({ name }) => stopped.includes(name)) ? summary : undefined
+  })
+
 /**
  * How the head of the target branch does on the failing checks: the forge's own checks on it, and the rest of the
- * repository's Runner checks run there on a Runner.
+ * repository's Runner checks run there on a Runner. One the Runner stopped there is neither failed nor passed.
  */
 export const targetChecked = step('targetChecked', {
   payload: { charge: Charge, pipeline: PipelineStatus },
@@ -1143,8 +1200,20 @@ export const targetChecked = step('targetChecked', {
 
       const ran = atTarget?.checks.filter(check => onRunner.includes(check.name)) ?? []
 
+      const { stopped } = yield* stoppedAmong(
+        atTarget?.revision ?? charge.target,
+        ran.flatMap(({ name, status, failedTests, outputTail }) =>
+          status === 'failed' && (failedTests ?? []).length === 0 && outputTail !== undefined
+            ? [{ name, log: outputTail }]
+            : []
+        )
+      )
+
       return {
-        failed: [...failed, ...ran.flatMap(check => (check.status === 'failed' ? [check.name] : []))],
+        failed: [
+          ...failed,
+          ...ran.flatMap(check => (check.status === 'failed' && !stopped.includes(check.name) ? [check.name] : []))
+        ],
         passed: [...passed, ...ran.flatMap(check => (check.status === 'passed' ? [check.name] : []))]
       }
     })
@@ -2343,8 +2412,9 @@ export const blockerRechecked = step('blockerRechecked', {
 })
 
 /**
- * A failing pipeline at the head: it merges in a target that moved since the failure was found to be the target's, waits
- * out a target that fails the same checks, and otherwise finds a ci-fix due.
+ * A failing pipeline at the head: it merges in a target that moved since the failure was found to be the target's, stops
+ * for a person when the Runner could run none of the failing checks, waits out a target that fails the same checks, and
+ * otherwise finds a ci-fix due.
  */
 const failureWeighed = (charge: Charge, at: Conducting, pipeline: PipelineStatus) =>
   Effect.gen(function* () {
@@ -2362,6 +2432,11 @@ const failureWeighed = (charge: Charge, at: Conducting, pipeline: PipelineStatus
         : redTarget.moved)
 
     if (targetMoved) return yield* caughtUp({ charge, at: { ...at, redTarget: undefined }, head, targetHead })
+
+    // A failure already found to be the target's was judged before.
+    const stoppedBy = redTarget?.head === head ? undefined : yield* runnerFailure(pipeline)
+
+    if (stoppedBy !== undefined) return new NeedsYou({ at, reason: infrastructureReason(stoppedBy) })
 
     const onTarget = yield* targetChecked({ charge, pipeline })
     const failing = failingJobs(pipeline)
@@ -3393,7 +3468,7 @@ export default defineLoop({
     'Takes an open ChangeRequest to merge: catches it up, fixes its pipeline, gets it approved and merges it.',
   input: Input,
   output: Output,
-  agents: { implementer: 'implementer' },
+  agents: { implementer: 'implementer', reviewer: 'reviewer' },
   checkout: 'write',
   when: [
     {
@@ -3559,6 +3634,14 @@ export default defineLoop({
         if (fixed.verdict === 'fixed') {
           rounds = withCount(rounds, 'ci-fix', rounds['ci-fix'] + 1)
           next = new Again({ at: { ...at, fixedFrom: { head: pipeline.head, changed: true, looks: 0 } } })
+          continue
+        }
+
+        if (fixed.verdict === 'infrastructure') {
+          next = new NeedsYou({
+            at,
+            reason: infrastructureReason(fixed.summary)
+          })
           continue
         }
 

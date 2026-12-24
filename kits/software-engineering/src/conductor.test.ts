@@ -4502,7 +4502,7 @@ describe('conductor', () => {
       head,
       status: 'failed',
       source: 'reported',
-      jobs: [{ name: 'platform-quality', status: 'failed', logTail: 'git worktree: not a repository' }],
+      jobs: [{ name: 'platform-quality', status: 'failed', logTail: 'FAIL a.test.ts > parses' }],
       runnerChecks: ['platform-quality']
     })
 
@@ -4640,6 +4640,154 @@ describe('conductor', () => {
         reason: 'Merging main in conflicts on a.ts: Both sides rewrote parse',
         fixRounds: 0
       })
+    })
+
+    it('hands back an infrastructure failure, saying why, instead of rerunning a job the Runner cannot run', async () => {
+      const run = await Effect.runPromise(
+        conductorOn([red(before)], {
+          input: { branch: 'main' },
+          outputs: {
+            'ciFixed/ci-fix': {
+              verdict: 'infrastructure',
+              summary: "The Runner's Docker removed the job's containers before its tests"
+            }
+          }
+        })
+      )
+
+      expect(run.agentLaunches[0]?.prompt).toContain('answer infrastructure')
+      expect(run.agentLaunches.map(launch => launch.step)).toEqual(['ciFixed/ci-fix'])
+      expect(output(run.result)).toMatchObject({
+        status: 'needs_you',
+        reason:
+          "The failing job could not run on the Runner, an infrastructure failure: The Runner's Docker removed the job's containers before its tests",
+        fixRounds: 0
+      })
+    })
+
+    /** What gitlab-ci-local prints when the Runner's Docker removes the job's container before its script. */
+    const removedLog = 'Error response from daemon: No such container: 4f1c\n FAIL  platform-quality'
+
+    const removedOnRunner = (head: string): PipelineStatus => ({
+      ...failedOnRunner(head),
+      jobs: [{ name: 'platform-quality', status: 'failed', logTail: removedLog }]
+    })
+
+    const stoppedByRunner = {
+      stopped: ['platform-quality'],
+      summary: "The Runner's Docker removed the job's containers before its tests"
+    }
+
+    const infrastructureReason = `The failing job could not run on the Runner, an infrastructure failure: ${stoppedByRunner.summary}`
+
+    it('stops for a person when the Runner stopped the check, rather than calling the target red', async () => {
+      const run = await Effect.runPromise(
+        conductorOn([removedOnRunner(before)], {
+          input: { merge: true, branch: 'main' },
+          verifications: { 'looked/targetChecked/target-check': atTarget('failed') },
+          outputs: { 'looked/runnerStopped/runner-stopped': stoppedByRunner }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'needs_you', reason: infrastructureReason, fixRounds: 0 })
+      expect(run.agentLaunches.map(launch => launch.step)).toEqual(['looked/runnerStopped/runner-stopped'])
+      expect(run.agentLaunches[0]?.prompt).toContain('No such container: 4f1c')
+      expect(run.verifyLaunches).toEqual([])
+      expect(run.followUps).toEqual([])
+      expect(run.notes).toEqual([])
+    })
+
+    it('names the infrastructure failure once the ci-fix round is spent, rather than handing back to Build', async () => {
+      const run = await Effect.runPromise(
+        conductorOn([red(before), removedOnRunner(fixed)], {
+          input: { merge: true, branch: 'main' },
+          outputs: {
+            'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Fixed it' },
+            'looked#2/runnerStopped/runner-stopped': stoppedByRunner
+          }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'needs_you', reason: infrastructureReason, fixRounds: 1 })
+      expect(run.questions).toEqual([])
+    })
+
+    it('goes on as before when the check failed on its own account', async () => {
+      const run = await Effect.runPromise(
+        conductorOn([removedOnRunner(before), { ...green(fixed), source: 'reported' }], {
+          input: { merge: true, branch: 'main' },
+          verifications: {
+            'looked/targetChecked/target-check': atTarget('passed'),
+            'failureRechecked/failing-again': failsAgainAt(before)
+          },
+          outputs: {
+            'looked/runnerStopped/runner-stopped': { stopped: [], summary: 'Type check failed' },
+            'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Fixed it' }
+          },
+          events: { 'looked#2/mergeable': landed['looked/mergeable'], 'looked#2/approved': kitmanApprovedAt(fixed) }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'merged', fixRounds: 1 })
+    })
+
+    it('fixes the failure one check shows when the Runner stopped only the other', async () => {
+      const run = await Effect.runPromise(
+        conductorOn(
+          [
+            {
+              ...removedOnRunner(before),
+              jobs: [
+                { name: 'platform-quality', status: 'failed', logTail: removedLog },
+                { name: 'test', status: 'failed', logTail: 'FAIL a.test.ts > parses' }
+              ],
+              runnerChecks: ['platform-quality', 'test']
+            },
+            { ...green(fixed), source: 'reported' }
+          ],
+          {
+            input: { merge: true, branch: 'main' },
+            verifications: {
+              'looked/targetChecked/target-check': atTarget('passed'),
+              'failureRechecked/failing-again': failsAgainAt(before, 'test')
+            },
+            outputs: { 'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Fixed it' } },
+            events: { 'looked#2/mergeable': landed['looked/mergeable'], 'looked#2/approved': kitmanApprovedAt(fixed) }
+          }
+        )
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'merged', fixRounds: 1 })
+      expect(run.agentLaunches[0]?.step).toBe('ciFixed/ci-fix')
+      expect(run.agentLaunches[0]?.prompt).toContain('If the Runner stopped only some, leave those')
+    })
+
+    it('does not call the target red when the Runner stopped the check there', async () => {
+      const failedAtTarget = atTarget('failed')
+
+      const run = await Effect.runPromise(
+        conductorOn([failedOnRunner(before), { ...green(fixed), source: 'reported' }], {
+          input: { merge: true, branch: 'main' },
+          verifications: {
+            'looked/targetChecked/target-check': {
+              ...failedAtTarget,
+              checks: failedAtTarget.checks.map(check => ({ ...check, failedTests: [], outputTail: removedLog }))
+            },
+            'failureRechecked/failing-again': failsAgainAt(before)
+          },
+          outputs: {
+            'looked/targetChecked/runnerStopped/runner-stopped': stoppedByRunner,
+            'ciFixed/ci-fix': { verdict: 'fixed', summary: 'Fixed it' }
+          },
+          events: { 'looked#2/mergeable': landed['looked/mergeable'], 'looked#2/approved': kitmanApprovedAt(fixed) }
+        })
+      )
+
+      expect(output(run.result)).toMatchObject({ status: 'merged', fixRounds: 1 })
+      expect(run.followUps).toEqual([])
+      expect(run.agentLaunches.find(launch => launch.step === 'ciFixed/ci-fix')?.prompt).toContain(
+        'Run platform-quality on the target branch'
+      )
     })
 
     const redOnForge = (

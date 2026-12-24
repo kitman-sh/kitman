@@ -411,8 +411,8 @@ export const makeStepProcesses = (
   /** The Docker labels whose removal failed, tried again with each report. */
   const unremoved = new Set<string>()
   let removingAgain = false
-  /** The attempts given a Docker environment, so only their end removes anything from Docker. */
-  const labelling = new Set<string>()
+  /** The attempts given a Docker environment, with their Runner, so only their end removes anything from Docker. */
+  const labelling = new Map<string, string>()
   /** Each finder of what an ended attempt left, by what it finds, with what it last found. */
   const unreaped = new Map<string, { readonly find: Effect.Effect<readonly StepProcess[]>; left: StepProcess[] }>()
   const pollMs = options.pollMs ?? 50
@@ -506,16 +506,18 @@ export const makeStepProcesses = (
           else unremoved.add(label)
         })
 
+  // What a running attempt creates carries its Runner's label too, so that label waits until none runs.
+  const removableNow = (label: string) =>
+    ![...labelling.values()].some(runnerId => stepRunnerDockerLabel(runnerId) === label)
+
   // A slow or stopped Docker must not hold up the heartbeat that reports problems.
   const removeAgain = Effect.suspend(() => {
-    if (removingAgain || unremoved.size === 0) return Effect.void
+    if (removingAgain || ![...unremoved].some(removableNow)) return Effect.void
     removingAgain = true
 
-    return Effect.forEach([...unremoved], removeLabelled, { discard: true }).pipe(
-      Effect.ensuring(Effect.sync(() => (removingAgain = false))),
-      Effect.forkDetach,
-      Effect.asVoid
-    )
+    return Effect.forEach([...unremoved], label => (removableNow(label) ? removeLabelled(label) : Effect.void), {
+      discard: true
+    }).pipe(Effect.ensuring(Effect.sync(() => (removingAgain = false))), Effect.forkDetach, Effect.asVoid)
   })
 
   const problems = Effect.gen(function* () {
@@ -571,7 +573,7 @@ export const makeStepProcesses = (
         ? Effect.succeed({})
         : Effect.tap(containers.environment(runnerId, attemptId), environment =>
             Effect.sync(() => {
-              if (Object.keys(environment).length > 0) labelling.add(attemptId)
+              if (Object.keys(environment).length > 0) labelling.set(attemptId, runnerId)
             })
           ),
     reapAttempt: (runnerId, attemptId) =>

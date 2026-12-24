@@ -194,6 +194,43 @@ describe('Step processes', () => {
       })
   )
 
+  it.live(
+    'leaves the containers of a running attempt when its reports try again what a crashed Runner’s attempts left',
+    () =>
+      Effect.gen(function* () {
+        const { table } = fakeTable([], [])
+        const removed: string[] = []
+
+        // Docker refuses part of what the Runner's start removes, such as a volume a container outside Kitman uses.
+        const containers: StepContainers = {
+          environment: (runnerId, attemptId) => Effect.succeed({ DOCKER_HOST: `unix:///${runnerId}/${attemptId}` }),
+          checkEnvironment: () => Effect.succeed({}),
+          remove: label =>
+            Effect.sync(() => {
+              removed.push(label)
+
+              return label !== 'kitman.step-runner.runner-1'
+            })
+        }
+
+        const processes = makeStepProcesses(table, { ...options, containers })
+
+        yield* processes.reapRunner('runner-1')
+        removed.length = 0
+
+        // A Step starts, and what it creates through Docker carries the Runner's label too.
+        yield* Effect.scoped(processes.dockerEnvironment('runner-1', 'attempt-1'))
+
+        // The Runner's heartbeats while the Step runs.
+        yield* processes.problems
+        yield* Effect.sleep(20)
+        yield* processes.problems
+        yield* Effect.sleep(20)
+
+        expect(removed).not.toContain('kitman.step-runner.runner-1')
+      })
+  )
+
   it.live('reports without waiting for a Docker that does not answer, and asks it again only once it has', () =>
     Effect.gen(function* () {
       const { table } = fakeTable([], [])

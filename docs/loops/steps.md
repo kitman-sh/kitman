@@ -591,6 +591,19 @@ Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../
 | `MergedElsewhere` | result | `at`, `reason` |
 | `HandedBack` | result | `at`, `reason`, `handBack` |
 
+### `runnerStopped`
+
+`steps.runnerStopped` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/conductor.ts`](../../kits/software-engineering/src/conductor.ts). Called by Conductor.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `revision` | `string` | yes |  |
+| `logs` | `({ name, log })[]` | yes |  |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| (untagged) | result | `{ stopped: string[]; summary: string }` |
+
 ### `targetChecked`
 
 `steps.targetChecked` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/conductor.ts`](../../kits/software-engineering/src/conductor.ts). Called by Conductor.
@@ -737,7 +750,7 @@ Not exported: another Step of [`kits/software-engineering/src/conductor.ts`](../
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| (untagged) | result | `{ verdict: 'fixed' \| 'pre_existing' \| 'flaky'; summary: string; reran?: { revision, passed } }` |
+| (untagged) | result | `{ verdict: 'fixed' \| 'pre_existing' \| 'flaky' \| 'infrastructure'; summary: string; reran?: { revision, passed } }` |
 
 ### `reran`
 
