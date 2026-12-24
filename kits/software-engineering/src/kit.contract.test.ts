@@ -40,14 +40,14 @@ const efforts = new Map([
   ['planner', 'high'],
   ['releaser', 'medium'],
   ['researcher', 'high'],
-  ['reviewer', 'high'],
+  ['reviewer', 'medium'],
   ['writer', 'medium'],
   ['pm', 'high'],
   // These extend another of the Kit's Agents and take its effort.
   ['planned-implementer', 'medium'],
-  ['code-reviewer', 'high'],
-  ['quality-reviewer', 'high'],
-  ['plan-reviewer', 'high'],
+  ['code-reviewer', 'medium'],
+  ['quality-reviewer', 'medium'],
+  ['plan-reviewer', 'medium'],
   ['climber', 'high'],
   ['surveyor', 'high']
 ])
