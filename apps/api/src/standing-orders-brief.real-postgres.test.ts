@@ -336,7 +336,7 @@ const seed = write(db =>
       status: 'active',
       healthStatus: 'healthy',
       drainState: 'accepting',
-      capacityJson: { ioConcurrency: 10, computeConcurrency: 10 },
+      capacityJson: { ioConcurrency: 20, computeConcurrency: 20 },
       lastHeartbeatAt: at,
       createdAt: at,
       updatedAt: at
