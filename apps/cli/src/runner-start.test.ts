@@ -756,6 +756,41 @@ describe('kitman runner start', () => {
     )
   )
 
+  const updatedUnits = [
+    { unit: 'starts this Runner', execStart: '/usr/bin/kitman runner start runner-1', mainPid: 1, restarts: true },
+    { unit: 'runs another program', execStart: '/usr/bin/ssh-agent -D', mainPid: 1, restarts: false },
+    { unit: 'runs this process by a script', execStart: '/opt/start.sh', mainPid: process.pid, restarts: true }
+  ]
+
+  for (const { unit, execStart, mainPid, restarts } of updatedUnits)
+    it.effect(`updated under systemd, it ${restarts ? 'restarts' : 'leaves'} the unit of its name, which ${unit}`, () =>
+      cliTest(
+        home =>
+          Effect.gen(function* () {
+            const unitName = 'kitman-runner-runner-1.service'
+            const release = runnerRelease(apiUrl, 'v2.0.0')
+            const kitman = fakeKitman(route => outdated(route) ?? release.answer(route.replace(/^GET /u, '')))
+            const services = fakeServiceManager('linux')
+            services.shown.set(unitName, `MainPID=${mainPid}\n`)
+            yield* storeRunnerCredential
+            yield* makeDir(`${home}/.local/bin`, { recursive: true })
+            yield* makeDir(`${home}/.config/systemd/user`, { recursive: true })
+            yield* writeText(`${home}/.config/systemd/user/${unitName}`, `[Service]\nExecStart=${execStart}\n`)
+
+            const { failure } = yield* runAdvancing(
+              start(kitman.fetch).pipe(
+                Effect.provideService(ContainerMarkers, []),
+                Effect.provideService(ServiceManager, services.manager)
+              )
+            )
+
+            expect(failure).toContain('Updated to kitman v2.0.0')
+            expect(services.calls.includes(`systemctl --user restart ${unitName}`)).toBe(restarts)
+          }),
+        { INVOCATION_ID: 'invocation' }
+      )
+    )
+
   it.effect('in a container, reports update_required for the newer release Kitman offers it and keeps claiming', () =>
     cliTest(home =>
       Effect.gen(function* () {
@@ -1914,6 +1949,12 @@ describe('kitman runner start on herdr-core', () => {
         unit: 'a person wrote',
         definition: (home: string) =>
           installedBeforeSlices(home).replace('Description=Kitman Runner runner-1', 'Description=My Runner'),
+        fragment: (home: string) => `${home}/.config/systemd/user/${unitName}`
+      },
+      {
+        unit: 'that starts it by a script',
+        definition: (home: string) =>
+          installedBeforeSlices(home).replace(/^ExecStart=.*$/mu, 'ExecStart=/opt/start-runner.sh'),
         fragment: (home: string) => `${home}/.config/systemd/user/${unitName}`
       }
     ]

@@ -43,6 +43,7 @@ import { installManagedKitman, managedKitmanPath, runningManagedInstall } from '
 import { adoptRunnerServices } from './machine-runners'
 import { generateAgentKeyPair } from './mcp-auth'
 import { toStoredSession } from './oauth'
+import { serviceRunnerStart } from './runner-service-command'
 import { Git, parseGitRemote, repoBindingInputFromCurrentRepo } from './repo-binding-setup'
 
 type Outcome = 'set_up' | 'already' | 'repaired' | 'skipped'
@@ -54,6 +55,7 @@ type Confirm = (prompt: string, fallback: boolean) => Effect.Effect<boolean, Err
 type Step = { readonly name: string; readonly outcome: Outcome; readonly detail: string }
 
 type RunnerServiceSpec = {
+  readonly runnerId: string
   readonly name: string
   /** The systemd slice it runs in, which holds its Step scopes too. */
   readonly slice: string
@@ -456,6 +458,13 @@ const runnerServiceStep = (
     if (service === 'unsupported')
       return yield* step('Runner service', 'skipped', `start it yourself with kitman runner start ${runnerId}`)
 
+    if (service === 'foreign')
+      return yield* step(
+        'Runner service',
+        'skipped',
+        `${foreignRunnerServiceNote(yield* runnerServiceFile(manager.platform, spec.name), runnerId)}; remove it and run this again, or start the Runner yourself with kitman runner start ${runnerId}`
+      )
+
     if (service === 'running' && !change.keyed) return yield* step('Runner service', 'already', 'running')
 
     if (service === 'running') yield* restartRunnerService(spec.name)
@@ -480,6 +489,7 @@ export const managedRunnerService = (runnerId: string, apiUrl: string) =>
     const path = Option.getOrElse(yield* Config.option(Config.String('PATH')), () => '/usr/local/bin:/usr/bin:/bin')
 
     return {
+      runnerId,
       name: runnerServiceName(runnerId),
       slice: runnerSliceName(runnerId),
       command: [kitman, 'runner', 'start', '--runner', runnerId, '--api-url', apiUrl],
@@ -795,6 +805,70 @@ export const runnerServiceLog = (name: string) =>
     return path.join(yield* Config.String('HOME'), 'Library', 'Logs', 'kitman', `${name}.log`)
   })
 
+/** The texts of the systemd unit `file`'s own drop-ins, in the order systemd applies them. */
+const runnerServiceDropIns = (file: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const directory = `${file}.d`
+    const names = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed((): string[] => []))
+    const dropIns = names.filter(name => name.endsWith('.conf')).sort()
+    const texts = yield* Effect.forEach(dropIns, name => readText(path.join(directory, name)))
+
+    return texts.map(text => text ?? '')
+  })
+
+/** The user service definition `file`, with a systemd unit's own drop-ins after it. */
+export const runnerServiceDefinition = (file: string) =>
+  Effect.gen(function* () {
+    const definition = yield* readText(file)
+
+    if (definition === undefined) return undefined
+
+    // The blank line ends a directive that the file before leaves continued.
+    return [definition, ...(yield* runnerServiceDropIns(file))].join('\n\n')
+  })
+
+/** Whether a drop-in of the systemd unit `file` sets its command, so rewriting `file` would not change what it runs. */
+export const runnerServiceCommandInDropIn = (file: string) =>
+  Effect.map(runnerServiceDropIns(file), texts =>
+    texts.some(text => unitLines(text, ['ExecStart']).some(line => line.assigns))
+  )
+
+/** The file named as Runner `runnerId`'s service that Kitman does not recognise as starting it, if there is one. */
+export const foreignRunnerServiceFile = (runnerId: string) =>
+  Effect.gen(function* () {
+    const { platform } = yield* ServiceManager
+
+    if (platform !== 'linux' && platform !== 'darwin') return undefined
+    const file = yield* runnerServiceFile(platform, runnerServiceName(runnerId))
+    const definition = yield* runnerServiceDefinition(file)
+
+    if (definition === undefined || serviceRunnerStart(platform, definition)?.runnerId === runnerId) return undefined
+
+    return file
+  })
+
+export const foreignRunnerServiceNote = (file: string, runnerId: string) =>
+  `${file} is not a service Kitman recognises as starting Runner ${runnerId}, so it is left as it is`
+
+/**
+ * Restarts Runner `runnerId`'s systemd service from this process, the Runner; not one of its name that Kitman does not
+ * recognise, unless systemd runs this process as it.
+ */
+export const restartOwnRunnerService = (runnerId: string) =>
+  Effect.gen(function* () {
+    const name = runnerServiceName(runnerId)
+
+    if (
+      (yield* foreignRunnerServiceFile(runnerId)) !== undefined &&
+      (yield* loadedRunnerService(name)).mainPid !== String(process.pid)
+    )
+      return
+
+    yield* restartRunnerService(name)
+  })
+
 export const restartRunnerService = (name: string) =>
   Effect.gen(function* () {
     const manager = yield* ServiceManager
@@ -917,7 +991,7 @@ type UnitLine = {
  * The lines of a systemd unit, each with its section and whether it assigns one of `[Service]` `keys`. A line ending
  * in a backslash continues on the next, comment lines inside a continuation do not end it, and a blank line does.
  */
-const unitLines = (definition: string, keys: readonly string[]) => {
+export const unitLines = (definition: string, keys: readonly string[]) => {
   const assignment = new RegExp(`^\\s*(?:${keys.join('|')})\\s*=`, 'u')
   const lines: UnitLine[] = []
   let section = ''
@@ -1005,19 +1079,20 @@ const loadedRunnerService = (name: string) =>
   })
 
 /**
- * Moves the existing systemd unit `name` into `slice`, changing only its `Slice=` line, and restarts it unless it
+ * Moves Runner `runnerId`'s existing systemd unit into `slice`, changing only its `Slice=` line, and restarts it unless it
  * already runs there. `overridden`: once loaded, it still names another slice, as a drop-in sets it, so it is left
  * as it runs. `enable` also starts it at login. `managedOnly`: `unmanaged`, untouched, unless systemd loaded it from
- * the file Kitman writes and that file is one Kitman wrote.
+ * the file Kitman writes and that file is one Kitman wrote and recognises as starting the Runner.
  */
 export const runnerServiceIntoSlice = (
-  name: string,
+  runnerId: string,
   slice: string,
   options: { readonly enable: boolean; readonly managedOnly?: boolean }
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const manager = yield* ServiceManager
+    const name = runnerServiceName(runnerId)
     const file = yield* runnerServiceFile(manager.platform, name)
     const definition = yield* fs.readFileString(file)
     const rewritten = unitInSlice(definition, slice)
@@ -1026,7 +1101,9 @@ export const runnerServiceIntoSlice = (
 
     if (
       options.managedOnly === true &&
-      (before.fragment !== file || !/^Description=Kitman Runner\b/mu.test(definition))
+      (before.fragment !== file ||
+        !/^Description=Kitman Runner\b/mu.test(definition) ||
+        (yield* foreignRunnerServiceFile(runnerId)) !== undefined)
     )
       return 'unmanaged' as const
 
@@ -1050,15 +1127,16 @@ export const runnerServiceIntoSlice = (
   })
 
 /**
- * Gives the systemd unit `name`, one Kitman wrote and systemd loaded from its file, the stop timeout a Runner needs if
+ * Gives Runner `runnerId`'s systemd unit, one Kitman wrote and systemd loaded from its file, the stop timeout a Runner needs if
  * it sets none, and reloads it, as it does a unit whose file changed since systemd loaded it; the stop timeout applies
  * from the next stop, so the running Runner is not restarted. A unit that sets one, as a person may, is left as it is.
- * `ownPid`: `unmanaged` unless the unit's main process is this one.
+ * `unmanaged` when Kitman does not recognise it as starting the Runner, or, given `ownPid`, that is not its main process.
  */
-export const runnerServiceStopTimeout = (name: string, options: { readonly ownPid?: number } = {}) =>
+export const runnerServiceStopTimeout = (runnerId: string, options: { readonly ownPid?: number } = {}) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const manager = yield* ServiceManager
+    const name = runnerServiceName(runnerId)
     const file = yield* runnerServiceFile(manager.platform, name)
     const definition = yield* fs.readFileString(file)
     const loaded = yield* loadedRunnerService(name)
@@ -1066,7 +1144,8 @@ export const runnerServiceStopTimeout = (name: string, options: { readonly ownPi
     if (
       loaded.fragment !== file ||
       !/^Description=Kitman Runner\b/mu.test(definition) ||
-      (options.ownPid !== undefined && loaded.mainPid !== String(options.ownPid))
+      (options.ownPid !== undefined && loaded.mainPid !== String(options.ownPid)) ||
+      (yield* foreignRunnerServiceFile(runnerId)) !== undefined
     )
       return 'unmanaged' as const
 
@@ -1082,13 +1161,16 @@ export const runnerServiceStopTimeout = (name: string, options: { readonly ownPi
 
 /**
  * Writes the service definition, and (re)starts it when the definition changed or it is not running. A stop timeout
- * the unit sets is kept, and one it lacks is added to a running unit with a reload only.
+ * the unit sets is kept, and one it lacks is added to a running unit with a reload only. `foreign`: a file of
+ * that name is not recognised as starting the Runner, so it is left as it is.
  */
 export function runnerService(spec: RunnerServiceSpec) {
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const manager = yield* ServiceManager
+
+    if ((yield* foreignRunnerServiceFile(spec.runnerId)) !== undefined) return 'foreign'
 
     const define = (file: string, content: string) =>
       Effect.gen(function* () {

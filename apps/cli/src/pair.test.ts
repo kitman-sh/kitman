@@ -532,6 +532,35 @@ describe('kitman pair', () => {
       )
   )
 
+  it.live.each(userServices)(
+    'on $platform, leaves a service of the Runner’s name that runs another program, and says so',
+    ({ platform, definition }) =>
+      cliTest(
+        home =>
+          Effect.gen(function* () {
+            const { services, kitman } = setup(['kp_one'], platform)
+            const file = `${home}/${definition}`
+
+            const other =
+              platform === 'darwin'
+                ? '<key>ProgramArguments</key><array><string>/usr/bin/ssh-agent</string></array>'
+                : '[Service]\nExecStart=/usr/bin/ssh-agent -D\n'
+
+            yield* makeDir(file.slice(0, file.lastIndexOf('/')), { recursive: true })
+            yield* writeText(file, other)
+
+            yield* kitman(['pair', 'kp_one', '--api-url', apiUrl])
+
+            expect(yield* readText(file)).toBe(other)
+            expect(services.calls).toEqual([])
+            expect(yield* logged).toContain(
+              `Runner service: skipped (${file} is not a service Kitman recognises as starting Runner runner-1`
+            )
+          }),
+        env
+      )
+  )
+
   it.live('stops at a spent code with the API’s reason, changing nothing', () =>
     cliTest(
       () =>
