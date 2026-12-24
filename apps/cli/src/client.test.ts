@@ -6,6 +6,7 @@ import type * as FileSystem from 'effect/FileSystem'
 import type * as Path from 'effect/Path'
 import * as TestClock from 'effect/testing/TestClock'
 import { readAuthStore, writeAuthStore, type StoredSession } from './auth'
+import { withAuthLock } from './auth-lock'
 import { createSdkClient, refreshSession, shouldRefresh } from './client'
 import { cliTest, fakeFetch, join } from './test-support'
 
@@ -187,6 +188,176 @@ describe('authenticated cli client', () => {
 
         expect([limited.status, limited.message]).toEqual([429, 'OAuth token refresh failed with 429'])
         expect(requests).toHaveLength(1)
+      })
+    )
+  )
+
+  it.effect('retries a refresh Kitman limited after its minute-long Retry-After, and stays signed in', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        let tokenRequests = 0
+
+        const fetch = fakeFetch(() => {
+          tokenRequests += 1
+
+          return tokenRequests === 1
+            ? new Response(null, { status: 429, headers: { 'x-retry-after': '60' } })
+            : Response.json({ access_token: 'new-token', refresh_token: 'new-refresh', expires_in: 3600 })
+        })
+
+        const authPath = join(root, 'auth.json')
+        const session = { accessToken: 'old-token', refreshToken: 'refresh', expiresAt: toIso(0) }
+
+        yield* storedAs(session, authPath)
+
+        const refreshing = yield* Effect.forkChild(refreshSession({ apiUrl, session, fetch, authPath }))
+
+        yield* settle
+        yield* TestClock.adjust('59 seconds')
+        yield* settle
+        expect(tokenRequests).toBe(1)
+
+        yield* TestClock.adjust('1 second')
+        yield* settle
+
+        expect(yield* Fiber.join(refreshing)).toMatchObject({ accessToken: 'new-token', refreshToken: 'new-refresh' })
+        expect(tokenRequests).toBe(2)
+        expect((yield* readAuthStore(authPath)).sessions[apiUrl]).toMatchObject({
+          accessToken: 'new-token',
+          refreshToken: 'new-refresh'
+        })
+      })
+    )
+  )
+
+  it.effect('lets another process sign in while it waits out a limited refresh, then uses that session', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        let tokenRequests = 0
+
+        const fetch = fakeFetch(() => {
+          tokenRequests += 1
+
+          return new Response(null, { status: 429, headers: { 'retry-after': '30' } })
+        })
+
+        const authPath = join(root, 'auth.json')
+        const session = { accessToken: 'old-token', refreshToken: 'refresh', expiresAt: toIso(0) }
+
+        const other = {
+          accessToken: 'other-token',
+          refreshToken: 'other-refresh',
+          expiresAt: '2099-01-01T00:00:00.000Z'
+        }
+
+        yield* storedAs(session, authPath)
+
+        const refreshing = yield* Effect.forkChild(refreshSession({ apiUrl, session, fetch, authPath }))
+
+        yield* settle
+        // Waits on the auth lock if the waiting refresh still held it.
+        yield* withAuthLock(authPath, storedAs(other, authPath))
+        yield* TestClock.adjust('30 seconds')
+        yield* settle
+
+        expect(yield* Fiber.join(refreshing)).toEqual(other)
+        expect(tokenRequests).toBe(1)
+      })
+    )
+  )
+
+  it.live('reports a limited refresh at once when its Retry-After is longer than the CLI waits', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        let tokenRequests = 0
+
+        const fetch = fakeFetch(() => {
+          tokenRequests += 1
+
+          return new Response(null, { status: 429, headers: { 'x-retry-after': '600' } })
+        })
+
+        const authPath = join(root, 'auth.json')
+        const session = { accessToken: 'old-token', refreshToken: 'refresh', expiresAt: toIso(0) }
+
+        yield* storedAs(session, authPath)
+
+        const limited = yield* Effect.flip(refreshSession({ apiUrl, session, fetch, authPath }))
+
+        expect(limited.message).toBe('OAuth token refresh failed with 429')
+        expect(tokenRequests).toBe(1)
+      })
+    )
+  )
+
+  it.live('says to run kitman login when Kitman refuses the token a refresh just gave', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const fetch = fakeFetch(url =>
+          url.endsWith('/v1/auth/oauth2/token')
+            ? Response.json({ access_token: 'new-token', refresh_token: 'new-refresh', expires_in: 3600 })
+            : new Response(null, { status: 401 })
+        )
+
+        const authPath = join(root, 'auth.json')
+        const session = { accessToken: 'old-token', refreshToken: 'refresh', expiresAt: '2099-01-01T00:00:00.000Z' }
+
+        yield* storedAs(session, authPath)
+
+        const client = yield* createSdkClient({ apiUrl, session, fetch, authPath })
+        const refused = yield* Effect.flip(client.whoami())
+
+        expect([refused.status, refused.message]).toEqual([
+          401,
+          'The kitman login on this machine has expired. Run `kitman login`.'
+        ])
+      })
+    )
+  )
+
+  it.live('says to run kitman login, without a second refresh, when Kitman refuses a token it just refreshed', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        let tokenRequests = 0
+
+        const fetch = fakeFetch(url => {
+          if (!url.endsWith('/v1/auth/oauth2/token')) return new Response(null, { status: 401 })
+
+          tokenRequests += 1
+
+          return Response.json({ access_token: `token-${tokenRequests}`, refresh_token: 'next', expires_in: 3600 })
+        })
+
+        const authPath = join(root, 'auth.json')
+        const session = { accessToken: 'old-token', refreshToken: 'refresh', expiresAt: toIso(0) }
+
+        yield* storedAs(session, authPath)
+
+        const client = yield* createSdkClient({ apiUrl, session, fetch, authPath })
+        const refused = yield* Effect.flip(client.whoami())
+
+        expect([refused.status, refused.message]).toEqual([
+          401,
+          'The kitman login on this machine has expired. Run `kitman login`.'
+        ])
+        expect(tokenRequests).toBe(1)
+      })
+    )
+  )
+
+  it.live('says to run kitman login when the stored session has no refresh token', () =>
+    cliTest(root =>
+      Effect.gen(function* () {
+        const authPath = join(root, 'auth.json')
+        const session = { accessToken: 'old-token', expiresAt: toIso(0) }
+
+        yield* storedAs(session, authPath)
+
+        const error = yield* Effect.flip(
+          refreshSession({ apiUrl, session, authPath, fetch: fakeFetch(() => Response.json({})) })
+        )
+
+        expect(error.message).toBe('The kitman login on this machine has expired. Run `kitman login`.')
       })
     )
   )

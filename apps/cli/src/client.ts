@@ -8,7 +8,7 @@ import type * as Path from 'effect/Path'
 import * as Semaphore from 'effect/Semaphore'
 import { readAuthStore, sessionForApi, writeSession, type StoredSession } from './auth'
 import { withAuthLock } from './auth-lock'
-import { refreshToken, toStoredSession } from './oauth'
+import { isRefreshLimited, refreshLimitedMessage, refreshToken, toStoredSession } from './oauth'
 import { stepCredentialFromEnv } from './config'
 import { CliError } from './errors'
 
@@ -62,16 +62,24 @@ export function createSdkClient(input: {
     const authorizedFetch: KitmanFetch = (resource, init) =>
       runPromise(
         Effect.gen(function* () {
-          if (session.refreshToken && shouldRefresh(yield* currentDate, session.expiresAt)) yield* refreshFrom(session)
+          const refreshedFirst = Boolean(session.refreshToken) && shouldRefresh(yield* currentDate, session.expiresAt)
+
+          if (refreshedFirst) yield* refreshFrom(session)
 
           const used = session
           const response = yield* fetchEffect(fetchImpl, resource, withAuthorization(init, used.accessToken))
 
           if (response.status !== 401 || !used.refreshToken) return response
 
-          const refreshed = yield* refreshFrom(used)
+          if (refreshedFirst) return yield* refreshFailure(new CliError({ message: sessionExpired, status: 401 }))
 
-          return yield* fetchEffect(fetchImpl, resource, withAuthorization(init, refreshed.accessToken))
+          const refreshed = yield* refreshFrom(used)
+          const retried = yield* fetchEffect(fetchImpl, resource, withAuthorization(init, refreshed.accessToken))
+
+          if (retried.status === 401)
+            return yield* refreshFailure(new CliError({ message: sessionExpired, status: 401 }))
+
+          return retried
         })
       )
 
@@ -104,6 +112,11 @@ const refreshFailure = (error: Error) =>
     status: (error instanceof CliError ? error.status : undefined) ?? 503
   })
 
+const RefreshAttempts = 3
+
+// Better Auth limits the token endpoint per 60-second window.
+const LongestRetryAfterMs = 60_000
+
 /**
  * The session to use after `input.session` went stale. Refresh tokens are single-use and spending a rotated one revokes
  * the whole login, so under the auth lock this takes what another process stored, or refreshes from the stored token.
@@ -117,7 +130,7 @@ export function refreshSession(input: {
 }) {
   const storedSession = readAuthStore(input.authPath).pipe(Effect.map(auth => sessionForApi(auth, input.apiUrl)))
 
-  return withAuthLock(
+  const refreshUnderLock = withAuthLock(
     input.authPath,
     Effect.gen(function* () {
       const stored = yield* storedSession
@@ -129,14 +142,14 @@ export function refreshSession(input: {
 
       const spentToken = stored.refreshToken
 
-      if (!spentToken) return yield* new CliError({ message: 'Cannot refresh session without a refresh token' })
+      if (!spentToken) return yield* new CliError({ message: sessionExpired, status: 401 })
 
       const refreshing = refreshToken({
         apiUrl: input.apiUrl,
         clientId: input.clientId ?? ClientId,
         refreshToken: spentToken,
         ...(input.fetch ? { fetch: input.fetch } : undefined)
-      }).pipe(Effect.map(token => toStoredSession(token, spentToken)))
+      }).pipe(Effect.map(token => (isRefreshLimited(token) ? token : toStoredSession(token, spentToken))))
 
       // Inside the reuse interval a refusal leaves the login alive, and what ignored the lock may have stored it.
       const session = yield* refreshing.pipe(
@@ -151,6 +164,8 @@ export function refreshSession(input: {
         Effect.mapError(expiredIfRefused)
       )
 
+      if (isRefreshLimited(session)) return session
+
       const current = yield* storedSession
 
       // Something that ignores the lock moved the store on; writing over it would bring a spent token back.
@@ -161,6 +176,20 @@ export function refreshSession(input: {
       return session
     })
   )
+
+  // The wait runs outside the auth lock, which is held 45 seconds at most; each attempt reads the store again.
+  return Effect.gen(function* () {
+    for (let attempt = 1; ; attempt += 1) {
+      const result = yield* refreshUnderLock
+
+      if (!isRefreshLimited(result)) return result
+
+      if (attempt === RefreshAttempts || result.retryAfterMs > LongestRetryAfterMs)
+        return yield* new CliError({ message: refreshLimitedMessage, status: 429 })
+
+      yield* Effect.sleep(result.retryAfterMs)
+    }
+  })
 }
 
 function fetchEffect(fetchImpl: KitmanFetch, resource: Parameters<KitmanFetch>[0], init: Parameters<KitmanFetch>[1]) {
