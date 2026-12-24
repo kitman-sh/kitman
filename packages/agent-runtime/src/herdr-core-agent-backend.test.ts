@@ -1480,12 +1480,12 @@ describe('herdr-core Agent Backend', () => {
 
       yield* core.answered('terminal.send')
 
-      const [, , settings, , , , harness] = argvOf(core)
-      const written = decodeJsonStringSync(yield* fs.readFileString(settings ?? ''))
+      const argv = argvOf(core)
+      const written = decodeJsonStringSync(yield* fs.readFileString(argv[2] ?? ''))
       const sessions = `${harnessHome}/.claude/projects/-runner-worktree-task-1`
 
       // The binary the Runner found starts in srt, not the first `claude` on PATH.
-      expect(harness).toBe('/opt/claude/bin/claude')
+      expect(argv[argv.indexOf('--') + 1]).toBe('/opt/claude/bin/claude')
       expect(written).toMatchObject({
         filesystem: { allowWrite: expect.arrayContaining([sessions]), allowRead: expect.arrayContaining([sessions]) }
       })
@@ -2997,70 +2997,228 @@ describe("a Step's Secrets", () => {
     }).pipe(Effect.provide(BunServices.layer))
   )
 
+  it.live("gives Claude Code in srt the Runner's CLAUDE_CODE_OAUTH_TOKEN unchanged, and no copy of a login", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const home = yield* testHome
+      const token = 'sk-ant-oat01-setup-token-planted'
+      const copied = 'sk-ant-oat01-operator-access-token-planted'
+      const core = fakeCore({ holdsTurn: true })
+
+      yield* fs.makeDirectory(`${harnessHome}/.claude`, { recursive: true })
+      yield* fs.writeFileString(
+        `${harnessHome}/.claude/.credentials.json`,
+        encodeUnknownJsonStringSync({
+          claudeAiOauth: { accessToken: copied, refreshToken: 'operator-refresh', expiresAt: 4102444800000 }
+        })
+      )
+
+      const attempt = yield* Effect.forkChild(
+        runInHome(
+          home,
+          withLaunch(
+            { brief: { ...brief, harness: 'claude' } },
+            { sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } }
+          ),
+          core
+        ).pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromEnv({ env: { PATH: '/usr/bin', CLAUDE_CODE_OAUTH_TOKEN: token } })
+          )
+        )
+      )
+
+      yield* core.answered('terminal.send')
+
+      const argv = argvOf(core)
+      const secrets = argv.indexOf('--secrets')
+      const registry = secrets === -1 ? {} : (readSecretRegistry(argv[secrets + 1] ?? '') ?? {})
+      const files = Object.values(yield* homeFiles(home)).map(content => new TextDecoder().decode(content))
+
+      expect(launched(core).env).toMatchObject({ CLAUDE_CODE_OAUTH_TOKEN: token })
+      expect(keptNames(core)).toContain('CLAUDE_CODE_OAUTH_TOKEN')
+      expect(Object.values(registry).map(entry => entry.value)).not.toEqual(
+        expect.arrayContaining([expect.stringContaining('sk-ant-oat01')])
+      )
+      expect(files.join('\n')).not.toMatch(/claudeAiOauth|sk-ant-oat01|operator-refresh/)
+
+      yield* core.report('t1', 'done')
+      yield* Fiber.join(attempt)
+    }).pipe(
+      Effect.ensuring(
+        Effect.flatMap(FileSystem.FileSystem, fs =>
+          Effect.ignore(fs.remove(`${harnessHome}/.claude/.credentials.json`))
+        )
+      ),
+      Effect.scoped,
+      Effect.provide(BunServices.layer)
+    )
+  )
+
+  const subscriptionToken = 'sk-ant-oat01-setup-token-planted'
+
+  /** The launch, registry and config files of a Step of `harness` in srt, on a Runner whose environment adds `env`. */
+  const srtStep = (
+    harness: 'claude' | 'pi',
+    env: Readonly<Record<string, string>>,
+    launch: Parameters<typeof withLaunch>[0] = {}
+  ) =>
+    Effect.gen(function* () {
+      const home = yield* testHome
+      const core = fakeCore({ holdsTurn: true })
+
+      const attempt = yield* Effect.forkChild(
+        runInHome(
+          home,
+          withLaunch(
+            { ...launch, brief: { ...brief, harness } },
+            { sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } }
+          ),
+          core
+        ).pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromEnv({ env: { PATH: '/usr/bin', ...env } })
+          )
+        )
+      )
+
+      yield* core.answered('terminal.send')
+
+      const argv = argvOf(core)
+      const at = argv.indexOf('--unopened')
+
+      const step = {
+        env: terminalEnv(core),
+        kept: keptNames(core),
+        launch: encodeUnknownJsonStringSync(launched(core)),
+        registry: readSecretRegistry(argv[4] ?? '') ?? {},
+        unopened: at === -1 ? [] : (argv[at + 1] ?? '').split(','),
+        files: Object.values(yield* homeFiles(home)).map(content => new TextDecoder().decode(content))
+      }
+
+      yield* core.report('t1', 'done')
+      yield* Fiber.join(attempt)
+
+      return step
+    })
+
   it.live(
-    "holds Claude Code's copied login in srt by reference, its token only in the registry for Anthropic's hosts",
+    "leaves Anthropic's TLS unopened for Claude Code in srt with a subscription, and gives it no other login",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
-        const home = yield* testHome
-        const token = 'sk-ant-oat01-operator-access-token-planted'
-        const operator = `${harnessHome}/.claude`
-        const core = fakeCore({ holdsTurn: true })
 
-        yield* fs.makeDirectory(operator, { recursive: true })
-        yield* fs.writeFileString(
-          `${operator}/.credentials.json`,
-          `{"claudeAiOauth":{"accessToken":"${token}","refreshToken":"operator-refresh","expiresAt":4102444800000}}`
-        )
+        yield* fs.makeDirectory(harnessHome, { recursive: true })
+        yield* fs.writeFileString(`${harnessHome}/.claude.json`, '{"primaryApiKey":"sk-ant-api03-planted"}')
 
-        const attempt = yield* Effect.forkChild(
-          runInHome(
-            home,
-            withLaunch(
-              { brief: { ...brief, harness: 'claude' } },
-              { sandbox: { backend: 'srt', policy: srtPolicy({ hosts: [] }) } }
-            ),
-            core
-          )
-        )
+        const step = yield* srtStep('claude', { CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken })
 
-        yield* core.answered('terminal.send')
-        const registryFile = argvOf(core)[4] ?? ''
-
-        expect(decodeJsonStringSync(yield* fs.readFileString(registryFile))).toEqual({
-          'secret://runner/claude-code-login': {
-            value: token,
-            hosts: ['api.anthropic.com', 'console.anthropic.com', 'claude.ai']
-          }
-        })
-
-        const files = yield* homeFiles(home)
-        const text = Object.values(files).map(content => new TextDecoder().decode(content))
-
-        expect(text.join('\n')).not.toMatch(/sk-ant-oat01-operator|operator-refresh/)
-        expect(text.join('\n')).toContain('secret://runner/claude-code-login')
-        expect(encodeUnknownJsonStringSync(launched(core))).not.toContain(token)
-
-        yield* core.report('t1', 'done')
-        yield* Fiber.join(attempt)
+        expect(step.unopened).toEqual(expect.arrayContaining(['*.anthropic.com', 'claude.ai']))
+        // A stored key's placeholder could not be swapped in TLS the proxy does not open.
+        expect(step.registry).toEqual({})
+        expect(step.files.join('\n')).not.toContain('primaryApiKey')
       }).pipe(
         Effect.ensuring(
-          Effect.flatMap(FileSystem.FileSystem, fs =>
-            Effect.ignore(fs.remove(`${harnessHome}/.claude/.credentials.json`))
-          )
+          Effect.flatMap(FileSystem.FileSystem, fs => Effect.ignore(fs.remove(`${harnessHome}/.claude.json`)))
         ),
         Effect.scoped,
-        // A Runner host signed in to Claude by environment (`claude setup-token`) would hand on that login as well.
-        Effect.provideService(
-          ConfigProvider.ConfigProvider,
-          ConfigProvider.fromEnv({
-            env: Object.fromEntries(
-              Object.entries(runnerEnvironment()).filter(([name]) => !claudeLoginNames.includes(name))
-            )
-          })
-        ),
         Effect.provide(BunServices.layer)
       )
+  )
+
+  it.live.each([
+    ['alone', {}],
+    ['beside a subscription', { CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken }]
+  ] as const)('gives Claude Code in srt only the reference of an API key set %s, for its proxy to swap', ([, env]) =>
+    Effect.gen(function* () {
+      const step = yield* srtStep('claude', { ANTHROPIC_API_KEY: 'sk-ant-api03-planted', ...env })
+
+      expect(step.env).toMatchObject({ ANTHROPIC_API_KEY: 'secret://runner/ANTHROPIC_API_KEY' })
+      expect(step.kept).not.toContain('CLAUDE_CODE_OAUTH_TOKEN')
+      expect(step.launch).not.toMatch(/sk-ant-oat01|sk-ant-api03/)
+      expect(step.registry).toEqual({
+        'secret://runner/ANTHROPIC_API_KEY': { value: 'sk-ant-api03-planted', hosts: ['api.anthropic.com'] }
+      })
+      expect(step.unopened).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live("takes a Step's own API key Secret over the Runner's subscription", () =>
+    Effect.gen(function* () {
+      const step = yield* srtStep(
+        'claude',
+        { CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken },
+        {
+          secrets: { ANTHROPIC_API_KEY: 'sk-ant-api03-planted' },
+          secretDestinations: { ANTHROPIC_API_KEY: { scope: 'team', hosts: ['api.anthropic.com'], version: 'v1' } }
+        }
+      )
+
+      expect(step.env).toMatchObject({ ANTHROPIC_API_KEY: 'secret://team/ANTHROPIC_API_KEY' })
+      expect(step.launch).not.toContain('sk-ant-oat01')
+      expect(step.unopened).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('gives a Pi Step in srt nothing of a Claude subscription', () =>
+    Effect.gen(function* () {
+      const step = yield* srtStep('pi', { CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken })
+
+      expect(step.kept).not.toContain('CLAUDE_CODE_OAUTH_TOKEN')
+      expect([step.launch, ...step.files].join('\n')).not.toContain('sk-ant-oat01')
+      expect(step.registry).toEqual({})
+      expect(step.unopened).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  // herdr-core's own environment may hold the token, so a Step that may not have it gets it blank.
+  it.live.each([
+    ['claude', {}, { CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken }],
+    ['claude', { ANTHROPIC_API_KEY: 'k' }, { ANTHROPIC_API_KEY: 'k', CLAUDE_CODE_OAUTH_TOKEN: '' }],
+    ['pi', {}, { CLAUDE_CODE_OAUTH_TOKEN: '' }],
+    ['codex', {}, { CLAUDE_CODE_OAUTH_TOKEN: '' }]
+  ] as const)('gives a host Step of %s with %o in the Runner a subscription only as %o', ([harness, env, expected]) =>
+    Effect.gen(function* () {
+      const core = fakeCore()
+
+      yield* execute(core, withLaunch({ brief: { ...brief, harness } })).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: { PATH: '/usr/bin', CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken, ...env }
+            })
+          )
+        )
+      )
+
+      expect(terminalEnv(core)).toMatchObject(expected)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('refuse a Claude subscription as a Secret on the host and in srt, before anything starts', () =>
+    Effect.gen(function* () {
+      for (const backend of ['host', 'srt'] as const) {
+        const core = fakeCore()
+
+        const outcome = yield* execute(
+          core,
+          withLaunch(
+            {
+              secrets: { CLAUDE_CODE_OAUTH_TOKEN: subscriptionToken },
+              secretDestinations: {
+                CLAUDE_CODE_OAUTH_TOKEN: { scope: 'team', hosts: ['api.anthropic.com'], version: 'v1' }
+              }
+            },
+            { sandbox: { backend, policy: srtPolicy({ hosts: [] }) } }
+          )
+        )
+
+        expect(outcome).toMatchObject({ status: 'failed', reason: 'secret_name_reserved' })
+        expect(callsTo(core, 'terminal.run')).toEqual([])
+      }
+    })
   )
 
   /** Each Harness's operator logins, holding planted tokens, and the files its agent reads them from in srt. */
@@ -3089,7 +3247,7 @@ describe("a Step's Secrets", () => {
           projects: { '/work': { mcpServers: { local: { command: 'srv', env: { TOKEN: 'PLANTED-p' } } } } }
         }
       },
-      read: ['login/.credentials.json', 'global-config/.claude.json'],
+      read: ['global-config/.claude.json'],
       reaches: []
     },
     pi: {
@@ -3182,6 +3340,15 @@ describe("a Step's Secrets", () => {
           )
         ),
         Effect.scoped,
+        // A Runner host signed in to Claude by environment would hand on that login instead.
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({
+            env: Object.fromEntries(
+              Object.entries(runnerEnvironment()).filter(([name]) => !claudeLoginNames.includes(name))
+            )
+          })
+        ),
         Effect.provide(BunServices.layer)
       )
   )

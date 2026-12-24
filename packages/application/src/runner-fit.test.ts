@@ -2,6 +2,7 @@ import { claimCapabilities, type RunnerCapabilities } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
   ableRunners,
+  captureNeed,
   claimantsOf,
   drainingForUpdate,
   pausedForDiskLow,
@@ -124,6 +125,7 @@ describe('why no online Runner can run a Work Unit', () => {
     resolve: false,
     versions: false,
     compare: false,
+    surfaces: false,
     command: false,
     profile: false,
     isolated: false,
@@ -142,6 +144,29 @@ describe('why no online Runner can run a Work Unit', () => {
     expect(unrunnable([older], inTeam, verify)?.why).toContain('does not run checks from kitman.config.ts')
     expect(unrunnable([current], inTeam, command)).toBeUndefined()
     expect(unrunnable([current], inTeam, verify)).toBeUndefined()
+  })
+
+  test('work with Surfaces waits for a Runner that brings them up', () => {
+    const read = verificationNeed({ ...verification, deploy: false, deployScriptFound: false, surfaces: true })
+    const look = { kind: 'agent_step', harnesses: ['claude'], sandbox: null, capability: 'surfaces' } as const
+    const inTeam = { ...teamless, teamId: 'team-1' }
+
+    for (const need of [read, look]) {
+      expect(unrunnable([personal('ada', {})], inTeam, need)?.why).toContain('does not run Surfaces')
+      expect(unrunnable([personal('ada', { surfaces: true, harnesses: ['claude'] })], inTeam, need)).toBeUndefined()
+    }
+  })
+
+  test("a capture waits for a personal Runner that runs a branch's code on its host", () => {
+    const inTeam = { ...teamless, teamId: 'team-1' }
+    const host = personal('ada', { surfaces: true, capture: true })
+    const { personalOwnerUserId: _owner, ...shared } = host
+    const whyNot = (runner: OnlineRunner) => unrunnable([runner], inTeam, captureNeed)?.why
+
+    expect(whyNot(host)).toBeUndefined()
+    expect(whyNot(personal('ada'))).toContain('does not run Surfaces')
+    expect(whyNot(personal('ada', { surfaces: true }))).toBe('Runner "ada-laptop" does not run Steps on its host')
+    expect(whyNot(shared)).toBe('Runner "ada-laptop" does not run Steps on its host')
   })
 
   test('an isolated verify waits for a Runner that runs it isolated', () => {
@@ -271,6 +296,24 @@ describe('which online Runners hold work back under host pressure', () => {
     const degraded = { ...overloaded, takesVerifications: false }
 
     expect(heldBackByHostPressure([degraded], { ...work, teamId: 'team-1' }, check)).toEqual([degraded])
+  })
+
+  test('under pressure it holds back no resolveRevisions Step it claims beside its slots', () => {
+    const resolve = { kind: 'verification', capability: 'resolve' } as const
+    const inTeam = { ...work, teamId: 'team-1' }
+
+    const runner = (capabilities: Parameters<typeof personal>[1]) => ({
+      ...personal('ada', capabilities),
+      hostPressure: cpu,
+      takesVerifications: false
+    })
+
+    const older = runner({ resolve: true })
+    const besideSlots = runner({ resolve: true, resolveBesideSlots: true })
+
+    expect(heldBackByHostPressure([besideSlots], inTeam, resolve)).toEqual([])
+    expect(heldBackByHostPressure([besideSlots], inTeam, check)).toEqual([besideSlots])
+    expect(heldBackByHostPressure([older], inTeam, resolve)).toEqual([older])
   })
 
   test('draining under pressure it holds back every kind of work', () => {

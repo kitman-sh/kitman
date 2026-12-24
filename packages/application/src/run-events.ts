@@ -14,7 +14,7 @@ import { encodeJsonStringSync } from '@kitman/core/json'
 import { runFailureStep } from '@kitman/core/bug-evidence'
 import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import { missions, runs, runVerifications, stepAttempts, tasks } from '@kitman/db'
-import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, ne, not, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import { storeEventIn } from './event.service'
@@ -22,7 +22,7 @@ import { intakeIn } from './program-events'
 import type { Transaction } from './program-journal'
 import { openChangeRequestOf, readsPartial } from './notifications'
 import { readRunFailure } from './run-failure'
-import { currentRunsBelow, reportsUnsettled } from './runs-below'
+import { currentRunsBelow, reportsUnsettled, unstartedJudge } from './runs-below'
 import { pmRunEndedIn } from './pm'
 
 type RunRow = typeof runs.$inferSelect
@@ -267,6 +267,7 @@ const failedStepsOf = (tx: Transaction, run: RunRow) => {
       and(
         eq(stepAttempts.runId, run.id),
         isNotNull(stepAttempts.deferredName),
+        not(unstartedJudge),
         eq(stepAttempts.status, 'failed'),
         sql`not exists (select 1 from ${stepAttempts} as ${sql.identifier('later_attempts')} where ${laterAttempts.runId} = ${stepAttempts.runId} and ${laterAttempts.stepKey} = ${stepAttempts.stepKey} and ${laterAttempts.deferredName} is not null and (${laterAttempts.createdAt}, ${laterAttempts.attempt}) > (${stepAttempts.createdAt}, ${stepAttempts.attempt}))`,
         sql`exists (select 1 from ${stepAttempts} as ${sql.identifier('earlier_attempts')} where ${earlierAttempts.runId} = ${stepAttempts.runId} and ${earlierAttempts.stepKey} = ${stepAttempts.stepKey} and ${earlierAttempts.deferredName} is not null and ${earlierAttempts.createdAt} < ${settledAt})`

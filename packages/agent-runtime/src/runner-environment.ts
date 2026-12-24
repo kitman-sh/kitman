@@ -6,6 +6,12 @@ import { effectiveCores } from './thread-budget'
 
 type Verified = Pick<VerificationWorkUnit, 'id' | 'isolated'>
 
+/** A Work Unit's kind as its Runner process counts it: a `resolveRevisions` Step runs no check, so it is no Verification. */
+export type RunningKind = WorkUnit['kind'] | 'resolve'
+
+export const runningKindOf = (work: { readonly kind: WorkUnit['kind']; readonly resolve?: unknown }): RunningKind =>
+  work.kind === 'verification' && work.resolve !== undefined ? 'resolve' : work.kind
+
 /** What a Runner reads of its machine. */
 export type RunnerMachine = {
   readonly cores: number
@@ -26,7 +32,7 @@ export const hostMachine = (): RunnerMachine => ({
 const loadNow = (
   work: Verified,
   machine: RunnerMachine,
-  running: Effect.Effect<ReadonlyMap<string, WorkUnit['kind']>>
+  running: Effect.Effect<ReadonlyMap<string, RunningKind>>
 ): Effect.Effect<RunnerLoad> =>
   Effect.gen(function* () {
     const now = yield* DateTime.now
@@ -39,7 +45,7 @@ const loadNow = (
       freeMemoryMb: Math.max(0, Math.floor(machine.freeMemoryMb())),
       otherWork: {
         verifications: counted('verification'),
-        agentSteps: counted('agent_step'),
+        agentSteps: counted('agent_step') + counted('capture'),
         programs: counted('orchestration')
       }
     }
@@ -47,7 +53,7 @@ const loadNow = (
 
 /**
  * Adds to a verification's evidence how busy its Runner was when it started and finished: the machine's load and the
- * Work Units its process ran beside it, so a failure there can be told from the code's.
+ * Work Units its process ran beside it, save `resolveRevisions` Steps, so a failure there can be told from the code's.
  */
 export const withVerificationEnvironment =
   (
@@ -55,7 +61,7 @@ export const withVerificationEnvironment =
     input: {
       readonly machine: RunnerMachine
       /** The Work Units the Runner process runs now, by id. */
-      readonly running: Effect.Effect<ReadonlyMap<string, WorkUnit['kind']>>
+      readonly running: Effect.Effect<ReadonlyMap<string, RunningKind>>
     }
   ) =>
   <E, R>(execution: Effect.Effect<WorkUnitOutcome, E, R>): Effect.Effect<WorkUnitOutcome, E, R> =>

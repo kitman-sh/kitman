@@ -9,7 +9,7 @@ import * as Logger from 'effect/Logger'
 import * as Scope from 'effect/Scope'
 import * as TestClock from 'effect/testing/TestClock'
 import { harnessAdapter, resolveHarnessLaunch, sandboxedLaunch } from './harness-adapters'
-import { carriedLoginHosts, stepSandboxPolicy, withCopyableLogin, writeHarnessFiles } from './agent-step-attempt'
+import { carriedLoginHosts, stepSandboxPolicy, writeHarnessFiles } from './agent-step-attempt'
 import { runCommand, runProcess } from './command'
 import { agentStepSandboxPolicy } from './herdr-executor'
 import { makeRealWork } from './real-work.test-support'
@@ -19,7 +19,7 @@ import * as HttpClient from 'effect/http/HttpClient'
 import * as HttpClientResponse from 'effect/http/HttpClientResponse'
 import { secretReferencesIn } from '@kitman/core/secret'
 import { decodeJsonStringOption, encodeUnknownJsonStringSync } from '@kitman/core/json'
-import type { JsonValue } from '@kitman/core/runtime-type'
+import type { JsonObject, JsonValue } from '@kitman/core/runtime-type'
 import * as Option from 'effect/Option'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- asks whether this machine has OpenCode 2.x, at collection
 import { execFileSync } from 'node:child_process'
@@ -658,8 +658,8 @@ describe("a Step's logins held by reference", () => {
         const auth = yield* decodeLogin(files['agent/auth.json'])
         const { providers } = yield* decodeProviders(files['agent/models.json'])
 
+        // The Claude subscription is left out; only Claude Code may use one.
         expect(Object.keys(auth).toSorted()).toEqual([
-          'anthropic',
           'corp',
           'github-copilot',
           'local',
@@ -672,8 +672,6 @@ describe("a Step's logins held by reference", () => {
         expect(auth.openai?.env).toEqual({ GOOGLE_CLOUD_PROJECT: 'project-1' })
         expect(auth.xai?.env).toEqual({ AWS_REGION: 'eu-west-1' })
         expect(auth.openrouter?.key).toBe('${OPENROUTER_KEY}')
-        expect(auth.anthropic?.access).toMatch(/^sk-ant-oat01-kitmanref[0-9a-f]+$/)
-        expect(auth.anthropic?.refresh).toBe('')
         // pi reads the ChatGPT account from the token's claims, which the placeholder keeps.
         expect(auth['openai-codex']?.access?.startsWith(`${codex}.kitmanref`)).toBe(true)
         expect(auth.openai?.key).toMatch(/^sk-proj-kitmanref/)
@@ -695,7 +693,6 @@ describe("a Step's logins held by reference", () => {
 
         const at = (placeholder: string | undefined) => registry[secretReferencesIn(placeholder ?? '')[0] ?? '']
 
-        expect(at(auth.anthropic?.access)).toEqual({ value: 'sk-ant-oat01-PLANTED-a', hosts: ['api.anthropic.com'] })
         expect(at(auth['openai-codex']?.access)).toEqual({
           value: `${codex}.PLANTED-signature`,
           hosts: ['chatgpt.com']
@@ -735,6 +732,7 @@ describe("a Step's logins held by reference", () => {
           hosts: ['api.anthropic.com']
         })
         expect(held).not.toContain('PLANTED-u')
+        expect(held).not.toContain('sk-ant-oat01-PLANTED-a')
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 
@@ -747,7 +745,8 @@ describe("a Step's logins held by reference", () => {
 
       const login = (access: string) =>
         encodeUnknownJsonStringSync({
-          anthropic: { type: 'oauth', access, refresh: 'PLANTED-r', expires: farOff },
+          anthropic: { type: 'oauth', access: 'sk-ant-oat01-PLANTED-a', refresh: 'PLANTED-r', expires: farOff },
+          openai: { type: 'oauth', access, refresh: 'PLANTED-r', expires: farOff },
           opencode: { type: 'api', key: 'PLANTED-k' },
           // OpenCode sends Copilot's GitHub OAuth token, held as `refresh`.
           'github-copilot': { type: 'oauth', access: '', refresh: 'gho_PLANTED_COPILOT_CREDENTIAL', expires: 0 },
@@ -755,7 +754,7 @@ describe("a Step's logins held by reference", () => {
         })
 
       yield* fs.makeDirectory(`${home}/.local/share/opencode`, { recursive: true })
-      yield* fs.writeFileString(operator, login('sk-ant-oat01-PLANTED-a'))
+      yield* fs.writeFileString(operator, login('PLANTED-ours'))
 
       const held: string[] = []
       const registry: Record<string, SecretRegistryEntry> = {}
@@ -777,29 +776,30 @@ describe("a Step's logins held by reference", () => {
 
       const auth = yield* decodeLogin(yield* fs.readFileString(copy))
 
-      expect(Object.keys(auth).toSorted()).toEqual(['anthropic', 'github-copilot', 'opencode'])
+      expect(Object.keys(auth).toSorted()).toEqual(['github-copilot', 'openai', 'opencode'])
       expect(auth['github-copilot']).toMatchObject({ type: 'oauth', access: '', expires: 0 })
       expect(auth['github-copilot']?.refresh).toMatch(/^gho_kitmanref/)
       expect(registry[secretReferencesIn(auth['github-copilot']?.refresh ?? '')[0] ?? '']).toEqual({
         value: 'gho_PLANTED_COPILOT_CREDENTIAL',
         hosts: ['api.githubcopilot.com', '*.githubcopilot.com', 'api.github.com']
       })
-      expect(auth.anthropic).toMatchObject({ type: 'oauth', refresh: '', expires: 253_402_300_799_000 })
-      expect(auth.anthropic?.access).toMatch(/^sk-ant-oat01-kitmanref/)
-      expect(registry[secretReferencesIn(auth.anthropic?.access ?? '')[0] ?? '']).toEqual({
-        value: 'sk-ant-oat01-PLANTED-a',
-        hosts: ['api.anthropic.com', 'console.anthropic.com', 'claude.ai']
+      expect(auth.openai).toMatchObject({ type: 'oauth', refresh: '', expires: 253_402_300_799_000 })
+      expect(auth.openai?.access).toMatch(/^kitmanref/)
+      expect(registry[secretReferencesIn(auth.openai?.access ?? '')[0] ?? '']).toEqual({
+        value: 'PLANTED-ours',
+        hosts: ['api.openai.com', 'auth.openai.com', 'chatgpt.com']
       })
       expect(registry[secretReferencesIn(auth.opencode?.key ?? '')[0] ?? '']).toEqual({
         value: 'PLANTED-k',
         hosts: ['opencode.ai']
       })
 
-      yield* fs.writeFileString(operator, login('sk-ant-oat01-PLANTED-theirs'))
+      yield* fs.writeFileString(operator, login('PLANTED-theirs'))
       yield* TestClock.adjust('5 seconds')
       yield* settled(work)
 
-      expect(held).toContain('sk-ant-oat01-PLANTED-theirs')
+      expect(held).toContain('PLANTED-theirs')
+      expect(held).not.toContain('sk-ant-oat01-PLANTED-a')
       expect(yield* fs.readFileString(copy)).not.toContain('PLANTED')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
@@ -814,15 +814,15 @@ describe("a Step's logins held by reference", () => {
         const operator = `${home}/.local/share/opencode/auth.json`
         const sent: string[] = []
 
-        // Anthropic's token endpoint, as the Runner reaches it outside the sandbox.
-        const anthropic = HttpClient.make((request, url) => {
+        // OpenAI's token endpoint, as the Runner reaches it outside the sandbox.
+        const openai = HttpClient.make((request, url) => {
           sent.push(`${request.method} ${url.toString()}`)
 
           return Effect.succeed(
             HttpClientResponse.fromWeb(
               request,
               Response.json({
-                access_token: 'sk-ant-oat01-PLANTED-fresh',
+                access_token: 'chatgpt-PLANTED-fresh',
                 refresh_token: 'PLANTED-rotated',
                 expires_in: 3600
               })
@@ -836,7 +836,7 @@ describe("a Step's logins held by reference", () => {
         yield* fs.writeFileString(
           operator,
           encodeUnknownJsonStringSync({
-            anthropic: { type: 'oauth', access: 'sk-ant-oat01-PLANTED-expired', refresh: 'PLANTED-r', expires: 1 }
+            openai: { type: 'oauth', access: 'chatgpt-PLANTED-expired', refresh: 'PLANTED-r', expires: 1 }
           })
         )
 
@@ -850,11 +850,11 @@ describe("a Step's logins held by reference", () => {
             configDir,
             carryOperatorFiles: true,
             loginReference: holding(held, registry),
-            loginHttp: anthropic
+            loginHttp: openai
           })
         )
 
-        expect(sent).toEqual(['POST https://platform.claude.com/v1/oauth/token'])
+        expect(sent).toEqual(['POST https://auth.openai.com/oauth/token'])
         expect(yield* fs.readFileString(operator)).toContain('PLANTED-rotated')
 
         const copy = yield* fs.readFileString(`${configDir}/data/opencode/auth.json`)
@@ -862,23 +862,23 @@ describe("a Step's logins held by reference", () => {
 
         expect(copy).not.toContain('PLANTED')
         // The Step's OpenCode never renews it, which would fail without a refresh token.
-        expect(auth.anthropic).toMatchObject({ type: 'oauth', refresh: '', expires: 253_402_300_799_000 })
+        expect(auth.openai).toMatchObject({ type: 'oauth', refresh: '', expires: 253_402_300_799_000 })
 
-        const placeholder = auth.anthropic?.access ?? ''
+        const placeholder = auth.openai?.access ?? ''
 
         expect(
           decideSecretRequest(
             {
               headers: [['authorization', `Bearer ${placeholder}`]],
-              host: 'api.anthropic.com',
+              host: 'api.openai.com',
               port: 443,
-              target: '/v1/messages',
+              target: '/v1/responses',
               scheme: 'https'
             },
             () => registry
           )
-        ).toEqual({ action: 'allow', setHeaders: [['authorization', 'Bearer sk-ant-oat01-PLANTED-fresh']] })
-        expect(held).not.toContain('sk-ant-oat01-PLANTED-expired')
+        ).toEqual({ action: 'allow', setHeaders: [['authorization', 'Bearer chatgpt-PLANTED-fresh']] })
+        expect(held).not.toContain('chatgpt-PLANTED-expired')
 
         // Ten minutes before the renewed token expires, while the Step still runs, the Runner renews it again.
         yield* TestClock.adjust('49 minutes')
@@ -893,6 +893,54 @@ describe("a Step's logins held by reference", () => {
         expect(sent).toHaveLength(2)
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
+
+  it.effect.each([
+    ['pi', '.pi/agent', 'agent', { type: 'api_key', key: 'sk-ant-api03-PLANTED' }],
+    ['opencode', '.local/share/opencode', 'data/opencode', { type: 'api', key: 'sk-ant-api03-PLANTED' }]
+  ] as const)(
+    'never renews or gives %s a Claude subscription, on the host or in srt, and gives it an Anthropic API key',
+    ([harness, operatorDir, stepDir, apiKey]) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-operator-' })
+        const operator = `${home}/${operatorDir}/auth.json`
+        const subscription = { type: 'oauth', access: 'sk-ant-oat01-PLANTED', refresh: 'PLANTED-r', expires: 1 }
+        const kept = { type: apiKey.type, key: 'PLANTED-k' }
+
+        yield* fs.makeDirectory(`${home}/${operatorDir}`, { recursive: true })
+        // A renewal would run this, which is no Harness, or reach the refusing client below.
+        yield* fs.writeFileString(`${home}/harness`, `#!/bin/sh\ntouch '${home}/ran'\n`)
+        yield* fs.chmod(`${home}/harness`, 0o755)
+
+        const copied = (credentials: JsonObject, loginReference?: ReturnType<typeof holding>) =>
+          Effect.gen(function* () {
+            const configDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-harness-' })
+
+            yield* fs.writeFileString(operator, encodeUnknownJsonStringSync(credentials))
+            yield* writeHarnessFiles({
+              launch: launched(harness, home, configDir, `${home}/harness`),
+              configDir,
+              carryOperatorFiles: true,
+              loginHttp: HttpClient.make(() => Effect.die('a renewal was sent')),
+              ...(loginReference === undefined ? undefined : { loginReference })
+            })
+
+            return yield* decodeLogin(yield* fs.readFileString(`${configDir}/${stepDir}/auth.json`))
+          }).pipe(Effect.scoped)
+
+        const held: string[] = []
+
+        expect(yield* copied({ anthropic: subscription, openai: kept })).toEqual({ openai: kept })
+        expect(Object.keys(yield* copied({ anthropic: subscription, openai: kept }, holding(held)))).toEqual(['openai'])
+        expect(held).toEqual(['PLANTED-k'])
+        expect(yield* fs.exists(`${home}/ran`)).toBe(false)
+
+        expect(yield* copied({ anthropic: apiKey })).toEqual({ anthropic: apiKey })
+        expect((yield* copied({ anthropic: apiKey }, holding(held))).anthropic?.key).toMatch(/^sk-ant-api03-kitmanref/)
+        expect(held).toEqual(['PLANTED-k', 'sk-ant-api03-PLANTED'])
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
   it.effect("renews an expired OpenCode xAI login on the host, so the Step authenticates toward xAI's API alone", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
@@ -1137,213 +1185,6 @@ describe("a Step's logins held by reference", () => {
   })
 })
 
-describe("a Claude Code attempt's login", () => {
-  // The test clock starts at 0.
-  const eightHours = 8 * 60 * 60_000
-
-  const prepared = (options: {
-    readonly expiresAt: number
-    readonly renews?: boolean | 'slowly'
-    readonly held?: string[]
-  }) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-operator-' })
-      const configDir = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-harness-' })
-      const adapter = harnessAdapter('claude')
-
-      if (adapter === undefined) return expect.unreachable()
-      const operator = `${home}/.claude/.credentials.json`
-
-      yield* fs.makeDirectory(`${home}/.claude`, { recursive: true })
-      yield* fs.writeFileString(
-        operator,
-        `{"claudeAiOauth":{"accessToken":"old","refreshToken":"operator-refresh","expiresAt":${options.expiresAt}},"mcpOAuth":{"grafana|1":{"accessToken":"mcp-access","refreshToken":"mcp-refresh"}}}`
-      )
-
-      // Stands in for the operator's Claude Code, whose `/usage` call refreshes a token near expiry; it exits 0 either way.
-      const claude = `${home}/claude`
-      yield* fs.writeFileString(
-        claude,
-        [
-          '#!/bin/sh',
-          `echo "$@" >> "${home}/refreshes"`,
-          options.renews === undefined || options.renews === false
-            ? ''
-            : `sed -i 's/"old"/"fresh"/; s/operator-refresh/rotated/; s/"expiresAt":[0-9]*/"expiresAt":${options.expiresAt + eightHours}/' "${operator}"`,
-          options.renews === 'slowly' ? 'sleep 2' : ''
-        ].join('\n')
-      )
-      yield* fs.chmod(claude, 0o755)
-
-      const launch = resolveHarnessLaunch({
-        adapter: { ...adapter, binary: claude },
-        mcp: { command: 'kitman', args: ['mcp'], environment: [] },
-        configDir,
-        home
-      })
-
-      const held = options.held
-      const work = makeRealWork()
-
-      yield* work.of(
-        writeHarnessFiles({
-          launch,
-          configDir,
-          carryOperatorFiles: true,
-          ...(held === undefined
-            ? undefined
-            : {
-                loginReference: holding(held)
-              })
-        })
-      )
-
-      return { fs, home, configDir, operator, launch, work, login: `${configDir}/login/.credentials.json` }
-    })
-
-  /** Real time, for the subprocess a renewal runs; the test's clock is stopped. */
-  const wall = (ms: number) => TestClock.withLive(Effect.sleep(ms))
-
-  it.effect(
-    "points Claude Code at a copy without the refresh token, outside the agent's config and the operator's",
-    () =>
-      Effect.gen(function* () {
-        const { fs, home, configDir, launch, login } = yield* prepared({ expiresAt: eightHours })
-        const directory = yield* fs.readLink(`${configDir}/login`)
-
-        expect(launch.env.CLAUDE_SECURESTORAGE_CONFIG_DIR).toBe(`${configDir}/login`)
-        expect(directory.startsWith(`${configDir}/`)).toBe(false)
-        expect(directory.startsWith(`${home}/`)).toBe(false)
-        // Claude Code refuses a linked credentials file, so only its directory is linked.
-        expect((yield* fs.stat(`${directory}/.credentials.json`)).type).toBe('File')
-        expect(yield* fs.readFileString(login)).toBe(
-          `{"claudeAiOauth":{"accessToken":"old","refreshToken":"","expiresAt":${eightHours}}}`
-        )
-        expect(yield* fs.readFileString(login)).not.toContain('mcp-')
-        expect(yield* fs.exists(`${home}/refreshes`)).toBe(false)
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-  )
-
-  it.effect('holds a reference in place of the access token, giving each token it copies to the proxy instead', () =>
-    Effect.gen(function* () {
-      const held: string[] = []
-      const { fs, operator, login, work } = yield* prepared({ expiresAt: eightHours, held })
-
-      expect(yield* fs.readFileString(login)).toBe(
-        `{"claudeAiOauth":{"accessToken":"secret://runner/claude-code-login","refreshToken":"","expiresAt":${eightHours}}}`
-      )
-      expect(held).toEqual(['old'])
-
-      yield* fs.writeFileString(operator, (yield* fs.readFileString(operator)).replace('"old"', '"theirs"'))
-      yield* TestClock.adjust('5 seconds')
-      yield* settled(work)
-
-      expect(held).toEqual(['old', 'theirs'])
-      expect(yield* fs.readFileString(login)).not.toContain('theirs')
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-  )
-
-  it.effect("takes up within seconds a token the operator's own Claude Code refreshed", () =>
-    Effect.gen(function* () {
-      const { fs, operator, login, work } = yield* prepared({ expiresAt: eightHours })
-
-      yield* fs.writeFileString(
-        operator,
-        (yield* fs.readFileString(operator)).replace('"old"', '"theirs"').replace('operator-refresh', 'rotated')
-      )
-      yield* TestClock.adjust('5 seconds')
-      yield* settled(work)
-
-      expect(yield* fs.readFileString(login)).toContain('"accessToken":"theirs"')
-      expect(yield* fs.readFileString(login)).not.toContain('rotated')
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-  )
-
-  it.effect("takes up a refreshed token as soon as the operator's file changes", () =>
-    Effect.gen(function* () {
-      const { fs, operator, login } = yield* prepared({ expiresAt: eightHours })
-
-      yield* fs.writeFileString(operator, (yield* fs.readFileString(operator)).replace('"old"', '"theirs"'))
-
-      for (let tries = 0; tries < 100 && !(yield* fs.readFileString(login)).includes('theirs'); tries += 1)
-        yield* wall(10)
-
-      expect(yield* fs.readFileString(login)).toContain('"accessToken":"theirs"')
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-  )
-
-  it.effect("copies the Runner's own refresh while the refreshing command still runs", () =>
-    Effect.gen(function* () {
-      const { fs, home, login } = yield* prepared({ expiresAt: 270_000, renews: 'slowly' })
-
-      expect(yield* fs.exists(`${home}/refreshes`)).toBe(false)
-      yield* TestClock.adjust('1 minute')
-
-      for (let tries = 0; tries < 100 && !(yield* fs.readFileString(login)).includes('"fresh"'); tries += 1)
-        yield* wall(10)
-
-      expect(yield* fs.readFileString(`${home}/refreshes`)).not.toBe('')
-      expect(yield* fs.readFileString(login)).toContain('"accessToken":"fresh"')
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-  )
-
-  it.effect(
-    'leaves Claude Code its own store when the operator has no credentials file, as with the macOS Keychain',
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem
-        const home = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-operator-' })
-        const adapter = harnessAdapter('claude')
-
-        if (adapter === undefined) return expect.unreachable()
-
-        const launch = resolveHarnessLaunch({
-          adapter,
-          mcp: { command: 'kitman', args: ['mcp'], environment: [] },
-          configDir: `${home}/config`,
-          home
-        })
-
-        const kept = yield* withCopyableLogin(adapter, launch)
-
-        expect(launch.env.CLAUDE_SECURESTORAGE_CONFIG_DIR).toBe(`${home}/config/login`)
-        expect(kept.env.CLAUDE_SECURESTORAGE_CONFIG_DIR).toBeUndefined()
-        expect(kept.renewedLogin).toBeUndefined()
-      }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-  )
-
-  it.effect('refreshes the operator’s login on the host when no session of theirs did, as it nears expiry', () =>
-    Effect.gen(function* () {
-      const { fs, home, login } = yield* prepared({ expiresAt: 2 * 60_000, renews: true })
-
-      expect(yield* fs.readFileString(`${home}/refreshes`)).toBe(
-        '-p /usage --setting-sources  --no-session-persistence\n'
-      )
-      expect(yield* fs.readFileString(login)).toContain('"accessToken":"fresh"')
-      expect(yield* fs.readFileString(login)).not.toContain('rotated')
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-  )
-
-  it.effect('tries again a refresh that exited 0 without renewing', () =>
-    Effect.gen(function* () {
-      const { fs, home, work } = yield* prepared({ expiresAt: 3 * 60_000 })
-
-      const refreshes = () =>
-        Effect.map(fs.readFileString(`${home}/refreshes`), text => text.split('\n').filter(Boolean))
-
-      expect(yield* refreshes()).toHaveLength(1)
-
-      for (let tries = 0; tries < 200 && (yield* refreshes()).length < 2; tries += 1) {
-        yield* TestClock.adjust('1 minute')
-        yield* settled(work)
-      }
-
-      expect(yield* refreshes()).toHaveLength(2)
-    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
-  )
-})
-
 describe('stepSandboxPolicy', () => {
   it('lets the Harness write only its workspace and config directory, and denies other Harnesses’ logins', () => {
     const adapter = harnessAdapter('codex')
@@ -1370,7 +1211,7 @@ describe('stepSandboxPolicy', () => {
     expect(policy.network).toEqual({ hosts: [] })
   })
 
-  it('keeps the operator’s Claude refresh token from a Step, which reads its own copy', () => {
+  it('keeps the operator’s Claude login file from a Step', () => {
     const adapter = harnessAdapter('claude')
 
     if (adapter === undefined) throw new Error('claude has an adapter row')

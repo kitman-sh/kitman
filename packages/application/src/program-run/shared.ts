@@ -1,10 +1,14 @@
 import { createId, safeFailureSummary, type Redact, type Run, type WorkUnitLeaseInput } from '@kitman/core'
 import { mergeTurnResource } from '@kitman/core/resource-claim'
 import {
+  claimRankOf,
   DefaultHoursPerPriorityLevel,
+  nextClaimTurn,
   NoPriority,
   OverdueDrainMultiple,
-  ThroughputWindowHours
+  StoredClaimRanks,
+  ThroughputWindowHours,
+  type ClaimTurn
 } from '@kitman/core/run-queue'
 import { currentDate } from '@kitman/core/time'
 import {
@@ -22,15 +26,17 @@ import {
   type WorkUnitKind
 } from '@kitman/db'
 import { runReadByEveryReaderOf } from '@kitman/db/team-reader'
-import { and, asc, count, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, not, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lte, not, or, sql } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
+import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
 import * as Option from 'effect/Option'
-import { attachedWork, leaseHolderServes, unpausedRun } from '../runner-eligibility'
+import { attachedWork, leaseHolderServes, resolvesRevisions, runsBesideSlots, unpausedRun } from '../runner-eligibility'
 import { KitmanDb, type KitmanDbValue } from '../db'
 import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { servedProtocolVersions } from '../kit.store'
 import { heldLeaseWhere, holdsLease, leaseExpiry, nextFencingToken } from '../lease'
+import { lockRuns, recordRunDisplays } from '../run-display-record'
 import type { Transaction } from '../program-journal'
 import { ObjectStorage } from '../object-storage'
 import { SecretStore } from '../secret.store'
@@ -136,26 +142,38 @@ export const noLease = {
   claimIdempotencyKey: null
 } as const
 
-/**
- * Whether the RunnerReplica can take another lease, counted from the leases it holds now. The lock on its row makes
- * claims racing on its slots count one at a time, so call this before choosing a Work Unit to lease.
- */
-export const replicaHasRoom = (tx: Transaction, runnerReplicaId: string, now: Date) =>
-  Effect.gen(function* () {
-    const [replica] = yield* tx
-      .select({ capacity: runnerReplicas.capacityJson })
+/** The capacity a RunnerReplica reported and its claim turn, read under a lock on its row so claims racing on its slots count one at a time. */
+const lockedReplica = (tx: Transaction, runnerReplicaId: string) =>
+  Effect.map(
+    tx
+      .select({ capacity: runnerReplicas.capacityJson, turn: runnerReplicas.claimTurn })
       .from(runnerReplicas)
       .where(eq(runnerReplicas.id, runnerReplicaId))
       .for('no key update')
-      .limit(1)
+      .limit(1),
+    ([replica]) =>
+      replica === undefined ? undefined : { limit: replica.capacity?.maxConcurrentRuns, turn: replica.turn }
+  )
 
-    if (replica === undefined) return false
-    const limit = replica.capacity?.maxConcurrentRuns
+/** What the RunnerReplica's next claim takes first, read without the lock `heldOrOffered` reads it under. */
+export const replicaClaimTurn = (q: Pick<Transaction, 'select'>, runnerReplicaId: string) =>
+  Effect.map(
+    q
+      .select({ turn: runnerReplicas.claimTurn })
+      .from(runnerReplicas)
+      .where(eq(runnerReplicas.id, runnerReplicaId))
+      .limit(1),
+    ([replica]): ClaimTurn => replica?.turn ?? 'overdue'
+  )
 
-    if (limit === undefined) return true
-
-    const [leases] = yield* tx
-      .select({ held: count() })
+/**
+ * A slot runs one Work Unit at a time, so the replica's live leases fill as many of its slots as they name; `asking`,
+ * a slot asking for work, has stopped running what it leased before, so it fills none.
+ */
+const filledSlots = (q: Pick<Transaction, 'select'>, runnerReplicaId: string, now: Date, asking?: string) =>
+  Effect.map(
+    q
+      .select({ filled: sql<number>`count(DISTINCT coalesce(${workUnits.capacitySlot}, ${workUnits.id}))::int` })
       .from(workUnits)
       .where(
         // The status is a literal so a cached plan still reads the partial lease index, not every row.
@@ -163,26 +181,148 @@ export const replicaHasRoom = (tx: Transaction, runnerReplicaId: string, now: Da
           sql`${workUnits.status} = 'active'`,
           isNotNull(workUnits.leaseId),
           eq(workUnits.leaseRunnerReplicaId, runnerReplicaId),
-          gt(workUnits.leaseExpiresAt, now)
+          gt(workUnits.leaseExpiresAt, now),
+          not(runsBesideSlots(workUnits.id, workUnits.leaseRunnerReplicaId)),
+          asking === undefined ? undefined : sql`${workUnits.capacitySlot} IS DISTINCT FROM ${asking}`
         )
-      )
+      ),
+    ([slots]) => slots?.filled ?? 0
+  )
 
-    return (leases?.held ?? 0) < limit
+/**
+ * Whether the RunnerReplica can take another lease, counted from the slots its leases fill now. The lock on its row
+ * makes claims racing on its slots count one at a time, so call this before choosing a Work Unit to lease.
+ */
+export const replicaHasRoom = (tx: Transaction, runnerReplicaId: string, now: Date) =>
+  Effect.gen(function* () {
+    const replica = yield* lockedReplica(tx, runnerReplicaId)
+
+    if (replica === undefined) return false
+
+    if (replica.limit === undefined) return true
+
+    return (yield* filledSlots(tx, runnerReplicaId, now)) < replica.limit
   })
 
-export const leaseWorkUnit = (
+/** As `replicaHasRoom`, read without the lock, for saying why a claim found nothing. */
+export const replicaLooksFull = (q: Pick<Transaction, 'select'>, runnerReplicaId: string, now: Date) =>
+  Effect.gen(function* () {
+    const [replica] = yield* q
+      .select({ capacity: runnerReplicas.capacityJson })
+      .from(runnerReplicas)
+      .where(eq(runnerReplicas.id, runnerReplicaId))
+      .limit(1)
+
+    const limit = replica?.capacity?.maxConcurrentRuns
+
+    return limit !== undefined && (yield* filledSlots(q, runnerReplicaId, now)) >= limit
+  })
+
+/** Another of the replica's slots passed its turn on after this claim's order was read, so the order is to be read again. */
+export class ClaimTurnPassed extends Data.TaggedError('ClaimTurnPassed')<{ readonly message: string }> {
+  constructor() {
+    super({ message: "Another slot's claim passed the RunnerReplica's turn on" })
+  }
+}
+
+type SlotClaim = {
+  readonly runnerId: string
+  readonly runnerReplicaId: string
+  readonly capacitySlot: string
+  readonly idempotencyKey: string
+  readonly heldOnly?: boolean
+  /** It asks for work that runs beside the slots, so full slots do not hold it back. */
+  readonly resolveOnly?: boolean
+  readonly turn?: ClaimTurn | undefined
+}
+
+/** The replica's turn when its slot has room for the claim, under the lock on its row; undefined when it has none. */
+const turnWithRoom = (tx: Transaction, claim: SlotClaim, now: Date) =>
+  Effect.gen(function* () {
+    const replica = yield* lockedReplica(tx, claim.runnerReplicaId)
+
+    if (replica === undefined) return undefined
+
+    if (replica.limit === undefined || claim.resolveOnly === true) return replica.turn
+
+    return (yield* filledSlots(tx, claim.runnerReplicaId, now, claim.capacitySlot)) < replica.limit
+      ? replica.turn
+      : undefined
+  })
+
+/**
+ * The Work Unit the claim already holds, else one offered to it. Requests of one claim may overlap, so what it holds is
+ * read again under the replica's lock: only the first of them leases new work. One that finds the claim holding work of
+ * another kind gets neither. One whose order was read on another `turn` than the replica is on under the lock fails with
+ * `ClaimTurnPassed`, as the kind it asks for may no longer go first.
+ */
+export const heldOrOffered = <Row, HeldError, HeldServices, OfferedError, OfferedServices>(
   tx: Transaction,
-  unit: typeof workUnits.$inferSelect,
-  claim: {
-    readonly runnerId: string
-    readonly runnerReplicaId: string
-    readonly capacitySlot: string
-    readonly idempotencyKey: string
-    readonly leaseDurationSeconds?: number
-  },
-  now: Date
+  claim: SlotClaim,
+  now: Date,
+  read: {
+    readonly held: Effect.Effect<Row | undefined, HeldError, HeldServices>
+    readonly offered: (turn: ClaimTurn) => Effect.Effect<Row | undefined, OfferedError, OfferedServices>
+  }
 ) =>
   Effect.gen(function* () {
+    const held = yield* read.held
+
+    if (held !== undefined || claim.heldOnly === true) return { held, offered: undefined }
+
+    const turn = yield* turnWithRoom(tx, claim, now)
+    const heldMeanwhile = yield* read.held
+
+    if (heldMeanwhile !== undefined || turn === undefined) return { held: heldMeanwhile, offered: undefined }
+
+    const [otherKind] = yield* tx.select({ id: workUnits.id }).from(workUnits).where(heldByClaim(claim, now)).limit(1)
+
+    if (otherKind !== undefined) return { held: undefined, offered: undefined }
+
+    if (claim.turn !== undefined && claim.turn !== turn) return yield* new ClaimTurnPassed()
+
+    return { held: undefined, offered: yield* read.offered(turn) }
+  })
+
+type LeasingClaim = {
+  readonly runnerId: string
+  readonly runnerReplicaId: string
+  readonly capacitySlot: string
+  readonly idempotencyKey: string
+  readonly leaseDurationSeconds?: number
+  readonly resolveOnly?: boolean
+  readonly finishedJudgement?: boolean
+}
+
+/**
+ * Passes the replica's turn on by the Work Unit it is about to lease, whose `claim_rank` the lease changes. Work
+ * claimed outside the claim order, beside the slots or a completed Run's Judgement, takes no turn.
+ */
+const passClaimTurn = (tx: Transaction, workUnitId: string, claim: LeasingClaim, now: Date) =>
+  Effect.gen(function* () {
+    if (claim.resolveOnly === true || claim.finishedJudgement === true) return
+
+    const [claimed] = yield* tx
+      .select({ claimRank: workUnits.claimRank, ships: claimShips, overdueSince: claimOverdueSince(now) })
+      .from(workUnits)
+      .where(eq(workUnits.id, workUnitId))
+
+    if (claimed === undefined) return
+    const turn = yield* replicaClaimTurn(tx, claim.runnerReplicaId)
+
+    const next = nextClaimTurn(turn, {
+      rank: claimRankOf(claimed.claimRank, claimed.ships),
+      overdueSince: claimed.overdueSince
+    })
+
+    if (next !== turn)
+      yield* tx.update(runnerReplicas).set({ claimTurn: next }).where(eq(runnerReplicas.id, claim.runnerReplicaId))
+  })
+
+export const leaseWorkUnit = (tx: Transaction, unit: typeof workUnits.$inferSelect, claim: LeasingClaim, now: Date) =>
+  Effect.gen(function* () {
+    yield* passClaimTurn(tx, unit.id, claim, now)
+
     const [leased] = yield* tx
       .update(workUnits)
       .set({
@@ -272,6 +412,18 @@ const programRefusal = (tx: Transaction, runId: string) =>
     return `Kitman refused its program: ${kit} was built for Runner protocol ${pinned.protocolVersion}, which this Kitman no longer serves. Run it again on a version of the Kit built for protocol ${servedProtocolVersions.join(', ')}.`
   })
 
+/** Before the lease's own Work Unit is locked, as lock order has it. */
+const lockLeasedRun = (tx: Transaction, lease: ProgramLease) =>
+  Effect.gen(function* () {
+    const [leased] = yield* tx
+      .select({ runId: workUnits.runId })
+      .from(workUnits)
+      .where(eq(workUnits.id, lease.workUnitId))
+      .limit(1)
+
+    if (leased !== undefined) yield* lockRuns(tx, [leased.runId])
+  })
+
 /**
  * Gives a lease back and counts the crashes in a row. The crash that reaches `maxProgramCrashes`, or one of a program
  * Kitman refuses, keeps the lease, so its holder can finish the Run under it: `exhausted`, and `refused` says why.
@@ -279,6 +431,7 @@ const programRefusal = (tx: Transaction, runId: string) =>
 export const releaseLease = (db: KitmanDbValue, lease: ProgramLease, kind: WorkUnitKind, crashed = false) =>
   db.transaction(tx =>
     Effect.gen(function* () {
+      if (kind === 'orchestration') yield* lockLeasedRun(tx, lease)
       const unit = yield* requireLease(tx, lease, kind)
       const now = yield* currentDate
       const consecutiveCrashes = crashed ? unit.consecutiveCrashes + 1 : 0
@@ -289,9 +442,28 @@ export const releaseLease = (db: KitmanDbValue, lease: ProgramLease, kind: WorkU
         .set({ ...(exhausted ? undefined : noLease), consecutiveCrashes, updatedAt: now })
         .where(eq(workUnits.id, lease.workUnitId))
 
+      if (kind === 'orchestration') yield* recordRunDisplays(tx, [unit.runId], now)
+
       return { exhausted, refused, runId: unit.runId }
     })
   )
+
+/** Clears the lease of a Work Unit that never started under it, leaving its crashes in a row as they were. */
+export const releaseUnstartedLease = (tx: Transaction, lease: ProgramLease, kind: WorkUnitKind) =>
+  Effect.gen(function* () {
+    if (kind === 'orchestration') yield* lockLeasedRun(tx, lease)
+    const unit = yield* requireLease(tx, lease, kind)
+    const now = yield* currentDate
+
+    yield* tx
+      .update(workUnits)
+      .set({ ...noLease, updatedAt: now })
+      .where(eq(workUnits.id, lease.workUnitId))
+
+    if (kind === 'orchestration') yield* recordRunDisplays(tx, [unit.runId], now)
+
+    return unit
+  })
 
 /** Locks a Child Run's parent, before any of the Child's rows: stopping the parent takes them in that order. */
 export const lockParent = (tx: Transaction, parentRunId: string | null) =>
@@ -324,16 +496,22 @@ export const requireRunLease = (tx: Transaction, lease: ProgramLease, settling =
     return { run, unit: yield* requireLease(tx, lease) }
   })
 
+export const requireCapability = (run: Pick<typeof runs.$inferSelect, 'grantedCapabilities'>, capability: string) =>
+  (run.grantedCapabilities ?? []).includes(capability)
+    ? Effect.void
+    : Effect.fail(
+        new ApplicationError(
+          'capability_denied',
+          `This Run was not granted the "${capability}" capability its Loop needs for this Step`
+        )
+      )
+
 /** Locks the program's Run and its lease, and checks the Run was granted `capability`. */
 export const requireGranted = (tx: Transaction, lease: ProgramLease, capability: string) =>
   Effect.gen(function* () {
     const { run } = yield* requireRunLease(tx, lease)
 
-    if (!(run.grantedCapabilities ?? []).includes(capability))
-      return yield* new ApplicationError(
-        'capability_denied',
-        `This Run was not granted the "${capability}" capability its Loop needs for this Step`
-      )
+    yield* requireCapability(run, capability)
 
     return run
   })
@@ -377,41 +555,55 @@ export const claimUrgency = (now: Date) =>
   ))::int`.mapWith(Number)
 
 /**
- * `QueueThroughput.queued` in SQL: the Work Unit's Workspace's live Work Units queued for a slot at `now`
- * (excluding paused Runs, completed Runs' Judgements, and agent Steps parked on an open Question) that every reader
- * of the Work Unit may read.
+ * Whether the Work Unit aliased `unit`, of the Run aliased `run`, is queued for a slot at `now`: live, unleased, of
+ * an unpaused running Run, and, as an agent Step, waiting and not parked on an open Question.
+ */
+export const queuedForSlot = (unit: string, run: string, now: Date) => {
+  const [queued, queuedRun, attempt, question] = [unit, run, `${unit}_attempt`, `${unit}_question`].map(sql.raw)
+
+  return sql<boolean>`(
+    ${queued}.status = 'active'
+    AND ${queuedRun}.status = 'running'
+    AND ${unpausedRun(sql`${queued}.run_id`)}
+    AND (${queued}.lease_expires_at IS NULL OR ${queued}.lease_expires_at <= ${now.toISOString()}::timestamp)
+    AND (
+      ${queued}.kind <> 'agent_step'
+      OR EXISTS (
+        SELECT 1 FROM ${stepAttempts} AS ${attempt}
+        WHERE ${attempt}.id = ${queued}.id
+          AND ${attempt}.status = 'waiting'
+          AND ${attempt}.deferred_name IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM ${questions} AS ${question}
+            WHERE ${question}.run_id = ${attempt}.run_id
+              AND ${question}.status = 'open'
+              AND ${question}.step_key = ${attempt}.step_key
+              AND ${question}.step_attempt_id IS NOT NULL
+          )
+      )
+    )
+  )`
+}
+
+/**
+ * `QueueThroughput.queued` in SQL: the Work Unit's Workspace's live Work Units queued for a slot at `now` no later
+ * than it (excluding paused Runs, completed Runs' Judgements, agent Steps parked on an open Question, and other
+ * `resolveRevisions` Steps, which need no slot) that every reader of the Work Unit may read.
  */
 export const claimQueued = (now: Date) =>
   sql<number>`(
   SELECT count(*) FROM ${workUnits} AS queued
   JOIN ${runs} AS queued_run ON queued_run.id = queued.run_id
   WHERE queued.workspace_id = ${workUnits.workspaceId}
-    AND queued.status = 'active'
-    AND queued_run.status = 'running'
-    AND ${unpausedRun(sql`queued.run_id`)}
-    AND (queued.lease_expires_at IS NULL OR queued.lease_expires_at <= ${now.toISOString()}::timestamp)
-    AND (
-      queued.kind <> 'agent_step'
-      OR EXISTS (
-        SELECT 1 FROM ${stepAttempts} AS queued_attempt
-        WHERE queued_attempt.id = queued.id
-          AND queued_attempt.status = 'waiting'
-          AND queued_attempt.deferred_name IS NOT NULL
-          AND NOT EXISTS (
-            SELECT 1 FROM ${questions} AS queued_question
-            WHERE queued_question.run_id = queued_attempt.run_id
-              AND queued_question.status = 'open'
-              AND queued_question.step_key = queued_attempt.step_key
-              AND queued_question.step_attempt_id IS NOT NULL
-          )
-      )
-    )
+    AND ${queuedForSlot('queued', 'queued_run', now)}
+    AND queued.created_at <= ${workUnits.createdAt}
+    AND (queued.id = ${workUnits.id} OR NOT ${resolvesRevisions(sql`queued.id`)})
     AND ${runReadByEveryReaderOf('queued_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
 )`.mapWith(Number)
 
 /**
- * `QueueThroughput.served` in SQL: the Work Unit's Workspace's Work Units settled in the window before `now` that
- * every reader of the Work Unit may read.
+ * `QueueThroughput.served` in SQL: the Work Unit's Workspace's Work Units that held a slot and settled in the window
+ * before `now`, that every reader of the Work Unit may read.
  */
 export const claimServed = (now: Date) =>
   sql<number>`(
@@ -420,19 +612,38 @@ export const claimServed = (now: Date) =>
   WHERE served.workspace_id = ${workUnits.workspaceId} AND served.status IN ('completed', 'failed')
     AND served.settled_at > ${now.toISOString()}::timestamp - make_interval(hours => ${sql.raw(String(ThroughputWindowHours))})
     AND served.settled_at <= ${now.toISOString()}::timestamp
+    AND NOT ${resolvesRevisions(sql`served.id`)}
     AND ${runReadByEveryReaderOf('served_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
 )`.mapWith(Number)
 
-/** `overdueSince` in SQL: when the Work Unit became overdue by `overdueAfterMillis`, or null while it is not. */
-export const claimOverdueSince = (now: Date) =>
+/**
+ * `QueueThroughput.latestOverdue` in SQL: the latest `overdue_since` recorded among the Work Unit's Workspace's work
+ * queued for a slot at `now` that every reader of the Work Unit may read.
+ */
+export const claimLatestOverdue = (now: Date) =>
   sql<Date | null>`(
-  SELECT CASE WHEN bound.at <= ${now.toISOString()}::timestamp THEN bound.at END
+  SELECT max(recorded.overdue_since) FROM ${workUnits} AS recorded
+  JOIN ${runs} AS recorded_run ON recorded_run.id = recorded.run_id
+  WHERE recorded.workspace_id = ${workUnits.workspaceId}
+    AND recorded.overdue_since IS NOT NULL
+    AND NOT ${resolvesRevisions(sql`recorded.id`)}
+    AND ${queuedForSlot('recorded', 'recorded_run', now)}
+    AND ${runReadByEveryReaderOf('recorded_run', { runId: workUnits.runId, teamId: workUnits.teamId })}
+)`.mapWith(workUnits.createdAt)
+
+/** `passedBoundAt` in SQL: when the Work Unit went past its bound, as recorded or by `overdueAfterMillis`, or null. */
+export const claimOverdueSince = (now: Date) =>
+  sql<Date | null>`coalesce(${workUnits.overdueSince}, (
+  SELECT CASE WHEN bound.at <= ${now.toISOString()}::timestamp THEN greatest(bound.at, ${claimLatestOverdue(now)}) END
   FROM (SELECT ${workUnits.createdAt} + make_interval(secs => least(
     ${sql.raw(String(NoPriority))} * 3600.0 * ${claimHoursPerPriorityLevel},
     ${sql.raw(String(OverdueDrainMultiple))} * ${claimQueued(now)} * ${sql.raw(String(ThroughputWindowHours * 3600))}.0
       / nullif(${claimServed(now)}, 0)
   )) AS at) AS bound
-)`.mapWith(workUnits.createdAt)
+))`.mapWith(workUnits.createdAt)
+
+/** `ClaimOrdered.overdueRecorded` in SQL. */
+export const claimOverdueRecorded = sql<boolean>`(${workUnits.overdueSince} IS NOT NULL)`.mapWith(Boolean)
 
 /**
  * Whether the Work Unit's Run, or a Run above it, ships merged work: a Release, or a Run holding a branch's merge turn.
@@ -452,14 +663,17 @@ export const claimShips = sql<boolean>`EXISTS (
 )`.mapWith(Boolean)
 
 /**
- * `compareClaimOrder` in SQL at `now`: ship what is merged, finish what is started, then overdue work by when it became
- * overdue, then the Task's priority, then the most aged urgency, then the oldest.
+ * `compareClaimOrder` in SQL at `now` for a replica on `turn`: ship what is merged, by stored rank, then work in
+ * progress when it is its turn, then overdue work by when it became overdue, then finish what is started, then the
+ * Task's priority, then the most aged urgency, then the oldest.
  */
-export const claimOrderBy = (now: Date) =>
+export const claimOrderBy = (now: Date, turn: ClaimTurn) =>
   [
-    desc(claimShips),
-    asc(workUnits.claimRank),
+    asc(sql`CASE WHEN ${claimShips} THEN ${workUnits.claimRank} ELSE ${sql.raw(String(StoredClaimRanks.length))} END`),
+    ...(turn === 'in_progress' ? [asc(sql`least(${workUnits.claimRank}, 1)`)] : []),
     asc(claimOverdueSince(now)),
+    desc(claimOverdueRecorded),
+    asc(workUnits.claimRank),
     asc(claimPriority),
     asc(claimUrgency(now)),
     asc(workUnits.rootRunCreatedAt),

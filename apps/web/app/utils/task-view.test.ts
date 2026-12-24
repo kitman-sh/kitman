@@ -118,7 +118,8 @@ describe('the timeline', () => {
           actor: { type: 'human', id: 'user-1' },
           cause: { kind: 'person', userId: 'user-1' },
           occurredAt: '2026-10-13T10:00:00.000Z',
-          change: { event: 'TaskCreated', title: 'Ship', stateId: 's2' }
+          change: { event: 'TaskCreated', title: 'Ship', stateId: 's2' },
+          refs: []
         },
         {
           id: 'h2',
@@ -126,7 +127,8 @@ describe('the timeline', () => {
           actor: { type: 'human', id: 'user-1' },
           cause: { kind: 'person', userId: 'user-1' },
           occurredAt: '2026-10-13T12:00:00.000Z',
-          change: { event: 'TaskPrioritySet', from: 'none', to: 'high' }
+          change: { event: 'TaskPrioritySet', from: 'none', to: 'high' },
+          refs: []
         }
       ],
       [

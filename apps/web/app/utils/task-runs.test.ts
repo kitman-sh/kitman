@@ -1,4 +1,4 @@
-import type { ProgramLoop, Run, RunDisplay, RunStartPreview, TaskRuns } from '@kitman/core'
+import type { ProgramLoopListing, Run, RunDisplay, RunStartPreview, TaskRuns } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
   currentRun,
@@ -6,6 +6,7 @@ import {
   launchNext,
   otherLoops,
   startRunMain,
+  startedNotice,
   taskLaunch,
   taskRunStatus
 } from './task-runs'
@@ -82,12 +83,13 @@ describe('starting a Run from a Task', () => {
   })
 
   test('lists the other Loops by title, leaving out the main action’s', () => {
-    const loop = (id: string, title: string): ProgramLoop => ({
+    const loop = (id: string, title: string): ProgramLoopListing => ({
       id,
       title,
       layer: 'workspace',
       digest: 'd',
       offers: [],
+      schedules: [],
       publishedAt: '2026-10-14T00:00:00.000Z',
       kit: '@kitman-sh/software-engineering'
     })
@@ -119,6 +121,21 @@ describe('the Task’s Runs', () => {
     expect(latestRunStatus('KIT-12', { state: 'needs_you', retried: false })).toMatchObject({
       label: 'Needs you',
       name: 'Latest Run of KIT-12: Needs you'
+    })
+  })
+})
+
+describe('startedNotice', () => {
+  test('says a Run started', () => {
+    expect(startedNotice('Build', 'KIT-1', { run: { id: 'run-1' } })).toEqual({
+      title: 'Build started for KIT-1'
+    })
+  })
+
+  test('names the Run already going when the start reused it', () => {
+    expect(startedNotice('Build', 'KIT-1', { run: { id: 'run-1' }, reused: true })).toEqual({
+      title: 'Build is already running on KIT-1',
+      description: 'Run run-1 was already working on it, so no second Run started.'
     })
   })
 })

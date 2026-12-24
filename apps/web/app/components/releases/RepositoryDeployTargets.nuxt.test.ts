@@ -20,7 +20,15 @@ const release = (tag: string, publishedAt: string): Release => ({
   source: 'run',
   state: 'read',
   publishedAt,
-  createdAt: publishedAt
+  createdAt: publishedAt,
+  projectedStatus: {
+    entity: 'release',
+    kind: 'latest',
+    role: 'success',
+    word: 'Latest',
+    since: publishedAt,
+    facts: { failedDeploys: 0 }
+  }
 })
 
 const deploy = (tag: string, status: DeployStatus, deployedAt: string, extra: Partial<Deploy> = {}): Deploy => ({

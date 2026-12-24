@@ -156,7 +156,7 @@ export const NoteRequest = Schema.Struct({
   kind: Schema.optional(Schema.Literals(['note', 'blocker']))
 })
 
-/** A plan ticket to file; `hold` files its Task in Backlog, never picked up or built. */
+/** A plan ticket to file; `hold` files its Task in the Team's first Backlog state with agent pickup off, never built. */
 export const CreateTasksTicket = Schema.Struct({ ...PlanTicket.fields, hold: Schema.optionalKey(Schema.Boolean) })
 
 export const CreateTasksRequest = Schema.Struct({
@@ -170,6 +170,11 @@ export const CreateTasksRequest = Schema.Struct({
   builds: Schema.optionalKey(Schema.Boolean),
   /** Picks up the Tasks the calling Loop made of these tickets with `builds`, which it will not build after all. */
   releases: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Holds every ticket, as each ticket's `hold` does; a Team with no Backlog state with agent pickup off refuses with
+   * the code `team_cannot_hold_tickets`.
+   */
+  hold: Schema.optionalKey(Schema.Boolean),
   /** Plan review passed the tickets, or a person approved them, which each Task made of one records. */
   planReviewed: Schema.optionalKey(Schema.Boolean),
   /** Outcomes only visible once the work merges, which the Mission's gate Task gains as criteria. */
@@ -868,6 +873,26 @@ export const TaskCriteria = Schema.Struct({ acceptanceCriteria: Schema.optionalK
 
 export type TaskCriteria = typeof TaskCriteria.Type
 
+/**
+ * What splits did to the Run's Task's acceptance criteria when the Step runs: each split-off Task's share of them, and
+ * those a split Question named that no Task took. Absent for a Run without a Task, or whose Task moved to a Team the
+ * Workspace cannot see; an entry of a Team Kitman may not name has no id or key.
+ */
+export const TaskSplit = Schema.Struct({
+  taskSplit: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        criteria: Schema.Array(Schema.String),
+        taskId: Schema.optionalKey(Schema.String),
+        taskKey: Schema.optionalKey(Schema.String)
+      })
+    )
+  ),
+  taskSplitAsked: Schema.optionalKey(Schema.Array(Schema.String))
+})
+
+export type TaskSplit = typeof TaskSplit.Type
+
 export const ChangeRequestStep = defineStep({
   id: 'changeRequest',
   kind: 'change_request',
@@ -958,13 +983,25 @@ export const ArtifactStep = defineStep({
   double: request => Effect.succeed({ artifactId: request.title })
 })
 
+/** The Run Files a test Run kept, by Step name, so its file room counts them. */
+export const keptFiles = () => new Set<string>()
+
 export const FileStep = defineStep({
   id: 'file',
   kind: 'file',
   capability: undefined,
   request: FileRequest,
   result: RunFile,
-  double: (_request, step) => Effect.succeed({ id: `file-${step}` })
+  doubleEachRun: shared => {
+    const kept = shared(keptFiles)
+
+    return (_request, step) =>
+      Effect.sync(() => {
+        kept.add(step)
+
+        return { id: `file-${step}` }
+      })
+  }
 })
 
 export const NoteStep = defineStep({
@@ -1700,7 +1737,12 @@ export const PmQuestionGroundsStep = defineStep({
 export const StartGateRequest = Schema.Struct({ missionId: Schema.String })
 
 /** `Started`: the gate moved to its Team's pickup state; `Left`: it was past Backlog and Triage already. */
-export const GateStarted = Schema.TaggedStruct('Started', { taskId: Schema.String, stateId: Schema.String })
+export const GateStarted = Schema.TaggedStruct('Started', {
+  taskId: Schema.String,
+  /** The state it left; missing from a server before facts. */
+  fromStateId: Schema.optionalKey(Schema.String),
+  stateId: Schema.String
+})
 
 export const GateLeft = Schema.TaggedStruct('Left', { taskId: Schema.String, stateCategory: Schema.String })
 
@@ -1720,8 +1762,13 @@ export const StartGateStep = defineStep({
 /** A Task of the Mission to park in Backlog. */
 export const ParkTaskRequest = Schema.Struct({ taskId: Schema.String, missionId: Schema.String })
 
-/** The Task parked, and the Backlog state it is in now. */
-export const TaskParked = Schema.Struct({ taskId: Schema.String, stateId: Schema.String })
+/** The Task moved, and the state it is in now. */
+export const TaskParked = Schema.Struct({
+  taskId: Schema.String,
+  /** The state it left; missing from a server before facts. */
+  fromStateId: Schema.optionalKey(Schema.String),
+  stateId: Schema.String
+})
 
 export type TaskParked = typeof TaskParked.Type
 
@@ -1839,12 +1886,41 @@ export const FailureStandingStep = defineStep({
   double: () => Effect.succeed({ needed: true })
 })
 
+/** How many more Run Files the Run may keep under its limit; files refused or rejected leave room. */
+export const RunFileRoom = Schema.Struct({ files: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
+
+export type RunFileRoom = typeof RunFileRoom.Type
+
+const defaultRunFileLimit = 200
+
+export const RunFileRoomStep = defineStep({
+  id: 'runFileRoom',
+  kind: 'run_file_room',
+  capability: undefined,
+  request: Schema.Struct({}),
+  result: RunFileRoom,
+  doubleEachRun: shared => {
+    const kept = shared(keptFiles)
+
+    return () => Effect.sync(() => ({ files: Math.max(0, defaultRunFileLimit - kept.size) }))
+  }
+})
+
 export const TaskCriteriaStep = defineStep({
   id: 'taskCriteria',
   kind: 'task_criteria',
   capability: undefined,
   request: Schema.Struct({}),
   result: TaskCriteria,
+  double: () => Effect.succeed({})
+})
+
+export const TaskSplitStep = defineStep({
+  id: 'taskSplit',
+  kind: 'task_split',
+  capability: undefined,
+  request: Schema.Struct({}),
+  result: TaskSplit,
   double: () => Effect.succeed({})
 })
 
@@ -1887,6 +1963,8 @@ export const hostSteps = [
   LiveBranchesStep,
   RecordRevertStep,
   TaskCriteriaStep,
+  RunFileRoomStep,
+  TaskSplitStep,
   ProposalStep,
   ReadEventsStep,
   ListMissionsStep,
@@ -1976,7 +2054,8 @@ export const comment = CommentStep.step
 
 /**
  * Makes a Task for each plan ticket, once per Step, with the plan ticket as its origin and its blockers as
- * TaskDependencies.
+ * TaskDependencies. A ticket's `evidence` links Run Files of this Run to its Task; one that is another Run's, or no
+ * longer available, fails the Step with the code `evidence_unavailable` naming it, and files nothing.
  */
 export const createTasks = CreateTasksStep.step
 
@@ -2149,6 +2228,12 @@ export const liveBranches = LiveBranchesStep.step
 
 /** The Run's Task's acceptance criteria, read when the Step runs, so they show edits a person made since the Run started. */
 export const taskCriteria = (name: string) => TaskCriteriaStep.step(name, {})
+
+/** How many more Run Files the Run may keep, read when the Step runs under its lease; a replay returns the number it read. */
+export const runFileRoom = (name: string) => RunFileRoomStep.step(name, {})
+
+/** Reads what splits did to the Run's Task's acceptance criteria now, with any a person approved since the Run started. */
+export const taskSplit = (name: string) => TaskSplitStep.step(name, {})
 
 /**
  * The Missions of a Vision, or the one Mission, that the Run's Delivery Owner may see, read when the Step runs, with

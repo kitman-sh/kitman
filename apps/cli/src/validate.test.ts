@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
-import { decodeJsonStringSync } from '@kitman/core/json'
+import { decodeJsonStringSync, encodeJsonStringSync } from '@kitman/core/json'
 import * as Effect from 'effect/Effect'
 import { KitBuilder, runEffect } from './commands'
 import { CliError } from './errors'
@@ -21,12 +21,29 @@ const files = (root: string, written: Readonly<Record<string, string>>) =>
     { discard: true }
   )
 
+const web = {
+  up: { command: 'bun run --cwd apps/web dev --port $PORT' },
+  ports: ['PORT'],
+  ready: { module: './tools/surfaces/ready.ts' },
+  address: 'http://localhost:$PORT',
+  prepare: { module: './tools/surfaces/qa-sign-in.ts', secrets: ['QA_PASSWORD'] },
+  capture: { module: '@kitman-sh/capture-agent-browser' },
+  paths: ['apps/web/**', 'packages/ui/**'],
+  guide: 'apps/web/DESIGN.md',
+  variants: {
+    desktop: { width: 1440, height: 900 },
+    phone: { width: 390, height: 844 },
+    dark: { colorScheme: 'dark' }
+  },
+  skills: ['agent-browser']
+}
+
 const extending = {
   'kitman.config.ts': repositoryConfig(
-    "{ extends: ['./shared'], checks: { test: { command: 'go test ./...', directory: 'cmd', secrets: ['TEST_TOKEN'] }, lint: false }, commands: { start: { command: 'go run .', url: 'http://localhost:8080' } } }"
+    "{ extends: ['./shared'], checks: { test: { command: 'go test ./...', directory: 'cmd', secrets: ['TEST_TOKEN'] }, lint: false }, commands: { start: 'go run .' } }"
   ),
   'shared/kitman.config.ts': repositoryConfig(
-    "{ checks: { test: 'make test', lint: 'make lint', vet: 'go vet ./...' }, commands: { seed: 'make seed' }, constraints: ['Keep it small.'] }"
+    `{ surfaces: { web: ${encodeJsonStringSync(web)} }, checks: { test: 'make test', lint: 'make lint', vet: 'go vet ./...' }, commands: { seed: 'make seed' }, constraints: ['Keep it small.'] }`
   )
 }
 
@@ -41,7 +58,7 @@ const validate = (args: readonly string[], checkout?: string) =>
   )
 
 describe('kitman validate', () => {
-  it.live("prints a repository config's checks and commands with the config each comes from", () =>
+  it.live("prints a repository config's checks, commands and surfaces with the config each comes from", () =>
     cliTest(root =>
       Effect.gen(function* () {
         yield* files(root, { ...extending, 'cmd/main.go': 'package main\n' })
@@ -53,7 +70,8 @@ describe('kitman validate', () => {
         expect(output).toContain('test  go test ./...  in cmd, secrets TEST_TOKEN  from kitman.config.ts')
         expect(output).toContain('vet  go vet ./...  from shared/kitman.config.ts')
         expect(output).not.toContain('lint')
-        expect(output).toContain('start  go run .  at http://localhost:8080  from kitman.config.ts')
+        expect(output).toContain('start  go run .  from kitman.config.ts')
+        expect(output).toContain('web  http://localhost:$PORT  from shared/kitman.config.ts')
         expect(output).toContain('seed  make seed  from shared/kitman.config.ts')
         expect(output).toContain('Keep it small.  from shared/kitman.config.ts')
       })
@@ -70,14 +88,16 @@ describe('kitman validate', () => {
           kind: 'repository',
           file: `${root}/kitman.config.ts`,
           profile: {
+            surfaces: { web },
             checks: {
               test: { command: 'go test ./...', directory: 'cmd', secrets: ['TEST_TOKEN'] },
               vet: 'go vet ./...'
             },
-            commands: { start: { command: 'go run .', url: 'http://localhost:8080' }, seed: 'make seed' },
+            commands: { start: 'go run .', seed: 'make seed' },
             constraints: ['Keep it small.']
           },
           sources: {
+            surfaces: { web: 'shared/kitman.config.ts' },
             checks: { test: 'kitman.config.ts', vet: 'shared/kitman.config.ts' },
             commands: { start: 'kitman.config.ts', seed: 'shared/kitman.config.ts' },
             constraints: { 'Keep it small.': 'shared/kitman.config.ts' },

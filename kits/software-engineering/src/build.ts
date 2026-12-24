@@ -8,10 +8,12 @@ import {
   followUp,
   LoopOutcome,
   note,
+  phase,
   runContext,
   splitOff,
   step,
   taskCriteria,
+  taskSplit,
   testsNotRunReasons,
   writeBack
 } from '@kitman-sh/sdk/loop'
@@ -44,7 +46,7 @@ import { landed } from './landed'
 import { opened } from './opened'
 import { caseOf, inCase, listedCases, outOfScopeLines } from './out-of-scope'
 import { rallied, type Unchanged } from './rallied'
-import { reproduced } from './reproduced'
+import { needsProofFromBefore, reproduced } from './reproduced'
 import review from './review'
 import type { ReviewedScope } from './reviewed-scope'
 import shepherd from './shepherd'
@@ -222,6 +224,17 @@ const splitFiled = step('split-filed', {
       )
     )
 })
+
+/** What Kitman filed for the Task since `known`, as a person approved a split at any Step: only criteria not yet moved. */
+const laterSplits = (known: readonly TaskSplitEntry[], now: readonly TaskSplitEntry[]) => {
+  const moved = movedCriteria(known)
+
+  return now.flatMap(entry => {
+    const criteria = entry.criteria.filter(criterion => !moved.has(criterion.trim()))
+
+    return criteria.length === 0 ? [] : [{ ...entry, criteria }]
+  })
+}
 
 /** Files each entry of the approved split. */
 const filedSplits = (
@@ -568,7 +581,7 @@ const outputOf = (
  */
 const build = defineLoop({
   id: 'build',
-  version: '4.4.0',
+  version: '4.7.0',
   title: 'Build',
   intent: 'task',
   reviewsScope: true,
@@ -591,7 +604,8 @@ const build = defineLoop({
     'post_comment',
     'approve_change_request',
     'create_tasks',
-    'call'
+    'call',
+    'ask'
   ],
   calls: (): readonly CalledLoop[] => [review, shepherd, build],
   run: input =>
@@ -605,47 +619,67 @@ const build = defineLoop({
             'Build cannot prove a performance gain; start Hillclimb, which commits a benchmark and keeps only the changes Kitman measures faster'
         })
 
-      yield* writeBack('write-back:started', { milestone: 'started' })
-
       const { words, taskId, outcome, domain } = input
-      const answeredOn = (yield* taskCriteria('criteria:start')).acceptanceCriteria
 
-      const { continuing, target } = yield* startingFrom(input)
+      const { answeredOn, continuing, target } = yield* phase(
+        'Prepare',
+        Effect.gen(function* () {
+          yield* writeBack('write-back:started', { milestone: 'started' })
+
+          const { acceptanceCriteria } = yield* taskCriteria('criteria:start')
+
+          return { answeredOn: acceptanceCriteria, ...(yield* startingFrom(input)) }
+        })
+      )
+
       const cases = listedCases(input.taskOutOfScope)
 
-      const before = yield* reproduced({
-        words,
-        outcome,
-        continuing,
-        ...(domain === undefined ? undefined : { domain })
-      })
+      const reproducingFrom = { words, outcome, continuing, ...(domain === undefined ? undefined : { domain }) }
 
-      const offersSplit =
-        taskId !== undefined &&
-        continuing === undefined &&
-        before._tag !== 'Reproduced' &&
-        input.taskSplit?.length === 0 &&
-        (yield* toldOfSplits(taskId))
+      // Called for every Outcome, as a fork's Layer may prove one of the others.
+      const before = needsProofFromBefore(outcome)
+        ? yield* phase('Reproduce', reproduced(reproducingFrom))
+        : yield* reproduced(reproducingFrom)
+
+      const filesSplits = taskId !== undefined && input.taskSplit !== undefined
 
       const earlierSplits = input.taskSplit ?? []
 
-      const change = yield* implemented({
-        ...(offersSplit ? { offersSplit } : undefined),
-        ...(earlierSplits.length === 0 ? undefined : { taskSplit: earlierSplits }),
-        words,
-        taskId,
-        outcome,
-        ...(domain === undefined ? undefined : { domain }),
-        continuing,
-        ...(cases.length === 0 ? undefined : { cases }),
-        ...(before._tag === 'Reproduced' ? { reproducing: before.check } : undefined),
-        ...(input.planReviewed === true ? { planReviewed: true } : undefined)
-      })
+      const { change, splits: implementedSplits } = yield* phase(
+        'Implement',
+        Effect.gen(function* () {
+          // Kitman files a split when a person approves it, whichever Step asked; splitOff here finds what it filed.
+          const readsSplit = taskId !== undefined && input.taskSplit?.length === 0 && (yield* toldOfSplits(taskId))
+          const offersSplit = readsSplit && continuing === undefined
 
-      const splits = [...earlierSplits, ...(offersSplit ? yield* filedSplits(change.split ?? [], outcome) : [])]
-      const moved = movedCriteria(splits)
+          const made = yield* implemented({
+            ...(offersSplit ? { offersSplit } : undefined),
+            ...(earlierSplits.length === 0 ? undefined : { taskSplit: earlierSplits }),
+            words,
+            taskId,
+            outcome,
+            ...(domain === undefined ? undefined : { domain }),
+            continuing,
+            ...(cases.length === 0 ? undefined : { cases }),
+            ...(before._tag === 'Reproduced' ? { reproducing: before.check } : undefined),
+            ...(input.planReviewed === true ? { planReviewed: true } : undefined)
+          })
+
+          return {
+            change: made,
+            splits: [...earlierSplits, ...(readsSplit ? yield* filedSplits(made.split ?? [], outcome) : [])]
+          }
+        })
+      )
+
+      let splits = implementedSplits
       const unsplit = new Set<string>()
-      const split: Split = { moved, unsplit, asked: new Set((input.taskSplitAsked ?? []).map(item => item.trim())) }
+
+      let split: Split = {
+        moved: movedCriteria(splits),
+        unsplit,
+        asked: new Set((input.taskSplitAsked ?? []).map(item => item.trim()))
+      }
 
       // Every criterion answered or named split that no Task took is answered not met, and only Review settles it.
       const splitAs = (given: readonly CriterionAnswer[]) => {
@@ -654,12 +688,12 @@ const build = defineLoop({
           ...given.flatMap(answer => (answer.status === 'split' ? [answer.criterion] : []))
         ]
 
-        for (const criterion of named) if (!moved.has(criterion.trim())) unsplit.add(criterion.trim())
+        for (const criterion of named) if (!split.moved.has(criterion.trim())) unsplit.add(criterion.trim())
 
         return splitAnswers(given, split)
       }
 
-      const splitOutput = splits.length === 0 ? undefined : { split: splits }
+      const splitOutput = () => (splits.length === 0 ? undefined : { split: splits })
       const firstAnswers = splitAs(change.criteria)
 
       // The implementer re-binds the reproducing check when it renamed or moved the test.
@@ -701,7 +735,7 @@ const build = defineLoop({
           summary: change.summary,
           claims: change.claims,
           criteria: firstAnswers,
-          ...splitOutput,
+          ...splitOutput(),
           revision: head.revision,
           tree: head.tree,
           ...(reverted ? { reverted: true } : undefined)
@@ -747,7 +781,7 @@ const build = defineLoop({
         if (!answeredNow) {
           const stated = answerClaims(answers, cases)
 
-          answers = splitAs((yield* reanswered({ criteria: now, cases })).criteria)
+          answers = splitAs((yield* phase('Implement', reanswered({ criteria: now, cases }))).criteria)
           answersOn = now
           claims = [...claims.filter(claim => !stated.includes(claim)), ...answerClaims(answers, cases)]
         }
@@ -770,6 +804,20 @@ const build = defineLoop({
         last = again
         rounds += again.round
         claims = again.claims
+      }
+
+      // A split a person approved after implement, at a fix Step say, moves its criteria too.
+      const later = filesSplits ? laterSplits(splits, (yield* taskSplit('split:filed')).taskSplit ?? []) : []
+
+      if (later.length > 0) {
+        const stated = answerClaims(answers, cases)
+
+        splits = [...splits, ...later]
+        split = { ...split, moved: movedCriteria(splits) }
+
+        for (const criterion of split.moved.keys()) unsplit.delete(criterion)
+        answers = splitAnswers(answers, split)
+        claims = [...claims.filter(claim => !stated.includes(claim)), ...answerClaims(answers, cases)]
       }
 
       const minors = minorsOf(last.settled, last.outOfScope)
@@ -807,7 +855,7 @@ const build = defineLoop({
 
       let built: Built = {
         ...gate.found,
-        ...splitOutput,
+        ...splitOutput(),
         ...(filed.followUp === undefined ? undefined : { followUp: filed.followUp }),
         ...(approval === undefined ? undefined : { approval })
       }
@@ -815,59 +863,65 @@ const build = defineLoop({
       // Each end's `status` names it in the outline; the Output has none.
       if (input.land === false) return { status: 'left_open', output: outputOf(input, changeRequest, built) }
 
-      for (let rebuilds = 0; built.unsettled.length > 0;) {
-        const decided = yield* standing({
-          changeRequest,
-          unsettled: built.unsettled,
-          revision: built.revision,
-          findings: built.findings,
-          outOfScopeFindings: built.outOfScopeFindings,
-          scope: built.scope,
-          blockingCounts: built.blockingCounts,
-          again: rebuilds < (input.maxRebuilds ?? 1),
-          criteria: built.judgedCriteria,
-          ...(built.followUp === undefined
-            ? undefined
-            : { minorsTask: { taskId: built.followUp.taskId, taskKey: built.followUp.taskKey } }),
-          build: input
+      return yield* phase(
+        'Land',
+        Effect.gen(function* () {
+          for (let rebuilds = 0; built.unsettled.length > 0;) {
+            const decided = yield* standing({
+              changeRequest,
+              unsettled: built.unsettled,
+              revision: built.revision,
+              findings: built.findings,
+              outOfScopeFindings: built.outOfScopeFindings,
+              scope: built.scope,
+              blockingCounts: built.blockingCounts,
+              again: rebuilds < (input.maxRebuilds ?? 1),
+              criteria: built.judgedCriteria,
+              ...(built.followUp === undefined
+                ? undefined
+                : { minorsTask: { taskId: built.followUp.taskId, taskKey: built.followUp.taskKey } }),
+              build: input
+            })
+
+            if (decided._tag === 'TakenOver')
+              return { status: 'taken_over', output: outputOf(input, changeRequest, built) }
+
+            if (decided._tag === 'RebuildUnchanged') return { status: 'nothing_to_do', output: decided.built }
+
+            if (decided.rejudged !== true) rebuilds++
+            const { followUp: rebuiltFollowUp, ...rebuilt } = decided.built
+            const carried = followUpAfter(built.followUp, rebuiltFollowUp)
+
+            built = {
+              ...rebuilt,
+              ...(rebuilt.split === undefined && built.split !== undefined ? { split: built.split } : undefined),
+              ...(carried === undefined ? undefined : { followUp: carried })
+            }
+          }
+
+          const shepherded = yield* landed({
+            changeRequestId: changeRequest.id,
+            notRun: built.notRun,
+            taskId,
+            branch: input.branch,
+            ...ownDeliveryTarget(input)
+          })
+
+          const showTasks =
+            shepherded.status === 'merged' && taskId !== undefined
+              ? yield* shown(changeRequest.url, built, shepherded.revision)
+              : []
+
+          return {
+            status: 'landed',
+            output: {
+              ...outputOf(input, changeRequest, built),
+              landed: shepherded,
+              ...(showTasks.length === 0 ? undefined : { showTasks })
+            }
+          }
         })
-
-        if (decided._tag === 'TakenOver') return { status: 'taken_over', output: outputOf(input, changeRequest, built) }
-
-        if (decided._tag === 'RebuildUnchanged') return { status: 'nothing_to_do', output: decided.built }
-
-        if (decided.rejudged !== true) rebuilds++
-        const { followUp: rebuiltFollowUp, ...rebuilt } = decided.built
-        const carried = followUpAfter(built.followUp, rebuiltFollowUp)
-
-        built = {
-          ...rebuilt,
-          ...(rebuilt.split === undefined && built.split !== undefined ? { split: built.split } : undefined),
-          ...(carried === undefined ? undefined : { followUp: carried })
-        }
-      }
-
-      const shepherded = yield* landed({
-        changeRequestId: changeRequest.id,
-        notRun: built.notRun,
-        taskId,
-        branch: input.branch,
-        ...ownDeliveryTarget(input)
-      })
-
-      const showTasks =
-        shepherded.status === 'merged' && taskId !== undefined
-          ? yield* shown(changeRequest.url, built, shepherded.revision)
-          : []
-
-      return {
-        status: 'landed',
-        output: {
-          ...outputOf(input, changeRequest, built),
-          landed: shepherded,
-          ...(showTasks.length === 0 ? undefined : { showTasks })
-        }
-      }
+      )
     }).pipe(
       Effect.map(end => end.output),
       Effect.tapErrorTag('BuildBlocked', () =>

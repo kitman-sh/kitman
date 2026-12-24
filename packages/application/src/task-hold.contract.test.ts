@@ -3,7 +3,7 @@ import { afterAll, describe, expect, it } from '@effect/vitest'
 import { createId } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
-import { toDate, wallClockMillis } from '@kitman/core/time'
+import { toDate, toIso, wallClockMillis } from '@kitman/core/time'
 import {
   agentHosts,
   agents,
@@ -37,10 +37,11 @@ import {
 } from '@kitman/tasks/application'
 import { MissionId, TaskId, TaskTypeId, TeamKey, UserId, type Actor, type Task } from '@kitman/tasks/domain'
 import { NotificationsPgLive, TasksLive } from '@kitman/tasks/infrastructure'
-import { and, eq, inArray, or } from 'drizzle-orm'
+import { and, eq, inArray, or, sql } from 'drizzle-orm'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
@@ -227,6 +228,7 @@ const workspace = (name: string) =>
             task: task.id,
             loop: 'build',
             ...(input.overrideBlockers === undefined ? undefined : { overrideBlockers: input.overrideBlockers }),
+            ...(input.fresh === undefined ? undefined : { fresh: input.fresh }),
             actor: { actorType: input.actorType ?? 'human', actorId: ada },
             requestedByUserId: ada,
             authorize: () => Effect.void
@@ -258,7 +260,7 @@ const workspace = (name: string) =>
     })
   )
 
-type Over = { readonly overrideBlockers?: boolean }
+type Over = { readonly overrideBlockers?: boolean; readonly fresh?: boolean }
 
 /** A Run of a Loop that may create Tasks, leased to ada's personal Runner as its program would hold it. */
 const programLease = (workspaceId: string, teamId: string, ada: UserId) =>
@@ -735,9 +737,9 @@ contract('holding blocked Tasks on Postgres', () => {
         { actorType: 'human', actorId: ada, metadata: { taskId: held.id, blockers: [{ key: blocker.key }] } }
       ])
 
-      // The edge stays: nothing is waived.
+      // The edge stays: nothing is waived. A plain start would return the Build the override started.
       expect(yield* run(waitingOn(workspaceId, held))).toBeUndefined()
-      expect(yield* refusal(start(held))).toMatchObject({ code: 'task_blocked' })
+      expect(yield* refusal(start(held, { fresh: true }))).toMatchObject({ code: 'task_blocked' })
     })
   )
 
@@ -1534,6 +1536,372 @@ contract('holding blocked Tasks on Postgres', () => {
       expect(yield* run(runsOf(climb))).toMatchObject([{ loopId: 'hillclimb', status: 'running' }])
     })
   )
+
+  it.effect(
+    'holds every ticket of a call with hold in Backlog, related, in a Team whose default state starts a Build',
+    () =>
+      Effect.gen(function* () {
+        const { workspaceId, ada, team, as, runsOf, asked, stateNamed, automaticStarts } = yield* workspace('Hold all')
+
+        yield* run(
+          Effect.flatMap(TeamCommands, commands =>
+            commands.setDefaultState({
+              workspaceId,
+              teamId: team.id,
+              stateId: stateNamed('Ready for agents'),
+              actor: as(ada)
+            })
+          ).pipe(Effect.orDie)
+        )
+
+        const { lease } = yield* run(programLease(workspaceId, team.id, ada))
+
+        const filed = yield* run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.createPlanTasks(
+              lease,
+              [
+                { key: 'api', title: 'Add the API', body: '', acceptanceCriteria: [], blockedBy: [] },
+                { key: 'web', title: 'Add the page', body: '', acceptanceCriteria: [], blockedBy: ['api'] }
+              ],
+              undefined,
+              { hold: true }
+            )
+          )
+        )
+
+        const views = yield* run(
+          Effect.flatMap(TaskQueries, queries =>
+            Effect.forEach(filed, ticket => queries.get({ workspaceId, ref: TaskId.make(ticket.taskId) }))
+          ).pipe(Effect.orDie)
+        )
+
+        expect(views.map(view => view.state.id)).toEqual([stateNamed('Backlog'), stateNamed('Backlog')])
+
+        for (const view of views) {
+          expect(yield* run(runsOf({ id: TaskId.make(view.id) }))).toEqual([])
+          expect(yield* run(asked({ id: TaskId.make(view.id) }))).toEqual([])
+        }
+
+        expect(yield* run(automaticStarts)).toEqual([])
+      })
+  )
+
+  it.effect('holds a held ticket in the first Backlog state agents do not pick up from, not in Triage', () =>
+    Effect.gen(function* () {
+      const { workspaceId, ada, team, as, runsOf, stateNamed, automaticStarts } = yield* workspace('Parked')
+
+      const parked = yield* run(
+        Effect.flatMap(TeamCommands, commands =>
+          Effect.gen(function* () {
+            yield* commands.setDefaultState({
+              workspaceId,
+              teamId: team.id,
+              stateId: stateNamed('Todo'),
+              actor: as(ada)
+            })
+            yield* commands.updateState({
+              workspaceId,
+              teamId: team.id,
+              stateId: stateNamed('Backlog'),
+              agentPickup: true,
+              actor: as(ada)
+            })
+
+            const added = yield* commands.addState({
+              workspaceId,
+              teamId: team.id,
+              name: 'Parked',
+              category: 'backlog',
+              color: '#94a3b8',
+              actor: as(ada)
+            })
+
+            const state = added.states.find(each => each.name === 'Parked')
+
+            return state === undefined ? yield* Effect.die('Parked was not added') : state.id
+          })
+        ).pipe(Effect.orDie)
+      )
+
+      const { lease } = yield* run(programLease(workspaceId, team.id, ada))
+
+      const filed = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.createPlanTasks(lease, [
+            { key: 'api', title: 'Add the API', body: '', acceptanceCriteria: [], blockedBy: [], hold: true },
+            { key: 'web', title: 'Add the page', body: '', acceptanceCriteria: [], blockedBy: [] }
+          ])
+        )
+      )
+
+      const [api, web] = yield* run(
+        Effect.flatMap(TaskQueries, queries =>
+          Effect.forEach(filed, ticket => queries.get({ workspaceId, ref: TaskId.make(ticket.taskId) }))
+        ).pipe(Effect.orDie)
+      )
+
+      expect(api?.state.id).toBe(parked)
+      expect(web?.state.id).toBe(stateNamed('Todo'))
+      expect(yield* run(runsOf({ id: TaskId.make(api?.id ?? '') }))).toEqual([])
+      expect(yield* run(automaticStarts)).toEqual([])
+    })
+  )
+
+  it.effect('refuses held tickets, filing nothing, in a Team whose every Backlog state agents pick up from', () =>
+    Effect.gen(function* () {
+      const { workspaceId, ada, team, as, stateNamed } = yield* workspace('Unholding')
+
+      yield* run(
+        Effect.flatMap(TeamCommands, commands =>
+          commands.updateState({
+            workspaceId,
+            teamId: team.id,
+            stateId: stateNamed('Backlog'),
+            agentPickup: true,
+            actor: as(ada)
+          })
+        ).pipe(Effect.orDie)
+      )
+
+      const { lease, runId } = yield* run(programLease(workspaceId, team.id, ada))
+      const api = { key: 'api', title: 'Add the API', body: '', acceptanceCriteria: [], blockedBy: [] }
+
+      for (const [tickets, options] of [
+        [[api, { key: 'web', title: 'Add the page', body: '', acceptanceCriteria: [], blockedBy: [], hold: true }], {}],
+        [[api], { hold: true }]
+      ] as const) {
+        const refused = yield* refusal(
+          Effect.flatMap(ProgramRunStore, store => store.createPlanTasks(lease, tickets, undefined, options))
+        )
+
+        expect(refused).toMatchObject({ code: 'team_cannot_hold_tickets' })
+        expect(refused?.message).toBe(
+          `Team ${team.id} has no Backlog state with agent pickup off to hold held tickets in: add a Backlog state with agent pickup off`
+        )
+      }
+
+      const filed = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({ id: tasks.id })
+            .from(tasks)
+            .where(and(eq(tasks.workspaceId, workspaceId), sql`${tasks.originJson} ->> 'runId' = ${runId}`))
+        )
+      )
+
+      expect(filed).toEqual([])
+    })
+  )
+
+  it.effect(
+    'holds the tickets of a scheduled Run in Backlog, past Triage and its rules, while unheld ones meet them',
+    () =>
+      Effect.gen(function* () {
+        const { workspaceId, ada, team, runsOf, stateNamed } = yield* workspace('Scheduled hold')
+        const ready = stateNamed('Ready for agents')
+
+        yield* run(
+          Effect.flatMap(TriageRules, rules =>
+            rules.create({
+              actor: { type: 'system', id: 'contract-test' },
+              workspaceId,
+              teamId: team.id,
+              rule: {
+                name: 'Accept everything unattended',
+                enabled: true,
+                match: 'all',
+                conditions: [{ field: 'creatorIsMember', negate: true }],
+                actions: [{ kind: 'accept', stateId: ready }]
+              }
+            })
+          ).pipe(Effect.orDie)
+        )
+
+        const { lease, runId } = yield* run(programLease(workspaceId, team.id, ada))
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(runs)
+              .set({
+                triggerJson: {
+                  event: 'schedule.fired',
+                  eventId: createId(),
+                  occurredAt: toIso(wallClockMillis()),
+                  metadata: { requestedByUserId: ada }
+                }
+              })
+              .where(eq(runs.id, runId))
+          )
+        )
+
+        const ticket = (key: string, hold?: boolean) => ({
+          key,
+          title: key,
+          body: '',
+          acceptanceCriteria: [],
+          blockedBy: [],
+          ...(hold === undefined ? undefined : { hold })
+        })
+
+        const file = (tickets: readonly ReturnType<typeof ticket>[], options: { readonly hold?: boolean } = {}) =>
+          run(Effect.flatMap(ProgramRunStore, store => store.createPlanTasks(lease, tickets, undefined, options)))
+
+        const filed = [
+          ...(yield* file([ticket('held', true), ticket('open')])),
+          ...(yield* file([ticket('all', false)], { hold: true }))
+        ]
+
+        const stateOf = new Map(
+          yield* run(
+            Effect.flatMap(TaskQueries, queries =>
+              Effect.forEach(filed, each =>
+                Effect.map(
+                  queries.get({ workspaceId, ref: TaskId.make(each.taskId) }),
+                  view => [each.key, view] as const
+                )
+              )
+            ).pipe(Effect.orDie)
+          )
+        )
+
+        expect(stateOf.get('held')?.state.id).toBe(stateNamed('Backlog'))
+        expect(stateOf.get('all')?.state.id).toBe(stateNamed('Backlog'))
+        expect(stateOf.get('open')?.state.id).toBe(ready)
+
+        for (const key of ['held', 'all'])
+          expect(yield* run(runsOf({ id: TaskId.make(stateOf.get(key)?.id ?? '') }))).toEqual([])
+      })
+  )
+
+  it.effect('holds a non-member’s tickets in a named Team’s Backlog, while an unheld one goes to its Triage', () =>
+    Effect.gen(function* () {
+      const { workspaceId, ada, bob, team, as } = yield* workspace('Outsider hold')
+
+      const other = yield* run(
+        Effect.flatMap(TeamCommands, teams =>
+          teams.create({ workspaceId, name: 'Elsewhere', creator: bob, actor: as(bob) })
+        ).pipe(Effect.orDie)
+      )
+
+      const otherState = (name: string) => other.states.find(state => state.name === name)?.id
+      const { lease } = yield* run(programLease(workspaceId, team.id, ada))
+      const ticket = { body: '', acceptanceCriteria: [], blockedBy: [] }
+
+      const filed = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.createPlanTasks(
+            lease,
+            [
+              { ...ticket, key: 'held', title: 'Held', hold: true },
+              { ...ticket, key: 'open', title: 'Open' }
+            ],
+            undefined,
+            { teamId: other.id }
+          )
+        )
+      )
+
+      const [held, open] = yield* run(
+        Effect.flatMap(TaskQueries, queries =>
+          Effect.forEach(filed, each => queries.get({ workspaceId, ref: TaskId.make(each.taskId) }))
+        ).pipe(Effect.orDie)
+      )
+
+      expect(held?.state.id).toBe(otherState('Backlog'))
+      expect(open?.state.id).toBe(otherState('Triage'))
+    })
+  )
+
+  it.effect(
+    'refuses held tickets once a workflow edit in flight turns pickup on in the only Backlog state',
+    () =>
+      Effect.gen(function* () {
+        const { workspaceId, ada, team, as, stateNamed } = yield* workspace('Edit in flight')
+        const { lease, runId } = yield* run(programLease(workspaceId, team.id, ada))
+        const edited = yield* Deferred.make<number>()
+        const filed = yield* Deferred.make<void>()
+
+        const edit = Effect.promise(() =>
+          eventless.runPromise(
+            Effect.flatMap(PgClient.PgClient, sql =>
+              sql.withTransaction(
+                Effect.gen(function* () {
+                  const [{ pid } = { pid: 0 }] = yield* sql<{ readonly pid: number }>`SELECT pg_backend_pid() AS pid`
+
+                  yield* Effect.flatMap(TeamCommands, commands =>
+                    commands.updateState({
+                      workspaceId,
+                      teamId: team.id,
+                      stateId: stateNamed('Backlog'),
+                      agentPickup: true,
+                      actor: as(ada)
+                    })
+                  )
+                  yield* Deferred.succeed(edited, pid)
+                  yield* Deferred.await(filed)
+                })
+              )
+            ).pipe(Effect.orDie)
+          )
+        )
+
+        const fileWhileEditing = Effect.gen(function* () {
+          const holder = yield* Deferred.await(edited)
+
+          const filing = yield* Effect.forkChild(
+            refusal(
+              Effect.flatMap(ProgramRunStore, store =>
+                store.createPlanTasks(
+                  lease,
+                  [{ key: 'api', title: 'Add the API', body: '', acceptanceCriteria: [], blockedBy: [] }],
+                  undefined,
+                  { hold: true }
+                )
+              )
+            )
+          )
+
+          yield* run(
+            Effect.flatMap(
+              PgClient.PgClient,
+              sql =>
+                sql<{ readonly waiting: number }>`
+                  SELECT count(*)::int AS waiting FROM pg_stat_activity
+                  WHERE ${holder}::int = ANY(pg_blocking_pids(pid))`
+            ).pipe(
+              Effect.orDie,
+              Effect.repeat({
+                until: rows => (rows[0]?.waiting ?? 0) > 0,
+                schedule: Schedule.spaced('10 millis'),
+                times: 500
+              })
+            )
+          )
+          yield* Deferred.succeed(filed, undefined)
+
+          return yield* Fiber.join(filing)
+        })
+
+        const [, refused] = yield* Effect.all([edit, fileWhileEditing], { concurrency: 'unbounded' })
+
+        expect(refused).toMatchObject({ code: 'team_cannot_hold_tickets' })
+
+        const made = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({ id: tasks.id })
+              .from(tasks)
+              .where(and(eq(tasks.workspaceId, workspaceId), sql`${tasks.originJson} ->> 'runId' = ${runId}`))
+          )
+        )
+
+        expect(made).toEqual([])
+      }),
+    30_000
+  )
+
   it.effect("files the gate ticket held in Backlog as the Mission's gate, blocked by every other ticket, once", () =>
     Effect.gen(function* () {
       const { workspaceId, ada, team, as, runsOf, stateNamed } = yield* workspace('Gated')

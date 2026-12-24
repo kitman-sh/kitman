@@ -9,6 +9,7 @@ import type {
   ScheduleVersion
 } from '@kitman/core'
 import { teams } from './better-auth'
+import { repoBindings } from './kitman'
 
 export const scheduleVersions = pgTable(
   'schedule_versions',
@@ -19,6 +20,8 @@ export const scheduleVersions = pgTable(
     teamId: text('team_id').references(() => teams.id, { onDelete: 'restrict' }),
     /** The Loop's id; nullable only for versions created before Loop binding existed. */
     loopId: text('loop_id'),
+    /** The repository its Runs work in, for a Loop's Schedule turned on for one Team and repository. */
+    repoBindingId: text('repo_binding_id').references(() => repoBindings.id, { onDelete: 'restrict' }),
     version: integer('version').notNull(),
     name: text('name'),
     status: text('status').$type<ScheduleVersion['status']>().notNull(),

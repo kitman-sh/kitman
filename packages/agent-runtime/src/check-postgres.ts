@@ -1,10 +1,12 @@
 import * as Data from 'effect/Data'
+import type * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Schedule from 'effect/Schedule'
 import type * as Scope from 'effect/Scope'
 import type { ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
 import { loopbackSocketForwarder, srtLoopbackTunnel } from './loopback-tunnel'
+import { processIdentity, processState } from './process-identity'
 import { type CgroupParent, cgroupParentArgs } from './runner-slice'
 
 /** CI's service: pgvector on PostgreSQL 16, pinned by digest. */
@@ -20,6 +22,9 @@ export const checkPostgresAlias = 'kitman-postgres'
 const CheckPostgresLabel = 'kitman.check-postgres'
 
 const CheckPostgresReplicaLabel = 'kitman.check-postgres-replica'
+
+/** The process whose scope removes the container, as `processIdentity` names it. */
+const CheckPostgresProcessLabel = 'kitman.check-postgres-process'
 
 /** The check Postgres containers of `runnerId` whose Replica is not in `live`, from `docker ps`'s `<id> <replica>` lines. */
 export const orphanedCheckPostgres = (listing: string, live: ReadonlySet<string>) =>
@@ -51,7 +56,52 @@ export const liveReplicaIds = (
     )
   ])
 
-/** Removes the check Postgres containers this Runner's stopped Replicas left behind; without docker, none. */
+const removeContainers = (ids: readonly string[]) =>
+  ids.length === 0
+    ? Effect.void
+    : runCommand('docker', ['rm', '--force', '--volumes', ...ids], { timeout: '30 seconds' })
+
+/** The check Postgres containers that name their process, each with that process's state. */
+const checkPostgresProcesses = Effect.gen(function* () {
+  const listing = yield* runCommand(
+    'docker',
+    [
+      'ps',
+      '--all',
+      '--filter',
+      `label=${CheckPostgresProcessLabel}`,
+      '--format',
+      `{{.ID}} {{.Label "${CheckPostgresProcessLabel}"}}`
+    ],
+    { timeout: '10 seconds' }
+  )
+
+  return yield* Effect.forEach(
+    listing.split('\n').flatMap(line => {
+      const [id, identity] = line.trim().split(/\s+/)
+
+      return id === undefined || identity === undefined ? [] : [{ id, identity }]
+    }),
+    ({ id, identity }) => Effect.map(processState(identity), state => ({ id, state }))
+  )
+})
+
+/**
+ * Removes the check Postgres containers whose process is gone, whoever started them, as a killed `kitman verify run`
+ * leaves its own; without docker, none.
+ */
+export const removeAbandonedCheckPostgres = checkPostgresProcesses.pipe(
+  Effect.flatMap(containers => removeContainers(containers.flatMap(({ id, state }) => (state === 'gone' ? [id] : [])))),
+  Effect.ignore
+)
+
+export const removeAbandonedCheckPostgresEvery = (interval: Duration.Input) =>
+  removeAbandonedCheckPostgres.pipe(Effect.andThen(Effect.sleep(interval)), Effect.forever)
+
+/**
+ * Removes the check Postgres containers this Runner's stopped Replicas left behind, except one whose process still runs
+ * here; without docker, none.
+ */
 export const removeCheckPostgres = (runnerId: string, liveReplicas: ReadonlySet<string>) =>
   Effect.gen(function* () {
     const ids = orphanedCheckPostgres(
@@ -70,7 +120,13 @@ export const removeCheckPostgres = (runnerId: string, liveReplicas: ReadonlySet<
       liveReplicas
     )
 
-    if (ids.length > 0) yield* runCommand('docker', ['rm', '--force', '--volumes', ...ids], { timeout: '30 seconds' })
+    if (ids.length === 0) return
+
+    const running = new Set(
+      (yield* checkPostgresProcesses).flatMap(({ id, state }) => (state === 'running' ? [id] : []))
+    )
+
+    yield* removeContainers(ids.filter(id => !running.has(id)))
   }).pipe(Effect.ignore)
 
 /**
@@ -115,12 +171,16 @@ export const publishedPort = (output: string) => {
   return Number.isInteger(port) && port > 0 ? port : undefined
 }
 
-/** The docker CLI's Postgres, published on 127.0.0.1 only, as CI configures its service, run in `cgroupParent`. */
+/**
+ * The docker CLI's Postgres, published on 127.0.0.1 only, as CI configures its service, run in `cgroupParent`. Each
+ * start also removes what killed processes left.
+ */
 export const dockerCheckPostgres =
   (runnerId: string, replicaId: string, options: { readonly cgroupParent?: CgroupParent } = {}): StartCheckPostgres =>
   id =>
     Effect.gen(function* () {
       const cgroupParent = options.cgroupParent === undefined ? undefined : yield* options.cgroupParent
+      const owner = yield* processIdentity(process.pid)
       const superuser = 'postgres'
       const superuserPassword = randomHex()
       const user = 'kitman'
@@ -145,6 +205,7 @@ export const dockerCheckPostgres =
             `${CheckPostgresLabel}=${runnerId}`,
             '--label',
             `${CheckPostgresReplicaLabel}=${replicaId}`,
+            ...(owner === undefined ? [] : ['--label', `${CheckPostgresProcessLabel}=${owner}`]),
             '--publish',
             `127.0.0.1::${checkPostgresSandboxPort}`,
             '--env',
@@ -175,6 +236,8 @@ export const dockerCheckPostgres =
             )
           )
       )
+
+      yield* removeAbandonedCheckPostgres
 
       const hostPort = publishedPort(yield* docker(['port', container, `${checkPostgresSandboxPort}/tcp`]))
 

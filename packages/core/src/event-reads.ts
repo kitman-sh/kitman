@@ -93,6 +93,14 @@ const readableEventTypes = {
   [questionSettledEvent]: { subjects: [{ kind: 'run', key: 'runId' }] }
 } satisfies Record<string, ReadableEventType>
 
+export type ReadableEventTypeName = keyof typeof readableEventTypes
+
+/** Every Event type a Loop, or a Mission's activity, may read. */
+// SAFETY: the keys of a constant object literal are exactly its own.
+export const readableEventTypeNames = Object.keys(readableEventTypes) as readonly ReadableEventTypeName[]
+
+export const isReadableEventType = (type: string): type is ReadableEventTypeName => registry.has(type)
+
 const registry = new Map<string, ReadableEventType>(Object.entries(readableEventTypes))
 
 /** How a readable Event type is checked against its reader, or nothing for a type no reader is registered for. */

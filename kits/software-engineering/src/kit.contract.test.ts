@@ -163,10 +163,17 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
     expect(releaser).toMatchObject({ role: 'releaser', domain: 'devops', effort: 'medium' })
     expect(climber).toMatchObject({ role: 'implementer', domain: 'performance', effort: 'high' })
 
-    for (const reviewer of ['reviewer', 'code-reviewer', 'quality-reviewer', 'plan-reviewer']) {
+    expect(await resolvedAgent('pm')).toMatchObject({ role: 'pm', effort: 'high' })
+
+    for (const [reviewer, role] of [
+      ['reviewer', 'reviewer'],
+      ['code-reviewer', 'reviewer'],
+      ['quality-reviewer', 'reviewer'],
+      ['plan-reviewer', 'plan-reviewer']
+    ] as const) {
       const resolved = await resolvedAgent(reviewer)
 
-      expect(resolved).toMatchObject({ role: 'reviewer', effort: 'high' })
+      expect(resolved).toMatchObject({ role, effort: 'high' })
       expect(resolved?.harness).toBeUndefined()
       expect(resolved?.fallbacks).toBeUndefined()
     }
@@ -232,7 +239,8 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
     expect((await detail('hindsight'))?.schedule).toEqual({
       rule: { frequency: 'weekly', daysOfWeek: [1], hour: 9, minute: 0 },
       timezone: 'UTC',
-      on: false
+      on: false,
+      optIns: []
     })
     expect(await detail('mission-update')).toMatchObject({
       id: 'mission-update',

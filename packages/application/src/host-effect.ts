@@ -7,6 +7,9 @@ import {
   GitLabDeliveryError,
   type RequestDigestInput,
   runActorId,
+  surfaceDefinitionDigest,
+  type SurfaceDefinition,
+  type SurfaceRef,
   tagVersion
 } from '@kitman/core'
 import * as RuntimeType from '@kitman/core/runtime-type'
@@ -35,7 +38,13 @@ import {
   type RunChangeRequestInput,
   type RunRelease
 } from './forge-errors'
-import { fullRevision, type BranchChangeRequestTarget, type OwnChangeRequest } from './program-run/forge-effects'
+import {
+  fullRevision,
+  type BranchChangeRequestTarget,
+  type IntegrationTarget,
+  type OwnChangeRequest
+} from './program-run/forge-effects'
+import { surfaceRefused } from './program-run/surfaces'
 import {
   ProgramRunStore,
   type ChangeRequestRepository,
@@ -529,6 +538,13 @@ export class HostEffects extends Context.Service<
       { readonly approved: true; readonly reviewId: string } | { readonly approved: false; readonly reason: string },
       Error
     >
+    /**
+     * The approved definition of a Surface an agent Step was given, under that Step's lease. Refused, with a
+     * `SurfaceRefusal` as its code, unless the reference is of the Run's repository, its `baseCommit` is on the Run's
+     * target branch, and its digest is the approved definition's. A Run without the `surfaces` capability is refused with
+     * `capability_denied`.
+     */
+    readonly approvedSurface: (lease: ProgramLease, ref: SurfaceRef) => Effect.Effect<SurfaceDefinition, Error>
     /** Notes once on an open ChangeRequest on the Run's repository why it is closed, then closes it. */
     readonly closeChangeRequest: (
       lease: ProgramLease,
@@ -602,6 +618,48 @@ const failureOf = <E>(cause: Cause.Cause<E>) => {
 const messageOf = (error: Error) => error.message.slice(0, 500)
 
 /**
+ * Settles an effect the forge refused as applied when its lookup finds it made anyway: `applied` then, `unread` when
+ * the lookup itself failed, and `absent` otherwise, leaving it unknown.
+ */
+const confirmedAfterRefusal = (
+  ledger: ExternalEffectLedgerValue,
+  effect: ExternalEffect,
+  input: {
+    readonly ownerId: string
+    readonly now: string
+    readonly lookup: Effect.Effect<{ readonly id: string } | null, Error>
+  }
+) =>
+  Effect.gen(function* () {
+    const looked = yield* Effect.exit(input.lookup)
+
+    if (Exit.isFailure(looked)) return 'unread' as const
+    const found = looked.value
+
+    if (found === null) return 'absent' as const
+
+    const unknown = yield* ledger.getEffect(effect.id)
+
+    const reservation = yield* ledger.beginEffectReconciliation({
+      effectId: effect.id,
+      ownerId: input.ownerId,
+      now: input.now,
+      leaseDurationSeconds: 30
+    })
+
+    const reconciled = yield* settleReconciledExternalEffect(ledger, {
+      effect: unknown,
+      reservation,
+      now: input.now,
+      classification: 'found_same',
+      observation: found,
+      safeData: { id: found.id }
+    })
+
+    return reconciled.disposition === 'reconciled_applied' ? ('applied' as const) : ('absent' as const)
+  }).pipe(Effect.orElseSucceed(() => 'absent' as const))
+
+/**
  * Drives one effect through the ledger. An applied effect is not made again, and one whose outcome is unknown is
  * looked up by its marker before it is retried.
  */
@@ -613,6 +671,8 @@ const throughLedger = (
     readonly now: string
     readonly execute: Effect.Effect<{ readonly id: string }, Error>
     readonly lookup: Effect.Effect<{ readonly id: string } | null, Error>
+    /** The forge can refuse a write it made, as GitLab answers 403 or 405 to a merge that landed. */
+    readonly lookupRefused?: boolean
   }
 ): Effect.Effect<Performed, Error> =>
   Effect.gen(function* () {
@@ -692,7 +752,13 @@ const throughLedger = (
         safeData: { message }
       })
 
-      return rejection(error) ? { rejected: message } : { unknown: message, recorded: true }
+      if (!rejection(error)) return { unknown: message, recorded: true }
+
+      const confirmed = input.lookupRefused === true ? yield* confirmedAfterRefusal(ledger, effect, input) : 'absent'
+
+      if (confirmed === 'applied') return 'applied'
+
+      return confirmed === 'unread' ? { unknown: message, recorded: true } : { rejected: message }
     }
 
     yield* settleExecutedExternalEffect(ledger, {
@@ -879,6 +945,19 @@ const ensureLayered = (
     for (const made of chain.slice(missingFrom)) head = yield* writer.ensureBranch(made)
 
     return head
+  })
+
+/**
+ * The name a Run's integration branch takes the first time: its usual name unless another Run made a branch of that
+ * name, which may hold another base and other work.
+ */
+const ownIntegrationBranch = (writer: RunChangeRequests, target: IntegrationTarget) =>
+  Effect.gen(function* () {
+    if (target.held === 'kept') return target.sourceBranch
+
+    if (target.held === 'taken') return target.ownBranch
+
+    return (yield* writer.branchHead({ branch: target.sourceBranch })) === null ? target.sourceBranch : target.ownBranch
   })
 
 /** How long a Step waits on the forge to find whether a head is an approved revision, before leaving it to a Review. */
@@ -1273,7 +1352,8 @@ export const HostEffectsLive = Layer.effect(
               return { id: merged.status === 'merged' ? merged.revision : merged.status }
             }
           ),
-          lookup: Effect.map(writer.findMerge({ number }), found => (found === null ? null : { id: found.revision }))
+          lookup: Effect.map(writer.findMerge({ number }), found => (found === null ? null : { id: found.revision })),
+          lookupRefused: true
         })
 
         if (performed !== 'applied')
@@ -1430,16 +1510,37 @@ export const HostEffectsLive = Layer.effect(
           const target = yield* programs.integrationTarget(lease, repoBindingId, base)
           const writer = yield* forges.changeRequests(target.repository)
 
-          const head = yield* ensureLayered(writer, [
-            ...(target.madeFirst ?? []),
-            { branch: target.sourceBranch, from: target.targetBranch }
-          ])
+          const made = (branch: string) =>
+            ensureLayered(writer, [...(target.madeFirst ?? []), { branch, from: target.targetBranch }])
+
+          if (!('held' in target) || target.held === 'recorded') {
+            const head = yield* made(target.sourceBranch)
+
+            return {
+              repoBindingId: target.repository.repoBindingId,
+              branch: target.sourceBranch,
+              revision: head.revision,
+              created: head.created
+            }
+          }
+
+          const branch = yield* ownIntegrationBranch(writer, target)
+          const head = yield* made(branch)
+
+          const recorded = yield* programs.recordIntegrationBranch(lease, {
+            repoBindingId: target.repository.repoBindingId,
+            branch,
+            baseBranch: target.targetBranch,
+            baseRevision: head.created ? head.revision : null
+          })
+
+          const kept = recorded === branch ? head : yield* made(recorded)
 
           return {
             repoBindingId: target.repository.repoBindingId,
-            branch: target.sourceBranch,
-            revision: head.revision,
-            created: head.created
+            branch: recorded,
+            revision: kept.revision,
+            created: kept.created
           }
         }),
       branch: (lease, request) =>
@@ -1656,6 +1757,43 @@ export const HostEffectsLive = Layer.effect(
           })
 
           return { approved: true, reviewId: recorded.reviewId } as const
+        }),
+      approvedSurface: (lease, ref) =>
+        Effect.gen(function* () {
+          const { repository, branches, definition } = yield* programs.surfaceStanding(lease, ref)
+          const forge = yield* forges.changeRequests(repository)
+
+          let target: { readonly branch: string; readonly head: string } | undefined
+
+          for (const branch of branches) {
+            const head = yield* forge.branchHead({ branch })
+
+            if (head === null) continue
+            target = { branch, head }
+            break
+          }
+
+          if (target === undefined || !(yield* forge.contains({ revision: target.head, ancestor: ref.baseCommit })))
+            return yield* surfaceRefused(
+              'SurfaceCommitRefused',
+              `Surface ${ref.name} was read at ${ref.baseCommit}, which is not on the target branch ${target?.branch ?? branches.join(' or ')}`
+            )
+
+          if (definition === undefined)
+            return yield* surfaceRefused(
+              'SurfaceNotDescribed',
+              `No \`surfaces\` Step of this Run read a Surface ${ref.name} at ${ref.baseCommit}`
+            )
+
+          const approved = surfaceDefinitionDigest(definition)
+
+          if (approved !== ref.definitionDigest)
+            return yield* surfaceRefused(
+              'SurfaceDefinitionMismatch',
+              `Surface ${ref.name} is referred to with the definition ${ref.definitionDigest}, and the one approved at ${ref.baseCommit} is ${approved}`
+            )
+
+          return definition
         }),
       closeChangeRequest: (lease, { step, number, head, note }) =>
         Effect.gen(function* () {

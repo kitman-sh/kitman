@@ -172,6 +172,27 @@ export const RunFileList = Schema.Union([
 
 export type RunFileList = typeof RunFileList.Type
 
+/** A Run File a Task keeps as evidence, with the Run that made it and filed the Task. */
+export const TaskEvidenceFile = Schema.Struct({
+  id: Schema.String,
+  runId: Schema.String,
+  name: Schema.String,
+  caption: Schema.optionalKey(Schema.String),
+  contentType: Schema.String,
+  kind: Schema.Literals(RunFileKinds),
+  status: Schema.Literals(RunFileStatuses)
+})
+
+export type TaskEvidenceFile = typeof TaskEvidenceFile.Type
+
+/** Without access to the filing Run's Transcript, only how many files the Task keeps as evidence. */
+export const TaskEvidence = Schema.Union([
+  Schema.Struct({ files: Schema.Array(TaskEvidenceFile) }),
+  Schema.Struct({ count: Schema.Int })
+])
+
+export type TaskEvidence = typeof TaskEvidence.Type
+
 export const RunFileUrlsRequest = Schema.Struct({
   ids: Schema.Array(Id).check(Schema.isMinLength(1), Schema.isMaxLength(200)),
   use: Schema.Literals(['view', 'download'])
@@ -306,6 +327,11 @@ export const StepRunFileRequest = Schema.Struct({
 })
 
 export const RunFileSlotted = Schema.Struct({ file: RunFileRecord, upload: Schema.optionalKey(RunFileUpload) })
+
+/** A Run File a Step's agent reads, and where it downloads it as stored. */
+export const StepRunFile = Schema.Struct({ file: RunFileView, url: Schema.String, expiresAt: Timestamp })
+
+export type StepRunFile = typeof StepRunFile.Type
 
 export const RunFileSearchModes = ['text', 'regex'] as const
 

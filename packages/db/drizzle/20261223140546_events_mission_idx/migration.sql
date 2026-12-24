@@ -1,0 +1,1 @@
+CREATE INDEX "events_mission_idx" ON "events" ("workspace_id",("correlation_json"->>'missionId'),"sequence") WHERE ("correlation_json"->>'missionId') IS NOT NULL;

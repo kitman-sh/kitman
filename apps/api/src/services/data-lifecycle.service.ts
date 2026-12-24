@@ -53,6 +53,8 @@ import {
   disposalResidueRef,
   lifecycleActorFields,
   markScopeForDisposal,
+  recordRunDisplays,
+  replicaEnded,
   type DataLifecycleMetadata,
   type LifecycleActor
 } from '@kitman/application'
@@ -636,6 +638,7 @@ function containExecution(
         .update(runs)
         .set({ status: 'canceled', completedAt: now, updatedAt: now })
         .where(and(inArray(runs.id, allRunIds), sql`${runs.status} IN ('pending', 'running', 'blocked')`))
+      yield* recordRunDisplays(tx, allRunIds, now)
     }
 
     const attemptScope = [eq(stepAttempts.workspaceId, row.workspaceId)]
@@ -904,7 +907,7 @@ function containSubject(
         yield* tx.update(runners).set({ status: 'disabled', updatedAt: now }).where(eq(runners.id, runner.id))
         yield* tx
           .update(runnerReplicas)
-          .set({ drainState: 'draining', status: 'disabled', updatedAt: now })
+          .set({ drainState: 'draining', status: 'disabled', ...replicaEnded(now), updatedAt: now })
           .where(and(eq(runnerReplicas.runnerId, runner.id), eq(runnerReplicas.workspaceId, row.workspaceId)))
 
         stepAttemptIds.push(...attempts.map(attempt => attempt.id))
@@ -974,7 +977,7 @@ function containSubject(
           runner === undefined || runnerIsLost(runner.lastHeartbeatAt, now) || replicaIsLost(replica, now)
         yield* tx
           .update(runnerReplicas)
-          .set({ drainState: 'draining', status: 'disabled', updatedAt: now })
+          .set({ drainState: 'draining', status: 'disabled', ...replicaEnded(now), updatedAt: now })
           .where(and(eq(runnerReplicas.id, replica.id), eq(runnerReplicas.workspaceId, row.workspaceId)))
 
         stepAttemptIds.push(...attempts.map(attempt => attempt.id))
@@ -1029,7 +1032,7 @@ function containSubject(
             .where(eq(runners.workspaceId, row.workspaceId))
           yield* tx
             .update(runnerReplicas)
-            .set({ drainState: 'draining', status: 'disabled', updatedAt: now })
+            .set({ drainState: 'draining', status: 'disabled', ...replicaEnded(now), updatedAt: now })
             .where(eq(runnerReplicas.workspaceId, row.workspaceId))
           yield* cancelAttempts(tx, eq(stepAttempts.workspaceId, row.workspaceId), 'offboarding_canceled', now)
           yield* tx.update(agents).set({ status: 'disabled', updatedAt: now }).where(inArray(agents.id, identityIds))

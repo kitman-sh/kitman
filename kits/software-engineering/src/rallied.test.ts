@@ -6,6 +6,7 @@ import {
   type Finding,
   type Rebuttal,
   type RebuttalVerdict,
+  scriptedFailure,
   type VerifyResult
 } from '@kitman-sh/sdk/loop'
 import { stepManifests } from '@kitman-sh/sdk/loop/internal'
@@ -30,7 +31,7 @@ const rallying = (payload: Partial<Payload>) =>
     output: Ended,
     agents: { mender: 'implementer' },
     checkout: 'write',
-    capabilities: ['agent_work', 'call', 'verify'],
+    capabilities: ['agent_work', 'ask', 'call', 'verify'],
     calls: () => [review],
     run: () => rallied({ claims: ['Tests pass'], suggested: [], maxRounds: 3, fixer: 'mender', ...payload })
   })
@@ -164,6 +165,95 @@ describe('rallied', () => {
       reviewed: 'r0',
       earlier: [blocker],
       claims: ['Tests pass']
+    })
+  })
+
+  describe('when the checkout lacks the runner of its reproducing check (KIT-1238)', () => {
+    const reproducing = { name: 'regression', command: "vitest run src/a.test.ts -t 'keeps the currency'" }
+
+    const regression = (status: 'passed' | 'failed', more = {}) =>
+      check(reproducing.name, status, { command: reproducing.command, suggested: true, ...more })
+
+    const lacking = regression('failed', {
+      outputTail: 'bash: line 1: vitest: command not found',
+      notStarted: true,
+      couldNotStart: true
+    })
+
+    const given = { reproducing, extra: [reproducing] }
+
+    it('has the head reviewed with what every check showed once set up, asking again when the setup fails', async () => {
+      const other = { name: 'other', command: 'vitest run src/b.test.ts' }
+      const suggested = [{ name: 'test', command: 'npm test' }]
+
+      const run = await rallyOn(
+        { reproducing, extra: [reproducing, other], suggested },
+        {
+          outputs: synced,
+          answers: { 'rallied/reviewed/setUp/ask': 'Run it again', 'rallied/reviewed/setUp#2/ask': 'Run it again' },
+          verifications: {
+            'rallied/reviewed/verify': verified('r1', [check('test', 'failed'), lacking]),
+            'rallied/reviewed/setUp/verify': scriptedFailure('`npm ci` failed'),
+            'rallied/reviewed/setUp#2/verify': verified('r1', [check('test', 'passed'), regression('passed')])
+          },
+          children: { 'rallied/reviewed/review': reviewed() }
+        }
+      )
+
+      expect(ended(run.result)).toMatchObject({
+        _tag: 'Settled',
+        head: { passed: true, checks: [check('test', 'passed'), regression('passed')] },
+        reproducing
+      })
+      expect(run.questions[1]?.prompt).toContain('`npm ci` failed')
+      expect(run.verifyLaunches.slice(1)).toMatchObject([
+        { step: 'rallied/reviewed/setUp/verify', revision: 'r1', suggested, extra: [reproducing, other] },
+        { step: 'rallied/reviewed/setUp#2/verify', revision: 'r1', suggested, extra: [reproducing, other] }
+      ])
+      expect(run.verifyLaunches[1]).not.toHaveProperty('checks')
+      expect(run.childLaunches[0]?.input).not.toHaveProperty('failing')
+    })
+
+    it('keeps what the other checks showed once set up when the test then has to be re-bound', async () => {
+      const moved = { ...reproducing, command: "vitest run src/b.test.ts -t 'keeps the currency'" }
+
+      const run = await rallyOn(given, {
+        outputs: { ...synced, 'rallied/reviewed/relocate': { command: moved.command, workingDirectory: '.' } },
+        answers: { 'rallied/reviewed/setUp/ask': 'Run it again' },
+        verifications: {
+          'rallied/reviewed/verify': verified('r1', [check('test', 'failed'), lacking]),
+          'rallied/reviewed/setUp/verify': verified('r1', [
+            check('test', 'passed'),
+            regression('failed', { outputTail: 'No test files found', notStarted: true })
+          ]),
+          'rallied/reviewed/verify-rebound': verified('r1', [regression('passed', { command: moved.command })])
+        },
+        children: { 'rallied/reviewed/review': reviewed() }
+      })
+
+      expect(ended(run.result)).toMatchObject({
+        _tag: 'Settled',
+        head: { passed: true, checks: [check('test', 'passed'), regression('passed', { command: moved.command })] },
+        reproducing: moved
+      })
+    })
+
+    it('keeps a fix, asking a person and not the fixer to re-bind it', async () => {
+      const run = await rallyOn(given, {
+        outputs: { ...synced, 'rallied/fixed/fix': fixed() },
+        answers: { 'rallied/fixed/setUp/ask': 'Run it again' },
+        verifications: {
+          'rallied/reviewed/verify': verified('r1', [regression('passed')]),
+          'rallied/fixed/reproducing': verified('r2', [lacking]),
+          'rallied/fixed/setUp/verify': verified('r2', [regression('passed')]),
+          'rallied/reviewed#2/verify': verified('r2', [regression('passed')])
+        },
+        children: { 'rallied/reviewed/review': reviewed([blocker]), 'rallied/reviewed#2/review': reviewed() }
+      })
+
+      expect(ended(run.result)).toMatchObject({ _tag: 'Settled', round: 2, head: { revision: 'r2' } })
+      expect(run.questions.map(question => question.step)).toEqual(['rallied/fixed/setUp/ask'])
+      expect(run.agentLaunches.map(launch => launch.step)).not.toContain('rallied/fixed/relocate')
     })
   })
 

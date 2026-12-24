@@ -248,6 +248,8 @@ type NewTask = {
   /** Who launched the Run that makes the Task, when a person did. */
   readonly launchedBy?: UserId
   readonly fromTriage?: boolean
+  /** Held from pickup: it lands in `stateId` as asked, never routed to Triage or through its rules. */
+  readonly held?: boolean
   /** Made for a Run its caller starts, or picks up with `pickUpMade`, so neither creation nor Triage intake starts one. */
   readonly launching?: boolean
 }

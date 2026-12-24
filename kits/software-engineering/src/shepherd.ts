@@ -20,6 +20,7 @@ import {
   MergedFinding,
   mergeTurnResource,
   note,
+  notRunBeyond,
   PipelineCanceled,
   PipelineFailed,
   pipelineMoved,
@@ -134,6 +135,14 @@ const Input = Schema.Struct({
   }),
   notRun: Schema.optional(Schema.Array(Schema.String)).annotate({
     description: 'Why each test verify never ran is unverified, for the person asked whether to merge.'
+  }),
+  notRunAccepted: Schema.optional(Schema.Boolean).annotate({
+    description:
+      'A person already said to merge it with the tests `notRun` names unrun, so with `merge` only others verify never ran hold it back.'
+  }),
+  unattended: Schema.optional(Schema.Boolean).annotate({
+    description:
+      'With `merge`, for a Loop that waits on it: has Kitman review a head nobody approved without asking, and stops as needs you, rather than ask, at a head with tests verify never ran.'
   }),
   branch: Schema.optional(Schema.String).annotate({
     description: "The target branch, for merging it in on a conflict, when Kitman does not say the ChangeRequest's own."
@@ -340,6 +349,8 @@ export const Charge = Schema.Struct({
   head: Schema.optionalKey(Schema.String),
   taskId: Schema.optional(Schema.String),
   notRun: Schema.optional(Schema.Array(Schema.String)),
+  notRunAccepted: Schema.optionalKey(Schema.Boolean),
+  unattended: Schema.optionalKey(Schema.Boolean),
   maxCycles: Schema.Int,
   releaseWhen: ResolvedReleaseTrigger,
   deliversTo: Schema.optional(ResolvedDeliveryTarget)
@@ -658,6 +669,12 @@ const takeTurn = (charge: Charge, at: Shepherding) =>
 /** Gives the target's turn to the next Run waiting, before work that takes a while or once merged. */
 const passTurn = (at: Shepherding) =>
   at.turn === undefined ? Effect.succeed(at) : Effect.as(letGo('pass-turn', at.turn), { ...at, turn: undefined })
+
+/** Gives the turn to the next Run before a Question a person may take an hour over; a full-auto Team answers one with an `auto` answer at once. */
+const passTurnToAsk = (at: Shepherding, answersAuto: boolean) =>
+  Effect.flatMap(runContext, ({ team }) =>
+    team?.delivery === 'auto' && answersAuto ? Effect.succeed(at) : passTurn(at)
+  )
 
 /** Runs the pipeline at `pipeline`'s head on the Runner or waits for it once: the read after, or why it could not run. */
 const lookOnce = (charge: Charge, pipeline: PipelineStatus) =>
@@ -1730,13 +1747,21 @@ export const filesReviewed = step('filesReviewed', {
  * on a pass: `Left` when its approval is left to a person.
  */
 export const headReviewed = step('headReviewed', {
-  payload: { charge: Charge, at: Shepherding, pipeline: PipelineStatus, which: Schema.String },
+  payload: {
+    charge: Charge,
+    at: Shepherding,
+    pipeline: PipelineStatus,
+    which: Schema.String,
+    /** Reviews a head with an approved one before it without asking whether to. */
+    unasked: Schema.optional(Schema.Boolean)
+  },
   success: Schema.Union([Wanted, Passed, Left, NeedsYou]),
-  run: ({ charge, at: before, pipeline, which }) =>
+  run: ({ charge, at: before, pipeline, which, unasked }) =>
     Effect.gen(function* () {
       const { head } = pipeline
       // Only what changed since the last approved head is unreviewed; the rest was approved as it stands.
       const since = pipeline.approved === undefined || pipeline.approved === head ? undefined : pipeline.approved
+      const reviewsUnasked = charge.unattended === true || (since !== undefined && unasked === true)
       const passed = yield* passTurn(before)
 
       if (passed.leftToPerson.includes(head)) return new Left({ at: passed })
@@ -1747,6 +1772,7 @@ export const headReviewed = step('headReviewed', {
         target: charge.target,
         which,
         ...(since === undefined ? undefined : { approved: since }),
+        ...(reviewsUnasked ? { unasked: true } : undefined),
         ...(charge.notRun === undefined ? undefined : { notRun: charge.notRun }),
         ...(passed.headFindings.length === 0 ? undefined : { earlier: passed.headFindings }),
         ...(passed.headFindingsAt === undefined ? undefined : { reviewed: passed.headFindingsAt }),
@@ -2581,23 +2607,25 @@ export const looked = step('looked', {
   },
   success: Schema.Union([Again, Landed, CiFixDue, Wanted, ...Ended]),
   error: mergedOnTurn.errorSchema,
-  run: ({ charge, at: begun, cycle, read }) =>
+  run: ({ charge, at: looking, cycle, read }) =>
     Effect.gen(function* () {
       const { changeRequestId, target, hold } = charge
       const goal = goalOf(charge)
       const looks = cycle - 1
+      const pastLimit = cycle > charge.maxCycles
+      // A person answers whether to go on, which can take an hour: the next Run takes the turn meanwhile.
+      const begun = pastLimit ? yield* passTurn(looking) : looking
 
-      const goOn =
-        cycle > charge.maxCycles
-          ? yield* ask('continue', {
-              prompt: `Shepherd has looked at this ChangeRequest ${looks} times without ${goal}. Keep going?`,
-              options: ['Keep going', 'Stop'],
-              recommended: 'Stop',
-              recommendationReason: `${looks} looks have not ${hold ? 'held it ready' : 'landed it'}, so something needs a person rather than another look.`,
-              default: 'Stop',
-              timeout: '1 hour'
-            })
-          : undefined
+      const goOn = pastLimit
+        ? yield* ask('continue', {
+            prompt: `Shepherd has looked at this ChangeRequest ${looks} times without ${goal}. Keep going?`,
+            options: ['Keep going', 'Stop'],
+            recommended: 'Stop',
+            recommendationReason: `${looks} looks have not ${hold ? 'held it ready' : 'landed it'}, so something needs a person rather than another look.`,
+            default: 'Stop',
+            timeout: '1 hour'
+          })
+        : undefined
 
       if (goOn === 'Stop') return new NeedsYou({ at: begun, reason: stoppedReason(charge, looks) })
 
@@ -2685,7 +2713,9 @@ export const looked = step('looked', {
                   charge,
                   at: shownAt,
                   pipeline,
-                  which: 'the head its catch-up merge pushed'
+                  which: 'the head its catch-up merge pushed',
+                  // Told to merge, it reviews the catch-up of an approved head as a person's "Review" would.
+                  unasked: charge.merge
                 }).pipe(endedOn(charge, shownAt))
               : new Onward({ at: shownAt })
 
@@ -2871,47 +2901,57 @@ export const looked = step('looked', {
 
       const unapproved = unranOf(at, head)
       const notRun = unapproved?.notRun ?? charge.notRun ?? []
+      const unaccepted = charge.notRunAccepted === true ? notRunBeyond(notRun, charge.notRun ?? []) : notRun
+      const mergesUnasked = charge.merge && unaccepted.length === 0
+
+      if (!mergesUnasked && charge.unattended === true)
+        return new NeedsYou({
+          at: yield* passTurn(at),
+          reason: `Reviewed, green and mergeable at ${head}, but verify never ran some of its tests: ${unaccepted.join('; ')}`
+        })
+
+      // The merge takes the turn again.
+      const asking = mergesUnasked ? at : yield* passTurnToAsk(at, notRun.length === 0)
 
       // A head with tests verify never ran merges only on a person's say.
-      const merge =
-        charge.merge && notRun.length === 0
-          ? 'Merge'
-          : yield* ask('merge', {
-              prompt:
-                notRun.length === 0
-                  ? 'The ChangeRequest is approved, green and mergeable. Merge now?'
-                  : `The ChangeRequest is ${unapproved === undefined ? 'approved' : 'reviewed with nothing blocking but not approved'}, green and mergeable, but verify never ran some of its tests:\n${notRun.map(item => `- ${item}`).join('\n')}\n\nMerge now?`,
-              options: [
-                { value: 'Merge', description: 'Merges the head whose pipeline passed.' },
-                { value: 'Wait', description: 'Leaves the merge to a person.' }
-              ],
-              recommended: notRun.length === 0 ? 'Merge' : 'Wait',
-              recommendationReason:
-                notRun.length === 0
-                  ? 'It is approved, green and mergeable, which is everything a merge waits for.'
-                  : 'Nobody has seen those tests pass, so run them by hand before it lands.',
-              default: 'Wait',
-              // A full-auto Team merges what its Review approved and its checks passed.
-              ...(notRun.length === 0
-                ? { auto: 'Merge', evidence: evidenceAt(approvalAt(at, head) ?? approvalRef(approvedBy), head) }
-                : undefined),
-              timeout: '1 hour'
-            })
+      const merge = mergesUnasked
+        ? 'Merge'
+        : yield* ask('merge', {
+            prompt:
+              notRun.length === 0
+                ? 'The ChangeRequest is approved, green and mergeable. Merge now?'
+                : `The ChangeRequest is ${unapproved === undefined ? 'approved' : 'reviewed with nothing blocking but not approved'}, green and mergeable, but verify never ran some of its tests:\n${notRun.map(item => `- ${item}`).join('\n')}\n\nMerge now?`,
+            options: [
+              { value: 'Merge', description: 'Merges the head whose pipeline passed.' },
+              { value: 'Wait', description: 'Leaves the merge to a person.' }
+            ],
+            recommended: notRun.length === 0 ? 'Merge' : 'Wait',
+            recommendationReason:
+              notRun.length === 0
+                ? 'It is approved, green and mergeable, which is everything a merge waits for.'
+                : 'Nobody has seen those tests pass, so run them by hand before it lands.',
+            default: 'Wait',
+            // A full-auto Team merges what its Review approved and its checks passed.
+            ...(notRun.length === 0
+              ? { auto: 'Merge', evidence: evidenceAt(approvalAt(asking, head) ?? approvalRef(approvedBy), head) }
+              : undefined),
+            timeout: '1 hour'
+          })
 
       if (merge === 'Wait')
         return yield* targetWatched({
           charge,
-          at,
+          at: asking,
           pipeline,
           ready:
             unapproved === undefined
               ? 'Approved, green and mergeable; left for a person to merge'
               : 'Reviewed, green and mergeable, but verify never ran some of its tests; left for a person to merge'
-        }).pipe(endedOn(charge, at))
+        }).pipe(endedOn(charge, asking))
 
       // A head pushed while waiting has passed nothing this look checked, so it goes round again.
-      return yield* mergedOnTurn({ charge, at, pipeline, approvedBy }).pipe(endedOn(charge, at))
-    }).pipe(endedOn(charge, begun))
+      return yield* mergedOnTurn({ charge, at: asking, pipeline, approvedBy }).pipe(endedOn(charge, asking))
+    }).pipe(endedOn(charge, looking))
 })
 
 /** What a head-fix round leaves the next look: what it fixed, for the review of what it pushed, and its start. */
@@ -3004,6 +3044,8 @@ export default defineLoop({
         merge: input.merge === true,
         ...(input.level === true ? { level: true } : undefined),
         ...(input.head === undefined ? undefined : { head: input.head.toLowerCase() }),
+        ...(input.notRunAccepted === true ? { notRunAccepted: true } : undefined),
+        ...(input.merge === true && input.unattended === true ? { unattended: true } : undefined),
         taskId: input.taskId,
         notRun: input.notRun,
         maxCycles: input.maxCycles ?? 20,

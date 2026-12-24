@@ -5,10 +5,12 @@ import { Reason } from './text-limits'
 
 const planReviewer = agent('plan-reviewer')
 
+const { evidence: _planRunsKeepNoRunFiles, ...plannedTicketFields } = PlanTicket.fields
+
 /** Tickets that each state their scope, as the plan reviewer checks it. */
 export const ScopedTickets = planTicketsOf(
   Schema.Struct({
-    ...PlanTicket.fields,
+    ...plannedTicketFields,
     promise: Schema.String.check(Schema.isPattern(/\S/)),
     outOfScope: Schema.Array(Schema.String)
   })
@@ -72,6 +74,7 @@ export const ticketText = (ticket: PlanTicket) =>
     ...(ticket.repoBindingId === undefined ? [] : [`Repository (repoBindingId): ${ticket.repoBindingId}`]),
     ...(ticket.outcome === undefined ? [] : [`Outcome: ${ticket.outcome}`]),
     ...(ticket.domain === undefined ? [] : [`Domain: ${ticket.domain}`]),
+    ...(ticket.priority === undefined ? [] : [`Priority: ${ticket.priority}`]),
     ...(ticket.blockedBy.length === 0 ? [] : [`Blocked by: ${ticket.blockedBy.join(', ')}`])
   ].join('\n\n')
 

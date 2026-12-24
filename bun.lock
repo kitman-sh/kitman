@@ -38,6 +38,7 @@
       "name": "@kitman/api",
       "dependencies": {
         "@better-auth/agent-auth": "^0.6.2",
+        "@better-auth/core": "~1.7.18",
         "@better-auth/drizzle-adapter": "~1.7.18",
         "@better-auth/oauth-provider": "~1.7.18",
         "@effect/platform-bun": "4.1.2",
@@ -241,7 +242,12 @@
       },
       "devDependencies": {
         "@effect/platform-bun": "4.1.2",
+        "@kitman-sh/sdk": "workspace:*",
+        "@kitman/application": "workspace:*",
+        "@kitman/tasks": "workspace:*",
+        "better-auth": "~1.7.18",
         "drizzle-kit": "1.0.0-rc.5",
+        "uuid": "^14.0.3",
       },
     },
     "packages/live": {

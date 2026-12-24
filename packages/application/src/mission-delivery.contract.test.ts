@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from '@effect/vitest'
-import { createId } from '@kitman/core'
+import { createId, type RepositoryReleaseStatus } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { toDate, wallClockMillis } from '@kitman/core/time'
@@ -8,11 +8,13 @@ import {
   changeRequestTasks,
   members,
   milestones,
+  missionMembers,
   organizations,
   missions as projects,
   releaseCommits,
   releases,
   repoBindings,
+  runIntegrationBranches,
   runs,
   tasks,
   teams,
@@ -30,13 +32,15 @@ import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as ManagedRuntime from 'effect/ManagedRuntime'
 import * as Redacted from 'effect/Redacted'
-import { KitmanDb, KitmanDbLive } from './db'
+import { KitmanDb } from './db'
 import { ApplicationError } from './errors'
 import { deployedLoop } from './deployed-loop.test-support'
 import { storeEventIn } from './event.service'
 import { setInputDefault } from './input-defaults'
+import { recordingKitmanDb } from './loop-runs-benchmark.test-support'
 import { intakeIn } from './program-events'
 import { missionDelivery, MissionReleases, MissionReleasesLive } from './mission-delivery'
+import { listReleaseStatuses } from './release-statuses'
 import { releaseNowDue } from './release-trigger'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
@@ -496,7 +500,14 @@ const seed = Effect.gen(function* () {
 
 contract('A Project page says where its work is, what waits and what it released, and Release now releases it', () => {
   const client = kitmanPgClientLayer({ url: Redacted.make(testPostgresUrl ?? 'postgres://unused') })
-  const database = Layer.merge(KitmanDbLive, TasksLive)
+  let statements = 0
+
+  const database = Layer.merge(
+    recordingKitmanDb(() => {
+      statements++
+    }),
+    TasksLive
+  )
 
   const runtime = ManagedRuntime.make(
     Layer.merge(database, MissionReleasesLive.pipe(Layer.provide(database))).pipe(Layer.provideMerge(client))
@@ -530,6 +541,72 @@ contract('A Project page says where its work is, what waits and what it released
         Effect.flip(releases.release(reader, { projectId: project, ...options, actor, requestedByUserId: ada }))
       )
     ).pipe(Effect.map(error => (error instanceof ApplicationError ? error.code : String(error))))
+
+  const releaseStatuses = run(
+    Effect.map(
+      KitmanDb.use(db => listReleaseStatuses(db, reader, { mayRelease: true })),
+      ({ items }) => items
+    )
+  )
+
+  const offeredMissions = (row: RepositoryReleaseStatus | undefined) =>
+    row?.projectedStatus.action?.kind === 'release-now'
+      ? row.projectedStatus.action.missions.map(({ name }) => name)
+      : []
+
+  const statusOf = (repoBindingId: string) =>
+    Effect.map(releaseStatuses, rows => rows.find(row => row.repoBindingId === repoBindingId))
+
+  /** A repository that released 1.0.0 50 hours ago and 1.1.0, with the merges of `shipped`, 10 hours ago from main. */
+  const releasedRepository = (
+    name: string,
+    shipped: readonly string[],
+    merges: readonly (readonly [
+      name: string,
+      source: string,
+      target: string,
+      hoursAgo: number,
+      taskIds?: readonly string[],
+      mergeRevision?: null
+    ])[]
+  ) =>
+    Effect.gen(function* () {
+      const repoBindingId = `${id}-${name}`
+
+      yield* run(binding(repoBindingId, team, name))
+
+      for (const [tag, hoursAgo, commits] of [
+        ['1.0.0', 50, ['first']],
+        ['1.1.0', 10, shipped]
+      ] as const)
+        yield* run(
+          release({
+            id: `${repoBindingId}-${tag}`,
+            repoBindingId,
+            tag,
+            commits: commits.map(commit => sha(`${name}-${commit}`)),
+            branch: 'main',
+            hoursAgo
+          })
+        )
+
+      for (const [merge, sourceBranch, targetBranch, mergedHoursAgo, taskIds = [], mergeRevision] of merges)
+        yield* run(
+          changeRequest({
+            id: `${repoBindingId}-${merge}`,
+            repoBindingId,
+            teamId: team,
+            sourceBranch,
+            targetBranch,
+            status: 'merged',
+            ...(mergeRevision === null ? undefined : { mergeRevision: sha(`${name}-${merge}`) }),
+            mergedHoursAgo,
+            taskIds
+          })
+        )
+
+      return repoBindingId
+    })
 
   /** Previews, then starts exactly that plan. */
   const confirmed = (options: Omit<Request, 'preview' | 'confirm'>) =>
@@ -1049,6 +1126,295 @@ contract('A Project page says where its work is, what waits and what it released
 
       expect(repository?.latestRun).toMatchObject({ runId: shipped, outcome: 'deployed', failed: false })
       expect(repository?.releases.map(entry => entry.tag)).toContain('0.15.1')
+    })
+  )
+
+  it.live('shows the integration branches its plans made and have not delivered, with the base they came from', () =>
+    Effect.gen(function* () {
+      const planRun = (runId: string, taskId: string, status: 'running' | 'completed', teamId = team) =>
+        KitmanDb.use(db =>
+          db.insert(runs).values({
+            id: runId,
+            workspaceId,
+            teamId,
+            taskId,
+            loopId: 'plan',
+            resourceVersion: 1,
+            claimable: false,
+            status,
+            // SAFETY: nothing here reads the Run's trigger.
+            triggerJson: {} as never,
+            // SAFETY: nor its state.
+            stateJson: {} as never,
+            repoBindingId: platform,
+            baseBranch: 'release/0.15',
+            baseBranchLayer: 'input'
+          })
+        )
+
+      const integration = (runId: string, branch: string, baseRevision: string | null) =>
+        KitmanDb.use(db =>
+          db.insert(runIntegrationBranches).values({
+            id: `${runId}-integration`,
+            workspaceId,
+            runId,
+            repoBindingId: platform,
+            branch,
+            baseBranch: 'release/0.15',
+            baseRevision
+          })
+        )
+
+      yield* run(planRun(`${id}-plan`, `${id}-t3`, 'running'))
+      yield* run(integration(`${id}-plan`, 'kitman/PLT-3/integration', sha('base')))
+      // A plan whose delivery merged into the target branch has nothing left on its integration branch.
+      yield* run(planRun(`${id}-plan-delivered`, `${id}-t6`, 'completed'))
+      yield* run(integration(`${id}-plan-delivered`, 'kitman/PLT-6/integration', null))
+      yield* run(
+        changeRequest({
+          id: `${id}-plan-delivery`,
+          repoBindingId: platform,
+          teamId: team,
+          sourceBranch: 'kitman/PLT-6/integration',
+          targetBranch: 'release/0.15',
+          status: 'merged',
+          mergeRevision: sha('plan-delivery')
+        })
+      )
+      // A plan of a Team Ada may not read stays out of sight.
+      yield* run(planRun(`${id}-plan-secret`, `${id}-t2`, 'running', secret))
+      yield* run(integration(`${id}-plan-secret`, 'kitman/PLT-2/integration', null))
+
+      const [repository] = (yield* read(project))?.repositories ?? []
+
+      expect(repository?.integrationBranches).toEqual([
+        {
+          branch: 'kitman/PLT-3/integration',
+          baseBranch: 'release/0.15',
+          baseRevision: sha('base'),
+          runId: `${id}-plan`,
+          taskKey: 'PLT-3'
+        }
+      ])
+    })
+  )
+
+  it.live("offers Release now for a Mission whose Release leaves a hidden Team's work out, and shows none of it", () =>
+    Effect.gen(function* () {
+      for (const [name, teamId, taskId] of [
+        ['shared-seen', team, `${id}-x1`],
+        ['shared-hidden', secret, `${id}-x2`]
+      ] as const)
+        yield* run(
+          changeRequest({
+            id: `${id}-${name}`,
+            repoBindingId: platform,
+            teamId,
+            sourceBranch: name,
+            targetBranch: 'main',
+            status: 'merged',
+            mergeRevision: sha(name),
+            mergedHoursAgo: 0.1,
+            taskIds: [taskId]
+          })
+        )
+
+      const [row, ...others] = yield* releaseStatuses
+
+      expect(others).toEqual([])
+      expect(row?.changeRequests.map(({ title }) => title)).toContain(`${id}-shared-seen`)
+      expect(row?.changeRequests.map(({ title }) => title)).not.toContain(`${id}-shared-hidden`)
+      expect(row?.missions).toContainEqual({ id: mixed, name: 'Shared' })
+      expect(offeredMissions(row)).toContain('Shared')
+    })
+  )
+
+  it.live(
+    'offers Release now for work that reached the tagged branch after the latest Release, as Release now ships it',
+    () =>
+      Effect.gen(function* () {
+        const catalog = yield* releasedRepository(
+          'catalog',
+          ['shipped-epic'],
+          [
+            ['waiting-task', 'plt-5', 'epic/waiting', 12, [`${id}-p2`]],
+            ['waiting-epic', 'epic/waiting', 'main', 5],
+            ['own-branch', 'plt-2', 'release/0.15', 20, [`${id}-t2`]],
+            ['shipped-task', 'plt-8', 'epic/shipped', 15, [`${id}-p3`]],
+            ['shipped-epic', 'epic/shipped', 'main', 14],
+            ['undelivered', 'plt-9', 'epic/undelivered', 12, [`${id}-x1`]]
+          ]
+        )
+
+        const status = statusOf(catalog)
+        const row = yield* status
+
+        expect(row?.changeRequests.map(({ title }) => title)).toEqual(
+          ['waiting-epic', 'waiting-task', 'own-branch'].map(name => `${catalog}-${name}`)
+        )
+        expect(row?.projectedStatus.facts).toEqual({ changesWaiting: 3 })
+        expect(offeredMissions(row)).toEqual(['Ongoing', 'Release flows'])
+
+        for (const [projectId, keys] of [
+          [plain, ['PLT-5']],
+          [project, ['PLT-2']]
+        ] as const) {
+          const plan = yield* releaseNow({ projectId, preview: true })
+
+          expect(plan.repositories.find(entry => entry.repoBindingId === catalog)?.tasks.map(({ key }) => key)).toEqual(
+            keys
+          )
+        }
+
+        yield* run(
+          KitmanDb.use(db => db.update(repoBindings).set({ status: 'disabled' }).where(eq(repoBindings.id, catalog)))
+        )
+
+        const removed = yield* status
+
+        expect(removed?.missions).toEqual(row?.missions)
+        expect(removed?.projectedStatus).not.toHaveProperty('action')
+      })
+  )
+
+  it.live('counts work merged elsewhere before the latest Release as waiting since its delivery merged', () =>
+    Effect.gen(function* () {
+      const depot = yield* releasedRepository(
+        'depot',
+        [],
+        [
+          ['task', 'plt-5', 'epic/late', 12, [`${id}-p2`]],
+          ['epic', 'epic/late', 'main', 5]
+        ]
+      )
+
+      const row = yield* statusOf(depot)
+      const [epic, task] = row?.changeRequests ?? []
+
+      expect([epic?.title, task?.title]).toEqual([`${depot}-epic`, `${depot}-task`])
+
+      const [delivery] = yield* run(
+        KitmanDb.use(db =>
+          db
+            .select({ mergedAt: changeRequests.mergedAt })
+            .from(changeRequests)
+            .where(eq(changeRequests.id, `${depot}-epic`))
+        )
+      )
+
+      expect(delivery?.mergedAt).toBeInstanceOf(Date)
+      expect(row?.projectedStatus).toMatchObject({
+        kind: 'changes-waiting',
+        since: delivery?.mergedAt?.toISOString()
+      })
+    })
+  )
+
+  it.live('counts work the latest Release left out on its own branch as waiting since that Release', () =>
+    Effect.gen(function* () {
+      const kiosk = yield* releasedRepository('kiosk', [], [['own', 'plt-2', 'release/0.15', 20, [`${id}-t2`]]])
+      const row = yield* statusOf(kiosk)
+
+      expect(row?.latestRelease?.publishedAt).toBeDefined()
+      expect(row?.projectedStatus).toMatchObject({ kind: 'changes-waiting', since: row?.latestRelease?.publishedAt })
+    })
+  )
+
+  it.live('counts no work as waiting whose delivery the latest Release has, squashed or with no known revision', () =>
+    Effect.gen(function* () {
+      const squashed = yield* releasedRepository(
+        'squashed',
+        ['delivery'],
+        [
+          ['task', 'plt-2', 'release/0.15', 20, [`${id}-t2`]],
+          ['delivery', 'release/0.15', 'main', 14]
+        ]
+      )
+
+      const unknown = yield* releasedRepository(
+        'unknown',
+        [],
+        [
+          ['task', 'plt-5', 'epic/unknown', 15, [`${id}-p2`]],
+          ['epic', 'epic/unknown', 'main', 14, [], null]
+        ]
+      )
+
+      for (const repoBindingId of [squashed, unknown])
+        expect((yield* statusOf(repoBindingId))?.projectedStatus).toMatchObject({
+          kind: 'up-to-date',
+          facts: { changesWaiting: 0 }
+        })
+    })
+  )
+
+  it.live('offers every Mission with work waiting in as many statements as one, a private Mission too', () =>
+    Effect.gen(function* () {
+      const bakery = `${id}-bakery`
+
+      yield* run(binding(bakery, team, 'bakery'))
+
+      const waitingMission = (name: string, number: number, visibility: 'workspace' | 'private') =>
+        run(
+          Effect.gen(function* () {
+            const db = yield* KitmanDb
+            const missionId = `${bakery}-${name}`
+            const taskId = `${missionId}-task`
+
+            yield* db.insert(projects).values({ id: missionId, workspaceId, name, status: 'active', visibility })
+
+            if (visibility === 'private') yield* db.insert(missionMembers).values({ missionId, userId: ada })
+            yield* seedTask(db, {
+              id: taskId,
+              workspaceId,
+              teamId: team,
+              key: 'PLT',
+              number,
+              state: 'Done',
+              repoBindingId: bakery
+            })
+            yield* db.update(tasks).set({ missionId }).where(eq(tasks.id, taskId))
+            yield* changeRequest({
+              id: `${missionId}-cr`,
+              repoBindingId: bakery,
+              teamId: team,
+              sourceBranch: name,
+              targetBranch: 'main',
+              status: 'merged',
+              mergeRevision: sha(name),
+              mergedHoursAgo: 1,
+              taskIds: [taskId]
+            })
+          })
+        )
+
+      const counted = Effect.gen(function* () {
+        const before = statements
+        const row = yield* statusOf(bakery)
+
+        return { offered: offeredMissions(row), sent: statements - before }
+      })
+
+      yield* waitingMission('Bread', 100, 'workspace')
+
+      const one = yield* counted
+
+      expect(one.offered).toEqual(['Bread'])
+
+      for (const [index, name] of ['Cake', 'Pie', 'Rolls'].entries())
+        yield* waitingMission(name, 101 + index, 'workspace')
+
+      expect(yield* counted).toEqual({ offered: ['Bread', 'Cake', 'Pie', 'Rolls'], sent: one.sent })
+
+      yield* waitingMission('Secret loaf', 110, 'private')
+
+      expect((yield* counted).offered).toEqual(['Bread', 'Cake', 'Pie', 'Rolls', 'Secret loaf'])
+
+      const plan = yield* releaseNow({ projectId: `${bakery}-Secret loaf`, preview: true })
+
+      expect(plan.repositories.map(({ repoBindingId, blocked }) => [repoBindingId, blocked])).toEqual([
+        [bakery, undefined]
+      ])
     })
   )
 })

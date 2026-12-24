@@ -24,6 +24,8 @@ const onboardingDocs = [
 
 const cliSource = read(resolve(root, 'apps/cli/src/commands.ts')) + read(resolve(root, 'apps/cli/src/init.ts'))
 
+const cliHelp = read(resolve(root, 'apps/cli/src/command-help.ts'))
+
 const anchorOf = (heading: string) =>
   heading
     .trim()
@@ -55,9 +57,11 @@ describe('documentation', () => {
     const missing = onboardingDocs.flatMap(path =>
       shownCommands(path).filter(line => {
         const [, command = '', sub] = line.split(/\s+/u)
-        const subcommand = sub !== undefined && /^[a-z][a-z-]*$/u.test(sub) ? `'${sub}'` : ''
+        const named = sub !== undefined && /^[a-z][a-z-]*$/u.test(sub)
 
-        return !cliSource.includes(`command === '${command}'`) || !cliSource.includes(subcommand)
+        const known = !named || cliSource.includes(`'${sub}'`) || cliHelp.includes(`  kitman ${command} ${sub} `)
+
+        return !cliSource.includes(`command === '${command}'`) || !known
       })
     )
 

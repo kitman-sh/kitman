@@ -5,7 +5,7 @@ import * as Option from 'effect/Option'
 import * as Path from 'effect/Path'
 import { optionalEnv } from './env'
 import { harnessAdapter } from './harness-adapters'
-import type { HarnessDetection } from './harness-detection'
+import { withLinuxSrtLogins, type HarnessDetection } from './harness-detection'
 import { runnerStateSandboxPolicy, type RunnerStatePaths } from './herdr-executor'
 import { runSandboxCommand } from './sandbox-command'
 import {
@@ -49,15 +49,21 @@ const binariesOnPath = (binary: string) =>
 
 /**
  * Which detected Harnesses start in srt, and the first binary on `PATH` that does for each. A launcher that installs or
- * writes to the home directory first, as a mise wrapper does, fails there, so a later install on `PATH` is used.
+ * writes to the home directory first, as a mise wrapper does, fails there, so a later install on `PATH` is used. On
+ * Linux one with no login a Step in srt gets is unavailable too; macOS keeps Claude Code's in the Keychain.
  */
 export const harnessesInSrt = (input: {
   readonly detection: HarnessDetection
   readonly runner: RunnerStatePaths
   readonly srtCommand?: SrtCommand
   readonly timeout?: `${number} seconds`
+  /** This machine's by default. */
+  readonly platform?: NodeJS.Platform
 }) =>
   Effect.gen(function* () {
+    const detection =
+      (input.platform ?? process.platform) === 'linux' ? yield* withLinuxSrtLogins(input.detection) : input.detection
+
     const fs = yield* FileSystem.FileSystem
     const inherited = yield* inheritedEnvironment(srtInheritedEnv)
 
@@ -91,7 +97,7 @@ export const harnessesInSrt = (input: {
       ).pipe(Effect.orElseSucceed(() => false))
 
     const probed = yield* Effect.forEach(
-      input.detection.harnesses.filter(harness => !harnessesUnsupportedInSrt.includes(harness)),
+      detection.harnesses.filter(harness => !harnessesUnsupportedInSrt.includes(harness)),
       harness =>
         Effect.gen(function* () {
           const candidates = yield* binariesOnPath(harnessAdapter(harness)?.binary ?? harness)
@@ -106,9 +112,9 @@ export const harnessesInSrt = (input: {
 
     return {
       detection: {
-        harnesses: input.detection.harnesses.filter(harness => !failed.some(entry => entry.harness === harness)),
+        harnesses: detection.harnesses.filter(harness => !failed.some(entry => entry.harness === harness)),
         unavailable: [
-          ...input.detection.unavailable,
+          ...detection.unavailable,
           ...failed.map(entry => ({
             harness: entry.harness,
             missing: [

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from '@effect/vitest'
 import { refusedStep } from '@kitman-sh/sdk/program'
-import { createId } from '@kitman/core'
+import { createId, surfaceDefinitionDigest, type SurfaceDefinition, type SurfaceRef } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { encodeJsonStringSync } from '@kitman/core/json'
 import type { JsonObject } from '@kitman/core/runtime-type'
@@ -78,6 +78,7 @@ import { reportedPipelineIngress } from './reported-pipeline'
 import { ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration, type ProgramLease } from './program-run.store'
 import { recordReleaseIn } from './release-records'
 import { renewEffectWindows } from './run-operations'
+import { runHeaderOf } from './run-header'
 
 const day = 24 * 60 * 60 * 1000
 
@@ -117,6 +118,8 @@ const approver = { slug: `${id}-approver`, digest: digestSha256(`${id}:approver`
 
 const lander = { slug: `${id}-lander`, digest: digestSha256(`${id}:lander`, 'hex') }
 
+const looker = { slug: `${id}-looker`, digest: digestSha256(`${id}:looker`, 'hex') }
+
 /** A review Loop of its own id, declaring the review role. */
 const secondOpinion = { slug: `${id}-second-opinion`, digest: digestSha256(`${id}:second-opinion`, 'hex') }
 
@@ -136,6 +139,12 @@ interface ForgeBehaviour {
   unavailable: boolean
   lookupStatus: number | undefined
   refuseMerge: boolean
+  /** GitLab merges the ChangeRequest, then answers the merge call with this HTTP status. */
+  refuseLandedMerge: number | undefined
+  /** GitLab answers the merge call with this HTTP status without merging. */
+  refuseMergeWith: number | undefined
+  /** Reading whether a ChangeRequest merged fails, as when GitLab is briefly down. */
+  unreadableMerge: boolean
   repositoryId: string
   /** Another Run opens the same ChangeRequest just before the next open, which GitLab then refuses. */
   racedOpen: boolean
@@ -171,6 +180,9 @@ const forge = () => {
     /** The HTTP status GitLab answers ChangeRequest lookups with, as behind its proxy while it is down. */
     lookupStatus: undefined,
     refuseMerge: false,
+    refuseLandedMerge: undefined,
+    refuseMergeWith: undefined,
+    unreadableMerge: false,
     repositoryId: forgeRepositoryId,
     racedOpen: false
   }
@@ -422,9 +434,17 @@ const forge = () => {
       }),
     includes: input => Effect.sync(() => branches.get(input.source) === branches.get(input.target)),
     merge: input =>
-      Effect.suspend((): Effect.Effect<MergeOutcome, TestFailure> => {
+      Effect.suspend((): Effect.Effect<MergeOutcome, TestFailure | ForgeProviderError> => {
         if (behaviour.refuseMerge)
           return Effect.fail(new TestFailure({ message: 'GITLAB_HTTP_422: GitLab refused it' }))
+
+        if (behaviour.refuseMergeWith !== undefined)
+          return Effect.fail(
+            new ForgeProviderError(
+              `GITLAB_HTTP_${behaviour.refuseMergeWith}`,
+              `GitLab rejected the delivery operation (${behaviour.refuseMergeWith})`
+            )
+          )
 
         if (behaviour.loseResponse)
           return Effect.fail(new TestFailure({ message: 'The connection closed before GitLab answered' }))
@@ -449,6 +469,14 @@ const forge = () => {
         branches.set(request.targetBranch, revision)
         merged.set(input.number, revision)
 
+        if (behaviour.refuseLandedMerge !== undefined)
+          return Effect.fail(
+            new ForgeProviderError(
+              `GITLAB_HTTP_${behaviour.refuseLandedMerge}`,
+              `GitLab rejected the delivery operation (${behaviour.refuseLandedMerge})`
+            )
+          )
+
         return Effect.succeed({
           status: 'merged' as const,
           revision,
@@ -456,10 +484,12 @@ const forge = () => {
         })
       }),
     findMerge: input =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
+        if (behaviour.unreadableMerge)
+          return Effect.fail(new TestFailure({ message: 'GitLab did not answer the ChangeRequest read' }))
         const revision = merged.get(input.number)
 
-        return revision === undefined ? null : { revision }
+        return Effect.succeed(revision === undefined ? null : { revision })
       }),
     pipeline: input =>
       Effect.sync(() => {
@@ -696,7 +726,8 @@ const seed = Effect.gen(function* () {
     [releaser, ['agent_work', 'ask', 'publish_release'], 'read'],
     [shepherd, ['read_change_request', 'verify'], 'none'],
     [tidier, ['agent_work', 'change_request', 'read_change_request'], 'write'],
-    [lander, ['create_branch', 'change_request'], 'none']
+    [lander, ['create_branch', 'change_request'], 'none'],
+    [looker, ['agent_work', 'verify', 'surfaces'], 'read']
   ] as const)
     yield* deployedLoop({
       workspaceId,
@@ -1947,6 +1978,101 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     })
   )
 
+  it.effect("gives a plan's Tasks the plan Task's priority unless a ticket names its own", () =>
+    Effect.gen(function* () {
+      const { lease } = yield* plan()
+
+      yield* run(Effect.flatMap(KitmanDb, db => db.update(tasks).set({ priority: 1 }).where(eq(tasks.id, taskId))))
+
+      const made = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.createPlanTasks(lease, [
+            { key: 'urgent-api', title: 'Add the SSO API', body: '', acceptanceCriteria: [], blockedBy: [] },
+            {
+              key: 'low-docs',
+              title: 'Document SSO',
+              body: '',
+              acceptanceCriteria: [],
+              blockedBy: [],
+              priority: 'low'
+            },
+            { key: 'none-spike', title: 'Spike', body: '', acceptanceCriteria: [], blockedBy: [], priority: 'none' }
+          ])
+        )
+      )
+
+      const rows = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({ id: tasks.id, priority: tasks.priority })
+            .from(tasks)
+            .where(
+              inArray(
+                tasks.id,
+                made.map(entry => entry.taskId)
+              )
+            )
+        )
+      )
+
+      const priorityOf = (key: string) =>
+        rows.find(row => row.id === made.find(entry => entry.key === key)?.taskId)?.priority
+
+      expect([priorityOf('urgent-api'), priorityOf('low-docs'), priorityOf('none-spike')]).toEqual([1, 4, 0])
+    }).pipe(
+      Effect.ensuring(
+        run(Effect.flatMap(KitmanDb, db => db.update(tasks).set({ priority: 0 }).where(eq(tasks.id, taskId)))).pipe(
+          Effect.orDie
+        )
+      )
+    )
+  )
+
+  it.effect("gives a plan's Tasks no priority when its Run has no Task", () =>
+    Effect.gen(function* () {
+      const { lease, runId } = yield* plan()
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.gen(function* () {
+            yield* db.update(tasks).set({ priority: 1 }).where(eq(tasks.id, taskId))
+            yield* db.update(runs).set({ taskId: null }).where(eq(runs.id, runId))
+          })
+        )
+      )
+
+      const made = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.createPlanTasks(lease, [
+            { key: 'mission-api', title: 'Add the SSO API', body: '', acceptanceCriteria: [], blockedBy: [] }
+          ])
+        )
+      )
+
+      expect(
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({ priority: tasks.priority })
+              .from(tasks)
+              .where(
+                inArray(
+                  tasks.id,
+                  made.map(entry => entry.taskId)
+                )
+              )
+          )
+        )
+      ).toEqual([{ priority: 0 }])
+    }).pipe(
+      Effect.ensuring(
+        run(Effect.flatMap(KitmanDb, db => db.update(tasks).set({ priority: 0 }).where(eq(tasks.id, taskId)))).pipe(
+          Effect.orDie
+        )
+      )
+    )
+  )
+
   it.effect("files an alert in the Team whose Run it is, not the requester's usual Team", () =>
     Effect.gen(function* () {
       const opsTeam = `${id}-oncall`
@@ -2650,6 +2776,93 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       expect(yield* run(integration)).toMatchObject({ revision: 'integration-2', created: false })
     })
   )
+
+  describe("a plan's own integration branch", () => {
+    const integration = (lease: ProgramLease) =>
+      run(Effect.flatMap(HostEffects, effects => effects.integrationBranch(lease)))
+
+    const planOn = (task: string) => run(orchestrate(planner, { input: { branch: 'develop' }, taskId: task }))
+
+    const keyOf = (task: string) =>
+      run(Effect.flatMap(KitmanDb, db => db.select({ key: tasks.taskKey }).from(tasks).where(eq(tasks.id, task)))).pipe(
+        Effect.map(([row]) => row?.key ?? '')
+      )
+
+    it.effect('is made from the current base, never taken over from another Run of the same Task', () =>
+      Effect.gen(function* () {
+        const task = yield* newTask()
+        const key = yield* keyOf(task)
+        const earlier = yield* planOn(task)
+
+        expect(yield* integration(earlier.lease)).toEqual({
+          repoBindingId,
+          branch: `kitman/${key}/integration`,
+          revision: 'develop-1',
+          created: true
+        })
+
+        host.branches.set('develop', 'develop-2')
+
+        const later = yield* planOn(task)
+        const own = `kitman/${key}/integration-${later.runId}`
+
+        expect(yield* integration(later.lease)).toEqual({
+          repoBindingId,
+          branch: own,
+          revision: 'develop-2',
+          created: true
+        })
+        expect(yield* integration(later.lease)).toMatchObject({ branch: own, created: false })
+        expect(yield* integration(earlier.lease)).toMatchObject({ branch: `kitman/${key}/integration`, created: false })
+
+        const header = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            Effect.flatMap(db.select().from(runs).where(eq(runs.id, later.runId)), ([row]) =>
+              row === undefined ? Effect.die('no Run') : runHeaderOf(db, row)
+            )
+          )
+        )
+
+        expect(header.integrationBranches).toEqual([
+          {
+            repoBindingId,
+            repository: `acme-${id}/platform`,
+            branch: own,
+            baseBranch: 'develop',
+            baseRevision: 'develop-2'
+          }
+        ])
+
+        host.branches.set('develop', 'develop-1')
+      })
+    )
+
+    it.effect('keeps the branch its own Child Runs already build on, made before Kitman recorded it', () =>
+      Effect.gen(function* () {
+        const task = yield* newTask()
+        const key = yield* keyOf(task)
+        const branch = `kitman/${key}/integration`
+        const planned = yield* planOn(task)
+
+        host.branches.set(branch, 'integration-before')
+
+        const built = yield* run(orchestrate(builder, { input: { branch }, taskId: yield* newTask() }))
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.update(runs).set({ parentRunId: planned.runId }).where(eq(runs.id, built.runId))
+          )
+        )
+
+        expect(yield* integration(planned.lease)).toEqual({
+          repoBindingId,
+          branch,
+          revision: 'integration-before',
+          created: false
+        })
+      })
+    )
+  })
 
   describe('branch and changeRequest between two branches', () => {
     const land = () => run(orchestrate(lander))
@@ -3365,6 +3578,91 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       yield* run(Effect.flatMap(KitmanDb, db => renewEffectWindows(db, runId, 'merge_change_request', [step], now)))
 
       expect(yield* merge).toEqual(Exit.succeed({ status: 'merged', revision: `develop-merged-${opened?.number}` }))
+    })
+  )
+
+  // KIT-1060: GitLab merged a ticket's ChangeRequest and still answered the merge call with 403.
+  it.effect('takes a merge the forge made and then refused with 403 or 405 as merged', () =>
+    Effect.gen(function* () {
+      for (const status of [403, 405]) {
+        const builds = yield* build()
+        const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+        const { lease } = yield* plan()
+        const number = opened?.number ?? ''
+
+        host.behaviour.refuseLandedMerge = status
+
+        const merged = yield* run(
+          Effect.exit(
+            Effect.flatMap(HostEffects, effects =>
+              effects.merge(lease, { step: `merge:landed:${status}`, changeRequestId: opened?.id ?? '' })
+            )
+          )
+        )
+
+        host.behaviour.refuseLandedMerge = undefined
+
+        expect(merged).toEqual(Exit.succeed({ status: 'merged', revision: host.merged.get(number) }))
+        expect(
+          yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .select({ status: changeRequests.status })
+                .from(changeRequests)
+                .where(eq(changeRequests.id, opened?.id ?? ''))
+            )
+          )
+        ).toEqual([{ status: 'merged' }])
+      }
+    })
+  )
+
+  it.effect('fails a merge the forge refused with 403 or 405 and did not make, with its refusal', () =>
+    Effect.gen(function* () {
+      for (const status of [403, 405]) {
+        const builds = yield* build()
+        const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+        const { lease } = yield* plan()
+
+        host.behaviour.refuseMergeWith = status
+
+        const refused = yield* run(
+          Effect.flip(
+            Effect.flatMap(HostEffects, effects =>
+              effects.merge(lease, { step: `merge:refused:${status}`, changeRequestId: opened?.id ?? '' })
+            )
+          )
+        )
+
+        host.behaviour.refuseMergeWith = undefined
+
+        expect(refused.message).toContain(`GITLAB_HTTP_${status}`)
+        expect(refused).not.toMatchObject({ code: 'effect_unconfirmed' })
+        expect(host.merged.has(opened?.number ?? '')).toBe(false)
+      }
+    })
+  )
+
+  it.effect('leaves a refused merge unconfirmed while it cannot read whether the forge made it', () =>
+    Effect.gen(function* () {
+      const builds = yield* build()
+      const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+      const { lease } = yield* plan()
+
+      host.behaviour.refuseLandedMerge = 403
+      host.behaviour.unreadableMerge = true
+
+      const merge = Effect.flatMap(HostEffects, effects =>
+        effects.merge(lease, { step: 'merge:unread', changeRequestId: opened?.id ?? '' })
+      )
+
+      const unread = yield* run(Effect.flip(merge))
+
+      host.behaviour.refuseLandedMerge = undefined
+      host.behaviour.unreadableMerge = false
+
+      expect(unread).toMatchObject({ code: 'effect_unconfirmed', recordedUnknown: true })
+      expect(yield* run(merge)).toEqual({ status: 'merged', revision: host.merged.get(opened?.number ?? '') })
     })
   )
 
@@ -6581,6 +6879,268 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       )
 
       expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
+    })
+  )
+
+  const sha = (name: string) => Buffer.from(name).toString('hex').padEnd(40, '0').slice(0, 40)
+
+  const web: SurfaceDefinition = {
+    name: 'web',
+    address: 'http://localhost:$PORT',
+    up: { command: 'serve' },
+    capture: { module: './capture.ts' },
+    ports: ['PORT'],
+    secrets: [],
+    variants: { wide: { width: 1440 }, narrow: { width: 390 } },
+    postgres: false,
+    paths: ['apps/web/**'],
+    guide: 'apps/web/DESIGN.md',
+    skills: ['browse']
+  }
+
+  const admin: SurfaceDefinition = { ...web, name: 'admin', secrets: ['QA_PASSWORD'], guide: 'apps/admin/GUIDE.md' }
+
+  const missingGuide = { surface: 'admin', path: 'apps/admin/GUIDE.md', message: 'It is not there' }
+
+  const claimant = {
+    workspaceId,
+    teamIds: [teamId],
+    runnerId,
+    runnerReplicaId: replica,
+    personalOwnerUserId: 'user-1',
+    leaseDurationSeconds: 60
+  }
+
+  /** Runs a `surfaces` Step of a Run with no Task, on a Runner that reads `web` and `admin` at `main`'s head. */
+  const described = Effect.gen(function* () {
+    const store = yield* ProgramRunStore
+    const { runId, lease } = yield* orchestrate(looker, { fresh: true })
+    const baseCommit = host.branches.get('main') ?? ''
+
+    yield* store.startVerification(lease, {
+      step: 'surfaces',
+      deferredName: 'surfaces/surfaces',
+      surfaces: { kind: 'describe' }
+    })
+    yield* store.suspend(lease)
+
+    const before = yield* store.claimVerification({ ...claimant, capacitySlot: 'slot-2', idempotencyKey: createId() })
+
+    if (before?.verification.runId === runId)
+      return yield* Effect.die('a Runner that brings up no Surfaces claimed the read of them')
+
+    const claimed = yield* store.claimVerification({
+      ...claimant,
+      capacitySlot: 'slot-2',
+      idempotencyKey: createId(),
+      bringsUpSurfaces: true
+    })
+
+    if (claimed?.verification.runId !== runId) return yield* Effect.die('the read of Surfaces was not claimed')
+
+    yield* store.completeVerification(
+      {
+        workUnitId: claimed.verification.id,
+        leaseOwnerId: runnerId,
+        runnerReplicaId: replica,
+        leaseId: claimed.unit.leaseId ?? '',
+        attempt: claimed.verification.attempt,
+        fencingToken: claimed.unit.fencingToken ?? '',
+        capacitySlot: 'slot-2'
+      },
+      {
+        status: 'completed',
+        evidence: {
+          head: { revision: baseCommit, tree: sha('tree'), checks: [] },
+          surfaces: {
+            kind: 'described',
+            baseCommit,
+            surfaces: [
+              { definition: web, guide: { path: 'apps/web/DESIGN.md', text: '# Web' } },
+              { definition: admin, guide: null }
+            ],
+            problems: [missingGuide]
+          }
+        }
+      }
+    )
+
+    const [settled] = yield* (yield* KitmanDb)
+      .select({ result: runVerifications.resultJson })
+      .from(runVerifications)
+      .where(eq(runVerifications.runId, runId))
+
+    return { runId, baseCommit, result: settled?.result }
+  })
+
+  /** Gives an agent Step of the Run `refs`, and claims it on a Runner that brings Surfaces up. */
+  const looking = (runId: string, refs: readonly SurfaceRef[]) =>
+    Effect.gen(function* () {
+      const store = yield* ProgramRunStore
+
+      const orchestration = yield* store.claimOrchestration({
+        ...claimant,
+        capacitySlot: 'slot-1',
+        idempotencyKey: createId()
+      })
+
+      if (orchestration?.runId !== runId) return yield* Effect.die('the Run does not go on')
+
+      const { stepAttemptId } = yield* store.startAgentStep(leaseOf(orchestration), {
+        step: 'look',
+        deferredName: 'agent_work/look',
+        role: 'reviewer',
+        agentId: 'agent-reviewer',
+        prompt: 'Look at it',
+        outputSchema: { type: 'object' },
+        surfaces: refs
+      })
+
+      yield* store.suspend(leaseOf(orchestration))
+
+      const claim = (bringsUpSurfaces: boolean) =>
+        store.claimAgentStep({
+          ...claimant,
+          capacitySlot: 'slot-3',
+          idempotencyKey: createId(),
+          harnesses: ['pi'],
+          defaultHarness: 'pi',
+          sandboxBackends: ['host'],
+          bringsUpSurfaces
+        })
+
+      const before = yield* claim(false)
+
+      if (before?.attempt.id === stepAttemptId)
+        return yield* Effect.die('a Runner that brings up no Surfaces claimed the agent Step')
+
+      const claimed = yield* claim(true)
+
+      if (claimed?.attempt.id !== stepAttemptId) return yield* Effect.die('the agent Step was not claimed')
+
+      const lease: ProgramLease = {
+        workUnitId: stepAttemptId,
+        leaseOwnerId: runnerId,
+        runnerReplicaId: replica,
+        leaseId: claimed.unit.leaseId ?? '',
+        attempt: claimed.attempt.attempt,
+        fencingToken: claimed.unit.fencingToken ?? '',
+        capacitySlot: 'slot-3'
+      }
+
+      return { lease, launch: claimed.attempt.launchJson }
+    })
+
+  const mainAt = (name: string) => Effect.sync(() => host.branches.set('main', sha(name)))
+
+  it.effect("describes the repository's Surfaces at the target branch head for a Run with no Task", () =>
+    Effect.gen(function* () {
+      yield* mainAt('described')
+
+      const { runId, baseCommit, result } = yield* run(described)
+
+      expect(baseCommit).toBe(sha('described'))
+      expect(yield* run(runRow(runId))).toMatchObject({ taskId: null })
+      expect(result).toEqual({
+        binding: { repoBindingId, baseCommit },
+        surfaces: [
+          {
+            name: 'web',
+            paths: ['apps/web/**'],
+            guide: { path: 'apps/web/DESIGN.md', text: '# Web' },
+            variants: ['wide', 'narrow'],
+            hasCapture: true,
+            skills: ['browse'],
+            definitionDigest: surfaceDefinitionDigest(web)
+          },
+          {
+            name: 'admin',
+            paths: ['apps/web/**'],
+            guide: null,
+            variants: ['wide', 'narrow'],
+            hasCapture: true,
+            skills: ['browse'],
+            definitionDigest: surfaceDefinitionDigest(admin)
+          }
+        ],
+        problems: [missingGuide]
+      })
+    })
+  )
+
+  it.effect('gives an agent Step the approved definition of its Surface, and lists its skills', () =>
+    Effect.gen(function* () {
+      yield* mainAt('approved')
+
+      const { runId, baseCommit } = yield* run(described)
+
+      // The target branch moves on; the commit the Surface was read at stays on it.
+      host.branches.set('main', sha('later'))
+      host.parents.set(sha('later'), [baseCommit])
+
+      const ref: SurfaceRef = {
+        name: 'web',
+        repoBindingId,
+        baseCommit,
+        definitionDigest: surfaceDefinitionDigest(web),
+        commit: sha('head')
+      }
+
+      const { lease, launch } = yield* run(looking(runId, [ref]))
+
+      expect(launch).toMatchObject({ surfaces: [ref], skills: ['browse'] })
+
+      const approved = (asked: SurfaceRef, under = lease) =>
+        run(Effect.exit(Effect.flatMap(HostEffects, effects => effects.approvedSurface(under, asked))))
+
+      const refusal = (asked: SurfaceRef, under = lease) =>
+        Effect.map(approved(asked, under), exit => {
+          const error = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined
+
+          return error instanceof ApplicationError ? { code: error.code, message: error.message } : undefined
+        })
+
+      expect(yield* approved(ref)).toEqual(Exit.succeed(web))
+
+      const other = 'f'.repeat(64)
+      const mismatch = yield* refusal({ ...ref, definitionDigest: other })
+
+      expect(mismatch?.code).toBe('SurfaceDefinitionMismatch')
+      expect(mismatch?.message).toContain('Surface web')
+      expect(mismatch?.message).toContain(other)
+      expect(mismatch?.message).toContain(surfaceDefinitionDigest(web))
+
+      expect((yield* refusal({ ...ref, repoBindingId: 'another-repo' }))?.code).toBe('SurfaceBindingRefused')
+      expect((yield* refusal({ ...ref, baseCommit: sha('head') }))?.code).toBe('SurfaceCommitRefused')
+      expect((yield* refusal({ ...ref, name: 'gone' }))?.code).toBe('SurfaceNotDescribed')
+
+      expect(yield* approved({ ...ref, name: 'admin', definitionDigest: surfaceDefinitionDigest(admin) })).toEqual(
+        Exit.succeed(admin)
+      )
+
+      expect((yield* refusal(ref, { ...lease, fencingToken: '0' }))?.code).toBe('stale_lease')
+    })
+  )
+
+  it.effect('fails a surfaces Step of a Run with no repository, saying so', () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* run(orchestrate(looker, { fresh: true }))
+
+      yield* run(Effect.flatMap(KitmanDb, db => db.update(runs).set({ repoBindingId: null }).where(eq(runs.id, runId))))
+
+      const refused = yield* run(
+        Effect.flip(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.startVerification(lease, {
+              step: 'surfaces',
+              deferredName: 'surfaces/surfaces',
+              surfaces: { kind: 'describe' }
+            })
+          )
+        )
+      )
+
+      expect(refused.message).toBe('The Run has no repository to read Surfaces of')
     })
   )
 })

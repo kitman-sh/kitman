@@ -20,11 +20,20 @@ import {
   UploadedRunFilePart,
   VersionsSpec,
   CompareSpec,
+  CaptureRequest,
+  SurfaceDefinition,
+  SurfacePrepareSecrets,
+  SurfaceRef,
+  SurfaceSecretNames,
+  SurfaceRefs,
+  SurfacesSpec,
   CommandSpec,
   ProfileChecks,
   ProfileConstraints,
   HeldConstraints,
   ResolvedChecks,
+  ChangedFiles,
+  VerifyRequest,
   TranscriptAppendEntry,
   WorkDomain,
   WorkUnitClaimInput,
@@ -92,12 +101,14 @@ export const Steer = Schema.TaggedStruct('Steer', {
 export const SessionUpdated = Schema.TaggedStruct('SessionUpdated', { workUnitId: Schema.String })
 
 /**
- * The control plane serves another `kitman` version; update to it once the work in flight finishes, or, with `now`,
- * end a drain for it already under way without waiting for that work.
+ * The control plane serves another `kitman` version; update to it at a moment when no Step runs, or, with `requested`,
+ * which a person asked for on a Runner without automatic updates, drain for it at once. With `now`, switch without
+ * waiting for the work in flight.
  */
 export const UpdateAvailable = Schema.TaggedStruct('UpdateAvailable', {
   version: Schema.String,
-  now: Schema.optionalKey(Schema.Boolean)
+  now: Schema.optionalKey(Schema.Boolean),
+  requested: Schema.optionalKey(Schema.Boolean)
 })
 
 /** What the control plane pushes to a replica through its Signals stream. */
@@ -297,6 +308,8 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
         tree: Schema.String,
         name: Schema.String,
         command: Schema.String,
+        /** A digest of the setup it ran under; absent when that is not known. */
+        setup: Schema.optionalKey(Schema.String),
         /** A failure no fresh service judged, so a check that uses one runs again at the head. */
         unjudgedFailure: Schema.optionalKey(Schema.Boolean)
       })
@@ -308,7 +321,12 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
    * branch head, or from its approved checks when `profile` is left out, with the values of the Secrets they name.
    */
   Rpc.make('ResolveChecks', {
-    payload: { lease: ProgramLease, profile: Schema.optionalKey(ProfileChecks) },
+    payload: {
+      lease: ProgramLease,
+      profile: Schema.optionalKey(ProfileChecks),
+      /** The files changed since the verification's `changedSince`; every check runs without them. */
+      changedFiles: Schema.optionalKey(ChangedFiles)
+    },
     success: ResolvedChecks,
     error: RunnerRpcError
   }),
@@ -319,6 +337,24 @@ export class RunnerReplicaRpcs extends RpcGroup.make(
   Rpc.make('HoldConstraints', {
     payload: { lease: ProgramLease, profile: ProfileConstraints },
     success: HeldConstraints,
+    error: RunnerRpcError
+  }),
+  /**
+   * The approved definition of a Surface an agent or `capture` Step was given, read at the reference's `baseCommit`; refused with a
+   * `SurfaceRefusal` as the error's code when the reference does not stand.
+   */
+  Rpc.make('ApprovedSurface', {
+    payload: { lease: ProgramLease, ref: SurfaceRef },
+    success: SurfaceDefinition,
+    error: RunnerRpcError
+  }),
+  /**
+   * The values of the Secrets `names`, for the prepare hook of a Surface a Step was given, each judged by the
+   * approved definition alone. Refused whole as `ApprovedSurface` is, and without the `surfaces` capability.
+   */
+  Rpc.make('SurfacePrepareSecrets', {
+    payload: { lease: ProgramLease, ref: SurfaceRef, names: SurfaceSecretNames },
+    success: SurfacePrepareSecrets,
     error: RunnerRpcError
   })
 ).middleware(RunnerAuthentication) {}
@@ -409,9 +445,17 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       applyChange: Schema.optionalKey(
         Schema.Struct({ changeRequestId: Schema.String, revert: Schema.optionalKey(Schema.Boolean) })
       ),
+      /** The Surfaces the Runner brings up for the Step before the agent starts. */
+      surfaces: Schema.optionalKey(SurfaceRefs),
       /** Explicit work domain override for dynamic model routing. */
       domain: Schema.optionalKey(WorkDomain)
     },
+    success: Schema.Struct({ stepAttemptId: Schema.String }),
+    error: RunnerRpcError
+  }),
+  /** Has a Runner bring a Surface up and capture it, with no agent; needs the `surfaces` capability. */
+  Rpc.make('StartCapture', {
+    payload: { lease: ProgramLease, step: Schema.String, deferredName: Schema.String, ...CaptureRequest.fields },
     success: Schema.Struct({ stepAttemptId: Schema.String }),
     error: RunnerRpcError
   }),
@@ -429,8 +473,10 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       extra: Schema.optionalKey(Schema.Array(ApprovedCheck)),
       /** Runs a check again whose evidence at the tree failed, rather than reusing that failure; passed evidence is still reused. */
       rerunFailed: Schema.optionalKey(Schema.Boolean),
-      /** Runs with no other Verification beside it on its Runner process. */
+      /** Runs with no other Verification but `resolveRevisions` beside it on its Runner process. */
       isolated: Schema.optionalKey(Schema.Boolean),
+      /** Runs only the checks whose `paths` match a file changed since this commit, those with none and those it names. */
+      changedSince: VerifyRequest.fields.changedSince,
       /** A benchmark against `base` (the Run's base branch head when left out) in place of checks. */
       measure: Schema.optionalKey(
         Schema.Struct({
@@ -448,6 +494,8 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
       versions: Schema.optionalKey(VersionsSpec),
       /** Compares two revisions' histories, in place of checks. */
       compare: Schema.optionalKey(CompareSpec),
+      /** Reads the repository's Surfaces, or which of them a change touches, in place of checks. */
+      surfaces: Schema.optionalKey(SurfacesSpec),
       /** One of the repository's approved commands to run, in place of checks. */
       command: Schema.optionalKey(CommandSpec)
     },
@@ -1054,7 +1102,7 @@ export class RunnerCapabilityRpcs extends RpcGroup.make(
   })
 ).middleware(RunnerAuthentication) {}
 
-/** Run File uploads, under a program's orchestration lease or the Runner's verification lease. */
+/** Run File uploads, under a program's orchestration lease, or the lease of a verification or `capture` its Runner holds. */
 export class RunnerRunFileRpcs extends RpcGroup.make(
   /** A slot to upload one Run File straight to storage; an available file under the name answers with no upload. */
   Rpc.make('CreateRunFile', {

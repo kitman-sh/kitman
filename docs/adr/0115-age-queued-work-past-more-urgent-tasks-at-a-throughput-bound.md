@@ -1,6 +1,6 @@
 # Age queued work past more urgent Tasks at a bound read from throughput
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0116](0116-keep-overdue-work-in-the-order-it-went-past-its-bound.md) (when work is overdue) and [ADR-0124](0124-claim-overdue-runs-ahead-of-runs-in-progress-every-other-claim.md) (overdue work crosses ranks)
 - Date: 2026-12-18
 - Amends: [ADR-0113](0113-never-age-queued-work-past-a-more-urgent-task.md) (what aging may take work past), [ADR-0098](0098-age-queued-work-so-no-run-starves.md) (the guarantee that no Run starves)
 

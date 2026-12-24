@@ -7,6 +7,10 @@
       "exported": "steps.reproduced"
     },
     {
+      "name": "setUp",
+      "from": "@kitman-sh/software-engineering"
+    },
+    {
       "name": "implemented",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.implemented"
@@ -144,6 +148,10 @@
       "exported": "steps.reviewed"
     },
     {
+      "name": "setUp",
+      "from": "@kitman-sh/software-engineering"
+    },
+    {
       "name": "fixed",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.fixed"
@@ -229,6 +237,11 @@
       "name": "mergeTried",
       "from": "@kitman-sh/software-engineering",
       "exported": "steps.mergeTried"
+    },
+    {
+      "name": "ticketCaughtUp",
+      "from": "@kitman-sh/software-engineering",
+      "exported": "steps.ticketCaughtUp"
     },
     {
       "name": "retried",

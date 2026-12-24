@@ -195,6 +195,19 @@ describe("the length limits on the implementer's agent-written text", () => {
     ))
 })
 
+/** What verify found when the checkout lacks the runner the reproducing check starts. */
+const lackingRunner = (command: string) =>
+  verified('r1', [
+    {
+      ...check('regression', 'failed'),
+      command,
+      outputTail: 'bash: line 1: vitest: command not found',
+      suggested: true,
+      notStarted: true,
+      couldNotStart: true
+    }
+  ])
+
 describe('build', () => {
   it('runs no bun or npm command on a Go repository: it runs its checks by name and prompts with no stack tool', () =>
     Effect.runPromise(
@@ -269,6 +282,39 @@ describe('build', () => {
           { milestone: 'started' },
           { milestone: 'change_request_opened', changeRequestUrl: 'https://code.example/acme/app/pull/7' }
         ])
+      })
+    ))
+
+  it('settles and approves a change that skips every check for its paths, and names them in the evidence', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { opened, approvals, activities } = host()
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: words,
+          outputs: { ...synced, 'implemented/implement': implemented },
+          verifications: {
+            'rallied/reviewed/verify': {
+              ...verified('r1', []),
+              skipped: [
+                { name: 'web', reason: 'paths' },
+                { name: 'api', reason: 'paths' }
+              ]
+            }
+          },
+          children: { 'rallied/reviewed/review': review([]) },
+          activities
+        })
+
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({
+          settled: true,
+          unsettled: [],
+          approval: { approved: true }
+        })
+        expect(approvals).toEqual([{ changeRequestId: 'cr-1', head: 'r1', review: 'rallied/reviewed/review' }])
+        expect(opened[0]?.body).toContain('Not run, as the change touches none of their paths: `web`, `api`.')
+        expect(opened[0]?.body).not.toContain('| Check | Command | Result |')
       })
     ))
 
@@ -706,6 +752,10 @@ describe('build', () => {
           'opened/change-request',
           'opened/write-back',
           'opened/approve'
+        ])
+        expect(run.verifyLaunches.map(launch => [launch.step, launch.changedSince])).toEqual([
+          ['rallied/reviewed/verify', upToDate.base],
+          ['rallied/reviewed#2/verify', upToDate.base]
         ])
         // Its last Review passed on the head that ships, so that Review approves it, not the Build that wrote it.
         expect(approvals).toEqual([{ changeRequestId: 'cr-1', head: 'r2', review: 'rallied/reviewed#2/review' }])
@@ -2191,6 +2241,203 @@ describe('build', () => {
           code: 'step_refused',
           reason: expect.stringContaining('ran no test on the workspace, nor did it re-bound')
         })
+      })
+    ))
+
+  it('reports a reproducing check whose test runner is missing as a setup problem and does not queue it again, KIT-1238', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const missingRunner = verified('r1', [
+          {
+            ...check('regression', 'failed'),
+            ...regression,
+            outputTail: 'bash: line 1: vitest: command not found',
+            suggested: true,
+            notStarted: true,
+            couldNotStart: true
+          }
+        ])
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'bug' },
+          outputs: {
+            ...synced,
+            'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
+            'implemented/implement': implemented,
+            'implemented/relocate': { command: regression.command, workingDirectory: '.' }
+          },
+          verifications: {
+            'reproduced/verify': verified('r0', [check('test', 'failed'), check('regression', 'failed')]),
+            'implemented/reproducing': missingRunner,
+            'implemented/reproducing-rebound': missingRunner
+          }
+        })
+
+        const failure = Exit.isFailure(run.result) ? String(Cause.squash(run.result.cause)) : ''
+        const told = [failure, ...run.questions.map(question => question.prompt)].join('\n')
+
+        expect(told).not.toContain('the test moved or is gone')
+        expect(told).toContain('vitest: command not found')
+        expect(told).toContain('kitman.config.ts')
+        expect(run.agentLaunches.map(launch => launch.step)).not.toContain('implemented/relocate')
+        expect(run.verifyLaunches.map(launch => launch.step)).toEqual(['reproduced/verify', 'implemented/reproducing'])
+      })
+    ))
+
+  it('runs a reproducing check again once its checkout is set up, keeping the implementation, KIT-1238', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'bug' },
+          outputs: {
+            ...synced,
+            'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
+            'implemented/implement': implemented
+          },
+          answers: { 'implemented/setUp/ask': 'Run it again' },
+          verifications: {
+            'reproduced/verify': verified('r0', [check('test', 'failed'), check('regression', 'failed')]),
+            'implemented/reproducing': verified('r1', [
+              {
+                ...check('regression', 'failed'),
+                ...regression,
+                outputTail: 'bash: line 1: vitest: command not found',
+                suggested: true,
+                notStarted: true,
+                couldNotStart: true
+              }
+            ]),
+            'implemented/setUp/verify': verified('r1', [{ ...check('regression', 'passed'), ...regression }])
+          }
+        })
+
+        expect(run.questions.map(question => question.prompt).join('\n')).toContain('kitman.config.ts')
+        expect(run.agentLaunches.filter(launch => launch.step === 'implemented/implement')).toHaveLength(1)
+        expect(run.agentLaunches.map(launch => launch.step)).not.toContain('implemented/relocate')
+        expect(run.verifyLaunches.map(launch => launch.step)).toContain('implemented/setUp/verify')
+        expect(run.verifyLaunches.map(launch => launch.step)).not.toContain('implemented/reproducing-rebound')
+      })
+    ))
+
+  it('asks again, keeping the implementation, when the new setup itself fails, KIT-1238', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const setupFailed = "`make setup` failed, so nothing could run in the checkout: No rule to make target 'setup'"
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'bug' },
+          outputs: {
+            ...synced,
+            'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
+            'implemented/implement': implemented
+          },
+          answers: { 'implemented/setUp/ask': 'Run it again', 'implemented/setUp#2/ask': 'Run it again' },
+          verifications: {
+            'reproduced/verify': verified('r0', [check('regression', 'failed')]),
+            'implemented/reproducing': lackingRunner(regression.command),
+            'implemented/setUp/verify': scriptedFailure(setupFailed),
+            'implemented/setUp#2/verify': verified('r1', [check('regression', 'passed')]),
+            'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
+          },
+          children: { 'rallied/reviewed/review': review([]) }
+        })
+
+        expect(run.questions.map(question => question.step)).toEqual([
+          'implemented/setUp/ask',
+          'implemented/setUp#2/ask'
+        ])
+        expect(run.questions[1]?.prompt).toContain(setupFailed)
+        expect(run.agentLaunches.filter(launch => launch.step === 'implemented/implement')).toHaveLength(1)
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true })
+      })
+    ))
+
+  it('waits for a person when nobody attends a Run whose checkout lacks the test runner, KIT-1238', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'bug' },
+          outputs: {
+            ...synced,
+            'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
+            'implemented/implement': implemented
+          },
+          verifications: {
+            'reproduced/verify': verified('r0', [check('regression', 'failed')]),
+            'implemented/reproducing': lackingRunner(regression.command)
+          }
+        })
+
+        expect(run.questions.map(question => question.step)).toEqual(['implemented/setUp/ask'])
+        expect(run.questions[0]).not.toHaveProperty('default')
+        expect(run.questions[0]).toMatchObject({ humanOnly: true })
+        expect(run.answers).toEqual([])
+      })
+    ))
+
+  it('asks for a setup, not another command, when the reproducing check lacks its runner before the fix, KIT-1238', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'bug' },
+          outputs: {
+            ...synced,
+            'reproduced/reproduce': { check: regression, summary: 'Added a failing test' },
+            'reproduced/rename': { renamed: {} },
+            'implemented/implement': implemented
+          },
+          answers: { 'reproduced/setUp/ask': 'Run it again' },
+          verifications: {
+            'reproduced/verify': lackingRunner(regression.command),
+            'reproduced/setUp/verify': verified('r0', [check('regression', 'failed')]),
+            'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
+          },
+          children: { 'rallied/reviewed/review': review([]) }
+        })
+
+        expect(run.questions[0]?.prompt).toContain('kitman.config.ts')
+        expect(run.verifyLaunches.map(launch => launch.step)).toEqual([
+          'reproduced/verify',
+          'reproduced/setUp/verify',
+          'implemented/reproducing',
+          'rallied/reviewed/verify'
+        ])
+        expect(Exit.isSuccess(run.result) && run.result.value).toMatchObject({ settled: true })
+      })
+    ))
+
+  it('has a mistyped runner of the reproducing check corrected, asking no person, KIT-1238', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const mistyped = { ...regression, command: "vitst src/regression.test.ts -t 'totals keep their currency'" }
+
+        const run = yield* testLoop(build, {
+          context: buildContext,
+          input: { ...words, outcome: 'bug' },
+          outputs: {
+            ...synced,
+            'reproduced/reproduce': { check: mistyped, summary: 'Added a failing test' },
+            'reproduced/rename': { renamed: {}, commands: { '1': { command: regression.command } } },
+            'implemented/implement': implemented
+          },
+          verifications: {
+            'reproduced/verify': lackingRunner(mistyped.command),
+            'reproduced/verify-renamed': verified('r0', [check('regression', 'failed')]),
+            'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
+          },
+          children: { 'rallied/reviewed/review': review([]) }
+        })
+
+        expect(run.questions).toEqual([])
+        expect(run.verifyLaunches.map(launch => launch.step).slice(0, 2)).toEqual([
+          'reproduced/verify',
+          'reproduced/verify-renamed'
+        ])
       })
     ))
 
@@ -4193,6 +4440,43 @@ describe('build', () => {
       })
     ))
 
+  it("runs a fork's Layer in place of `reproduced` for every Outcome, and steers the implementer by what it proves", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const asked: unknown[] = []
+
+        const fork = defineLoop({
+          ...kit.loops.build,
+          provide: kit.steps.reproduced.layer(({ outcome }) => {
+            asked.push(outcome)
+
+            return Effect.succeed(new kit.BaseVerified({ base: passing('r0') }))
+          })
+        })
+
+        const { land: _, ...unsaid } = words
+
+        for (const outcome of ['feature', 'bug', 'refactor'] as const) {
+          const run = yield* testLoop(fork, {
+            context: buildContext,
+            input: { ...unsaid, outcome },
+            outputs: { ...synced, 'implemented/implement': implemented },
+            verifications: { 'rallied/reviewed/verify': passing('r1') },
+            children: {
+              'rallied/reviewed/review': review([]),
+              'landed/land': { status: 'merged', reason: 'Merged at m1', fixRounds: 0, replies: 0 }
+            },
+            fullAuto: true,
+            activities: host().activities
+          })
+
+          expect(run.visits[0]).toMatchObject({ name: 'reproduced', outcome: 'BaseVerified' })
+        }
+
+        expect(asked).toEqual(['feature', 'bug', 'refactor'])
+      })
+    ))
+
   describe('in a fork that replaces `implemented` with a Layer', () => {
     const careful = agent('implementer')
 
@@ -5890,7 +6174,7 @@ describe('build, of a Task whose criteria serve more than one promise', () => {
       })
     ))
 
-  it('does not ask, and files nothing, from words, after reproducing a bug, with an earlier split, or without taskSplit', () =>
+  it('does not ask, and files nothing, from words, with an earlier split, or without taskSplit', () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const cases: readonly Partial<TestLoopScript>[] = [
@@ -5903,15 +6187,7 @@ describe('build, of a Task whose criteria serve more than one promise', () => {
               taskSplit: [{ criteria: ['Mails'], taskKey: 'KIT-8' }]
             }
           },
-          { input: { taskId: 'task-1', outcome: 'feature', land: false } },
-          {
-            input: { taskId: 'task-1', outcome: 'bug', land: false, taskSplit: [] },
-            outputs: { 'reproduced/reproduce': { check: regression, summary: 'Added a failing test' } },
-            verifications: {
-              'reproduced/verify': verified('r0', [check('regression', 'failed')]),
-              'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
-            }
-          }
+          { input: { taskId: 'task-1', outcome: 'feature', land: false } }
         ]
 
         for (const script of cases) {
@@ -5923,10 +6199,6 @@ describe('build, of a Task whose criteria serve more than one promise', () => {
             { criteria: [movedText], taskId: 'task-split', taskKey: 'KIT-9' }
           ])
         }
-
-        const reproducedRun = yield* building(cases[3])
-
-        expect(reproducedRun.run.visits[0]).toMatchObject({ name: 'reproduced', outcome: 'Reproduced' })
       })
     ))
 
@@ -5955,6 +6227,129 @@ describe('build, of a Task whose criteria serve more than one promise', () => {
         expect(requests).toEqual([])
         expect(output(run).unsettled).toContain(`Criterion not met: ${movedText} (${moved.detail})`)
         expect(reviewInput(run)).toMatchObject({ unsplitCriteria: [movedText] })
+      })
+    ))
+
+  it('files the split a person approved at implement of a bug, so Review counts it split and nobody asks again', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, requests } = yield* building({
+          input: { taskId: 'task-1', outcome: 'bug', land: false, taskSplit: [] },
+          outputs: { 'reproduced/reproduce': { check: regression, summary: 'Added a failing test' } },
+          verifications: {
+            'reproduced/verify': verified('r0', [check('regression', 'failed')]),
+            'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
+          }
+        })
+
+        expect(run.visits[0]).toMatchObject({ name: 'reproduced', outcome: 'Reproduced' })
+        expect(promptOf(run)).toContain(asks)
+        expect(requests).toEqual([{ criteria: [movedText], body: entry.body, outcome: 'bug' }])
+        expect(output(run)).toMatchObject({
+          unsettled: [],
+          split: [{ criteria: [movedText], taskId: 'task-split', taskKey: 'KIT-9' }]
+        })
+        // Review is given nothing about the moved criterion to flag, so no fix Step asks about it again.
+        expect(listsOf(reviewInput(run))).not.toContain(movedText)
+      })
+    ))
+
+  it('continuing a ChangeRequest, finds the split a person approved there and never has Review judge it unsplit', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, requests } = yield* building({
+          context: {
+            continuing: {
+              changeRequestId: 'cr-1',
+              number: '7',
+              url: 'https://code.example/acme/app/pull/7',
+              branch: 'kitman/KIT-2/run-1',
+              targetBranch: 'main',
+              lastRunId: 'run-1',
+              lastRunStatus: 'failed'
+            }
+          },
+          input: { taskId: 'task-1', outcome: 'feature', land: false, changeRequestId: 'cr-1', taskSplit: [] }
+        })
+
+        expect(promptOf(run)).not.toContain(asks)
+        expect(requests).toEqual([{ criteria: [movedText], body: entry.body, outcome: 'feature' }])
+        expect(output(run)).toMatchObject({
+          unsettled: [],
+          split: [{ criteria: [movedText], taskId: 'task-split', taskKey: 'KIT-9' }]
+        })
+        expect(listsOf(reviewInput(run))).not.toContain(movedText)
+      })
+    ))
+
+  const filedOnAnswer = {
+    'split:filed': {
+      taskSplit: [{ criteria: [movedText], taskId: 'task-split', taskKey: 'KIT-9' }],
+      taskSplitAsked: []
+    }
+  }
+
+  it('counts a split a person approved at a fix Step, or without the implementer restating it, as split, and asks nothing again', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const askedToSplit = { criterion: movedText, status: 'not_met', detail: 'asked the person to split it off' }
+        const stillUnmet = { 'implemented/criteria': { criteria: [kept, askedToSplit] } }
+
+        const cases: readonly Parameters<typeof building>[0][] = [
+          { answered: [kept, askedToSplit], entries: undefined, hostSteps: filedOnAnswer, outputs: stillUnmet },
+          { answered: [kept, moved], entries: undefined, hostSteps: filedOnAnswer },
+          {
+            answered: [kept, askedToSplit],
+            entries: undefined,
+            hostSteps: filedOnAnswer,
+            input: { taskId: 'task-1', outcome: 'bug', land: false, taskSplit: [] },
+            outputs: { ...stillUnmet, 'reproduced/reproduce': { check: regression, summary: 'Added a failing test' } },
+            verifications: {
+              'reproduced/verify': verified('r0', [check('regression', 'failed')]),
+              'rallied/reviewed/verify': verified('r1', [check('regression', 'passed')])
+            }
+          }
+        ]
+
+        for (const script of cases) {
+          const { run, opened, requests } = yield* building(script)
+
+          expect(requests).toEqual([])
+          expect(output(run)).toMatchObject({
+            settled: true,
+            unsettled: [],
+            split: [{ criteria: [movedText], taskId: 'task-split', taskKey: 'KIT-9' }]
+          })
+          expect(output(run).criteria).toContainEqual(
+            expect.objectContaining({ criterion: movedText, status: 'split' })
+          )
+          expect(opened[0]?.body).toContain(`${movedText}: split off to KIT-9`)
+          expect(run.questions).toEqual([])
+        }
+      })
+    ))
+
+  it('adds a split a person approved during the Build to the one the Task had when it started', () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const earlier = { criteria: ['Mails'], taskKey: 'KIT-8' }
+
+        const { run, requests } = yield* building({
+          input: { taskId: 'task-1', outcome: 'feature', land: false, taskSplit: [earlier] },
+          entries: undefined,
+          hostSteps: {
+            'split:filed': {
+              taskSplit: [earlier, { criteria: [movedText], taskId: 'task-split', taskKey: 'KIT-9' }],
+              taskSplitAsked: []
+            }
+          }
+        })
+
+        expect(requests).toEqual([])
+        expect(output(run)).toMatchObject({
+          unsettled: [],
+          split: [earlier, { criteria: [movedText], taskId: 'task-split', taskKey: 'KIT-9' }]
+        })
       })
     ))
 

@@ -140,11 +140,37 @@ export const findMergeOn = (forge: DeliveryForge, number: string) =>
     return request?.state === 'merged' ? { revision: yield* mergedRevision(request) } : null
   })
 
+/** A merged ChangeRequest as `mergeOn` gives it: merged, or `moved` where a head other than `head` merged unrebased. */
+const mergedAs = (
+  request: ChangeRequestSnapshot,
+  head: string | undefined,
+  rebase: boolean
+): Effect.Effect<
+  { readonly status: 'merged'; readonly revision: string } | { readonly status: 'moved'; readonly head: string },
+  ApplicationError
+> =>
+  head !== undefined && !rebase && request.sourceSha.toLowerCase() !== head.toLowerCase()
+    ? Effect.succeed({ status: 'moved' as const, head: request.sourceSha })
+    : Effect.map(mergedRevision(request), revision => ({ status: 'merged' as const, revision }))
+
+/**
+ * The ChangeRequest as merged when a merge that failed made it anyway, as GitLab answers 403 or 405 to a merge request
+ * it just merged; null when it is not merged or cannot be read.
+ */
+const landedDespite = (forge: DeliveryForge, number: string, head: string | undefined, rebase: boolean) =>
+  forge.readChangeRequest(number).pipe(
+    Effect.flatMap(request =>
+      request?.state === 'merged' ? mergedAs(request, head, rebase) : Effect.succeed<null>(null)
+    ),
+    Effect.orElseSucceed(() => null)
+  )
+
 /**
  * Merges the ChangeRequest at `head`, rebased onto its target first where `rebase` allows; a refusal that leaves the
  * target as it was is a `conflict` with its reason, even once the source is rebased, and a head that is neither `head`
  * nor `head` rebased by then is `moved`. An answer it cannot read, such as GitLab's while it computes a merge request's
- * diff, has it read the ChangeRequest and try again.
+ * diff, has it read the ChangeRequest and try again. A merge that fails reads the ChangeRequest once more, as one the
+ * forge merged is merged whatever it answered.
  */
 export const mergeOn = (
   forge: DeliveryForge,
@@ -156,10 +182,7 @@ export const mergeOn = (
   Effect.gen(function* () {
     const request = yield* readWithTarget(forge, number)
 
-    if (request.state === 'merged')
-      return head !== undefined && !rebase && request.sourceSha.toLowerCase() !== head.toLowerCase()
-        ? { status: 'moved' as const, head: request.sourceSha }
-        : { status: 'merged' as const, revision: yield* mergedRevision(request) }
+    if (request.state === 'merged') return yield* mergedAs(request, head, rebase)
 
     const rebases = rebase && forge.rebases
 
@@ -206,11 +229,18 @@ export const mergeOn = (
       times: unreadableAnswerRetries,
       schedule: Schedule.spaced(retries.pause ?? '2 seconds')
     }),
-    Effect.catch(error => {
-      const reason = mergeRefusal(error)
+    Effect.catch(error =>
+      Effect.gen(function* () {
+        const landed = yield* landedDespite(forge, number, head, rebase)
 
-      return reason === undefined ? Effect.fail(error) : Effect.succeed({ status: 'conflict' as const, reason })
-    }),
+        if (landed !== null) return landed
+        const reason = mergeRefusal(error)
+
+        if (reason === undefined) return yield* Effect.fail(error)
+
+        return { status: 'conflict' as const, reason }
+      })
+    ),
     Effect.catchIf(
       (error): error is Extract<typeof error, { readonly code: string }> =>
         'code' in error && error.code === 'SOURCE_REWRITTEN',

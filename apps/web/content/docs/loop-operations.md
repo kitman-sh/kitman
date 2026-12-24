@@ -45,6 +45,10 @@ When nothing will move a running Run any more, with no Step, Question, wait, Chi
 
 A Run waiting on a `converse` Step is not idle: it waits for the person who started it. They read the Step's prompt, Agent and Output schema with `runs.converse.open`, claim it with `runs.converse.claim`, which gives a lease that `runs.converse.renew` extends, and complete it with `runs.converse.complete` and that lease, with an Output or `ended: true`. A claim while a lease is live is refused unless it takes over, which makes the old lease useless; an expired lease leaves the Step open to be claimed again. `runs.converse.end` ends a Step no session holds.
 
+## Files a Step's agent opens
+
+A Step's agent keeps a file on its Run with the step tool `attach_file`, and opens one another Step or Run made with `run_file({ id })`, such as a page to revise or a screenshot to check. `run_file` saves the file to the Step's temp directory and answers with its path, media type, size and caption, not its contents. It opens the files of every Run under the same root Run, a settled one too, as long as everyone who may read the agent's Run may read that Run. Any other id is not found, and a file that expired, was evicted or was removed is refused with that reason. Each read is audited.
+
 ## Reviewing a plan
 
 Before you are asked to approve a plan, a plan reviewer checks each of its tickets: one Promise with its Out of scope list, small enough for one agent session, no design decision left open, and the right blockers. When it has concerns, the planner revises the plan once and the reviewer checks it again. What it still disputes is listed at the end of the plan under **Still disputed**, with the planner's reason when it gave one. Each revision you ask for is checked the same way.
@@ -87,7 +91,9 @@ A Loop that declares `reviewsScope`, as Build does and Hillclimb does not, promi
 
 A top-level Run that is not aligned goes to Needs you and tells its owner once. `kitman run show`, the Run page and its card in My Teams show the Alignment beside the Run's display state; the verdict never changes that state, so a completed Run with nothing missing shows as succeeded whatever its Alignment.
 
-The final Judgement runs after the Run completes, so neither its Step nor the Alignment it sets changes whether the Run shows as succeeded or partial. When the Runner running it is full and another Run's work waits for it, the Judgement gives up its slot, is skipped, and the Run's Alignment is `unverified`.
+The final Judgement runs after the Run completes, so neither its Step nor the Alignment it sets changes whether the Run shows as succeeded or partial. A judge whose agent never ran, such as one no Harness could start, did none of the Run's work either, so its failure leaves the Run succeeded too; a judge that ran before the Run settled and then failed still makes it partial. When the Runner running it is full and another Run's work waits for it, the Judgement gives up its slot, is skipped, and the Run's Alignment is `unverified`.
+
+A judge can only read its brief and submit its Output through Kitman MCP, and only Claude Code and Pi can run an agent with its own tools taken away. Kitman routes a judge only to those Harnesses: it drops the judge Agent's choices on any other, and a Runner claims a choice that names no Harness only on one of them. When no choice is left, as when a Workspace routes `judge` only to Codex or Antigravity, the Judgement is skipped, naming the routing rule that chose them, and the routing preview shows the judge unavailable. A final Judgement no online Runner can take, on the Harnesses and models it offers once its settings take some away, is skipped too.
 
 ## Tokens
 
@@ -115,8 +121,20 @@ Turning a start off stops new Runs from it. Runs it already started go on. `kitm
 
 Schedules start Runs at set times, and they come from Kits. There are two ways to get one:
 
-- **Turn on a Loop's offered Schedule.** A Loop can offer one, such as Hindsight's weekly run. Its page shows a switch for it under Starts when; turning it on schedules it for the Workspace, and its Runs act for whoever turned it on. When a Team has no Schedules, its Schedules page lists the Loops that offer one.
+- **Turn on a Loop's offered Schedule.** A Loop can offer one, such as Hindsight's weekly run. Its page shows a switch for it under Starts when; turning it on schedules it for the Workspace, and its Runs act for whoever turned it on. When a Team has no Schedules, its Schedules page lists the Loops that offer one. Installing or deploying a Kit never turns an offered Schedule on.
+- **Turn a Schedule on for a Team and repository.** A Loop whose `schedule` declares `scope: 'team-repository'` turns on once for each Team and repository: `loops.setSchedule(workspaceId, loop, { on: true, teamId, repoBindingId })` names a Team of the Workspace and a repository attached to it, and each scheduled Run starts in that Team on that repository. Turning it off with the same Team and repository stops that one alone. The Loop's detail and the Loops list show each place it is on, with its Team, repository, who turned it on and its next run.
 - **Declare it in a Kit.** A Kit's `defineKit` can declare Schedules, each naming a Loop, a rule and a timezone. Deploying the Kit creates them, and the Kit owns them: a rename in the web lasts until its next deploy.
+
+The Loop's detail (`loops.show`) and the Loops list (`loops.listPrograms`) return every Schedule of a Loop you may see as `schedules`, each with its rule, its timezone and the rule in words, such as "Every Monday at 09:00":
+
+- An `offered` one is `offered` until someone turns it on, then `on` or `off` once for the Workspace or for each Team and repository. Switch it with `loops.setSchedule` and the same Team and repository. A Schedule for the Workspace is offered only by a Kit of the Workspace; a Team's own Kit offers one for its Team and repositories. When the Loop stops offering it there, it stays listed while it is on, and the same call turns it off.
+- A `team` one is a Team's own, `on` or `off`. Switch it with `schedules.setEnabled({ scheduleId, enabled })`, which publishes a new version of it and takes the same access as publishing one for that Team. A person or their agent can switch it, an autonomous agent cannot, and its Runs then act for the person who turned it on. A Kit that owns it turns it back on at its next deploy.
+
+Schedules with no Loop to start are in `schedules.listUnbound(workspaceId)` instead:
+
+- A Team's from before Schedules named a Loop, which starts nothing until it is published with one.
+- One whose Loop its Team, or the Workspace, no longer has, such as after a Kit deploy removed it. It names the Loop as `loopId` and starts nothing. Switch a Team's own with `schedules.setEnabled`; one marked `offered` turns off with `loops.setSchedule` and the same Team and repository, and is then no longer listed.
+- Those a Vision's catalog measures record on, which only the measure's settings change.
 
 The Schedules page and a Loop's page show each daily or weekly time in your own time zone, and in UTC when you hover it. A cron rule is read in its Schedule's timezone, so it is shown as written, with that timezone.
 
@@ -127,13 +145,17 @@ An Input Default gives a Loop's Input fields values for its Runs in the Workspac
 A Run takes each field from the first of these that sets it:
 
 1. the Run's own Input, from whoever started it, the Event's bound fields, or the parent Run that called it;
-2. its Mission's default for the When Clause that started it, then its Mission's for the Loop; the Mission is the Run's Task's;
+2. its Mission's default for the When Clause that started it, then its Mission's for the Loop; the Mission is the one the Run's own Input names in `missionId`, else its Task's;
 3. its Team's, the same way;
 4. the Workspace's, the same way;
 5. the `values` the Kit gives the When Clause;
 6. the schema's default.
 
-A default for one When Clause reaches only the Runs that clause starts, never one a person, a Schedule, another clause or a parent Run started; a Run started from another Run's offered action takes that Run's own Input, not the defaults it took. A Loop-wide default fills a required field for a person's start too, so they need not give it. A Release that names no Task takes its Mission's defaults only when Kitman's own `release.due` Event started it. The Run page and `kitman run show` name the layer each Input field came from.
+A default for one When Clause reaches only the Runs that clause starts, never one a person, a Schedule, another clause or a parent Run started; a Run started from another Run's offered action takes that Run's own Input, not the defaults it took. A Loop-wide default fills a required field for a person's start too, so they need not give it.
+
+A Loop whose Input declares `missionId`, such as Plan, takes the defaults of the Mission you name there, whether or not its Task is in it: `kitman run start plan --input missionId=<mission id>` takes what that Mission sets, and a When Clause that Mission turned off starts nothing. A Mission of another Workspace, or a private one the person the Run acts for is not in, gives no Mission default, not even its Task's Mission's. A `missionId` that itself comes from an Input Default does not choose the Mission.
+
+A Release that names no Task takes its Mission's defaults only when Kitman's own `release.due` Event started it. The Run page and `kitman run show` name the layer each Input field came from.
 
 Set them on the Loop's page under Input Defaults, picking the layer, on a Mission's page, or in Settings > Delivery and releases for the selected Team. The form shows each field's description and, under it, the value it inherits and the layer that sets it; leave a field empty to inherit. From a terminal:
 

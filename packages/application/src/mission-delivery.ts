@@ -29,6 +29,7 @@ import {
   releaseCommits,
   releases,
   repoBindings,
+  runIntegrationBranches,
   runs,
   tasks
 } from '@kitman/db'
@@ -47,7 +48,7 @@ import { defaultedInput, inputDefaultsFor } from './input-defaults'
 import { recordLoopStartIn, roleWhenClausesMatching } from './program-events'
 import type { Transaction } from './program-journal'
 import { admitIn } from './program-run.store'
-import { shownRelease, type ReleaseReader } from './release-records'
+import { shownReleases, type ReleaseReader } from './release-records'
 import {
   lockReleaseAdmission,
   missionMergesOn,
@@ -353,8 +354,10 @@ const releasesOf = (
       .orderBy(desc(releases.publishedAt), desc(releases.id))
       .limit(releaseLimit + 1)
 
+    const listed = rows.slice(0, releaseLimit)
+
     return {
-      releases: rows.slice(0, releaseLimit).map(row => shownRelease(row, binding)),
+      releases: listed.map(yield* shownReleases(db, binding, listed)),
       truncated: rows.length > releaseLimit
     }
   })
@@ -433,6 +436,38 @@ const bindingsOf = (db: Transaction, reader: ReleaseReader, repoBindingIds: read
             .toSorted((left, right) => `${left.owner}/${left.name}`.localeCompare(`${right.owner}/${right.name}`))
       )
 
+/** The integration branches of the Mission's Runs in a repository whose work has not merged into their base. */
+const integrationBranchesOf = (db: Transaction, reader: ReleaseReader, projectId: string, repoBindingId: string) =>
+  Effect.map(
+    db
+      .select({
+        branch: runIntegrationBranches.branch,
+        baseBranch: runIntegrationBranches.baseBranch,
+        baseRevision: runIntegrationBranches.baseRevision,
+        runId: runIntegrationBranches.runId,
+        taskKey: tasks.taskKey
+      })
+      .from(runIntegrationBranches)
+      .innerJoin(runs, eq(runs.id, runIntegrationBranches.runId))
+      .leftJoin(tasks, eq(tasks.id, runs.taskId))
+      .where(
+        and(
+          eq(runIntegrationBranches.workspaceId, reader.workspaceId),
+          eq(runIntegrationBranches.repoBindingId, repoBindingId),
+          or(eq(tasks.missionId, projectId), sql`${runs.contextJson} -> 'mission' ->> 'id' = ${projectId}`),
+          readableBy(reader, runs.teamId),
+          sql`not exists (select 1 from ${changeRequests} where ${changeRequests.repoBindingId} = ${runIntegrationBranches.repoBindingId} and ${changeRequests.sourceBranch} = ${runIntegrationBranches.branch} and ${changeRequests.targetBranch} = ${runIntegrationBranches.baseBranch} and ${changeRequests.status} = 'merged')`
+        )
+      )
+      .orderBy(runIntegrationBranches.createdAt, runIntegrationBranches.id),
+    rows =>
+      rows.map(({ baseRevision, taskKey, ...integration }) => ({
+        ...integration,
+        ...(baseRevision === null ? undefined : { baseRevision }),
+        ...(taskKey === null || taskKey === '' ? undefined : { taskKey })
+      }))
+  )
+
 /** Reads Kitman's records only, never the forge; undefined when the reader may not read the Project. */
 export const missionDelivery = (db: Transaction, reader: ReleaseReader, projectId: string) =>
   Effect.gen(function* () {
@@ -489,6 +524,7 @@ export const missionDelivery = (db: Transaction, reader: ReleaseReader, projectI
             : yield* deliveringOf(db, reader, binding.id, targetBranch, binding.defaultBranch)
 
         const { releases: listed, truncated } = yield* releasesOf(db, reader, projectId, binding)
+        const integrationBranches = yield* integrationBranchesOf(db, reader, projectId, binding.id)
         // The Team and Input the Project's close would release in here, as Release now would.
         const close = closes.find(entry => entry.repoBindingId === binding.id)
         const teamId = close?.teamId !== undefined && visibleTeam(reader, close.teamId) ? close.teamId : undefined
@@ -500,6 +536,7 @@ export const missionDelivery = (db: Transaction, reader: ReleaseReader, projectI
           targetBranch,
           branch,
           ...(delivering === undefined ? undefined : { delivering }),
+          ...(integrationBranches.length === 0 ? undefined : { integrationBranches }),
           unreleased: yield* unreleasedOf(db, reader, projectId, binding.id, branch),
           releases: listed,
           releasesTruncated: truncated,
@@ -812,6 +849,7 @@ export const releaseMission = (
             loop: matching.loop,
             manifest: matching.manifest,
             input: own,
+            requestedByUserId: request.requestedByUserId,
             when: picked.clause.when,
             event: start.event
           })

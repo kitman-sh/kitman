@@ -2,7 +2,7 @@ import { describe, expect, it } from '@effect/vitest'
 import type { WorkUnit, WorkUnitOutcome } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { TestClock } from 'effect/testing'
-import { withVerificationEnvironment, type RunnerMachine } from './runner-environment'
+import { runningKindOf, withVerificationEnvironment, type RunnerMachine, type RunningKind } from './runner-environment'
 
 const verification = (isolated: boolean) => ({
   id: 'verification-1',
@@ -62,6 +62,32 @@ describe('withVerificationEnvironment', () => {
         }
       })
     }).pipe(Effect.provide(TestClock.layer()))
+  )
+
+  it.effect('counts no other Verification beside an isolated one while a resolve runs', () =>
+    Effect.gen(function* () {
+      const machine: RunnerMachine = { cores: 4, totalMemoryMb: 8_000, loadAverage: () => [1], freeMemoryMb: () => 1 }
+      const idle = { verifications: 0, agentSteps: 0, programs: 0 }
+
+      const works = [
+        { ...verification(true), kind: 'verification' },
+        { id: 'pin', kind: 'verification', resolve: { revisions: ['origin/main'] } }
+      ] as const
+
+      const running = new Map<string, RunningKind>(works.map(work => [work.id, runningKindOf(work)]))
+
+      const outcome = yield* withVerificationEnvironment(verification(true), {
+        machine,
+        running: Effect.succeed(running)
+      })(Effect.succeed<WorkUnitOutcome>({ status: 'completed', evidence }))
+
+      expect(running.size).toBe(2)
+      expect(outcome.evidence?.environment).toMatchObject({
+        isolated: true,
+        started: { otherWork: idle },
+        finished: { otherWork: idle }
+      })
+    })
   )
 
   it.effect('says when the verification ran isolated, and leaves an outcome with no evidence as it is', () =>

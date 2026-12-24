@@ -4,7 +4,8 @@ import {
   WhenClauseName,
   type LoopCapabilities,
   type LoopManifest,
-  type LoopRole
+  type LoopRole,
+  type LoopScheduleScope
 } from '@kitman/core/kit-declarations'
 import { LoopDescription, LoopVersion } from '@kitman/core/loop'
 import type { ScheduleRule } from '@kitman/core/schedule'
@@ -132,8 +133,11 @@ export type LoopDefinition<In, Out, E> = {
    * runs only on a Runner with `docker`, or a personal Runner.
    */
   readonly network?: { readonly hosts: readonly string[] } | 'open'
-  /** A Schedule a Workspace can turn on in one click; off until someone does. */
-  readonly schedule?: { readonly rule: ScheduleRule; readonly timezone: string }
+  /**
+   * A Schedule offered off until someone turns it on: once for the Workspace, or with `scope: 'team-repository'` for
+   * each Team and repository it is turned on for, whose scheduled Runs start there. Installing its Kit turns none on.
+   */
+  readonly schedule?: { readonly rule: ScheduleRule; readonly timezone: string; readonly scope?: LoopScheduleScope }
   readonly run: (input: In) => Effect.Effect<Out, E, LoopServices>
   /** Replaces defined Steps wherever `run` calls them, as `green.layer(run)` gives; a fork keeps the rest. */
   readonly provide?: Layer.Layer<never> | readonly Layer.Layer<never>[]

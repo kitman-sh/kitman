@@ -3,18 +3,8 @@ import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as FileSystem from 'effect/FileSystem'
 import * as Path from 'effect/Path'
-import { changedFilesInCheckout, matchesAnyPath, selectChangedChecks } from './changed-checks'
+import { changedFilesBetween, changedFilesInCheckout, selectChangedChecks } from './changed-checks'
 import { runCommand } from './command'
-
-describe('matchesAnyPath', () => {
-  it('matches globs against changed file paths', () => {
-    expect(matchesAnyPath(['apps/web/src/App.vue'], ['apps/web/**'])).toBe(true)
-    expect(matchesAnyPath(['packages/core/src/index.ts'], ['apps/web/**'])).toBe(false)
-    expect(matchesAnyPath(['./packages/core/src/index.ts'], ['packages/**/*.ts'])).toBe(true)
-    expect(matchesAnyPath(['README.md'], ['**/*.ts', '*.md'])).toBe(true)
-    expect(matchesAnyPath([], ['**/*'])).toBe(false)
-  })
-})
 
 describe('selectChangedChecks', () => {
   it('skips checks with non-matching paths and substitutes changedCommand when present', () => {
@@ -76,6 +66,23 @@ describe('changedFilesInCheckout', () => {
       const changed = yield* changedFilesInCheckout(repo)
 
       expect(changed).toEqual(['a.ts', 'b.ts'])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+  )
+
+  it.live('never reads a revision as a git option, so it cannot write a file', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const repo = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-changed-files-' })
+      const target = path.join(repo, 'kept.txt')
+
+      yield* runCommand('git', ['-C', repo, 'init', '-b', 'main'])
+      yield* fs.writeFileString(target, 'kept\n')
+
+      const listed = yield* Effect.exit(changedFilesBetween(repo, `--output=${target}`, 'HEAD'))
+
+      expect(listed._tag).toBe('Failure')
+      expect(yield* fs.readFileString(target)).toBe('kept\n')
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
   )
 })

@@ -1,5 +1,7 @@
 import { describe, expect, it } from '@effect/vitest'
+import { HostPressureMeasurement } from '@kitman/core'
 import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
 
 import {
   evaluateHostPressure,
@@ -180,6 +182,21 @@ describe('host-pressure', () => {
     expect(externalCpuShare(before, { busyTicks: 3400, totalTicks: 6400, runnerUsec: 0 })).toBeUndefined()
   })
 
+  it("counts the CPU time of the Runner's containers under a root Docker daemon as its own", () => {
+    const before = { busyTicks: 1000, totalTicks: 4000, runnerUsec: 5_000_000, containersUsec: 1_000_000 }
+    const after = { busyTicks: 3400, totalTicks: 6400, runnerUsec: 5_000_000 }
+
+    // 2400 of 2400 ticks busy, 1800 of them the containers' (18 s of CPU time).
+    expect(externalCpuShare(before, { ...after, containersUsec: 19_000_000 })).toBe(0.25)
+    // Its first container started since the last sample.
+    expect(externalCpuShare({ ...before, containersUsec: undefined }, { ...after, containersUsec: 18_000_000 })).toBe(
+      0.25
+    )
+    // Their slice went, or started its counter again: no reading rather than one that blames other processes.
+    expect(externalCpuShare(before, after)).toBeUndefined()
+    expect(externalCpuShare(before, { ...after, containersUsec: 0 })).toBeUndefined()
+  })
+
   it('throttles checks to one while other processes contend for the CPU, lifts when they ease, and never holds agent Steps', () => {
     const cpu = (busyTicks: number, totalTicks: number, runnerUsec: number) => ({ busyTicks, totalTicks, runnerUsec })
     const contended = { avg10: 35, avg60: 20, avg300: 5 }
@@ -202,7 +219,8 @@ describe('host-pressure', () => {
         message:
           'Processes outside the Runner contend for the host CPU (other processes use 60% of the host CPU, CPU PSI some=35.0%); the Runner runs checks 1 at a time instead of 2 until they ease, and still starts agent Steps.',
         fix: 'Stop or lower the competing workloads on the host, or wait for them to finish.',
-        reading: 'other processes use 60% of the host CPU, CPU PSI some=35.0%'
+        reading: 'other processes use 60% of the host CPU, CPU PSI some=35.0%',
+        measurement: { cpu: { otherProcessesPercent: 60 }, memory: { availablePercent: 50 } }
       }
     ])
 
@@ -276,7 +294,7 @@ describe('host-pressure', () => {
     expect(readHostPressureSample({ platform: 'darwin', read }).cpuPsi).toBeUndefined()
   })
 
-  it('finds the Runner slice outside it from the user manager it runs under', () => {
+  it("finds the Runner slice outside it from the user manager it runs under, and its containers' in the system slice", () => {
     const slice = runnerSliceName('runner-1')
 
     const read = (path: string) =>
@@ -284,14 +302,17 @@ describe('host-pressure', () => {
         ? '0::/user.slice/user-1000.slice/user@1000.service/app.slice/kitman-runner.service\n'
         : path === `/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/${slice}/cpu.stat`
           ? 'usage_usec 42\n'
-          : path === '/proc/stat'
-            ? 'cpu  10 0 0 90 0 0 0 0 0 0\n'
-            : undefined
+          : path === '/sys/fs/cgroup/system.slice/system-kitman\\x2drunner\\x2drunner\\x2d1.slice/cpu.stat'
+            ? 'usage_usec 7\n'
+            : path === '/proc/stat'
+              ? 'cpu  10 0 0 90 0 0 0 0 0 0\n'
+              : undefined
 
     expect(readHostPressureSample({ platform: 'linux', read, runnerId: 'runner-1' }).cpu).toEqual({
       busyTicks: 10,
       totalTicks: 100,
-      runnerUsec: 42
+      runnerUsec: 42,
+      containersUsec: 7
     })
     expect(readHostPressureSample({ platform: 'linux', read }).cpu).toBeUndefined()
   })
@@ -321,6 +342,70 @@ describe('host-pressure', () => {
         'Processes outside the Runner contend for the host CPU (other processes use 100% of the host CPU, CPU PSI some=50.0%); the Runner still starts agent Steps once memory recovers.',
         'other processes use 100% of the host CPU, CPU PSI some=50.0%'
       ]
+    ])
+  })
+
+  it('reports CPU, memory and PSI readings as the structured measurement that opened each pressure', () => {
+    const psi = (avg10: number) => ({ avg10, avg60: avg10, avg300: avg10 })
+
+    const before = evaluateHostPressure(sample({ cpu: { busyTicks: 0, totalTicks: 0, runnerUsec: 0 } }))
+
+    const opened = evaluateHostPressure(
+      sample({
+        memory: { totalBytes: 32 * gib, availableBytes: 2 * gib, swapTotalBytes: 0, swapFreeBytes: 0 },
+        memoryPsi: { some: psi(27.46), full: psi(3) },
+        cpuPsi: psi(31.02),
+        cpu: { busyTicks: 700, totalTicks: 900, runnerUsec: 1_000_000 }
+      }),
+      before
+    )
+
+    const measurement = {
+      cpu: { otherProcessesPercent: 66.67 },
+      memory: { availablePercent: 6.25 },
+      psi: { cpuSomeAvg10: 31.02, memorySomeAvg10: 27.46 }
+    }
+
+    expect(hostPressureProblems(opened).map(problem => [problem.code, problem.measurement])).toEqual([
+      ['memory_pressure', measurement],
+      ['host_overloaded', measurement]
+    ])
+    expect(Schema.is(HostPressureMeasurement)(measurement)).toBe(true)
+
+    // Later samples change the reading a person sees, not what opened the Problem.
+    const held = evaluateHostPressure(
+      sample({
+        memory: { totalBytes: 32 * gib, availableBytes: 4 * gib, swapTotalBytes: 0, swapFreeBytes: 0 },
+        memoryPsi: { some: psi(12), full: psi(1) },
+        cpuPsi: psi(22),
+        cpu: { busyTicks: 1200, totalTicks: 1900, runnerUsec: 2_000_000 }
+      }),
+      opened
+    )
+
+    expect(hostPressureProblems(held).map(problem => [problem.reading, problem.measurement])).toEqual([
+      ['13% RAM free, PSI some=12.0% full=1.0%', measurement],
+      ['other processes use 40% of the host CPU, CPU PSI some=22.0%', measurement]
+    ])
+  })
+
+  it('leaves out of the measurement what the host does not measure, and keeps every number in range', () => {
+    const opened = evaluateHostPressure(
+      sample({
+        memory: { totalBytes: 32 * gib, availableBytes: 0, swapTotalBytes: 0, swapFreeBytes: 0 }
+      })
+    )
+
+    expect(hostPressureProblems(opened).map(problem => problem.measurement)).toEqual([
+      { memory: { availablePercent: 0 } }
+    ])
+
+    const above = { avg10: 100.4, avg60: 100, avg300: 100 }
+
+    const clamped = evaluateHostPressure(sample({ memoryPsi: { some: above, full: above }, cpuPsi: above }))
+
+    expect(hostPressureProblems(clamped).map(problem => problem.measurement?.psi)).toEqual([
+      { cpuSomeAvg10: 100, memorySomeAvg10: 100 }
     ])
   })
 

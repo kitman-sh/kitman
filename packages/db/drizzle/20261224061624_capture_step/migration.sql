@@ -1,0 +1,1 @@
+ALTER TABLE "step_attempts" ADD COLUMN "capture_json" jsonb;

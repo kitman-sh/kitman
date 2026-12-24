@@ -24,7 +24,9 @@ import {
   type RunFileMaker,
   type RunFilePurpose
 } from '@kitman/db'
+import { runReadByEveryReaderOf } from '@kitman/db/team-reader'
 import { and, asc, count, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm'
+import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -36,6 +38,7 @@ import { ApplicationError, ApplicationNotFoundError } from './errors'
 import { ObjectStorage, type PresignedPart, type PresignedUrl, type UploadedPart } from './object-storage'
 import type { Transaction } from './program-journal'
 import { requireLease, requireStepLease, requireVerificationLease, type ProgramLease } from './program-run.store'
+import { runFileNotKept } from './run-file-not-kept'
 import { announceRunFile, discardUploads } from './run-file-uploads'
 import {
   queryCheckTestFailures,
@@ -50,6 +53,7 @@ import {
   type RunFileSearchInput
 } from './run-file-search'
 import { leaseHolderServes } from './runner-eligibility'
+import { taskEvidenceOf, type TaskEvidenceEntry } from './task-evidence'
 import {
   convertStorage,
   countPastRetention,
@@ -81,7 +85,11 @@ export type RunFileScope = { readonly workspaceId: string; readonly runId: strin
   | { readonly verification: ProgramLease }
   /** An agent StepAttempt's Work Unit lease, which only its Runner holds: the attempt's Harness session. */
   | { readonly checkpoint: ProgramLease }
+  /** A `capture` StepAttempt's own lease, which its Runner holds; never the program's. */
+  | { readonly hostStep: ProgramLease }
 )
+
+export type ProgramFileScope = Extract<RunFileScope, { readonly lease: ProgramLease }>
 
 export type RunFileRun = { readonly workspaceId: string; readonly runId: string }
 
@@ -155,11 +163,21 @@ export interface RunFileStoreValue {
   /** Oldest first; checkpoint files are never read. */
   readonly list: (run: RunFileRun, input: { readonly step?: string }) => Effect.Effect<readonly RunFileView[], Error>
   readonly count: (run: RunFileRun, input: { readonly step?: string }) => Effect.Effect<number, Error>
+  /** The Run Files a Task keeps as evidence; the caller applies the Transcript rule with `evidenceFor`. */
+  readonly taskEvidence: (task: {
+    readonly workspaceId: string
+    readonly taskId: string
+  }) => Effect.Effect<readonly TaskEvidenceEntry[], Error>
   /** Queues an available file's object for disposal, noting who removed it, when and why. */
   readonly remove: (
     run: RunFileRun,
     input: { readonly fileId: string; readonly by: string; readonly note?: string }
   ) => Effect.Effect<RunFileView, Error>
+  /**
+   * An available file of a Run under the same root Run as `run`, which every reader of `run` may read. One that is no
+   * longer kept fails with why; any other id fails as not found.
+   */
+  readonly underRoot: (run: RunFileRun, fileId: string) => Effect.Effect<RunFileView, Error>
   /** Presigns a GET of each available file; any other id fails as not found. */
   readonly urls: (
     run: RunFileRun,
@@ -183,6 +201,8 @@ export interface RunFileStoreValue {
   readonly testFailures: (input: CheckTestFailuresInput) => Effect.Effect<CheckTestFailuresRead, Error>
   /** How many more evidence files the Run may keep under its file limit. */
   readonly fileRoom: (run: RunFileRun) => Effect.Effect<number, Error>
+  /** `fileRoom` of the program's Run, read only while its orchestration lease is still held. */
+  readonly leasedFileRoom: (scope: ProgramFileScope) => Effect.Effect<number, Error>
   readonly storage: (workspaceId: string) => Effect.Effect<WorkspaceStorageSettings, Error>
   /** Keeps the Workspace's Run Files `days` after their Run settles, or as long as the Run for null. */
   readonly retain: (workspaceId: string, days: number | null) => Effect.Effect<WorkspaceStorageSaved, Error>
@@ -353,6 +373,15 @@ const readable = (run: RunFileRun, step: string | undefined) =>
     step === undefined ? undefined : eq(runFiles.step, step)
   )
 
+const rootOf = (runId: AnyPgColumn) => sql`(
+  WITH RECURSIVE above(id, parent_run_id) AS (
+    SELECT start.id, start.parent_run_id FROM ${runs} start WHERE start.id = ${runId}
+    UNION
+    SELECT parent.id, parent.parent_run_id FROM ${runs} parent JOIN above ON parent.id = above.parent_run_id
+  )
+  SELECT above.id FROM above WHERE above.parent_run_id IS NULL
+)`
+
 /** The evidence files a Workspace's quota counts, by where they are. */
 const runFileBreakdown = (tx: Transaction, workspaceId: string) =>
   Effect.map(
@@ -474,6 +503,20 @@ const requireLeasedRun = (tx: Transaction, scope: RunFileScope) =>
         stepAttemptId: attempt.id,
         madeBy: 'agent',
         purpose: 'checkpoint'
+      } satisfies LeasedMaker
+    }
+
+    if ('hostStep' in scope) {
+      const attempt = yield* requireStepLease(tx, scope.hostStep)
+
+      if (attempt.captureJson === null || attempt.runId !== scope.runId || attempt.workspaceId !== scope.workspaceId)
+        return yield* new ApplicationError('stale_lease', 'The lease is not of a capture of this Run')
+
+      return {
+        step: attempt.stepKey,
+        stepAttemptId: attempt.id,
+        madeBy: 'program',
+        purpose: 'evidence'
       } satisfies LeasedMaker
     }
   })
@@ -795,6 +838,8 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
           })
         )
 
+      const roomUnderLimit = (files: number) => Math.max(0, limits.maxFilesPerRun - files)
+
       return RunFileStore.of({
         slot: (scope, input) =>
           Effect.gen(function* () {
@@ -860,6 +905,7 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
             db.select({ files: count() }).from(runFiles).where(readable(run, input.step)),
             ([counted]) => counted?.files ?? 0
           ),
+        taskEvidence: task => taskEvidenceOf(db, task),
         remove: (run, input) =>
           db.transaction(tx =>
             Effect.gen(function* () {
@@ -888,6 +934,39 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
               return toView(removed, remover?.name ?? null)
             })
           ),
+        underRoot: (run, fileId) =>
+          Effect.gen(function* () {
+            const reading = alias(runs, 'reading_run')
+            const keeping = alias(runs, 'keeping_run')
+
+            const [found] = yield* db
+              .select({ file: runFiles })
+              .from(runFiles)
+              .innerJoin(keeping, eq(keeping.id, runFiles.runId))
+              .innerJoin(reading, and(eq(reading.id, run.runId), eq(reading.workspaceId, run.workspaceId)))
+              .where(
+                and(
+                  eq(runFiles.id, fileId),
+                  eq(runFiles.workspaceId, run.workspaceId),
+                  eq(runFiles.purpose, 'evidence'),
+                  runReadByEveryReaderOf('keeping_run', { runId: reading.id, teamId: reading.teamId }),
+                  sql`${rootOf(keeping.id)} = ${rootOf(reading.id)}`
+                )
+              )
+              .limit(1)
+
+            if (found === undefined) return yield* fileNotFound()
+            const { file } = found
+
+            if (file.status === 'available') return toView(file, null)
+
+            return yield* new ApplicationError(
+              'run_file_unavailable',
+              file.status === 'uploading'
+                ? 'The upload of the file has not finished.'
+                : (runFileNotKept(file, 'the file') ?? 'Kitman no longer holds the file.')
+            )
+          }),
         urls: (run, ids) =>
           Effect.gen(function* () {
             const wanted = [...new Set(ids)]
@@ -973,7 +1052,11 @@ export const runFileStoreLayer = (limits: RunFileLimits) =>
           searchRunFilesInStore(db, objects, compression, limits.search ?? defaultRunFileSearchLimits, input),
         testFailures: input =>
           queryCheckTestFailures(db, objects, compression, limits.testFailures ?? defaultCheckTestFailureLimits, input),
-        fileRoom: run => Effect.map(evidenceFileCount(db, run), files => Math.max(0, limits.maxFilesPerRun - files)),
+        fileRoom: run => Effect.map(evidenceFileCount(db, run), roomUnderLimit),
+        leasedFileRoom: scope =>
+          db.transaction(tx =>
+            Effect.andThen(requireScope(tx, scope), Effect.map(evidenceFileCount(tx, scope), roomUnderLimit))
+          ),
         storage: workspaceId => storage(db, workspaceId),
         retain: (workspaceId, days) =>
           db.transaction(tx =>

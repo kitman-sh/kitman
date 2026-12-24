@@ -1,0 +1,615 @@
+{
+  "activities": {
+    "write_back/write-back:started/1": {
+      "_tag": "Success",
+      "value": null
+    },
+    "task_criteria/criteria:start/1": {
+      "_tag": "Success",
+      "value": {}
+    },
+    "step/reproduced/1": {
+      "_tag": "Success",
+      "value": {
+        "payload": {
+          "words": "Cache sessions per locale",
+          "outcome": "feature",
+          "continuing": null
+        },
+        "outcome": "NotNeeded",
+        "result": {
+          "_tag": "NotNeeded"
+        }
+      }
+    },
+    "agent_work/implemented/implement/1": {
+      "_tag": "Success",
+      "value": null
+    },
+    "step/implemented/1": {
+      "_tag": "Success",
+      "value": {
+        "payload": {
+          "words": "Cache sessions per locale",
+          "taskId": null,
+          "outcome": "feature",
+          "continuing": null
+        },
+        "outcome": "Implemented",
+        "result": {
+          "_tag": "Implemented",
+          "title": "Cache sessions per locale",
+          "summary": "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached pag",
+          "claims": [
+            "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and droppe",
+            "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale ",
+            "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached p"
+          ],
+          "criteria": []
+        }
+      }
+    },
+    "sync/rallied/reviewed/sync/1": {
+      "_tag": "Success",
+      "value": null
+    },
+    "verify/rallied/reviewed/verify/1": {
+      "_tag": "Success",
+      "value": null
+    },
+    "call/rallied/reviewed/review/1": {
+      "_tag": "Success",
+      "value": null
+    },
+    "step/rallied/reviewed/1": {
+      "_tag": "Success",
+      "value": {
+        "payload": {
+          "target": null,
+          "outcome": "feature",
+          "claims": [
+            "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and droppe",
+            "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale ",
+            "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached p"
+          ],
+          "suggested": [],
+          "extra": null,
+          "reproducing": null,
+          "fixer": "implementer",
+          "reviewed": null,
+          "earlier": [],
+          "verified": null,
+          "deliveredBy": null,
+          "outOfScopeFindings": null,
+          "unmetCriteria": [],
+          "metCriteria": [],
+          "afterMergeCriteria": [],
+          "unsplitCriteria": [],
+          "scope": null,
+          "answeredCriteria": null,
+          "judgedCriteria": null,
+          "round": 1,
+          "rebuttals": [],
+          "known": null
+        },
+        "outcome": "Reviewed",
+        "result": {
+          "_tag": "Reviewed",
+          "head": {
+            "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "tree": "tree-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "passed": true,
+            "checks": [
+              {
+                "name": "typecheck",
+                "command": "bun run typecheck",
+                "status": "passed",
+                "preExisting": false,
+                "durationMs": 1200,
+                "evidenceId": "evidence-typecheck"
+              },
+              {
+                "name": "lint",
+                "command": "bun run lint",
+                "status": "passed",
+                "preExisting": false,
+                "durationMs": 1200,
+                "evidenceId": "evidence-lint"
+              },
+              {
+                "name": "test",
+                "command": "bun run test",
+                "status": "passed",
+                "preExisting": false,
+                "durationMs": 1200,
+                "evidenceId": "evidence-test"
+              },
+              {
+                "name": "build",
+                "command": "bun run build",
+                "status": "passed",
+                "preExisting": false,
+                "durationMs": 1200,
+                "evidenceId": "evidence-build"
+              }
+            ]
+          },
+          "findings": [
+            {
+              "id": "src/session.ts:42",
+              "severity": "major",
+              "file": "src/session.ts",
+              "line": 42,
+              "detail": "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a ca",
+              "seats": ["correctness"]
+            },
+            {
+              "id": "src/session.ts:90",
+              "severity": "minor",
+              "file": "src/session.ts",
+              "line": 90,
+              "detail": "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a ca",
+              "seats": ["correctness"]
+            }
+          ],
+          "verdicts": [],
+          "scope": {
+            "met": true,
+            "unmet": []
+          },
+          "review": "rallied/reviewed/review"
+        }
+      }
+    },
+    "agent_work/rallied/fixed/fix/1": {
+      "_tag": "Success",
+      "value": null
+    },
+    "step/rallied/fixed/1": {
+      "_tag": "Success",
+      "value": {
+        "payload": {
+          "fixer": "implementer",
+          "prompt": "The review found these. Fix each, or rebut it with your reason if it is wrong; reviewers judge the rebuttals next round.\n- **major** `src/session.ts:42` Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a ca",
+          "rebuts": true,
+          "reproducing": null
+        },
+        "outcome": "Fixed",
+        "result": {
+          "_tag": "Fixed",
+          "claims": [
+            "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and droppe"
+          ],
+          "rebuttals": []
+        }
+      }
+    },
+    "sync/rallied/reviewed#2/sync/1": {
+      "_tag": "Success",
+      "value": null
+    },
+    "verify/rallied/reviewed#2/verify/1": {
+      "_tag": "Success",
+      "value": null
+    },
+    "call/rallied/reviewed#2/review/1": {
+      "_tag": "Success",
+      "value": null
+    },
+    "step/rallied/reviewed#2/1": {
+      "_tag": "Success",
+      "value": {
+        "payload": {
+          "target": null,
+          "outcome": "feature",
+          "claims": [
+            "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and droppe",
+            "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale ",
+            "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached p",
+            "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and droppe"
+          ],
+          "suggested": [],
+          "extra": null,
+          "reproducing": null,
+          "fixer": "implementer",
+          "reviewed": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "earlier": [
+            {
+              "id": "src/session.ts:42",
+              "severity": "major",
+              "file": "src/session.ts",
+              "line": 42,
+              "detail": "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a ca",
+              "seats": ["correctness"]
+            },
+            {
+              "id": "src/session.ts:90",
+              "severity": "minor",
+              "file": "src/session.ts",
+              "line": 90,
+              "detail": "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a ca",
+              "seats": ["correctness"]
+            }
+          ],
+          "verified": null,
+          "deliveredBy": null,
+          "outOfScopeFindings": null,
+          "unmetCriteria": [],
+          "metCriteria": [],
+          "afterMergeCriteria": [],
+          "unsplitCriteria": [],
+          "scope": {
+            "met": true,
+            "unmet": []
+          },
+          "answeredCriteria": null,
+          "judgedCriteria": null,
+          "round": 2,
+          "rebuttals": [],
+          "known": null
+        },
+        "outcome": "Reviewed",
+        "result": {
+          "_tag": "Reviewed",
+          "head": {
+            "revision": "cccccccccccccccccccccccccccccccccccccccc",
+            "tree": "tree-cccccccccccccccccccccccccccccccccccccccc",
+            "passed": true,
+            "checks": [
+              {
+                "name": "typecheck",
+                "command": "bun run typecheck",
+                "status": "passed",
+                "preExisting": false,
+                "durationMs": 1200,
+                "evidenceId": "evidence-typecheck"
+              },
+              {
+                "name": "lint",
+                "command": "bun run lint",
+                "status": "passed",
+                "preExisting": false,
+                "durationMs": 1200,
+                "evidenceId": "evidence-lint"
+              },
+              {
+                "name": "test",
+                "command": "bun run test",
+                "status": "passed",
+                "preExisting": false,
+                "durationMs": 1200,
+                "evidenceId": "evidence-test"
+              },
+              {
+                "name": "build",
+                "command": "bun run build",
+                "status": "passed",
+                "preExisting": false,
+                "durationMs": 1200,
+                "evidenceId": "evidence-build"
+              }
+            ]
+          },
+          "findings": [],
+          "verdicts": [],
+          "scope": {
+            "met": true,
+            "unmet": []
+          },
+          "review": "rallied/reviewed#2/review"
+        }
+      }
+    },
+    "step/rallied/1": {
+      "_tag": "Success",
+      "value": {
+        "payload": {
+          "target": null,
+          "outcome": "feature",
+          "claims": [
+            "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and droppe",
+            "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale ",
+            "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached p"
+          ],
+          "suggested": [],
+          "extra": null,
+          "fixer": "implementer",
+          "reviewed": null,
+          "earlier": null,
+          "deliveredBy": null,
+          "outOfScopeFindings": null,
+          "unmetCriteria": [],
+          "metCriteria": [],
+          "afterMergeCriteria": [],
+          "unsplitCriteria": [],
+          "scope": null,
+          "answeredCriteria": null,
+          "judgedCriteria": null,
+          "maxRounds": 3
+        },
+        "outcome": "Settled",
+        "result": {
+          "_tag": "Settled",
+          "head": {
+            "revision": "cccccccccccccccccccccccccccccccccccccccc",
+            "tree": "tree-cccccccccccccccccccccccccccccccccccccccc",
+            "passed": true,
+            "checks": [
+              {
+                "name": "typecheck",
+                "command": "bun run typecheck",
+                "status": "passed",
+                "preExisting": false,
+                "durationMs": 1200,
+                "evidenceId": "evidence-typecheck"
+              },
+              {
+                "name": "lint",
+                "command": "bun run lint",
+                "status": "passed",
+                "preExisting": false,
+                "durationMs": 1200,
+                "evidenceId": "evidence-lint"
+              },
+              {
+                "name": "test",
+                "command": "bun run test",
+                "status": "passed",
+                "preExisting": false,
+                "durationMs": 1200,
+                "evidenceId": "evidence-test"
+              },
+              {
+                "name": "build",
+                "command": "bun run build",
+                "status": "passed",
+                "preExisting": false,
+                "durationMs": 1200,
+                "evidenceId": "evidence-build"
+              }
+            ]
+          },
+          "round": 2,
+          "settled": {
+            "open": [],
+            "withdrawn": [],
+            "standing": []
+          },
+          "scope": {
+            "met": true,
+            "unmet": []
+          },
+          "outOfScope": [],
+          "blockingCounts": [0, 0],
+          "review": "rallied/reviewed#2/review",
+          "claims": [
+            "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and droppe",
+            "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale ",
+            "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached p",
+            "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and droppe"
+          ],
+          "conflicts": []
+        }
+      }
+    },
+    "change_request/opened/change-request/1": {
+      "_tag": "Success",
+      "value": {
+        "id": "cr-1",
+        "number": "7",
+        "url": "https://code.example/acme/app/pull/7"
+      }
+    },
+    "write_back/opened/write-back/1": {
+      "_tag": "Success",
+      "value": null
+    },
+    "approve_change_request/opened/approve/1": {
+      "_tag": "Success",
+      "value": {
+        "approved": true,
+        "reviewId": "review-1"
+      }
+    },
+    "step/opened/1": {
+      "_tag": "Success",
+      "value": {
+        "payload": {
+          "title": "Cache sessions per locale",
+          "body": "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached pag\n\n## Evidence\n\nCollected by a Runner for revision `cccccccccccccccccccccccccccccccccccccccc`, tree `tree-cccccccccccccccccccccccccccccccccccccccc`; it holds for any revision with this tree.\n\n| Check | Command | Result |\n| --- | --- | --- |\n| typecheck | `bun run typecheck` | passed |\n| lint | `bun run lint` | passed |\n| test | `bun run test` | passed |\n| build | `bun run build` | passed |\n\n## Claims\n\nWhat the agent says and Kitman has not checked.\n\n- Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and droppe\n\n- Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale \n\n- Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached p\n\n- Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and droppe\n\n## Unsettled\n\nNothing is unsettled.\n\n## Review\n\n2 review rounds; the rally stopped: settled.",
+          "continues": null,
+          "report": "kitman-build",
+          "settled": {
+            "head": "cccccccccccccccccccccccccccccccccccccccc",
+            "summary": "Review round 2 passed with nothing blocking.",
+            "review": "rallied/reviewed#2/review"
+          }
+        },
+        "outcome": "Opened",
+        "result": {
+          "_tag": "Opened",
+          "changeRequest": {
+            "id": "cr-1",
+            "number": "7",
+            "url": "https://code.example/acme/app/pull/7"
+          },
+          "approval": {
+            "approved": true,
+            "reviewId": "review-1"
+          }
+        }
+      }
+    }
+  },
+  "deferreds": {
+    "agent_work/implemented/implement": {
+      "_tag": "Success",
+      "value": {
+        "title": "Cache sessions per locale",
+        "summary": "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached pag",
+        "claims": [
+          "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and droppe",
+          "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale ",
+          "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached p"
+        ]
+      }
+    },
+    "sync/rallied/reviewed/sync": {
+      "_tag": "Success",
+      "value": {
+        "status": "up_to_date",
+        "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "verify/rallied/reviewed/verify": {
+      "_tag": "Success",
+      "value": {
+        "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "tree": "tree-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "passed": true,
+        "checks": [
+          {
+            "name": "typecheck",
+            "command": "bun run typecheck",
+            "status": "passed",
+            "preExisting": false,
+            "durationMs": 1200,
+            "evidenceId": "evidence-typecheck"
+          },
+          {
+            "name": "lint",
+            "command": "bun run lint",
+            "status": "passed",
+            "preExisting": false,
+            "durationMs": 1200,
+            "evidenceId": "evidence-lint"
+          },
+          {
+            "name": "test",
+            "command": "bun run test",
+            "status": "passed",
+            "preExisting": false,
+            "durationMs": 1200,
+            "evidenceId": "evidence-test"
+          },
+          {
+            "name": "build",
+            "command": "bun run build",
+            "status": "passed",
+            "preExisting": false,
+            "durationMs": 1200,
+            "evidenceId": "evidence-build"
+          }
+        ]
+      }
+    },
+    "call/rallied/reviewed/review": {
+      "_tag": "Success",
+      "value": {
+        "summary": "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows anothe",
+        "findings": [
+          {
+            "severity": "major",
+            "file": "src/session.ts",
+            "line": 42,
+            "detail": "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a ca",
+            "id": "src/session.ts:42",
+            "seats": ["correctness"]
+          },
+          {
+            "severity": "minor",
+            "file": "src/session.ts",
+            "line": 90,
+            "detail": "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a ca",
+            "id": "src/session.ts:90",
+            "seats": ["correctness"]
+          }
+        ],
+        "dropped": [],
+        "followUps": [],
+        "verdicts": [],
+        "blocking": true,
+        "artifactId": "findings",
+        "scope": {
+          "met": true,
+          "unmet": []
+        }
+      }
+    },
+    "agent_work/rallied/fixed/fix": {
+      "_tag": "Success",
+      "value": {
+        "summary": "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached",
+        "claims": [
+          "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and droppe"
+        ],
+        "rebuttals": []
+      }
+    },
+    "sync/rallied/reviewed#2/sync": {
+      "_tag": "Success",
+      "value": {
+        "status": "up_to_date",
+        "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "verify/rallied/reviewed#2/verify": {
+      "_tag": "Success",
+      "value": {
+        "revision": "cccccccccccccccccccccccccccccccccccccccc",
+        "tree": "tree-cccccccccccccccccccccccccccccccccccccccc",
+        "passed": true,
+        "checks": [
+          {
+            "name": "typecheck",
+            "command": "bun run typecheck",
+            "status": "passed",
+            "preExisting": false,
+            "durationMs": 1200,
+            "evidenceId": "evidence-typecheck"
+          },
+          {
+            "name": "lint",
+            "command": "bun run lint",
+            "status": "passed",
+            "preExisting": false,
+            "durationMs": 1200,
+            "evidenceId": "evidence-lint"
+          },
+          {
+            "name": "test",
+            "command": "bun run test",
+            "status": "passed",
+            "preExisting": false,
+            "durationMs": 1200,
+            "evidenceId": "evidence-test"
+          },
+          {
+            "name": "build",
+            "command": "bun run build",
+            "status": "passed",
+            "preExisting": false,
+            "durationMs": 1200,
+            "evidenceId": "evidence-build"
+          }
+        ]
+      }
+    },
+    "call/rallied/reviewed#2/review": {
+      "_tag": "Success",
+      "value": {
+        "summary": "Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows another language. Keyed the session cache by locale and dropped the entry when the locale changes, so a cached page never shows anothe",
+        "findings": [],
+        "dropped": [],
+        "followUps": [],
+        "verdicts": [],
+        "blocking": false,
+        "artifactId": "findings",
+        "scope": {
+          "met": true,
+          "unmet": []
+        }
+      }
+    }
+  }
+}

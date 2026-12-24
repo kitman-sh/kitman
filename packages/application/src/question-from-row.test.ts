@@ -48,6 +48,7 @@ const row: typeof questions.$inferSelect = {
   answerJson: null,
   resolutionOutcome: null,
   resolvedAt: null,
+  reopenedAt: null,
   createdAt: at,
   updatedAt: at
 }

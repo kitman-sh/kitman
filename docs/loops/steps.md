@@ -85,7 +85,7 @@ These are the Steps the SDK and the software-engineering Kit define with `step`,
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `tickets` | `({ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain? })[]` | yes |  |
+| `tickets` | `({ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain?, evidence?, priority? })[]` | yes |  |
 | `missionId` | `string` | no | The Mission the Tasks are in. |
 
 | Outcome | Kind | Carries |
@@ -117,6 +117,21 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 | --- | --- | --- |
 | `Reanswered` | result | `criteria` |
 
+### `setUp`
+
+Not exported: another Step of [`kits/software-engineering/src/set-up.ts`](../../kits/software-engineering/src/set-up.ts) calls it. Called by Build, Hillclimb.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `prompt` | `string` | yes | What the checkout lacks, and how to set it up. |
+| `run` | `{ check, revision?, checks?, suggested?, extra? }` | yes | The check to run again, and where. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `RanAgain` | result | `verified` |
+| `RerunFailed` | result | `reason` |
+| `NotSetUp` | result |  |
+
 ### `implemented`
 
 `steps.implemented` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/implemented.ts`](../../kits/software-engineering/src/implemented.ts). Called by Build.
@@ -129,7 +144,7 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 | `domain` | `'frontend' \| 'design' \| 'backend' \| 'devops' \| 'performance' \| 'general'` | no | Primary work domain override for dynamic model routing. |
 | `continuing` | `{ changeRequestId, number, url, branch, targetBranch, defaultBranch?, revision?, lastRunId?, lastRunStatus?, lastRunSummary? }` | no | The earlier Run whose branch this one continues. |
 | `cases` | `string[]` | no | The Task's Out of scope list, which the implementer does not build. |
-| `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, which runs one test: the implementer re-binds it when that test is renamed or moved, it must run that test on the workspace written, and the implementer's checks may not take its name for another command. |
+| `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, which runs one test: the implementer re-binds it when that test is renamed or moved, it must run that test on the workspace written, a person is asked to set the checkout up when it lacks the test runner, and the implementer's checks may not take its name for another command. |
 | `planReviewed` | `boolean` | no | Plan review passed the Task and this is its first implementation: the `planned-implementer` makes it. |
 | `offersSplit` | `boolean` | no | The implementer may ask whether to split a Task whose criteria serve more than one promise. |
 | `taskSplit` | `({ criteria, taskId?, taskKey? })[]` | no | The Task's criteria that moved to another Task, which the implementer builds none of. |
@@ -377,7 +392,7 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 | `reason` | `string` | yes |  |
 | `open` | `string` | yes |  |
@@ -409,7 +424,7 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 | `fixedFrom` | `{ head, changed, looks }` | yes |  |
@@ -429,7 +444,7 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 | `reviewed` | `{ review, notRun? }` | yes |  |
@@ -445,7 +460,7 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 | `head` | `string` | yes |  |
 | `targetHead` | `string` | no |  |
@@ -465,7 +480,7 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 
 | Outcome | Kind | Carries |
@@ -478,7 +493,7 @@ Not exported: another Step of [`kits/software-engineering/src/current-criteria.t
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `repository` | `string` | no |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 | `recheck` | `boolean` | no |  |
@@ -508,7 +523,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 
 | Outcome | Kind | Carries |
@@ -521,7 +536,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 
 | Outcome | Kind | Carries |
@@ -534,7 +549,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 | `why` | `string` | yes |  |
@@ -553,7 +568,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 
@@ -568,7 +583,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 | `failedAgain` | `({ name, failedTests })[]` | no |  |
 
@@ -582,7 +597,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 | `failedAgain` | `({ name, failedTests })[]` | no |  |
@@ -613,7 +628,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 | `summary` | `string` | yes |  |
@@ -647,7 +662,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 
 | Outcome | Kind | Carries |
@@ -661,7 +676,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 | `files` | `{ files, synced, sync, from?, earlier, reviewed? }` | yes |  |
@@ -677,10 +692,11 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 | `which` | `string` | yes |  |
+| `unasked` | `boolean` | no |  |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -709,7 +725,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 | `targetHead` | `string` | no |  |
@@ -729,7 +745,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 | `watching` | `Watching` | yes |  |
 
@@ -748,7 +764,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 | `ready` | `string` | yes |  |
@@ -767,7 +783,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `landing` | `{ taskId, key, branch, defaultBranch, subTasksDone, done, own? }` | yes |  |
 | `repository` | `string` | no |  |
 | `last` | `boolean` | yes |  |
@@ -782,7 +798,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `landing` | `{ taskId, key, branch, defaultBranch, subTasksDone, done, own? }` | yes |  |
 | `repository` | `string` | no |  |
 
@@ -796,7 +812,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 | `fixRounds` | `number` | yes |  |
 | `revision` | `string` | yes |  |
@@ -813,7 +829,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `branch` | `string` | yes |  |
 | `auto` | `boolean` | yes |  |
 
@@ -827,7 +843,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `backportTo` | `string[]` | yes |  |
 
 | Outcome | Kind | Carries |
@@ -840,7 +856,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 | `pushed` | `{ head, stale, by }` | yes |  |
@@ -856,7 +872,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 | `blocker` | `string` | yes |  |
@@ -875,7 +891,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 
 | Outcome | Kind | Carries |
@@ -888,7 +904,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 | `head` | `string` | yes |  |
 
@@ -904,7 +920,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 | `pipeline` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | yes |  |
 | `approvedBy` | `{ type, payload }` | no |  |
@@ -926,7 +942,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
+| `charge` | `{ changeRequestId, target, hold, merge, level?, head?, taskId?, notRun?, notRunAccepted?, unattended?, maxCycles, releaseWhen, deliversTo? }` | yes |  |
 | `at` | `{ repository?, answered, reranHeads, ranOnRunner, leftToPerson, headFindings, headFindingsAt?, headScope?, outOfScopeFindings, unranAt, replies, stalledAt?, stalls, unreviewed?, reviewOnceShown?, pipelineFirst?, reviewedHeads, reused, reuseTried, approvalOf, notCarried?, behind, pushed?, fixedFrom?, syncedFor, blockerSynced, blockerRechecks, lastSync?, targetChecked?, turn?, caughtUpFrom?, passedOnRerun?, redTarget?, redRaised? }` | yes |  |
 | `cycle` | `number` | yes |  |
 | `read` | `{ head, status, source, jobs, readAt?, runnerChecks?, targetChecks?, approved?, reviewed?, repository?, sourceBranch?, targetBranch?, conflicts?, needsRebase?, behind?, target? }` | no | The read the last look ended on. |
@@ -992,11 +1008,11 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 | `claims` | `string[]` | yes | What the change is claimed to do so far, for Review to check. |
 | `suggested` | `({ name, command, workingDirectory? })[]` | yes | Checks to run when the repository has none approved. |
 | `extra` | `({ name, command, workingDirectory? })[]` | no | Checks to run on every head besides the approved ones, such as a bug's reproducing check. |
-| `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, and on a head where it runs no test the fixer is asked to re-bind it once before the round is refused. |
+| `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, on a head where it runs no test the fixer is asked to re-bind it once before the round is refused, and where the checkout lacks its test runner a person is asked to set it up. |
 | `fixer` | `string` | yes | The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in. |
 | `reviewed` | `string` | no | The head an earlier review read, whose fix the first round reviews. |
 | `earlier` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats? })[]` | no | That earlier review's open findings, which the first round checks. |
-| `verified` | `{ revision, tree, passed, unchanged?, checks, environment?, runnable? }` | no | A head the caller verified, which the first round reviews as it is: it merges no target in and verifies nothing, so `base` is required. |
+| `verified` | `{ revision, tree, passed, unchanged?, checks, environment?, skipped?, runnable? }` | no | A head the caller verified, which the first round reviews as it is: it merges no target in and verifies nothing, so `base` is required. |
 | `deliveredBy` | `string` | no | The ChangeRequest the change delivers, for Review to read its Task's Out of scope list. |
 | `outOfScopeFindings` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats?, item, problem? })[]` | no | Earlier reviews' findings kept apart as out of scope. |
 | `unmetCriteria` | `string[]` | no | The acceptance criteria the implementer answered not met, for the scope seat to judge. |
@@ -1007,6 +1023,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 | `answeredCriteria` | `string[]` | no | The Task's acceptance criteria as Kitman read them when the implementer answered them. With it, each round reads them again before its Review, which judges them as the Task has them then. |
 | `judgedCriteria` | `string[]` | no | The Task's acceptance criteria the earlier review that gave `earlier` and `scope` judged; when the Task has others now, the first round judges them afresh. |
 | `round` | `number` | yes |  |
+| `maxRounds` | `number` | no | The rounds the rally has before it stops. |
 | `rebuttals` | `({ findingId, reason })[]` | yes | For the reviewers to judge. |
 | `known` | `{ head, shown }` | no | A head already reviewed, and what the fixer was told of its failing checks; a head with its tree and evidence, and no failure the fixer was not told of, is not reviewed again. |
 
@@ -1026,7 +1043,7 @@ Not exported: another Step of [`kits/software-engineering/src/shepherd.ts`](../.
 | `fixer` | `string` | yes | The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in. |
 | `prompt` | `string` | yes |  |
 | `rebuts` | `boolean` | yes | Whether the fixer may rebut a finding instead of fixing it. |
-| `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, and on a head where it runs no test the fixer is asked to re-bind it once before the round is refused. |
+| `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, on a head where it runs no test the fixer is asked to re-bind it once before the round is refused, and where the checkout lacks its test runner a person is asked to set it up. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -1057,11 +1074,11 @@ Not exported: another Step of [`kits/software-engineering/src/rallied.ts`](../..
 | `claims` | `string[]` | yes | What the change is claimed to do so far, for Review to check. |
 | `suggested` | `({ name, command, workingDirectory? })[]` | yes | Checks to run when the repository has none approved. |
 | `extra` | `({ name, command, workingDirectory? })[]` | no | Checks to run on every head besides the approved ones, such as a bug's reproducing check. |
-| `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, and on a head where it runs no test the fixer is asked to re-bind it once before the round is refused. |
+| `reproducing` | `{ name, command, workingDirectory? }` | no | The bug's reproducing check, also in `extra`, which runs one test: the fixer re-binds it when it renames or moves that test, each fix is refused when it runs no test there, on a head where it runs no test the fixer is asked to re-bind it once before the round is refused, and where the checkout lacks its test runner a person is asked to set it up. |
 | `fixer` | `string` | yes | The Loop's name for the agent that fixes or rebuts, and settles a conflict merging the target in. |
 | `reviewed` | `string` | no | The head an earlier review read, whose fix the first round reviews. |
 | `earlier` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats? })[]` | no | That earlier review's open findings, which the first round checks. |
-| `verified` | `{ revision, tree, passed, unchanged?, checks, environment?, runnable? }` | no | A head the caller verified, which the first round reviews as it is: it merges no target in and verifies nothing, so `base` is required. |
+| `verified` | `{ revision, tree, passed, unchanged?, checks, environment?, skipped?, runnable? }` | no | A head the caller verified, which the first round reviews as it is: it merges no target in and verifies nothing, so `base` is required. |
 | `deliveredBy` | `string` | no | The ChangeRequest the change delivers, for Review to read its Task's Out of scope list. |
 | `outOfScopeFindings` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats?, item, problem? })[]` | no | Earlier reviews' findings kept apart as out of scope. |
 | `unmetCriteria` | `string[]` | no | The acceptance criteria the implementer answered not met, for the scope seat to judge. |
@@ -1249,6 +1266,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 | `approved` | `string` | no | The last approved head, other than `head`: the Review reads only what changed since it. |
 | `unreviewed` | `{ files, caughtUp, sync }` | no | The files a catch-up merge settled or rewrote, as `level`'s `CaughtUp` names them. |
 | `which` | `string` | no | What the head is, as the Question to review it names it, such as "the head whose pipeline passed". |
+| `unasked` | `boolean` | no | Has Kitman review the head without asking whether to, as for a catch-up merge a Run told to merge pushed. |
 | `notRun` | `string[]` | no | Why each test verify never ran is unverified, besides those verify at the head finds. |
 | `earlier` | `({ id, severity, file, line, detail, basis?, cites?, seats, blockingSeats? })[]` | no | An earlier review's findings, for a Review of the fix for them. |
 | `reviewed` | `string` | no | The head that earlier review read. |
@@ -1488,7 +1506,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `tickets` | `({ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain? })[]` | yes |  |
+| `tickets` | `({ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain?, evidence?, priority? })[]` | yes |  |
 | `revision` | `number` | yes |  |
 | `missionId` | `string` | no | The Mission the Tasks land in. |
 | `afterMerge` | `string[]` | no | Outcomes only visible once the work merges, which the Mission's gate Task gains as criteria. |
@@ -1504,7 +1522,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain? }` | yes |  |
+| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain?, evidence?, priority? }` | yes |  |
 | `head` | `{ repoBindingId, branch, revision, created? }` | yes | The integration branch and head it builds from. |
 | `taskId` | `string` | no | The ticket's Task; none when it got none. |
 | `steer` | `string` | no | A person's words for a retry of a failed ticket. |
@@ -1512,10 +1530,26 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
-| `Built` | result | `changeRequest`, `revision` |
+| `Built` | result | `changeRequest`, `revision`, `acceptedNotRun?` |
 | `Merged` | result | `repoBindingId`, `changeRequest?`, `reason?` |
 | `Failed` | result | `repoBindingId`, `changeRequest?`, `reason`, `retries?` |
 | `Skipped` | result | `repoBindingId`, `changeRequest?`, `reason`, `failed?` |
+
+### `ticketCaughtUp`
+
+`steps.ticketCaughtUp` from `@kitman-sh/software-engineering`, defined in [`kits/software-engineering/src/plan.ts`](../../kits/software-engineering/src/plan.ts). Called by Plan.
+
+| Payload field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `head` | `{ repoBindingId, branch, revision, created? }` | yes |  |
+| `changeRequest` | `{ id, number, url }` | yes |  |
+| `taskId` | `string` | no | The ticket's Task; none when it got none. |
+| `acceptedNotRun` | `string[]` | no | Why each test verify never ran is unverified, which a person said to merge it without. |
+
+| Outcome | Kind | Carries |
+| --- | --- | --- |
+| `Merged` | result | `repoBindingId`, `changeRequest?`, `reason?` |
+| `NotCaughtUp` | result | `reason` |
 
 ### `mergeTried`
 
@@ -1526,7 +1560,11 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 | `ticketKey` | `string` | yes |  |
 | `head` | `{ repoBindingId, branch, revision, created? }` | yes |  |
 | `changeRequest` | `{ id, number, url }` | yes |  |
-| `revision` | `string` | yes | The head its Build verified, the only one that merges. |
+| `revision` | `string` | yes | The head its Build verified, the only one Plan itself merges. |
+| `taskId` | `string` | no | The ticket's Task; none when it got none. |
+| `acceptedNotRun` | `string[]` | no | Why each test verify never ran is unverified, which a person said to merge it without. |
+| `rebuilt` | `boolean` | no | It was rebuilt over an earlier refused merge, so another rebuild waits for a person. |
+| `held` | `number` | no | How often its merge was tried again over a hold; past three, another try waits for a person. |
 
 | Outcome | Kind | Carries |
 | --- | --- | --- |
@@ -1541,7 +1579,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain? }` | yes |  |
+| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain?, evidence?, priority? }` | yes |  |
 | `head` | `{ repoBindingId, branch, revision, created? }` | yes | The integration branch and head it builds from. |
 | `taskId` | `string` | no | The ticket's Task; none when it got none. |
 | `steer` | `string` | no | A person's words for a retry of a failed ticket. |
@@ -1577,7 +1615,7 @@ Not exported: another Step of [`kits/software-engineering/src/build.ts`](../../k
 
 | Payload field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain? }` | yes |  |
+| `ticket` | `{ key, title, body, acceptanceCriteria, promise?, outOfScope?, repoBindingId?, blockedBy, outcome?, domain?, evidence?, priority? }` | yes |  |
 | `failure` | `Failed` | yes |  |
 | `repoBindingId` | `string` | no | The ticket's RepoBinding; the Team's default when left out. |
 | `taskId` | `string` | no | The ticket's Task; none when it got none. |

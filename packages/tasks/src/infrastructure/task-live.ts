@@ -3,6 +3,7 @@ import { createId, LiveEventTypes, type TaskSettingsResources } from '@kitman/co
 import { liveEventFanoutChannel, liveEvents, liveEventsCommitLock } from '@kitman/db'
 import { beforeCommit } from '@kitman/db/pg'
 import { sql } from 'drizzle-orm'
+import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import type { TaskEvent } from '../domain'
 import type { TasksDb } from './db'
@@ -164,6 +165,11 @@ export const announceMissionDelivery = (db: LiveWriter, workspaceId: string) =>
     keys: [`workspace:${workspaceId}:projects`]
   })
 
+/** Publishes settings announcements; the QA seed replaces it to write no live Events. */
+export const SettingsPublisher = Context.Reference<typeof announceChange>('@kitman/tasks/SettingsPublisher', {
+  defaultValue: () => announceChange
+})
+
 /** Announces a change to a Team, Label, Triage Rule, Project or Saved View. */
 export const announceSettings = (
   db: LiveWriter,
@@ -174,14 +180,16 @@ export const announceSettings = (
     readonly keys: readonly string[]
   }
 ) =>
-  announceChange(db, {
-    workspaceId: input.workspaceId,
-    ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
-    type: LiveEventTypes.TaskSettingsChanged,
-    source: input.resource.replace('_', '-'),
-    data: { kind: 'task_settings', operation: 'updated', resource: input.resource },
-    keys: input.keys
-  })
+  Effect.flatMap(SettingsPublisher, publish =>
+    publish(db, {
+      workspaceId: input.workspaceId,
+      ...(input.teamId === undefined ? undefined : { teamId: input.teamId }),
+      type: LiveEventTypes.TaskSettingsChanged,
+      source: input.resource.replace('_', '-'),
+      data: { kind: 'task_settings', operation: 'updated', resource: input.resource },
+      keys: input.keys
+    })
+  )
 
 /** The Teams that see the change: any the Task left, then where it is, which a projection keeps. */
 const teamsOf = (event: TaskEvent) =>

@@ -1,0 +1,94 @@
+diff --git a/apps/web/DESIGN.md b/apps/web/DESIGN.md
+index 871b3f6a3..e36b2872e 100644
+--- a/apps/web/DESIGN.md
++++ b/apps/web/DESIGN.md
+@@ -29,16 +29,25 @@ names the error. See `app/utils/team-atoms.ts` and `app/utils/task-atoms.ts`.
+ 
+ ## Product model and information architecture
+ 
+-The Inbox is the default route, at `/inbox` (ADR-0055). It holds one row per
+-Task, Run or Proposal the person is told about, newest first: the Task's key or
+-the subject's title, what happened, who did it, when, and an unread mark. A row
+-that asks for something carries its action as a button: _Answer_, _Review_,
+-_Decide_, _Retry_ or _Runner offline_; the row leaves the Inbox once the action
+-is taken anywhere. Filters show Unread, Snoozed and Done items, and a _For me_ /
+-_My Teams_ switch shows instead the Runs on Tasks of the person's Teams and Runs
+-with no Task, in Needs you, Waiting on you, Working and Finished. With nothing
+-left it says "You're all caught up." A new Notification arrives live and brings
+-a done or snoozed item back.
++The Inbox is the default route, at `/inbox`: the Decision Inbox (the ADR that
++replaces ADR-0055). It holds only decisions: something a person's choice changes,
++with a question, options, a consequence for each, the asker's recommendation and
++what happens if nobody answers (_Waits for you_, or, for a reversible choice,
++_Uses B on Mon_). A decision first goes to its Mission's PM, then its Vision's
++PM; only one they hand on (scope, irreversible, approval, deadline, taste without
++precedent, direction) reaches a person. Tabs are _Needs you_ (ranked by the work
++it blocks, then age, with the reason in one line), _In progress_ (running work,
++each with its projected status) and _Closed_ (what was decided, by whom, with
++Undo or _Overturn_ where they apply, and what the PM wrote back). A decision
++closes itself as _No longer needed_ when nothing waits on it. There are no event
++notifications: _Shepherd finished_ is a fact on the Run, not an Inbox row.
++
++A decision's page is its title, its chips, the asker's question in bold and its
++recommendation, then the typed blocks the asker chose (option cards, image,
++table, chart, before/after, diff, artifact), and one action bar: the main action
++named for this decision (_Merge !1152_, _Use B_), the drafted answer, and a chat
++that steers the Run that asked. After acting, the next decision opens and Z
++undoes. With nothing left it says "You're all caught up."
+ 
+ The desktop rail order is fixed, and the Inbox item shows the person's unread
+ count:
+@@ -46,9 +55,8 @@ count:
+ 1. Inbox
+ 2. Work
+ 3. Agents
+-4. Decisions
+-5. Knowledge
+-6. Marketplace
++4. Knowledge
++5. Marketplace
+ 
+ Work opens on My tasks at `/work/my-tasks` (the Tasks assigned to, created by
+ or followed by the person, latest change first) and holds the Teams, each Team's
+@@ -116,6 +124,20 @@ check it against these rules:
+ - **Don't explain governance in the UI.** No banners restating policy
+   ("consequence before confirmation", "immutable", "governed"). Show the fact
+   that matters, e.g. "3 tasks use this type".
++- **Say it, don't dump it.** Primary content never shows a UUID, an ISO
++  timestamp, an event name such as `task.state_changed`, a source location or a
++  step path. `useNarrator` turns events into sentences that name people, Tasks
++  and Missions, groups a run of the same event into one line, renders times
++  relative with the exact time in a tooltip, and names step paths. Raw values
++  live behind a _Details_ or _Show Loop outline_ control.
++- **One status, from the server.** Runner, Run, Task, Mission and Release
++  carry a projected status (`state`, `word`, `reason`, `since`, `action`)
++  computed once on the server. `CommonStatus` renders it the same way in rows,
++  headers, the sidebar and decisions; components never derive a status.
++- **Rows shrink titles, never keys.** `CommonEntityRow` is the one row: glyph,
++  key (mono, muted, never shrinks), title (ink, shrinks first, two lines on a
++  phone), then chips and assignee, which drop under 520px. No empty avatars and
++  no lone priority dot.
+ - **One control per job.** Don't duplicate a tab with a button, a select with
+   a list, or a title with a second title.
+ 
+@@ -162,6 +184,11 @@ Use Nuxt UI primitives rather than recreating controls:
+   reload.
+ - Prefer grouped rows, list-detail layouts, timelines, steppers, collapsibles,
+   and compact status labels over nested cards and dashboard grids.
++- `CommonPageFrame` is every page's header: a crumb row that is always there
++  (empty on top-level pages), the title (`h1`), its actions and its tabs. The
++  browser tab title uses names, never ids.
++- Tables declare a priority per column, and the shared table drops the lowest
++  first as its container narrows; Run and status columns never drop.
+ - `USkeleton`, `UEmpty`, and `UAlert` make loading, empty, stale, unavailable,
+   denied, and recovery states explicit. Toasts only confirm an already visible
+   outcome.
+@@ -271,4 +298,7 @@ never gates content.
+ Breakpoints are under 600px (phone), 600 to 1023px (tablet) and 1024px and up
+ (desktop). Controls are at least 32px on desktop, and 44px on touch pointers
+ and under 600px. Verify layout and interaction at 390, 834 and 1440px in light
+-and dark mode. A visual graph must have an ordered accessible list equivalent.
++and dark mode: a change under `apps/web` passes Look on the `web` surface at
++those widths before review, and the guards in `app/guards/` fail the suite on
++raw identifiers, truncated keys, a second page frame, a paragraph under a page
++title, a drawer, or sideways scrolling. A visual graph must have an ordered accessible list equivalent.

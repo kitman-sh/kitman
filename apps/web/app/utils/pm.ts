@@ -1,5 +1,6 @@
 import { Atom } from '@effect/atom-vue'
-import type { PmShow, PmTokens } from '@kitman-sh/sdk/effect'
+import type { PmAction, PmShow, PmTokens } from '@kitman-sh/sdk/effect'
+import { narratePmFacts, pmFactDetails } from '@kitman/core/narration'
 import { kitmanRuntime, withApi } from './kitman-atoms'
 
 export type PmSubjectRef = { readonly workspaceId: string; readonly kind: 'vision' | 'mission'; readonly id: string }
@@ -44,6 +45,17 @@ export const pmShowKey = (subject: PmSubjectRef) => `${subject.workspaceId}:${su
 export const pmActionsPageAtom = kitmanRuntime.fn((page: PmSubjectRef & { readonly cursor: string }) =>
   showPm(page, page.cursor)
 )
+
+/** An action as the panel tells it: a sentence, the PM agent's own words, and the raw words behind it as details. */
+export const pmActionWords = ({ fact, refs, reason, failure }: PmAction) => {
+  const told = fact ?? { kind: 'legacy', text: reason }
+
+  return {
+    line: narratePmFacts([{ fact: told, refs: refs ?? [] }]),
+    said: told.kind === 'legacy' ? '' : reason,
+    details: pmFactDetails(told, [reason, failure?.summary]).filter(detail => detail !== '')
+  }
+}
 
 const tokenWords = (tokens: PmTokens) =>
   [tokens.input, tokens.output, tokens.cached]

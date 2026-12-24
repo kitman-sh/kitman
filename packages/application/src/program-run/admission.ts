@@ -37,7 +37,8 @@ import {
   teamDeliverySettings
 } from '@kitman/db'
 import { openBlockers } from '@kitman/db/task-blockers'
-import { readableTeam, type TeamReaderValue } from '@kitman/db/team-reader'
+import { readableRun, readableTeam, TeamReader, type TeamReaderValue } from '@kitman/db/team-reader'
+import { buildLoopId } from '@kitman/tasks/domain'
 import { and, asc, desc, eq, inArray, isNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import * as Effect from 'effect/Effect'
 import { callableLoops, declaresReleaseScope, retiredInputFields } from '../callable-loops'
@@ -45,13 +46,14 @@ import { linked } from '../change-request-tasks'
 import { actsForOf } from '../cited-proposals'
 import { attachedWork } from '../runner-eligibility'
 import { runContextIn } from '../run-context'
+import { recordRunDisplays } from '../run-display-record'
 import { landsEpic, reverts, withDelivery } from '../delivery-target'
 import { branchDeliversInto, taskBranchLayers } from '../target-branch'
 import { withPlanReviewed } from '../plan-reviewed'
 import { withTaskCriteria } from '../task-criteria'
 import { withTaskOutOfScope } from '../task-out-of-scope'
 import { withTaskSplit } from '../task-split'
-import { ApplicationError } from '../errors'
+import { ApplicationError, ApplicationNotFoundError } from '../errors'
 import { refuseUnreadyGateIn } from '../gate-standing'
 import { notifyIfNoRunner, resolveTakenOn, resolveTask } from '../notifications'
 import { declaredSecrets, devLoop, kitPins, resolveProgramLoop } from '../loop-catalog'
@@ -110,6 +112,8 @@ export interface AdmissionStore {
      * that parent's Child Run too.
      */
     readonly retries?: string
+    /** For a Build start, the Runs in its own ancestry that may still be active. */
+    readonly buildExcept?: readonly string[]
   }) => Effect.Effect<Run, Error>
   /** Admits a Child Run whose result resolves `deferredName`; a replay gets back the child it already admitted. */
   readonly admitChild: (
@@ -241,7 +245,12 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
           // A person starts it, so admissions held refuse it as they refuse any new Run.
           yield* refuseNewRunIn(tx)
 
-          return yield* admitIn(tx, { ...input, parent })
+          const run = yield* admitIn(tx, { ...input, parent })
+
+          // The parent may hold no lease, so no write of its own would record that it now waits on this Child Run.
+          yield* recordRunDisplays(tx, [parent.runId], yield* currentDate)
+
+          return run
         })
       )
       .pipe(noticed),
@@ -325,14 +334,7 @@ export const admissionStore = ({ db, noticed }: StoreContext): AdmissionStore =>
 export const refuseSecondRun = (tx: Transaction, taskId: string, parent: typeof runs.$inferSelect) =>
   Effect.gen(function* () {
     const [task] = yield* tx.select({ key: tasks.taskKey }).from(tasks).where(eq(tasks.id, taskId)).for('no key update')
-
-    const ancestors = [parent.id]
-
-    for (let current = parent.parentRunId; current !== null;) {
-      ancestors.push(current)
-      const [up] = yield* tx.select({ parentRunId: runs.parentRunId }).from(runs).where(eq(runs.id, current)).limit(1)
-      current = up?.parentRunId ?? null
-    }
+    const ancestors = yield* ancestryOf(tx, parent)
 
     const [other] = yield* tx
       .select({ id: runs.id })
@@ -340,11 +342,74 @@ export const refuseSecondRun = (tx: Transaction, taskId: string, parent: typeof 
       .where(and(eq(runs.taskId, taskId), inArray(runs.status, [...unsettledStatuses]), notInArray(runs.id, ancestors)))
       .limit(1)
 
-    if (other !== undefined)
-      return yield* new ApplicationError(
-        'task_run_unsettled',
-        `${task?.key ?? taskId} already has Run ${other.id}, which has not settled; wait for it, or stop it first`
+    if (other !== undefined) return yield* unsettledRunRefusal(task?.key ?? taskId, other.id)
+  })
+
+/** The Run and the Runs above it, from its parent up. */
+export const ancestryOf = (tx: Transaction, run: { readonly id: string; readonly parentRunId: string | null }) =>
+  Effect.gen(function* () {
+    const ancestry = [run.id]
+
+    for (let current = run.parentRunId; current !== null;) {
+      ancestry.push(current)
+      const [up] = yield* tx.select({ parentRunId: runs.parentRunId }).from(runs).where(eq(runs.id, current)).limit(1)
+      current = up?.parentRunId ?? null
+    }
+
+    return ancestry
+  })
+
+const unsettledRunRefusal = (task: string, runId: string) =>
+  new ApplicationError(
+    'task_run_unsettled',
+    `${task} already has Run ${runId}, which has not settled; wait for it, or stop it first`
+  )
+
+export const lockBuildTask = (tx: Transaction, taskId: string) =>
+  Effect.gen(function* () {
+    const reader = yield* TeamReader
+
+    const [task] = yield* tx
+      .select({
+        id: tasks.id,
+        key: tasks.taskKey,
+        readable: sql<boolean>`${readableTeam(tasks.teamId, reader) ?? sql`true`}`
+      })
+      .from(tasks)
+      .where(eq(tasks.id, taskId))
+      .for('no key update')
+
+    return task ?? (yield* new ApplicationNotFoundError('Task not found'))
+  })
+
+export const refuseSecondBuild = (
+  tx: Transaction,
+  task: { readonly id: string; readonly key: string; readonly readable: boolean },
+  except: readonly string[]
+) =>
+  Effect.gen(function* () {
+    const reader = yield* TeamReader
+
+    const [other] = yield* tx
+      .select({ id: runs.id, readable: sql<boolean>`${readableRun(reader) ?? sql`true`}` })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.taskId, task.id),
+          eq(runs.loopId, buildLoopId),
+          inArray(runs.status, [...unsettledStatuses]),
+          except.length === 0 ? undefined : notInArray(runs.id, [...except])
+        )
       )
+      .orderBy(asc(runs.createdAt), asc(runs.id))
+      .limit(1)
+
+    if (other === undefined) return
+
+    if (!task.readable || !other.readable)
+      return yield* new ApplicationError('task_run_unsettled', 'The Task has an unsettled Build')
+
+    return yield* unsettledRunRefusal(task.key, other.id)
   })
 
 /** A Run's bundle digest: its Kit version's. */
@@ -369,6 +434,8 @@ type AdmitInput = Parameters<AdmissionStore['admit']>[0] & {
     readonly repoBindingId?: string
     readonly byId?: boolean
   }
+  /** The repository a Schedule turned on for one Team and repository starts its Runs in. */
+  readonly scheduledRepoBindingId?: string
   /** An automatic start: the Event that started it, and the When Clause that matched it, with its Kit's values. */
   readonly automatic?: {
     readonly event: Event
@@ -515,8 +582,9 @@ export const usualRepoBinding = (
   })
 
 /**
- * The active repository the Input names, else the parent's, else that of the ChangeRequest it names, else the Task's,
- * else the Team's default, else the one the Task's or Team's earlier Runs suggest.
+ * The repository its Schedule was turned on for, which must still be an active one of the Team; else the active
+ * repository the Input names, else the parent's, else that of the ChangeRequest it names, else the Task's, else the
+ * Team's default, else the one the Task's or Team's earlier Runs suggest.
  */
 export const repoBindingFor = (
   tx: Transaction,
@@ -526,6 +594,7 @@ export const repoBindingFor = (
     readonly taskId?: string | undefined
     readonly input: JsonValue
     readonly parent?: { readonly repoBindingId?: string } | undefined
+    readonly scheduledRepoBindingId?: string | undefined
   }
 ) =>
   Effect.gen(function* () {
@@ -538,6 +607,24 @@ export const repoBindingFor = (
         .where(and(eq(repoBindings.workspaceId, input.workspaceId), eq(repoBindings.status, 'active'), condition))
         .orderBy(asc(repoBindings.id))
         .limit(1)
+
+    if (input.scheduledRepoBindingId !== undefined) {
+      const [binding] =
+        input.teamId === undefined
+          ? []
+          : yield* active(
+              and(eq(repoBindings.id, input.scheduledRepoBindingId), eq(repoBindings.teamId, input.teamId)) ??
+                sql`false`
+            )
+
+      if (binding === undefined)
+        return yield* new ApplicationError(
+          'repo_binding_not_in_team',
+          `RepoBinding "${input.scheduledRepoBindingId}" its Schedule was turned on for is no longer an active repository of the Team`
+        )
+
+      return binding
+    }
 
     if (RuntimeType.isString(named)) {
       const [binding] = yield* active(eq(repoBindings.id, named))
@@ -793,6 +880,13 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
     if (requested.parent === undefined) yield* refuseNewRunIn(tx)
 
     const now = yield* currentDate
+
+    const buildTask =
+      requested.buildExcept !== undefined && requested.taskId !== undefined
+        ? yield* lockBuildTask(tx, requested.taskId)
+        : undefined
+
+    if (buildTask?.readable === false) return yield* new ApplicationNotFoundError('Task not found')
     const overridden = yield* holdForBlockers(tx, requested)
 
     if (requested.parent === undefined)
@@ -829,6 +923,11 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
     if (resolved === undefined)
       return yield* new ApplicationError('loop_not_published', `Loop "${scoped.loop}" is not published`)
     const bundle = resolved.entry
+
+    const manifest = manifestOf(bundle.manifest)
+
+    if (buildTask !== undefined && manifest.checkout === 'write')
+      yield* refuseSecondBuild(tx, buildTask, requested.buildExcept ?? [])
 
     // A legacy call's Task may move the Child Run into a Team its requester cannot read.
     const unreadTeam = scoped.parent !== undefined && scoped.parent.byId !== true && scoped.teamId !== requested.teamId
@@ -885,7 +984,6 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
         `Loop "${input.loop}" reads Secrets with no value in this Team or its Workspace: ${missing.join(', ')}; set them with kitman secret set`
       )
 
-    const manifest = manifestOf(bundle.manifest)
     const runId = input.runId ?? createId()
 
     const lacking =
@@ -1148,6 +1246,8 @@ export const admitIn = (tx: Transaction, requested: AdmitInput) =>
           : undefined),
         admittedAt: now,
         startedAt: now,
+        displaySince: now,
+        displaySinceKind: 'queued',
         createdAt: now,
         updatedAt: now
       })

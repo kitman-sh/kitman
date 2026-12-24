@@ -10,16 +10,19 @@ import {
   organizations,
   runnerReplicas,
   runners,
+  runnerWorkspaceAttachments,
   sessions,
   workUnits
 } from '@kitman/db'
-import { and, asc, eq, inArray, is, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, is, ne, sql } from 'drizzle-orm'
 import { getTableConfig, PgTable, type PgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 import type { KitmanDbValue } from './db'
 import { appendLifecycleTransition, lifecycleActorFields, type LifecycleActor } from './lifecycle-transition'
 import { noLease } from './program-run/shared'
+import { lockRuns, recordRunDisplays } from './run-display-record'
+import { recordRunnerReachChange } from './runner-reach'
 import { disposalResidueKind, disposalResidueRef, markScopeForDisposal } from './workspace-storage'
 
 /**
@@ -292,15 +295,24 @@ export const eraseWorkspace = (
         yield* tx.update(agentHosts).set({ status: 'revoked', updatedAt: now }).where(inArray(agentHosts.id, hostIds))
 
       // Its personal Runners may hold leases in Workspaces they are attached to; those go back to be claimed again.
+      const heldByItsRunners = inArray(
+        workUnits.leaseRunnerReplicaId,
+        tx.select({ id: runnerReplicas.id }).from(runnerReplicas).where(eq(runnerReplicas.workspaceId, workspaceId))
+      )
+
+      const orchestrated = yield* tx
+        .selectDistinct({ runId: workUnits.runId })
+        .from(workUnits)
+        .where(and(heldByItsRunners, eq(workUnits.kind, 'orchestration'), eq(workUnits.status, 'active')))
+
+      const orchestratedIds = orchestrated.map(({ runId }) => runId)
+
+      if (orchestratedIds.length > 0) yield* lockRuns(tx, orchestratedIds)
       yield* tx
         .update(workUnits)
         .set({ ...noLease, updatedAt: now })
-        .where(
-          inArray(
-            workUnits.leaseRunnerReplicaId,
-            tx.select({ id: runnerReplicas.id }).from(runnerReplicas).where(eq(runnerReplicas.workspaceId, workspaceId))
-          )
-        )
+        .where(heldByItsRunners)
+      yield* recordRunDisplays(tx, orchestratedIds, now)
 
       yield* tx
         .update(sessions)
@@ -309,7 +321,19 @@ export const eraseWorkspace = (
 
       const caseId = yield* recordDeletion(tx, { ...input, disposalIds })
 
+      const servedElsewhere = yield* tx
+        .selectDistinct({ workspaceId: runnerWorkspaceAttachments.workspaceId })
+        .from(runnerWorkspaceAttachments)
+        .innerJoin(runners, eq(runners.id, runnerWorkspaceAttachments.runnerId))
+        .where(and(eq(runners.workspaceId, workspaceId), ne(runnerWorkspaceAttachments.workspaceId, workspaceId)))
+
       for (const step of workspaceErasureOrder) yield* tx.delete(step.source).where(eq(step.where, workspaceId))
+
+      yield* recordRunnerReachChange(
+        tx,
+        servedElsewhere.map(served => served.workspaceId),
+        now
+      )
 
       return { caseId }
     })

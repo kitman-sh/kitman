@@ -7,7 +7,7 @@ import {
   type HostEffects,
   type ProgramRunStoreValue
 } from '@kitman/application'
-import type { Runner, WorkUnit } from '@kitman/core'
+import type { ProjectedRunner, WorkUnit } from '@kitman/core'
 import {
   Canceled,
   LeaseRevoked,
@@ -55,7 +55,7 @@ import { toApiError } from '../http-error'
 import { AgentSessionCacheTtlMs } from '../plugins/actor'
 import { RunnerService, type RunnerServiceValue } from '../services/runner.service'
 import type { WorkSignalFanoutNotification } from '../services/live-event-fanout.service'
-import { createRunnerWebSocketHandlers, runnerRpcLayer } from './runner-rpc'
+import { createRunnerWebSocketHandlers, loggedClaim, runnerRpcLayer } from './runner-rpc'
 
 type ProgramHostEffects = Effect.Success<ReturnType<NonNullable<RunnerServiceValue['programHostEffects']>>>
 
@@ -121,7 +121,7 @@ const upToDate = {
   latestVersion: '1.1.0',
   container: false,
   automaticUpdates: true
-} as Runner
+} as ProjectedRunner
 
 const runnerHarness = (
   state: LeaseScript,
@@ -922,6 +922,19 @@ describe('Runner RPC group', () => {
             answer: { acceptanceCriteria: ['Prints totals'] },
             result: { acceptanceCriteria: ['Prints totals'] }
           },
+          runFileRoom: { request: {}, reaches: ['leasedFileRoom'], answer: 3, result: { files: 3 } },
+          taskSplit: {
+            request: {},
+            reaches: ['taskSplit'],
+            answer: {
+              taskSplit: [{ criteria: ['Emails totals'], taskId: 'task-2', taskKey: 'KIT-2' }],
+              taskSplitAsked: []
+            },
+            result: {
+              taskSplit: [{ criteria: ['Emails totals'], taskId: 'task-2', taskKey: 'KIT-2' }],
+              taskSplitAsked: []
+            }
+          },
           proposal: {
             request: { proposalId: 'proposal-1', revision: 2 },
             reaches: ['missionProposal', { proposalId: 'proposal-1', revision: 2 }],
@@ -1225,7 +1238,9 @@ describe('Runner RPC group', () => {
           // SAFETY: test double; each method records what it was given and answers the case's answer.
           programHostEffects: () => Effect.succeed(recorder() as never),
           // SAFETY: test double; its store records what each method was given and answers the case's answer.
-          authorizeProgramLease: () => Effect.succeed(recorder() as never)
+          authorizeProgramLease: () => Effect.succeed(recorder() as never),
+          // SAFETY: test double; as authorizeProgramLease's store, and a program lease's scope nothing reads.
+          runFiles: () => Effect.succeed({ store: recorder() as never, scope: { lease: {} } as never })
         })
 
         const client = yield* harness.client
@@ -2230,7 +2245,7 @@ describe('Runner RPC group', () => {
 
   describe('tells a replica to update', () => {
     /** The first two signals a replica gets when it connects as `runner` and then work may be claimable. */
-    const firstSignals = (runner: Runner) =>
+    const firstSignals = (runner: ProjectedRunner) =>
       Effect.gen(function* () {
         const harness = runnerHarness({ leaseState: 'held', canceled: false }, work, {
           get: () => Effect.succeed(runner)
@@ -2302,5 +2317,48 @@ describe('Runner RPC group', () => {
         ])
       }).pipe(Effect.scoped)
     )
+  })
+})
+
+describe('A claim in the log', () => {
+  const claimant = { runnerId: 'runner-1', runnerReplicaId: 'replica-1', capacitySlot: 'slot-1' }
+
+  const capture = () => {
+    const logged: unknown[] = []
+
+    return { logged, layer: Logger.layer([Logger.make<unknown, void>(({ message }) => void logged.push(message))]) }
+  }
+
+  it.effect('shows while it is still open, and when the Runner gives it up', () => {
+    const { logged, layer } = capture()
+
+    return Effect.gen(function* () {
+      const claim = yield* Effect.forkChild(loggedClaim('runner-1', claimant)(Effect.never))
+      yield* TestClock.adjust('10 seconds')
+
+      expect(logged).toEqual([['runner_claim_open', { ...claimant, waitedMs: 10_000 }]])
+
+      yield* TestClock.adjust('5 seconds')
+      yield* Fiber.interrupt(claim)
+
+      expect(logged.slice(1)).toEqual([['runner_claim_ended', { ...claimant, outcome: 'interrupted', tookMs: 15_000 }]])
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect('says why it failed, and only once when it is quick', () => {
+    const { logged, layer } = capture()
+
+    return Effect.gen(function* () {
+      const refused = new RunnerRpcError({ code: 'refused', message: 'The replica is draining', status: 409 })
+      yield* Effect.exit(loggedClaim('runner-1', claimant)(Effect.fail(refused)))
+      yield* TestClock.adjust('1 minute')
+
+      expect(logged).toEqual([
+        [
+          'runner_claim_ended',
+          { ...claimant, outcome: 'failed', error: expect.stringContaining('The replica is draining'), tookMs: 0 }
+        ]
+      ])
+    }).pipe(Effect.provide(layer))
   })
 })

@@ -442,7 +442,8 @@ export const external = step('external', {
                   body: entry.detail,
                   acceptanceCriteria: [],
                   blockedBy: [],
-                  outcome: 'performance' as const
+                  outcome: 'performance' as const,
+                  priority: 'none' as const
                 }
               ]
             : []

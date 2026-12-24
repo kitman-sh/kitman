@@ -1,6 +1,5 @@
 import {
   action,
-  type ActionSubjectType,
   claimMissionPm,
   defineLoop,
   getMission,
@@ -14,6 +13,7 @@ import {
   startChild,
   stopChild
 } from '@kitman-sh/sdk/loop'
+import type { PmFact } from '@kitman/core'
 import * as Effect from 'effect/Effect'
 import { flow } from 'effect/Function'
 import * as Option from 'effect/Option'
@@ -53,6 +53,19 @@ export const pmEventTypes = [
 
 /** A Mission's Child Run, while it drives it. */
 type Driving = { readonly runId: string; paused: boolean }
+
+/** Why a Child Run is stopped, paused or resumed, as it is told. */
+const childChanges = {
+  'mission-resumed': 'Its Mission was resumed',
+  'mission-paused': 'Its Mission was paused',
+  'mission-canceled': 'Its Mission was canceled',
+  'mission-left': 'Its Mission left the Vision',
+  'vision-canceled': 'Its Vision was canceled'
+} as const
+
+type ChildChange = keyof typeof childChanges
+
+type ChildFact = Extract<PmFact, { readonly childRunId: string }>
 
 const text = flow(Schema.decodeUnknownOption(Schema.String), Option.getOrUndefined)
 
@@ -100,16 +113,17 @@ export default defineLoop({
       let cursor = snapshot.cursor
       let ended: 'completed' | 'canceled' | undefined
 
-      const journal = (
-        name: string,
-        kind: string,
-        subject: { type: ActionSubjectType; id: string },
-        reason: string,
-        at?: string
-      ) => action(name, { v: 1, kind, subject, reason, ...(at === undefined ? undefined : { at }) })
+      const journal = (name: string, fact: ChildFact, at?: string) =>
+        action(name, {
+          v: 1,
+          kind: fact.kind,
+          subject: { type: 'mission', id: fact.missionId },
+          fact,
+          ...(at === undefined ? undefined : { at })
+        })
 
       /** Starts a Child Run that reads its Mission's Events from `after`, the Event or snapshot that started it. */
-      const start = (id: string, reason: string, after: number, at?: string) =>
+      const start = (id: string, cause: 'mission-active' | 'mission-joined', after: number, at?: string) =>
         Effect.gen(function* () {
           const count = (started.get(id) ?? 0) + 1
           const name = count === 1 ? `mission:${id}` : `mission:${id}#${count}`
@@ -121,10 +135,14 @@ export default defineLoop({
           self = child.parentRunId
           driving.set(id, { runId: child.runId, paused: false })
           yield* claimMissionPm(`claim:${name}`, id, child.runId)
-          yield* journal(`child_started:${name}`, 'child_started', { type: 'mission', id }, reason, at)
+          yield* journal(
+            `child_started:${name}`,
+            { kind: 'child_started', missionId: id, childRunId: child.runId, cause: { kind: cause } },
+            at
+          )
         })
 
-      const stop = (id: string, reason: string, at?: string) =>
+      const stop = (id: string, cause: ChildChange, at?: string) =>
         Effect.gen(function* () {
           const child = driving.get(id)
 
@@ -132,36 +150,48 @@ export default defineLoop({
 
           const name = `${id}:${child.runId}`
 
-          yield* stopChild(`stop:${name}`, child.runId, reason)
+          yield* stopChild(`stop:${name}`, child.runId, childChanges[cause])
           yield* releaseMissionPm(`release:${name}`, id, child.runId)
           driving.delete(id)
-          yield* journal(`child_stopped:${name}`, 'child_stopped', { type: 'mission', id }, reason, at)
+          yield* journal(
+            `child_stopped:${name}`,
+            { kind: 'child_stopped', missionId: id, childRunId: child.runId, cause: { kind: cause } },
+            at
+          )
         })
 
-      const pause = (id: string, sequence: number, reason: string, at: string) =>
+      const pause = (id: string, sequence: number, cause: ChildChange, at: string) =>
         Effect.gen(function* () {
           const child = driving.get(id)
 
           if (child === undefined || child.paused) return
 
-          yield* pauseChild(`pause:${id}:${sequence}`, child.runId, reason)
+          yield* pauseChild(`pause:${id}:${sequence}`, child.runId, childChanges[cause])
           child.paused = true
-          yield* journal(`child_paused:${id}:${sequence}`, 'child_paused', { type: 'mission', id }, reason, at)
+          yield* journal(
+            `child_paused:${id}:${sequence}`,
+            { kind: 'child_paused', missionId: id, childRunId: child.runId, cause: { kind: cause } },
+            at
+          )
         })
 
-      const resume = (id: string, sequence: number, reason: string, at: string) =>
+      const resume = (id: string, sequence: number, cause: ChildChange, at: string) =>
         Effect.gen(function* () {
           const child = driving.get(id)
 
           if (child === undefined || !child.paused) return
 
-          yield* resumeChild(`resume:${id}:${sequence}`, child.runId, reason)
+          yield* resumeChild(`resume:${id}:${sequence}`, child.runId, childChanges[cause])
           child.paused = false
-          yield* journal(`child_resumed:${id}:${sequence}`, 'child_resumed', { type: 'mission', id }, reason, at)
+          yield* journal(
+            `child_resumed:${id}:${sequence}`,
+            { kind: 'child_resumed', missionId: id, childRunId: child.runId, cause: { kind: cause } },
+            at
+          )
         })
 
       for (const mission of snapshot.missions)
-        if (mission.status === 'active') yield* start(mission.id, `Mission ${mission.name} is active`, snapshot.cursor)
+        if (mission.status === 'active') yield* start(mission.id, 'mission-active', snapshot.cursor)
 
       // Shapes after the snapshot, so Events recorded meanwhile are read.
       if (visionId !== undefined) yield* proposeMissions(visionId, 'start', 'its PM started on the active Vision')
@@ -172,12 +202,12 @@ export default defineLoop({
 
         if (to === 'active')
           return driving.has(id)
-            ? resume(id, event.sequence, 'Its Mission was resumed', at)
-            : start(id, 'Its Mission became active', event.sequence, at)
+            ? resume(id, event.sequence, 'mission-resumed', at)
+            : start(id, 'mission-active', event.sequence, at)
 
-        if (to === 'paused') return pause(id, event.sequence, 'Its Mission was paused', at)
+        if (to === 'paused') return pause(id, event.sequence, 'mission-paused', at)
 
-        if (to === 'canceled') return stop(id, 'Its Mission was canceled', at)
+        if (to === 'canceled') return stop(id, 'mission-canceled', at)
 
         return Effect.void
       }
@@ -203,7 +233,7 @@ export default defineLoop({
 
               if (text(data.from) === visionId && text(data.to) !== visionId) {
                 ours.delete(id)
-                yield* stop(id, 'Its Mission left the Vision', event.occurredAt)
+                yield* stop(id, 'mission-left', event.occurredAt)
               }
 
               if (text(data.to) === visionId && !ours.has(id)) {
@@ -211,8 +241,7 @@ export default defineLoop({
 
                 const joined = yield* getMission(`joined:${id}:${event.sequence}`, id)
 
-                if (joined.status === 'active')
-                  yield* start(id, 'An active Mission joined the Vision', event.sequence, event.occurredAt)
+                if (joined.status === 'active') yield* start(id, 'mission-joined', event.sequence, event.occurredAt)
               }
 
               return
@@ -255,8 +284,7 @@ export default defineLoop({
               if (to === 'canceled') {
                 ended = 'canceled'
 
-                for (const id of Array.from(driving.keys()))
-                  yield* stop(id, 'Its Vision was canceled', event.occurredAt)
+                for (const id of Array.from(driving.keys())) yield* stop(id, 'vision-canceled', event.occurredAt)
               }
 
               return

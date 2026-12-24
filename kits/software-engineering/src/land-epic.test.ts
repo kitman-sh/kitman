@@ -124,6 +124,7 @@ describe('land-epic', () => {
       testLoop(shepherd, {
         context: {
           releaseTrigger: { trigger: 'merge', layer: 'workspace' },
+          team: { id: 'team-1', key: 'KIT', delivery: 'auto' },
           continuing: {
             changeRequestId: 'cr-2',
             number: '13',

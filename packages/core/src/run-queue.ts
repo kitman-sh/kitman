@@ -2,7 +2,7 @@ import { toDate, toIso } from './time'
 
 /**
  * What a Runner claims first: work of a Run shipping merged work, then work of a Run already in progress, then a Run
- * that finishes a ChangeRequest, then a new Run.
+ * that finishes a ChangeRequest, then a new Run. Overdue work crosses the last three by `ClaimTurn`.
  */
 export const ClaimRanks = ['shipping', 'in_progress', 'finishing', 'new'] as const
 
@@ -30,10 +30,33 @@ export interface ClaimOrdered {
   readonly urgency: number
   /** The Run's Task priority, which orders before aged urgency until the work is overdue. */
   readonly priority: number
-  /** `overdueAt`, once it has passed: overdue work goes first, the earliest overdue first. */
+  /** `overdueAt`, once it has passed: overdue work goes first by `ClaimTurn`, the earliest overdue first. */
   readonly overdueSince?: Date | null | undefined
+  /** Its `overdueSince` was recorded, so it goes ahead of work not yet recorded that went past its bound as late. */
+  readonly overdueRecorded?: boolean
   readonly rootRunCreatedAt: Date
   readonly createdAt: Date
+}
+
+/**
+ * What a RunnerReplica's next claim takes first, after shipping work: `overdue` work of any rank, or work
+ * `in_progress` once its last claim took an overdue Run ahead of that. So overdue Runs start, and Runs in progress
+ * keep every other claim.
+ */
+export type ClaimTurn = 'overdue' | 'in_progress'
+
+type Ranked = Pick<ClaimOrdered, 'rank' | 'overdueSince'>
+
+const waitsBehindInProgress = (work: Pick<ClaimOrdered, 'rank'>) => work.rank === 'finishing' || work.rank === 'new'
+
+/** Whether the work goes ahead of work in progress that is not overdue, or overdue later. */
+const crosses = (work: Ranked) => waitsBehindInProgress(work) && work.overdueSince != null
+
+/** Whose turn the replica's next claim is, once it `claimed` work on `turn`. */
+export const nextClaimTurn = (turn: ClaimTurn, claimed: Ranked): ClaimTurn => {
+  if (claimed.rank === 'in_progress') return 'overdue'
+
+  return crosses(claimed) ? 'in_progress' : turn
 }
 
 /** How many hours a Team's queued work waits before it gains a priority level, unless the Team sets it. */
@@ -41,10 +64,15 @@ export const DefaultHoursPerPriorityLevel = 1
 
 /** What a Workspace's queue observed at a claim: the Work Units waiting for a slot, and those settled lately. */
 export interface QueueThroughput {
-  /** Live Work Units of the Workspace queued for a slot (running, unpaused, and not parked on a Question). */
+  /**
+   * Live Work Units of the Workspace queued for a slot no later than the Work Unit (running, unpaused, and not parked
+   * on a Question): work queued after it never pushes its bound back.
+   */
   readonly queued: number
   /** Work Units of the Workspace that completed or failed in the `ThroughputWindowHours` before. */
   readonly served: number
+  /** The latest time recorded past its bound among the Workspace's queued Work Units: see `passedBoundAt`. */
+  readonly latestOverdue?: Date | null | undefined
 }
 
 /** The hours of settled work a queue's throughput is read over. */
@@ -75,7 +103,7 @@ export const agedUrgency = (work: AgingPriority, now: Date) =>
 export const NoPriority = 5
 
 /**
- * How long a Work Unit waits before it is overdue and goes ahead of more urgent Tasks' work of its rank:
+ * How long a Work Unit waits before it is overdue and goes ahead of more urgent Tasks' work, and of Runs in progress:
  * `OverdueDrainMultiple` times as long as its queue's observed throughput takes to serve what waits now. It is at
  * most as long as work with no priority takes to age to urgent and one period more, which is also the bound while
  * nothing was served. It is the same for every priority, so overdue work goes in the order it was queued.
@@ -101,6 +129,25 @@ export const overdueSince = (work: AgingPriority, now: Date) => {
   return at <= now ? at : undefined
 }
 
+/**
+ * When a Work Unit went past its bound, as its claim orders it: the time recorded once it was seen past it, which
+ * never moves however its bound changes after; or, until one is recorded, `overdueSince`, though not before its
+ * queue's `latestOverdue`, as it was not seen past its bound before then.
+ */
+export const passedBoundAt = (work: AgingPriority & { readonly overdueSince?: Date | null | undefined }, now: Date) => {
+  if (work.overdueSince != null) return work.overdueSince
+  const at = overdueSince(work, now)
+  const latest = work.throughput?.latestOverdue
+
+  return at === undefined || latest == null || at >= latest ? at : latest
+}
+
+/** How long the queue takes on average to release a slot at its observed throughput, while it served any. */
+export const slotReleaseMillis = (throughput: QueueThroughput | undefined) =>
+  throughput === undefined || throughput.served <= 0
+    ? undefined
+    : (ThroughputWindowHours * 3_600_000) / throughput.served
+
 /** When waiting next makes the Work Unit more urgent, if it is not urgent already. */
 const nextLevelAt = (work: AgingPriority, now: Date) => {
   const urgency = agedUrgency(work, now)
@@ -110,8 +157,10 @@ const nextLevelAt = (work: AgingPriority, now: Date) => {
     : new Date(work.createdAt.getTime() + (work.priority - urgency + 1) * levelMillis(work))
 }
 
-export interface QueuedWork extends Omit<ClaimOrdered, 'urgency'>, AgingPriority {
+export interface QueuedWork extends Omit<ClaimOrdered, 'urgency' | 'overdueSince'>, AgingPriority {
   readonly runId: string
+  /** When it was recorded past its bound, which keeps its place among overdue work: see `passedBoundAt`. */
+  readonly overdueSince?: Date | null | undefined
 }
 
 const overdueOrder = (work: ClaimOrdered) => work.overdueSince?.getTime() ?? Number.POSITIVE_INFINITY
@@ -119,12 +168,21 @@ const overdueOrder = (work: ClaimOrdered) => work.overdueSince?.getTime() ?? Num
 const compareOverdue = (a: ClaimOrdered, b: ClaimOrdered) => {
   const [first, second] = [overdueOrder(a), overdueOrder(b)]
 
-  return first === second ? 0 : first < second ? -1 : 1
+  if (first !== second) return first < second ? -1 : 1
+
+  return first === Number.POSITIVE_INFINITY
+    ? 0
+    : Number(b.overdueRecorded === true) - Number(a.overdueRecorded === true)
 }
 
-export const compareClaimOrder = (a: ClaimOrdered, b: ClaimOrdered) =>
-  ClaimRanks.indexOf(a.rank) - ClaimRanks.indexOf(b.rank) ||
+const compareHaving = (rank: ClaimRank, a: ClaimOrdered, b: ClaimOrdered) =>
+  Number(b.rank === rank) - Number(a.rank === rank)
+
+export const compareClaimOrder = (a: ClaimOrdered, b: ClaimOrdered, turn: ClaimTurn = 'overdue') =>
+  compareHaving('shipping', a, b) ||
+  (turn === 'in_progress' ? compareHaving('in_progress', a, b) : 0) ||
   compareOverdue(a, b) ||
+  ClaimRanks.indexOf(a.rank) - ClaimRanks.indexOf(b.rank) ||
   a.priority - b.priority ||
   a.urgency - b.urgency ||
   a.rootRunCreatedAt.getTime() - b.rootRunCreatedAt.getTime() ||
@@ -132,28 +190,42 @@ export const compareClaimOrder = (a: ClaimOrdered, b: ClaimOrdered) =>
   a.id.localeCompare(b.id)
 
 /** `claimOrderBy`: the order one kind's claim reads, its stored rank first within `shipping`. */
-const compareWithinKind = (a: ClaimOrdered, b: ClaimOrdered) =>
-  ClaimRanks.indexOf(a.rank) - ClaimRanks.indexOf(b.rank) ||
-  (a.claimRank ?? 0) - (b.claimRank ?? 0) ||
-  compareClaimOrder(a, b)
+const compareWithinKind = (turn: ClaimTurn) => (a: ClaimOrdered, b: ClaimOrdered) =>
+  (a.rank === 'shipping' && b.rank === 'shipping' ? (a.claimRank ?? 0) - (b.claimRank ?? 0) : 0) ||
+  compareClaimOrder(a, b, turn)
 
-/** The order a Runner claims `queue` in: each kind in its own claim's order, the first of their heads taken each time. */
-export const claimSequence = <Work extends ClaimOrdered>(queue: readonly Work[]): readonly Work[] => {
+/**
+ * The order a Runner whose next claim is `turn` claims `queue` in: each kind in its own claim's order, the first of
+ * their heads taken each time, and the turn passed on by what was taken.
+ */
+export const claimSequence = <Work extends ClaimOrdered>(
+  queue: readonly Work[],
+  turn: ClaimTurn = 'overdue'
+): readonly Work[] => {
   const kinds = new Map<string | undefined, Work[]>()
 
   for (const work of queue) kinds.set(work.kind, [...(kinds.get(work.kind) ?? []), work])
 
-  const lanes = [...kinds.values()].map(lane => lane.toSorted(compareWithinKind))
-  const sequence: Work[] = []
+  const lanes = [...kinds.values()].map(lane => ({
+    overdue: lane.toSorted(compareWithinKind('overdue')),
+    in_progress: lane.toSorted(compareWithinKind('in_progress'))
+  }))
+
+  const taken = new Set<Work>()
+  let next = turn
+
+  const headOf = (lane: Work[]) => {
+    while (lane[0] !== undefined && taken.has(lane[0])) lane.shift()
+
+    return lane[0] === undefined ? [] : [lane[0]]
+  }
 
   for (;;) {
-    const next = lanes
-      .flatMap(lane => (lane[0] === undefined ? [] : [{ lane, head: lane[0] }]))
-      .toSorted((a, b) => compareClaimOrder(a.head, b.head))[0]
+    const [head] = lanes.flatMap(lane => headOf(lane[next])).toSorted((a, b) => compareClaimOrder(a, b, next))
 
-    if (next === undefined) return sequence
-    next.lane.shift()
-    sequence.push(next.head)
+    if (head === undefined) return [...taken]
+    taken.add(head)
+    next = nextClaimTurn(next, head)
   }
 }
 
@@ -164,7 +236,10 @@ export interface QueuePlace {
   readonly reason: string
   /** When waiting first takes it ahead of a Run that is ahead of it now. */
   readonly movesUpAt?: Date
-  /** When waiting makes it overdue and so first in line, however much more urgent work arrives before then. */
+  /**
+   * When aging gives it a slot, however much more urgent work arrives before then: once it is overdue, and once the
+   * Work Units ahead of it then have had a slot at the queue's release rate.
+   */
   readonly slotByAgingAt?: Date
   /** Why no online Runner that reaches it can run it, which its place in the queue would hide. */
   readonly unrunnable?: string
@@ -203,6 +278,7 @@ export const otherRunsWords = (count: number) => `${count} other Run${count === 
 /** What a Runner reports it can do that a Work Unit needs, which a Runner from before it was added lacks. */
 export type RunnerCapability =
   | 'compare'
+  | 'surfaces'
   | 'deploy'
   | 'measure'
   | 'resolve'
@@ -233,6 +309,7 @@ export type NoRunner = 'requester_runner_offline' | 'no_requester'
 
 const capabilityWords: Record<RunnerCapability, string> = {
   compare: 'revision comparisons',
+  surfaces: 'Surfaces',
   deploy: 'deploys',
   measure: 'measures',
   resolve: 'revision resolves',
@@ -265,7 +342,7 @@ const lackWords = (runner: LackingRunner) => {
         ? 'has no default Harness'
         : `has none of its Harnesses (${listed(runner.lack.harnesses)})`
     case 'sandbox':
-      return `has no ${runner.lack.sandbox} sandbox`
+      return runner.lack.sandbox === 'host' ? 'does not run Steps on its host' : `has no ${runner.lack.sandbox} sandbox`
   }
 }
 
@@ -309,14 +386,22 @@ const aheadKinds: readonly AheadKind[] = [
 type Aged = QueuedWork & ClaimOrdered
 
 const agedAt = (queue: readonly QueuedWork[], now: Date): readonly Aged[] =>
-  queue.map(work => ({ ...work, urgency: agedUrgency(work, now), overdueSince: overdueSince(work, now) }))
+  queue.map(work => ({
+    ...work,
+    urgency: agedUrgency(work, now),
+    overdueSince: passedBoundAt(work, now),
+    overdueRecorded: work.overdueSince != null
+  }))
+
+/** Whether both ship merged work of which `ahead` has the lower stored rank, which their claim orders by first. */
+const shipsAhead = (ahead: Pick<ClaimOrdered, 'rank' | 'claimRank'>, place: Pick<ClaimOrdered, 'rank' | 'claimRank'>) =>
+  ahead.rank === 'shipping' && place.rank === 'shipping' && (ahead.claimRank ?? 0) < (place.claimRank ?? 0)
 
 const aheadKind = (ahead: Aged, place: Aged): AheadKind => {
-  if (ahead.rank !== place.rank && ahead.rank !== 'new') return ahead.rank
+  if (ahead.rank !== place.rank && ahead.rank !== 'new' && !crosses(ahead)) return ahead.rank
   const storedAhead = StoredClaimRanks[ahead.claimRank ?? 0]
 
-  if ((ahead.claimRank ?? 0) < (place.claimRank ?? 0) && storedAhead !== undefined && storedAhead !== 'new')
-    return storedAhead
+  if (shipsAhead(ahead, place) && storedAhead !== undefined && storedAhead !== 'new') return storedAhead
 
   if (compareOverdue(ahead, place) < 0) return 'overdue'
 
@@ -326,7 +411,13 @@ const aheadKind = (ahead: Aged, place: Aged): AheadKind => {
 }
 
 /** The first time a Work Unit gains a level at which `place` goes ahead of all the work of a Run now ahead of it. */
-const movesUpAt = (queue: readonly QueuedWork[], place: QueuedWork, runsAhead: ReadonlySet<string>, now: Date) => {
+const movesUpAt = (
+  queue: readonly QueuedWork[],
+  place: QueuedWork,
+  runsAhead: ReadonlySet<string>,
+  now: Date,
+  turn: ClaimTurn
+) => {
   if (runsAhead.size === 0) return undefined
 
   const times = new Set<number>()
@@ -336,14 +427,14 @@ const movesUpAt = (queue: readonly QueuedWork[], place: QueuedWork, runsAhead: R
 
     const overdue = overdueAt(work)
 
-    if (overdue > now) times.add(overdue.getTime())
+    if (work.overdueSince == null && overdue > now) times.add(overdue.getTime())
   }
 
   return [...times]
     .toSorted((a, b) => a - b)
     .map(time => new Date(time))
     .find(at => {
-      const sequence = claimSequence(agedAt(queue, at))
+      const sequence = claimSequence(agedAt(queue, at), turn)
       const mine = sequence.findIndex(work => work.id === place.id)
 
       return (
@@ -353,26 +444,47 @@ const movesUpAt = (queue: readonly QueuedWork[], place: QueuedWork, runsAhead: R
 }
 
 /**
- * When waiting makes `place` overdue, from when only the Runs overdue before it go first whatever more urgent work
- * arrives, and how many those are: undefined while it is overdue already, or while work of a higher rank or stored
- * claim rank would still go first.
+ * When aging gives `place` a slot, and how many other Runs overdue before it go first: once it is overdue, from when
+ * no more urgent work arriving goes ahead of it, and once every Work Unit then ahead of it has had a slot at the
+ * queue's release rate. While work in progress waits, a new or finishing Run among them has its slot no sooner than
+ * its own bound, and one of a Run in progress follows, even one queued since. On the turn of work in progress, a Run in
+ * progress also has the first slot.
+ * Undefined while it is overdue already, or while shipping work would still go first.
  */
-const slotByAging = (queue: readonly QueuedWork[], place: QueuedWork, now: Date) => {
-  const at = overdueAt(place)
+const slotByAging = (queue: readonly QueuedWork[], place: QueuedWork, now: Date, turn: ClaimTurn) => {
+  const overdue = overdueAt(place)
 
-  if (at <= now) return undefined
+  if (place.overdueSince != null || overdue <= now) return undefined
 
-  const sequence = claimSequence(agedAt(queue, at))
+  const sequence = claimSequence(agedAt(queue, overdue), turn)
   const mine = sequence.findIndex(work => work.id === place.id)
   const ahead = sequence.slice(0, mine)
 
-  if (ahead.some(work => work.rank !== place.rank || (work.claimRank ?? 0) < (place.claimRank ?? 0))) return undefined
+  if (ahead.some(work => (work.rank === 'shipping' && place.rank !== 'shipping') || shipsAhead(work, place)))
+    return undefined
 
-  return { at, after: new Set(ahead.flatMap(work => (work.runId === place.runId ? [] : [work.runId]))).size }
+  const release = slotReleaseMillis(place.throughput) ?? 0
+  const heldToBound = queue.some(work => work.rank === 'in_progress')
+
+  const aheadServedAt = ahead.reduce((free, work, index) => {
+    if (!heldToBound || !crosses(work)) return free + release
+    const passesTurnOn = sequence[index + 1]?.rank !== 'in_progress'
+
+    return Math.max(free, work.overdueSince?.getTime() ?? 0) + (passesTurnOn ? 2 : 1) * release
+  }, now.getTime())
+
+  const others = ahead.filter(work => work.runId !== place.runId)
+  const servedByBound = aheadServedAt <= overdue.getTime() && others.every(work => work.overdueSince == null)
+
+  return {
+    at: new Date(Math.max(overdue.getTime(), aheadServedAt)),
+    next: others.length === 0 || servedByBound,
+    after: new Set(others.flatMap(work => (work.overdueSince == null ? [] : [work.runId]))).size
+  }
 }
 
-const slotWordsByAging = (now: Date, slot: { readonly at: Date; readonly after: number }) =>
-  `aging gives it ${slot.after === 0 ? 'the next free slot' : 'a slot'} in ${durationWords(now, slot.at)}${
+const slotWordsByAging = (now: Date, slot: { readonly at: Date; readonly next: boolean; readonly after: number }) =>
+  `aging gives it ${slot.next ? 'the next free slot' : 'a slot'} in ${durationWords(now, slot.at)}${
     slot.after === 0 ? '' : `, after the ${slot.after === 1 ? 'Run' : `${slot.after} Runs`} overdue before it`
   }`
 
@@ -395,12 +507,29 @@ const reasonFor = (ahead: ReadonlyMap<AheadKind, number>) => {
   return parts.length === 0 ? 'next in line for a free Runner slot' : `behind ${parts.join(', ')}`
 }
 
+/** When the bound of a new or finishing Run takes it ahead of the Runs in progress it waits behind. */
+const crossingWords = (now: Date, crossesAt: Date | undefined) =>
+  crossesAt === undefined
+    ? 'past its bound, it goes ahead of Runs in progress not past theirs at every other claim'
+    : `in ${durationWords(now, crossesAt)} its bound takes it ahead of Runs in progress not past theirs`
+
+/** Why work a Runner claims beside its slots still waits: no slot has to come free, so aging gives it none. */
+export const reasonBesideSlots = (position: number) => {
+  const ahead = position - 1
+
+  return `${ahead === 0 ? 'next in line' : `behind ${ahead} ${ahead === 1 ? 'Run' : 'Runs'}`}, needing no Runner slot`
+}
+
 /**
  * Each queued Work Unit's place in the claim order at `now`, which other Runs have work ahead of it, and when waiting
- * takes it ahead of one of them.
+ * takes it ahead of one of them. `turn` is what the next claim of the Runners it waits for takes first.
  */
-export const queuePlaces = (now: Date, queue: readonly QueuedWork[]): ReadonlyMap<string, QueuePlace> => {
-  const ordered = claimSequence(agedAt(queue, now))
+export const queuePlaces = (
+  now: Date,
+  queue: readonly QueuedWork[],
+  turn: ClaimTurn = 'overdue'
+): ReadonlyMap<string, QueuePlace> => {
+  const ordered = claimSequence(agedAt(queue, now), turn)
 
   return new Map(
     ordered.map((place, index) => {
@@ -417,21 +546,26 @@ export const queuePlaces = (now: Date, queue: readonly QueuedWork[]): ReadonlyMa
       for (const kind of runsAhead.values()) ahead.set(kind, (ahead.get(kind) ?? 0) + 1)
 
       const position = runsAhead.size + 1
-      const reason = reasonFor(ahead)
-      const upAt = movesUpAt(queue, place, new Set(runsAhead.keys()), now)
-      const slot = runsAhead.size === 0 ? undefined : slotByAging(queue, place, now)
+      const upAt = movesUpAt(queue, place, new Set(runsAhead.keys()), now, turn)
+      const slot = runsAhead.size === 0 ? undefined : slotByAging(queue, place, now, turn)
       const slotAt = slot?.at
+      const waitsToCross = waitsBehindInProgress(place) && ahead.has('in_progress')
+      const crossesAt = waitsToCross && !crosses(place) ? overdueAt(place) : undefined
+      const toldAt = Math.min(slotAt?.getTime() ?? Infinity, crossesAt?.getTime() ?? Infinity)
 
-      const movingUp =
-        upAt === undefined || (slotAt !== undefined && upAt >= slotAt)
-          ? reason
-          : `${reason}, moving up in ${durationWords(now, upAt)} as it waits`
+      const reason = [
+        upAt === undefined || upAt.getTime() >= toldAt
+          ? reasonFor(ahead)
+          : `${reasonFor(ahead)}, moving up in ${durationWords(now, upAt)} as it waits`,
+        ...(waitsToCross ? [crossingWords(now, crossesAt)] : []),
+        ...(slot === undefined ? [] : [slotWordsByAging(now, slot)])
+      ].join('; ')
 
       return [
         place.id,
         {
           position,
-          reason: slot === undefined ? movingUp : `${movingUp}; ${slotWordsByAging(now, slot)}`,
+          reason,
           ...(upAt === undefined ? undefined : { movesUpAt: upAt }),
           ...(slotAt === undefined ? undefined : { slotByAgingAt: slotAt })
         }
@@ -514,6 +648,8 @@ export interface ReplicaHolding {
   readonly cpuThrottled?: true
   /** The Run of each Work Unit it holds. */
   readonly runs: readonly string[]
+  /** What its next claim takes first. */
+  readonly turn?: ClaimTurn
   /** The Run of each Verification it holds. */
   readonly verificationRuns: readonly string[]
 }

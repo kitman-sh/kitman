@@ -257,6 +257,16 @@
           "acceptanceCriteria": []
         }
       },
+      "run_file_room/room/1": {
+        "_tag": "Success",
+        "value": {
+          "files": 199
+        }
+      },
+      "task_split/split/1": {
+        "_tag": "Success",
+        "value": {}
+      },
       "proposal/proposal/1": {
         "_tag": "Success",
         "value": {
@@ -688,6 +698,10 @@
     "criteria": {
       "acceptanceCriteria": []
     },
+    "room": {
+      "files": 199
+    },
+    "split": {},
     "missionProposal": {
       "proposalId": "proposal-1",
       "visionId": "vision",
@@ -1201,6 +1215,20 @@
       "result": {
         "acceptanceCriteria": []
       }
+    },
+    {
+      "name": "room",
+      "kind": "run_file_room",
+      "status": "succeeded",
+      "result": {
+        "files": 199
+      }
+    },
+    {
+      "name": "split",
+      "kind": "task_split",
+      "status": "succeeded",
+      "result": {}
     },
     {
       "name": "proposal",

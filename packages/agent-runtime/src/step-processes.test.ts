@@ -2,6 +2,7 @@ import { describe, expect, it } from '@effect/vitest'
 import * as BunServices from '@effect/platform-bun/BunServices'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
+import * as FileSystem from 'effect/FileSystem'
 import * as Predicate from 'effect/Predicate'
 import * as Schedule from 'effect/Schedule'
 import * as Schema from 'effect/Schema'
@@ -9,6 +10,7 @@ import * as Schema from 'effect/Schema'
 import { readFileSync } from 'node:fs'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
 import { runCommand } from './command'
+import { verificationBudget } from './resource-budget'
 import { runnerSliceName } from './runner-slice'
 import type { StepContainers } from './step-containers'
 import { processAlive, startDetachedGrandchild, stopProcess } from './detached-process.test-support'
@@ -23,6 +25,7 @@ import {
   type ProcessTable,
   type StepProcess
 } from './step-processes'
+import { runLocalChecks } from './verification-executor'
 
 /** A process table whose processes carry `env`; those in `stubborn` outlive every signal. */
 const fakeTable = (
@@ -488,6 +491,41 @@ describe('Step processes', () => {
         expect(yield* processes.reapAttempt(runnerId, attemptId)).toEqual([])
         expect(processAlive(pid)).toBe(false)
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
+    )
+
+    it.live(
+      'kills what a check detached with a cleared environment, in the scope that holds the check to its budget',
+      () =>
+        Effect.gen(function* () {
+          const runnerId = `runner-check-scope-${process.pid}`
+          const slice = runnerSliceName(runnerId)
+          const fs = yield* FileSystem.FileSystem
+          const checkout = yield* fs.makeTempDirectoryScoped({ prefix: 'kitman-check-scope-' })
+          const processes = makeStepProcesses(yield* systemProcessTable, { scopes: yield* systemdScopes })
+
+          yield* Effect.addFinalizer(() => Effect.ignore(runCommand('systemctl', ['--user', 'stop', slice])))
+          yield* fs.writeFileString(`${checkout}/detach.cjs`, startsBareSleep)
+
+          const ran = yield* runLocalChecks({
+            checkout,
+            checks: [{ name: 'test', command: `'${process.execPath}' detach.cjs > left.pid` }],
+            setup: undefined,
+            network: [],
+            secrets: {},
+            repositoryHost: undefined,
+            budget: verificationBudget({ verificationConcurrency: 1 }),
+            systemdScope: { scoped: true, runnerId },
+            reapProcesses: id => Effect.asVoid(processes.reapAttempt(runnerId, id))
+          })
+
+          const pid = Number(yield* fs.readFileString(`${checkout}/left.pid`))
+
+          yield* Effect.addFinalizer(() => Effect.sync(() => stopProcess(pid)))
+
+          expect(ran).toMatchObject([{ name: 'test', status: 'passed' }])
+          expect(pid).toBeGreaterThan(0)
+          expect(processAlive(pid)).toBe(false)
+        }).pipe(Effect.scoped, Effect.provide(BunServices.layer))
     )
 
     // herdr-core runs its core and terminal holder as systemd services, outside the scope of the agent that started it.

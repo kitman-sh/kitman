@@ -20,12 +20,15 @@ import type {
   AgentEvent,
   CheckTests,
   RepositoryCheck,
+  SkippedCheck,
   VerifyRequest,
   MeasureSpec,
   ResolveSpec,
   DeploySpec,
   VersionsSpec,
   CompareSpec,
+  DescribedSurfacesReading,
+  SurfacesSpec,
   CommandLaunched,
   ControlCommand,
   RunClosureKind,
@@ -170,6 +173,8 @@ export const workUnits = pgTable(
     wakeAt: timestamp('wake_at'),
     /** The index in `StoredClaimRanks`. */
     claimRank: integer('claim_rank').default(0).notNull(),
+    /** When it was recorded past its overdue bound while queued: it keeps its place among overdue work from then. */
+    overdueSince: timestamp('overdue_since'),
     /** When the Run at the top of this Run's tree was created: a claim serves the oldest first. */
     rootRunCreatedAt: timestamp('root_run_created_at').defaultNow().notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -199,6 +204,10 @@ export const workUnits = pgTable(
     index('work_units_served_idx')
       .on(table.workspaceId, table.settledAt)
       .where(sql`${table.status} IN ('completed', 'failed')`),
+    // A claim orders work not yet recorded overdue behind the latest recorded in its Workspace.
+    index('work_units_overdue_idx')
+      .on(table.workspaceId, table.overdueSince)
+      .where(sql`${table.status} = 'active' AND ${table.overdueSince} IS NOT NULL`),
     index('work_units_run_idx').on(table.runId),
     index('work_units_active_lease_replica_idx')
       .on(table.leaseRunnerReplicaId)
@@ -652,6 +661,30 @@ export const runFiles = pgTable(
   ]
 )
 
+/**
+ * A Run File a Task keeps as evidence, linked, never copied: the Run that filed the Task made it. Retention and quota
+ * pruning skip it while the Task is open.
+ */
+export const taskEvidence = pgTable(
+  'task_evidence',
+  {
+    taskId: text('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    runFileId: text('run_file_id')
+      .notNull()
+      .references(() => runFiles.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id').notNull(),
+    /** Where the ticket listed it. */
+    position: integer('position').notNull(),
+    ...immutableTimestamps
+  },
+  table => [
+    primaryKey({ columns: [table.taskId, table.runFileId] }),
+    index('task_evidence_run_file_idx').on(table.runFileId)
+  ]
+)
+
 /** A human's decision about a top-level Run; append-only, so earlier decisions stay in its history. */
 export const runClosures = pgTable(
   'run_closures',
@@ -856,6 +889,8 @@ export const runVerifications = pgTable(
     revision: text('revision').notNull(),
     /** The checks to run: the approved ones when the Step launched, then those selected from the base's Repository Profile. */
     checksJson: jsonb('checks_json').$type<readonly RepositoryCheck[]>().notNull(),
+    /** The checks Kitman left out of `checksJson` for the files the change touched. */
+    skippedJson: jsonb('skipped_json').$type<readonly SkippedCheck[]>(),
     /** What a `verify` asked for, which its checks are selected by once its Runner has read the Repository Profile. */
     requestJson: jsonb('request_json').$type<VerifyRequest>(),
     /** A `measure` Step's benchmark, which it runs in place of checks. */
@@ -870,6 +905,10 @@ export const runVerifications = pgTable(
     versionsJson: jsonb('versions_json').$type<VersionsSpec>(),
     /** A `compare` Step's revisions, whose histories it reads in place of checks. */
     compareJson: jsonb('compare_json').$type<CompareSpec>(),
+    /** What a `surfaces` or `changedSurfaces` Step reads in place of checks. */
+    surfacesJson: jsonb('surfaces_json').$type<SurfacesSpec>(),
+    /** The Surfaces a `surfaces` Step's Runner read, with the definitions a Step given one of them is held to. */
+    surfacesReadJson: jsonb('surfaces_read_json').$type<DescribedSurfacesReading>(),
     /** A `command` Step's request, which runs one approved command in place of checks. */
     commandJson: jsonb('command_json').$type<CommandLaunched>(),
     /** A check whose evidence at the tree failed runs again, and its new evidence replaces the failure. */
@@ -953,6 +992,8 @@ export const verificationEvidence = pgTable(
       .notNull(),
     /** What the check's JUnit reports said of its tests; absent from older Runners. */
     testsJson: jsonb('tests_json').$type<CheckTests>(),
+    /** A digest of how the checkout was set up for the check; absent from older Runners. */
+    setupDigest: text('setup_digest'),
     /** What the check found holds only for the target it read, so the row belongs to its verification alone. */
     readsTarget: boolean('reads_target').notNull().default(false),
     ...immutableTimestamps

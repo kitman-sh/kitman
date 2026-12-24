@@ -2,6 +2,14 @@
 
 What changes for a Kit that forks or imports these Loops.
 
+## Unreleased
+
+### Changed
+
+- **The shipped `pm` and `plan-reviewer` Agents have routing roles of their own**, `pm` and `plan-reviewer`, where they had `planner` and `reviewer`. With no overrides, Gemini Neon now plans and reviews code; Claude Opus is the PM, builds and releases; and GPT-6.3 Astra reviews plans, never a plan its own family wrote while another flagship can run. A Workspace override for `planner` still covers `pm`, and one for `reviewer` still covers `plan-reviewer`, unless the role has its own. A Kit of yours whose PM declares `role: 'planner'` moves that PM to Neon until it declares `role: 'pm'`.
+
+- **An Agent may declare `role: 'designer'`**, which runs on flagship models only, at `high` effort unless its Step or the Agent gives one. An Agent with the id `designer`, `pm`, `product-manager` or `plan-reviewer` and no `role` takes the new role by its id.
+
 ## 0.15.0
 
 ### Breaking

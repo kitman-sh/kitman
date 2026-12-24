@@ -220,6 +220,78 @@ describe('kitman pm', () => {
     ])
   })
 
+  it("prints a typed fact as a sentence, with the PM agent's own words after it", () => {
+    const lines = pmShowLines(
+      { kind: 'Mission', name: 'Launch' },
+      {
+        state: 'running',
+        runId: 'run-pm-1',
+        actions: {
+          items: [
+            {
+              v: 1,
+              at: '2026-12-10T10:04:00.000Z',
+              kind: 'answered',
+              subject: { type: 'question', id: 'question-1' },
+              reason: 'Its Task needs saved carts',
+              fact: { kind: 'answered', questionId: 'question-1', runId: 'build-2' },
+              refs: [{ id: 'build-2', kind: 'run', name: 'Build', taskKey: 'KIT-2' }],
+              runId: 'run-child-1'
+            }
+          ]
+        },
+        spend: {
+          tokens: { input: '0', output: '0', cached: '0' },
+          unreportedAttempts: 0,
+          releasedTasks: 0,
+          perTask: 'none yet'
+        }
+      }
+    )
+
+    expect(lines).toContain(
+      '  2026-12-10T10:04:00.000Z  answered  question question-1: PM answered a question of the Build Run on KIT-2: Its Task needs saved carts'
+    )
+  })
+
+  it('prints why Kitman refused beneath the sentence', () => {
+    const lines = pmShowLines(
+      { kind: 'Mission', name: 'Search' },
+      {
+        state: 'running',
+        runId: 'run-pm-1',
+        actions: {
+          items: [
+            {
+              v: 1,
+              at: '2026-12-10T10:04:00.000Z',
+              kind: 'not_released',
+              subject: { type: 'mission', id: 'mission-1' },
+              reason: '',
+              fact: {
+                kind: 'not_released',
+                missionId: 'mission-1',
+                cause: { kind: 'refused', detail: 'Its Team has no Ready state' }
+              },
+              refs: [{ id: 'mission-1', kind: 'mission', name: 'Search' }],
+              runId: 'run-child-1'
+            }
+          ]
+        },
+        spend: {
+          tokens: { input: '0', output: '0', cached: '0' },
+          unreportedAttempts: 0,
+          releasedTasks: 0,
+          perTask: 'none yet'
+        }
+      }
+    )
+
+    const at = lines.findIndex(line => line.includes('PM could not release the Backlog of the Mission Search'))
+
+    expect(lines[at + 1]).toBe('    Details: Its Team has no Ready state')
+  })
+
   it('shows the Loop version each PM Run and Child Run is on, and flags one behind the latest', () => {
     const lines = pmShowLines(
       { kind: 'Vision', name: 'Checkout' },

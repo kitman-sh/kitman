@@ -71,6 +71,7 @@ export const sequencesOf = (node: OutlineNode): readonly (readonly OutlineNode[]
       return node.paths.map(path => path.nodes)
     case 'repeat':
     case 'many':
+    case 'phase':
       return [node.nodes]
     default:
       return []
@@ -845,6 +846,9 @@ export const alignOutline = <H extends Happening>(
 
         return either([{ through: straight }, { ...ahead(node.nodes, 0, inside, search), through: undefined }], search)
       }
+
+      case 'phase':
+        return ahead(node.nodes, 0, around, search)
 
       case 'runtime':
         return { through: search.passing === true ? straight : skipping }

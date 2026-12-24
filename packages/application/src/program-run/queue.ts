@@ -10,14 +10,17 @@ import {
 import {
   claimRankOf,
   queuePlaces,
+  reasonBesideSlots,
   reasonWithSlotsHeld,
   slotsHeld,
   diskLowWords,
   hostPressureWords,
   updateDrainWords,
   unseenWorkWords,
+  type ClaimTurn,
   type FullRunner,
-  type HeldSlots
+  type HeldSlots,
+  type QueuePlace
 } from '@kitman/core/run-queue'
 import {
   kitVersions,
@@ -58,6 +61,7 @@ import { attachedWork, unpausedRun } from '../runner-eligibility'
 import {
   ableRunners,
   acceptingReplicasOf,
+  captureNeed,
   claimantsOf,
   drainingForUpdate,
   heldBackByHostPressure,
@@ -65,7 +69,10 @@ import {
   drainWaits,
   onlineRunnersIn,
   runsHeldBy,
+  stepCapability,
+  takesBesideSlots,
   takesNeed,
+  launchHas,
   unrunnable,
   verificationNeed,
   verificationNeedColumns,
@@ -75,7 +82,14 @@ import {
 } from '../runner-fit'
 import { parkedOnQuestion } from './agent-steps'
 import { liveHolds, openChoices, passedOver, quotaWait, stepChoices } from './quota-wait'
-import { claimHoursPerPriorityLevel, claimPriority, claimQueued, claimServed, claimShips } from './shared'
+import {
+  claimHoursPerPriorityLevel,
+  claimLatestOverdue,
+  claimPriority,
+  claimQueued,
+  claimServed,
+  claimShips
+} from './shared'
 
 type QueueEntry = Extract<RunWaiting, { kind: 'queue' }>
 
@@ -120,6 +134,8 @@ const workNeed = (
     readonly kind: WorkUnitKind
     readonly sandbox: string | null
     readonly appliesChange: boolean | null
+    readonly usesSurfaces: boolean | null
+    readonly captures: boolean
     readonly openNetwork: boolean
     readonly deploy: boolean
     readonly deployScriptFound: boolean
@@ -127,6 +143,7 @@ const workNeed = (
     readonly resolve: boolean
     readonly versions: boolean
     readonly compare: boolean
+    readonly surfaces: boolean
     readonly command: boolean
     readonly profile: boolean
     readonly isolated: boolean
@@ -137,12 +154,14 @@ const workNeed = (
     case 'orchestration':
       return { kind: 'orchestration', openNetwork: row.openNetwork }
     case 'agent_step':
-      return {
-        kind: 'agent_step',
-        harnesses: openChoices(stepLaunch(row)).map(choice => choice.harness ?? null),
-        sandbox: row.sandbox,
-        ...(row.appliesChange === true ? { capability: 'applyChange' } : undefined)
-      }
+      return row.captures
+        ? captureNeed
+        : {
+            kind: 'agent_step',
+            harnesses: openChoices(stepLaunch(row)).map(choice => choice.harness ?? null),
+            sandbox: row.sandbox,
+            ...stepCapability(row)
+          }
     case 'verification':
       return verificationNeed(row)
   }
@@ -185,10 +204,13 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
   Effect.gen(function* () {
     const reader = yield* TeamReader
 
-    const workspaces = db
-      .select({ id: runs.workspaceId })
+    // Only a running Run's work queues, and planning the read of the queue is costly.
+    const workspaces = yield* db
+      .selectDistinct({ id: runs.workspaceId })
       .from(runs)
-      .where(inArray(runs.id, [...runIds]))
+      .where(and(inArray(runs.id, [...runIds]), eq(runs.status, 'running')))
+
+    if (workspaces.length === 0) return new Map<string, QueueEntry[]>()
 
     const readerIsMember =
       reader === undefined
@@ -214,6 +236,8 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
           hoursPerPriorityLevel: claimHoursPerPriorityLevel,
           queuedInWorkspace: claimQueued(now),
           servedInWorkspace: claimServed(now),
+          latestOverdue: claimLatestOverdue(now),
+          overdueSince: workUnits.overdueSince,
           rootRunCreatedAt: workUnits.rootRunCreatedAt,
           createdAt: workUnits.createdAt,
           step: stepAttempts.stepKey,
@@ -226,7 +250,9 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
             ProgramStepLaunch['cannotServe']
           > | null>`${stepAttempts.launchJson}->'cannotServe'`,
           sandbox: sql<string | null>`${stepAttempts.launchJson}->>'sandbox'`,
-          appliesChange: sql<boolean | null>`${stepAttempts.launchJson}->'applyChange' IS NOT NULL`,
+          appliesChange: launchHas('applyChange'),
+          usesSurfaces: launchHas('surfaces'),
+          captures: sql<boolean>`${stepAttempts.captureJson} IS NOT NULL`,
           toolless: sql<boolean | null>`${stepAttempts.launchJson}->'untrustedEvidence' IS NOT NULL`,
           openNetwork,
           readable: sql<boolean>`${readableRun(reader) ?? sql`true`}`,
@@ -257,16 +283,17 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
         )
 
     const toQueued = (found: Effect.Success<ReturnType<typeof queuedIn>>) =>
-      found.map(({ queuedInWorkspace, servedInWorkspace, ...row }) => ({
+      found.map(({ queuedInWorkspace, servedInWorkspace, latestOverdue, ...row }) => ({
         ...row,
-        throughput: { queued: queuedInWorkspace, served: servedInWorkspace },
+        throughput: { queued: queuedInWorkspace, served: servedInWorkspace, latestOverdue },
         rank: claimRankOf(row.claimRank, row.ships),
         heldFor: row.devStatus === 'dev' ? row.devFor : null,
         heldIn: row.devStatus === 'dev' ? row.devIn : null
       }))
 
     const wanted = new Set(runIds)
-    const own = toQueued(yield* queuedIn(inArray(workUnits.workspaceId, workspaces)))
+    const workspaceIds = workspaces.map(workspace => workspace.id)
+    const own = toQueued(yield* queuedIn(inArray(workUnits.workspaceId, workspaceIds)))
     const ownOnline = yield* onlineRunnersIn(db, own, now)
     const ownWorkspaces = [...ownOnline.keys()]
 
@@ -375,6 +402,13 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       )
     }
 
+    /** Whether a Runner that takes work would claim `row` beside its slots, so it waits for none and holds none back. */
+    const needsNoSlot = (row: Queued) => {
+      const need = workNeed(row)
+
+      return ableOf(row).some(runner => runner.takesWork && takesBesideSlots(runner, need))
+    }
+
     const sameLane = (row: Queued, other: Queued) =>
       row.workspaceId === other.workspaceId &&
       row.teamId === other.teamId &&
@@ -393,8 +427,8 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
 
     const competes = (row: Queued, other: Queued) =>
       other.id === row.id ||
-      (sameLane(row, other) && quotaUntilOf(other) === undefined) ||
-      sharesClaimingRunner(row, other)
+      (needsNoSlot(row) === needsNoSlot(other) &&
+        ((sameLane(row, other) && quotaUntilOf(other) === undefined) || sharesClaimingRunner(row, other)))
 
     // As a claim names its holder: in another Workspace only to its members, and in a private Team only to its own.
     const seenBy = (row: Queued, other: Queued) =>
@@ -541,9 +575,17 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
 
     const acceptingReplicas = yield* acceptingReplicasOf(db, onlineIds, now)
 
+    /** What the next claim of the Runners that would claim `row` takes first: overdue work, while any of them would. */
+    const turnFor = (row: Queued): ClaimTurn => {
+      const turns = ableOf(row).flatMap(runner => (acceptingReplicas.get(runner.id) ?? []).map(replica => replica.turn))
+
+      return turns.length > 0 && turns.every(turn => turn === 'in_progress') ? 'in_progress' : 'overdue'
+    }
+
     const fullRunnersOf = (
       row: Queued
     ): readonly { readonly id: string; readonly name: string; readonly held: HeldSlots }[] => {
+      if (needsNoSlot(row)) return []
       const need = workNeed(row)
 
       const taking = ableRunners(onlineIn.get(row.workspaceId) ?? [], row, need).filter(runner =>
@@ -591,12 +633,11 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
       const quotaUntil = quotaUntilOf(row)
       const competitors = competitorsOf(row)
 
-      const lane = competitors
-        .map(other => other.id)
-        .toSorted()
-        .join(' ')
+      const turn = turnFor(row)
 
-      const places = placesByLane.get(lane) ?? queuePlaces(now, competitors)
+      const lane = [turn, ...competitors.map(other => other.id).toSorted()].join(' ')
+
+      const places = placesByLane.get(lane) ?? queuePlaces(now, competitors, turn)
 
       placesByLane.set(lane, places)
 
@@ -604,7 +645,9 @@ export const queuedWork = (db: KitmanDbValue, runIds: readonly string[], now: Da
 
       if (place === undefined) continue
 
-      const { movesUpAt, slotByAgingAt, ...placed } = place
+      const { movesUpAt, slotByAgingAt, ...placed }: QueuePlace = needsNoSlot(row)
+        ? { position: place.position, reason: reasonBesideSlots(place.position) }
+        : place
 
       const entry: QueueEntry = {
         kind: 'queue',

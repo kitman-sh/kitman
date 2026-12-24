@@ -12,6 +12,7 @@ import {
   redactSecretValues,
   type ProfileChecks,
   type RepositoryCheck,
+  missingDirectoryOutput,
   storableTestId,
   type TreeEvidence,
   type VerificationEvidence
@@ -1627,7 +1628,8 @@ contract('Evidence against Postgres', () => {
           step: string,
           extra: { readonly name: string; readonly command: string; readonly workingDirectory?: string },
           result: TreeEvidence['checks'][number],
-          baseline?: TreeEvidence['checks'][number]
+          baseline?: TreeEvidence['checks'][number],
+          setup?: string
         ) =>
           Effect.gen(function* () {
             const { run: admitted, lease } = yield* run(orchestrate())
@@ -1667,7 +1669,18 @@ contract('Evidence against Postgres', () => {
                 store.completeVerification(verifying, {
                   status: 'completed',
                   evidence: {
-                    head: evidence('head-example', tree('example-1'), known.length > 0 ? [] : [result]),
+                    head: {
+                      ...evidence(
+                        'head-example',
+                        tree('example-1'),
+                        known.some(
+                          entry => entry.name === extra.name && (entry.setup === undefined || entry.setup === setup)
+                        )
+                          ? []
+                          : [result]
+                      ),
+                      ...(setup === undefined ? undefined : { setup })
+                    },
                     ...(baseline === undefined
                       ? undefined
                       : { baseline: evidence('main-example', tree('main-example'), [baseline]) })
@@ -1682,7 +1695,7 @@ contract('Evidence against Postgres', () => {
               )
             )
 
-            return { known, result: settled?.resultJson }
+            return { known: known.filter(entry => entry.name === extra.name), result: settled?.resultJson }
           })
 
         const inA = { name: 'example', command: 'bun run test', workingDirectory: 'examples/a' }
@@ -1751,9 +1764,99 @@ contract('Evidence against Postgres', () => {
         })
 
         expect(unstarted.result).toMatchObject({
-          checks: [{ name: 'missing', status: 'failed', suggested: true, notStarted: true }],
+          checks: [{ name: 'missing', status: 'failed', suggested: true, notStarted: true, couldNotStart: true }],
           runnable: expect.arrayContaining([approvedTest])
         })
+
+        // A check that could not start shows nothing of its tree: it runs again, and what it shows then is recorded (KIT-1238).
+        const setUp = yield* extraAt('missing-set-up', missing, passed(missing.name, missing.command))
+
+        expect(setUp.known).toEqual([])
+        expect(setUp.result).toMatchObject({ checks: [{ name: 'missing', status: 'passed' }] })
+        expect(setUp.result).not.toMatchObject({ checks: [{ couldNotStart: true }] })
+
+        const reused = yield* extraAt('missing-reused', missing, failed(missing.name, missing.command))
+
+        expect(reused.known).toEqual([{ tree: tree('example-1'), name: missing.name, command: missing.command }])
+        expect(reused.result).toMatchObject({ checks: [{ name: 'missing', status: 'passed' }] })
+
+        // A package runner says a program is missing with an exit of its own.
+        const uninstalled = { name: 'uninstalled', command: 'bun run vitest' }
+
+        const notInstalled = yield* extraAt('uninstalled', uninstalled, {
+          ...failed(uninstalled.name, uninstalled.command),
+          outputTail: 'error: Script not found "vitest"\n'
+        })
+
+        expect(notInstalled.result).toMatchObject({ checks: [{ notStarted: true, couldNotStart: true }] })
+
+        const installed = yield* extraAt('uninstalled-set-up', uninstalled, {
+          ...failed(uninstalled.name, uninstalled.command),
+          outputTail: '(fail) totals\n 0 pass\n 1 fail'
+        })
+
+        expect(installed.known).toEqual([])
+        expect(installed.result).toMatchObject({
+          checks: [{ status: 'failed', outputTail: '(fail) totals\n 0 pass\n 1 fail' }]
+        })
+        expect(installed.result).not.toMatchObject({ checks: [{ notStarted: true }] })
+
+        const missingRunners = {
+          npm: 'npm error npx canceled due to missing packages and no YES option: ["vitest@5.1.2"]',
+          pnpm: ' ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL  Command "vitest" not found',
+          bun: 'error: Module not found "node_modules/vitest/vitest.mjs"',
+          node: "Error: Cannot find module '/repo/node_modules/vitest/vitest.mjs'\n  code: 'MODULE_NOT_FOUND',\n  requireStack: []",
+          python: '/usr/bin/python3: No module named pytest',
+          uv: 'error: Failed to spawn: `pytest`'
+        }
+
+        for (const [runner, outputTail] of Object.entries(missingRunners)) {
+          const extra = { name: `without-${runner}`, command: `${runner} example` }
+          const { result } = yield* extraAt(extra.name, extra, { ...failed(extra.name, extra.command), outputTail })
+
+          expect(result).toMatchObject({ checks: [{ notStarted: true, couldNotStart: true }] })
+        }
+
+        // A runner that started and failed its test shows the bug, whatever else it printed.
+        const spawning = { name: 'spawning', command: 'node --test src/spawn.test.mjs' }
+
+        const spawned = yield* extraAt('spawning', spawning, {
+          ...failed(spawning.name, spawning.command),
+          outputTail: '✖ starts docker (7.1ms)\n  Error: spawn docker ENOENT\nℹ tests 1\nℹ fail 1'
+        })
+
+        expect(spawned.result).toMatchObject({ checks: [{ status: 'failed' }] })
+        expect(spawned.result).not.toMatchObject({ checks: [{ notStarted: true }] })
+
+        // A directory the checkout lacks may have moved, which no setup brings back.
+        const inMoved = { name: 'in-moved', command: 'bun run test', workingDirectory: 'examples/moved' }
+
+        const movedAway = yield* extraAt('in-moved', inMoved, {
+          ...failed(inMoved.name, inMoved.command),
+          exitCode: 127,
+          outputTail: missingDirectoryOutput(inMoved.workingDirectory)
+        })
+
+        expect(movedAway.result).toMatchObject({ checks: [{ notStarted: true }] })
+        expect(movedAway.result).not.toMatchObject({ checks: [{ couldNotStart: true }] })
+
+        // Evidence from a checkout set up another way is replaced, a pass as well as a failure (KIT-1238).
+        const prepared = { name: 'prepared', command: 'bun run prepared' }
+
+        const withSetup = (step: string, setup: string, result: TreeEvidence['checks'][number]) =>
+          extraAt(step, prepared, result, undefined, setup)
+
+        yield* withSetup('prepared-a', 'setup-a', failed(prepared.name, prepared.command))
+
+        const setUpAgain = yield* withSetup('prepared-b', 'setup-b', passed(prepared.name, prepared.command))
+
+        expect(setUpAgain.known).toMatchObject([{ name: prepared.name, setup: 'setup-a' }])
+        expect(setUpAgain.result).toMatchObject({ checks: [{ status: 'passed' }] })
+
+        const setUpWorse = yield* withSetup('prepared-c', 'setup-c', failed(prepared.name, prepared.command))
+
+        expect(setUpWorse.known).toMatchObject([{ name: prepared.name, setup: 'setup-b' }])
+        expect(setUpWorse.result).toMatchObject({ checks: [{ status: 'failed' }] })
 
         yield* run(
           Effect.flatMap(VerificationStore, store =>
@@ -3693,6 +3796,29 @@ contract('Evidence against Postgres', () => {
         )
 
         expect(yield* settledAs(admitted.id, 'command/changelog')).toEqual(Exit.succeed(exited))
+      })
+    )
+
+    it.live('is offered again, not ended, when its Runner gives it back unstarted', () =>
+      Effect.gen(function* () {
+        yield* approveIn('unstarted', './unstarted.sh', 'command')
+        const { run: admitted, lease } = yield* commander()
+
+        yield* startCommand(lease, 'unstarted', { run: 'unstarted' })
+        yield* run(Effect.flatMap(ProgramRunStore, store => store.suspend(lease)))
+
+        const first = yield* claimCommand(admitted.id)
+
+        if (first === undefined) return yield* Effect.die('the command was not offered')
+        yield* run(
+          Effect.flatMap(ProgramRunStore, store => store.releaseUnstarted(verificationLease(first), 'verification'))
+        )
+
+        expect(yield* settledAs(admitted.id, 'command/unstarted')).toBeUndefined()
+
+        const again = yield* claimCommand(admitted.id)
+
+        expect(again?.verification).toMatchObject({ id: first.verification.id, attempt: first.verification.attempt })
       })
     )
 

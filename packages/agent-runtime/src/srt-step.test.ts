@@ -11,7 +11,9 @@ import { execFileSync, spawn } from 'node:child_process'
 import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the upstream is a real TLS server
 import { createServer, type Server } from 'node:https'
-import { createServer as createSocketServer, type Server as SocketServer } from 'node:net'
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- the proxy srt goes on through takes CONNECTs
+import { createServer as createHttpServer } from 'node:http'
+import { connect, createServer as createSocketServer, type Server as SocketServer } from 'node:net'
 import { tmpdir } from 'node:os'
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- as above
 import { join } from 'node:path'
@@ -93,7 +95,7 @@ const selfSigned = (dir: string) => {
       '-subj',
       '/CN=localhost',
       '-addext',
-      'subjectAltName=DNS:localhost,IP:127.0.0.1',
+      'subjectAltName=DNS:localhost,IP:127.0.0.1,DNS:api.anthropic.com',
       '-keyout',
       join(dir, 'key.pem'),
       '-out',
@@ -123,6 +125,26 @@ const recordingUpstream = (tls: { readonly key: Buffer; readonly cert: Buffer })
 
     return { port: portOf(server), received }
   })
+
+/** A proxy srt sends its connections on through, which takes every host to `port` on loopback. */
+const everyHostAt = (port: number) =>
+  Effect.acquireRelease(
+    listening(
+      createHttpServer().on('connect', (_request, socket, head) => {
+        const upstream = connect(port, '127.0.0.1', () => {
+          socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+          upstream.write(head)
+          upstream.pipe(socket)
+          socket.pipe(upstream)
+        })
+
+        upstream.on('error', () => socket.destroy())
+        socket.on('error', () => upstream.destroy())
+      }),
+      0
+    ),
+    server => Effect.sync(() => server.close())
+  )
 
 /** Runs `command` to its exit, with its output. */
 const ran = (command: string, args: readonly string[], env?: Readonly<Record<string, string>>) =>
@@ -158,6 +180,17 @@ describe('stepSandboxConfig', () => {
     expect(stepSandboxConfig(settings(['https://api.github.com/']), '/runner/secrets/registry.json').success).toBe(
       false
     )
+
+    const unopened = stepSandboxConfig(settings(['api.anthropic.com']), '/runner/secrets/registry.json', [
+      '*.anthropic.com'
+    ])
+
+    expect(unopened.success && unopened.data.network).toMatchObject({
+      allowedDomains: ['api.anthropic.com'],
+      strictAllowlist: true,
+      tlsTerminate: { excludeDomains: ['*.anthropic.com'] },
+      filterRequest: expect.any(Function)
+    })
   })
 })
 
@@ -364,6 +397,86 @@ describe.runIf(srtRuns)('srt-step on a real srt', () => {
           { reference, host: '127.0.0.1', reason: 'The Secret may be sent only to localhost.' },
           { reference: 'secret://team/NOT_HELD', host: 'localhost', reason: 'The reference is unknown or revoked.' },
           { reference, host: 'localhost', reason: 'A reference is swapped only in a header, never in a URL.' }
+        ])
+      }).pipe(Effect.scoped),
+    60_000
+  )
+
+  it.live(
+    "passes Anthropic's TLS on unopened where the Step asks, still opens the rest, and refuses a host off the allowlist",
+    () =>
+      Effect.gen(function* () {
+        const root = temporaryDirectory('kitman-srt-unopened-')
+        const work = join(root, 'work')
+        const secrets = join(root, 'secrets')
+
+        mkdirSync(work)
+        mkdirSync(secrets)
+
+        const upstream = yield* recordingUpstream(selfSigned(root))
+        const parent = yield* everyHostAt(upstream.port)
+        const registryFile = join(secrets, 'registry.json')
+        const settingsFile = join(root, 'settings.json')
+
+        writeFileSync(join(work, 'upstream.pem'), readFileSync(join(root, 'cert.pem')))
+        writeSecretRegistry(registryFile, { [reference]: { value: planted, hosts: ['localhost'] } })
+        writeFileSync(
+          settingsFile,
+          encodeUnknownJsonStringSync({
+            network: {
+              allowedDomains: ['api.anthropic.com', `localhost:${upstream.port}`],
+              deniedDomains: [],
+              strictAllowlist: true
+            },
+            filesystem: { denyRead: [secrets], allowRead: [], allowWrite: [work], denyWrite: [] }
+          })
+        )
+
+        // Trusting only the upstream's own certificate, curl refuses one the proxy made to open the connection.
+        const script = [
+          `curl --noproxy "" -s -o /dev/null -w "anthropic %{http_code}\\n" --cacert "$WORK/upstream.pem" -H "Authorization: Bearer $LOGIN" https://api.anthropic.com/v1/messages`,
+          `curl --noproxy "" -s -o /dev/null -w "pinned %{http_code}\\n" --cacert "$WORK/upstream.pem" https://localhost:$PORT/pinned`,
+          `curl --noproxy "" -s -o /dev/null -w "opened %{http_code}\\n" -H "Authorization: Bearer $PLANTED_TOKEN" https://localhost:$PORT/opened`,
+          `curl --noproxy "" -s -o /dev/null -w "outside %{http_connect}\\n" --cacert "$WORK/upstream.pem" https://outside.example/outside`,
+          'true'
+        ].join('; ')
+
+        const { code, output } = yield* ran(
+          process.execPath,
+          [
+            fileURLToPath(new URL('./srt-step.main.ts', import.meta.url)),
+            '--settings',
+            settingsFile,
+            '--secrets',
+            registryFile,
+            '--unopened',
+            'claude.ai,*.anthropic.com',
+            '--',
+            'sh',
+            '-c',
+            script
+          ],
+          {
+            PATH: runnerPath,
+            HOME: runnerHome ?? root,
+            TMPDIR: tmpdir(),
+            HTTPS_PROXY: `http://127.0.0.1:${portOf(parent)}`,
+            NODE_EXTRA_CA_CERTS: join(root, 'cert.pem'),
+            WORK: work,
+            LOGIN: loginToken,
+            PORT: String(upstream.port),
+            PLANTED_TOKEN: reference
+          }
+        )
+
+        expect({ code, output }).toMatchObject({ code: 0 })
+        expect(output).toContain('anthropic 200')
+        expect(output).toContain('pinned 000')
+        expect(output).toContain('opened 200')
+        expect(output).toContain('outside 403')
+        expect(upstream.received).toEqual([
+          { path: '/v1/messages', authorization: `Bearer ${loginToken}` },
+          { path: '/opened', authorization: `Bearer ${planted}` }
         ])
       }).pipe(Effect.scoped),
     60_000

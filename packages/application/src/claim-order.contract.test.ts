@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from '@effect/vitest'
-import { createId } from '@kitman/core'
+import { createId, journalSuccess, queueWords, type RunDisplayState } from '@kitman/core'
 import { digestSha256 } from '@kitman/core/crypto'
 import { mergeTurnResource } from '@kitman/core/resource-claim'
 import { encodeJsonStringSync } from '@kitman/core/json'
@@ -20,6 +20,7 @@ import {
   runnerReplicas,
   runnerWorkspaceAttachments,
   runners,
+  runJournalActivities,
   runs,
   stepAttempts,
   taskTeams,
@@ -40,7 +41,7 @@ import { kitmanPgClientLayer } from '@kitman/db/pg'
 import { TeamReader } from '@kitman/db/team-reader'
 import { testPostgresUrl } from '@kitman/db/test-postgres'
 import { TasksLive } from '@kitman/tasks/infrastructure'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
@@ -51,7 +52,11 @@ import * as Schedule from 'effect/Schedule'
 import { KitmanDb, KitmanDbLive } from './db'
 import { deployedLoop } from './deployed-loop.test-support'
 import { insertAgentStepUnit, insertOrchestration } from './program-journal'
-import { ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration } from './program-run.store'
+import { claimInOrder, ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration } from './program-run.store'
+import { claimQueued, claimServed } from './program-run/shared'
+import { runDisplays } from './run-displays'
+import { listRuns } from './run-list'
+import { runFromRow } from './run.service'
 
 const contract = testPostgresUrl === undefined ? describe.skip : describe
 
@@ -391,6 +396,16 @@ const agentStep = (
     return attemptId
   })
 
+// A slot runs one Work Unit, so each claim comes from a slot of its own, and a retry from the slot that sent it.
+const slots = new Map<string, string>()
+
+const slotOf = (idempotencyKey: string) => {
+  const slot = slots.get(idempotencyKey) ?? `slot-${slots.size + 1}`
+  slots.set(idempotencyKey, slot)
+
+  return slot
+}
+
 const runner = (
   space: Workspace,
   overrides: {
@@ -399,7 +414,7 @@ const runner = (
     readonly teamIds?: readonly string[]
   } = {}
 ) => {
-  const claimant = {
+  const slotless = {
     workspaceId: space.id,
     teamIds: overrides.teamIds ?? [space.teamId],
     runnerId: `${space.id}-runner`,
@@ -416,12 +431,19 @@ const runner = (
   const claim = (
     idempotencyKey: string = createId(),
     heldOnly?: boolean,
-    takes: { readonly takesAgentSteps?: boolean; readonly takesVerifications?: boolean } = {}
+    takes: {
+      readonly takesAgentSteps?: boolean
+      readonly takesVerifications?: boolean
+      readonly resolves?: boolean
+      readonly resolveOnly?: boolean
+    } = {},
+    capacitySlot = slotOf(idempotencyKey)
   ) =>
     Effect.gen(function* () {
       const store = yield* ProgramRunStore
+      const claimant = { ...slotless, capacitySlot }
 
-      const order = yield* store.claimOrder({
+      const order = store.claimOrder({
         ...claimant,
         ...capabilities,
         measures,
@@ -430,34 +452,44 @@ const runner = (
         ...takes
       })
 
-      const claims = {
-        orchestration: store.claimOrchestration({ ...claimant, idempotencyKey, sandboxBackends: ['host'] }),
-        agent_step: store.claimAgentStep({ ...claimant, ...capabilities, idempotencyKey }),
-        finished_judgement: store.claimAgentStep({
-          ...claimant,
-          ...capabilities,
-          idempotencyKey,
-          finishedJudgement: true
-        }),
-        verification: store.claimVerification({ ...claimant, idempotencyKey, measures })
-      }
+      const { work } = yield* claimInOrder(order, (kind, turn) =>
+        Effect.gen(function* () {
+          const claims = {
+            orchestration: store.claimOrchestration({ ...claimant, idempotencyKey, turn, sandboxBackends: ['host'] }),
+            agent_step: store.claimAgentStep({ ...claimant, ...capabilities, idempotencyKey, turn }),
+            finished_judgement: store.claimAgentStep({
+              ...claimant,
+              ...capabilities,
+              idempotencyKey,
+              finishedJudgement: true
+            }),
+            capture: store.claimCapture({ ...claimant, idempotencyKey, turn }),
+            verification: store.claimVerification({
+              ...claimant,
+              idempotencyKey,
+              turn,
+              measures,
+              ...(takes.resolves === undefined ? undefined : { resolves: takes.resolves }),
+              ...(takes.resolveOnly === undefined ? undefined : { resolveOnly: takes.resolveOnly })
+            })
+          }
 
-      for (const kind of order) {
-        const unit = yield* claims[kind]
+          const unit = yield* claims[kind]
 
-        if (unit === undefined) continue
+          if (unit === undefined) return undefined
 
-        if ('attempt' in unit) return { kind, id: unit.attempt.id, runId: unit.attempt.runId }
+          if ('attempt' in unit) return { kind, id: unit.attempt.id, runId: unit.attempt.runId }
 
-        if ('verification' in unit) return { kind, id: unit.verification.id, runId: unit.verification.runId, unit }
+          if ('verification' in unit) return { kind, id: unit.verification.id, runId: unit.verification.runId, unit }
 
-        return { kind, id: unit.id, runId: unit.runId, orchestration: unit }
-      }
+          return { kind, id: unit.id, runId: unit.runId, orchestration: unit }
+        })
+      )
 
-      return undefined
+      return work
     })
 
-  return { claimant, claim }
+  return { claimant: { ...slotless, capacitySlot: 'slot-1' }, claim }
 }
 
 const limitReplica = (space: Workspace, maxConcurrentRuns: number) =>
@@ -526,21 +558,19 @@ const personalRunner = (home: Workspace) => {
     const store = yield* ProgramRunStore
     const idempotencyKey = createId()
 
-    for (const kind of yield* store.claimOrder({ ...claimant, idempotencyKey })) {
-      if (kind === 'verification') {
-        const unit = yield* store.claimVerification({ ...claimant, idempotencyKey })
+    const { work } = yield* claimInOrder(store.claimOrder({ ...claimant, idempotencyKey }), (kind, turn) =>
+      Effect.gen(function* () {
+        if (kind === 'verification')
+          return (yield* store.claimVerification({ ...claimant, idempotencyKey, turn }))?.verification.id
 
-        if (unit !== undefined) return unit.verification.id
-      }
+        if (kind === 'agent_step')
+          return (yield* store.claimAgentStep({ ...claimant, idempotencyKey, turn }))?.attempt.id
 
-      if (kind === 'agent_step') {
-        const unit = yield* store.claimAgentStep({ ...claimant, idempotencyKey })
+        return undefined
+      })
+    )
 
-        if (unit !== undefined) return unit.attempt.id
-      }
-    }
-
-    return undefined
+    return work
   })
 
   return { claim }
@@ -649,11 +679,11 @@ const program = (
     yield* store.suspend(leaseOf(claimed))
   })
 
-/** A Run whose program started `measure` or a check and is waiting for it, its orchestration suspended. */
+/** A Run whose program started `measure`, `resolve` or a check and is waiting for it, its orchestration suspended. */
 const verifying = (
   space: Workspace,
   createdAt: Date,
-  options: { readonly measure?: true; readonly parent?: string } = {}
+  options: { readonly measure?: true; readonly resolve?: true; readonly parent?: string } = {}
 ) =>
   Effect.gen(function* () {
     const runId = yield* openRun(space, createdAt, options)
@@ -663,17 +693,54 @@ const verifying = (
       store.startVerification(lease, {
         step: name,
         deferredName: `verify/${name}`,
-        ...(options.measure === undefined
-          ? { suggested: [{ name: 'unit-tests', command: 'bun test' }] }
-          : { measure: { plan, samples: 3, calibrate: true } })
+        ...(options.resolve === true
+          ? { resolve: { revisions: ['origin/main'] } }
+          : options.measure === undefined
+            ? { suggested: [{ name: 'unit-tests', command: 'bun test' }] }
+            : { measure: { plan, samples: 3, calibrate: true } })
       })
     )
 
     return runId
   })
 
+/** A Run whose agent Step waits for a slot. */
+const stepping = (space: Workspace, createdAt: Date) =>
+  Effect.gen(function* () {
+    const runId = yield* openRun(space, createdAt)
+    yield* agentStep(space, runId)
+
+    return runId
+  })
+
 const queuedOf = (runId: string) =>
   withStep(store => Effect.map(store.waiting(runId), waiting => waiting.filter(entry => entry.kind === 'queue')))
+
+/** Has the Workspace's Runner report that it resolves revisions beside its slots. */
+const offersResolvesBesideSlots = (space: Workspace) =>
+  Effect.gen(function* () {
+    const db = yield* KitmanDb
+    const runnerRow = eq(runners.id, `${space.id}-runner`)
+    const [row] = yield* db.select({ capabilities: runners.capabilitiesJson }).from(runners).where(runnerRow)
+
+    if (row === undefined) return yield* Effect.die('no Runner')
+    yield* db
+      .update(runners)
+      .set({ capabilitiesJson: { ...row.capabilities, resolve: true, resolveBesideSlots: true } })
+      .where(runnerRow)
+  })
+
+/** What the claim order reads of how fast the queue of the Run's verification drains. */
+const throughputOf = (runId: string) =>
+  Effect.flatMap(KitmanDb, db => {
+    const now = toDate(wallClockMillis())
+
+    return db
+      .select({ queued: claimQueued(now), served: claimServed(now) })
+      .from(workUnits)
+      .innerJoin(runs, eq(runs.id, workUnits.runId))
+      .where(and(eq(workUnits.runId, runId), eq(workUnits.kind, 'verification')))
+  })
 
 /** Has the Workspace's Runner report kitman `version`. */
 const runsKitman = (space: Workspace, version: string) =>
@@ -775,6 +842,146 @@ contract('Claiming the oldest Run first', () => {
     })
   )
 
+  describe('a resolveRevisions Step on a Runner that takes it beside its slots', () => {
+    const slot = { resolves: false }
+    const besideSlots = { resolves: true, resolveOnly: true, takesVerifications: false, takesAgentSteps: false }
+
+    it.live('is claimed while checks hold every slot and more are queued, and takes no slot from them', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const holding = yield* run(verifying(space, hoursAgo(4)))
+        const queued = yield* run(verifying(space, hoursAgo(3)))
+        const last = yield* run(verifying(space, hoursAgo(2)))
+        const pin = yield* run(verifying(space, hoursAgo(1), { resolve: true }))
+        yield* run(offersResolvesBesideSlots(space))
+        yield* run(limitReplica(space, 1))
+
+        const { claim } = runner(space)
+        const held = yield* run(claim(createId(), false, slot))
+
+        expect(held?.runId).toBe(holding)
+        expect(yield* run(claim(createId(), false, slot))).toBeUndefined()
+
+        const retried = createId()
+        const resolving = yield* run(claim(retried, false, besideSlots))
+
+        expect(resolving?.runId).toBe(pin)
+        expect((yield* run(claim(retried, false, besideSlots)))?.id).toBe(resolving?.id)
+        expect(yield* run(claim(createId(), false, besideSlots))).toBeUndefined()
+
+        yield* run(complete(held?.id ?? ''))
+
+        // The resolve still holds its lease, and the one slot goes to the check queued first.
+        expect((yield* run(claim(createId(), false, slot)))?.runId).toBe(queued)
+        expect(yield* run(claim(createId(), false, slot))).toBeUndefined()
+        expect(yield* run(leasesOn(space))).toHaveLength(2)
+        expect(yield* run(queuedOf(last))).toHaveLength(1)
+      })
+    )
+
+    it.live('is never offered to a slot, and its own claim is offered nothing else', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const pin = yield* run(verifying(space, hoursAgo(3), { resolve: true }))
+        const { claim } = runner(space)
+
+        expect(yield* run(claim(createId(), false, slot))).toBeUndefined()
+        expect((yield* run(claim(createId(), false, besideSlots)))?.runId).toBe(pin)
+
+        const checked = yield* run(verifying(space, hoursAgo(2)))
+        yield* run(agentStep(space, checked))
+        yield* run(orchestrate(space, yield* run(openRun(space, hoursAgo(1)))))
+
+        expect(yield* run(claim(createId(), false, besideSlots))).toBeUndefined()
+      })
+    )
+
+    it.live('leaves when a queued check is overdue as it was, queued or settled', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        yield* run(served(space, 24, 1))
+        const check = yield* run(verifying(space, hoursAgo(1)))
+        const slotAt = Effect.map(run(queuedOf(check)), ([entry]) => entry)
+        const before = yield* slotAt
+
+        const pins = [
+          yield* run(verifying(space, hoursAgo(3), { resolve: true })),
+          yield* run(verifying(space, hoursAgo(2), { resolve: true }))
+        ]
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(workUnits)
+              .set({ createdAt: hoursAgo(3) })
+              .where(and(inArray(workUnits.runId, pins), eq(workUnits.kind, 'verification')))
+          )
+        )
+        yield* run(offersResolvesBesideSlots(space))
+
+        const [unit] = yield* run(throughputOf(check))
+
+        expect(unit).toEqual({ queued: 1, served: 24 })
+        expect((yield* slotAt)?.position).toBe(before?.position)
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .update(workUnits)
+              .set({ status: 'completed', settledAt: hoursAgo(1) })
+              .where(and(inArray(workUnits.runId, pins), eq(workUnits.kind, 'verification')))
+          )
+        )
+
+        expect(yield* run(throughputOf(check))).toEqual([{ queued: 1, served: 24 }])
+      })
+    )
+
+    it.live('says it waits for no slot, and stays out of the place of a queued check', () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const holding = yield* run(verifying(space, hoursAgo(4)))
+        const pin = yield* run(verifying(space, hoursAgo(3), { resolve: true }))
+        const later = yield* run(verifying(space, hoursAgo(2), { resolve: true }))
+        const check = yield* run(verifying(space, hoursAgo(2)))
+        yield* run(served(space, 24, 1))
+        yield* run(offersResolvesBesideSlots(space))
+        yield* run(limitReplica(space, 1))
+
+        expect((yield* run(runner(space).claim(createId(), false, slot)))?.runId).toBe(holding)
+        expect(yield* run(queuedOf(pin))).toMatchObject([
+          { position: 1, reason: 'next in line, needing no Runner slot' }
+        ])
+
+        const [behind] = yield* run(queuedOf(later))
+
+        expect(behind).toMatchObject({ position: 2, reason: 'behind 1 Run, needing no Runner slot' })
+        expect(behind).not.toHaveProperty('movesUpAt')
+        expect(behind).not.toHaveProperty('slotByAgingAt')
+        expect(yield* run(queuedOf(check))).toMatchObject([
+          { position: 1, reason: expect.stringMatching(/^next in line for a free Runner slot; the 1 slot of Runner/u) }
+        ])
+      })
+    )
+  })
+
+  it.live('counts a resolveRevisions Step against the slots of a Runner that takes it in one', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const pin = yield* run(verifying(space, hoursAgo(2), { resolve: true }))
+      const check = yield* run(verifying(space, hoursAgo(1)))
+      yield* run(limitReplica(space, 1))
+
+      const { claim } = runner(space)
+
+      expect((yield* run(claim(createId(), false, { resolves: true })))?.runId).toBe(pin)
+      expect(yield* run(claim(createId(), false, { resolves: true }))).toBeUndefined()
+      expect(yield* run(queuedOf(check))).toMatchObject([
+        { reason: expect.stringMatching(/^next in line for a free Runner slot; the 1 slot of Runner/u) }
+      ])
+    })
+  )
+
   it.live('does not count a lease that ran out', () =>
     Effect.gen(function* () {
       const space = yield* run(workspace)
@@ -800,6 +1007,253 @@ contract('Claiming the oldest Run first', () => {
       )
 
       expect(yield* run(claim())).toBeDefined()
+    })
+  )
+
+  it.live('does not count the leases of the slot asking for work, which has stopped running them', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+
+      for (let hours = 3; hours > 0; hours--)
+        yield* run(orchestrate(space, yield* run(openRun(space, hoursAgo(hours)))))
+      yield* run(limitReplica(space, 1))
+
+      const { claim } = runner(space)
+      const first = yield* run(claim(createId(), undefined, {}, 'slot-2'))
+
+      expect(yield* run(claim(createId(), undefined, {}, 'slot-3'))).toBeUndefined()
+
+      const second = yield* run(claim(createId(), undefined, {}, 'slot-2'))
+
+      expect(second).toBeDefined()
+      expect(second?.id).not.toBe(first?.id)
+    })
+  )
+
+  it.live('counts a slot once however many live leases name it', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+
+      for (let hours = 3; hours > 0; hours--)
+        yield* run(orchestrate(space, yield* run(openRun(space, hoursAgo(hours)))))
+      yield* run(limitReplica(space, 2))
+
+      const { claim } = runner(space)
+      const first = yield* run(claim())
+      const second = yield* run(claim())
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .update(workUnits)
+            .set({ capacitySlot: 'slot-2' })
+            .where(inArray(workUnits.id, [first?.id ?? '', second?.id ?? '']))
+        )
+      )
+
+      expect(yield* run(Effect.flatMap(ProgramRunStore, store => store.replicaFull(`${space.id}-replica`)))).toBe(false)
+      expect(yield* run(claim())).toBeDefined()
+      expect(yield* run(Effect.flatMap(ProgramRunStore, store => store.replicaFull(`${space.id}-replica`)))).toBe(true)
+    })
+  )
+
+  /** Runs `claims` together, each past its reads without a lock before any of them gets the replica's. */
+  const overlapping = <A>(space: Workspace, claims: readonly Effect.Effect<A>[]) =>
+    Effect.gen(function* () {
+      const replicaHeld = yield* Deferred.make<number>()
+      const claimsWait = yield* Deferred.make<void>()
+
+      const holder = yield* Effect.forkChild(
+        run(
+          Effect.flatMap(KitmanDb, db =>
+            db.transaction(tx =>
+              Effect.gen(function* () {
+                const [backend] = yield* tx
+                  .select({ pid: sql<number>`pg_backend_pid()` })
+                  .from(runnerReplicas)
+                  .where(eq(runnerReplicas.id, `${space.id}-replica`))
+                  .for('no key update')
+
+                yield* Deferred.succeed(replicaHeld, backend?.pid ?? 0)
+                yield* Deferred.await(claimsWait)
+              })
+            )
+          )
+        )
+      )
+
+      const pid = yield* Deferred.await(replicaHeld)
+      const claiming = yield* Effect.forkChild(Effect.all(claims, { concurrency: 'unbounded' }))
+
+      // A second waiter for a row's lock can queue behind the first rather than its holder.
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({
+              waiting: sql<number>`(
+                with recursive waits(pid) as (
+                  select ${pid}::int
+                  union
+                  select a.pid from pg_stat_activity a join waits w on w.pid = any(pg_blocking_pids(a.pid))
+                )
+                select count(*)::int - 1 from waits
+              )`
+            })
+            .from(runnerReplicas)
+            .where(eq(runnerReplicas.id, `${space.id}-replica`))
+        )
+      ).pipe(
+        Effect.repeat({
+          until: ([row]) => row?.waiting === claims.length,
+          schedule: Schedule.spaced('20 millis')
+        }),
+        Effect.timeout('10 seconds')
+      )
+      yield* Deferred.succeed(claimsWait, undefined)
+      yield* Fiber.join(holder)
+
+      return yield* Fiber.join(claiming)
+    })
+
+  it.live('leases one Work Unit for two overlapping requests of one claim, and gives it to both', () =>
+    Effect.gen(function* () {
+      for (const queue of [
+        (space: Workspace, runId: string) => Effect.asVoid(orchestrate(space, runId)),
+        (space: Workspace, runId: string) => Effect.asVoid(agentStep(space, runId))
+      ]) {
+        const space = yield* run(workspace)
+
+        for (const hours of [2, 1]) yield* run(queue(space, yield* run(openRun(space, hoursAgo(hours)))))
+        yield* run(limitReplica(space, 1))
+        const { claim } = runner(space)
+        const key = createId()
+
+        const [first, second] = yield* overlapping(space, [run(claim(key)), run(claim(key))])
+
+        expect(first).toBeDefined()
+        expect(second?.id).toBe(first?.id)
+        expect(yield* run(leasesOn(space))).toHaveLength(1)
+      }
+    })
+  )
+
+  it.live('leases one Work Unit for overlapping requests of one claim that ask for different kinds', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      yield* run(orchestrate(space, yield* run(openRun(space, hoursAgo(2)))))
+      yield* run(agentStep(space, yield* run(openRun(space, hoursAgo(1)))))
+      const { claimant } = runner(space)
+      const idempotencyKey = createId()
+
+      const claims = yield* overlapping(space, [
+        run(
+          Effect.flatMap(ProgramRunStore, store =>
+            Effect.map(
+              store.claimOrchestration({ ...claimant, idempotencyKey, sandboxBackends: ['host'] }),
+              unit => unit !== undefined
+            )
+          )
+        ),
+        run(
+          Effect.flatMap(ProgramRunStore, store =>
+            Effect.map(
+              store.claimAgentStep({ ...claimant, idempotencyKey, harnesses: ['pi'], sandboxBackends: ['host'] }),
+              unit => unit !== undefined
+            )
+          )
+        )
+      ])
+
+      expect(claims.filter(leased => leased)).toHaveLength(1)
+      expect(yield* run(leasesOn(space))).toHaveLength(1)
+    })
+  )
+
+  it.live('leases one resolveRevisions Step for overlapping requests of one claim, while the slots are full', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      yield* run(verifying(space, hoursAgo(3)))
+
+      for (const hours of [2, 1]) yield* run(verifying(space, hoursAgo(hours), { resolve: true }))
+      yield* run(offersResolvesBesideSlots(space))
+      yield* run(limitReplica(space, 1))
+      const { claim } = runner(space)
+      const key = createId()
+      const resolving = claim(key, false, { resolves: true, resolveOnly: true })
+
+      expect(yield* run(claim(createId(), false, { resolves: false }))).toBeDefined()
+
+      const [first, second] = yield* overlapping(space, [run(resolving), run(resolving)])
+
+      expect(first).toBeDefined()
+      expect(second?.id).toBe(first?.id)
+      expect(yield* run(leasesOn(space))).toHaveLength(2)
+    })
+  )
+
+  it.live('offers an agent Step given back unstarted as if never claimed', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const runId = yield* run(openRun(space, hoursAgo(1)))
+
+      const stepId = yield* run(
+        agentStep(space, runId, { timeoutMillis: 60_000, choices: [{ harness: 'pi' }, { harness: 'codex' }] })
+      )
+
+      const stored = Effect.flatMap(KitmanDb, db =>
+        Effect.map(
+          db
+            .select({
+              startedAt: stepAttempts.startedAt,
+              deadlineAt: stepAttempts.deadlineAt,
+              briefJson: stepAttempts.briefJson,
+              harness: sql<string>`${stepAttempts.launchJson} ->> 'harness'`
+            })
+            .from(stepAttempts)
+            .where(eq(stepAttempts.id, stepId)),
+          ([step]) => step
+        )
+      )
+
+      const claimWith = (harness: string) =>
+        run(
+          Effect.flatMap(ProgramRunStore, store =>
+            store.claimAgentStep({
+              ...runner(space).claimant,
+              idempotencyKey: createId(),
+              harnesses: [harness],
+              sandboxBackends: ['host']
+            })
+          )
+        )
+
+      const first = yield* claimWith('codex')
+
+      expect(yield* run(stored)).toMatchObject({ startedAt: expect.any(Date), harness: 'codex' })
+
+      yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.releaseUnstarted(
+            {
+              workUnitId: stepId,
+              leaseOwnerId: `${space.id}-runner`,
+              runnerReplicaId: `${space.id}-replica`,
+              leaseId: first?.unit.leaseId ?? '',
+              attempt: 1,
+              fencingToken: first?.unit.fencingToken ?? '',
+              capacitySlot: first?.unit.capacitySlot ?? ''
+            },
+            'agent_step'
+          )
+        )
+      )
+
+      expect(yield* run(stored)).toEqual({ startedAt: null, deadlineAt: null, briefJson: null, harness: 'pi' })
+
+      const again = yield* claimWith('pi')
+
+      expect(again?.attempt).toMatchObject({ id: stepId, attempt: 1 })
+      expect(again?.attempt.deadlineAt?.getTime()).toBe((again?.attempt.startedAt?.getTime() ?? 0) + 60_000)
     })
   )
 
@@ -1592,14 +2046,16 @@ contract('Claiming the oldest Run first', () => {
 
         const before = yield* run(queuedOf(untracked).pipe(Effect.provideService(TeamReader, { person: outsider })))
 
+        // 1 queued no later than it, 36 served: a 20 min bound. The urgent Run, queued after it, never pushes it back.
         expect(before).toMatchObject([
           {
             position: 2,
-            slotByAgingAt: toDate(queuedAt.getTime() + 40 * 60_000).toISOString()
+            slotByAgingAt: toDate(queuedAt.getTime() + 20 * 60_000).toISOString()
           }
         ])
 
-        // Queue and settle Runs inside a private Team, private Mission, and private Vision.
+        // Queue, before the public Run, and settle Runs inside a private Team, private Mission, and private Vision.
+        const queuedBefore = hoursAgo(0.25)
         yield* run(served(space, 36, 1, { teamId: privateTeam }))
 
         const privateQueuedAt = hoursAgo(1 / 6)
@@ -1607,7 +2063,7 @@ contract('Claiming the oldest Run first', () => {
 
         for (let index = 0; index < 4; index++) {
           const teamRun = yield* run(openRun(space, hoursAgo(1), { teamId: privateTeam }))
-          yield* run(orchestrate(space, teamRun, privateTeam, index === 0 ? privateQueuedAt : undefined))
+          yield* run(orchestrate(space, teamRun, privateTeam, index === 0 ? privateQueuedAt : queuedBefore))
 
           if (index === 0) privateTeamRun = teamRun
         }
@@ -1633,11 +2089,11 @@ contract('Claiming the oldest Run first', () => {
         for (let index = 0; index < 2; index++) {
           const missionRun = yield* run(openRun(space, hoursAgo(1)))
           yield* run(withContext(missionRun, 'mission', privateMission))
-          yield* run(orchestrate(space, missionRun))
+          yield* run(orchestrate(space, missionRun, space.teamId, queuedBefore))
 
           const visionRun = yield* run(openRun(space, hoursAgo(1)))
           yield* run(withContext(visionRun, 'vision', privateVision))
-          yield* run(orchestrate(space, visionRun))
+          yield* run(orchestrate(space, visionRun, space.teamId, queuedBefore))
         }
 
         const afterAsOutsider = yield* run(
@@ -1646,16 +2102,20 @@ contract('Claiming the oldest Run first', () => {
 
         expect(afterAsOutsider[0]?.slotByAgingAt).toBe(before[0]?.slotByAgingAt)
 
-        // An insider sees the same 40 min bound on the public Run, matching what the Runner claims by.
+        // An insider sees the same 20 min bound on the public Run, matching what the Runner claims by.
         const afterAsInsider = yield* run(
           queuedOf(untracked).pipe(Effect.provideService(TeamReader, { person: insider }))
         )
 
-        expect(afterAsInsider[0]?.slotByAgingAt).toBe(before[0]?.slotByAgingAt)
+        // An insider also counts the private Runs that go first in the slot it is given.
+        expect(afterAsInsider[0]?.slotByAgingAt?.localeCompare(before[0]?.slotByAgingAt ?? '')).toBeGreaterThanOrEqual(
+          0
+        )
 
-        // A private Team's Run counts public + its own private Team (6 queued, 72 served -> 60 min), never private
-        // Missions or Visions, so a member of that Team alone and an insider see the exact same bound.
-        const expectedPrivateSlot = toDate(privateQueuedAt.getTime() + 60 * 60_000).toISOString()
+        // A private Team's Run counts public + its own private Team queued no later than it (5 queued, 72 served -> 50
+        // min), never private Missions or Visions, so a member of that Team alone sees that bound, and an insider, who
+        // also counts the private Mission and Vision Runs that go first, no sooner.
+        const expectedPrivateSlot = toDate(privateQueuedAt.getTime() + 50 * 60_000).toISOString()
 
         const privateAsTeamMember = yield* run(
           queuedOf(privateTeamRun).pipe(Effect.provideService(TeamReader, { person: teamOnlyMember }))
@@ -1666,9 +2126,9 @@ contract('Claiming the oldest Run first', () => {
         )
 
         expect(privateAsTeamMember[0]?.slotByAgingAt).toBe(expectedPrivateSlot)
-        expect(privateAsInsider[0]?.slotByAgingAt).toBe(expectedPrivateSlot)
+        expect(privateAsInsider[0]?.slotByAgingAt?.localeCompare(expectedPrivateSlot)).toBeGreaterThanOrEqual(0)
 
-        // Once the public Run has waited 50 min (past its 40 min bound, below the 66 min 40 s Workspace-wide count),
+        // Once the public Run has waited 50 min (past its 20 min bound, as nothing it may read was queued before it),
         // the outsider's queue line and the Runner claim both put it ahead of the urgent Run.
         yield* run(
           Effect.flatMap(KitmanDb, db =>
@@ -1701,7 +2161,7 @@ contract('Claiming the oldest Run first', () => {
         expect((yield* run(claim()))?.runId).toBe(untracked)
         expect((yield* run(claim()))?.runId).toBe(urgent)
 
-        // A private Team's own overdue Run (5 queued, 72 served -> 50 min bound; waited 55 min) is shown first to a
+        // A private Team's own overdue Run (1 queued, 72 served -> 10 min bound; waited 55 min) is shown first to a
         // member of its Team and claimed ahead of a newer urgent Run in its Team.
         const privateUrgent = yield* run(
           openRun(space, hoursAgo(0.5), { teamId: privateTeam, taskId: yield* run(task(1)) })
@@ -1763,10 +2223,245 @@ contract('Claiming the oldest Run first', () => {
         {
           position: 2,
           reason: expect.stringMatching(
-            /^behind 1 Run of a more urgent Task; aging gives it the next free slot in (29|30) min$/
+            /^behind 1 Run of a more urgent Task; aging gives it the next free slot in (9|10) min$/
           ),
-          slotByAgingAt: toDate(queuedAt.getTime() + 40 * 60_000).toISOString()
+          slotByAgingAt: toDate(queuedAt.getTime() + 20 * 60_000).toISOString()
         }
+      ])
+      expect((yield* run(runner(space).claim()))?.runId).toBe(urgent)
+    })
+  )
+
+  it.live("keeps a Run recorded past its bound ahead of a more urgent Task's Run once its bound moves later", () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const task = yield* run(taskBoard(space))
+
+      yield* run(served(space, 36, 1))
+      const untracked = yield* run(openRun(space, hoursAgo(2)))
+      yield* run(orchestrate(space, untracked, space.teamId, hoursAgo(0.5)))
+      const urgent = yield* run(openRun(space, hoursAgo(0.5), { taskId: yield* run(task(1)) }))
+      yield* run(orchestrate(space, urgent))
+
+      // 1 queued, 36 served: a 20 min bound, which it has waited past.
+      expect(yield* run(withStep(store => store.recordOverdueWork()))).toBeGreaterThanOrEqual(1)
+
+      // With nothing served, its bound would be 5 h.
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .delete(workUnits)
+            .where(and(eq(workUnits.workspaceId, space.id), inArray(workUnits.status, ['completed', 'failed'])))
+        )
+      )
+
+      expect(yield* run(queuedOf(urgent))).toMatchObject([
+        { position: 2, reason: expect.stringMatching(/^behind 1 Run that waited past its bound/u) }
+      ])
+      expect((yield* run(runner(space).claim()))?.runId).toBe(untracked)
+    })
+  )
+
+  /** A new Run and a Shepherd past a bound of 5 h, as nothing was served, and `steps` Runs in progress that are not. */
+  const overdueBehindProgress = (
+    space: Workspace,
+    steps: number,
+    startProgress: typeof stepping | typeof verifying = stepping
+  ) =>
+    Effect.gen(function* () {
+      const inProgress: string[] = []
+
+      for (let index = 0; index < steps; index++) inProgress.push(yield* startProgress(space, hoursAgo(9 - index)))
+
+      const newRun = yield* openRun(space, hoursAgo(7))
+      yield* orchestrate(space, newRun, space.teamId, hoursAgo(7))
+      const shepherd = yield* openRun(space, hoursAgo(6), { input: { changeRequestId: 'change-request-1' } })
+      yield* orchestrate(space, shepherd, space.teamId, hoursAgo(6))
+
+      return { newRun, shepherd, inProgress }
+    })
+
+  it.live('claims an overdue new Run and Shepherd ahead of Runs in progress, which keep every other claim', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const { newRun, shepherd, inProgress } = yield* run(overdueBehindProgress(space, 3))
+
+      expect(yield* run(queuedOf(shepherd))).toMatchObject([
+        {
+          position: 3,
+          reason:
+            'behind 1 Run already in progress, 1 Run that waited past its bound; past its bound, it goes ahead of Runs in progress not past theirs at every other claim'
+        }
+      ])
+
+      const { claim } = runner(space)
+      const claimed = []
+
+      for (let turn = 0; turn < 5; turn++) {
+        claimed.push((yield* run(claim()))?.runId)
+
+        // The Runner's next claim goes to a Run in progress, which the place says too.
+        if (turn === 0) expect(yield* run(queuedOf(shepherd))).toMatchObject([{ position: 2 }])
+      }
+
+      expect(claimed).toEqual([newRun, inProgress[0], shepherd, inProgress[1], inProgress[2]])
+    })
+  )
+
+  for (const [kind, startProgress] of [
+    ['agent Steps', stepping],
+    ['Verifications', verifying]
+  ] as const)
+    it.live(`alternates claims racing on a replica's slots while the work in progress is ${kind}`, () =>
+      Effect.gen(function* () {
+        const space = yield* run(workspace)
+        const { newRun, shepherd, inProgress } = yield* run(overdueBehindProgress(space, 3, startProgress))
+        const { claim } = runner(space)
+
+        const race = () =>
+          Effect.map(
+            overlapping(space, [run(claim()), run(claim())]),
+            claimed => new Set(claimed.map(unit => unit?.runId))
+          )
+
+        expect(yield* race()).toEqual(new Set([newRun, inProgress[0]]))
+        expect(yield* race()).toEqual(new Set([shepherd, inProgress[1]]))
+      })
+    )
+
+  it.live('gives the turn back to overdue Runs when claims race on the turn of a Run in progress', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const { newRun, shepherd, inProgress } = yield* run(overdueBehindProgress(space, 3))
+      const { claim } = runner(space)
+
+      expect((yield* run(claim()))?.runId).toBe(newRun)
+
+      const raced = yield* overlapping(space, [run(claim()), run(claim())])
+
+      expect(new Set(raced.map(unit => unit?.runId))).toEqual(new Set([shepherd, inProgress[0]]))
+    })
+  )
+
+  it.live('keeps the turn of a Run in progress while a Release is claimed between', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const { newRun, shepherd, inProgress } = yield* run(overdueBehindProgress(space, 1))
+      const { claim } = runner(space)
+
+      expect((yield* run(claim()))?.runId).toBe(newRun)
+      const release = yield* run(openRun(space, hoursAgo(0.1), { role: 'release' }))
+      yield* run(orchestrate(space, release))
+
+      expect((yield* run(claim()))?.runId).toBe(release)
+      expect((yield* run(claim()))?.runId).toBe(inProgress[0])
+      expect((yield* run(claim()))?.runId).toBe(shepherd)
+    })
+  )
+
+  it.live('starts a new Run and a Shepherd while two Plans start a Build for each one a Runner claims', () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const task = yield* run(taskBoard(space))
+      const urgent = yield* run(task(1))
+      const plans = [yield* run(openRun(space, hoursAgo(12))), yield* run(openRun(space, hoursAgo(11)))]
+
+      const startBuild = (plan: string) =>
+        Effect.gen(function* () {
+          const build = yield* openRun(space, hoursAgo(0), { parent: plan, taskId: urgent })
+          yield* orchestrate(space, build)
+
+          return build
+        })
+
+      const builds = new Set<string | undefined>()
+
+      for (const plan of [...plans, ...plans]) builds.add(yield* run(startBuild(plan)))
+
+      // With nothing served they are overdue after 5 h, which they reach in a minute.
+      const queuedAt = toDate(wallClockMillis() - 5 * 3_600_000 + 60_000)
+      const newRun = yield* run(openRun(space, queuedAt))
+      yield* run(orchestrate(space, newRun, space.teamId, queuedAt))
+      const shepherd = yield* run(openRun(space, queuedAt, { input: { changeRequestId: 'change-request-1' } }))
+      yield* run(orchestrate(space, shepherd, space.teamId, queuedAt))
+
+      const { claim } = runner(space)
+
+      const claimNext = (plan: string) =>
+        Effect.gen(function* () {
+          const claimed = yield* claim()
+
+          builds.add(yield* startBuild(plan))
+
+          return claimed?.runId
+        })
+
+      const before = [yield* run(claimNext(plans[0] ?? '')), yield* run(claimNext(plans[1] ?? ''))]
+
+      expect(before.every(runId => builds.has(runId))).toBe(true)
+      expect(yield* run(queuedOf(newRun))).toMatchObject([
+        { reason: expect.stringMatching(/; in 1 min its bound takes it ahead of Runs in progress not past theirs/u) }
+      ])
+
+      const late = toDate(queuedAt.getTime() - 2 * 60_000)
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .update(workUnits)
+            .set({ createdAt: late })
+            .where(inArray(workUnits.runId, [newRun, shepherd]))
+        )
+      )
+
+      const after: (string | undefined)[] = []
+
+      for (let turn = 0; turn < 4; turn++) after.push(yield* run(claimNext(plans[turn % 2] ?? '')))
+
+      expect([after[0], after[2]]).toEqual([shepherd, newRun])
+      expect([after[1], after[3]].every(runId => builds.has(runId))).toBe(true)
+    })
+  )
+
+  it.live("records neither a paused Run's work nor an agent Step parked on a Question past its bound", () =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      const task = yield* run(taskBoard(space))
+
+      yield* run(served(space, 36, 1))
+      const paused = yield* run(openRun(space, hoursAgo(2)))
+      yield* run(orchestrate(space, paused, space.teamId, hoursAgo(1 / 6)))
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .update(runs)
+            .set({ pausedAt: hoursAgo(0.1) })
+            .where(eq(runs.id, paused))
+        )
+      )
+      const parkedRun = yield* run(openRun(space, hoursAgo(2)))
+      const parkedAttempt = yield* run(agentStep(space, parkedRun))
+      yield* run(agentQuestion(space, parkedRun, parkedAttempt))
+      const urgent = yield* run(openRun(space, hoursAgo(0.5), { taskId: yield* run(task(1)) }))
+      yield* run(orchestrate(space, urgent))
+
+      yield* run(withStep(store => store.recordOverdueWork()))
+
+      const recorded = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({ runId: workUnits.runId })
+            .from(workUnits)
+            .where(and(eq(workUnits.workspaceId, space.id), isNotNull(workUnits.overdueSince)))
+        )
+      )
+
+      expect(recorded).toEqual([])
+
+      // Resumed, it counts itself: 1 queued, 36 served, a 20 min bound it has not waited past.
+      yield* run(Effect.flatMap(KitmanDb, db => db.update(runs).set({ pausedAt: null }).where(eq(runs.id, paused))))
+
+      expect(yield* run(queuedOf(paused))).toMatchObject([
+        { position: 2, reason: expect.stringMatching(/^behind 1 Run of a more urgent Task/u) }
       ])
       expect((yield* run(runner(space).claim()))?.runId).toBe(urgent)
     })
@@ -1892,7 +2587,11 @@ contract('Claiming the oldest Run first', () => {
       const shepherd = yield* run(openRun(space, hoursAgo(1), { input: { changeRequestId: 'change-request-1' } }))
       const going = yield* run(openRun(space, hoursAgo(0.5)))
 
-      for (const runId of [normal, urgent, shepherd]) yield* run(orchestrate(space, runId))
+      // A millisecond apart, so normal is overdue before urgent rather than tied with it.
+      const queuedFrom = wallClockMillis() - 3
+
+      for (const [index, runId] of [normal, urgent, shepherd].entries())
+        yield* run(orchestrate(space, runId, space.teamId, toDate(queuedFrom + index)))
       const step = yield* run(agentStep(space, going))
 
       const queued = (runId: string) =>
@@ -1919,7 +2618,7 @@ contract('Claiming the oldest Run first', () => {
           rank: 'new',
           position: 4,
           reason:
-            'behind 1 Run already in progress, 1 Run finishing a ChangeRequest, 1 Run of a more urgent Task, moving up in 5 h as it waits'
+            'behind 1 Run already in progress, 1 Run finishing a ChangeRequest, 1 Run of a more urgent Task; in 5 h its bound takes it ahead of Runs in progress not past theirs; aging gives it the next free slot in 5 h'
         }
       ])
       expect(yield* queued(shepherd)).toMatchObject([{ rank: 'finishing', position: 2 }])
@@ -1930,9 +2629,177 @@ contract('Claiming the oldest Run first', () => {
       expect(yield* queued(normal)).toMatchObject([
         {
           position: 3,
-          reason: 'behind 1 Run finishing a ChangeRequest, 1 Run of a more urgent Task, moving up in 5 h as it waits'
+          reason:
+            'behind 1 Run finishing a ChangeRequest, 1 Run of a more urgent Task; aging gives it the next free slot in 5 h'
         }
       ])
+    })
+  )
+
+  /** A Run, the Child Run its parent called as Step `name` when `call` is given. */
+  const calledRun = (space: Workspace, createdAt: Date, call?: { readonly parent: string; readonly name: string }) =>
+    run(
+      Effect.gen(function* () {
+        const runId = yield* openRun(space, createdAt, call === undefined ? {} : { parent: call.parent })
+
+        if (call === undefined) return runId
+
+        const db = yield* KitmanDb
+        const name = `call/${call.name}`
+
+        yield* db.update(runs).set({ parentDeferredName: name }).where(eq(runs.id, runId))
+        yield* db
+          .insert(runJournalActivities)
+          .values({ runId: call.parent, name, attempt: 1, exitJson: journalSuccess(null) })
+
+        return runId
+      })
+    )
+
+  /** The same, whose program ran and suspended, waiting on what it launched. */
+  const suspendedRun = (space: Workspace, createdAt: Date, call?: { readonly parent: string; readonly name: string }) =>
+    Effect.gen(function* () {
+      const runId = yield* calledRun(space, createdAt, call)
+      yield* run(orchestrate(space, runId))
+      yield* run(program(space, () => Effect.void))
+
+      return runId
+    })
+
+  /** Has `holder` take the one slot of the Workspace's Runner. */
+  const fillSlot = (space: Workspace, holder: string) =>
+    Effect.gen(function* () {
+      const held = yield* run(agentStep(space, holder))
+      const claimed = yield* run(runner(space).claim())
+
+      if (claimed?.kind !== 'agent_step' || claimed.id !== held)
+        return yield* Effect.die('Expected the Runner to fill its one slot with the holder')
+    })
+
+  const placeOf = (runId: string) =>
+    Effect.gen(function* () {
+      const [place] = yield* run(queuedOf(runId))
+
+      return place ?? (yield* Effect.die('Expected the Run to wait in the queue'))
+    })
+
+  /**
+   * A Build whose child Review waits for the one slot of a Runner another Run holds, with the Review's place. A `begun`
+   * Review's program ran and waits for its first agent Step.
+   */
+  const buildWithQueuedReview = ({ begun = false, planned = false, moving = false } = {}) =>
+    Effect.gen(function* () {
+      const space = yield* run(workspace)
+      yield* run(limitReplica(space, 1))
+
+      const plan = planned ? yield* suspendedRun(space, hoursAgo(6)) : undefined
+
+      const build = yield* suspendedRun(
+        space,
+        hoursAgo(5),
+        plan === undefined ? undefined : { parent: plan, name: 'build' }
+      )
+
+      const call = { parent: build, name: 'review' }
+      const review = begun ? yield* suspendedRun(space, hoursAgo(1), call) : undefined
+
+      const holder = yield* moving
+        ? suspendedRun(space, hoursAgo(4), { parent: build, name: 'judge' })
+        : calledRun(space, hoursAgo(4))
+
+      yield* fillSlot(space, holder)
+
+      const queued = review ?? (yield* calledRun(space, hoursAgo(1), call))
+
+      if (begun) yield* run(agentStep(space, queued))
+      else yield* run(orchestrate(space, queued))
+
+      return { space, plan, build, review: queued, place: yield* placeOf(queued) }
+    })
+
+  const listedIn = (space: Workspace, states: readonly RunDisplayState[]) =>
+    run(
+      Effect.gen(function* () {
+        const db = yield* KitmanDb
+
+        const { items } = yield* listRuns(
+          db,
+          yield* ProgramRunStore,
+          { workspaceId: space.id, states },
+          toDate(wallClockMillis())
+        )
+
+        return new Map(items.map(item => [item.run.id, item]))
+      })
+    )
+
+  it.live("shows a Build whose child Review waits for a full Runner's slot as queued, with the Review's place", () =>
+    Effect.gen(function* () {
+      const { build, review, place } = yield* buildWithQueuedReview()
+
+      const displays = yield* run(
+        Effect.gen(function* () {
+          const db = yield* KitmanDb
+
+          const rows = yield* db
+            .select()
+            .from(runs)
+            .where(inArray(runs.id, [build, review]))
+
+          const shown = rows.map(runFromRow)
+          const displayOf = yield* runDisplays(db, yield* ProgramRunStore, shown, toDate(wallClockMillis()))
+
+          return new Map(shown.map(shownRun => [shownRun.id, displayOf(shownRun)]))
+        })
+      )
+
+      const placed = queueWords(place)
+
+      expect(displays.get(review)).toMatchObject({ state: 'queued', summary: expect.stringContaining(placed) })
+      expect(displays.get(build)).toMatchObject({ state: 'queued', summary: expect.stringContaining(placed) })
+    })
+  )
+
+  it.live.each([
+    ['has not begun', false],
+    ['waits for its first agent Step', true]
+  ] as const)(
+    "lists a Build whose child Review %s behind a full Runner's slots as queued, its Review too, not as running",
+    ([, begun]) =>
+      Effect.gen(function* () {
+        const { space, build, place } = yield* buildWithQueuedReview({ begun })
+
+        expect((yield* listedIn(space, ['queued'])).get(build)).toMatchObject({
+          display: { state: 'queued', summary: expect.stringContaining(queueWords(place)) },
+          steps: ['queued'],
+          miniGraph: ['queued']
+        })
+        expect([...(yield* listedIn(space, ['running'])).keys()]).not.toContain(build)
+      })
+  )
+
+  it.live('lists a Plan whose Build waits on a queued Review as queued, with the Review’s place', () =>
+    Effect.gen(function* () {
+      const { space, plan = '', place } = yield* buildWithQueuedReview({ begun: true, planned: true })
+
+      expect((yield* listedIn(space, ['queued'])).get(plan)).toMatchObject({
+        display: { state: 'queued', summary: expect.stringContaining(queueWords(place)) },
+        steps: ['queued']
+      })
+      expect([...(yield* listedIn(space, ['running'])).keys()]).not.toContain(plan)
+    })
+  )
+
+  it.live('lists a Build with a queued Review as running while another Child Run works, still with the place', () =>
+    Effect.gen(function* () {
+      const { space, build, place } = yield* buildWithQueuedReview({ begun: true, moving: true })
+      const listed = (yield* listedIn(space, ['running'])).get(build)
+
+      expect(listed).toMatchObject({
+        display: { state: 'running', summary: expect.stringContaining(queueWords(place)) }
+      })
+      expect(listed !== undefined && 'steps' in listed ? listed.steps.toSorted() : []).toEqual(['queued', 'running'])
+      expect([...(yield* listedIn(space, ['queued'])).keys()]).not.toContain(build)
     })
   )
 
@@ -2328,10 +3195,11 @@ contract('Claiming the oldest Run first', () => {
       const outdated = { ...runner(space).claimant, harnesses: ['pi'], sandboxBackends: ['host'], measures: true }
       const order = { ...outdated, idempotencyKey: createId() }
 
-      expect(yield* run(withStep(store => store.claimOrder(order)))).toEqual([])
-      expect(yield* run(withStep(store => store.claimOrder({ ...order, appliesChanges: true })))).toEqual([
-        'agent_step'
-      ])
+      expect(yield* run(withStep(store => store.claimOrder(order)))).toEqual({ kinds: [], turn: 'overdue' })
+      expect(yield* run(withStep(store => store.claimOrder({ ...order, appliesChanges: true })))).toEqual({
+        kinds: ['agent_step'],
+        turn: 'overdue'
+      })
       expect(yield* run(queuedOf(runId))).toMatchObject([
         { unrunnable: 'Runner "One-slot runner" runs kitman 0.13.4, which does not run applyChange Steps' }
       ])

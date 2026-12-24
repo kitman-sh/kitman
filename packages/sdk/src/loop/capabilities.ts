@@ -9,7 +9,8 @@ const lentCapabilities: readonly LoopCapability[] = [
   'verify',
   'run_command',
   'measure',
-  'claim'
+  'claim',
+  'surfaces'
 ]
 
 /** What a Loop's program may ask Kitman for: the lent Steps' capabilities and each host Step's. */

@@ -44,6 +44,7 @@ import {
   releaseBacklog,
   openQuestion,
   releaseMissionPm,
+  runFileRoom,
   runResult,
   startRun,
   note,
@@ -65,6 +66,7 @@ import {
   reviewThreads,
   proposal,
   taskCriteria,
+  taskSplit,
   transcripts,
   writeBack
 } from './index'
@@ -167,6 +169,8 @@ export const hostStepsLoop = defineLoop({
         live: yield* liveBranches('live', { changeRequestId: 'merged' }),
         reverted: yield* recordRevert('reverted', { changeRequestId: 'merged', revertedBy: opened.id }),
         criteria: yield* taskCriteria('criteria'),
+        room: yield* runFileRoom('room'),
+        split: yield* taskSplit('split'),
         missionProposal: yield* proposal('proposal', 'proposal-1', 1),
         events: yield* nextEvents('events', { types: ['task.state_changed'], after: 0 }),
         missions: yield* listMissions('missions', { visionId: 'vision' }),

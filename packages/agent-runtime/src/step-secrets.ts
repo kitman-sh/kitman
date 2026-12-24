@@ -1,4 +1,4 @@
-import { secretReference } from '@kitman/core/secret'
+import { secretHostsMissing, secretReference } from '@kitman/core/secret'
 import type { SecretDestination } from '@kitman/core/work-unit'
 import * as Data from 'effect/Data'
 import * as Effect from 'effect/Effect'
@@ -37,7 +37,7 @@ export const requireSecretHosts = (
     : Effect.fail(
         new AgentStepFailure({
           reason: 'secret_hosts_missing',
-          summary: `The Secrets ${unbound.join(', ')} name no host a Step may send them to, so no Step may take them; set them again with kitman secret set <name> --host <host>.`
+          summary: secretHostsMissing(unbound)
         })
       )
 }

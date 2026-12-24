@@ -1,5 +1,8 @@
 import {
+  claimCapabilities,
   DefaultRunnerHeartbeatStaleAfterSeconds,
+  harnessesThatCanRun,
+  offeredChoice,
   runnerOwnershipFromStorage,
   choicesThatCanRun,
   servesSelectedTeams,
@@ -16,6 +19,7 @@ import {
   runners,
   runnerWorkspaceAttachments,
   runs,
+  runVerifications,
   teamMembers,
   teams
 } from '@kitman/db'
@@ -25,6 +29,19 @@ import { and, eq, exists, gte, inArray, isNotNull, ne, notExists, or, sql, type 
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import * as Effect from 'effect/Effect'
 import type { Transaction } from './program-journal'
+
+/** The Work Unit `workUnitId` names is a `resolveRevisions` Step. */
+export const resolvesRevisions = (workUnitId: AnyPgColumn | SQL) => sql<boolean>`EXISTS (
+  SELECT 1 FROM ${runVerifications} WHERE ${runVerifications.id} = ${workUnitId} AND ${runVerifications.resolveJson} IS NOT NULL
+)`
+
+/** The Work Unit runs beside the slots of RunnerReplica `replicaId`; an older Runner runs a `resolveRevisions` Step in one. */
+export const runsBesideSlots = (workUnitId: AnyPgColumn | SQL, replicaId: AnyPgColumn | SQL) => sql<boolean>`(
+  ${resolvesRevisions(workUnitId)} AND EXISTS (
+    SELECT 1 FROM ${runnerReplicas} JOIN ${runners} ON ${runners.id} = ${runnerReplicas.runnerId}
+    WHERE ${runnerReplicas.id} = ${replicaId} AND (${runners.capabilitiesJson}->>'resolveBesideSlots')::boolean IS TRUE
+  )
+)`
 
 /** A personal Runner its owner attached to Workspace `workspaceId`, while the owner is a member there. */
 export const attachedToWorkspace = (tx: Pick<Transaction, 'select'>, workspaceId: string) =>
@@ -305,8 +322,9 @@ export const repoBindingUnreachable = (
 
 /**
  * Whether a Runner online now could claim an agent StepAttempt of the Run on one of `choices`, on a Harness that meets
- * its `needs`, any such Harness doing for a choice that names none, by the rules a claim checks; a replica that is only
- * busy counts, since it frees up.
+ * its `needs`, its default such Harness doing for a choice that names none, by the rules a claim checks: the Harnesses
+ * and models it offers once its owner's settings take some away. A replica that is only busy counts, since it frees up,
+ * and so does a held choice, since holds end.
  */
 export const agentWorkClaimable = (
   tx: Transaction,
@@ -332,13 +350,30 @@ export const agentWorkClaimable = (
     if (run === undefined) return false
 
     const live = yield* tx
-      .selectDistinct(scopeColumns)
+      .selectDistinct({
+        ...scopeColumns,
+        capabilities: runners.capabilitiesJson,
+        preferredHarness: runners.preferredHarness,
+        settings: runners.settingsJson
+      })
       .from(runners)
       .innerJoin(runnerReplicas, eq(runnerReplicas.runnerId, runners.id))
       .where(and(liveIn(tx, run.workspaceId, input.now), offersAChoice(input.choices, input.needs)))
 
     for (const runner of live) {
       const ownership = runnerOwnershipFromStorage(runner)
+
+      const offered = offeredChoice(
+        harnessesThatCanRun(
+          claimCapabilities(runner.capabilities, runner.preferredHarness, runner.settings?.disabledHarnesses),
+          input.needs ?? {}
+        ),
+        choicesThatCanRun(input.choices, input.needs ?? {}),
+        [],
+        runner.settings?.disabledModels
+      )
+
+      if (offered === undefined) continue
 
       if (!(yield* runnerServes(tx, runner, { ...run, requestedByUserId: run.trigger.metadata?.requestedByUserId })))
         continue
