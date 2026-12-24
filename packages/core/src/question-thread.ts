@@ -20,7 +20,6 @@ export const QuestionMessage = Schema.Struct({
   questionId: Id,
   author: QuestionMessageAuthor,
   words: Schema.String,
-  /** The option the message drafted. */
   draftedOptionId: Schema.optionalKey(DecisionOptionId),
   createdAt: Timestamp
 })

@@ -374,12 +374,12 @@ const say = (words: string) => ({ words, idempotencyKey: createId() })
 const readQuestion = (runId: string, questionId: string) =>
   Effect.map(asAda.showRun(runId), shown => shown.questions.find(question => question.id === questionId))
 
-const answer = (questionId: string, value: string) =>
-  inApp(
-    ProgramRunStore.use(store =>
-      store.answerQuestion({ questionId, value, answeredByUserId: ada, idempotencyKey: createId() })
-    )
+const answering = (questionId: string, value: string) =>
+  ProgramRunStore.use(store =>
+    store.answerQuestion({ questionId, value, answeredByUserId: ada, idempotencyKey: createId() })
   )
+
+const answer = (questionId: string, value: string) => inApp(answering(questionId, value))
 
 const recordWriting = (decision: DecisionRef, state: 'started' | 'ended') =>
   inApp(ProgramRunStore.use(store => store.recordAskerWriting(decision, state)))
@@ -587,6 +587,11 @@ contract("A Question's conversation, against Postgres", () => {
         'person',
         'asker'
       ])
+
+      expect(yield* inApp(Effect.flip(answering(questionId, 'Flag')))).toMatchObject({
+        code: 'answer_not_offered',
+        message: 'Answer must be one of: Narrow, Wide, draft-1'
+      })
 
       const settled = yield* answer(questionId, 'draft-1')
 

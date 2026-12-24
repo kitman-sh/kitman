@@ -2,7 +2,8 @@ import type { Question } from '@kitman/core'
 import { answerAccepts } from '@kitman/core/question-answer'
 import { questionChoices, type OfferedQuestion, type QuestionChoice } from '@kitman/core/question-choices'
 
-type Asked = OfferedQuestion & Pick<Question, 'stepKey' | 'prompt' | 'split' | 'humanOnly' | 'refusedOperation'>
+type Asked = OfferedQuestion &
+  Pick<Question, 'stepKey' | 'prompt' | 'split' | 'humanOnly' | 'refusedOperation' | 'draftedOptions'>
 
 const indent = (text: string, by: string) =>
   text
@@ -35,6 +36,8 @@ const splitLines = (split: NonNullable<Asked['split']>) => [
     ])
   ])
 ]
+
+const orDrafted = (question: Asked) => (question.draftedOptions ?? []).map(({ id }) => ` or ${id}`).join('')
 
 /** What Enter answers: the recommendation, when the Question would accept it. */
 const enterChoice = (question: Asked): QuestionChoice | undefined => {
@@ -69,6 +72,10 @@ export const questionLines = (question: Asked): readonly string[] => {
         ...(isRecommended && reason !== undefined ? [indent(`Why: ${reason}`, '     ')] : [])
       ]
     }),
+    ...(question.draftedOptions ?? []).flatMap(({ id, label, consequence }) => [
+      `  ${id}) ${inlineValue(label)}  (drafted in reply)`,
+      ...valueLines(consequence, '     ')
+    ]),
     ...(suggestion !== undefined
       ? [`  Recommended: ${suggestion}`, ...(reason === undefined ? [] : [indent(`Why: ${reason}`, '     ')])]
       : []),
@@ -99,7 +106,7 @@ export const answerPrompt = (question: Asked) => {
         ? 'Your answer'
         : 'Your answer, in JSON'
 
-  return `${choices}${recommended === undefined ? '' : `, Enter for ${recommended}`}: `
+  return `${choices}${orDrafted(question)}${recommended === undefined ? '' : `, Enter for ${recommended}`}: `
 }
 
 export type Reply = { readonly answer: string } | { readonly retry: string }
@@ -114,7 +121,7 @@ export const readReply = (question: Asked, typed: string): Reply => {
 
     if (recommended !== undefined) return { answer: recommended.answer }
 
-    return { retry: options.length > 0 ? `Pick 1-${options.length}.` : 'Type an answer.' }
+    return { retry: options.length > 0 ? `Pick 1-${options.length}${orDrafted(question)}.` : 'Type an answer.' }
   }
 
   if (/^\d+$/.test(reply) && options.length > 0) {
@@ -123,11 +130,13 @@ export const readReply = (question: Asked, typed: string): Reply => {
     if (picked !== undefined) return { answer: picked.answer }
   }
 
-  const exact = options.find(option => option.answer === reply)
+  const drafted = (question.draftedOptions ?? []).map(({ id }) => ({ answer: id, label: id }))
+  const choices = [...options, ...drafted]
+  const exact = choices.find(option => option.answer === reply)
 
   if (exact !== undefined) return { answer: exact.answer }
 
-  const [named, ...alsoNamed] = options.filter(option =>
+  const [named, ...alsoNamed] = choices.filter(option =>
     [option.label, option.answer].some(name => name.toLowerCase() === reply.toLowerCase())
   )
 
@@ -135,5 +144,7 @@ export const readReply = (question: Asked, typed: string): Reply => {
 
   if (takesOther) return { answer: reply }
 
-  return { retry: `Pick 1-${options.length}${enterChoice(question) === undefined ? '' : ', or press Enter'}.` }
+  return {
+    retry: `Pick 1-${options.length}${orDrafted(question)}${enterChoice(question) === undefined ? '' : ', or press Enter'}.`
+  }
 }

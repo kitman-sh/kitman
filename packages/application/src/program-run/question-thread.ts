@@ -123,7 +123,6 @@ const payloadBase = (owner: { readonly workspaceId: string; readonly teamId: str
   ...(owner.teamId === null ? undefined : { teamId: owner.teamId })
 })
 
-/** The draft a message brought, as its asker sent it. */
 const draftOf = (question: QuestionRow, message: MessageRow): OptionDraft | undefined => {
   const option = question.draftedOptionsJson?.find(({ id }) => id === message.draftedOptionId)
 

@@ -251,6 +251,50 @@ describe('a decision', () => {
   })
 })
 
+const drafted = {
+  ...deploy,
+  draftedOptions: [
+    {
+      id: 'draft-1',
+      label: 'Behind a flag',
+      consequence: 'Nobody sees it yet.\nA later Task removes the flag.',
+      drafted: { fromMessageId: 'message-1' }
+    }
+  ]
+}
+
+describe('a Question with an option its asker drafted', () => {
+  it('lists it after the declared options, by the id that answers it', () => {
+    expect(questionLines(drafted).slice(-4)).toEqual([
+      '  3) Abandon',
+      '  draft-1) Behind a flag  (drafted in reply)',
+      '     Nobody sees it yet.',
+      '     A later Task removes the flag.'
+    ])
+    expect(answerPrompt(drafted)).toBe('Answer 1-3 or draft-1, Enter for Ship: ')
+  })
+
+  it('takes its id, and names it when it asks again', () => {
+    expect(readReply(drafted, ' Draft-1 ')).toEqual({ answer: 'draft-1' })
+    expect(readReply(drafted, 'draft-2')).toEqual({ retry: 'Pick 1-3 or draft-1, or press Enter.' })
+    expect(readReply({ ...drafted, recommended: 'Not an option' }, '')).toEqual({ retry: 'Pick 1-3 or draft-1.' })
+  })
+
+  it('takes a declared option typed exactly over a drafted id that differs only in case', () => {
+    expect(readReply({ ...drafted, options: ['Draft-1', 'Hold'] }, 'draft-1')).toEqual({ answer: 'draft-1' })
+    expect(readReply({ ...drafted, options: ['Draft-1', 'Hold'] }, 'Draft-1')).toEqual({ answer: 'Draft-1' })
+  })
+
+  it('offers it beside an answer in words', () => {
+    const { draftedOptions } = drafted
+    const why = { stepKey: 'x', prompt: 'Why?', draftedOptions }
+
+    expect(answerPrompt(why)).toBe('Your answer or draft-1: ')
+    expect(readReply(why, 'DRAFT-1')).toEqual({ answer: 'draft-1' })
+    expect(readReply(why, '1')).toEqual({ answer: '1' })
+  })
+})
+
 describe('answerPrompt', () => {
   it('names the numbers and what Enter takes', () => {
     expect(answerPrompt(deploy)).toBe('Answer 1-3, Enter for Ship: ')

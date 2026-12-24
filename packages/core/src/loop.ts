@@ -1442,7 +1442,6 @@ export const Question = Schema.Struct({
   draftedOptions: Schema.optionalKey(Schema.Array(DraftedOption)),
   /** Whether its asker can act on an option drafted in the conversation: an agent, or code that declares `drafts`. */
   acceptsDrafts: Schema.Boolean,
-  /** Whether its asker is writing its next message. */
   askerWriting: Schema.Boolean,
   status: QuestionStatus,
   answer: Schema.optionalKey(QuestionAnswer),

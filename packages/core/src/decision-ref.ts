@@ -6,7 +6,6 @@ export const DecisionRef = Schema.Struct({ ref: Schema.Literals(['question', 'pr
 
 export type DecisionRef = (typeof DecisionRef)['Type']
 
-/** Whether a decision's asker is writing its next message. */
 export const AskerWritingState = Schema.Literals(['started', 'ended'])
 
 export type AskerWritingState = (typeof AskerWritingState)['Type']

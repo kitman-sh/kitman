@@ -594,6 +594,8 @@ const changeRequestLine = ({ changeRequest, mission }: PmQuestionGrounds) =>
         changeRequest.targetBranch === mission.targetBranch ? ", the Mission's integration branch" : ''
       }; the repository's default branch is ${changeRequest.defaultBranch}.`
 
+const quoted = (text: string) => text.split(/\r\n|[\n\v\f\r\u0085\u2028\u2029]/u).map(line => `  > ${line}`)
+
 /** The most characters of a Question's blocks the answer Step's prompt carries. */
 const blocksCap = 12_000
 
@@ -625,16 +627,16 @@ const recommendationLine = (question: PmQuestionGrounds['question']) => {
 }
 
 const conversationLines = (conversation: NonNullable<PmQuestionGrounds['question']['conversation']>) =>
-  conversation.map(({ by, words, drafted }) =>
-    [
-      `- ${by === 'person' ? 'A person' : 'The Run that asked'}: ${words}`,
-      drafted === undefined
-        ? undefined
-        : `  It drafted the option "${drafted.label}", answered with "${drafted.optionId}": ${drafted.consequence}`
-    ]
-      .filter(line => line !== undefined)
-      .join('\n')
-  )
+  conversation.flatMap(({ by, words, drafted }) => [
+    `- ${by === 'person' ? 'A person' : 'The Run that asked'}:`,
+    ...quoted(words),
+    ...(drafted === undefined
+      ? []
+      : [
+          `  It drafted an option, answered with "${drafted.optionId}":`,
+          ...quoted(`${drafted.label}: ${drafted.consequence}`)
+        ])
+  ])
 
 /** The answer Step's prompt: the Question, the Run that asked it and its Task, the Mission's Promise, and a person's steer. */
 export const answerPrompt = (grounds: PmQuestionGrounds, steer?: string) => {

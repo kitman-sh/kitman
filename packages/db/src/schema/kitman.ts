@@ -2660,7 +2660,6 @@ export const questions = pgTable(
     replyAgent: text('reply_agent'),
     /** The options its asker drafted in the conversation, in either contract. */
     draftedOptionsJson: jsonb('drafted_options_json').$type<readonly DraftedOption[]>(),
-    /** The latest writing state of its asker. */
     askerWriting: boolean('asker_writing').default(false).notNull(),
     status: text('status').$type<Question['status']>().default('open').notNull(),
     answerJson: jsonb('answer_json').$type<NonNullable<Question['answer']>>(),

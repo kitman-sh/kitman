@@ -1459,8 +1459,11 @@ const settleLockedIn = (tx: Transaction, { question, run }: LockedToSettle, answ
       if (problem !== undefined) return yield* new ApplicationError('answer_not_accepted', problem)
     }
 
-    if (question.options !== null && drafted === undefined && !question.options.includes(answer.value))
-      return yield* new ApplicationError('answer_not_offered', `Answer must be one of: ${question.options.join(', ')}`)
+    if (question.options !== null && drafted === undefined && !question.options.includes(answer.value)) {
+      const offered = [...question.options, ...(question.draftedOptionsJson ?? []).map(option => option.id)]
+
+      return yield* new ApplicationError('answer_not_offered', `Answer must be one of: ${offered.join(', ')}`)
+    }
 
     const undecoded =
       question.answerSchemaJson === null || question.contract === 'decision' || drafted !== undefined
