@@ -112,6 +112,7 @@ import { ContextPackService } from '../services/context-pack.service'
 import { ForgeConnectionService, type RepositoryAccess } from '../services/forge-connection.service'
 import { createLiveEventFanoutRuntime, LiveEventFanoutService } from '../services/live-event-fanout.service'
 import { LiveEventServiceLive } from '../services/live-event.service'
+import { BadRequestError, HttpError } from '../http-error'
 import { silentNotifications } from '../notifications.test-support'
 import type { ActorContext } from '../auth/actor-context'
 import { RunnerService, RunnerServiceLive, stepCredentialSecret } from '../services/runner.service'
@@ -370,6 +371,9 @@ contract('Runner RPC group against Postgres', () => {
   /** What each forge token was asked for, and undefined for one that reaches all its connection does. */
   const tokensAsked: (RepositoryAccess | undefined)[] = []
 
+  /** Connections whose forge gives no token, by id, with what it answers. */
+  const tokenFailures = new Map<string, Error>()
+
   const runnerService = RunnerServiceLive.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -387,11 +391,14 @@ contract('Runner RPC group against Postgres', () => {
         TranscriptStoreLive.pipe(Layer.provide(Layer.merge(kitmanDb, secrets))),
         // SAFETY: test double; issuing a git credential asks only for the connection's token.
         Layer.succeed(ForgeConnectionService, {
-          access: (_connection: typeof integrations.$inferSelect, repository?: RepositoryAccess) =>
-            Effect.sync(() => {
+          access: (connection: typeof integrations.$inferSelect, repository?: RepositoryAccess) =>
+            Effect.suspend(() => {
               tokensAsked.push(repository)
+              const failure = tokenFailures.get(connection.id)
 
-              return { token: 'issued-token', scopes: undefined }
+              return failure === undefined
+                ? Effect.succeed({ token: 'issued-token', scopes: undefined })
+                : Effect.fail(failure)
             })
         } as never),
         Layer.succeed(Notifications, silentNotifications),
@@ -2850,6 +2857,105 @@ contract('Runner RPC group against Postgres', () => {
               reason: 'stale_lease'
             }))
           )
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'refuses and audits a lease with text PostgreSQL does not take',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldStep('forge-nul', 'write')
+          const { workUnitId } = mine.lease
+          const cutSurrogate = `${'x'.repeat(239)}😀`
+
+          const crafted = [
+            { workUnitId: `${workUnitId}\u0000` },
+            { runnerReplicaId: `${mine.lease.runnerReplicaId}\u0000` },
+            { leaseId: `${mine.lease.leaseId}\u0000` },
+            { fencingToken: `${mine.lease.fencingToken}\u0000` },
+            { capacitySlot: `${mine.lease.capacitySlot}\u0000` },
+            { workUnitId: `${workUnitId}\u0000`, runnerReplicaId: 'another-replica' },
+            { workUnitId: cutSurrogate }
+          ]
+
+          for (const fields of crafted)
+            expect(
+              yield* refusalOf(mine.as(mine.rpc.ForgeAccess({ lease: { ...mine.lease, ...fields }, purpose: 'push' })))
+            ).toMatchObject({ code: 'stale_lease', status: 409 })
+
+          expect((yield* auditedRefusals(mine.runner.runnerId)).map(({ metadata }) => metadata)).toEqual(
+            crafted.map(fields => ({
+              runnerId: mine.runner.runnerId,
+              workUnitId: fields.workUnitId === cutSurrogate ? 'x'.repeat(239) : workUnitId,
+              purpose: 'push',
+              reason: 'stale_lease'
+            }))
+          )
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'keeps a refusal a refusal when its audit cannot be written',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldStep('forge-unaudited', 'read')
+          const refuse = `refuse_audit_${createId().replaceAll('-', '_')}`
+
+          yield* Effect.acquireRelease(
+            inRuntime(
+              Effect.flatMap(Db, db =>
+                Effect.andThen(
+                  db.execute(
+                    sql.raw(
+                      `create function ${refuse}() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$`
+                    )
+                  ),
+                  db.execute(
+                    sql.raw(
+                      `create trigger ${refuse} before insert on audit_events for each row when (new.entity_id = '${mine.runner.runnerId}') execute function ${refuse}()`
+                    )
+                  )
+                )
+              )
+            ),
+            () =>
+              inRuntime(
+                Effect.flatMap(Db, db => db.execute(sql.raw(`drop function if exists ${refuse}() cascade`)))
+              ).pipe(Effect.orDie)
+          )
+
+          expect(yield* refusalOf(mine.as(mine.rpc.ForgeAccess({ lease: mine.lease, purpose: 'push' })))).toMatchObject(
+            { code: 'capability_denied', status: 403 }
+          )
+          expect(yield* auditedRefusals(mine.runner.runnerId)).toEqual([])
+        }).pipe(Effect.scoped),
+      30_000
+    )
+
+    it.live(
+      'audits a token the forge refuses, but not one it cannot give now',
+      () =>
+        Effect.gen(function* () {
+          const mine = yield* heldStep('forge-token', 'write')
+          const ask = refusalOf(mine.as(mine.rpc.ForgeAccess({ lease: mine.lease, purpose: 'push' })))
+          const connectionId = `${mine.runner.workspaceId}-github`
+
+          tokenFailures.set(connectionId, new HttpError(503, 'forge_unavailable', 'GitHub is down'))
+          expect((yield* ask).status).toBe(503)
+          expect(yield* auditedRefusals(mine.runner.runnerId)).toEqual([])
+
+          tokenFailures.set(connectionId, new BadRequestError('The GitHub connection does not reach acme/platform'))
+          const refused = yield* ask
+
+          expect(refused.status).toBe(400)
+          expect(yield* auditedRefusals(mine.runner.runnerId)).toMatchObject([
+            {
+              workspaceId: mine.runner.workspaceId,
+              metadata: { workUnitId: mine.lease.workUnitId, purpose: 'push', reason: refused.code }
+            }
+          ])
         }).pipe(Effect.scoped),
       30_000
     )

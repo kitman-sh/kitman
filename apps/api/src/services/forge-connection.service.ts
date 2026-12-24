@@ -391,8 +391,11 @@ export function forgeProviderAccess(row: ConnectionRow, credentialsValue: JsonOb
       // GitHub takes a name without its owner, so an installation on another account can have one of the same name.
       if (
         repository !== undefined &&
-        Array.isArray(reached) &&
-        !reached.some(entry => requiredString(entry, 'full_name').toLowerCase() === fullName)
+        !(
+          Array.isArray(reached) &&
+          reached.length === 1 &&
+          requiredString(reached[0], 'full_name').toLowerCase() === fullName
+        )
       )
         throw new BadRequestError(`The GitHub connection does not reach ${repository.owner}/${repository.name}`)
 
