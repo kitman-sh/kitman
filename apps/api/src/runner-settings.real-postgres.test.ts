@@ -169,7 +169,7 @@ const seedWorkspace = Effect.gen(function* () {
 const pinned = (name: string) => `${name}@sha256:${'b'.repeat(64)}`
 
 const applied = {
-  concurrency: 2,
+  ioConcurrency: 2,
   sandbox: 'srt',
   dockerImage: null,
   checkHosts: [],
@@ -186,8 +186,8 @@ contract('Runner settings on real PostgreSQL', () => {
         const { ada, laptop } = yield* seedWorkspace
 
         expect((yield* as(ada).getRunner(laptop)).settings).toEqual({
-          concurrency: 1,
-          verificationConcurrency: 'auto',
+          ioConcurrency: 'auto',
+          computeConcurrency: 'auto',
           priority: 'normal',
           sandbox: 'srt',
           dockerImage: null,
@@ -198,14 +198,14 @@ contract('Runner settings on real PostgreSQL', () => {
         })
 
         const first = yield* asRunner(laptop).heartbeatRunner(laptop, {
-          environmentSettings: { concurrency: 4, sandbox: 'host', checkHosts: ['registry.npmjs.org'] }
+          environmentSettings: { ioConcurrency: 4, sandbox: 'host', checkHosts: ['registry.npmjs.org'] }
         })
 
-        expect(first.settings).toMatchObject({ concurrency: 4, sandbox: 'host', checkHosts: ['registry.npmjs.org'] })
+        expect(first.settings).toMatchObject({ ioConcurrency: 4, sandbox: 'host', checkHosts: ['registry.npmjs.org'] })
 
-        const again = yield* asRunner(laptop).heartbeatRunner(laptop, { environmentSettings: { concurrency: 2 } })
+        const again = yield* asRunner(laptop).heartbeatRunner(laptop, { environmentSettings: { ioConcurrency: 2 } })
 
-        expect(again.settings?.concurrency).toBe(4)
+        expect(again.settings?.ioConcurrency).toBe(4)
 
         const history = yield* as(ada).listRunnerSettingsHistory(laptop)
 
@@ -213,7 +213,7 @@ contract('Runner settings on real PostgreSQL', () => {
           history.items.map(({ setting, from, to, source, actorType }) => ({ setting, from, to, source, actorType }))
         ).toEqual(
           expect.arrayContaining([
-            { setting: 'concurrency', from: 1, to: 4, source: 'environment', actorType: 'agent' },
+            { setting: 'ioConcurrency', from: 'auto', to: 4, source: 'environment', actorType: 'agent' },
             { setting: 'sandbox', from: 'srt', to: 'host', source: 'environment', actorType: 'agent' },
             { setting: 'checkHosts', from: [], to: ['registry.npmjs.org'], source: 'environment', actorType: 'agent' }
           ])
@@ -229,23 +229,23 @@ contract('Runner settings on real PostgreSQL', () => {
         const { ada, laptop } = yield* seedWorkspace
 
         const changed = yield* as(ada).updateRunnerSettings(laptop, {
-          concurrency: 3,
+          ioConcurrency: 3,
           sandbox: 'docker',
           dockerImage: pinned('agents')
         })
 
-        expect(changed.settings).toMatchObject({ concurrency: 3, sandbox: 'docker', dockerImage: pinned('agents') })
+        expect(changed.settings).toMatchObject({ ioConcurrency: 3, sandbox: 'docker', dockerImage: pinned('agents') })
 
         // Each setting nobody has set is still adopted from the environment.
         const read = yield* asRunner(laptop).heartbeatRunner(laptop, {
-          environmentSettings: { concurrency: 1, checkHosts: ['registry.npmjs.org'] },
+          environmentSettings: { ioConcurrency: 1, checkHosts: ['registry.npmjs.org'] },
           appliedSettings: applied
         })
 
-        expect(read.settings).toMatchObject({ concurrency: 3, checkHosts: ['registry.npmjs.org'] })
+        expect(read.settings).toMatchObject({ ioConcurrency: 3, checkHosts: ['registry.npmjs.org'] })
         expect(read.appliedSettings).toEqual(applied)
 
-        yield* as(ada).updateRunnerSettings(laptop, { concurrency: 2, dockerImage: null })
+        yield* as(ada).updateRunnerSettings(laptop, { ioConcurrency: 2, dockerImage: null })
 
         const history = yield* as(ada).listRunnerSettingsHistory(laptop)
 
@@ -274,7 +274,7 @@ contract('Runner settings on real PostgreSQL', () => {
         expect(recorded.slice(0, 2)).toEqual(
           expect.arrayContaining(
             byAda([
-              { setting: 'concurrency', from: 3, to: 2 },
+              { setting: 'ioConcurrency', from: 3, to: 2 },
               { setting: 'dockerImage', from: pinned('agents'), to: null }
             ])
           )
@@ -282,7 +282,7 @@ contract('Runner settings on real PostgreSQL', () => {
         expect(recorded.slice(2)).toEqual(
           expect.arrayContaining(
             byAda([
-              { setting: 'concurrency', from: 1, to: 3 },
+              { setting: 'ioConcurrency', from: 'auto', to: 3 },
               { setting: 'sandbox', from: 'srt', to: 'docker' },
               { setting: 'dockerImage', from: null, to: pinned('agents') }
             ])
@@ -294,41 +294,39 @@ contract('Runner settings on real PostgreSQL', () => {
       })
   )
 
-  it.effect('verification concurrency is set, recorded and read like concurrency, even above it', () =>
+  it.effect('compute concurrency is set, recorded and read like io concurrency, even above it', () =>
     Effect.gen(function* () {
       const { ada, laptop } = yield* seedWorkspace
 
-      const changed = yield* as(ada).updateRunnerSettings(laptop, { concurrency: 8, verificationConcurrency: 3 })
+      const changed = yield* as(ada).updateRunnerSettings(laptop, { ioConcurrency: 8, computeConcurrency: 3 })
 
-      expect(changed.settings).toMatchObject({ concurrency: 8, verificationConcurrency: 3 })
+      expect(changed.settings).toMatchObject({ ioConcurrency: 8, computeConcurrency: 3 })
 
       const read = yield* asRunner(laptop).heartbeatRunner(laptop, {
-        appliedSettings: { ...applied, concurrency: 8, verificationConcurrency: 3 }
+        appliedSettings: { ...applied, ioConcurrency: 8, computeConcurrency: 3 }
       })
 
-      expect(read.settings).toMatchObject({ concurrency: 8, verificationConcurrency: 3 })
-      expect(read.appliedSettings?.verificationConcurrency).toBe(3)
+      expect(read.settings).toMatchObject({ ioConcurrency: 8, computeConcurrency: 3 })
+      expect(read.appliedSettings?.computeConcurrency).toBe(3)
 
-      const above = yield* as(ada).updateRunnerSettings(laptop, { concurrency: 4, verificationConcurrency: 32 })
+      const above = yield* as(ada).updateRunnerSettings(laptop, { ioConcurrency: 4, computeConcurrency: 32 })
 
-      expect(above.settings).toMatchObject({ concurrency: 4, verificationConcurrency: 32 })
+      expect(above.settings).toMatchObject({ ioConcurrency: 4, computeConcurrency: 32 })
 
-      for (const verificationConcurrency of [0, -1, 2.5])
-        expect(
-          (yield* as(ada).updateRunnerSettings(laptop, { verificationConcurrency }).pipe(Effect.flip)).status
-        ).toBe(400)
-      expect((yield* as(ada).getRunner(laptop)).settings).toMatchObject({ concurrency: 4, verificationConcurrency: 32 })
+      for (const computeConcurrency of [0, -1, 2.5])
+        expect((yield* as(ada).updateRunnerSettings(laptop, { computeConcurrency }).pipe(Effect.flip)).status).toBe(400)
+      expect((yield* as(ada).getRunner(laptop)).settings).toMatchObject({ ioConcurrency: 4, computeConcurrency: 32 })
 
       const history = yield* as(ada).listRunnerSettingsHistory(laptop)
 
       expect(history.items.map(({ setting, from, to }) => ({ setting, from, to }))).toEqual(
-        expect.arrayContaining([{ setting: 'verificationConcurrency', from: 'auto', to: 3 }])
+        expect.arrayContaining([{ setting: 'computeConcurrency', from: 'auto', to: 3 }])
       )
     })
   )
 
   it.effect(
-    'Priority is set, recorded and read like concurrency, with the Priority the Runner applies and why not',
+    'Priority is set, recorded and read like io concurrency, with the Priority the Runner applies and why not',
     () =>
       Effect.gen(function* () {
         const { ada, laptop } = yield* seedWorkspace
@@ -445,63 +443,38 @@ contract('Runner settings on real PostgreSQL', () => {
       })
   )
 
-  it.effect('concurrency takes any whole number from 1 up, and verification concurrency auto or one', () =>
+  it.effect('io and compute concurrency each take auto or any whole number from 1 up', () =>
     Effect.gen(function* () {
       const { ada, laptop } = yield* seedWorkspace
 
-      const raised = yield* as(ada).updateRunnerSettings(laptop, { concurrency: 40, verificationConcurrency: 32 })
+      const raised = yield* as(ada).updateRunnerSettings(laptop, { ioConcurrency: 40, computeConcurrency: 32 })
 
-      expect(raised.settings).toMatchObject({ concurrency: 40, verificationConcurrency: 32 })
+      expect(raised.settings).toMatchObject({ ioConcurrency: 40, computeConcurrency: 32 })
 
-      for (const concurrency of [0, -1, 1.5]) {
-        const refused = yield* as(ada).updateRunnerSettings(laptop, { concurrency }).pipe(Effect.flip)
+      for (const ioConcurrency of [0, -1, 1.5]) {
+        const refused = yield* as(ada).updateRunnerSettings(laptop, { ioConcurrency }).pipe(Effect.flip)
 
         expect(refused.status).toBe(400)
       }
 
       expect((yield* as(ada).getRunner(laptop)).settings).toMatchObject({
-        concurrency: 40,
-        verificationConcurrency: 32
+        ioConcurrency: 40,
+        computeConcurrency: 32
       })
 
-      const automatic = yield* as(ada).updateRunnerSettings(laptop, { verificationConcurrency: 'auto' })
+      const automatic = yield* as(ada).updateRunnerSettings(laptop, { computeConcurrency: 'auto' })
 
-      expect(automatic.settings?.verificationConcurrency).toBe('auto')
+      expect(automatic.settings?.computeConcurrency).toBe('auto')
 
       const history = yield* as(ada).listRunnerSettingsHistory(laptop)
 
       expect(history.items.map(({ setting, from, to }) => ({ setting, from, to }))).toEqual(
         expect.arrayContaining([
-          { setting: 'concurrency', from: 1, to: 40 },
-          { setting: 'verificationConcurrency', from: 'auto', to: 32 },
-          { setting: 'verificationConcurrency', from: 32, to: 'auto' }
+          { setting: 'ioConcurrency', from: 'auto', to: 40 },
+          { setting: 'computeConcurrency', from: 'auto', to: 32 },
+          { setting: 'computeConcurrency', from: 32, to: 'auto' }
         ])
       )
-    })
-  )
-
-  it.effect('a Runner that does not say it reads auto gets 32 in its place, and concurrency no higher than 32', () =>
-    Effect.gen(function* () {
-      const { ada, laptop } = yield* seedWorkspace
-
-      yield* as(ada).updateRunnerSettings(laptop, { concurrency: 40 })
-
-      const older = yield* asRunner(laptop).heartbeatRunner(laptop, { version: '0.43.0' })
-      const unversioned = yield* asRunner(laptop).heartbeatRunner(laptop, {})
-
-      expect(older.settings).toMatchObject({ concurrency: 32, verificationConcurrency: 32 })
-      expect(unversioned.settings).toMatchObject({ concurrency: 32, verificationConcurrency: 32 })
-      expect((yield* as(ada).getRunner(laptop)).settings).toMatchObject({
-        concurrency: 40,
-        verificationConcurrency: 'auto'
-      })
-
-      const current = yield* asRunner(laptop).heartbeatRunner(laptop, {
-        version: '0.43.0-1-gdf97a0fdc',
-        readsAutoSettings: true
-      })
-
-      expect(current.settings).toMatchObject({ concurrency: 40, verificationConcurrency: 'auto' })
     })
   )
 
@@ -509,12 +482,12 @@ contract('Runner settings on real PostgreSQL', () => {
     Effect.gen(function* () {
       const { admin, carol, laptop, shared } = yield* seedWorkspace
 
-      expect((yield* as(carol).updateRunnerSettings(laptop, { concurrency: 2 }).pipe(Effect.flip)).status).toBe(403)
-      expect((yield* as(carol).updateRunnerSettings(shared, { concurrency: 2 }).pipe(Effect.flip)).status).toBe(403)
-      expect((yield* as(admin).updateRunnerSettings(laptop, { concurrency: 32 })).settings?.concurrency).toBe(32)
-      expect((yield* as(admin).updateRunnerSettings(laptop, { concurrency: 2 })).settings?.concurrency).toBe(2)
+      expect((yield* as(carol).updateRunnerSettings(laptop, { ioConcurrency: 2 }).pipe(Effect.flip)).status).toBe(403)
+      expect((yield* as(carol).updateRunnerSettings(shared, { ioConcurrency: 2 }).pipe(Effect.flip)).status).toBe(403)
+      expect((yield* as(admin).updateRunnerSettings(laptop, { ioConcurrency: 32 })).settings?.ioConcurrency).toBe(32)
+      expect((yield* as(admin).updateRunnerSettings(laptop, { ioConcurrency: 2 })).settings?.ioConcurrency).toBe(2)
       expect((yield* as(admin).updateRunnerSettings(shared, { sandbox: 'host' }).pipe(Effect.flip)).status).toBe(400)
-      expect((yield* as(admin).updateRunnerSettings(shared, { concurrency: 0 }).pipe(Effect.flip)).status).toBe(400)
+      expect((yield* as(admin).updateRunnerSettings(shared, { ioConcurrency: 0 }).pipe(Effect.flip)).status).toBe(400)
       expect(
         (yield* as(admin).updateRunnerSettings(shared, { dockerImage: 'agents:latest' }).pipe(Effect.flip)).status
       ).toBe(400)
@@ -527,9 +500,9 @@ contract('Runner settings on real PostgreSQL', () => {
       const { admin, shared } = yield* seedWorkspace
 
       for (const sandbox of ['host', 'srt'] as const)
-        yield* asRunner(shared).heartbeatRunner(shared, { environmentSettings: { sandbox, concurrency: 2 } })
+        yield* asRunner(shared).heartbeatRunner(shared, { environmentSettings: { sandbox, ioConcurrency: 2 } })
 
-      expect((yield* as(admin).getRunner(shared)).settings).toMatchObject({ sandbox: 'docker', concurrency: 2 })
+      expect((yield* as(admin).getRunner(shared)).settings).toMatchObject({ sandbox: 'docker', ioConcurrency: 2 })
     })
   )
 
@@ -537,10 +510,10 @@ contract('Runner settings on real PostgreSQL', () => {
     Effect.gen(function* () {
       const { ada, laptop } = yield* seedWorkspace
 
-      yield* as(ada).updateRunnerSettings(laptop, { concurrency: 1 })
-      yield* asRunner(laptop).heartbeatRunner(laptop, { environmentSettings: { concurrency: 4 } })
+      yield* as(ada).updateRunnerSettings(laptop, { ioConcurrency: 1 })
+      yield* asRunner(laptop).heartbeatRunner(laptop, { environmentSettings: { ioConcurrency: 4 } })
 
-      expect((yield* as(ada).getRunner(laptop)).settings?.concurrency).toBe(1)
+      expect((yield* as(ada).getRunner(laptop)).settings?.ioConcurrency).toBe(1)
     })
   )
 })

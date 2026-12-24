@@ -1112,6 +1112,7 @@ describe('ChangeRequestProviderService', () => {
         'review-1',
         githubPayload({ action: 'submitted', review: { state: 'changes_requested' } })
       )
+      yield* deliver('pull_request', 'dequeued-1', githubPayload({ action: 'dequeued', reason: 'CI_FAILURE' }))
 
       expect(
         ingresses.flatMap(ingress =>
@@ -1126,7 +1127,81 @@ describe('ChangeRequestProviderService', () => {
         ],
         ['change_request.approval', expect.objectContaining({ head, approved: false, state: 'changes_requested' })],
         ['change_request.mergeable', expect.objectContaining({ head })],
-        ['change_request.comment', expect.objectContaining({ head, state: 'changes_requested' })]
+        ['change_request.comment', expect.objectContaining({ head, state: 'changes_requested' })],
+        ['change_request.mergeable', expect.objectContaining({ mergeable: true })],
+        ['change_request.dequeued', expect.objectContaining({ changeRequestId: 'cr-1', reason: 'CI_FAILURE' })]
+      ])
+    })
+  )
+
+  it.effect.each([
+    {
+      provider: 'github' as const,
+      eventName: 'check_suite',
+      payload: {
+        action: 'completed',
+        repository: { id: 'repository-1', full_name: 'Acme/platform' },
+        check_suite: {
+          conclusion: 'failure',
+          head_branch: 'kitman/train/main',
+          head_sha: 'a'.repeat(40),
+          pull_requests: []
+        }
+      }
+    },
+    {
+      provider: 'gitlab' as const,
+      eventName: 'Pipeline Hook',
+      payload: {
+        object_kind: 'pipeline',
+        project: { id: 1, path_with_namespace: 'Acme/platform' },
+        object_attributes: { status: 'failed', ref: 'kitman/train/main', sha: 'a'.repeat(40), tag: false }
+      }
+    }
+  ])('says a $provider pipeline ended on a branch with no ChangeRequest', ({ provider, eventName, payload }) =>
+    Effect.gen(function* () {
+      const ingresses: TriggerIngress[] = []
+
+      const service = yield* Effect.promise(() =>
+        createService({
+          db: createDb({
+            integration: integrationRow({ provider }),
+            repoBindings: [repoBindingRow({ provider })]
+          }),
+          ...(provider === 'github' ? { decryptedCredentials: { webhookSecret: 'github-webhook-secret' } } : undefined),
+          ingresses
+        })
+      )
+
+      const deliver = (sent: JsonObject) => {
+        const body = webhookBody(sent)
+
+        return service.receiveWebhook({
+          workspaceId: 'ws-1',
+          provider,
+          headers: {
+            ...(provider === 'github' ? githubHeaders(body) : gitlabHeaders()),
+            eventName,
+            deliveryId: 'delivery-1'
+          },
+          ...body
+        })
+      }
+
+      yield* deliver(payload)
+      yield* deliver({ ...payload, check_suite: { conclusion: null, status: 'in_progress' }, object_attributes: {} })
+
+      expect(ingresses.map(ingress => [ingress.event.eventType, ingress.event.payload.data])).toEqual([
+        [
+          'branch.pipeline',
+          {
+            repository: repoBindingRow().id,
+            branch: 'kitman/train/main',
+            head: 'a'.repeat(40),
+            status: 'failed',
+            passed: false
+          }
+        ]
       ])
     })
   )

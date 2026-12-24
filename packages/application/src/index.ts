@@ -58,6 +58,8 @@ export * from './review-recipient'
 
 export * from './transcript.store'
 
+export { releaseDrained } from './release-drained'
+
 export { ReleaseTriggers, ReleaseTriggersLive, resolveReleaseTriggerIn } from './release-trigger'
 
 export * from './release-records'
@@ -93,7 +95,7 @@ export * from './review-queue'
 
 export * from './run-displays'
 
-export { agentWorkClaimable, attachedToWorkspace, attachedWork } from './runner-eligibility'
+export { agentWorkClaimable, attachedToWorkspace, attachedWork, runsBesideSlots } from './runner-eligibility'
 
 export { drainWaits, onlineRunnersOf, runsHeldBy, type OnlineRunner } from './runner-fit'
 

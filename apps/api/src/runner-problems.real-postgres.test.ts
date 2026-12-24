@@ -241,7 +241,7 @@ const onlineOn = (runnerId: string, workspaceId: string, version: string) =>
         status: 'active',
         healthStatus: 'healthy',
         drainState: 'accepting',
-        capacityJson: { maxConcurrentRuns: 1 },
+        capacityJson: { ioConcurrency: 1, computeConcurrency: 1 },
         lastHeartbeatAt: now,
         createdAt: now,
         updatedAt: now
@@ -372,6 +372,58 @@ contract('Runner Problems on real PostgreSQL', () => {
       })
   )
 
+  it.effect("keeps one replica's Problem open through another replica's heartbeats, and tells the owner once", () =>
+    Effect.gen(function* () {
+      const { workspaceId, ada, laptop } = yield* seedWorkspace
+      yield* onlineOn(laptop, workspaceId, '0.138.0')
+      const stalled = `${laptop}-replica`
+      const healthy = `${laptop}-replica-2`
+
+      yield* inApp(
+        Effect.flatMap(KitmanDb, db =>
+          db.insert(runnerReplicas).values({
+            id: healthy,
+            workspaceId,
+            runnerId: laptop,
+            name: healthy,
+            status: 'active',
+            healthStatus: 'healthy',
+            drainState: 'accepting',
+            capacityJson: { ioConcurrency: 1, computeConcurrency: 1 },
+            lastHeartbeatAt: toDate(wallClockMillis()),
+            createdAt: toDate(wallClockMillis()),
+            updatedAt: toDate(wallClockMillis())
+          })
+        )
+      )
+
+      const claimsStalled: RunnerProblemReport = {
+        code: 'claims_stalled',
+        message:
+          'Work waits for this Runner and it has a free slot, but none of its claims for it has been answered for 3 minutes.',
+        fix: 'Restart the Runner. If it happens again, report it with the Runner’s log.',
+        runnerReplicaId: stalled
+      }
+
+      yield* asRunner(laptop).heartbeatRunner(laptop, { runnerReplicaId: stalled, problems: [claimsStalled] })
+      const opened = (yield* listed(ada, workspaceId, laptop))?.state
+
+      yield* asRunner(laptop).heartbeatRunner(laptop, { runnerReplicaId: healthy, problems: [] })
+      yield* asRunner(laptop).heartbeatRunner(laptop, { runnerReplicaId: stalled, problems: [claimsStalled] })
+
+      expect((yield* listed(ada, workspaceId, laptop))?.state).toEqual(opened)
+      expect(opened).toMatchObject({
+        kind: 'needs_attention',
+        problems: [{ code: 'claims_stalled', runnerReplicaId: stalled }]
+      })
+      expect(yield* runnerProblemNotifications(laptop)).toHaveLength(1)
+
+      yield* asRunner(laptop).heartbeatRunner(laptop, { runnerReplicaId: stalled, problems: [] })
+
+      expect((yield* listed(ada, workspaceId, laptop))?.state).toEqual({ kind: 'online' })
+    })
+  )
+
   it.effect('removing a personal Runner tells its owner once, with the fix for the machine it ran on', () =>
     Effect.gen(function* () {
       const { ada, laptop } = yield* seedWorkspace
@@ -466,6 +518,7 @@ contract('Runner Problems on real PostgreSQL', () => {
           asRunner(laptop).claimRunnerWorkUnit(laptop, {
             runnerReplicaId: `${laptop}-replica`,
             capacitySlot: 'slot-1',
+            pool: 'compute',
             idempotencyKey: createId()
           })
 

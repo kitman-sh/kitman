@@ -5,7 +5,7 @@ import { isJsonObject, isString, type JsonObject, type JsonValue } from '@kitman
 import { withCommentMarker } from 'forges/helpers'
 import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
-import { behindOn, mergeOn } from '../services/forge-writes.service'
+import { behindOn, enqueueOn, mergeOn, mergeQueueOn } from '../services/forge-writes.service'
 import { ForgeClient } from './client'
 import { DeliveryForge } from './forge'
 import { forgeProvider } from './provider'
@@ -620,6 +620,69 @@ describe('DeliveryForge on GitHub', () => {
         yield* forge.hasRequestedReviewers({ ...pinned, reviewers: ['reviewer-one'], teamReviewers: ['platform'] })
       ).toBe(true)
       expect(yield* forge.isQueued(pinned)).toBe(true)
+    })
+  )
+
+  /** A repository whose `main` lands through a merge queue unless `queue` is null; `enqueue` answers the mutation. */
+  const queueing = (state: {
+    queue: { readonly id: string } | null
+    entry: { readonly id: string } | null
+    readonly enqueue?: () => Answer
+  }) =>
+    github(request => {
+      if (ends(request, '/pulls/7')) return pullRequest({ node_id: 'PR_node_7' })
+
+      if (!ends(request, '/graphql')) return undefined
+      const query = text(request.body.query)
+
+      if (query.includes('enqueuePullRequest')) {
+        const answered = state.enqueue?.()
+
+        if (answered !== undefined) return answered
+        state.entry = { id: 'MQE_1' }
+
+        return { data: { enqueuePullRequest: { mergeQueueEntry: state.entry } } }
+      }
+
+      if (query.includes('mergeQueue(branch')) return { data: { repository: { mergeQueue: state.queue } } }
+
+      return { data: { node: { id: 'PR_node_7', mergeQueueEntry: state.entry } } }
+    })
+
+  const enqueues = (sent: readonly Sent[]) =>
+    sent.filter(request => text(request.body.query).includes('enqueuePullRequest')).length
+
+  it.effect('puts a pull request in the merge queue of its target once, at the head that was checked', () =>
+    Effect.gen(function* () {
+      const { forge, sent } = queueing({ queue: { id: 'MQ_1' }, entry: null })
+
+      expect(yield* mergeQueueOn(forge, '7')).toEqual({ available: true, queued: false })
+      expect(yield* enqueueOn(forge, '7', B)).toEqual({ status: 'queued' })
+      expect(yield* enqueueOn(forge, '7', B)).toEqual({ status: 'queued' })
+      expect(enqueues(sent)).toBe(1)
+      expect(yield* mergeQueueOn(forge, '7')).toEqual({ available: true, queued: true })
+    })
+  )
+
+  it.effect('queues no head but the checked one, and reads a target without a merge queue as having none', () =>
+    Effect.gen(function* () {
+      const { forge, sent } = queueing({ queue: null, entry: null })
+
+      expect(yield* mergeQueueOn(forge, '7')).toEqual({ available: false, queued: false })
+      expect(yield* enqueueOn(forge, '7', 'f'.repeat(40))).toEqual({ status: 'moved', head: B })
+      expect(enqueues(sent)).toBe(0)
+    })
+  )
+
+  it.effect('says the merge queue refused a pull request GitHub would not take', () =>
+    Effect.gen(function* () {
+      const { forge } = queueing({
+        queue: { id: 'MQ_1' },
+        entry: null,
+        enqueue: () => ({ data: null, errors: [{ type: 'UNPROCESSABLE', message: 'Required checks are pending' }] })
+      })
+
+      expect(yield* enqueueOn(forge, '7', B)).toMatchObject({ status: 'refused' })
     })
   )
 
@@ -1238,6 +1301,48 @@ describe('DeliveryForge on GitHub', () => {
         'RELEASE_CONFLICT'
       )
     })
+  )
+
+  it.effect(
+    'reads a GitHub tag made outside Kitman, carrying its release title, notes and prerelease mark regardless of tag name',
+    () =>
+      Effect.gen(function* () {
+        const { forge, sent } = github(request => {
+          if (request.method === 'GET' && ends(request, '/git/ref/tags/v1.4.0'))
+            return { ref: 'refs/tags/v1.4.0', object: { type: 'commit', sha: A } }
+
+          if (request.method === 'GET' && ends(request, '/git/ref/tags/v1.3.0'))
+            return { ref: 'refs/tags/v1.3.0', object: { type: 'tag', sha: 'c'.repeat(40) } }
+
+          if (request.method === 'GET' && ends(request, `/git/tags/${'c'.repeat(40)}`))
+            return { sha: 'c'.repeat(40), object: { type: 'commit', sha: B } }
+
+          if (request.method === 'GET' && ends(request, '/releases/tags/v1.4.0'))
+            return {
+              id: 77,
+              tag_name: 'v1.4.0',
+              name: 'Preview 1.4.0',
+              body: '- Preview notes',
+              draft: false,
+              prerelease: true,
+              target_commitish: 'main',
+              html_url: 'https://github.example/group/kitman/releases/tag/v1.4.0'
+            }
+
+          return response({ message: 'Not Found' }, 404)
+        })
+
+        expect(yield* forge.readTagged({ tag: 'v1.4.0' })).toEqual({
+          revision: A,
+          url: 'https://github.example/group/kitman/releases/tag/v1.4.0',
+          title: 'Preview 1.4.0',
+          notes: '- Preview notes',
+          prerelease: true
+        })
+        expect(yield* forge.readTagged({ tag: 'v1.3.0' })).toEqual({ revision: B })
+        expect(yield* forge.readTagged({ tag: 'v9.9.9' })).toBeNull()
+        expect(sent.filter(request => request.method !== 'GET')).toEqual([])
+      })
   )
 
   it.effect('opens a Run’s pull request with its marker, finds it by the marker, and rewrites it', () =>

@@ -3,11 +3,13 @@ import {
   journalSuccess,
   safeFailureSummary,
   type ClaimHolder,
+  type ClaimOffer,
   type ClaimResult,
   type ResourceClaim,
   type ResourceHold,
   resourceNameOf
 } from '@kitman/core'
+import type { JsonValue } from '@kitman/core/runtime-type'
 import { currentDate } from '@kitman/core/time'
 import {
   auditEvents,
@@ -45,8 +47,15 @@ export interface ClaimsStore {
       readonly resource: string
       readonly takeOver: boolean
       readonly changeRequestId?: string
+      /** Shown to the Run holding the resource while this one waits. */
+      readonly offer?: JsonValue
     }
   ) => Effect.Effect<void, Error>
+  /**
+   * The Runs waiting for a resource the Run holds, in the order it would be granted to them. It leaves out those a
+   * person's hold keeps waiting, and those of a private Team the Run is not in. Refused unless the Run holds it.
+   */
+  readonly claimOffers: (lease: ProgramLease, resource: string) => Effect.Effect<readonly ClaimOffer[], Error>
   /**
    * Ends the Run's claims on `resource`, and frees it for the oldest waiting Run once no claim of the Run's on it is
    * left. Sent again, it does nothing.
@@ -59,6 +68,8 @@ export interface ClaimsStore {
       readonly resource: string
       /** The claims it ends, dropping one still queued; all of the Run's on `resource` when left out. */
       readonly claims?: readonly string[]
+      /** Given to the Run it is granted to next, as `handed`; dropped when none waits. */
+      readonly hand?: JsonValue
     }
   ) => Effect.Effect<void, Error>
   /**
@@ -326,7 +337,7 @@ const grantOwnWaits = (tx: Transaction, workspaceId: string, resource: string, r
   })
 
 /** Grants a free resource to the oldest Run waiting for it that a person holding it, if any, let through. */
-const grantNext = (tx: Transaction, workspaceId: string, resource: string, now: Date) =>
+const grantNext = (tx: Transaction, workspaceId: string, resource: string, now: Date, handed?: JsonValue) =>
   Effect.gen(function* () {
     const [hold] = yield* tx.select().from(resourceHolds).where(holdWhere(workspaceId, resource))
 
@@ -340,7 +351,12 @@ const grantNext = (tx: Transaction, workspaceId: string, resource: string, now: 
         .returning({ runId: resourceClaims.runId })
 
       if (granted.length === 0) return
-      yield* settleWait(tx, next.wait, { status: 'granted', resource }, now)
+      yield* settleWait(
+        tx,
+        next.wait,
+        { status: 'granted', resource, ...(handed === undefined ? undefined : { handed }) },
+        now
+      )
 
       return yield* grantOwnWaits(tx, workspaceId, resource, next.run.id, now)
     }
@@ -488,6 +504,7 @@ export const claimsStore = ({ db }: StoreContext): ClaimsStore => ({
             resource: claim.resource,
             ...(changeRequestId === undefined ? undefined : { changeRequestId }),
             takeOver: claim.takeOver,
+            ...(claim.offer === undefined ? undefined : { offerJson: claim.offer }),
             startedAt: now
           })
           .onConflictDoNothing()
@@ -616,7 +633,55 @@ export const claimsStore = ({ db }: StoreContext): ClaimsStore => ({
           )
           .returning({ resource: resourceClaims.resource })
 
-        if (released.length > 0) yield* grantNext(tx, run.workspaceId, release.resource, now)
+        if (released.length > 0) yield* grantNext(tx, run.workspaceId, release.resource, now, release.hand)
+      })
+    ),
+  claimOffers: (lease, resource) =>
+    db.transaction(tx =>
+      Effect.gen(function* () {
+        const run = yield* requireGranted(tx, lease, 'claim')
+
+        const [held] = yield* tx
+          .select({ runId: resourceClaims.runId })
+          .from(resourceClaims)
+          .where(
+            and(
+              eq(resourceClaims.workspaceId, run.workspaceId),
+              eq(resourceClaims.resource, resource),
+              eq(resourceClaims.runId, run.id)
+            )
+          )
+
+        if (held === undefined)
+          return yield* new ApplicationError('step_refused', `Only the Run holding ${resource} may read who waits`)
+
+        const [hold] = yield* tx.select().from(resourceHolds).where(holdWhere(run.workspaceId, resource))
+        const waits = yield* openWaits(tx, run.workspaceId, resource)
+
+        const seen = yield* tx
+          .select({ id: teams.id })
+          .from(teams)
+          .where(and(eq(teams.organizationId, run.workspaceId), eq(teams.visibility, 'workspace')))
+
+        const visible = new Set([...seen.map(team => team.id), run.teamId])
+
+        // A Run may queue two claims of one resource; it is granted both at once, so it is one place in the line.
+        return [
+          ...new Map(
+            waits
+              .filter(({ run: waiting }) => waiting.teamId === null || visible.has(waiting.teamId))
+              .filter(({ wait }) => letThroughBy(hold, wait.changeRequestId))
+              .toReversed()
+              .map(({ wait }) => [
+                wait.runId,
+                {
+                  runId: wait.runId,
+                  ...(wait.changeRequestId === null ? undefined : { changeRequestId: wait.changeRequestId }),
+                  ...(wait.offerJson === null ? undefined : { offer: wait.offerJson })
+                } satisfies ClaimOffer
+              ])
+          ).values()
+        ].toReversed()
       })
     ),
   listClaims: (workspaceId, hiddenTeamIds = new Set()) =>

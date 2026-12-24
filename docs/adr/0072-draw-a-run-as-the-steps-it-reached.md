@@ -20,7 +20,7 @@ Today the Run page shows one flat timeline that mixes RunEvents, Activities, age
 - **Lines show dependencies only where Kitman knows them.** Between a Plan Run's Child Runs they come from the TaskDependency between their Tasks. Everywhere else the columns' order is the only line.
 - **Retrying a failed Step resumes its Run.** Resume already gives each failed or stopped Step a new attempt and keeps finished Steps. A Step that finished is never re-run alone, because replay depends on its recorded result. Stop is per Run.
 - **One display state per Run is computed by the server**, so the Inbox, lists and the Run page agree:
-  - queued: admitted, with no Runner holding it yet;
+  - queued: admitted, with no Runner holding it yet, or waiting on Child Runs while neither it nor any Run below it waits for more than a Runner slot (KIT-1217);
   - running;
   - needs you: an open Question;
   - blocked: no eligible Runner;

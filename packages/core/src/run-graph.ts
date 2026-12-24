@@ -44,7 +44,12 @@ export type RunGraphStep =
       readonly passed?: boolean
     })
   | (Reached & { readonly kind: 'question'; readonly question?: Question['status'] })
-  | (Reached & { readonly kind: 'child'; readonly child?: RunGraphNode['child'] })
+  | (Reached & {
+      readonly kind: 'child'
+      readonly child?: RunGraphNode['child']
+      /** The Child Run waits for nothing but a Runner slot. */
+      readonly waitsOnlyForSlot?: boolean
+    })
   | (Reached & { readonly kind: 'wait' })
   | {
       readonly kind: 'activity'
@@ -110,6 +115,9 @@ const verificationState = (verification: ReachedVerification, passed?: boolean):
       return 'stopped'
   }
 }
+
+const childState = ({ child, waitsOnlyForSlot }: Extract<RunGraphStep, { kind: 'child' }>) =>
+  child?.display.state === 'running' && waitsOnlyForSlot === true ? 'queued' : child?.display.state
 
 /** A launch that settles itself resolves before it is recorded. */
 const endOf = (startedAt: string, at: string | undefined) =>
@@ -227,7 +235,7 @@ const nodeOf = (run: Pick<Run, 'status'>, step: RunGraphStep): RunGraphNode => {
     case 'child':
       return {
         ...base,
-        status: stopped ?? step.child?.display.state ?? ended?.state ?? 'queued',
+        status: stopped ?? childState(step) ?? ended?.state ?? 'queued',
         attempts: [],
         ...(step.child === undefined ? undefined : { child: step.child })
       }

@@ -23,6 +23,8 @@ import {
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
 import { decisionNeeded, type QuestionsPolicy } from '@kitman/core/needs-decision'
 import type { WorkDomain } from '@kitman/core'
+import type { ResourceClass } from '@kitman/core/resource-class'
+import type { VerifyTier } from '@kitman/core/work-unit'
 import { agentRoundName, refusedRoundName } from '@kitman/core/agent-round'
 import { retriedChildStep, retriesFollowed } from '@kitman/core/run-journal'
 import type { MeasurePlan } from '@kitman/core/work-unit'
@@ -223,6 +225,8 @@ export type AgentWorkLaunch = Launch & {
   readonly questions?: QuestionsPolicy
   /** Explicit work domain override for dynamic model routing. */
   readonly domain?: WorkDomain
+  /** `io` when left out. */
+  readonly resourceClass?: ResourceClass
 }
 
 /** A merged ChangeRequest whose change an `applyChange` Step applies, or with `revert` takes back out. */
@@ -263,16 +267,22 @@ export type QuestionLaunch = Launch &
 export type VerificationLaunch = Launch & {
   /** The Run's head when left out. */
   readonly revision?: string
+  /** Another repository of the Workspace to check `revision` in; the Run's when left out. */
+  readonly repoBindingId?: string
   /** Approved verifications by name; all of them when left out. */
   readonly checks?: readonly string[]
+  /** The tier to run when no checks are named; every check when left out. */
+  readonly tier?: VerifyTier
   /** Run in place of approved checks when the repository has none approved, labelled as suggested. */
   readonly suggested?: readonly SuggestedVerification[]
   /** Run besides the approved checks, labelled as suggested, such as the test that reproduces a bug. */
   readonly extra?: readonly SuggestedVerification[]
   /** Runs a check again whose evidence at the tree failed, rather than reusing that failure; passed evidence is still reused. */
   readonly rerunFailed?: boolean
-  /** Runs with no other Verification beside it on its Runner process. */
-  readonly isolated?: boolean
+  /** Takes a pipeline that passed on the tree lately as proof of its checks, save those that read the target. */
+  readonly reuseProof?: boolean
+  /** `compute` when left out; a resolve, versions, compare or train only does git work, and is always `io`. */
+  readonly resourceClass?: ResourceClass
   /** Benchmarks the revision against `base` (the Run's base branch head when left out) in place of checks. */
   readonly measure?: MeasureLaunch
   /** Resolves revisions to the commits they name now, in place of checks. */
@@ -283,6 +293,8 @@ export type VerificationLaunch = Launch & {
   readonly versions?: VersionsLaunch
   /** Compares two revisions' histories, in place of checks. */
   readonly compare?: CompareLaunch
+  /** Merges heads onto their target and pushes them as one train branch, in place of checks. */
+  readonly train?: TrainLaunch
   /** Runs one of the repository's approved commands, in place of checks. */
   readonly command?: CommandLaunch
 }
@@ -301,6 +313,13 @@ export type CommandLaunch = {
 export type ResolveLaunch = { readonly revisions: readonly string[] }
 
 export type CompareLaunch = { readonly base: string; readonly head: string }
+
+/** `branch` starts with `kitman/train/`; what it held is replaced. */
+export type TrainLaunch = {
+  readonly branch: string
+  readonly target: string
+  readonly heads: readonly string[]
+}
 
 export type DeployLaunch = { readonly tag: string; readonly previousTag?: string }
 
@@ -328,6 +347,10 @@ export type ClaimLaunch = Launch & {
   readonly deferredName?: string
   /** The claim Steps a let-go ends. */
   readonly claims?: readonly string[]
+  /** What a claim shows the Run holding the resource. */
+  readonly offer?: Schema.Json
+  /** What a let-go gives the Run granted the resource next. */
+  readonly hand?: Schema.Json
 }
 
 export type ChildLaunch = Launch & {
@@ -572,7 +595,32 @@ type AgentWork<Out> = {
   readonly questions?: QuestionsPolicy
   /** Explicit work domain override for dynamic model routing. */
   readonly domain?: WorkDomain
+  /**
+   * `compute` for a Step whose agent keeps the CPU busy itself, or `exclusive` for one that must not share it, such as a
+   * benchmark; `io` when left out, since an agent mostly waits on its model.
+   */
+  readonly resourceClass?: ResourceClass
 }
+
+/** The `resourceClass` of the defined Step or Loop the current Step runs inside, for a Step that declares none. */
+const EnclosingResourceClass = Context.Reference<ResourceClass | undefined>(
+  '@kitman-sh/sdk/loop/EnclosingResourceClass',
+  { defaultValue: () => undefined }
+)
+
+/** Runs `effect` with `resourceClass` for each Step in it that declares none; as it is when undefined. */
+export const inResourceClass =
+  (resourceClass: ResourceClass | undefined) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    resourceClass === undefined ? effect : Effect.provideService(effect, EnclosingResourceClass, resourceClass)
+
+/** What a Step sends of its resource class: its own, else the one it runs inside; nothing leaves Kitman's default. */
+export const resourceClassSent = (own?: ResourceClass) =>
+  Effect.map(EnclosingResourceClass, enclosing => {
+    const resourceClass = own ?? enclosing
+
+    return resourceClass === undefined ? {} : { resourceClass }
+  })
 
 /** Set by `askingNobody`: every agent Step and Question inside refuses Questions. */
 export const AskingNobody = Context.Reference<boolean>('@kitman-sh/sdk/loop/AskingNobody', {
@@ -617,6 +665,7 @@ const submittedBy = <Out>(step: string, deferred: ReturnType<typeof agentDeferre
     )
 
     const questions = yield* questionsPolicy(options.questions)
+    const inClass = yield* resourceClassSent(options.resourceClass)
 
     yield* launch(
       deferred,
@@ -637,6 +686,7 @@ const submittedBy = <Out>(step: string, deferred: ReturnType<typeof agentDeferre
           ...(options.applyChange === undefined ? undefined : { applyChange: options.applyChange }),
           ...(questions === undefined ? undefined : { questions }),
           ...(options.domain === undefined ? undefined : { domain: options.domain }),
+          ...inClass,
           token
         }),
       step
@@ -1233,7 +1283,15 @@ export const verify = (
   name: string,
   request: {
     readonly revision?: string
+    /** Another repository of the Workspace to run them in, at `revision`, which it then needs; the Run's when left out. */
+    readonly repoBindingId?: string
     readonly checks?: readonly string[]
+    /**
+     * Which checks to run when `checks` names none. `inner`: those that run in every round, each only on what the change
+     * affects when it says how, and never the pipeline. `gate`: those that run once before the change lands. `all`, the
+     * default: every one, each whole.
+     */
+    readonly tier?: VerifyTier
     /**
      * Checks to run, labelled as suggested, when the repository has no approved ones, so a repository nobody has set
      * up still gets evidence; ignored once any check is approved.
@@ -1247,27 +1305,42 @@ export const verify = (
     /** Runs a check again whose evidence at the tree failed, rather than reusing that failure; passed evidence is still reused. */
     readonly rerunFailed?: boolean
     /**
-     * Runs with no other Verification beside it on its Runner process, which waits for those running to end first: a
-     * check that fails only beside others failed on their contention.
+     * When `checks` names none, a pipeline that passed on this tree in the last 24 hours, the forge's or the pipeline
+     * checks a Runner ran, proves the repository's checks, so only those that read the target run, unless they passed
+     * against its head as it is now. The result's `proof` names the pipeline. For a gate over a tree that has landed.
+     */
+    readonly reuseProof?: boolean
+    /**
+     * `exclusive`: it runs with no other compute work beside it on its Runner process, which waits for what is running
+     * to end first. A check that fails only beside others failed on their contention.
      */
     readonly isolated?: boolean
+    /** What the checks mostly use; `exclusive` when `isolated`, else `compute`, when left out. */
+    readonly resourceClass?: ResourceClass
   }
 ) =>
   takeStep(name, 'verify', 'verify', name =>
     Effect.gen(function* () {
       const deferred = verifyDeferred(name)
 
+      const inClass = yield* resourceClassSent(
+        request.resourceClass ?? (request.isolated === true ? 'exclusive' : undefined)
+      )
+
       yield* launch(deferred, (host, token) =>
         host.startVerification({
           step: name,
           ...(request.revision === undefined ? undefined : { revision: request.revision }),
+          ...(request.repoBindingId === undefined ? undefined : { repoBindingId: request.repoBindingId }),
           ...(request.checks === undefined ? undefined : { checks: request.checks }),
+          ...(request.tier === undefined ? undefined : { tier: request.tier }),
           ...(request.suggested === undefined || request.suggested.length === 0
             ? undefined
             : { suggested: request.suggested }),
           ...(request.extra === undefined || request.extra.length === 0 ? undefined : { extra: request.extra }),
           ...(request.rerunFailed === true ? { rerunFailed: true } : undefined),
-          ...(request.isolated === true ? { isolated: true } : undefined),
+          ...(request.reuseProof === true ? { reuseProof: true } : undefined),
+          ...inClass,
           token
         })
       )

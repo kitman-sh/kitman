@@ -12,7 +12,6 @@ docker compose up -d --build
 
 starts Postgres, the API at `http://localhost:3002` and the web at `http://localhost:3010` for development. Sign-in needs a GitHub OAuth App or a GitLab OAuth application of your own: register one as [Sign-in and one-click forges](docs/operations/forge-apps.md) describes and set its variables (listed in [`.env.example`](.env.example)) on the `api` service.
 
-
 ## Repository
 
 | Path | What it holds |

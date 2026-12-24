@@ -395,7 +395,8 @@ describe('DeliveryForge on GitLab', () => {
    * onto `main`'s head. `moves` sibling merges land on `main` right after each rebase; `rewritten` rebases a head
    * someone else pushed in the meantime, and `amended` one with other changes under the same message and author.
    * `lag` is how many looks GitLab is still rebasing for, and `stuck` the merge status it keeps once rebased.
-   * `rebased` has it rebased onto `main` already, as a person or an earlier attempt left it.
+   * `rebased` has it rebased onto `main` already, as a person or an earlier attempt left it. `fails` has GitLab give up
+   * each rebase, finding a conflict with `main` too or none, and `synced` has its head merge its target in.
    */
   const behind = (
     options: {
@@ -409,10 +410,20 @@ describe('DeliveryForge on GitLab', () => {
       readonly stuck?: string
       readonly title?: string
       readonly rebased?: boolean
+      readonly fails?: 'conflicting' | 'clean'
+      readonly synced?: boolean
     } = {}
   ) => {
+    let failed = false
+
     const opened = (fields: JsonObject) =>
-      mergeRequest({ ...fields, ...(options.title === undefined ? undefined : { title: options.title }) })
+      mergeRequest({
+        ...fields,
+        ...(options.title === undefined ? undefined : { title: options.title }),
+        ...(failed
+          ? { merge_error: 'Rebase failed: Rebase locally, resolve all conflicts, then push the branch.' }
+          : undefined)
+      })
 
     const sha = (prefix: string, n: number) => `${prefix}${n}`.padEnd(40, '0')
 
@@ -426,7 +437,7 @@ describe('DeliveryForge on GitLab', () => {
 
     const commit = (id: string, parent: string) => ({
       id,
-      parent_ids: [parent],
+      parent_ids: options.synced === true && id === B ? [parent, D] : [parent],
       message: id === head && options.rewritten === true && rebases > 0 ? 'Someone else' : 'Task change',
       author_name: 'Kitman',
       author_email: 'kitman@example.test',
@@ -435,6 +446,12 @@ describe('DeliveryForge on GitLab', () => {
 
     return (request: Sent) => {
       if (at(request, '/merge_requests/7/rebase')) {
+        if (options.fails !== undefined) {
+          failed = true
+
+          return { rebase_in_progress: true }
+        }
+
         rebases++
         head = sha('c', rebases)
         base = main
@@ -513,7 +530,7 @@ describe('DeliveryForge on GitLab', () => {
                   : base === main && rebases > 0
                     ? (options.stuck ?? 'mergeable')
                     : 'need_rebase',
-              has_conflicts: options.conflicts === true
+              has_conflicts: options.conflicts === true || (failed && options.fails === 'conflicting')
             })
           : undefined)
       )
@@ -818,6 +835,61 @@ describe('DeliveryForge on GitLab', () => {
         })
     )
 
+    /**
+     * A merge request level with `main` that GitLab merges as `C` and still answers the merge call with `status`, as it
+     * did for two ticket merges into one integration branch at once; `lands` false refuses without merging.
+     */
+    const landedThenRefused = (status: number, lands = true) => {
+      let merged = false
+
+      return (request: Sent) => {
+        if (at(request, '/merge_requests/7/merge') || at(request, '/merge_requests/7/rebase')) {
+          merged ||= lands && request.url.pathname.endsWith('/merge')
+
+          return response({ message: `${status} Refused` }, status)
+        }
+
+        if (at(request, ''))
+          return { id: 42, path_with_namespace: 'group/kitman', merge_method: 'merge', squash_option: 'never' }
+
+        return (
+          branches({ main: merged ? C : A })(request) ??
+          (at(request, '/merge_requests/7')
+            ? mergeRequest(
+                merged
+                  ? { ...unmarked, state: 'merged', merge_commit_sha: C, detailed_merge_status: 'not_open' }
+                  : { ...unmarked, detailed_merge_status: lands ? 'mergeable' : 'conflict', has_conflicts: !lands }
+              )
+            : undefined)
+        )
+      }
+    }
+
+    // KIT-1060
+    it.live('takes a merge GitLab made and then refused with 403 or 405 as merged, rebasing or not', () =>
+      Effect.gen(function* () {
+        for (const status of [403, 405])
+          for (const rebase of [false, true]) {
+            const { forge, sent } = gitlab(landedThenRefused(status))
+
+            expect(yield* mergeOn(forge, '7', B, rebase, { pause: 0, attempts: 3 })).toEqual({
+              status: 'merged',
+              revision: C
+            })
+            expect(puts(sent).filter(path => path.endsWith('/merge'))).toHaveLength(1)
+          }
+      })
+    )
+
+    it.live('still hands a merge GitLab refused with 405 and did not make back as a conflict', () =>
+      Effect.gen(function* () {
+        expect(yield* mergeOn(gitlab(landedThenRefused(405, false)).forge, '7', B, false, { pause: 0 })).toEqual({
+          status: 'conflict',
+          reason: 'conflicts'
+        })
+      })
+    )
+
     it.live('merges a ticket a person rebased before the Run resumed, once it is the checked head replayed', () =>
       Effect.gen(function* () {
         const { forge, sent } = gitlab(behind({ ...unmarked, rebased: true }))
@@ -885,6 +957,31 @@ describe('DeliveryForge on GitLab', () => {
 
         expect(yield* mergeOn(forge, '7', B, true, { pause: 0 })).toEqual({ status: 'conflict', reason: 'conflicts' })
       })
+    )
+
+    it.live('stops at a rebase GitLab gives up, and says whether the ChangeRequest conflicts or is only behind', () =>
+      Effect.gen(function* () {
+        for (const [fails, reason] of [
+          ['clean', 'behind'],
+          ['conflicting', 'conflicts']
+        ] as const) {
+          const { forge, sent } = gitlab(behind({ ...unmarked, fails }))
+
+          expect(yield* mergeOn(forge, '7', B, true, { pause: 0 })).toEqual({ status: 'conflict', reason })
+          expect(puts(sent)).toEqual(['/merge_requests/7/rebase'])
+        }
+      })
+    )
+
+    it.live(
+      'leaves a ChangeRequest that merged its target in unrebased, as a rebase drops what that merge settled',
+      () =>
+        Effect.gen(function* () {
+          const { forge, sent } = gitlab(behind({ ...unmarked, synced: true }))
+
+          expect(yield* mergeOn(forge, '7', B, true, { pause: 0 })).toEqual({ status: 'conflict', reason: 'behind' })
+          expect(puts(sent)).toEqual([])
+        })
     )
 
     it.live('fails a merge GitLab never answers completely, without merging it', () =>
@@ -1109,6 +1206,48 @@ describe('DeliveryForge on GitLab', () => {
       )
       expect(posted).toEqual([])
       expect(yield* forge.publishRelease({ ...release, tag: 'v1.4.0', sha: A })).toMatchObject({ revision: A })
+    })
+  )
+
+  it.effect('reads where a tag made by hand points, with the release a person published of it, writing nothing', () =>
+    Effect.gen(function* () {
+      const tags = new Map([
+        ['v1.3.0', B],
+        ['v1.4.0', A]
+      ])
+
+      const { forge, sent } = gitlab(request => {
+        const tag = decodeURIComponent(request.url.pathname.split('/').at(-1) ?? '')
+
+        if (request.method === 'GET' && at(request, `/repository/tags/${encodeURIComponent(tag)}`)) {
+          const sha = tags.get(tag)
+
+          return sha === undefined
+            ? response({ message: '404 Tag Not Found' }, 404)
+            : { name: tag, commit: { id: sha } }
+        }
+
+        if (request.method === 'GET' && at(request, '/releases/v1.4.0'))
+          return {
+            tag_name: 'v1.4.0',
+            name: 'Release 1.4.0',
+            description: '- Shipped by hand',
+            commit: { id: A },
+            _links: { self: 'https://gitlab.example/group/kitman/-/releases/v1.4.0' }
+          }
+
+        return response({ message: '404 Not Found' }, 404)
+      })
+
+      expect(yield* forge.readTagged({ tag: 'v1.3.0' })).toEqual({ revision: B })
+      expect(yield* forge.readTagged({ tag: 'v1.4.0' })).toEqual({
+        revision: A,
+        url: 'https://gitlab.example/group/kitman/-/releases/v1.4.0',
+        title: 'Release 1.4.0',
+        notes: '- Shipped by hand'
+      })
+      expect(yield* forge.readTagged({ tag: 'v9.9.9' })).toBeNull()
+      expect(sent.filter(request => request.method !== 'GET')).toEqual([])
     })
   )
 

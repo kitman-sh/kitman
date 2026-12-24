@@ -95,6 +95,11 @@ export type ReleaseFacts = {
   readonly notes: string
   readonly url?: string | undefined
   readonly runId?: string | undefined
+  /**
+   * When false, a Release a forge webhook already recorded stands and only missing facts are filled; defaults to true
+   * when `runId` is given so a Run's own publish takes over a racing webhook record.
+   */
+  readonly takeOver?: boolean | undefined
   readonly publishedAt: Date
 }
 
@@ -298,7 +303,7 @@ export const recordReleaseIn = (tx: Transaction, facts: ReleaseFacts) =>
         .for('update')
 
       if (existing === undefined) return undefined
-      const takesOver = fromRun && existing.runId === null
+      const takesOver = fromRun && facts.takeOver !== false && existing.runId === null
       const becomes = takesOver && facts.prerelease !== undefined ? facts.prerelease : existing.prerelease
       const previous = existing.previousKnown ? undefined : yield* previousFrom(tx, facts, becomes)
 

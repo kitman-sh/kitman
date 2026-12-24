@@ -110,6 +110,17 @@ const runStartedByMigration = '20261210082141_run_started_by'
 
 const runRetriesMigration = '20261210212116_run_retries'
 
+/** Adds the integration branches the Mission's delivery reads. */
+const runIntegrationBranchesMigration = '20261219123023_run_integration_branches'
+
+const workUnitsOverdueSinceMigration = '20261220093444_work_units_overdue_since'
+
+const runnerReplicaClaimTurnMigration = '20261223130909_runner_replica_claim_turn'
+
+const verifyRequestMigration = '20261209164702_verify_request'
+
+const resourceClassesMigration = '20261224093630_resource_classes'
+
 const failureText = <A, E>(exit: Exit.Exit<A, E>) => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '')
 
 contract('the Mission rename migration', () => {
@@ -176,6 +187,8 @@ contract('the Mission rename migration', () => {
 
   it.live("finds the published Release in the Mission's delivery, its release.due and Schedule in Mission names", () =>
     Effect.gen(function* () {
+      yield* run(Effect.flatMap(Migrations, migrations => migrations.apply(runIntegrationBranchesMigration)))
+
       const delivery = yield* run(
         Effect.flatMap(MissionReleases, releases =>
           releases.delivery({ workspaceId: preCutoverWorkspace, hiddenTeamIds: new Set() }, 'cutover-launch')
@@ -301,14 +314,18 @@ const releaseDue = (): Event => {
 contract('the Mission rename runbook', () => {
   const { runtime, run, apply } = controlPlane()
 
-  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters and Run retries. */
+  /** What the control plane under test reads, which migrations after the rename add: Event numbers, wait kinds, Run purposes, idle reports, Run starters, Run retries, overdue Work Units, claim turns and resource classes. */
   const later = [
     '20261208120000_event_sequence',
     '20261209113502_event_wait_kind',
     runPurposeMigration,
     idleReportedMigration,
     runStartedByMigration,
-    runRetriesMigration
+    runRetriesMigration,
+    workUnitsOverdueSinceMigration,
+    runnerReplicaClaimTurnMigration,
+    verifyRequestMigration,
+    resourceClassesMigration
   ]
 
   const check = run(missionCutoverCheck([]))

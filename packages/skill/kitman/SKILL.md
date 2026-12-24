@@ -53,7 +53,7 @@ For repeated queue-draining orchestration across many ready Tasks, use the separ
 
 ## In a Kitman Step
 
-A Loop's agent Step runs with the Agent its role resolves to. It receives its brief, the tools its Agent declares, and only the skills its Agent lists. Its Kitman MCP serves the step tools, not Code Mode: `step_brief`, `submit_output`, `session_update`, `ask`, `check_output`, `attach_file` and `skills`. `check_output` lists the checks that failed for the Run, or the Run it continues, and reads one's full output. `skills` lists the Run's other Kit skills, those that fit the repository first, and `skills({ name })` loads one; the brief's last line names the ones that fit, by the `appliesTo` their Kit declares. It also serves Kitman's `scope-tasks`. A loaded skill stays in context, so load it again only with `reload: true` after compaction.
+A Loop's agent Step runs with the Agent its role resolves to. It receives its brief, the tools its Agent declares, and only the skills its Agent lists. Its Kitman MCP serves the step tools, not Code Mode: `step_brief`, `submit_output`, `session_update`, `ask`, `check_output`, `run_file`, `attach_file` and `skills`. `check_output` lists the checks that failed for the Run, or the Run it continues, and reads one's full output. `run_file({ id })` saves a Run File of any Run under the same root Run to the Step's temp directory and answers with its path. `skills` lists the Run's other Kit skills, those that fit the repository first, and `skills({ name })` loads one; the brief's last line names the ones that fit, by the `appliesTo` their Kit declares. It also serves Kitman's `scope-tasks`. A loaded skill stays in context, so load it again only with `reload: true` after compaction.
 
 ## References
 

@@ -163,10 +163,17 @@ contract('the Kit deployed on a Workspace against Postgres', () => {
     expect(releaser).toMatchObject({ role: 'releaser', domain: 'devops', effort: 'medium' })
     expect(climber).toMatchObject({ role: 'implementer', domain: 'performance', effort: 'high' })
 
-    for (const reviewer of ['reviewer', 'code-reviewer', 'quality-reviewer', 'plan-reviewer']) {
+    expect(await resolvedAgent('pm')).toMatchObject({ role: 'pm', effort: 'high' })
+
+    for (const [reviewer, role] of [
+      ['reviewer', 'reviewer'],
+      ['code-reviewer', 'reviewer'],
+      ['quality-reviewer', 'reviewer'],
+      ['plan-reviewer', 'plan-reviewer']
+    ] as const) {
       const resolved = await resolvedAgent(reviewer)
 
-      expect(resolved).toMatchObject({ role: 'reviewer', effort: 'high' })
+      expect(resolved).toMatchObject({ role, effort: 'high' })
       expect(resolved?.harness).toBeUndefined()
       expect(resolved?.fallbacks).toBeUndefined()
     }
@@ -332,8 +339,8 @@ const declaredIntents = {
   release: {
     goal: "Release the merged work it was started for: cut the next version, publish it, and deploy it where the repository's Deploy Targets say, or say why it stopped.",
     doneWhen: [
-      "The Output's `status` is one of `drafted`, `gate_failed`, `not_mergeable`, `rejected`, `deployed`, `published`, `rolled_back`, `deploy_failed`, `rollback_failed`, `export_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
-      "When `status` is `deployed` or `published`, the Output's `tag` names the version. When `status` is `drafted`, the Output has `drafted`."
+      "The Output's `status` is one of `drafted`, `gate_failed`, `not_mergeable`, `rejected`, `deployed`, `published`, `already_released`, `rolled_back`, `deploy_failed`, `rollback_failed`, `export_failed`, `timed_out`, `not_deployed`, `not_due`, `nothing_to_release` and `version_taken`, and its `reason` says why the Run ended there.",
+      "When `status` is `deployed`, `published` or `already_released`, the Output's `tag` names the version. When `status` is `drafted`, the Output has `drafted`."
     ]
   },
   'release-set': {
@@ -362,7 +369,7 @@ const declaredIntents = {
       "The Output's `summary` and `findings` give the review, and `blocking` says whether anything blocks the change."
     ]
   },
-  shepherd: {
+  conductor: {
     goal: 'See its ChangeRequest through to merge, or stop and say what a person must do.',
     doneWhen: [
       "The Output's `status` is one of `merged`, `ready`, `needs_you` and `handed_back`, and its `reason` says why it stopped there."
@@ -444,7 +451,7 @@ const endedWith = (field: 'reason' | 'summary'): Condition => [
 
 const changeRequest = { id: 'cr-1', number: '12', url: 'https://forge.example/mr/12' }
 
-const shepherded = { status: 'merged', reason: 'Merged after review', fixRounds: 0, replies: 0 }
+const conducted = { status: 'merged', reason: 'Merged after review', fixRounds: 0, replies: 0 }
 
 const fileTasksHolds: Condition = [
   '`concerns` is empty or `tasks` is empty',
@@ -472,7 +479,7 @@ const endings = {
       reverted: { status: 'reverted', reason: 'The change was reverted' },
       nothing_to_do: { status: 'nothing_to_do', reason: 'The branch already has it' },
       conflict: { status: 'conflict', reason: 'src/a.ts conflicts' },
-      opened: { status: 'opened', reason: 'Opened and merged', changeRequest, landed: shepherded }
+      opened: { status: 'opened', reason: 'Opened and merged', changeRequest, landed: conducted }
     }
   }),
   deploy: endingsOf({
@@ -578,7 +585,7 @@ const endings = {
     outputs: {
       not_epic: { status: 'not_epic', reason: 'The Task has no epic' },
       synced: { status: 'synced', reason: 'Merged main into the epic branch' },
-      landed: { status: 'landed', reason: 'The epic merged', changeRequest, landed: shepherded },
+      landed: { status: 'landed', reason: 'The epic merged', changeRequest, landed: conducted },
       conflict: { status: 'conflict', reason: 'src/a.ts conflicts' },
       opened: { status: 'opened', reason: 'Opened the epic’s ChangeRequest', changeRequest }
     }
@@ -687,7 +694,8 @@ const endings = {
       [
         '`status` `deployed` or `published` has `tag`, and `drafted` has `drafted`',
         output =>
-          ((output.status !== 'deployed' && output.status !== 'published') || filled(output.tag)) &&
+          ((output.status !== 'deployed' && output.status !== 'published' && output.status !== 'already_released') ||
+            filled(output.tag)) &&
           (output.status !== 'drafted' || output.drafted !== undefined)
       ]
     ],
@@ -699,6 +707,7 @@ const endings = {
           'rejected',
           'deployed',
           'published',
+          'already_released',
           'rolled_back',
           'deploy_failed',
           'rollback_failed',
@@ -795,7 +804,7 @@ const endings = {
       }
     }
   }),
-  shepherd: endingsOf({
+  conductor: endingsOf({
     conditions: [endedWith('reason')],
     outputs: Object.fromEntries(
       ['merged', 'ready', 'needs_you', 'handed_back'].map(status => [
@@ -957,10 +966,10 @@ describe("each Loop's own Intent", () => {
     expect(JSON.stringify(intent)).not.toMatch(/ENG-9|sign in|SSO/)
   })
 
-  it('seeds a top-level Shepherd started with launch words with the words as its goal and no done-when', () => {
+  it('seeds a top-level Conductor started with launch words with the words as its goal and no done-when', () => {
     const intent = seedIntent({
-      loop: 'shepherd',
-      declared: declaredOf('shepherd'),
+      loop: 'conductor',
+      declared: declaredOf('conductor'),
       launchWords: 'Get !12 merged today',
       launchConstraints: []
     })

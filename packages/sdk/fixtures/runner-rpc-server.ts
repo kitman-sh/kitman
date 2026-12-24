@@ -1,5 +1,6 @@
 import * as BunHttpServer from '@effect/platform-bun/BunHttpServer'
 import * as BunRuntime from '@effect/platform-bun/BunRuntime'
+import * as BunServices from '@effect/platform-bun/BunServices'
 import { RunnerAuthentication, RunnerRpcError, RunnerRpcs } from '@kitman/live/rpc/runner'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -7,11 +8,12 @@ import * as Redacted from 'effect/Redacted'
 import * as Schema from 'effect/Schema'
 import { HttpRouter, HttpServer } from 'effect/http'
 import { RpcSerialization, RpcServer } from 'effect/rpc'
+import { launchUntilStdinCloses } from './until-stdin-closes'
 
 /**
  * An in-memory Runner RPC server for program host tests. Prints `{"port":…}` once listening, then one JSON line per
  * call: the procedure, its payload and its headers. Journal writes, suspend and finish succeed; anything else is
- * refused.
+ * refused. Exits when its stdin closes.
  */
 const accepted = new Set(['RecordActivity', 'DeferredDone', 'ScheduleClock', 'Suspend', 'FinishProgram'])
 
@@ -60,4 +62,10 @@ HttpRouter.serve(
     Layer.provide([handlers, recorded, RpcSerialization.layerJson])
   ),
   { disableLogger: true, disableListenLog: true }
-).pipe(Layer.merge(listening), Layer.provide(BunHttpServer.layer({ port: 0 })), Layer.launch, BunRuntime.runMain)
+).pipe(
+  Layer.merge(listening),
+  Layer.provide(BunHttpServer.layer({ port: 0 })),
+  launchUntilStdinCloses,
+  Effect.provide(BunServices.layer),
+  BunRuntime.runMain
+)

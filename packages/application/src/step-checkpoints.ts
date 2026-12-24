@@ -1,6 +1,7 @@
 import { repoBindings, runFiles, runs, stepAttemptCheckpoints, stepAttempts, workUnits } from '@kitman/db'
-import { and, desc, eq, gte, inArray, isNotNull, lt, lte, notExists, or } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, ne, notExists, or } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
+import { conversationSessionName } from '@kitman/core/harness-session'
 import { currentDate, toDate } from '@kitman/core/time'
 import * as Effect from 'effect/Effect'
 import type { KitmanDbValue } from './db'
@@ -114,15 +115,28 @@ export const recordCheckpoint = (
 
 /**
  * Forgets the sessions the Step's checkpoints up to this attempt kept, and keeps their workspaces: a session that
- * ended in failure fails again when resumed, so the next attempt starts a new one.
+ * ended in failure fails again when resumed, so the next attempt starts a new one. A stored conversation, which a
+ * Harness such as Antigravity resumes from, is kept unless `conversations` is `'forget'`: redoing it costs every
+ * request the failed attempt made.
  */
-export const forgetFailedSessions = (tx: Transaction, attempt: typeof stepAttempts.$inferSelect, now: Date) =>
+export const forgetFailedSessions = (
+  tx: Transaction,
+  attempt: typeof stepAttempts.$inferSelect,
+  now: Date,
+  conversations: 'keep' | 'forget' = 'keep'
+) =>
   Effect.gen(function* () {
     const kept = and(
       eq(stepAttemptCheckpoints.runId, attempt.runId),
       eq(stepAttemptCheckpoints.stepKey, attempt.stepKey),
       lte(stepAttemptCheckpoints.attempt, attempt.attempt),
-      isNotNull(stepAttemptCheckpoints.sessionFileId)
+      isNotNull(stepAttemptCheckpoints.sessionFileId),
+      conversations === 'forget'
+        ? undefined
+        : or(
+            isNull(stepAttemptCheckpoints.sessionName),
+            ne(stepAttemptCheckpoints.sessionName, conversationSessionName)
+          )
     )
 
     const rows = yield* tx

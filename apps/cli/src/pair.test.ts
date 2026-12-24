@@ -479,7 +479,9 @@ describe('kitman pair', () => {
         'systemctl --user enable kitman-runner-runner-1.service',
         'systemctl --user restart kitman-runner-runner-1.service'
       ],
-      check: ['systemctl --user is-active kitman-runner-runner-1.service']
+      check: [
+        'systemctl --user show kitman-runner-runner-1.service --property=ActiveState,NeedDaemonReload,Slice,ControlGroup,FragmentPath,MainPID'
+      ]
     },
     {
       platform: 'darwin',

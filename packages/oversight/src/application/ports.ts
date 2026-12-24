@@ -5,7 +5,7 @@ import type { AgentRouting } from '../domain/correction'
 import type { DriftReport, Evidence } from '../domain/drift'
 import type { Intent, LoopIntent } from '../domain/intent'
 import type { JsonSchema, JudgementReading } from '../domain/judgement'
-import type { IntentChanged, RunNotFound } from './errors'
+import type { IntentChanged, JudgeUnlaunchable, RunNotFound } from './errors'
 
 /** What Oversight knows about a Run, read through Orchestration. */
 export type RunFact = {
@@ -163,19 +163,24 @@ export class JudgementStore extends Context.Service<
   }
 >()('oversight/JudgementStore') {}
 
+/** A Run's `judge` Agent routed once, so one start checks and launches the same choices. */
+export interface JudgeRoute {
+  /** Whether a Runner online now could take the judge on one of its choices. */
+  readonly eligibleRunnerOnline: Effect.Effect<boolean, Error>
+  readonly launch: (input: {
+    readonly judgementId: string
+    readonly instruction: string
+    readonly untrustedEvidence: string
+    readonly outputSchema: JsonSchema
+  }) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
+}
+
 /** Runs Judgements as StepAttempts of the shipped `judge` Agent on the Workspace's Runners. */
 export class JudgeLauncher extends Context.Service<
   JudgeLauncher,
   {
-    readonly launch: (input: {
-      readonly runId: string
-      readonly judgementId: string
-      readonly instruction: string
-      readonly untrustedEvidence: string
-      readonly outputSchema: JsonSchema
-    }) => Effect.Effect<{ readonly stepAttemptId: string }, Error>
-    /** Whether a Runner that can take the Run's Judgements is online. */
-    readonly eligibleRunnerOnline: (runId: string) => Effect.Effect<boolean, Error>
+    /** Fails with JudgeUnlaunchable when no Harness the judge Agent's routing chose can run a Judgement. */
+    readonly route: (runId: string) => Effect.Effect<JudgeRoute, JudgeUnlaunchable | Error>
     /** Withdraws a Judgement's StepAttempt unless a Runner holds it; false when one does. */
     readonly withdraw: (stepAttemptId: string, reason: string) => Effect.Effect<boolean, Error>
   }

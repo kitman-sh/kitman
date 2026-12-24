@@ -196,6 +196,42 @@ export function offeredChoice(
   return undefined
 }
 
+/** The Harnesses that can start an agent whose only tools are Kitman's: those with a `toolless` launch in agent-runtime. */
+export const ToollessHarnessIds = ['claude', 'pi'] as const
+
+/** What a Step needs of the Harness it runs on. */
+export interface StepNeeds {
+  readonly toolless?: boolean
+}
+
+/** A Judgement's brief runs with no tools but Kitman's. */
+export const JudgementNeeds: StepNeeds = { toolless: true }
+
+export const harnessMeets = (harness: string, needs: StepNeeds) =>
+  needs.toolless !== true || ToollessHarnessIds.some(toolless => toolless === harness)
+
+/** The choices whose Harness meets the Step's needs; one that names no Harness is left to the claiming Runner. */
+export const choicesThatCanRun = <Choice extends AgentChoice>(choices: readonly Choice[], needs: StepNeeds) =>
+  choices.filter(choice => choice.harness === undefined || harnessMeets(choice.harness, needs))
+
+/**
+ * A Runner's Harnesses as a Step with these needs sees them: those that can run it, with its default among them, or else
+ * the first of them Kitman would default to.
+ */
+export function harnessesThatCanRun(
+  capabilities: Pick<RunnerCapabilities, 'harnesses'> & { readonly defaultHarness?: string | undefined },
+  needs: StepNeeds
+): Pick<RunnerCapabilities, 'harnesses' | 'defaultHarness'> {
+  if (needs.toolless !== true)
+    return capabilities.defaultHarness === undefined
+      ? { harnesses: capabilities.harnesses }
+      : { harnesses: capabilities.harnesses, defaultHarness: capabilities.defaultHarness }
+  const harnesses = capabilities.harnesses.filter(harness => harnessMeets(harness, needs))
+  const defaultHarness = runnerDefaultHarness(harnesses, capabilities.defaultHarness)
+
+  return defaultHarness === undefined ? { harnesses } : { harnesses, defaultHarness }
+}
+
 /** An online Runner's effective supply for fleet-level choice ranking. */
 export interface FleetRunnerSupply {
   readonly capabilities: Pick<RunnerCapabilities, 'harnesses' | 'defaultHarness'>

@@ -47,7 +47,7 @@ const run = (command: string, args: readonly string[], cwd: string) =>
 
 /**
  * A local npm registry over real HTTP: Kits are built with `buildKit`, written as `kitman kit build` writes them, and
- * packed into tarballs whose integrity npm would report. It stops with the scope.
+ * packed into tarballs whose integrity npm would report. It stops with the scope, or with this process.
  */
 export const fakeNpmRegistry = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem

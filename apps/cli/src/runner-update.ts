@@ -1,6 +1,5 @@
 import { runCommand } from '@kitman/agent-runtime/command'
 import {
-  defaultDeployCommand,
   DefaultReleaseChannel,
   newerKitmanVersion,
   type ReleaseChannel,
@@ -16,6 +15,7 @@ import * as Data from 'effect/Data'
 import * as Deferred from 'effect/Deferred'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
 import * as Result from 'effect/Result'
 import { downloadManagedKitman, linkManagedKitman, servedKitmanRelease } from './managed-install'
@@ -40,8 +40,19 @@ const step =
 /** The control plane serves no release newer than this Runner's, as an API task mid-deploy can. */
 class NothingNewer extends Data.TaggedError('NothingNewer')<{ readonly reason: string }> {}
 
-/** Steps still running then resume elsewhere from their last checkpoint; those without one start again. */
+/**
+ * Agent Steps still running then resume elsewhere from their last checkpoint; those without one start again. A running
+ * Verification holds the drain past it, since a Verification cut off starts its checks over.
+ */
 const DrainLimit = '5 minutes'
+
+/** How long a Runner at a quiet moment waits for its programs; one still running then replays from its journal elsewhere. */
+const ProgramGrace = '1 minute'
+
+/** Work an update drain gave back to Kitman at DrainLimit. */
+type HandedOver = { readonly status: 'deferred' }
+
+const handedOver: HandedOver = { status: 'deferred' }
 
 /** How long a Runner that Kitman refuses for its client protocol waits after a failed update before trying again. */
 export const RequiredRetryAfter = Duration.minutes(10)
@@ -49,31 +60,41 @@ export const RequiredRetryAfter = Duration.minutes(10)
 /** How long a Runner offered a release waits to check again when the control plane serves none newer, as mid-deploy. */
 const OfferedRetryAfter = Duration.minutes(2)
 
-/** Whether this Work Unit runs a repository's deploy command or script, which an update drain lets finish past DrainLimit. */
-export const isDeployWorkUnit = (work: WorkUnit) =>
-  work.kind === 'verification' &&
-  (work.deploy?.runsScript === true ||
-    (work.command?.run === defaultDeployCommand.name && work.command.findsOnly !== true))
+/** How long an update under way waits to check again for a newer release offered that the control plane does not serve yet. */
+const NewestRetryAfter = Duration.seconds(15)
+
+/** Whether this Work Unit is a Verification, whose checks, command or deploy an update drain lets finish past DrainLimit. */
+export const holdsUpdateDrain = (work: WorkUnit) => work.kind === 'verification'
 
 /**
  * Updates a Runner's managed `kitman` when its control plane signals a new version: download and verify it, check that
- * it starts, stop claiming, wait for the work in flight, switch the link and exit. A failure before the switch keeps
- * this version running and claiming, and is reported as `update_failed` until the Runner restarts; that version is
- * not tried again before then.
+ * it starts, keep claiming until a moment when no Step runs, however long that takes, switch the link and exit. Only a
+ * person or a protocol refusal makes it drain. A failure before the switch keeps this version running and claiming, and
+ * is reported as `update_failed` until the Runner restarts; only a person makes it try that version again before then.
  */
 export const runnerUpdater = (input: {
   readonly apiUrl: string
   readonly runnerId: string
   readonly platform: NodeJS.Platform
   readonly inFlight: Effect.Effect<number>
-  /** True while a deploy command or script runs on this Runner, which the drain lets finish past DrainLimit. */
-  readonly deployInFlight?: Effect.Effect<boolean>
+  /**
+   * The agent Steps and verifications it holds, which exiting would cut, and its claims awaiting a reply, which can bring
+   * one. Read before each claim, so a slot that ends the last Step does not claim past a waiting update. When left out,
+   * `inFlight` counts as Steps, and is read only once a second.
+   */
+  readonly steps?: () => { readonly running: number; readonly claims: number }
+  /** True while a Verification runs on this Runner, which the drain lets finish past DrainLimit. */
+  readonly checksInFlight?: Effect.Effect<boolean>
   /** The kitman this Runner runs, so a refusal from an older Kitman mid-deploy does not downgrade it. */
   readonly version?: string
   /** The channel its Workspace follows now; `stable` when left out. */
   readonly releaseChannel?: () => ReleaseChannel | undefined
+  /** Whether its owner lets it update by itself now, without which an offered update stays waiting; true when left out. */
+  readonly automaticUpdates?: () => boolean
 }) => {
   let claiming = true
+  /** Done at a drain's DrainLimit: work run through `handsOver` goes back to Kitman then. */
+  let handOver = Deferred.makeUnsafe<void>()
   let updating = false
   let problems: readonly RunnerProblemReport[] = []
   let draining: { readonly report: RunnerUpdateDrainReport; readonly switchNow: Deferred.Deferred<void> } | undefined
@@ -82,15 +103,66 @@ export const runnerUpdater = (input: {
   /** The newest release offered while an update is under way, which it switches to instead. */
   let newestOffered: string | undefined
 
+  /** An offered update waiting for a quiet moment, which a person can switch now and a protocol refusal turns into a drain. */
+  let waitingForQuiet:
+    | {
+        readonly switchNow: Deferred.Deferred<void>
+        readonly drainNow: Deferred.Deferred<void>
+        readonly maySwitch: () => boolean
+      }
+    | undefined
+
+  /** Kitman refused this Runner's client protocol during an update under way, so it drains instead of waiting. */
+  let mustDrain = false
+
+  /** A person told the update under way to switch now, which it does as soon as its release is ready. */
+  let mustSwitchNow = false
+
+  /** Runs `meanwhile` every second while `effect` runs, and once more at the end. */
+  const following = <A, R, R2>(effect: Effect.Effect<A, never, R>, meanwhile: Effect.Effect<void, never, R2>) =>
+    Effect.gen(function* () {
+      // Interrupting it waits for a run of `meanwhile` under way.
+      const fiber = yield* Effect.forkChild(
+        Effect.forever(Effect.andThen(Effect.uninterruptible(meanwhile), Effect.sleep('1 second')))
+      )
+
+      const result = yield* effect
+      yield* Fiber.interrupt(fiber)
+      yield* meanwhile
+
+      return result
+    })
+
+  const idle = Effect.gen(function* () {
+    while ((yield* input.inFlight) > 0) yield* Effect.sleep('1 second')
+  })
+
+  const checksInFlight = input.checksInFlight ?? Effect.succeed(false)
+
+  const checksDone = Effect.gen(function* () {
+    while (yield* checksInFlight) yield* Effect.sleep('1 second')
+  })
+
+  /** Holding no Step and no claim that can bring one. It lasts until the update switches, since no claim goes out in it. */
+  const quietNow = () => {
+    if (waitingForQuiet === undefined || input.steps === undefined || !waitingForQuiet.maySwitch()) return false
+    const { running, claims } = input.steps()
+
+    return running === 0 && claims === 0
+  }
+
   /**
    * Stops claiming and waits for the work in flight, reporting the drain for `version` when it knows it, and runs
-   * `meanwhile` every second and once more at the end. It stops waiting after DrainLimit, or once told to switch now.
+   * `meanwhile` every second and once more at the end. It stops waiting after DrainLimit, except for a running
+   * Verification, or once told to switch now.
    */
   const drain = <R = never>(version: string | undefined, meanwhile: Effect.Effect<void, never, R> = Effect.void) =>
     Effect.gen(function* () {
       claiming = false
       const since = yield* Clock.currentTimeMillis
       const switchNow = yield* Deferred.make<void>()
+
+      if (mustSwitchNow) yield* Deferred.succeed(switchNow, undefined)
 
       if (version !== undefined)
         draining = {
@@ -102,29 +174,63 @@ export const runnerUpdater = (input: {
           switchNow
         }
 
-      const deployInFlight = input.deployInFlight ?? Effect.succeed(false)
+      const handBack = Effect.sync(() => Deferred.doneUnsafe(handOver, Exit.void))
 
-      const idle = Effect.gen(function* () {
-        while ((yield* input.inFlight) > 0) yield* Effect.sleep('1 second')
-      })
-
-      const deploysDone = Effect.gen(function* () {
-        while (yield* deployInFlight) yield* Effect.sleep('1 second')
-      })
-
-      // Interrupting it waits for a run of `meanwhile` under way.
-      const following = yield* Effect.forkChild(
-        Effect.forever(Effect.andThen(Effect.uninterruptible(meanwhile), Effect.sleep('1 second')))
+      // After DrainLimit agent Steps hand over, while a running Verification finishes unless told to switch now.
+      yield* following(
+        Effect.raceFirst(
+          idle.pipe(Effect.timeoutOrElse({ duration: DrainLimit, orElse: () => Effect.andThen(handBack, checksDone) })),
+          Deferred.await(switchNow)
+        ),
+        meanwhile
       )
-
-      // After DrainLimit regular work hands over, while a running deploy command finishes unless told to switch now.
-      yield* Effect.raceFirst(
-        idle.pipe(Effect.timeoutOrElse({ duration: DrainLimit, orElse: () => deploysDone })),
-        Deferred.await(switchNow)
-      )
-      yield* Fiber.interrupt(following)
-      yield* meanwhile
     }).pipe(Effect.ensuring(Effect.sync(() => (draining = undefined))))
+
+  /**
+   * Keeps claiming until a moment when no Step runs or is being claimed and `maySwitch` allows it, then stops claiming.
+   * Programs release their lease whenever they await, so it waits for them only up to ProgramGrace. Answers `drain` once
+   * a person requests the update or Kitman refuses this Runner's client protocol.
+   */
+  const quietMoment = <R>(maySwitch: () => boolean, meanwhile: Effect.Effect<void, never, R>) =>
+    Effect.gen(function* () {
+      const switchNow = yield* Deferred.make<void>()
+      const drainNow = yield* Deferred.make<void>()
+      waitingForQuiet = { switchNow, drainNow, maySwitch }
+
+      if (mustDrain) return 'drain' as const
+
+      if (mustSwitchNow) yield* Deferred.succeed(switchNow, undefined)
+
+      const quiet = Effect.gen(function* () {
+        while (input.steps === undefined ? !maySwitch() || (yield* input.inFlight) > 0 : !quietNow())
+          yield* Effect.sleep('1 second')
+
+        claiming = false
+        yield* idle.pipe(Effect.timeoutOrElse({ duration: ProgramGrace, orElse: () => Effect.void }))
+      })
+
+      return yield* following(
+        Effect.raceAll([
+          Effect.as(quiet, 'switch' as const),
+          Deferred.await(switchNow).pipe(
+            Effect.andThen(Effect.sync(() => (claiming = false))),
+            Effect.as('switch' as const)
+          ),
+          Effect.as(Deferred.await(drainNow), 'drain' as const)
+        ]),
+        meanwhile
+      )
+    }).pipe(
+      Effect.onInterrupt(() => Effect.sync(() => (claiming = true))),
+      Effect.ensuring(Effect.sync(() => (waitingForQuiet = undefined)))
+    )
+
+  /** A drain that ends without switching lets this Runner claim again, and run what it claims to its end. */
+  const resumeClaiming = () => {
+    claiming = true
+
+    if (Deferred.isDoneUnsafe(handOver)) handOver = Deferred.makeUnsafe<void>()
+  }
 
   const channel = () => input.releaseChannel?.() ?? DefaultReleaseChannel
 
@@ -171,59 +277,120 @@ export const runnerUpdater = (input: {
       return downloaded
     })
 
-  const attempt = Effect.gen(function* () {
-    let ready = yield* prepare(input.version)
-    const tried = new Set<string>()
+  /**
+   * Installs the served release; an offered one first waits for a quiet moment, one a person requested or Kitman
+   * requires drains at once.
+   */
+  const attempt = (how: 'offered' | 'requested' | 'required') =>
+    Effect.gen(function* () {
+      let ready = yield* prepare(input.version)
+      const failedOffers = new Set<string>()
+      let notServedUntil = 0
 
-    /** Gets a newer release offered during the drain, which it then reports; failing to get it keeps the one it has. */
-    const getNewest = Effect.suspend(() => {
-      const offered = newestOffered
-      const current = ready
+      /**
+       * Gets a newer release offered while the update waits or drains, which a drain then reports; one not served yet,
+       * as mid-deploy, is checked again after NewestRetryAfter, and one that fails keeps the release it has. Once the
+       * release it has is off its channel, it looks for one to switch to instead every OfferedRetryAfter.
+       */
+      const getNewest = Effect.gen(function* () {
+        const offered = newestOffered
+        const current = ready
+        const now = yield* Clock.currentTimeMillis
 
-      if (offered === undefined || tried.has(offered) || !newerKitmanVersion(offered, current.version))
-        return Effect.void
-      tried.add(offered)
+        const offChannel = !onChannel(current.version)
 
-      return prepare(current.version).pipe(
-        Effect.flatMap(newer =>
-          Effect.sync(() => {
-            ready = newer
+        const newerOffered =
+          offered !== undefined && !failedOffers.has(offered) && newerKitmanVersion(offered, current.version)
 
-            if (draining !== undefined)
-              draining = { ...draining, report: { ...draining.report, version: newer.version } }
+        if (now < notServedUntil || !(offChannel || newerOffered)) return
+
+        const retryAfter = offChannel ? OfferedRetryAfter : NewestRetryAfter
+
+        yield* prepare(offChannel ? input.version : current.version).pipe(
+          Effect.flatMap(newer =>
+            Effect.sync(() => {
+              ready = newer
+
+              if (draining !== undefined)
+                draining = { ...draining, report: { ...draining.report, version: newer.version } }
+            })
+          ),
+          Effect.catchTags({
+            NothingNewer: () => Effect.sync(() => (notServedUntil = now + Duration.toMillis(retryAfter))),
+            UpdateStepFailed: error =>
+              Effect.andThen(
+                Effect.sync(() => {
+                  if (offered !== undefined) failedOffers.add(offered)
+
+                  if (offChannel) notServedUntil = now + Duration.toMillis(retryAfter)
+                }),
+                Console.error(
+                  `Not switching to ${offered === undefined ? 'a release on its channel' : `kitman ${offered}`}: ${error.reason}. Keeping ${current.version} ready.`
+                )
+              )
           })
-        ),
-        Effect.catch(error =>
-          Console.error(`Not switching to kitman ${offered}: ${error.reason}. Switching to ${current.version}.`)
         )
-      )
-    })
+      })
 
-    yield* drain(ready.version, getNewest)
+      const maySwitch = () => input.automaticUpdates?.() !== false && onChannel(ready.version)
 
-    yield* linkManagedKitman(ready.kitman).pipe(step('switch'))
+      if (how !== 'offered' || (yield* quietMoment(maySwitch, getNewest)) === 'drain')
+        yield* drain(ready.version, getNewest)
 
-    return yield* new RunnerUpdated({ version: ready.version })
-  }).pipe(Effect.ensuring(Effect.sync(() => (newestOffered = undefined))))
+      yield* linkManagedKitman(ready.kitman).pipe(step('switch'))
+
+      return yield* new RunnerUpdated({ version: ready.version })
+    }).pipe(Effect.ensuring(Effect.sync(() => (newestOffered = undefined))))
+
+  /** Turns an update under way that waits, or will wait, for a quiet moment into a drain. */
+  const drainAtOnce = Effect.suspend(() => {
+    mustDrain = true
+
+    return waitingForQuiet === undefined ? Effect.void : Deferred.succeed(waitingForQuiet.drainNow, undefined)
+  })
+
+  const settled = Effect.sync(() => {
+    updating = false
+    mustDrain = false
+    mustSwitchNow = false
+  })
 
   /**
-   * Updates to `version` once the work in flight finishes; `now` ends a drain already under way without waiting. A
-   * release offered while an update is under way joins it, which switches to the newest.
+   * Updates to `version` once no Step runs; one `requested`, which a person asked for on a Runner without automatic
+   * updates, drains at once, also for an update already under way. `now` switches as soon as the release is ready, also
+   * for an update already under way. A release offered while an update is under way joins it, which switches to the newest.
    */
-  const update = (version: string, options?: { readonly now?: boolean }) =>
+  const update = (version: string, options?: { readonly now?: boolean; readonly requested?: boolean }) =>
     Effect.suspend(() => {
       if (updating && (newestOffered === undefined || newerKitmanVersion(version, newestOffered)))
         newestOffered = version
 
-      if (options?.now === true && draining !== undefined) return Deferred.succeed(draining.switchNow, undefined)
+      const now = options?.now === true
 
-      if (updating || failed.has(version)) return Effect.void
+      if (now && updating) {
+        mustSwitchNow = true
+        const switchNow = draining?.switchNow ?? waitingForQuiet?.switchNow
+
+        return switchNow === undefined ? Effect.void : Deferred.succeed(switchNow, undefined)
+      }
+
+      if (updating && options?.requested === true) return drainAtOnce
+
+      const byPerson = now || options?.requested === true
+
+      if (updating || (failed.has(version) && !byPerson)) return Effect.void
+
+      if (failed.delete(version)) problems = []
       updating = true
+      mustSwitchNow = now
+      const how = options?.requested === true ? 'requested' : 'offered'
 
       // No later signal comes while this replica stays connected, so it checks again itself.
       const untilNewer = Effect.gen(function* () {
         for (;;) {
-          const reason = yield* attempt.pipe(Effect.catchTag('NothingNewer', ({ reason }) => Effect.succeed(reason)))
+          const reason = yield* attempt(how).pipe(
+            Effect.catchTag('NothingNewer', ({ reason }) => Effect.succeed(reason))
+          )
 
           yield* Console.error(
             `Not updating kitman to ${version} yet: ${reason}. Checking again in ${Duration.toMinutes(OfferedRetryAfter)} minutes.`
@@ -237,7 +404,7 @@ export const runnerUpdater = (input: {
           UpdateStepFailed: ({ step: failedStep, reason }) =>
             Effect.sync(() => {
               failed.add(version)
-              claiming = true
+              resumeClaiming()
               problems = [
                 {
                   code: 'update_failed',
@@ -250,7 +417,7 @@ export const runnerUpdater = (input: {
               ]
             })
         }),
-        Effect.ensuring(Effect.sync(() => (updating = false)))
+        Effect.ensuring(settled)
       )
     })
 
@@ -261,26 +428,28 @@ export const runnerUpdater = (input: {
   const updateRequired = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis
 
-    if (updating || (requiredFailedAt !== undefined && now - requiredFailedAt < Duration.toMillis(RequiredRetryAfter)))
-      return
+    // Kitman gives it no work, so an offered update waiting for a quiet moment drains instead.
+    if (updating) return yield* drainAtOnce
+
+    if (requiredFailedAt !== undefined && now - requiredFailedAt < Duration.toMillis(RequiredRetryAfter)) return
     updating = true
 
     const retryLater = (failedStep: string, reason: string) =>
       Effect.gen(function* () {
         requiredFailedAt = yield* Clock.currentTimeMillis
-        claiming = true
+        resumeClaiming()
 
         yield* Console.error(
           `Kitman refuses this Runner's client protocol, and updating kitman failed at the ${failedStep} step: ${reason}. Trying again in ${Duration.toMinutes(RequiredRetryAfter)} minutes.`
         )
       })
 
-    return yield* attempt.pipe(
+    return yield* attempt('required').pipe(
       Effect.catchTags({
         NothingNewer: ({ reason }) => retryLater('download', reason),
         UpdateStepFailed: ({ step: failedStep, reason }) => retryLater(failedStep, reason)
       }),
-      Effect.ensuring(Effect.sync(() => (updating = false)))
+      Effect.ensuring(settled)
     )
   })
 
@@ -339,11 +508,17 @@ export const runnerUpdater = (input: {
     })
 
   return {
-    /** False while the Runner drains for an update. */
-    claiming: () => claiming,
+    /** False while the Runner drains for an update, or pauses claiming to switch to one. */
+    claiming: () => claiming && !quietNow(),
     /** The drain for an update under way, which its heartbeat reports. */
     updateDrain: () => draining?.report,
     problems: () => problems,
+    /**
+     * Runs `work`, such as an agent Step, until a drain reaches DrainLimit, then gives it back to Kitman as deferred, so
+     * it resumes elsewhere from its last checkpoint while this Runner's Verifications finish.
+     */
+    handsOver: <A, E, R>(work: Effect.Effect<A, E, R>): Effect.Effect<A | HandedOver, E, R> =>
+      Effect.suspend(() => Effect.raceFirst(work, Effect.as(Deferred.await(handOver), handedOver))),
     update,
     cannotUpdate,
     updateRequired,

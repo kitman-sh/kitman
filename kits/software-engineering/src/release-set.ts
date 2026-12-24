@@ -114,6 +114,7 @@ const failedRelease = (failure: ChildFailed | StepFailed) =>
 const taggedStatuses = new Set([
   'deployed',
   'published',
+  'already_released',
   'rolled_back',
   'deploy_failed',
   'rollback_failed',
@@ -122,7 +123,7 @@ const taggedStatuses = new Set([
   'not_deployed'
 ])
 
-const releasedStatuses = new Set(['deployed', 'published'])
+const releasedStatuses = new Set(['deployed', 'published', 'already_released'])
 
 const nameOf = (repository: SetRepository) => repository.repository ?? repository.repoBindingId
 

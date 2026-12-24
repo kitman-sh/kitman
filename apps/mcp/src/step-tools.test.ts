@@ -1,4 +1,5 @@
 import { mintStepCredential } from '@kitman/core'
+import { decodeJsonStringSync } from '@kitman/core/json'
 import type { JsonObject } from '@kitman/core/runtime-type'
 import * as RuntimeType from '@kitman/core/runtime-type'
 import { type CallToolResult, WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server'
@@ -7,6 +8,7 @@ import * as FileSystem from 'effect/FileSystem'
 import * as Stream from 'effect/Stream'
 import { describe, expect, it } from '@effect/vitest'
 import { makeCompression } from '@kitman/core/compression'
+import { sha256Hasher } from '@kitman/core/crypto'
 import { McpPlatformLive } from './platform'
 import { createStepMcpServer } from './server'
 import { registerStepTools } from './step-tools'
@@ -803,6 +805,192 @@ describe('check_output', () => {
       expect(result.isError).toBe(true)
       expect(textOf(result)).toBe('No failed check is named lint. Failed checks: test.')
     }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+})
+
+const sha256Of = (bytes: Uint8Array) => {
+  const hash = sha256Hasher()
+  hash.update(bytes)
+
+  return hash.digest('hex')
+}
+
+const fileUrl = 'https://storage.kitman.test/file?signature=presigned'
+
+/** The tools of a Step whose Kitman holds `stored` as a Run File described by `set`. */
+const fileTools = (logDir: string, stored: Uint8Array<ArrayBuffer>, set: JsonObject) =>
+  tools(
+    request =>
+      request.url === fileUrl
+        ? new Response(stored)
+        : Response.json({
+            file: {
+              id: 'file-1',
+              runId: 'run-0',
+              step: 'design',
+              madeBy: 'agent',
+              kind: 'other',
+              byteSize: stored.byteLength,
+              sha256: sha256Of(stored),
+              status: 'available',
+              createdAt: '2026-12-23T12:00:00.000Z',
+              ...set
+            },
+            url: fileUrl,
+            expiresAt: '2026-12-23T12:15:00.000Z'
+          }),
+    ['/workspace', '/tmp'],
+    undefined,
+    undefined,
+    logDir
+  )
+
+const savedPath = (result: CallToolResult) => {
+  const saved = decodeJsonStringSync(textOf(result))
+
+  return RuntimeType.isJsonObject(saved) && RuntimeType.isString(saved.path) ? saved.path : ''
+}
+
+const savedBytes = (path: string) =>
+  Effect.map(
+    FileSystem.FileSystem.use(fs => fs.readFile(path)),
+    bytes => new Uint8Array(bytes)
+  )
+
+const utf8 = (value: string) => new TextEncoder().encode(value)
+
+describe('run_file', () => {
+  const page = utf8('<!doctype html><title>Settings</title>')
+
+  for (const { name, contentType, stored } of [
+    { name: 'design.html', contentType: 'text/html', stored: page },
+    { name: 'after.png', contentType: 'image/png', stored: png }
+  ])
+    it.effect(`saves ${name} with the same bytes under the Step’s temp directory, answering no contents`, () =>
+      Effect.gen(function* () {
+        const logDir = `${yield* tempRoot}/attempt/tmp`
+        const { call, requests } = fileTools(logDir, stored, { name, contentType, caption: 'The settings page' })
+
+        const result = yield* call('run_file', { id: 'file-1' })
+        const path = savedPath(result)
+
+        expect(path.startsWith(`${logDir}/`)).toBe(true)
+        expect(path.endsWith(`/${name}`)).toBe(true)
+        expect(yield* savedBytes(path)).toEqual(stored)
+        expect(result.structuredContent).toEqual({
+          path,
+          contentType,
+          size: stored.byteLength,
+          caption: 'The settings page'
+        })
+        expect(decodeJsonStringSync(textOf(result))).toEqual(result.structuredContent)
+        expect(
+          requests.map(request => [request.url, request.headers.get('x-kitman-step-credential') === credential])
+        ).toEqual([
+          ['https://kitman.test/v1/step-attempts/attempt-1/files/file-1', true],
+          [fileUrl, false]
+        ])
+      }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+    )
+
+  it.effect('decompresses a file Kitman stored as zstd, and leaves a zstd archive as it was made', () =>
+    Effect.gen(function* () {
+      const tmp = yield* tempRoot
+      const notes = utf8('The plan.\nThe tickets.\n')
+
+      const frames = yield* Stream.runCollect(
+        makeCompression().zstd.compressFramed({ frameBytes: 8 })(Stream.make(notes))
+      )
+
+      const stored = new Uint8Array(
+        yield* Effect.promise(() => new Blob(frames.map(frame => frame.slice())).arrayBuffer())
+      )
+
+      const text = yield* fileTools(tmp, stored, {
+        name: 'notes.txt',
+        contentType: 'text/plain',
+        encoding: 'zstd',
+        contentBytes: notes.byteLength
+      }).call('run_file', { id: 'file-1' })
+
+      expect(yield* savedBytes(savedPath(text))).toEqual(notes)
+      expect(text.structuredContent).toMatchObject({ size: notes.byteLength })
+
+      const archive = yield* fileTools(tmp, stored, { name: 'trace.zst', contentType: 'application/zstd' }).call(
+        'run_file',
+        { id: 'file-1' }
+      )
+
+      expect(yield* savedBytes(savedPath(archive))).toEqual(stored)
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('keeps a file whose name holds a path inside the directory it saves to', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const root = yield* tempRoot
+      const logDir = `${root}/attempt/tmp`
+
+      for (const [name, saved] of [
+        ['../../../escaped.html', 'escaped.html'],
+        ['pages/settings.html', 'settings.html'],
+        ['..', 'file-1'],
+        ['pages/', 'pages'],
+        [`${'é'.repeat(200)}.html`, 'file-1.html']
+      ] as const) {
+        const path = savedPath(
+          yield* fileTools(logDir, page, { name, contentType: 'text/html' }).call('run_file', { id: 'file-1' })
+        )
+
+        expect(path.startsWith(`${logDir}/`)).toBe(true)
+        expect(path.split('/').slice(-1)).toEqual([saved])
+        expect(yield* savedBytes(path)).toEqual(page)
+      }
+
+      expect(yield* fs.readDirectory(root)).toEqual(['attempt'])
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('leaves nothing behind when the download is not the file Kitman checked', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const tmp = yield* tempRoot
+
+      const result = yield* fileTools(tmp, page, {
+        name: 'design.html',
+        contentType: 'text/html',
+        sha256: 'a'.repeat(64)
+      }).call('run_file', { id: 'file-1' })
+
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toBe('The download of design.html does not match the file Kitman holds; try again.')
+      expect(yield* fs.readDirectory(tmp)).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(McpPlatformLive))
+  )
+
+  it.effect('answers a refusal in Kitman’s own words', () =>
+    Effect.gen(function* () {
+      const message = "The file expired with the Workspace's retention for Run Files."
+
+      const { call } = tools(
+        () => Response.json({ error: { code: 'run_file_unavailable', message } }, { status: 409 }),
+        ['/workspace', '/tmp']
+      )
+
+      const result = yield* call('run_file', { id: 'file-1' })
+
+      expect(result.isError).toBe(true)
+      expect(textOf(result)).toBe(message)
+    })
+  )
+
+  it.effect('asks for an id without asking Kitman', () =>
+    Effect.gen(function* () {
+      const { call, requests } = fileTools('/tmp', page, {})
+
+      expect((yield* call('run_file')).isError).toBe(true)
+      expect(requests).toEqual([])
+    })
   )
 })
 

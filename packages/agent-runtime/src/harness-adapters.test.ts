@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process'
 import { claudeSettings, claudeTools } from './harness-adapters.test-support'
 import type { MaterializedKitSetup } from './kit-setup-materializer'
-import { harnessTakesEffort, type AgentCapability } from '@kitman/core'
+import { harnessTakesEffort, ToollessHarnessIds, type AgentCapability } from '@kitman/core'
 import { describe, expect, test } from 'vitest'
 import {
   HarnessAdapters,
@@ -118,24 +118,9 @@ describe('harness adapters', () => {
           CLAUDE_CODE_SANDBOXED: '1',
           MCP_TOOL_TIMEOUT: '86400000',
           CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: '86400000',
-          CLAUDE_SECURESTORAGE_CONFIG_DIR: '/run/kitman/login',
           CLAUDE_CODE_TMPDIR: '/run/kitman/tmp'
         },
         files: [],
-        renewedLogin: {
-          path: '/run/kitman/login',
-          source: '/home/r/.claude/.credentials.json',
-          format: 'claude',
-          binary: 'claude',
-          hosts: { claudeAiOauth: ['api.anthropic.com', 'console.anthropic.com', 'claude.ai'] },
-          referenceName: 'claude-code-login',
-          linksDirectory: true,
-          refresh: {
-            args: ['-p', '/usage', '--setting-sources', '', '--no-session-persistence'],
-            env: {},
-            within: '4 minutes'
-          }
-        },
         sandboxed: {
           env: {},
           globalConfig: {
@@ -348,7 +333,7 @@ describe('harness adapters', () => {
         path: '/run/kitman',
         source: '/home/r',
         own: ['.gemini', '.agents'],
-        directories: ['/run/kitman/.gemini/antigravity/conversations'],
+        directories: ['/run/kitman/.gemini/antigravity-cli/conversations'],
         copies: [
           {
             path: '/run/kitman/.gemini/antigravity-cli/cache/onboarding.json',
@@ -395,6 +380,22 @@ describe('harness adapters', () => {
       orchestrator: { planner: '', executor: 'Gemini Helium (High)' },
       trustedWorkspaces: ['/work/tree']
     })
+  })
+
+  test('resume a restored antigravity conversation by its id, and start a new one with none', () => {
+    const adapter = harnessAdapter('antigravity')
+
+    if (adapter === undefined) throw new Error('missing antigravity')
+
+    const id = '0199a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b'
+
+    const launch = (session: { readonly id: string; readonly transcript?: string }) =>
+      resolveHarnessLaunch({ adapter, mcp, configDir: '/run/kitman', home: '/home/r', session }).args
+
+    expect(launch({ id, transcript: `/run/kitman/.gemini/antigravity-cli/brain/${id}/transcript_full.jsonl` })).toEqual(
+      ['--conversation', id, '--dangerously-skip-permissions']
+    )
+    expect(launch({ id })).toEqual(['--dangerously-skip-permissions'])
   })
 
   test('start an antigravity Orchestrator without --effort, which agy refuses for it', () => {
@@ -604,6 +605,15 @@ describe('harness adapters', () => {
       'opencode',
       'antigravity'
     ])
+    expect(HarnessAdapters.filter(adapter => adapter.toolless !== undefined).map(adapter => adapter.id)).toEqual([
+      ...ToollessHarnessIds
+    ])
+  })
+
+  test('route a tool-less Step only to the Harnesses whose adapter can start it tool-less', () => {
+    expect(
+      new Set(HarnessAdapters.filter(adapter => adapter.toolless !== undefined).map(adapter => adapter.id))
+    ).toEqual(new Set(ToollessHarnessIds))
   })
 
   describe("apply an Agent's tool capabilities as far as each Harness allows", () => {

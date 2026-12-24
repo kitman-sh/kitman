@@ -76,7 +76,9 @@ import { EventService, EventServiceLive } from './event.service'
 import { ProgramEventsLive } from './program-events'
 import { reportedPipelineIngress } from './reported-pipeline'
 import { ProgramRunStore, ProgramRunStoreLive, type ClaimedOrchestration, type ProgramLease } from './program-run.store'
+import { recordReleaseIn } from './release-records'
 import { renewEffectWindows } from './run-operations'
+import { runHeaderOf } from './run-header'
 
 const day = 24 * 60 * 60 * 1000
 
@@ -108,7 +110,7 @@ const planner = { slug: `${id}-planner`, digest: digestSha256(`${id}:planner`, '
 
 const releaser = { slug: `${id}-release`, digest: digestSha256(`${id}:release`, 'hex') }
 
-const shepherd = { slug: `${id}-shepherd`, digest: digestSha256(`${id}:shepherd`, 'hex') }
+const conductor = { slug: `${id}-conductor`, digest: digestSha256(`${id}:conductor`, 'hex') }
 
 const tidier = { slug: `${id}-tidy`, digest: digestSha256(`${id}:tidy`, 'hex') }
 
@@ -135,6 +137,12 @@ interface ForgeBehaviour {
   unavailable: boolean
   lookupStatus: number | undefined
   refuseMerge: boolean
+  /** GitLab merges the ChangeRequest, then answers the merge call with this HTTP status. */
+  refuseLandedMerge: number | undefined
+  /** GitLab answers the merge call with this HTTP status without merging. */
+  refuseMergeWith: number | undefined
+  /** Reading whether a ChangeRequest merged fails, as when GitLab is briefly down. */
+  unreadableMerge: boolean
   repositoryId: string
   /** Another Run opens the same ChangeRequest just before the next open, which GitLab then refuses. */
   racedOpen: boolean
@@ -170,6 +178,9 @@ const forge = () => {
     /** The HTTP status GitLab answers ChangeRequest lookups with, as behind its proxy while it is down. */
     lookupStatus: undefined,
     refuseMerge: false,
+    refuseLandedMerge: undefined,
+    refuseMergeWith: undefined,
+    unreadableMerge: false,
     repositoryId: forgeRepositoryId,
     racedOpen: false
   }
@@ -289,6 +300,9 @@ const forge = () => {
   const heads = new Map<string, string>()
   const reran: string[] = []
 
+  /** The heads in the forge's merge queue, by number. */
+  const enqueued = new Map<string, string>()
+
   /** Each ChangeRequest's head and the forge's jobs on it, and its open review threads, by number. */
   const pipelines = new Map<
     string,
@@ -349,6 +363,13 @@ const forge = () => {
         )
 
         return Effect.succeed(found === undefined ? null : asOpened(found))
+      }),
+    mergeQueue: ({ number }) => Effect.sync(() => ({ available: true, queued: enqueued.has(number) })),
+    enqueue: ({ number, head }) =>
+      Effect.sync(() => {
+        enqueued.set(number, head)
+
+        return { status: 'queued' }
       }),
     rerunFailed: input =>
       Effect.sync(() => {
@@ -421,9 +442,17 @@ const forge = () => {
       }),
     includes: input => Effect.sync(() => branches.get(input.source) === branches.get(input.target)),
     merge: input =>
-      Effect.suspend((): Effect.Effect<MergeOutcome, TestFailure> => {
+      Effect.suspend((): Effect.Effect<MergeOutcome, TestFailure | ForgeProviderError> => {
         if (behaviour.refuseMerge)
           return Effect.fail(new TestFailure({ message: 'GITLAB_HTTP_422: GitLab refused it' }))
+
+        if (behaviour.refuseMergeWith !== undefined)
+          return Effect.fail(
+            new ForgeProviderError(
+              `GITLAB_HTTP_${behaviour.refuseMergeWith}`,
+              `GitLab rejected the delivery operation (${behaviour.refuseMergeWith})`
+            )
+          )
 
         if (behaviour.loseResponse)
           return Effect.fail(new TestFailure({ message: 'The connection closed before GitLab answered' }))
@@ -448,6 +477,14 @@ const forge = () => {
         branches.set(request.targetBranch, revision)
         merged.set(input.number, revision)
 
+        if (behaviour.refuseLandedMerge !== undefined)
+          return Effect.fail(
+            new ForgeProviderError(
+              `GITLAB_HTTP_${behaviour.refuseLandedMerge}`,
+              `GitLab rejected the delivery operation (${behaviour.refuseLandedMerge})`
+            )
+          )
+
         return Effect.succeed({
           status: 'merged' as const,
           revision,
@@ -455,10 +492,12 @@ const forge = () => {
         })
       }),
     findMerge: input =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
+        if (behaviour.unreadableMerge)
+          return Effect.fail(new TestFailure({ message: 'GitLab did not answer the ChangeRequest read' }))
         const revision = merged.get(input.number)
 
-        return revision === undefined ? null : { revision }
+        return Effect.succeed(revision === undefined ? null : { revision })
       }),
     pipeline: input =>
       Effect.sync(() => {
@@ -468,7 +507,7 @@ const forge = () => {
       }),
     pipelineAt: input =>
       Effect.sync(() => {
-        const head = branches.get(input.branch)
+        const head = 'revision' in input ? input.revision : branches.get(input.branch)
 
         return head === undefined ? null : { head, jobs: commitChecks.get(head) ?? [] }
       }),
@@ -476,8 +515,15 @@ const forge = () => {
     openBy: input => Effect.sync(() => byAuthor.filter(request => request.author === input.author))
   }
 
-  const released: (RunRelease & { readonly notes: string; readonly marker: string; readonly prerelease: boolean })[] =
-    []
+  const released: (RunRelease & {
+    readonly title?: string
+    readonly notes: string
+    readonly marker: string
+    readonly prerelease: boolean
+  })[] = []
+
+  /** Tags made by hand, with no forge release. */
+  const tags = new Map<string, string>()
 
   const releases: RunReleases = {
     adapterVersion: 'gitlab.v1',
@@ -490,6 +536,7 @@ const forge = () => {
           tag: input.tag,
           revision,
           url: `https://gitlab.com/acme/platform/-/releases/${input.tag}`,
+          title: input.title,
           notes: input.notes,
           marker: input.effectMarker,
           prerelease: input.prerelease === true
@@ -511,6 +558,22 @@ const forge = () => {
           return Effect.fail(new TestFailure({ message: `Tag ${input.tag} was released by someone else` }))
 
         return Effect.succeed({ tag: found.tag, revision: found.revision, url: found.url })
+      }),
+    tagged: input =>
+      Effect.sync(() => {
+        const found = released.find(entry => entry.tag === input.tag)
+
+        if (found !== undefined)
+          return {
+            revision: found.revision,
+            url: found.url,
+            ...(found.title === undefined ? undefined : { title: found.title }),
+            notes: found.notes,
+            ...(found.prerelease ? { prerelease: true } : undefined)
+          }
+        const bare = tags.get(input.tag)
+
+        return bare === undefined ? null : { revision: bare }
       })
   }
 
@@ -520,6 +583,7 @@ const forge = () => {
     summaries,
     opened,
     released,
+    tags,
     branches,
     merged,
     parents,
@@ -530,6 +594,7 @@ const forge = () => {
     closed,
     heads,
     reran,
+    enqueued,
     pipelines,
     commitChecks,
     reviews,
@@ -668,7 +733,7 @@ const seed = Effect.gen(function* () {
       'read'
     ],
     [releaser, ['agent_work', 'ask', 'publish_release'], 'read'],
-    [shepherd, ['read_change_request', 'verify'], 'none'],
+    [conductor, ['read_change_request', 'verify'], 'none'],
     [tidier, ['agent_work', 'change_request', 'read_change_request'], 'write'],
     [lander, ['create_branch', 'change_request'], 'none']
   ] as const)
@@ -1255,13 +1320,13 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
       yield* fail(taskless.lease)
 
-      const shepherded = yield* run(orchestrate(builder, { input: { changeRequestId: opened?.id ?? '' } }))
+      const conducted = yield* run(orchestrate(builder, { input: { changeRequestId: opened?.id ?? '' } }))
 
-      expect((yield* runRow(shepherded.runId))?.contextJson).toMatchObject({
+      expect((yield* runRow(conducted.runId))?.contextJson).toMatchObject({
         continuing: { changeRequestId: opened?.id }
       })
 
-      yield* fail(shepherded.lease)
+      yield* fail(conducted.lease)
     })
   )
 
@@ -1357,7 +1422,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
   )
 
   it.effect(
-    "records a Run's ChangeRequest in the Run's Team, not its RepoBinding's, and Shepherd reaches its wait",
+    "records a Run's ChangeRequest in the Run's Team, not its RepoBinding's, and Conductor reaches its wait",
     () =>
       Effect.gen(function* () {
         const borrowing = `${id}-borrowing`
@@ -1395,10 +1460,10 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
         expect(target.teamId).toBe(borrowing)
 
-        const shepherds = yield* run(orchestrate(shepherd, { input: { changeRequestId: openedId }, team: borrowing }))
+        const conducts = yield* run(orchestrate(conductor, { input: { changeRequestId: openedId }, team: borrowing }))
 
         const read = yield* run(
-          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(shepherds.lease, { changeRequestId: openedId }))
+          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(conducts.lease, { changeRequestId: openedId }))
         )
 
         expect(read.status).toBe('none')
@@ -1407,7 +1472,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
         yield* run(
           Effect.flatMap(ProgramRunStore, store =>
-            store.awaitEvent(shepherds.lease, {
+            store.awaitEvent(conducts.lease, {
               step: 'wait:1',
               deferredName: 'wait_for/wait:1',
               event: 'change_request.pipeline',
@@ -1418,7 +1483,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
           )
         )
 
-        expect(yield* run(Effect.flatMap(ProgramRunStore, store => store.waiting(shepherds.runId)))).toContainEqual(
+        expect(yield* run(Effect.flatMap(ProgramRunStore, store => store.waiting(conducts.runId)))).toContainEqual(
           expect.objectContaining({ kind: 'event', name: 'wait:1', event: 'change_request.pipeline' })
         )
       })
@@ -1919,6 +1984,101 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         )
       ).toEqual([{ projectId }])
     })
+  )
+
+  it.effect("gives a plan's Tasks the plan Task's priority unless a ticket names its own", () =>
+    Effect.gen(function* () {
+      const { lease } = yield* plan()
+
+      yield* run(Effect.flatMap(KitmanDb, db => db.update(tasks).set({ priority: 1 }).where(eq(tasks.id, taskId))))
+
+      const made = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.createPlanTasks(lease, [
+            { key: 'urgent-api', title: 'Add the SSO API', body: '', acceptanceCriteria: [], blockedBy: [] },
+            {
+              key: 'low-docs',
+              title: 'Document SSO',
+              body: '',
+              acceptanceCriteria: [],
+              blockedBy: [],
+              priority: 'low'
+            },
+            { key: 'none-spike', title: 'Spike', body: '', acceptanceCriteria: [], blockedBy: [], priority: 'none' }
+          ])
+        )
+      )
+
+      const rows = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select({ id: tasks.id, priority: tasks.priority })
+            .from(tasks)
+            .where(
+              inArray(
+                tasks.id,
+                made.map(entry => entry.taskId)
+              )
+            )
+        )
+      )
+
+      const priorityOf = (key: string) =>
+        rows.find(row => row.id === made.find(entry => entry.key === key)?.taskId)?.priority
+
+      expect([priorityOf('urgent-api'), priorityOf('low-docs'), priorityOf('none-spike')]).toEqual([1, 4, 0])
+    }).pipe(
+      Effect.ensuring(
+        run(Effect.flatMap(KitmanDb, db => db.update(tasks).set({ priority: 0 }).where(eq(tasks.id, taskId)))).pipe(
+          Effect.orDie
+        )
+      )
+    )
+  )
+
+  it.effect("gives a plan's Tasks no priority when its Run has no Task", () =>
+    Effect.gen(function* () {
+      const { lease, runId } = yield* plan()
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          Effect.gen(function* () {
+            yield* db.update(tasks).set({ priority: 1 }).where(eq(tasks.id, taskId))
+            yield* db.update(runs).set({ taskId: null }).where(eq(runs.id, runId))
+          })
+        )
+      )
+
+      const made = yield* run(
+        Effect.flatMap(ProgramRunStore, store =>
+          store.createPlanTasks(lease, [
+            { key: 'mission-api', title: 'Add the SSO API', body: '', acceptanceCriteria: [], blockedBy: [] }
+          ])
+        )
+      )
+
+      expect(
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db
+              .select({ priority: tasks.priority })
+              .from(tasks)
+              .where(
+                inArray(
+                  tasks.id,
+                  made.map(entry => entry.taskId)
+                )
+              )
+          )
+        )
+      ).toEqual([{ priority: 0 }])
+    }).pipe(
+      Effect.ensuring(
+        run(Effect.flatMap(KitmanDb, db => db.update(tasks).set({ priority: 0 }).where(eq(tasks.id, taskId)))).pipe(
+          Effect.orDie
+        )
+      )
+    )
   )
 
   it.effect("files an alert in the Team whose Run it is, not the requester's usual Team", () =>
@@ -2624,6 +2784,93 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       expect(yield* run(integration)).toMatchObject({ revision: 'integration-2', created: false })
     })
   )
+
+  describe("a plan's own integration branch", () => {
+    const integration = (lease: ProgramLease) =>
+      run(Effect.flatMap(HostEffects, effects => effects.integrationBranch(lease)))
+
+    const planOn = (task: string) => run(orchestrate(planner, { input: { branch: 'develop' }, taskId: task }))
+
+    const keyOf = (task: string) =>
+      run(Effect.flatMap(KitmanDb, db => db.select({ key: tasks.taskKey }).from(tasks).where(eq(tasks.id, task)))).pipe(
+        Effect.map(([row]) => row?.key ?? '')
+      )
+
+    it.effect('is made from the current base, never taken over from another Run of the same Task', () =>
+      Effect.gen(function* () {
+        const task = yield* newTask()
+        const key = yield* keyOf(task)
+        const earlier = yield* planOn(task)
+
+        expect(yield* integration(earlier.lease)).toEqual({
+          repoBindingId,
+          branch: `kitman/${key}/integration`,
+          revision: 'develop-1',
+          created: true
+        })
+
+        host.branches.set('develop', 'develop-2')
+
+        const later = yield* planOn(task)
+        const own = `kitman/${key}/integration-${later.runId}`
+
+        expect(yield* integration(later.lease)).toEqual({
+          repoBindingId,
+          branch: own,
+          revision: 'develop-2',
+          created: true
+        })
+        expect(yield* integration(later.lease)).toMatchObject({ branch: own, created: false })
+        expect(yield* integration(earlier.lease)).toMatchObject({ branch: `kitman/${key}/integration`, created: false })
+
+        const header = yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            Effect.flatMap(db.select().from(runs).where(eq(runs.id, later.runId)), ([row]) =>
+              row === undefined ? Effect.die('no Run') : runHeaderOf(db, row)
+            )
+          )
+        )
+
+        expect(header.integrationBranches).toEqual([
+          {
+            repoBindingId,
+            repository: `acme-${id}/platform`,
+            branch: own,
+            baseBranch: 'develop',
+            baseRevision: 'develop-2'
+          }
+        ])
+
+        host.branches.set('develop', 'develop-1')
+      })
+    )
+
+    it.effect('keeps the branch its own Child Runs already build on, made before Kitman recorded it', () =>
+      Effect.gen(function* () {
+        const task = yield* newTask()
+        const key = yield* keyOf(task)
+        const branch = `kitman/${key}/integration`
+        const planned = yield* planOn(task)
+
+        host.branches.set(branch, 'integration-before')
+
+        const built = yield* run(orchestrate(builder, { input: { branch }, taskId: yield* newTask() }))
+
+        yield* run(
+          Effect.flatMap(KitmanDb, db =>
+            db.update(runs).set({ parentRunId: planned.runId }).where(eq(runs.id, built.runId))
+          )
+        )
+
+        expect(yield* integration(planned.lease)).toEqual({
+          repoBindingId,
+          branch,
+          revision: 'integration-before',
+          created: false
+        })
+      })
+    )
+  })
 
   describe('branch and changeRequest between two branches', () => {
     const land = () => run(orchestrate(lander))
@@ -3342,6 +3589,91 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     })
   )
 
+  // KIT-1060: GitLab merged a ticket's ChangeRequest and still answered the merge call with 403.
+  it.effect('takes a merge the forge made and then refused with 403 or 405 as merged', () =>
+    Effect.gen(function* () {
+      for (const status of [403, 405]) {
+        const builds = yield* build()
+        const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+        const { lease } = yield* plan()
+        const number = opened?.number ?? ''
+
+        host.behaviour.refuseLandedMerge = status
+
+        const merged = yield* run(
+          Effect.exit(
+            Effect.flatMap(HostEffects, effects =>
+              effects.merge(lease, { step: `merge:landed:${status}`, changeRequestId: opened?.id ?? '' })
+            )
+          )
+        )
+
+        host.behaviour.refuseLandedMerge = undefined
+
+        expect(merged).toEqual(Exit.succeed({ status: 'merged', revision: host.merged.get(number) }))
+        expect(
+          yield* run(
+            Effect.flatMap(KitmanDb, db =>
+              db
+                .select({ status: changeRequests.status })
+                .from(changeRequests)
+                .where(eq(changeRequests.id, opened?.id ?? ''))
+            )
+          )
+        ).toEqual([{ status: 'merged' }])
+      }
+    })
+  )
+
+  it.effect('fails a merge the forge refused with 403 or 405 and did not make, with its refusal', () =>
+    Effect.gen(function* () {
+      for (const status of [403, 405]) {
+        const builds = yield* build()
+        const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+        const { lease } = yield* plan()
+
+        host.behaviour.refuseMergeWith = status
+
+        const refused = yield* run(
+          Effect.flip(
+            Effect.flatMap(HostEffects, effects =>
+              effects.merge(lease, { step: `merge:refused:${status}`, changeRequestId: opened?.id ?? '' })
+            )
+          )
+        )
+
+        host.behaviour.refuseMergeWith = undefined
+
+        expect(refused.message).toContain(`GITLAB_HTTP_${status}`)
+        expect(refused).not.toMatchObject({ code: 'effect_unconfirmed' })
+        expect(host.merged.has(opened?.number ?? '')).toBe(false)
+      }
+    })
+  )
+
+  it.effect('leaves a refused merge unconfirmed while it cannot read whether the forge made it', () =>
+    Effect.gen(function* () {
+      const builds = yield* build()
+      const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
+      const { lease } = yield* plan()
+
+      host.behaviour.refuseLandedMerge = 403
+      host.behaviour.unreadableMerge = true
+
+      const merge = Effect.flatMap(HostEffects, effects =>
+        effects.merge(lease, { step: 'merge:unread', changeRequestId: opened?.id ?? '' })
+      )
+
+      const unread = yield* run(Effect.flip(merge))
+
+      host.behaviour.refuseLandedMerge = undefined
+      host.behaviour.unreadableMerge = false
+
+      expect(unread).toMatchObject({ code: 'effect_unconfirmed', recordedUnknown: true })
+      expect(yield* run(merge)).toEqual({ status: 'merged', revision: host.merged.get(opened?.number ?? '') })
+    })
+  )
+
   it.effect('merges only the head that was checked, reporting one pushed since as moved', () =>
     Effect.gen(function* () {
       const builds = yield* build()
@@ -3588,6 +3920,166 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     })
   )
 
+  it.effect("records a tag made by hand as the Run's Release, tagging and publishing nothing", () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* run(orchestrate(releaser, { input: { branch: 'develop' } }))
+      host.tags.set('v4.0.1', 'hand-tagged-1')
+      const before = host.released.length
+
+      const record = (step: string, tag: string, revision: string) =>
+        Effect.flatMap(HostEffects, effects =>
+          effects.recordRelease(lease, { step, tag, revision, title: tag, notes: 'Tagged by hand', branch: 'main' })
+        )
+
+      expect(yield* run(record('held', 'v4.0.1', 'hand-tagged-1'))).toEqual({
+        tag: 'v4.0.1',
+        revision: 'hand-tagged-1'
+      })
+      expect(yield* run(record('held', 'v4.0.1', 'hand-tagged-1'))).toEqual({
+        tag: 'v4.0.1',
+        revision: 'hand-tagged-1'
+      })
+      expect(host.released).toHaveLength(before)
+
+      const recorded = yield* run(
+        Effect.flatMap(KitmanDb, db => db.select().from(releaseRecords).where(eq(releaseRecords.runId, runId)))
+      )
+
+      expect(recorded).toEqual([
+        expect.objectContaining({
+          tag: 'v4.0.1',
+          revision: 'hand-tagged-1',
+          branch: 'main',
+          notes: 'Tagged by hand',
+          url: null,
+          source: 'run'
+        })
+      ])
+
+      const missing = yield* run(Effect.flip(record('missing', 'v4.0.2', 'hand-tagged-1')))
+      const elsewhere = yield* run(Effect.flip(record('elsewhere', 'v4.0.1', 'other-commit')))
+
+      expect(missing).toMatchObject({ code: 'step_refused', message: expect.stringContaining('TAG_MISSING') })
+      expect(elsewhere).toMatchObject({ code: 'step_refused', message: expect.stringContaining('TAG_ELSEWHERE') })
+    })
+  )
+
+  it.effect(
+    "records a tag a person released on the forge with its release's URL, title, notes and prerelease mark",
+    () =>
+      Effect.gen(function* () {
+        const { runId, lease } = yield* run(orchestrate(releaser, { input: { branch: 'develop' } }))
+
+        host.released.push({
+          tag: 'v4.1.0',
+          revision: 'hand-released-1',
+          url: 'https://gitlab.com/acme/platform/-/releases/v4.1.0',
+          title: 'Preview 4.1.0',
+          notes: '- Shipped by hand',
+          marker: 'a-person',
+          prerelease: true
+        })
+
+        const recorded = yield* run(
+          Effect.flatMap(HostEffects, effects =>
+            effects.recordRelease(lease, {
+              step: 'held',
+              tag: 'v4.1.0',
+              revision: 'hand-released-1',
+              title: 'v4.1.0',
+              notes: 'Tagged by hand'
+            })
+          )
+        )
+
+        expect(recorded).toEqual({
+          tag: 'v4.1.0',
+          revision: 'hand-released-1',
+          url: 'https://gitlab.com/acme/platform/-/releases/v4.1.0'
+        })
+
+        const rows = yield* run(
+          Effect.flatMap(KitmanDb, db => db.select().from(releaseRecords).where(eq(releaseRecords.runId, runId)))
+        )
+
+        expect(rows).toEqual([
+          expect.objectContaining({
+            tag: 'v4.1.0',
+            url: recorded.url,
+            title: 'Preview 4.1.0',
+            notes: '- Shipped by hand',
+            prerelease: true,
+            branch: 'develop'
+          })
+        ])
+      })
+  )
+
+  it.effect('preserves a Release a forge webhook already recorded when recordRelease adopts its tag', () =>
+    Effect.gen(function* () {
+      const { lease } = yield* run(orchestrate(releaser, { input: { branch: 'develop' } }))
+
+      yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db.transaction(tx =>
+            recordReleaseIn(tx, {
+              workspaceId,
+              teamId: null,
+              repoBindingId,
+              tag: 'v4.2.0',
+              title: 'Human release title',
+              notes: '- Published by a person',
+              url: 'https://github.com/acme/platform/releases/tag/v4.2.0',
+              prerelease: true,
+              publishedAt: toDate(wallClockMillis())
+            })
+          )
+        )
+      )
+
+      host.tags.set('v4.2.0', 'webhook-tagged-1')
+
+      expect(
+        yield* run(
+          Effect.flatMap(HostEffects, effects =>
+            effects.recordRelease(lease, {
+              step: 'held',
+              tag: 'v4.2.0',
+              revision: 'webhook-tagged-1',
+              title: 'v4.2.0',
+              notes: 'Fallback notes',
+              branch: 'main'
+            })
+          )
+        )
+      ).toEqual({ tag: 'v4.2.0', revision: 'webhook-tagged-1' })
+
+      const rows = yield* run(
+        Effect.flatMap(KitmanDb, db =>
+          db
+            .select()
+            .from(releaseRecords)
+            .where(and(eq(releaseRecords.repoBindingId, repoBindingId), eq(releaseRecords.tag, 'v4.2.0')))
+        )
+      )
+
+      expect(rows).toEqual([
+        expect.objectContaining({
+          tag: 'v4.2.0',
+          source: 'forge',
+          runId: null,
+          teamId: null,
+          title: 'Human release title',
+          notes: '- Published by a person',
+          url: 'https://github.com/acme/platform/releases/tag/v4.2.0',
+          prerelease: true,
+          revision: 'webhook-tagged-1',
+          branch: 'main'
+        })
+      ])
+    })
+  )
+
   it.effect('a forge effect left unconfirmed asks the program to wait, where a refusal fails its Step', () =>
     Effect.gen(function* () {
       const review = yield* run(orchestrate(reviewer))
@@ -3694,7 +4186,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     "reads a ChangeRequest's pipeline with failed jobs' log tails, else a reported result, and its open threads",
     () =>
       Effect.gen(function* () {
-        const { lease } = yield* run(orchestrate(shepherd))
+        const { lease } = yield* run(orchestrate(conductor))
 
         const read = Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId }))
 
@@ -3804,7 +4296,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
   it.effect("names the repository's checks that read the target, so a Loop can run them when the target moves", () =>
     Effect.gen(function* () {
-      const { lease } = yield* run(orchestrate(shepherd))
+      const { lease } = yield* run(orchestrate(conductor))
       const read = Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId }))
 
       const check = {
@@ -3849,7 +4341,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     "names the repository's pipeline checks where the forge runs none, and reports a Run's verification of them",
     () =>
       Effect.gen(function* () {
-        const { runId, lease } = yield* run(orchestrate(shepherd))
+        const { runId, lease } = yield* run(orchestrate(conductor))
         const head = 'aaa0001'
         const read = Effect.flatMap(HostEffects, effects => effects.pipelineStatus(lease, { changeRequestId }))
 
@@ -4032,7 +4524,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     "reports a failed pipeline check whose output fills the evidence's tail, keeping the command, the parallel commands that failed and the output's end",
     () =>
       Effect.gen(function* () {
-        const { runId, lease } = yield* run(orchestrate(shepherd))
+        const { runId, lease } = yield* run(orchestrate(conductor))
         const head = 'aaa0042'
         const tree = 'tree-long-tail'
 
@@ -4138,7 +4630,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
       host.byAuthor.push(bump, { ...bump, number: '9008', author: 'ana' })
 
-      const reading = yield* run(orchestrate(shepherd))
+      const reading = yield* run(orchestrate(conductor))
 
       const listed = yield* run(
         Effect.flatMap(HostEffects, effects =>
@@ -4206,6 +4698,103 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     })
   )
 
+  it.effect("reads a branch's head and the forge's checks on it, and says when it has none", () =>
+    Effect.gen(function* () {
+      const { lease } = yield* run(orchestrate(conductor))
+      const branch = 'kitman/train/main'
+      const read = run(Effect.flatMap(HostEffects, effects => effects.branchPipeline(lease, { branch })))
+
+      expect(yield* read).toMatchObject({ status: 'none', jobs: [] })
+      host.branches.set(branch, 'train-1')
+      expect(yield* read).toMatchObject({ head: 'train-1', status: 'none' })
+      host.commitChecks.set('train-1', [
+        { name: 'test', status: 'success' },
+        { name: 'e2e', status: 'running' }
+      ])
+      expect(yield* read).toMatchObject({ head: 'train-1', status: 'running', readAt: expect.any(String) })
+    })
+  )
+
+  it.effect("finds the commit whose whole pipeline is green on a verification's forge now, and none without one", () =>
+    Effect.gen(function* () {
+      const { runId, lease } = yield* run(orchestrate(conductor))
+
+      const claimed = yield* run(
+        Effect.gen(function* () {
+          const store = yield* ProgramRunStore
+
+          yield* store.startVerification(lease, {
+            step: 'gate',
+            deferredName: 'verify/gate',
+            revision: 'main',
+            suggested: [{ name: 'test', command: 'true' }]
+          })
+          yield* store.suspend(lease)
+
+          return yield* store.claimVerification({
+            workspaceId,
+            pool: 'compute',
+            teamIds: [teamId],
+            runnerId,
+            runnerReplicaId: replica,
+            capacitySlot: 'slot-1',
+            idempotencyKey: createId(),
+            readsProfiles: true
+          })
+        })
+      )
+
+      if (claimed === undefined || claimed.verification.runId !== runId)
+        return yield* Effect.die('another verification was claimed')
+
+      const verifying: ProgramLease = {
+        workUnitId: claimed.verification.id,
+        leaseOwnerId: runnerId,
+        runnerReplicaId: replica,
+        leaseId: claimed.unit.leaseId ?? '',
+        attempt: claimed.verification.attempt,
+        fencingToken: claimed.unit.fencingToken ?? '',
+        capacitySlot: 'slot-1'
+      }
+
+      const green = (...revisions: readonly string[]) =>
+        run(Effect.flatMap(HostEffects, effects => effects.greenRevision(verifying, revisions)))
+
+      host.commitChecks.set('half', [
+        { name: 'test', status: 'success' },
+        { name: 'e2e', status: 'running' }
+      ])
+      host.commitChecks.set('red', [
+        { name: 'test', status: 'success' },
+        { name: 'e2e', status: 'failed' }
+      ])
+      host.commitChecks.set('skipped', [{ name: 'test', status: 'skipped' }])
+      host.commitChecks.set('green', [
+        { name: 'test', status: 'success' },
+        { name: 'docs', status: 'skipped' }
+      ])
+
+      expect(yield* green('half', 'red', 'skipped', 'no pipeline')).toBeUndefined()
+      expect(yield* green('half', 'green')).toBe('green')
+    })
+  )
+
+  it.effect("puts a ChangeRequest in its forge's merge queue for a Run granted merge_change_request, only", () =>
+    Effect.gen(function* () {
+      const enqueue = (lease: ProgramLease) =>
+        Effect.flatMap(HostEffects, effects => effects.enqueue(lease, { changeRequestId, head: 'abc' }))
+
+      const { lease } = yield* run(orchestrate(planner))
+
+      expect(yield* run(enqueue(lease))).toEqual({ status: 'queued' })
+      expect(host.enqueued.get('123')).toBe('abc')
+
+      const refused = yield* run(Effect.flip(enqueue((yield* run(orchestrate(reviewer))).lease)))
+
+      expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
+    })
+  )
+
   const approve = (lease: ProgramLease, step: string, changeRequest: string, head: string) =>
     run(
       Effect.flatMap(HostEffects, effects =>
@@ -4238,7 +4827,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       )
     )
 
-  it.effect("records a Run's approval of the head it reviewed once, as the Event Shepherd waits on", () =>
+  it.effect("records a Run's approval of the head it reviewed once, as the Event Conductor waits on", () =>
     Effect.gen(function* () {
       const { runId, lease } = yield* run(orchestrate(approver))
       const head = 'A'.repeat(40)
@@ -4495,17 +5084,17 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
         if (!first.approved) return yield* Effect.die('not approved')
 
-        const shepherds = yield* run(orchestrate(approver))
+        const conducts = yield* run(orchestrate(approver))
         const report = { from, conflicted: [], rewritten: [], changed: [], truncated: false }
-        yield* synced(shepherds.runId, 'sync:1', { ...report, head: clean })
-        yield* synced(shepherds.runId, 'sync:2', { ...report, head: changed, changed: ['src/b.ts'] })
-        yield* synced(shepherds.runId, 'sync:3', { ...report, from: unapproved, head: clean })
-        yield* synced(shepherds.runId, 'sync:4', { ...report, head: clean, conflicted: ['src/a.ts'] })
+        yield* synced(conducts.runId, 'sync:1', { ...report, head: clean })
+        yield* synced(conducts.runId, 'sync:2', { ...report, head: changed, changed: ['src/b.ts'] })
+        yield* synced(conducts.runId, 'sync:3', { ...report, from: unapproved, head: clean })
+        yield* synced(conducts.runId, 'sync:4', { ...report, head: clean, conflicted: ['src/a.ts'] })
 
         const carry = (sync: string, head: string = clean) =>
           run(
             Effect.flatMap(HostEffects, effects =>
-              effects.approveChangeRequest(shepherds.lease, {
+              effects.approveChangeRequest(conducts.lease, {
                 step: `carry:${sync}`,
                 changeRequestId: own,
                 head,
@@ -4587,10 +5176,10 @@ contract('Host effects through the external-effect ledger against Postgres', () 
           )
         )
 
-        const shepherds = yield* run(orchestrate(approver))
+        const conducts = yield* run(orchestrate(approver))
         const report = { conflicted: [], rewritten: [], changed: [], truncated: false, head: caughtUp }
-        yield* synced(shepherds.runId, 'sync:run', { ...report, from: byRun })
-        yield* synced(shepherds.runId, 'sync:person', { ...report, from: byPerson })
+        yield* synced(conducts.runId, 'sync:run', { ...report, from: byRun })
+        yield* synced(conducts.runId, 'sync:person', { ...report, from: byPerson })
 
         host.changedPaths.set(caughtUp, ['kitman.config.ts'])
         host.texts.set(
@@ -4601,7 +5190,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         const carry = (sync: string) =>
           run(
             Effect.flatMap(HostEffects, effects =>
-              effects.approveChangeRequest(shepherds.lease, {
+              effects.approveChangeRequest(conducts.lease, {
                 step: `carry:${sync}`,
                 changeRequestId: own,
                 head: caughtUp,
@@ -5279,25 +5868,25 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
         if (!first.approved) return yield* Effect.die('not approved')
 
-        const shepherds = yield* run(orchestrate(approver))
+        const conducts = yield* run(orchestrate(approver))
         const report = { from, head, conflicted: ['src/a.ts'], rewritten: ['mig/2.sql'], truncated: false }
-        yield* synced(shepherds.runId, 'sync:1', { ...report, changed: ['mig/2.sql', 'src/a.ts'] })
-        yield* synced(shepherds.runId, 'sync:2', { ...report, changed: ['src/a.ts', 'src/b.ts'] })
-        yield* synced(shepherds.runId, 'sync:3', { ...report, from: unapproved, changed: ['src/a.ts'] })
+        yield* synced(conducts.runId, 'sync:1', { ...report, changed: ['mig/2.sql', 'src/a.ts'] })
+        yield* synced(conducts.runId, 'sync:2', { ...report, changed: ['src/a.ts', 'src/b.ts'] })
+        yield* synced(conducts.runId, 'sync:3', { ...report, from: unapproved, changed: ['src/a.ts'] })
 
         const passing = { blocking: false, findings: [] }
         const both = ['src/a.ts', 'mig/2.sql']
-        yield* reviewChild(shepherds.runId, 'review:1', head, passing, ['src/a.ts'])
-        yield* reviewChild(shepherds.runId, 'review:2', head, passing, both)
-        yield* reviewChild(shepherds.runId, 'review:3', head, passing, both)
-        yield* reviewChild(shepherds.runId, 'review:4', head, passing, both)
-        const passed = yield* reviewChild(shepherds.runId, 'review:5', head, passing, both)
-        yield* reviewChild(shepherds.runId, 'review:6', head, passing)
+        yield* reviewChild(conducts.runId, 'review:1', head, passing, ['src/a.ts'])
+        yield* reviewChild(conducts.runId, 'review:2', head, passing, both)
+        yield* reviewChild(conducts.runId, 'review:3', head, passing, both)
+        yield* reviewChild(conducts.runId, 'review:4', head, passing, both)
+        const passed = yield* reviewChild(conducts.runId, 'review:5', head, passing, both)
+        yield* reviewChild(conducts.runId, 'review:6', head, passing)
 
         const byReview = (review: string, carries?: string) =>
           run(
             Effect.flatMap(HostEffects, effects =>
-              effects.approveChangeRequest(shepherds.lease, {
+              effects.approveChangeRequest(conducts.lease, {
                 step: `approve:${review}`,
                 changeRequestId: own,
                 head,
@@ -5347,10 +5936,10 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         const own = opened?.id ?? ''
         const [approved, head, unapproved] = ['8'.repeat(40), '9'.repeat(40), '0'.repeat(40)] as const
 
-        const shepherds = yield* run(orchestrate(shepherd))
+        const conducts = yield* run(orchestrate(conductor))
 
         const readApproved = run(
-          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(shepherds.lease, { changeRequestId: own }))
+          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(conducts.lease, { changeRequestId: own }))
         ).pipe(Effect.map(read => read.approved))
 
         expect(yield* readApproved).toBeUndefined()
@@ -5483,10 +6072,10 @@ contract('Host effects through the external-effect ledger against Postgres', () 
           )
         )
 
-        const shepherds = yield* run(orchestrate(approver))
+        const conducts = yield* run(orchestrate(approver))
 
         // A Run off the ChangeRequest's branch diffing against a commit the target may not hold covers too little.
-        const elsewhere = yield* reviewChild(shepherds.runId, 'review:elsewhere', head, passing)
+        const elsewhere = yield* reviewChild(conducts.runId, 'review:elsewhere', head, passing)
 
         yield* run(
           Effect.flatMap(KitmanDb, db =>
@@ -5521,7 +6110,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         host.pipelines.set(opened?.number ?? '', { head, jobs: [] })
 
         const read = run(
-          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(shepherds.lease, { changeRequestId: own }))
+          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(conducts.lease, { changeRequestId: own }))
         )
 
         expect((yield* read).reviewed).toEqual({ review: passed, notRun })
@@ -5529,7 +6118,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         const reusing = (step: string, reuses: string, approvedHead = head) =>
           run(
             Effect.flatMap(HostEffects, effects =>
-              effects.approveChangeRequest(shepherds.lease, {
+              effects.approveChangeRequest(conducts.lease, {
                 step,
                 changeRequestId: own,
                 head: approvedHead,
@@ -5547,7 +6136,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         const mixed = yield* run(
           Effect.flip(
             Effect.flatMap(HostEffects, effects =>
-              effects.approveChangeRequest(shepherds.lease, {
+              effects.approveChangeRequest(conducts.lease, {
                 step: 'reuse:mixed',
                 changeRequestId: own,
                 head,
@@ -5754,15 +6343,15 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         yield* setRun(older, { completedAt: toDate(wallClockMillis() - 60_000) })
         yield* setRun(newer, { taskId: unrelated, completedAt: toDate(wallClockMillis()) })
 
-        const shepherds = yield* run(orchestrate(approver))
+        const conducts = yield* run(orchestrate(approver))
         host.pipelines.set(opened?.number ?? '', { head: passedHead, jobs: [] })
 
         const status = yield* run(
-          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(shepherds.lease, { changeRequestId: own }))
+          Effect.flatMap(HostEffects, effects => effects.pipelineStatus(conducts.lease, { changeRequestId: own }))
         )
 
         expect(status.reviewed).toEqual({ review: older })
-        expect(yield* approveWith(shepherds.lease, own, passedHead, { reuses: newer })).toMatchObject({
+        expect(yield* approveWith(conducts.lease, own, passedHead, { reuses: newer })).toMatchObject({
           approved: false,
           reason: expect.stringContaining('does not deliver')
         })
@@ -5776,7 +6365,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       const own = opened?.id ?? ''
       const [first, head, elsewhere] = [revision('c21'), revision('c22'), revision('c23')] as const
       const { findings } = blockedOn('src/a.ts')
-      const shepherds = yield* run(orchestrate(approver))
+      const conducts = yield* run(orchestrate(approver))
 
       yield* reviewGiven(builds.runId, 'review:1', first, blockedOn('src/a.ts'), {})
       yield* reviewGiven(builds.runId, 'review:elsewhere', elsewhere, passing, { base: 'pinned' })
@@ -5788,13 +6377,13 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       host.pipelines.set(opened?.number ?? '', { head, jobs: [] })
 
       const read = run(
-        Effect.flatMap(HostEffects, effects => effects.pipelineStatus(shepherds.lease, { changeRequestId: own }))
+        Effect.flatMap(HostEffects, effects => effects.pipelineStatus(conducts.lease, { changeRequestId: own }))
       )
 
       expect((yield* read).reviewed).toBeUndefined()
 
       for (const reuses of [started, onElsewhere])
-        expect(yield* approveWith(shepherds.lease, own, head, { reuses })).toMatchObject(onlyTheFix)
+        expect(yield* approveWith(conducts.lease, own, head, { reuses })).toMatchObject(onlyTheFix)
 
       const reviews = yield* run(orchestrate(approver))
       yield* setRun(reviews.runId, { ...reviewRole, inputJson: { changeRequestId: own, reviewed: first } })
@@ -5804,7 +6393,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       const passed = yield* reviewGiven(builds.runId, 'review:2', head, passing, { reviewed: first, earlier: findings })
 
       expect((yield* read).reviewed).toEqual({ review: passed })
-      expect(yield* approveWith(shepherds.lease, own, head, { reuses: passed })).toMatchObject({ approved: true })
+      expect(yield* approveWith(conducts.lease, own, head, { reuses: passed })).toMatchObject({ approved: true })
     })
   )
 
@@ -5873,7 +6462,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
         const opened = yield* run(openChangeRequest(builds.lease, 'change-request', 'Evidence'))
         const own = opened?.id ?? ''
         const head = revision('c61')
-        const shepherds = yield* run(orchestrate(approver))
+        const conducts = yield* run(orchestrate(approver))
 
         const passedBy = (loop: typeof reviewer) =>
           Effect.gen(function* () {
@@ -5896,15 +6485,15 @@ contract('Host effects through the external-effect ledger against Postgres', () 
 
         expect((yield* runRow(declared))?.role).toBe('review')
         expect((yield* runRow(beforeRoles))?.role).toBe('review')
-        expect((yield* runRow(shepherds.runId))?.role).toBeNull()
+        expect((yield* runRow(conducts.runId))?.role).toBeNull()
 
-        expect(yield* approveWith(shepherds.lease, own, head, { reuses: byIdAlone })).toMatchObject({
+        expect(yield* approveWith(conducts.lease, own, head, { reuses: byIdAlone })).toMatchObject({
           approved: false,
           reason: expect.stringContaining('no Review')
         })
 
         for (const reuses of [declared, beforeRoles])
-          expect(yield* approveWith(shepherds.lease, own, head, { reuses })).toMatchObject({ approved: true })
+          expect(yield* approveWith(conducts.lease, own, head, { reuses })).toMatchObject({ approved: true })
 
         const [first, fixed] = [revision('c62'), revision('c63')] as const
         const caller = (yield* run(orchestrate(unroledReview))).runId
@@ -5933,20 +6522,20 @@ contract('Host effects through the external-effect ledger against Postgres', () 
       const own = opened?.id ?? ''
       const [from, merged, again, head] = [revision('c41'), revision('c42'), revision('c43'), revision('c44')] as const
       const { findings } = blockedOn('src/a.ts')
-      const shepherds = yield* run(orchestrate(approver))
+      const conducts = yield* run(orchestrate(approver))
       const report = { rewritten: [], truncated: false }
       const handedBack = { reviewed: again, earlier: findings }
       const byReview = (review: string) => approveWith(builds.lease, own, head, { review })
 
-      yield* synced(shepherds.runId, 'sync:1', {
+      yield* synced(conducts.runId, 'sync:1', {
         ...report,
         from,
         head: merged,
         conflicted: ['src/a.ts'],
         changed: ['src/a.ts']
       })
-      yield* synced(shepherds.runId, 'sync:2', { ...report, from: merged, head: again, conflicted: [], changed: [] })
-      const files = yield* reviewChild(shepherds.runId, 'review:1', again, blockedOn('src/a.ts'), ['src/a.ts'])
+      yield* synced(conducts.runId, 'sync:2', { ...report, from: merged, head: again, conflicted: [], changed: [] })
+      const files = yield* reviewChild(conducts.runId, 'review:1', again, blockedOn('src/a.ts'), ['src/a.ts'])
       yield* reviewGiven(builds.runId, 'review:1', head, passing, handedBack)
 
       expect(yield* byReview('review:1')).toMatchObject(onlyTheFix)
@@ -5992,8 +6581,26 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     Effect.gen(function* () {
       const { lease } = yield* run(orchestrate(reviewer))
       const refused = yield* run(Effect.flip(publish(lease, 'tag')))
+      host.tags.set('v5.0.0', 'refused-1')
 
-      expect(refused instanceof ApplicationError && refused.code).toBe('capability_denied')
+      const recorded = yield* run(
+        Effect.flip(
+          Effect.flatMap(HostEffects, effects =>
+            effects.recordRelease(lease, {
+              step: 'held',
+              tag: 'v5.0.0',
+              revision: 'refused-1',
+              title: 'v5.0.0',
+              notes: ''
+            })
+          )
+        )
+      )
+
+      expect([refused, recorded].map(error => error instanceof ApplicationError && error.code)).toEqual([
+        'capability_denied',
+        'capability_denied'
+      ])
     })
   )
 
@@ -6059,7 +6666,7 @@ contract('Host effects through the external-effect ledger against Postgres', () 
     "liveBranches lists open Projects' and Milestones' branches and released branches, past the merged ChangeRequest's own",
     () =>
       Effect.gen(function* () {
-        const { lease } = yield* run(orchestrate(shepherd, { fresh: true }))
+        const { lease } = yield* run(orchestrate(conductor, { fresh: true }))
         const merged = `${id}-live-merged`
         const at = (minutes: number) => toDate(Date.UTC(2026, 10, 1, 0, minutes))
 

@@ -880,14 +880,14 @@ describe('Code Mode MCP primitives', () => {
     Effect.gen(function* () {
       const host = createCodeModeHost({ executeCapability: () => Effect.sync(() => ({})) })
 
-      const settings = (verificationConcurrency: string | number) =>
-        host.dispatch('updateRunnerSettings', { runnerId: 'r', input: { verificationConcurrency } })
+      const settings = (computeConcurrency: string | number) =>
+        host.dispatch('updateRunnerSettings', { runnerId: 'r', input: { computeConcurrency } })
 
       expect((yield* Effect.flip(settings(1.5))).message).toContain(
-        'updateRunnerSettings input.input.verificationConcurrency must be a string, or must be an integer'
+        'updateRunnerSettings input.input.computeConcurrency must be a string, or must be an integer'
       )
       expect((yield* Effect.flip(settings('many'))).message).toContain(
-        'updateRunnerSettings input.input.verificationConcurrency must be one of: auto, or must be an integer'
+        'updateRunnerSettings input.input.computeConcurrency must be one of: auto, or must be an integer'
       )
 
       yield* settings('auto')
@@ -902,15 +902,15 @@ describe('Code Mode MCP primitives', () => {
       const settings = (input: { readonly [setting: string]: number | string }) =>
         host.dispatch('updateRunnerSettings', { runnerId: 'r', input })
 
-      expect((yield* Effect.flip(settings({ concurrency: 0 }))).message).toContain(
-        'updateRunnerSettings input.input.concurrency must be at least 1.'
+      expect((yield* Effect.flip(settings({ ioConcurrency: 0 }))).message).toContain(
+        'updateRunnerSettings input.input.ioConcurrency must be a string, or must be at least 1'
       )
-      expect((yield* Effect.flip(settings({ concurrency: -1 }))).message).toContain('must be at least 1')
-      expect((yield* Effect.flip(settings({ verificationConcurrency: 0 }))).message).toContain('must be at least 1')
-      expect((yield* Effect.flip(settings({ verificationConcurrency: -1 }))).message).toContain('must be at least 1')
+      expect((yield* Effect.flip(settings({ ioConcurrency: -1 }))).message).toContain('must be at least 1')
+      expect((yield* Effect.flip(settings({ computeConcurrency: 0 }))).message).toContain('must be at least 1')
+      expect((yield* Effect.flip(settings({ computeConcurrency: -1 }))).message).toContain('must be at least 1')
 
-      yield* settings({ concurrency: 40, verificationConcurrency: 'auto' })
-      yield* settings({ concurrency: 1, verificationConcurrency: 1 })
+      yield* settings({ ioConcurrency: 40, computeConcurrency: 'auto' })
+      yield* settings({ ioConcurrency: 1, computeConcurrency: 1 })
     })
   )
 
@@ -957,8 +957,8 @@ describe('Code Mode MCP primitives', () => {
       const settings = (input: { readonly [setting: string]: number }) =>
         host.dispatch('updateRunnerSettings', { runnerId: 'r', input })
 
-      expect((yield* Effect.flip(settings({ concurrency: 2 ** 53 }))).message).toContain('must be at most')
-      expect((yield* Effect.flip(settings({ verificationConcurrency: 2 ** 53 }))).message).toContain('must be at most')
+      expect((yield* Effect.flip(settings({ ioConcurrency: 2 ** 53 }))).message).toContain('must be at most')
+      expect((yield* Effect.flip(settings({ computeConcurrency: 2 ** 53 }))).message).toContain('must be at most')
     })
   )
 
@@ -966,13 +966,13 @@ describe('Code Mode MCP primitives', () => {
     Effect.gen(function* () {
       const host = createCodeModeHost({ executeCapability: () => Effect.sync(() => ({})) })
 
-      const settings = (verificationConcurrency: JsonValue) =>
-        host.dispatch('updateRunnerSettings', { runnerId: 'r', input: { verificationConcurrency } })
+      const settings = (computeConcurrency: JsonValue) =>
+        host.dispatch('updateRunnerSettings', { runnerId: 'r', input: { computeConcurrency } })
 
       const commands = (input: JsonValue) => host.dispatch('listRunnerControlCommands', { runnerId: 'r', input })
 
-      expect((yield* Effect.flip(settings({ value: 4 }))).message).toContain('verificationConcurrency must be')
-      expect((yield* Effect.flip(settings([4]))).message).toContain('verificationConcurrency must be')
+      expect((yield* Effect.flip(settings({ value: 4 }))).message).toContain('computeConcurrency must be')
+      expect((yield* Effect.flip(settings([4]))).message).toContain('computeConcurrency must be')
       expect((yield* Effect.flip(commands({ runId: 'run', taskId: 'task' }))).message).toContain('unknown field')
       expect((yield* Effect.flip(commands({ runId: 'run', stepkey: 'build' }))).message).toContain(
         'unknown field stepkey'

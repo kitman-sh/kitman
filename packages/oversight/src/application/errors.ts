@@ -19,6 +19,11 @@ export class StandingConstraintNotFound extends Schema.TaggedError<StandingConst
   { message: Schema.String }
 ) {}
 
+/** No Harness the judge Agent's routing chose can run a Judgement; the message names the rule that chose them. */
+export class JudgeUnlaunchable extends Schema.TaggedError<JudgeUnlaunchable>()('JudgeUnlaunchable', {
+  message: Schema.String
+}) {}
+
 export class DriftReportNotFound extends Schema.TaggedError<DriftReportNotFound>()('DriftReportNotFound', {
   message: Schema.String
 }) {}

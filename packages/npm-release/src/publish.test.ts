@@ -58,12 +58,12 @@ afterAll(() => {
   rmSync(directory, { recursive: true, force: true })
 })
 
-const run = (tarballs: readonly string[], failing: ReadonlySet<string> = new Set()) => {
+const run = (tarballs: readonly string[], failing: ReadonlySet<string> = new Set(), answer = 'exited 1') => {
   const published: string[] = []
 
   const publish = (file: string) =>
     failing.has(file)
-      ? Effect.fail(new PublishFailed({ reason: `bun publish ${file} exited 1` }))
+      ? Effect.fail(new PublishFailed({ reason: `bun publish ${file} ${answer}` }))
       : Effect.sync(() => void published.push(file))
 
   return Effect.runPromise(
@@ -139,6 +139,19 @@ it('fails when a publish fails', async () => {
 
   expect(result._tag).toBe('Failure')
   expect(result._tag === 'Failure' && result.failure.reason).toContain('exited 1')
+})
+
+it('skips a version npm accepted but does not show yet, and publishes the rest', async () => {
+  const cli = tarball('@kitman-sh/cli', '0.10.68')
+  const kit = tarball('@kitman-sh/software-engineering', '0.10.68')
+
+  const result = await run(
+    [cli, kit],
+    new Set([cli]),
+    'exited 1: 409 Conflict\n - Cannot publish over previously staged version "0.10.68".'
+  )
+
+  expect(result._tag === 'Success' && result.success).toEqual([kit])
 })
 
 it('fails rather than guess when the registry cannot say whether it has the version', async () => {

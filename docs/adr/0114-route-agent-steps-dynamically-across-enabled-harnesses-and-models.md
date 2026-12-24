@@ -1,6 +1,7 @@
 # Route agent Steps dynamically across enabled Harnesses and models
 
 - Status: Accepted
+- Amended by: [ADR-0117](0117-offer-an-opencode-model-only-where-its-provider-is-signed-in.md) (an OpenCode choice needs its provider's login, and a provider that trains on what it is sent needs an admin's acceptance)
 - Date: 2026-12-17
 - Amends: [ADR-0067](0067-run-agents-on-the-harness-the-runner-has.md) (Agents route across the Workspace's enabled Harnesses and models by semantic role and domain rather than pinning models in Kits or falling back only to a Runner's default Harness)
 

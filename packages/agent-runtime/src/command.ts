@@ -10,6 +10,7 @@ import type { PlatformError } from 'effect/PlatformError'
 import * as Queue from 'effect/Queue'
 import * as Stream from 'effect/Stream'
 import { ChildProcess, ChildProcessSpawner } from 'effect/process'
+import { claudeSubscriptionVariable } from './env'
 
 /** A local command exited unsuccessfully or did not finish in time. */
 export class CommandFailed extends Data.TaggedError('CommandFailed')<{
@@ -66,10 +67,11 @@ export const runCommand = (
     })
   )
 
-const preloadVariables = new Set(['LD_PRELOAD', 'DYLD_INSERT_LIBRARIES'])
+const withheldVariables = new Set(['LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', claudeSubscriptionVariable])
 
-export const withoutPreloads = () =>
-  Object.fromEntries(Object.entries(process.env).filter(([name]) => !preloadVariables.has(name)))
+/** What a check or command gets of this process's environment. */
+export const commandEnvironment = () =>
+  Object.fromEntries(Object.entries(process.env).filter(([name]) => !withheldVariables.has(name)))
 
 /** Takes every byte of a command's output, as it arrives. */
 export type OutputSink = (chunk: Uint8Array) => Effect.Effect<void, PlatformError>
@@ -217,7 +219,7 @@ export const stalledNote = (after: Duration.Duration) =>
 /**
  * Runs `argv` and reports how it exited, with the last `shellOutputTailChars` of stdout and stderr interleaved as one
  * output. Both are read to their end whatever `onOutput` does, so the process never blocks on a full pipe. `env` adds
- * to this process's environment, without the libraries this process preloads, or with `extendEnv: false` is the whole
+ * to `commandEnvironment`, or with `extendEnv: false` is the whole
  * environment. With `stall`, a process that makes no progress is ended, and its result says `stalled`.
  */
 export const runProcess = (
@@ -240,7 +242,7 @@ export const runProcess = (
       ChildProcess.make(command, args, {
         stdin: options.stdin === undefined ? 'ignore' : Stream.make(new TextEncoder().encode(options.stdin)),
         ...(options.cwd === undefined ? undefined : { cwd: options.cwd }),
-        env: options.extendEnv === false ? { ...options.env } : { ...withoutPreloads(), ...options.env },
+        env: options.extendEnv === false ? { ...options.env } : { ...commandEnvironment(), ...options.env },
         forceKillAfter: processStopGrace
       })
     )

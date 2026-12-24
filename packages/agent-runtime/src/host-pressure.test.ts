@@ -180,7 +180,22 @@ describe('host-pressure', () => {
     expect(externalCpuShare(before, { busyTicks: 3400, totalTicks: 6400, runnerUsec: 0 })).toBeUndefined()
   })
 
-  it('throttles checks to one while other processes contend for the CPU, lifts when they ease, and never holds agent Steps', () => {
+  it("counts the CPU time of the Runner's containers under a root Docker daemon as its own", () => {
+    const before = { busyTicks: 1000, totalTicks: 4000, runnerUsec: 5_000_000, containersUsec: 1_000_000 }
+    const after = { busyTicks: 3400, totalTicks: 6400, runnerUsec: 5_000_000 }
+
+    // 2400 of 2400 ticks busy, 1800 of them the containers' (18 s of CPU time).
+    expect(externalCpuShare(before, { ...after, containersUsec: 19_000_000 })).toBe(0.25)
+    // Its first container started since the last sample.
+    expect(externalCpuShare({ ...before, containersUsec: undefined }, { ...after, containersUsec: 18_000_000 })).toBe(
+      0.25
+    )
+    // Their slice went, or started its counter again: no reading rather than one that blames other processes.
+    expect(externalCpuShare(before, after)).toBeUndefined()
+    expect(externalCpuShare(before, { ...after, containersUsec: 0 })).toBeUndefined()
+  })
+
+  it('throttles compute work to one while other processes contend for the CPU, lifts when they ease, and never holds io work', () => {
     const cpu = (busyTicks: number, totalTicks: number, runnerUsec: number) => ({ busyTicks, totalTicks, runnerUsec })
     const contended = { avg10: 35, avg60: 20, avg300: 5 }
     const quiet = { avg10: 2, avg60: 4, avg300: 5 }
@@ -192,15 +207,14 @@ describe('host-pressure', () => {
     expect(entered.cpuSaturated).toBe(true)
     expect(entered.reasons).toEqual(['host_overloaded'])
     expect(hostThrottle(entered, 2)).toEqual({
-      holdsAgentSteps: false,
-      holdsVerifications: false,
-      verificationConcurrency: 1
+      holdsWork: false,
+      computeConcurrency: 1
     })
     expect(hostPressureProblems(entered, 2)).toEqual([
       {
         code: 'host_overloaded',
         message:
-          'Processes outside the Runner contend for the host CPU (other processes use 60% of the host CPU, CPU PSI some=35.0%); the Runner runs checks 1 at a time instead of 2 until they ease, and still starts agent Steps.',
+          'Processes outside the Runner contend for the host CPU (other processes use 60% of the host CPU, CPU PSI some=35.0%); the Runner runs compute work 1 at a time instead of 2 until they ease, and still starts io work, such as agent Steps.',
         fix: 'Stop or lower the competing workloads on the host, or wait for them to finish.',
         reading: 'other processes use 60% of the host CPU, CPU PSI some=35.0%'
       }
@@ -215,9 +229,8 @@ describe('host-pressure', () => {
 
     expect(eased.cpuSaturated).toBe(false)
     expect(hostThrottle(eased, 2)).toEqual({
-      holdsAgentSteps: false,
-      holdsVerifications: false,
-      verificationConcurrency: 2
+      holdsWork: false,
+      computeConcurrency: 2
     })
 
     // Busy other processes that make nothing wait hold nothing back.
@@ -276,7 +289,7 @@ describe('host-pressure', () => {
     expect(readHostPressureSample({ platform: 'darwin', read }).cpuPsi).toBeUndefined()
   })
 
-  it('finds the Runner slice outside it from the user manager it runs under', () => {
+  it("finds the Runner slice outside it from the user manager it runs under, and its containers' in the system slice", () => {
     const slice = runnerSliceName('runner-1')
 
     const read = (path: string) =>
@@ -284,14 +297,17 @@ describe('host-pressure', () => {
         ? '0::/user.slice/user-1000.slice/user@1000.service/app.slice/kitman-runner.service\n'
         : path === `/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/${slice}/cpu.stat`
           ? 'usage_usec 42\n'
-          : path === '/proc/stat'
-            ? 'cpu  10 0 0 90 0 0 0 0 0 0\n'
-            : undefined
+          : path === '/sys/fs/cgroup/system.slice/system-kitman\\x2drunner\\x2drunner\\x2d1.slice/cpu.stat'
+            ? 'usage_usec 7\n'
+            : path === '/proc/stat'
+              ? 'cpu  10 0 0 90 0 0 0 0 0 0\n'
+              : undefined
 
     expect(readHostPressureSample({ platform: 'linux', read, runnerId: 'runner-1' }).cpu).toEqual({
       busyTicks: 10,
       totalTicks: 100,
-      runnerUsec: 42
+      runnerUsec: 42,
+      containersUsec: 7
     })
     expect(readHostPressureSample({ platform: 'linux', read }).cpu).toBeUndefined()
   })
@@ -311,23 +327,22 @@ describe('host-pressure', () => {
 
     expect(both.memorySaturated && both.cpuSaturated).toBe(true)
     expect(hostThrottle(both, 2)).toEqual({
-      holdsAgentSteps: true,
-      holdsVerifications: true,
-      verificationConcurrency: 0
+      holdsWork: true,
+      computeConcurrency: 0
     })
     expect(hostPressureProblems(both, 2).map(problem => [problem.message, problem.reading])).toEqual([
       [expect.stringContaining('paused claiming new Steps and starting queued verifications'), '3% RAM free'],
       [
-        'Processes outside the Runner contend for the host CPU (other processes use 100% of the host CPU, CPU PSI some=50.0%); the Runner still starts agent Steps once memory recovers.',
+        'Processes outside the Runner contend for the host CPU (other processes use 100% of the host CPU, CPU PSI some=50.0%); the Runner still starts io work, such as agent Steps, once memory recovers.',
         'other processes use 100% of the host CPU, CPU PSI some=50.0%'
       ]
     ])
   })
 
   it('eases the throttle when memory recovers while the CPU stays contended, and when the CPU recovers', () => {
-    const memoryAndCpu = { holdsAgentSteps: true, holdsVerifications: true, verificationConcurrency: 0 }
-    const cpuOnly = { holdsAgentSteps: false, holdsVerifications: false, verificationConcurrency: 1 }
-    const healthy = { holdsAgentSteps: false, holdsVerifications: false, verificationConcurrency: 2 }
+    const memoryAndCpu = { holdsWork: true, computeConcurrency: 0 }
+    const cpuOnly = { holdsWork: false, computeConcurrency: 1 }
+    const healthy = { holdsWork: false, computeConcurrency: 2 }
 
     expect(throttleEased(memoryAndCpu, cpuOnly)).toBe(true)
     expect(throttleEased(cpuOnly, healthy)).toBe(true)
@@ -418,9 +433,8 @@ describe('host-pressure', () => {
       }
 
       expect(hostThrottle(monitor.current(), 2)).toEqual({
-        holdsAgentSteps: false,
-        holdsVerifications: false,
-        verificationConcurrency: 2
+        holdsWork: false,
+        computeConcurrency: 2
       })
     })
   )

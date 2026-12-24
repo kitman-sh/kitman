@@ -1669,7 +1669,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['claims', 'hold'],
     tags: ['claims'],
     summary:
-      'Holds a resource by hand with input.reason, which is audited: no Run gets it until claims.release lets it go. Holding `merge:<RepoBinding id>:<branch>` stops Shepherd merging into that branch; changeRequests.mergeThrough lets one ChangeRequest through.'
+      'Holds a resource by hand with input.reason, which is audited: no Run gets it until claims.release lets it go. Holding `merge:<RepoBinding id>:<branch>` stops Conductor merging into that branch; changeRequests.mergeThrough lets one ChangeRequest through.'
   },
   {
     name: 'uploadKitBundle',
@@ -2036,7 +2036,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['changeRequests', 'mergeThrough'],
     tags: ['change-requests'],
     summary:
-      "Lets one ChangeRequest merge while a person holds its target branch's merge turn: its Shepherd gets the turn, which stays held for every other Run. Audited. Not found when nobody holds the turn."
+      "Lets one ChangeRequest merge while a person holds its target branch's merge turn: its Conductor gets the turn, which stays held for every other Run. Audited. Not found when nobody holds the turn."
   },
   {
     name: 'recordChangeRequestReview',
@@ -2044,7 +2044,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['changeRequests', 'recordReview'],
     tags: ['change-requests'],
     summary:
-      'Review or approve a ChangeRequest. Only a person signed in as themselves can approve, naming the head they read in `headCommitSha`, and not a ChangeRequest they opened; that approval is the independent Kitman approval readiness needs, and Loops waiting on `change_request.approval`, such as Shepherd, resume on it. An agent, or a tool acting for a person such as Code Mode, is refused an approval because it may be working in the Run that wrote the change; it can still comment or request changes.'
+      'Review or approve a ChangeRequest. Only a person signed in as themselves can approve, naming the head they read in `headCommitSha`, and not a ChangeRequest they opened; that approval is the independent Kitman approval readiness needs, and Loops waiting on `change_request.approval`, such as Conductor, resume on it. An agent, or a tool acting for a person such as Code Mode, is refused an approval because it may be working in the Run that wrote the change; it can still comment or request changes.'
   },
   {
     name: 'submitChangeRequestReview',
@@ -2172,7 +2172,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runs', 'start'],
     tags: ['runs'],
     summary:
-      'Start a Run of a Loop from words and the caller’s checkout (remote, branch, Team), or for the Task `task` names by id or key; Kitman infers the Loop Input, Task and Outcome and names any required input it could not fill.',
+      'Start a Run of a Loop from words and the caller’s checkout (remote, branch, Team), or for the Task `task` names by id or key; Kitman infers the Loop Input, Task and Outcome and names any required input it could not fill. A Build on a Task with an unsettled Build returns that Build with `reused`. With `fresh`, a Build that writes the Task’s branch is refused with `task_run_unsettled` while another Build on that Task has not settled; the error names that Run when you can read it.',
     examples: [
       "await kitman.runs.start({ workspaceId: 'ws-1', loop: 'plan', words: 'add SSO to admin', context: { teamId: 'team-1' } })",
       "await kitman.runs.start({ workspaceId: 'ws-1', loop: 'research', task: 'KIT-42' })"
@@ -2216,7 +2216,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['loops', 'setWhen'],
     tags: ['loops'],
     summary:
-      "Turns the Loop's When Clause on an Event type on or off for the Team. An opt-in clause, such as Shepherd on a linked ChangeRequest's failed pipeline, starts no Run until a Team turns it on."
+      "Turns the Loop's When Clause on an Event type on or off for the Team. An opt-in clause, such as Conductor on a linked ChangeRequest's failed pipeline, starts no Run until a Team turns it on."
   },
   {
     name: 'getLoopInputDefaults',
@@ -2393,7 +2393,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['teamTasks', 'assignLoop'],
     tags: ['tasks'],
     summary:
-      'Hand a Task to a Loop: start a Run of `loop` on the Task, owned by the caller, leaving its assignee as it is. Refused with `task_agent_active`, naming the Run, while the Task already has an unsettled Run; stop that Run with `runs.stop` first.',
+      'Hand a Task to a Loop: start a Run of `loop` on the Task, owned by the caller, leaving its assignee as it is. Handing it to Build while the Task has an unsettled Build returns that Build with `reused` instead of a second; any other unsettled Run refuses it with `task_agent_active`, naming that Run when the caller can read it, so stop that Run with `runs.stop` first.',
     examples: ["await kitman.teamTasks.assignLoop('ws-1', 'KIT-42', { loop: 'build' })"]
   },
   {
@@ -2468,7 +2468,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runs', 'action'],
     tags: ['runs'],
     summary:
-      'Take one of the Run’s actions by id; an offer starts its Loop with the Run’s Input and Task. A Task with open blockers refuses an offer with `task_blocked` unless `overrideBlockers` is set.'
+      'Take one of the Run’s actions by id; an offer starts its Loop with the Run’s Input and Task. An offered Build on a Task with an unsettled Build returns that Build with `reused` unless `fresh` is set. A Task with open blockers refuses an offer with `task_blocked` unless `overrideBlockers` is set.'
   },
   {
     name: 'pauseRun',
@@ -2679,7 +2679,7 @@ const operationSpecs: readonly OperationSpec[] = [
     namespacePath: ['runners', 'requestUpdate'],
     tags: ['runners'],
     summary:
-      "Tell a Runner to update to the version this control plane serves, after its work in flight: a personal Runner's owner, or a Workspace admin."
+      "Tell a Runner to update to the version this control plane serves: a personal Runner's owner, or a Workspace admin. One without automatic updates stops taking work and drains first; one with them, or already draining, switches at once, and its running work goes back to the queue."
   },
   {
     name: 'removeRunner',
