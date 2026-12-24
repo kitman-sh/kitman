@@ -863,9 +863,21 @@ A structured update recorded during a Session, such as a note, finding, decision
 
 A layered, token-budgeted context snapshot for a human or Agent working on a Task, StepAttempt, or Step. A ContextPack includes compact must-read launch context plus a context index and retrieval references for deeper context instead of inlining every potentially relevant source.
 
-ContextPacks are assembled deterministically from structured relevance signals such as Task scope, Step requirements, the Kits of the Task's Owner chain, the repository and Loop, active Decisions, accepted Memory, Session handoffs, AgentEnvironment state, and authorized retrieval references. Semantic search or embeddings may help discover candidates, but explicit scope, permissions, and graph relationships remain authoritative. Stored ContextPacks are immutable snapshots.
+ContextPacks are assembled deterministically from structured relevance signals such as Task scope, Step requirements, the Kits of the Task's Owner chain, the repository and Loop, active Decisions, accepted Memory, Session handoffs, AgentEnvironment state, and authorized retrieval references. Related work found with [similar()](#similar) may add candidates, shown as attributed references and never as instructions, but explicit scope, permissions, and graph relationships remain authoritative. Stored ContextPacks are immutable snapshots.
 
 A program agent Step's ContextPack carries the newest artifact of each kind in its Run's lineage and, for a Run with a Task, the newest artifact of each kind the Task's earlier Runs kept, at most three. Each artifact's text is capped and marked where it was cut; the full artifact stays on the Run. It carries no artifacts matched by the Step's prompt, so its size stays flat however many rounds and Runs accumulate.
+
+## Embedder
+
+What turns a Workspace's text into vectors so Kitman can find related work by meaning. A Workspace has one: managed by Kitman, its own provider through a Workspace Secret, a self-hosted endpoint, or none, which leaves finding by words only. On Kitman's cloud the default is the one Kitman manages. A self-hosted install has none until someone sets one. The Embedder defines the Workspace's vector space, so changing it embeds the Workspace again, and the old Embedder keeps serving until the new one is ready. Runners never embed. The Workspace's settings say which text leaves Kitman and to whom. A Private Team can keep its text from the Embedder, and its work is then found by words only ([ADR-0113](docs/adr/0113-find-related-work-by-meaning-with-one-embedder-per-workspace-and-rank-fused-retrieval.md)).
+
+_Avoid_: embedding model (for the setting), vector store, Model Profile (for an Embedder)
+
+## similar()
+
+How Kitman finds related work: the Tasks, Memory, Decisions, Review findings, Run outputs and docs that say the same thing as a given source or text, in the same or other words. It combines finding by words with finding by meaning, and ranks by position, never by a similarity number. It says whether a result used both (`hybrid`) or words only (`lexical_only`). A caller sees only what it may read: a person their own work, and an agent what the person it acts for, or its grant, may see. A result is a reference to its source, never a copy, and retrieved text is untrusted. Nothing acts on how similar something is. A person, or a judge Step whose verdict a person accepts, decides whether something is a duplicate ([ADR-0113](docs/adr/0113-find-related-work-by-meaning-with-one-embedder-per-workspace-and-rank-fused-retrieval.md)).
+
+_Avoid_: semantic search (for the whole), vector search, nearest neighbours (for a result that decides anything), similarity score
 
 ## MCP Server
 
