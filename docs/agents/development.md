@@ -121,7 +121,7 @@ Some of what a price needs is not recorded:
 - Subagents' tokens are added to their attempt's, so they are priced at its model.
 - A prompt's length is not recorded, so OpenAI's long-context prices are left out, and Claude Haiku 5.5 is unpriced.
 - An attempt retried before KIT-522 was deployed left its tokens on its retry too, as if the retry spent them on its own Harness and model. KIT-523's migration cleared the copy from each retry that never reported itself. Which of the others hold one is not recorded, so a Run's totals count them, and the report prices them as they are and says how much may be counted twice. That covers November 21-25, 2026.
-- OpenCode reports no tokens. The report counts the attempts that reported none.
+- OpenCode attempts from before KIT-1299 recorded no tokens. The report counts the attempts that reported none.
 
 It also ranks the Runs by tokens per Loop, Step, Agent and Run, `--limit` rows each, and estimates the Kitman MCP share against KIT-273's 8%: each attempt's tokens are weighted by the share of its Transcript's characters that Kitman calls and their results take. A Transcript holds no tool definitions, so the estimate leaves them out.
 
