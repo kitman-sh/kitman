@@ -1,4 +1,5 @@
 import type { RunDisplayState, RunListItem } from '@kitman/core'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import type { TeamTask } from '@kitman-sh/sdk/effect'
 import { describe, expect, test } from 'vitest'
 import { myWork, ownWorkingRuns } from './my-work'
@@ -53,6 +54,7 @@ const run = (id: string, displayState: RunDisplayState, requestedByUserId?: stri
   },
   loop: { id: 'build', title: 'Build' },
   display: { state: displayState, retried: false },
+  projectedStatus: shownRunStatus(displayState),
   miniGraph: [],
   steps: []
 })

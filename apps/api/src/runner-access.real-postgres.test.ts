@@ -459,6 +459,7 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
       )
 
       const onTask = { id: task.id, taskKey: task.key, title: 'Restore the load view' }
+      const work = { runId: run, task: onTask, projectedStatus: expect.objectContaining({ entity: 'run' }) }
 
       const seenByMember = (yield* as(member).listRunnerActivity(workspace)).items
 
@@ -467,17 +468,14 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
         expect.arrayContaining([
           {
             runnerId: build,
-            working: [
-              { runId: run, task: onTask },
-              { runId: run, stepKey: 'build', task: onTask }
-            ],
+            working: [work, { ...work, stepKey: 'build' }],
             capacitySlots: 4
           },
           {
             runnerId: ci,
             working: [
-              { runId: run, stepKey: 'verify', task: onTask },
-              { runId: run, stepKey: 'pin-in-slot', task: onTask }
+              { ...work, stepKey: 'verify' },
+              { ...work, stepKey: 'pin-in-slot' }
             ],
             capacitySlots: 2
           }
@@ -486,7 +484,7 @@ contract('Runner access over HTTP on real PostgreSQL', () => {
 
       expect((yield* as(olive).listRunnerActivity(workspace)).items).toContainEqual({
         runnerId: othersLaptop,
-        working: [{ runId: run, stepKey: 'verify', task: onTask }],
+        working: [{ ...work, stepKey: 'verify' }],
         capacitySlots: 2
       })
     })

@@ -25,6 +25,8 @@ import { DisplayStep, RunStepsSource } from './display-step'
 import { EnvironmentFailure } from './test-report'
 import { AnswerSchemaJson } from './question-answer'
 import { ConversationGrant } from './conversation'
+import { RunProjectedStatus, RunsAhead, UnseenWork } from './projected-status'
+import { RunDisplayStates, type RunDisplayState } from './run-display-state'
 
 const LoopStatuses = ['draft', 'active', 'disabled', 'archived'] as const
 
@@ -837,6 +839,8 @@ export const RunQueuePlace = Schema.Struct({
   rank: Schema.Literals(ClaimRanks),
   position: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
   reason: Schema.String,
+  ahead: Schema.optionalKey(Schema.Array(RunsAhead)),
+  unseenWork: Schema.optionalKey(UnseenWork),
   /** When waiting first takes it ahead of a Run that is ahead of it now, as its Team ages queued work. */
   movesUpAt: Schema.optionalKey(Schema.String),
   /** When aging gives it a slot: once it is overdue and every Run overdue before it has had one at the release rate. */
@@ -1687,19 +1691,7 @@ export const RunSteerSent = Schema.Struct({
 
 export type RunSteerSent = (typeof RunSteerSent)['Type']
 
-export const RunDisplayStates = [
-  'queued',
-  'running',
-  'paused',
-  'needs_you',
-  'blocked',
-  'failed',
-  'stopped',
-  'succeeded',
-  'partial'
-] as const
-
-export type RunDisplayState = (typeof RunDisplayStates)[number]
+export { RunDisplayStates, type RunDisplayState }
 
 /** How every surface shows a Run (ADR-0072). */
 export const RunDisplay = Schema.Struct({
@@ -1837,6 +1829,7 @@ export const RunShow = Schema.Struct({
   run: Run,
   header: RunHeader,
   display: RunDisplay,
+  projectedStatus: RunProjectedStatus,
   graph: RunGraph,
   steps: Schema.Array(RunStepSummary),
   questions: Schema.Array(Question),
@@ -2019,7 +2012,8 @@ export const GraphlessRunListItem = Schema.Struct({
   run: Run,
   loop: Schema.Struct({ id: Schema.String, title: Schema.String }),
   task: Schema.optionalKey(Schema.Struct({ id: Id, key: Schema.String, title: Schema.String })),
-  display: RunDisplay
+  display: RunDisplay,
+  projectedStatus: RunProjectedStatus
 })
 
 export type GraphlessRunListItem = (typeof GraphlessRunListItem)['Type']
@@ -2073,9 +2067,12 @@ export type RunWaitUntil = (typeof RunWaitUntils)[number]
 
 export const RunWaitReasons = ['question', 'completed', 'failed', 'stopped', 'timeout'] as const
 
+/** A Run as a read returns it; a write answers the Run alone. */
+export const ProjectedRun = Schema.Struct({ ...Run.fields, projectedStatus: RunProjectedStatus })
+
 export const RunWaitResult = Schema.Struct({
   reason: Schema.Literals(RunWaitReasons),
-  run: Run,
+  run: ProjectedRun,
   questions: Schema.Array(Question)
 })
 
@@ -2212,6 +2209,8 @@ export type RunState = (typeof RunState)['Type']
 type RunTrigger = (typeof RunTrigger)['Type']
 
 export type Run = (typeof Run)['Type']
+
+export type ProjectedRun = (typeof ProjectedRun)['Type']
 
 export type RunWaiting = (typeof RunWaiting)['Type']
 

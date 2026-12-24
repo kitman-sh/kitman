@@ -109,6 +109,7 @@ import {
   type RunnerCreate,
   type RunnerEnvironmentMatch,
   type RunnerActivityList,
+  type RunProjectedStatus,
   type RunnerFlightDeck,
   type RunnerFlightDeckInput,
   type RunnerEnvironmentMatchInput,
@@ -237,6 +238,7 @@ import {
   ApplicationError,
   claimInOrder,
   currentStepTitles,
+  runProjectedStatuses,
   holdConfigConstraintsIn,
   attachedToWorkspace,
   attachedWork,
@@ -3248,10 +3250,34 @@ export const RunnerServiceLive = Layer.effect(
                   )
                 )
 
-          const titled = (runId: string) => {
-            const stepTitle = stepTitles.get(runId)
+          const statuses =
+            programs === undefined
+              ? new Map<string, RunProjectedStatus>()
+              : yield* db
+                  .transaction(
+                    () =>
+                      runProjectedStatuses(
+                        db,
+                        programs,
+                        leased.map(row => row.runId),
+                        now
+                      ),
+                    { isolationLevel: 'repeatable read', accessMode: 'read only' }
+                  )
+                  .pipe(
+                    Effect.mapError(
+                      error => new InternalError({ message: "The Runs' statuses could not be read", cause: error })
+                    )
+                  )
 
-            return stepTitle === undefined ? undefined : { stepTitle }
+          const shownOf = (runId: string) => {
+            const stepTitle = stepTitles.get(runId)
+            const projectedStatus = statuses.get(runId)
+
+            return {
+              ...(stepTitle === undefined ? undefined : { stepTitle }),
+              ...(projectedStatus === undefined ? undefined : { projectedStatus })
+            }
           }
 
           const held = leased.map(row => ({
@@ -3259,7 +3285,7 @@ export const RunnerServiceLive = Layer.effect(
             work: {
               runId: row.runId,
               ...(row.stepKey === null ? undefined : { stepKey: row.stepKey }),
-              ...titled(row.runId),
+              ...shownOf(row.runId),
               ...(row.taskId === null || row.taskKey === null || row.title === null
                 ? undefined
                 : { task: { id: row.taskId, taskKey: row.taskKey, title: row.title } })

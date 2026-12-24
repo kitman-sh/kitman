@@ -1,4 +1,5 @@
 import type { Question, Run, RunShow } from '@kitman/core'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import { describe, expect, test } from 'vitest'
 import {
   actorWords,
@@ -50,6 +51,7 @@ const question: Question = {
 const shown: RunShow = {
   run,
   display: { state: 'running', retried: false },
+  projectedStatus: shownRunStatus(),
   header: { loopTitle: 'Build' },
   graph: { columns: [], needs: [] },
   steps: [

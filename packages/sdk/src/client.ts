@@ -175,6 +175,7 @@ import type {
   RunnerFlightDeckInput,
   RunnerHeartbeatInput,
   RunnerList,
+  ProjectedRun,
   ProjectedRunner,
   RunnerActivityList,
   RunnerSummary,
@@ -1639,7 +1640,7 @@ export class KitmanClient {
     return this.run(this.effectClient.getDecision(decisionId))
   }
 
-  getRun(runId: string): Promise<Run> {
+  getRun(runId: string): Promise<ProjectedRun> {
     return this.run(this.effectClient.getRun(runId))
   }
 

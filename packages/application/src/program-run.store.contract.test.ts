@@ -10108,6 +10108,8 @@ contract('ProgramRunStore journal against Postgres', () => {
       expect(picked[0]).toEqual(picked[1])
       expect(picked[0]).toMatchObject({ id: taskReaderSlug, checkout: 'read' })
 
+      const asking = expect.objectContaining({ kind: 'needs_you', reason: question.prompt, action: { kind: 'answer' } })
+
       expect(
         yield* run(
           withOperations(operations => operations.latestForTasks({ workspaceId, taskIds: [taskId, `${id}-no-runs`] }))
@@ -10119,10 +10121,12 @@ contract('ProgramRunStore journal against Postgres', () => {
             runId: second.run.id,
             status: 'running',
             display: { state: 'needs_you', retried: false, summary: question.prompt },
+            projectedStatus: asking,
             agent: {
               runId: second.run.id,
               loop: { id: taskReaderSlug, title: taskReaderSlug },
-              display: { state: 'needs_you', retried: false, summary: question.prompt }
+              display: { state: 'needs_you', retried: false, summary: question.prompt },
+              projectedStatus: asking
             }
           }
         ]
@@ -10168,7 +10172,9 @@ contract('ProgramRunStore journal against Postgres', () => {
       ).toEqual([succeeded])
       expect(
         yield* run(withOperations(operations => operations.latestForTasks({ workspaceId, taskIds: [taskId] })))
-      ).toEqual({ items: [{ taskId, runId: started.run.id, status: 'completed', display: succeeded }] })
+      ).toMatchObject({
+        items: [{ taskId, runId: started.run.id, display: succeeded, projectedStatus: { kind: 'succeeded' } }]
+      })
       expect(
         (yield* run(
           withDb(db => db.select({ alignment: runs.alignmentJson }).from(runs).where(eq(runs.id, started.run.id)))
@@ -10236,7 +10242,11 @@ contract('ProgramRunStore journal against Postgres', () => {
         withOperations(operations => operations.wait({ runId: admitted.id, until: 'attention', timeoutMillis: 5_000 }))
       )
 
-      expect(waited).toMatchObject({ reason: 'question', questions: [{ stepKey: 'first' }] })
+      expect(waited).toMatchObject({
+        reason: 'question',
+        run: { projectedStatus: { kind: 'needs_you', action: { kind: 'answer' } } },
+        questions: [{ stepKey: 'first' }]
+      })
       expect(yield* failure(answer(admitted.id, 'maybe'))).toBe('answer_not_offered')
       expect((yield* run(withStore(store => store.waiting(admitted.id)))).map(waiting => waiting.name)).toEqual([
         'first'

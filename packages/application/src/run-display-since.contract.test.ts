@@ -83,9 +83,9 @@ const shownAt = (minutes: number, runId: string) =>
     if (run === undefined) return yield* Effect.die('no such Run')
 
     const shownOf = yield* runDisplaysWithSlots(db, yield* ProgramRunStore, [run], toDate(start + minutes * 60_000))
-    const { display, since } = shownOf(run)
+    const { kind, since } = shownOf(run).projectedStatus
 
-    return { state: display.state, since }
+    return { state: kind, since }
   })
 
 const shown = (state: RunDisplayState, since: string | null) => ({ state, since })

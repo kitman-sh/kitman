@@ -30,6 +30,7 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import { TeamReader } from '@kitman/db/team-reader'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import { describe, expect, it } from '@effect/vitest'
 import { createApp } from '../app'
 import { TeamService } from '../services/team-context.service'
@@ -1140,7 +1141,8 @@ describe('Workspace Run routes', () => {
       const item: GraphlessRunListItem = {
         run,
         loop: { id: 'build', title: 'Build' },
-        display: { state: 'succeeded', retried: false }
+        display: { state: 'succeeded', retried: false },
+        projectedStatus: shownRunStatus('succeeded')
       }
 
       const asked: unknown[] = []
@@ -1219,7 +1221,8 @@ describe('Task Run routes', () => {
             taskId: 'task-1',
             runId: 'run-1',
             status: 'running' as const,
-            display: { state: 'running' as const, retried: false }
+            display: { state: 'running' as const, retried: false },
+            projectedStatus: shownRunStatus()
           }
         ]
       }

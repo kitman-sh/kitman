@@ -1,6 +1,7 @@
 import { AtomRegistry, registryKey } from '@effect/atom-vue'
 import type { MyTeams } from '@kitman/core'
 import { encodeUnknownJsonStringSync } from '@kitman/core/json'
+import { shownRunStatus } from '@kitman/core/run-status.test-support'
 import { mockNuxtImport, mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { describe, expect, test } from 'vitest'
@@ -37,7 +38,8 @@ const myTeams: MyTeams = {
           state: { stepStates: [], resultMetadata: {} },
           createdAt: '2026-11-14T00:00:00.000Z',
           updatedAt: '2026-11-14T00:00:00.000Z',
-          display: { state: 'stopped', retried: false }
+          display: { state: 'stopped', retried: false },
+          projectedStatus: shownRunStatus('stopped')
         }
       ],
       questions: [],
